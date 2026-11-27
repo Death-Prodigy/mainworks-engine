@@ -32,8 +32,7 @@
 import { createHash } from 'node:crypto';
 import { trialLauncher } from './merge-writer/trial-container.js';
 import { trialAppArmorProfile } from './merge-writer/trial-apparmor.js';
-import omarchypcShares from '../deploy/shares/omarchypc-compute.json' with { type: 'json' };
-import vishMsiShares from '../deploy/shares/vish-msi-compute.json' with { type: 'json' };
+import { readFileSync } from 'node:fs';
 import { cpuSensorNames, defaultDiskFloorGb, minimumTrialContainers, trialHotCelsius, trialPressureBoundSeconds, trialStartOrder } from './merge-writer/trial-load.js';
 
 /** Read-only: Docker's answer, cores, load, the /proc/stat cpu line, CPU sensors (with GY-3948 5-sample median over ~2s) and the trial containers running now. */
@@ -102,7 +101,9 @@ export const missingTrialVerbs = (probe: { shim: string | null; verbs: string[] 
 };
 
 /** GY-4010: the shares files this release ships, by the hostname of the machine each is for. */
-export const shippedShares = Object.fromEntries([omarchypcShares, vishMsiShares].map(file => [file.hostname, file]));
+export const shippedShares = Object.fromEntries(['omarchypc-compute', 'vish-msi-compute']
+  .map(host => JSON.parse(readFileSync(new URL(`../deploy/shares/${host}.json`, import.meta.url), 'utf8')) as { hostname: string })
+  .map(file => [file.hostname, file]));
 const shimDigestSlot = '@GRAPHYARD_SHIM_DIGEST@';
 const shimSignerSlot = '@GRAPHYARD_FALLBACK_SIGNER@';
 const shimTemplate = `#!/bin/sh
