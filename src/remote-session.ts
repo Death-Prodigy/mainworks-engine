@@ -293,10 +293,18 @@ export async function runRemoteSession(input: RemoteSession): Promise<number> {
 export async function remoteSessionHost(kind: string, live: () => readonly string[], run: ChildRun = defaultChildRun, file?: string): Promise<string | null> {
   if (!remoteRuntimes.includes(kind)) return null;
   for (const host of await readHosts(file).catch(() => [])) {
-    if (!host.sessions || live().filter(target => target === host.target).length >= host.sessions) continue;
+    const mine = live().filter(target => target === host.target).length;
+    if (!host.sessions || mine >= host.sessions) continue;
     // A shim older than sessions takes shards only, until prepare runs there again.
     const probe = await probeHost(host.target, run);
-    if (probe.ok && probe.verbs?.includes('run-session:1')) return host.target;
+    if (!probe.ok || !probe.verbs?.includes('run-session:1')) continue;
+    // GY-4010: when the compute host has a shares file, respect this install's share and cross-install usage.
+    if (probe.share) {
+      const borrowable = Math.max(0, probe.share.sessionsTotal - probe.share.sessionsOthers);
+      const room = Math.min(probe.share.sessionsTotal, Math.max(probe.share.sessions, borrowable));
+      if (probe.share.sessionsTotal <= 0 || mine >= Math.min(host.sessions, room)) continue;
+    }
+    return host.target;
   }
   return null;
 }

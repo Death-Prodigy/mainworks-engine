@@ -226,7 +226,12 @@ elif command == 'commit':
     save()
 elif command == 'rm':
     for name in args[1:]:
-        s['containers'].pop(name, None)
+        entry = s['containers'].pop(name, None)
+        if isinstance(entry, dict) and entry.get('pid'):
+            try:
+                os.kill(entry['pid'], 15)
+            except OSError:
+                pass
     save()
 elif command == 'create':
     at = args.index('--entrypoint')
@@ -277,8 +282,11 @@ elif command == 'start':
     if nm and os.path.isdir(nm) and os.path.islink(nm_link) and os.readlink(nm_link) == '/deps/node_modules':
         os.unlink(nm_link)
         os.symlink(nm, nm_link)
+    proc = subprocess.Popen(container['command'], cwd=container['workdir'], env=container['env'])
+    container['pid'] = proc.pid
+    save()
     fcntl.flock(lock, fcntl.LOCK_UN)
-    sys.exit(subprocess.call(container['command'], cwd=container['workdir'], env=container['env']))
+    sys.exit(proc.wait())
 `;
 
 /** GY-3879: a shim as these hosts install it: the signers prepare records root-owned live in the fixture root, holding this machine's signing key. */

@@ -1,0 +1,34 @@
+{
+  "host": "omarchypc-compute",
+  "totals": {
+    "shards": 30,
+    "containers": 16,
+    "sessions": 4
+  },
+  "installs": {
+    "huck-engineer": {
+      "keys": ["huck", "huck-engineer", "hello-huck"],
+      "shards": 10,
+      "containers": 6,
+      "sessions": 1
+    },
+    "core": {
+      "keys": ["core", "graphyard", "mainworks", "cryptob1-graphyard"],
+      "shards": 10,
+      "containers": 5,
+      "sessions": 2
+    },
+    "cortex": {
+      "keys": ["cortex"],
+      "shards": 5,
+      "containers": 3,
+      "sessions": 1
+    },
+    "hwd-backend": {
+      "keys": ["hwd-backend", "inspecthoa"],
+      "shards": 5,
+      "containers": 2,
+      "sessions": 0
+    }
+  }
+}

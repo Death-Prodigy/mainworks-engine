@@ -1915,7 +1915,12 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       // GY-3706: a host takes as many shards as it has free cores, less two.
       const hostShare = (host: string) => slotsDirectory ? slots.hostShardRoom(slotsDirectory, host) : Infinity;
       const local: PlacedHost<string> = { name: readings[0]?.name ?? 'local', room: lanes, reading: readings[0] ?? { name: 'local', cores, busy: 0, steal: 0, celsius: null, limit: Infinity, away: false } };
-      const placed = [local, ...hosts.map((host, index) => ({ name: host, remote: host, reading: readings[index + 1]!, room: Math.min(Math.floor(realFreeCores(readings[index + 1]!) / breadth), hostShare(host)) }))];
+      const placed = [local, ...hosts.map((host, index) => {
+        const reading = readings[index + 1]!;
+        const byCores = Math.floor(realFreeCores(reading) / breadth);
+        const byShare = reading.share ? Math.min(reading.share.shardsTotal, Math.max(reading.share.shards, Math.min(Math.max(0, reading.share.shardsTotal - reading.share.shardsOthers), byCores))) : byCores;
+        return { name: host, remote: host, reading, room: Math.min(byShare, hostShare(host)) };
+      })];
       const placement = await runShardsOnHosts({ count: shards.length, hosts: placed, breadth, pinned, stopped: () => stopped !== null,
         run: (host, index) => shard(index, host.remote) });
       const fileDurations: { file: string; durationMs: number }[] = [];
