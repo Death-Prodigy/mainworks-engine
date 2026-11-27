@@ -178,7 +178,7 @@ def load_shares():
                 matched_name = name
                 break
     install_id = matched_name or key_id or (home_base if shared else 'owner')
-    fallback = installs.get('default') if isinstance(installs.get('default'), dict) else (installs.get('*') if isinstance(installs.get('*'), dict) else {})
+    fallback = data.get('default') if isinstance(data.get('default'), dict) else (installs.get('default') if isinstance(installs.get('default'), dict) else (installs.get('*') if isinstance(installs.get('*'), dict) else {}))
     def share_of(inst, kind):
         entry = installs.get(inst)
         if not isinstance(entry, dict):
@@ -235,9 +235,14 @@ def acquire_shares(needs):
     os.makedirs(SHARES_STATE, exist_ok=True)
     pid = os.getpid()
     waits = []
-    for idx, kind in enumerate(needs):
-        wpath = os.path.join(SHARES_STATE, 'wait-' + kind + '-' + str(pid) + '-' + str(idx))
-        waits.append((wpath, _lock_file(wpath, {'install': me, 'pid': pid})))
+    init_lock = os.open(os.path.join(SHARES_STATE, 'lock'), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(init_lock, fcntl.LOCK_EX)
+        for idx, kind in enumerate(needs):
+            wpath = os.path.join(SHARES_STATE, 'wait-' + kind + '-' + str(pid) + '-' + str(idx))
+            waits.append((wpath, _lock_file(wpath, {'install': me, 'pid': pid})))
+    finally:
+        os.close(init_lock)
     signaled = set()
     try:
         while True:

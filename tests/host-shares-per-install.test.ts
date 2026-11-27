@@ -217,15 +217,27 @@ test(`${proof} — builder sessions obey per-install shares, borrow when idle, a
   }
 });
 
-test(`${proof} — shipped shares files for omarchypc-compute and vish-msi-compute give Huck Engineer at least what its main gate uses today`, async () => {
+test(`${proof} — shipped shares files for omarchypc-compute and vish-msi-compute give Huck Engineer's unchanged SSH key at least what its main gate uses today`, async () => {
   const machines = [
     { file: 'deploy/shares/omarchypc-compute.json', host: 'omarchypc-compute', cores: 32 },
     { file: 'deploy/shares/vish-msi-compute.json', host: 'vish-msi-compute', cores: 24 },
   ];
+  // Realistic unchanged SSH keys with user@host comments (not matching any invented alias).
+  const huckOwnerKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM0n1o2p3q4r5s6t7u8v9w0x1y2z3A4B5C6D7E8F9G0H vish@workstation';
+  const huckSharedKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN1o2p3q4r5s6t7u8v9w0x1y2z3A4B5C6D7E8F9G0H1I deploy@huck-box';
+  const shippedHosts = await shardHosts('host-shares-shipped', machines.map(m => m.host), { [image]: `sha256:${'4010'.repeat(16)}` });
+  const runOnShipped = (key?: string): ChildRun => (command, args, options) =>
+    defaultChildRun(command, args, {
+      ...options,
+      env: { ...process.env, ...options?.env, PATH: `${shippedHosts.bin}:${process.env.PATH}`, ...(key ? { FAKE_SSH_KEY: key } : { FAKE_SSH_KEY: '' }) },
+    });
+
   for (const { file, host, cores } of machines) {
-    const config = JSON.parse(await readFile(file, 'utf8')) as {
+    const raw = await readFile(file, 'utf8');
+    const config = JSON.parse(raw) as {
       host: string;
       totals: { shards: number; containers: number; sessions: number };
+      default?: { shards: number; containers: number; sessions: number };
       installs: Record<string, { shards: number; containers: number; sessions: number; keys?: string[] }>;
     };
     assert.equal(config.host, host);
@@ -233,7 +245,9 @@ test(`${proof} — shipped shares files for omarchypc-compute and vish-msi-compu
       assert.ok(config.installs[install], `${file} defines share for ${install}`);
     }
     const huck = config.installs['huck-engineer']!;
-    assert.ok(huck.shards >= machineSlots(cores), `${host}: Huck shards (${huck.shards}) >= gate slots (${machineSlots(cores)})`);
+    // Today's main gate uses up to 4 shards per compute host (cycle-batch-gate hostLanes), machineSlots(cores), and minimumTrialContainers (6).
+    const gateShards = Math.max(4, machineSlots(cores));
+    assert.ok(huck.shards >= gateShards, `${host}: Huck shards (${huck.shards}) >= gate shards (${gateShards})`);
     assert.ok(huck.containers >= minimumTrialContainers, `${host}: Huck containers (${huck.containers}) >= minimumTrialContainers (${minimumTrialContainers})`);
     assert.ok(huck.sessions >= 1, `${host}: Huck sessions (${huck.sessions}) >= 1`);
 
@@ -244,5 +258,24 @@ test(`${proof} — shipped shares files for omarchypc-compute and vish-msi-compu
     assert.ok(sum('sessions') <= config.totals.sessions, `${host}: session shares sum <= total`);
     assert.ok(config.totals.shards <= cores - 2, `${host}: total shards <= cores - 2`);
     assert.ok(config.totals.containers <= Math.floor(cores / 2), `${host}: total containers <= cores / 2`);
+
+    // Install the actual shipped shares file on the fixture host and verify the helper resolves an unchanged SSH key (both owner and shared) to Huck's full share.
+    await mkdir(join(shippedHosts.home(host), '.ssh'), { recursive: true });
+    await writeFile(join(shippedHosts.home(host), '.ssh', 'authorized_keys'), `restrict,command="graphyard-host-shim" ${huckOwnerKey}\n`);
+    await shareHost(`gy-compute@${host}`, huckSharedKey, { run: runOnShipped() });
+    await mkdir(join(shippedHosts.home(host), '.graphyard'), { recursive: true });
+    await writeFile(join(shippedHosts.home(host), '.graphyard', 'shares.json'), raw);
+
+    const ownerProbe = await probeHost(`gy-compute@${host}`, runOnShipped());
+    assert.ok(ownerProbe.ok && ownerProbe.share, `${host}: owner probe reports share`);
+    assert.ok(ownerProbe.share.shards >= gateShards, `${host}: unchanged owner key gets >= ${gateShards} shards (got ${ownerProbe.share.shards})`);
+    assert.ok(ownerProbe.share.containers >= minimumTrialContainers, `${host}: unchanged owner key gets >= ${minimumTrialContainers} containers (got ${ownerProbe.share.containers})`);
+    assert.ok(ownerProbe.share.sessions >= 1, `${host}: unchanged owner key gets >= 1 session (got ${ownerProbe.share.sessions})`);
+
+    const sharedProbe = await probeHost(`gy-compute@${host}`, runOnShipped(huckSharedKey));
+    assert.ok(sharedProbe.ok && sharedProbe.share, `${host}: shared key probe reports share`);
+    assert.ok(sharedProbe.share.shards >= gateShards, `${host}: unchanged shared key gets >= ${gateShards} shards (got ${sharedProbe.share.shards})`);
+    assert.ok(sharedProbe.share.containers >= minimumTrialContainers, `${host}: unchanged shared key gets >= ${minimumTrialContainers} containers (got ${sharedProbe.share.containers})`);
+    assert.ok(sharedProbe.share.sessions >= 1, `${host}: unchanged shared key gets >= 1 session (got ${sharedProbe.share.sessions})`);
   }
 });

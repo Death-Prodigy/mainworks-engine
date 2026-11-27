@@ -5,6 +5,11 @@
     "containers": 12,
     "sessions": 4
   },
+  "default": {
+    "shards": 8,
+    "containers": 6,
+    "sessions": 1
+  },
   "installs": {
     "huck-engineer": {
       "keys": ["huck", "huck-engineer", "hello-huck"],
