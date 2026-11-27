@@ -32,6 +32,8 @@
 import { createHash } from 'node:crypto';
 import { trialLauncher } from './merge-writer/trial-container.js';
 import { trialAppArmorProfile } from './merge-writer/trial-apparmor.js';
+import omarchypcShares from '../deploy/shares/omarchypc-compute.json' with { type: 'json' };
+import vishMsiShares from '../deploy/shares/vish-msi-compute.json' with { type: 'json' };
 import { cpuSensorNames, defaultDiskFloorGb, minimumTrialContainers, trialHotCelsius, trialPressureBoundSeconds, trialStartOrder } from './merge-writer/trial-load.js';
 
 /** Read-only: Docker's answer, cores, load, the /proc/stat cpu line, CPU sensors (with GY-3948 5-sample median over ~2s) and the trial containers running now. */
@@ -55,10 +57,11 @@ const sessionHours = 8;
  * changes what it does in a way a trial relies on, and add a new verb here; any other change to the
  * shim (its launcher, limits, wording) leaves this list alone, so hosts on the older shim keep taking shards.
  */
-export const hostShimVerbs = ['probe:1', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1'];
+export const hostShimVerbs = ['probe:1', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1', 'shares:1'];
+/** GY-4010: `shares:1` marks a helper carrying this release's shipped shares, so the loop sends it to every host. */
 /** GY-3645: `run-check` is no trial verb: a host takes a whole check once its probe names a Compose plugin, which only a shim with the verb prints. */
 /** The verbs a merge trial uses: a host whose shim lacks any of them (and every older form the coordinator still speaks) takes no shards until prepare runs again there. */
-export const trialVerbs = hostShimVerbs.filter(verb => !/^(?:run-session|update-shim|share):/.test(verb));
+export const trialVerbs = hostShimVerbs.filter(verb => !/^(?:run-session|update-shim|shares?):/.test(verb));
 /**
  * GY-3804: older verb revisions the coordinator still speaks beside the current one in `hostShimVerbs`.
  * A host speaking any listed revision for a trial verb stays ready; one lacking every supported revision
@@ -98,6 +101,8 @@ export const missingTrialVerbs = (probe: { shim: string | null; verbs: string[] 
   return required.filter(verb => !speaks.includes(verb) && !(olderTrialVerbs[verb] ?? []).some(older => speaks.includes(older)));
 };
 
+/** GY-4010: the shares files this release ships, by the hostname of the machine each is for. */
+export const shippedShares = Object.fromEntries([omarchypcShares, vishMsiShares].map(file => [file.hostname, file]));
 const shimDigestSlot = '@GRAPHYARD_SHIM_DIGEST@';
 const shimSignerSlot = '@GRAPHYARD_FALLBACK_SIGNER@';
 const shimTemplate = `#!/bin/sh
@@ -125,66 +130,31 @@ def refuse():
 shared = len(sys.argv) == 3
 base_home = os.path.expanduser('~')
 home = sys.argv[2] if shared else base_home
-# GY-4010: optional per-install shares file (~/.graphyard/shares.json). Without it, the machine behaves as before.
+# GY-4010: each install key's share of this machine: ~/.graphyard/shares.json, else the shipped file for this machine
+# (deploy/shares, when gy-compute runs it). The host's own key is 'owner'; a shared key is its state folder's name (its key's
+# hash) under 'installs', else an even split of 'shared' among the shared keys not named. Without either, nothing changes.
 SHARES_FILE = os.path.join(base_home, '.graphyard', 'shares.json')
 SHARES_STATE = os.path.join(base_home, '.graphyard', 'shares-state')
+SHIPPED_SHARES = json.loads(${JSON.stringify(JSON.stringify(shippedShares))})
 def load_shares():
-    if not os.path.isfile(SHARES_FILE):
-        return None
+    import pwd, socket
     try:
-        data = json.load(open(SHARES_FILE))
+        data = json.load(open(SHARES_FILE)) if os.path.isfile(SHARES_FILE) else SHIPPED_SHARES.get(socket.gethostname().split('.')[0]) if pwd.getpwuid(os.getuid()).pw_name == 'gy-compute' else None
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or not isinstance(data.get('installs'), dict):
+    if not isinstance(data, dict) or not isinstance(data.get('totals'), dict):
         return None
-    installs = data['installs']
-    totals_raw = data.get('totals') if isinstance(data.get('totals'), dict) else {}
-    cores = os.cpu_count() or 1
-    totals = {
-        'shards': int(totals_raw.get('shards', max(1, cores - 2))),
-        'containers': int(totals_raw.get('containers', max(2, max(${minimumTrialContainers}, cores // 2)))),
-        'sessions': int(totals_raw.get('sessions', sum(int(v.get('sessions', 0)) for v in installs.values() if isinstance(v, dict)))),
-    }
-    key_full, key_blob, key_id, comment = '', '', '', ''
+    totals = {kind: int(data['totals'].get(kind, 0)) for kind in ('shards', 'containers', 'sessions')}
+    named = data.get('installs') or {}
     keys_path = os.path.join(base_home, '.ssh', 'authorized_keys')
-    home_base = os.path.basename(os.path.normpath(home))
-    if os.path.isfile(keys_path):
-        shim_name = os.path.basename(os.environ.get('MAINWORKS_SHIM', '')).split('-', 3)[-1] if os.environ.get('MAINWORKS_SHIM') else ''
-        chosen = None
-        for raw in open(keys_path).read().splitlines():
-            m = re.match(r'^restrict,command="([^"]+)"\\s+(ssh-\\S+\\s+(\\S+))(?:\\s+(\\S+))?', raw)
-            if not m:
-                continue
-            cmd = m.group(1)
-            if shared:
-                if ('--home ' + home) in cmd or ('--home ' in cmd and os.path.basename(cmd.split('--home ', 1)[1].strip()) == home_base):
-                    chosen = m
-                    break
-            elif ' --home ' not in cmd:
-                if chosen is None or (shim_name and shim_name in cmd):
-                    chosen = m
-        if chosen:
-            key_full, key_blob, comment = chosen.group(2), chosen.group(3), chosen.group(4) or ''
-            key_id = hashlib.sha256(key_full.encode()).hexdigest()[:12]
-    specific = [c for c in (key_full, key_blob, key_id, home_base if shared else '', comment, '' if shared else 'owner') if c]
-    matched_name = None
-    for cand in specific:
-        if cand in installs and isinstance(installs[cand], dict):
-            matched_name = cand
-            break
-    if matched_name is None:
-        for name, entry in installs.items():
-            if isinstance(entry, dict) and any(cand in (entry.get('keys') or []) for cand in specific):
-                matched_name = name
-                break
-    install_id = matched_name or key_id or (home_base if shared else 'owner')
-    fallback = data.get('default') if isinstance(data.get('default'), dict) else (installs.get('default') if isinstance(installs.get('default'), dict) else (installs.get('*') if isinstance(installs.get('*'), dict) else {}))
+    shared_ids = [os.path.basename(path) for path in re.findall(r'--home (\\S+?)"', open(keys_path).read())] if os.path.isfile(keys_path) else []
+    pooled = max(1, len([one for one in set(shared_ids) if one not in named]))
+    me = os.path.basename(os.path.normpath(home)) if shared else 'owner'
     def share_of(inst, kind):
-        entry = installs.get(inst)
-        if not isinstance(entry, dict):
-            entry = fallback
-        return max(0, int(entry.get(kind, 0)))
-    return install_id, totals, share_of
+        if inst == 'owner' or inst in named:
+            return max(0, int(((data.get('owner') if inst == 'owner' else named[inst]) or {}).get(kind, 0)))
+        return max(0, int((data.get('shared') or {}).get(kind, 0))) // pooled
+    return me, totals, share_of
 def _read_locked_json(path):
     try:
         fd = os.open(path, os.O_RDWR)
@@ -269,8 +239,7 @@ def acquire_shares(needs):
                     else:
                         can_admit = False
                         if my_run < my_share:
-                            over = [e for e in entries if e['install'] != me and run_by.get(e['install'], 0) > share_of(e['install'], kind)]
-                            over.sort(key=lambda e: (0 if e.get('borrowed') else 1))
+                            over = [e for e in entries if e.get('borrowed') and e['install'] != me and run_by.get(e['install'], 0) > share_of(e['install'], kind)]
                             if over and (kind, over[0]['path']) not in signaled:
                                 signaled.add((kind, over[0]['path']))
                                 try:
@@ -841,7 +810,8 @@ case "$SSH_ORIGINAL_COMMAND" in
     echo "user $(id -u) $(id -Gn)"
     echo "compose $(docker compose version --short 2>/dev/null)"
 ${hostProbeScript.split('\n').map(line => `    ${line}`).join('\n')}
-    if [ -f "$HOME/.graphyard/shares.json" ]; then run_verbs "$@"; fi
+    case "$(id -un)@$(uname -n | cut -d. -f1)" in gy-compute@${Object.keys(shippedShares).join('|gy-compute@')}) run_verbs "$@" ;; esac
+    [ ! -f "$HOME/.graphyard/shares.json" ] || run_verbs "$@"
     ;;
   receive-pack\\ *|receive-image\\ *|prepare-run\\ *|run-shard\\ *|run-check\\ *|fetch-records\\ *|clean\\ *|run-session\\ *|update-shim\\ *|share|unshare)
     # The verbs that take arguments, validated and run in Python.
