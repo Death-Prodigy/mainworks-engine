@@ -11,6 +11,29 @@ import { gitRepo } from './helpers/git-repo.js';
 import { sessionBoot } from '../src/remote-session.js';
 import { startLoginHomeServer, createLoginHomeClient, ensureLoginHomeTokenFile, withBorrowedLogin } from '../src/login-home.js';
 
+test('integration:login-home-rework-resumes-conversation — a custom one-shot contract does not retain worker transcripts', async () => {
+  const dir = await temporaryDirectory('login-home-one-shot');
+  try {
+    let words: string[] = [];
+    const started = await startHeadlessWorker({
+      name: 'worker', work: 'GY-9904', subject: 'one shot', epoch: 1,
+      principal: 'worker', account: 'claude-a', kind: 'claude', args: [], environment: {},
+      contract: { args: [], headlessArgs: ['--print', '{request}'] },
+      directory: dir, root: dir, prompt: 'perform one task', supervisor: [],
+      timeoutMs: 30_000, startupMs: 30_000,
+      loginHome: { url: 'http://host-a:1234', host: 'host-a', tokenFile: join(dir, 'token'),
+        account: 'claude-a', home: '/host-a-only/login', sessionId: 'one-shot', holder: 'host-b',
+        cliPath: resolve('bin/graphyard.mjs') },
+      exec: async (_command, args) => { words = args; return ''; },
+    });
+    assert.equal(started.ended?.ok, true);
+    assert.ok(words.includes('login-home'), 'one-shot sessions still borrow the account login');
+    assert.equal(words.includes('--conversation'), false, 'a contract with no continue form must not retain transcripts');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 for (const [kind, variable, state] of [
   ['claude', 'CLAUDE_CONFIG_DIR', 'projects/work/conversation-1.jsonl'],
   ['codex', 'CODEX_HOME', 'sessions/2026/11/28/conversation-1.jsonl'],
@@ -63,7 +86,13 @@ if (process.argv.includes('--resume') || process.argv.includes('resume') || proc
         exec: async (command, args, options) => {
           try {
             assert.ok(args.includes('login-home'), 'resume carries the borrowing wrapper');
-            return (await promisify(execFile)(command, args, { cwd: options.cwd, env: options.env })).stdout;
+            // The borrowing CLI is a real process; name the fixture explicitly so an installed
+            // runtime on the test host can never receive this request.
+            const runtime = args.indexOf('--') + 1;
+            assert.equal(args[runtime], kind);
+            const fixtureArgs = [...args];
+            fixtureArgs.splice(runtime, 1, process.execPath, join(bin, kind!));
+            return (await promisify(execFile)(command, fixtureArgs, { cwd: options.cwd, env: options.env, timeout: 20_000 })).stdout;
           } catch (error) { executionError = error; throw error; }
         },
       });
