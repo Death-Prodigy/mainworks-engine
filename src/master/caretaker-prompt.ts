@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
  */
 
 /** What the caretaker reads; none of these changes anything. */
-export const caretakerReads = ['status', 'list', 'diagnose', 'paths', 'caretaker registry', 'caretaker registry account probe'] as const;
+export const caretakerReads = ['status', 'list', 'diagnose', 'caretaker registry', 'caretaker registry account probe'] as const;
 
 /** A dispatch or loop restart the caretaker asks for; the loop serves it, with its own identity, when the run ends. */
 export type CaretakerRequest = { command: 'restart'; reason: string } | { command: 'dispatch'; key: string; profile: string };
@@ -32,7 +32,6 @@ export function caretakerPrompt(cli: string) {
     'You are this install\'s caretaker. You keep the factory healthy; the master builds. Work through the checklist once, then report and stop.',
     '',
     `Read with: ${caretakerReads.map(run).join(' · ')}.`,
-    `For this install's real config directory, credentials, deploy env, units, CLI release, checkout and inbox, run ${run('paths')} instead of guessing paths.`,
     '',
     'Checklist:',
     ...caretakerChecks.map((check, index) => `(${index + 1}) ${index === 0 ? check.replace('caretaker registry account probe NAME', run('caretaker registry account probe NAME')) : check}`),

@@ -30,7 +30,7 @@ const runPaths = (args: string[], options: { cwd: string; home: string }) =>
     .then(result => ({ code: 0, stdout: result.stdout, stderr: result.stderr }),
       (error: any) => ({ code: Number(error.code ?? 1), stdout: String(error.stdout ?? ''), stderr: String(error.stderr ?? '') }));
 
-test('integration:paths-prints-real-install-paths — prints every real path for a ~/.config/mainworks install and a ~/.config/graphyard install, and guides and caretaker point to it', async () => {
+test('integration:paths-prints-real-install-paths — prints every real path for a ~/.config/mainworks install and a ~/.config/graphyard install, guides point to it, and handles scratch HOME from a checkout', async () => {
   const base = await temporaryDirectory('paths-real-install');
   const home = join(base, 'home');
   const outside = join(base, 'outside');
@@ -145,10 +145,76 @@ test('integration:paths-prints-real-install-paths — prints every real path for
     legacyRelease, legacyCheckout, join(legacyCheckout, '.graphyard', 'master-inbox'),
   ]) assert.ok(legacyText.stdout.includes(expected), `legacy text output includes ${expected}:\n${legacyText.stdout}`);
 
-  // Install guides and caretaker advice point to `mainworks paths`.
+  // Install guides point to `mainworks paths`, and the confined caretaker prompt does not send it there.
   assert.match(guideText('infra'), /mainworks paths/, 'guide infra points to mainworks paths');
   assert.match(guideText('setup'), /mainworks paths/, 'guide setup points to mainworks paths');
   assert.match(guideText('lead'), /mainworks paths/, 'guide lead points to mainworks paths');
   assert.match(readFileSync(join(repository, 'docs', 'shared-server.md'), 'utf8'), /mainworks paths/, 'shared-server guide points to mainworks paths');
-  assert.match(caretakerPrompt('mainworks'), /mainworks paths/, 'caretaker advice points to mainworks paths');
+  assert.doesNotMatch(caretakerPrompt('mainworks'), /\bpaths\b/, 'caretaker prompt does not send confined caretaker to paths');
+
+  // Scratch HOME (as in a confined session where operator config home is masked):
+  // 1) Inside a checkout with master.json and units.json, `paths` answers from the checkout instead of falsely claiming no install exists.
+  const scratchHome = join(base, 'scratch-home');
+  await mkdir(scratchHome, { recursive: true });
+  const confinedCheckout = await runPaths(['--json'], { cwd: freshCheckout, home: scratchHome });
+  assert.equal(confinedCheckout.code, 0, `paths from checkout with scratch HOME failed: ${confinedCheckout.stderr}`);
+  assert.deepEqual(JSON.parse(confinedCheckout.stdout), {
+    install: freshInstall,
+    configDir: freshConfig,
+    credentialsFile: freshCred,
+    deployEnvFile: freshDeployEnv,
+    loopUnit: `mainworks-master-${freshInstall}.service`,
+    deployUnit: `mainworks-deploy-${freshInstall}.service`,
+    cliRelease: freshRelease,
+    checkout: freshCheckout,
+    inbox: join(freshCheckout, '.mainworks', 'master-inbox'),
+  });
+
+  // 2) Inside a checkout whose config dir itself is hidden (e.g. tmpfs-masked), deployEnvFile is null and master.json/units.json still answer.
+  const maskedCheckout = join(base, 'masked-checkout');
+  const maskedConfig = join(base, 'nonexistent-config', 'acme-masked');
+  const maskedCred = join(maskedConfig, 'tokens', 'acme-masked-master.token');
+  await mkdir(join(maskedCheckout, '.mainworks'), { recursive: true });
+  await writeFile(join(maskedCheckout, '.mainworks', 'master.json'), JSON.stringify({
+    version: 1, repository: 'acme/masked', url: 'http://127.0.0.1:4312', credentialFile: maskedCred, cliPath: join(freshRelease, 'bin', 'graphyard.mjs'),
+  }, null, 2), { mode: 0o600 });
+  await writeFile(join(maskedCheckout, '.mainworks', 'units.json'), JSON.stringify({
+    version: 1, slug: 'acme-masked', master: 'mainworks-master-acme-masked.service', alias: false,
+  }, null, 2));
+  const maskedJson = await runPaths(['--json'], { cwd: maskedCheckout, home: scratchHome });
+  assert.equal(maskedJson.code, 0, `paths from masked checkout with scratch HOME failed: ${maskedJson.stderr}`);
+  assert.deepEqual(JSON.parse(maskedJson.stdout), {
+    install: 'acme-masked',
+    configDir: maskedConfig,
+    credentialsFile: maskedCred,
+    deployEnvFile: null,
+    loopUnit: 'mainworks-master-acme-masked.service',
+    deployUnit: 'mainworks-deploy-acme-masked.service',
+    cliRelease: join(freshRelease, 'bin', 'graphyard.mjs'),
+    checkout: maskedCheckout,
+    inbox: join(maskedCheckout, '.mainworks', 'master-inbox'),
+  });
+
+  // 3) Inside a checkout with no master.json or units.json and a scratch HOME, `paths` says the install record is hidden rather than "No install found".
+  const bareWorktree = join(base, 'bare-worktree');
+  await mkdir(join(bareWorktree, '.git'), { recursive: true });
+  await exec('git', ['init', '-q'], { cwd: bareWorktree });
+  const hiddenResult = await runPaths([], { cwd: bareWorktree, home: scratchHome });
+  assert.notEqual(hiddenResult.code, 0, 'paths in bare checkout with scratch HOME exits non-zero');
+  assert.match(hiddenResult.stderr, /install record is hidden from this session/i, `expected hidden-session message, got: ${hiddenResult.stderr}`);
+  assert.doesNotMatch(hiddenResult.stderr, /No install found/i, `must not falsely say No install found: ${hiddenResult.stderr}`);
+
+  // 4) A bare install with only install.json and no unit files prints null (none) for units instead of inventing one.
+  const bareInstall = 'acme-bare';
+  const bareConfig = join(home, '.config', 'mainworks', bareInstall);
+  await mkdir(bareConfig, { recursive: true, mode: 0o700 });
+  await writeFile(join(bareConfig, 'install.json'), JSON.stringify({
+    version: 1, installId: bareInstall, repository: 'acme/bare', provider: 'compose', baseBranch: 'main',
+    principals: [], createdAt: at, updatedAt: at,
+  }, null, 2), { mode: 0o600 });
+  const bareJson = await runPaths(['--install', bareInstall, '--json'], { cwd: outside, home });
+  assert.equal(bareJson.code, 0, `bare install paths failed: ${bareJson.stderr}`);
+  const bareParsed = JSON.parse(bareJson.stdout);
+  assert.equal(bareParsed.loopUnit, null, 'bare install prints null loopUnit when no unit exists');
+  assert.equal(bareParsed.deployUnit, null, 'bare install prints null deployUnit when no unit exists');
 });

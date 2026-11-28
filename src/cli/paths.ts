@@ -5,9 +5,7 @@ export const pathsCommands = defineCommands([{
   name: 'paths',
   help: [
     '  paths [--install NAME] [--json]',
-    '                                Print the real config directory, credentials file, deploy env file,',
-    '                                loop and deploy unit names, pinned CLI release, checkout and inbox',
-    '                                for an install, each read from where the code uses it',
+    '                                Print where an install keeps its files and units',
   ],
   readsConnection: () => false,
   async run(context) {
