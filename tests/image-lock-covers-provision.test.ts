@@ -14,13 +14,21 @@ import { deployPorts } from './helpers/deploy-ports.js';
 // GY-3718: an install whose release image already exists provisions without building, and old-image
 // removal by any install on the host waits for the image lock another install's provisioning holds.
 
-/** One Docker host: a build takes a while and fails as BuildKit does when an image is removed during it. */
+/** One Docker host: a build can be held open and fails as BuildKit does when an image is removed during it. */
 function dockerHost(tags: string[]) {
   const images = new Set(tags), builds: string[] = [], events: string[] = [];
-  let building = 0, removedDuringBuild = false;
+  let building = 0, removedDuringBuild = false, holdTag: string | null = null, hold: (() => Promise<void>) | null = null;
+  const pauseBuild = (tag: string) => {
+    let entered!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    holdTag = tag;
+    hold = () => { holdTag = null; hold = null; entered(); return gate; };
+    return { started, release };
+  };
   const build = async (tag: string) => {
     building++; builds.push(tag); events.push(`build ${tag}`);
-    await delay(300);
+    if (hold && tag === holdTag) await hold();
     building--;
     if (removedDuringBuild) { removedDuringBuild = false; throw new Error(`docker build ${tag}: failed to solve: lease does not exist: not found`); }
     images.add(tag); events.push(`built ${tag}`);
@@ -40,7 +48,7 @@ function dockerHost(tags: string[]) {
     if (program === 'docker' && args[0] === 'image' && args[1] === 'rm') { if (building) removedDuringBuild = true; images.delete(args[2]!); events.push(`rm ${args[2]}`); }
     return '';
   };
-  return { transport, run, images, builds, events };
+  return { transport, run, images, builds, events, pauseBuild };
 }
 
 /** An install on that host: a restart that provisions the commit's image and serves it, and a prune of old images. */
@@ -78,7 +86,6 @@ test('integration:image-lock-covers-provision — a deploy whose image exists pr
     // Ours deploys the same commit while Huck's watch removes old images: no build, no rollback.
     const mainworks = await install(host, 'mainworks', from, to);
     const deploying = mainworks.deploy();
-    await delay(50);
     await pruneImages(host.run, [to], () => {});
     assert.equal(await deploying, 'deployed', mainworks.log.join('\n'));
     assert.deepEqual(host.builds, built, 'provisioning an existing image builds nothing');
@@ -89,10 +96,14 @@ test('integration:image-lock-covers-provision — a deploy whose image exists pr
     host.images.add(local(old));
     process.env.GRAPHYARD_BUILD_REVISION = other;
     const third = await install(host, 'third', to, other);
+    const gate = host.pauseBuild(local(other));
     const building = third.deploy();
-    await delay(50);
+    await gate.started;
     assert.ok(existsSync(join(locks, 'graphyard-local-images.lock')), 'the build holds the image lock in the test\'s own lock directory');
-    await pruneImages(host.run, [to, other], () => {});
+    const pruning = pruneImages(host.run, [to, other], () => {});
+    await delay(20);
+    gate.release();
+    await pruning;
     assert.equal(await building, 'deployed', third.log.join('\n'));
     assert.equal(host.builds.filter(tag => tag === local(other)).length, 1, 'one build of the new commit image');
     const events = host.events.slice(host.events.indexOf(`build ${local(other)}`));
