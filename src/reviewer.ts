@@ -36,7 +36,7 @@ import { runtimeSandboxes, sessionWritablePaths, verifyWorkerSandbox, type Sandb
 import { withVerificationPath } from './master/verification-slots.js';
 import { findingLocation } from './review-cap.js';
 import { postReview, verdictStateOf, writeReviewBinding } from './review-post.js';
-import { defaultHeadlessExec, jsonAnswer, startHeadlessSession, type HeadlessAdopter, type HeadlessExec } from './headless-session.js';
+import { defaultHeadlessExec, jsonAnswer, liveSessionHosts, startHeadlessSession, type HeadlessAdopter, type HeadlessExec } from './headless-session.js';
 import { liveRun } from './runner/registry.js';
 import { lostRunReason } from './producer.js';
 import { liveSessions, type AgentRegistry } from './model/registry.js';
@@ -60,6 +60,8 @@ import { runEnvironment } from './runner/pi.js';
 import { browserInstallCommand, browserToolName, provisionBrowserTool } from './browser-tool.js';
 import { endRegistrySessionById } from './master/registry-slot.js';
 import { stateDirectory } from './install/layout.js';
+import { remoteSessionHost } from './remote-session.js';
+import { freePort } from './serve-app.js';
 
 const sha40 = z.string().regex(/^[0-9a-f]{40}$/i);
 /** The most BLOCKING lines of a post-merge verdict that are each filed as their own follow-up item (GY-1525 AC-4). */
@@ -498,6 +500,21 @@ export function failedStepTail(error: unknown, elapsedMs: number, lines = 40): s
   return `${how}; review timeout fired: ${timedOut ? 'yes' : 'no'}; elapsed ${Math.round(elapsedMs / 1000)} s\n${output.slice(-lines).join('\n') || 'no output'}`;
 }
 /** GY-3331: the head's own e2e.serve declaration, read from the graphyard.json its commit holds; null when the head declares none (or its policy does not parse). */
+/**
+ * GY-4131: the words that build and serve the head in the review's checkout on the port given, wait for its address to answer,
+ * and then run the runtime; its output goes to standard error, so standard output stays the runtime's answer.
+ */
+export function serveStarter(serve: E2eServe, url: string, port: string, build: string[] | null): string[] {
+  const wait = `const [url, seconds] = process.argv.slice(1), end = Date.now() + Number(seconds) * 1000;
+(async () => { for (;;) { if (await fetch(url).then(response => response.ok, () => false)) return; if (Date.now() > end) { console.error('the serve command did not answer ' + url + ' within ' + seconds + 's'); process.exit(1); } await new Promise(done => setTimeout(done, 200)); } })();`;
+  const quote = (word: string) => `'${word.replace(/'/g, "'\\''")}'`;
+  return ['sh', '-c', `command=$0 url=$1 seconds=$2; shift 2
+${build ? `${build.map(quote).join(' ')} >&2 || exit 1
+` : ''}(PORT=${port} MAINWORKS_SERVE_PORT=${port} GRAPHYARD_E2E_SERVE_PORT=${port} exec sh -c "$command" </dev/null >&2) & served=$!
+node -e ${quote(wait)} "$url" "$seconds" >&2 || { kill $served 2>/dev/null; exit 1; }
+"$@"; status=$?; kill $served 2>/dev/null; exit $status`, serve.command, url, String(serve.readySeconds)];
+}
+
 export async function headServeDeclaration(root: string, sha: string, run: ChildRun = defaultChildRun): Promise<E2eServe | null> {
   let text: string;
   try { text = String(await run('git', ['-C', root, 'show', `${sha}:graphyard.json`])); }
@@ -879,6 +896,8 @@ export async function launchReview(root: string, work: Work, profileName: string
   headless?: HeadlessExec | null;
   /** GY-3748: `master review GY-N PROFILE` replaces a pending reviewer session that is not live instead of refusing. */
   replaceDead?: boolean;
+  /** GY-4131: the ready, cool added host with session room the review runs on, or null for this machine; builders' placement by default. */
+  sessionHost?: (kind: string) => Promise<string | null>;
 } = {}) {
   dependencies = { ...dependencies, coordinatorRoot: sessionCoordinatorRoot(root, dependencies) };
   const now = dependencies.now ?? (() => new Date());
@@ -1055,6 +1074,8 @@ export async function launchReview(root: string, work: Work, profileName: string
       let answered: Promise<Awaited<ReturnType<typeof postReview>>> | null = null, headlessContext: HeadlessReviewContext | null = null;
       /** GY-3331 / GY-3662: the head itself, served detached for a product review until its session ends. */
       let serving: { url: string; directory: string; close: () => Promise<void> } | null = null, noApp = false;
+      /** GY-4131: the head served on the build machine the review runs on: its address there and the words that start it before the runtime. */
+      let remoteServe: { url: string; prefix: string[] } | null = null;
       /** The session the run is on: a headless run moves off a logged-out account (GY-3218). */
       const on = { current: selected };
       try {
@@ -1063,6 +1084,10 @@ export async function launchReview(root: string, work: Work, profileName: string
         const harness = await prepareSessionHarness(root, config, { role: 'reviewer', kind: launch.kind, profile: profile.name, pr: binding.pr, checkout: checkout.worktree });
         await verifySessionSandbox('reviewer', { ...launch, args: [...launch.args, ...harness.args] }, checkout.directory, writable, dependencies.sandbox, true, credentialMask, dependencies.coordinatorRoot);
         const own = withVerificationPath(harness.environment, launch.environment);
+        // GY-4131: a ready, cool build machine with session room takes the review before this machine, as it takes builders.
+        // The session runs there in a detached checkout of the exact head, which the host's container mounts at the same path.
+        const host = await (dependencies.sessionHost ?? (kind => remoteSessionHost(kind, () => liveSessionHosts(root))))(launch.kind!).catch(() => null);
+        if (host) await (dependencies.run ?? defaultChildRun)('git', ['-C', root, 'worktree', 'add', '--detach', checkout.worktree, binding.sha]);
         // GY-3331: a product review's session gets the connection a worker's gets — the control
         // plane's address and the CLI it runs — and a browser tool on its PATH. The preflight
         // checks the three before anything starts; a launch that cannot give them records the
@@ -1089,7 +1114,14 @@ export async function launchReview(root: string, work: Work, profileName: string
             const report = await servingReport(root, config.repository, config.baseBranch, args => Promise.resolve((dependencies.run ?? defaultChildRun)('git', ['-C', root, ...args])).then(String)).catch(() => null);
             if (!report?.serve?.url) {
               const declared = await headServeDeclaration(root, binding.sha, dependencies.run);
-              if (declared) {
+              if (declared && host) {
+                // GY-4131: on a build machine the head is built and served inside the review's own container, where its reviewer reaches it.
+                const port = String(await freePort()), target = new URL(declared.url);
+                target.port = port;
+                const manager = packageManager(checkout.worktree), build = buildArgv(manager, null);
+                const scripts = await readFile(join(checkout.worktree, 'package.json'), 'utf8').then(text => JSON.parse(text)?.scripts, () => undefined);
+                remoteServe = { url: target.origin, prefix: serveStarter(declared, target.href, port, build && (scripts?.build || (manager.name === 'pnpm' && manager.workspace)) ? build : null) };
+              } else if (declared) {
                 // The head's serve command runs from a worktree of the exact head, in the checkout
                 // this launch already allocated for the session.
                 const git = dependencies.run ?? defaultChildRun;
@@ -1130,10 +1162,11 @@ export async function launchReview(root: string, work: Work, profileName: string
           GH_CONFIG_DIR: sessionDirectory, GRAPHYARD_REVIEW: `${binding.key}@${binding.sha}`, GRAPHYARD_URL: config.url,
           ...(serving ? { serve: serving.directory } : {}) };
         // GY-3590: a sandboxed runtime keeps its own /tmp and home; its screenshots go in the checkout directory it may write, which this launcher reads.
-        if (product) await mkdir(headlessContext.screenshots = join(checkout.directory, 'screenshots'), { recursive: true });
+        // GY-4131: on a build machine they go in its checkout, whose files come back here as its session runs.
+        if (product) await mkdir(headlessContext.screenshots = host ? join(checkout.worktree, '.mainworks-screenshots') : join(checkout.directory, 'screenshots'), { recursive: true });
         const memory = await readProjectMemory(root).catch(() => null);
         const maps = await (dependencies.verificationMaps ?? readVerificationMaps)(root, config.baseBranch).catch(() => []);
-        const request = (answer?: string) => reviewPrompt(config, binding, checkout, undefined, reservation.record.reviewInputs!.criteria, reservation.record.reviewRound, work.observation?.candidate.sha === binding.sha ? work.observation.files : null, null, memory, { maps, paths: [...new Set([work.description, ...work.criteria.map(criterion => criterion.text)].flatMap(namedPaths))] }, { head: binding.sha, baseTip: binding.baseSha, ...(postMerge ? { postMerge: { mergeSha: postMerge.mergeSha } } : {}), ...(changedAssertions.length ? { changedAssertions } : {}), ...(product ? { product: true, trialEvidence: productTrialEvidence(work, binding.sha), ...(work.preview?.state === 'running' ? { previewUrl: `${config.url}${work.preview.path}/` } : {}), ...(serving ? { servedUrl: serving.url } : {}), ...(noApp ? { noApp: true } : {}) } : {}), ...(answer ? { answer } : {}) }, reservation.record.reviewInputs?.scenarioRequirements);
+        const request = (answer?: string) => reviewPrompt(config, binding, checkout, undefined, reservation.record.reviewInputs!.criteria, reservation.record.reviewRound, work.observation?.candidate.sha === binding.sha ? work.observation.files : null, null, memory, { maps, paths: [...new Set([work.description, ...work.criteria.map(criterion => criterion.text)].flatMap(namedPaths))] }, { head: binding.sha, baseTip: binding.baseSha, ...(postMerge ? { postMerge: { mergeSha: postMerge.mergeSha } } : {}), ...(changedAssertions.length ? { changedAssertions } : {}), ...(product ? { product: true, trialEvidence: productTrialEvidence(work, binding.sha), ...(work.preview?.state === 'running' ? { previewUrl: `${config.url}${work.preview.path}/` } : {}), ...(serving ? { servedUrl: serving.url } : remoteServe ? { servedUrl: remoteServe.url } : {}), ...(noApp ? { noApp: true } : {}) } : {}), ...(answer ? { answer } : {}) }, reservation.record.reviewInputs?.scenarioRequirements);
         {
           // GY-3218: a run whose agent says its account is not logged in holds it and runs on the role's next account, under this same launch.
           const moveAccount = moveOffLoggedOutAccount(config, profile, work.key, on, dependencies.probe, async next => {
@@ -1143,8 +1176,9 @@ export async function launchReview(root: string, work: Work, profileName: string
               credentialMask: credentialMaskFor(config, { credentialFile: null, runtimeHomes: runtimeLoginHomes(moved.environment, moved.contract?.homeVariable, moved.kind) }) };
           });
           // One child, its request carrying the exact diff; its JSON answer goes through review post's own path under this launch's token.
-          ({ settled: answered } = await startHeadlessSession({ name: agentName, work: binding.key, subject: id, kind: launch.kind!, account: on.current.account?.name ?? profileAccount(profile.name), args: [...launch.args, ...harness.args], environment: own, directory: checkout.directory,
+          ({ settled: answered } = await startHeadlessSession({ name: agentName, work: binding.key, subject: id, kind: launch.kind!, account: on.current.account?.name ?? profileAccount(profile.name), args: [...launch.args, ...harness.args], environment: own, directory: host ? checkout.worktree : checkout.directory,
             contract: launch.contract, coordinatorRoot: dependencies.coordinatorRoot, credentialMask, role: harness.role, exec: headless, moveAccount,
+            ...(host ? { remote: { host, cli: config.cliPath ?? launcherPath } } : {}), ...(remoteServe ? { prefix: remoteServe.prefix } : {}),
             onRun: async run => {
               headlessContext!.kind = run.kind;
               await updateReviewLedger(root, ledger => { const record = ledger.reviews.find(entry => entry.id === id); if (record) { record.headless = run; record.session = registrySessionOf(on.current); if (on.current.account?.name) record.account = on.current.account.name; } });

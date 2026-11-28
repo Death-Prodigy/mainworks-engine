@@ -55,7 +55,7 @@ import { formatAge } from '../model/duration.js';
 import { loadProjectDelivery, parseProjectDelivery } from '../model-boundary/project-applications.js';
 import { backedOffProfiles, readDispatchCursor, type DispatchCursor } from '../dispatch/cursor.js';
 import { liveReviewRequest } from '../model/dispatch.js';
-import { remoteWorkerRuns, runningWorkerPlaces } from '../headless-session.js';
+import { remoteWorkerRuns, runningReviewPlaces, runningWorkerPlaces } from '../headless-session.js';
 import { readHosts, sessionCooldown } from '../hosts.js';
 import { builderSessionCounts } from '../remote-session.js';
 import { readReviewLedger, staleReviewReason, type ReviewRecord } from '../reviewer.js';
@@ -419,6 +419,8 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     remoteSessions: remoteWorkerRuns(root).slice(0, 10),
     // GY-4004: builder sessions running on each host open to sessions, of its room, and on this machine; GY-4062: why one opened to sessions takes none, as the loop last read it.
     builderSessions: builderSessionCounts(runningWorkerPlaces(root), await Promise.all((await readHosts().catch(() => [])).map(async host => ({ ...host, sessionCooldown: await sessionCooldown(host.target), takesNone: state?.hosts.find(reading => reading.host === host.target)?.takesNone })))),
+    // GY-4131: each review running now and where: its build machine, or null on this machine.
+    reviewSessions: runningReviewPlaces(root),
     freeWorkers: health.filter(entry => entry.healthy).map(entry => entry.profile.name),
   };
 }

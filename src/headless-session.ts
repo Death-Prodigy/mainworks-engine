@@ -30,6 +30,8 @@ import { freePort } from './serve-app.js';
 import { runtimeReport, runtimeSessionId } from './model/token-costs.js';
 import { noteRunUsage } from './usage-capture.js';
 import { stateDirectory } from './install/layout.js';
+import { runtimeLoginHomes } from './master/profiles.js';
+import { remoteRuntimes } from './remote-session.js';
 
 /**
  * One child run: the confined command line, its directory and environment in; its standard output
@@ -178,6 +180,10 @@ export interface HeadlessSession<T> {
   moveAccount?: (reason: string, cause?: 'login' | 'limit' | 'configuration') => Promise<HeadlessAccountLaunch>;
   /** Persist the stable run and actual runtime beside the request's verdict. */
   onRun?: (run: { id: string; kind: string; reason?: string }) => Promise<void>;
+  /** GY-4131: the added host the run goes to, as a builder's does (`mainworks host session`), and this machine's CLI that runs it; the run starts here when the host cannot. */
+  remote?: { host: string; cli: string };
+  /** GY-4131: words run before the runtime's own, on the host or here: a product review's serve starter. */
+  prefix?: string[];
 }
 /** What the account a headless run is on decides of its launch. */
 export type HeadlessAccountLaunch = Pick<HeadlessSession<unknown>, 'kind' | 'account' | 'args' | 'environment' | 'contract' | 'credentialMask' | 'role'>;
@@ -227,7 +233,7 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
   const controller = new AbortController(), detached = new AbortController(), startedAt = new Date().toISOString();
   const id = randomUUID(), runDirectory = resolve(headlessRunsDirectory(input.root), id);
   mkdirSync(runDirectory, { recursive: true, mode: 0o700 });
-  const persist = () => writeFileSync(join(runDirectory, sessionFile), JSON.stringify({ id, name: input.name, work: input.work, subject: input.subject, kind: launch.kind, account: launch.account, route: input.route, context: input.context, startedAt } satisfies HeadlessSessionRecord), { mode: 0o600 });
+  const persist = (host?: string) => writeFileSync(join(runDirectory, sessionFile), JSON.stringify({ id, name: input.name, work: input.work, subject: input.subject, kind: launch.kind, account: launch.account, route: input.route, context: input.context, startedAt, ...(host ? { host } : {}) } satisfies HeadlessSessionRecord), { mode: 0o600 });
   persist();
   let settled!: Promise<T>;
   registerRun({ name: input.name, role: 'reviewer', work: input.work, subject: input.subject, agent: input.kind, run: {
@@ -249,11 +255,15 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
       const env = runEnvironment(process.env, launch.environment);
       const stdin = headlessPromptInput(launch.kind, prompt, launch.contract);
       const promptFile = writePromptFile(launch.kind, prompt, runDirectory, launch.contract);
-      const argv = [...launch.wrapper, ...await headlessArgv({ ...launch, promptFile }, prompt, env)];
+      const prefix = input.prefix ?? [];
+      const localArgv = [...launch.wrapper, ...prefix, ...await headlessArgv({ ...launch, promptFile }, prompt, env)];
+      // GY-4131: on a ready host with room, as a builder runs (remote-session.ts); a prompt on stdin or in a file here keeps it on this machine.
+      const host = input.remote && stdin === undefined && !promptFile && remoteRuntimes.includes(launch.kind) ? input.remote.host : undefined;
+      const argv = host ? [...remoteSessionWords(host, input.remote!.cli, launch, localArgv, join(runDirectory, sessionFile)), ...prefix, ...await headlessArgv({ ...launch, remote: true }, prompt, env)] : localArgv;
       const active = liveRun(input.name);
       if (active) active.agent = launch.kind;
       await input.onRun?.({ id, kind: launch.kind, ...(refused ? { reason: refused } : {}) });
-      persist();
+      persist(host);
       let output: string | null = null;
       let startup: NodeJS.Timeout | undefined;
       try {
@@ -290,13 +300,24 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
   return { settled };
 }
 
+/**
+ * GY-3405, GY-4131: the `mainworks host session` words that run a session on an added host: its login homes handed over in memory,
+ * its environment by name, this machine's confinement for its relayed calls, and the local command it starts instead when the host cannot.
+ */
+export function remoteSessionWords(host: string, cli: string, launch: Pick<HeadlessAccountLaunch, 'kind' | 'environment' | 'contract'> & { wrapper: readonly string[] }, localArgv: string[], record: string): string[] {
+  const forwarded = Object.keys(launch.environment).filter(name => !['GRAPHYARD_TOKEN_FILE', 'GRAPHYARD_TOKEN', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'PATH'].includes(name));
+  return [process.execPath, cli, 'host', 'session', host, ...runtimeLoginHomes(launch.environment, launch.contract?.homeVariable, launch.kind).flatMap(home => ['--home', home]),
+    ...forwarded.flatMap(name => ['--env', name]), '--cli', cli, ...(launch.wrapper.length ? ['--confine', JSON.stringify(launch.wrapper)] : []), '--local', JSON.stringify(localArgv), '--record', record, '--'];
+}
+
 // ---- Adoption after a loop restart (GY-3113) -------------------------------------------------------
 
 export const headlessRunsDirectory = (root: string) => resolve(stateDirectory(root), 'headless-runs');
 const sessionFile = 'session.json';
 export type HeadlessRoute = 'review';
 const sessionRecordSchema = z.object({ id: z.string().optional(), name: z.string().min(1).max(200), work: z.string().min(1).max(200), subject: z.string().min(1).max(200), kind: z.string().min(1).max(40),
-  account: z.string().max(200).nullable().optional(), route: z.enum(['review']), context: z.record(z.string(), z.string()), startedAt: z.string().max(40) });
+  account: z.string().max(200).nullable().optional(), route: z.enum(['review']), context: z.record(z.string(), z.string()), startedAt: z.string().max(40),
+  /** GY-4131: the added host the run's session runs on; absent on this machine. */ host: z.string().max(300).optional() });
 export type HeadlessSessionRecord = z.infer<typeof sessionRecordSchema>;
 /**
  * How a restarted loop finishes a route's run: posts what it printed (a throw refuses it) and then
@@ -472,6 +493,19 @@ export function runningWorkerPlaces(root: string): (string | null)[] {
 }
 /** The added host of each worker run still running, one entry per run. */
 export const liveWorkerHosts = (root: string) => remoteWorkerRuns(root).filter(run => run.running).map(run => run.host);
+/** GY-4131: each review run still running: its item and where it runs, its added host or null on this machine. */
+export function runningReviewPlaces(root: string): { work: string; host: string | null }[] {
+  let names: string[];
+  try { names = readdirSync(headlessRunsDirectory(root)); } catch { return []; }
+  return names.flatMap(name => {
+    const directory = join(headlessRunsDirectory(root), name), meta = readRunMeta(directory);
+    let record: HeadlessSessionRecord;
+    try { record = sessionRecordSchema.parse(JSON.parse(readFileSync(join(directory, sessionFile), 'utf8'))); } catch { return []; }
+    return meta && readText(runFiles(directory).exit) === null && runAlive(meta) ? [{ work: record.work, host: record.host ?? null }] : [];
+  });
+}
+/** GY-4131: the added host of each builder and review session running now, one entry per session: what a host's session room counts. */
+export const liveSessionHosts = (root: string) => [...liveWorkerHosts(root), ...runningReviewPlaces(root).flatMap(run => run.host ? [run.host] : [])];
 export const readWorkerRecord = (directory: string) => { try { return workerRecordSchema.parse(JSON.parse(readFileSync(join(directory, sessionFile), 'utf8'))); } catch { return null; } };
 
 /** The last of what a worker run printed, as text: what its limit notice, login refusal or crash is read from. Null for a run this installation does not hold. */
