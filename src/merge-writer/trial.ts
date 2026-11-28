@@ -31,7 +31,8 @@ import { supportsCheckImages } from '../host-shim.js';
 import { HostBusyError, HostDroppedError, readShardHosts, recordHeatFallback, rereadHotHosts, shardSshSession, type ShardSshSession, runShardsOnHosts, realFreeCores, recordRemoteShardRun, remoteShardSession, shardHosts, hostableTrialCase, trialE2eOnHosts, splitLocalOnlyTests, trialImageHasBrowser, underHeatLimit, type HostReading, type PlacedHost } from './remote-shards.js';
 import { repositoryTrialImage, trialDockerfile, TrialRepositoryImageError } from './repository-trial-image.js';
 import { addressPoolsSpent, checkServiceVariables, dockerEnvironment, previewNetworkCount, startCheckServices, tcpAcceptProbe, type CheckServices } from '../compose-preview.js';
-import { diskFloorBytes, gateTrialKey, trialFileTimeoutMs, heatWaitSeconds, TrialHeatError, trialContainerFault, trialLoad, trialShardLanes, trialStartOwner } from './trial-load.js';
+import { diskFloorBytes, gateTrialKey, trialFileTimeoutMs, heatWaitSeconds, TrialHeatError, trialContainerFault, missingImageFault, trialLoad, trialShardLanes, trialStartOwner } from './trial-load.js';
+import { ensureTrialImage } from '../install/trial-image.js';
 import { nestedSandboxDenied, trialAppArmorFix } from './trial-apparmor.js';
 import { maskSecrets } from '../redaction.js';
 import { setting } from '../setting.js';
@@ -790,6 +791,8 @@ export interface TrialRunMetrics {
   fileDurations: { file: string; durationMs: number }[];
 }
 export interface RunTrialInput {
+  /** GY-4160: provisions the trial image on this host when a step finds it missing; absent, install/trial-image.ts's. */
+  ensureTrialImage?: () => Promise<void>;
   /** The coordinator checkout whose object store holds the merge commit. */
   root: string;
   /** The managed worktree root the trial checkout is made under. */
@@ -1360,7 +1363,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     return { ok: false, out, status, signal, cause: failed.cause };
   };
   // A shard's output goes to its own `entries` while the shards run, so the log keeps shard order whichever finishes first.
-  const child = async (phase: TrialTimeoutError['phase'], command: string, args: string[], options: { env?: NodeJS.ProcessEnv; entries?: string[]; wrapper?: string[] } = {}): Promise<Ended> => {
+  const child = async (phase: TrialTimeoutError['phase'], command: string, args: string[], options: { env?: NodeJS.ProcessEnv; entries?: string[]; wrapper?: string[]; imageResent?: boolean } = {}): Promise<Ended> => {
     const entries = options.entries ?? log;
     let out: string;
     const cpuBefore = cpu.sample();
@@ -1376,6 +1379,13 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       entries.push(`$ ${command} ${args.join(' ')}\n${out}\n${ending({ status: ended.status, signal: ended.signal, cause: ended.cause })}`);
       if ((error as { timedOut?: boolean }).timedOut || now() >= deadline) throw new TrialTimeoutError(phase, Math.max(0, now() - startedAt), tail());
       // GY-3332: a container start that gave up waiting on host pressure is no verdict on the head.
+      // GY-4160: a step whose image went missing here re-provisions it and runs once more in this trial; missing again, it is a host fault, never the head's.
+      const missing = missingImageFault(out);
+      if (missing && !options.imageResent) {
+        entries.push(`[rerun] the ${phase} step found ${missing.reason}; provisioning it and running the step once more`);
+        await (input.ensureTrialImage ?? ensureTrialImage)().catch(() => {});
+        return child(phase, command, args, { ...options, imageResent: true });
+      }
       const fault = trialContainerFault(out);
       if (fault) throw new TrialHostFaultError(phase, null, fault.slice(fault.indexOf(': ') + 2));
       const denied = nestedSandboxDenied.exec(out.replace(ansiEscape, ''));

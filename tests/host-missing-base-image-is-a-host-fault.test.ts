@@ -121,6 +121,7 @@ test(`${proof} — two host fixtures, one without the base image: trial passes v
     }
     return defaultChildRun(command, args, options);
   };
+  let provisioned = 0;
   await assert.rejects(
     () => runTrial({
       root,
@@ -131,10 +132,12 @@ test(`${proof} — two host fixtures, one without the base image: trial passes v
       run: failingRun,
       secretScan: false,
       timeoutMs: 60_000,
+      ensureTrialImage: async () => { provisioned++; },
     }),
     (error: unknown) => error instanceof TrialHostFaultError && error.message.includes(baseImage),
     'local build step failing with missing-image throws TrialHostFaultError instead of failing the build/charging an attempt',
   );
+  assert.equal(provisioned, 1, 'the missing image is provisioned once and the step rerun in the same trial before it is called a host fault');
 });
 
 test(`${proof} — image and build-cache reclaim never removes the current trial base image or warm images named by running or queued trials`, async () => {
