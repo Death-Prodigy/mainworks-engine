@@ -4,7 +4,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterReads, mergeWriterSummary } from '../src/daemon/cycle-merge-writer.js';
+import { emptyMergeWriterState } from '../src/daemon/merge-writer-state.js';
 import { mergeOne, mergeRecordKinds, pushPassedTrial, type MergeRecordEvent, type MergeTrialInput } from '../src/merge-writer/executor.js';
 import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import { riskOf } from '../src/model-boundary/risk-class.js';
@@ -91,6 +92,7 @@ test('integration:passing-trial-lands-after-base-moves — a passing trial lands
 
   const outcome = await mergeOne(f.reads, f.work);
   assert.equal(outcome.outcome, 'merged', JSON.stringify(outcome));
+  assert.equal(outcome.untrialled, true, 'moved-tip landing without a second trial is marked untrialled');
   assert.equal(f.trials.length, 1, 'passing head must land with one trial in total, not re-trial after main moved');
   assert.equal(f.trials[0]!.baseTip, f.baseTip, 'the one trial started on main at trial start');
   const landed = git(f.origin, 'rev-parse', 'main');
@@ -100,6 +102,7 @@ test('integration:passing-trial-lands-after-base-moves — a passing trial lands
   const state = foldMergeLedger(f.events)['GY-1']!;
   assert.equal(state.state, 'reconciled');
   assert.equal(state.trial?.head, f.head);
+  assert.equal(mergeWriterSummary({ ...emptyMergeWriterState(), untrialledLandings: 1 }).untrialledLandings, 1);
 });
 
 test('integration:passing-trial-lands-after-base-moves — a kept passing trial on a sensitive head lands via pushPassedTrial without another trial after main moves', { timeout: 60_000 }, async () => {

@@ -880,7 +880,7 @@ export interface MergePorts {
   note?(item: Pick<Work, 'id' | 'key'>, text: string, idempotencyKey: string): Promise<unknown>;
 }
 export type MergeOutcome =
-  /** `untrialled`: GY-3881's fast path — it landed on a tip that moved after its trial, with no second trial. */
+  /** `untrialled`: landed on a tip that moved after its passing trial, with no second trial. */
   | { outcome: 'merged'; mergeSha: string; baseTip: string; observedTip: string; pushes: number; untrialled?: true }
   | { outcome: 'refused'; reason: string; trial: MergeTrialRun | null; conflict: string[] }
   | { outcome: 'requeued'; reason: string; pushes: number }
@@ -904,12 +904,13 @@ export type MergeOutcome =
  * for a later cycle. A failed trial or a conflict is refused naming what failed, and the rework that
  * refusal grounds is the loop's to request.
  *
- * GY-3164: the trial runs beside review — the opening hold checks the build gate alone, and a head
- * whose trial passed while its review gate had not settles with `trialAheadOfReviewReason`: the
- * passing trial is kept on the ledger for exactly that head, the flight ends without pushing, and
+ * GY-3164 / GY-4170: the trial runs beside review — the opening hold checks the build gate alone,
+ * and a head whose trial passed while its review gate had not settles with `trialAheadOfReviewReason`:
+ * the passing trial is kept on the ledger for exactly that head, the flight ends without pushing, and
  * the head leaves the queue until the review gate passes. A later flight of the same head (the
- * queue owes its landing exactly then) reuses the kept result — the merge is recorded and pushed
- * with no second trial. A new head never carries the marker, so its flight trials afresh.
+ * queue owes its landing exactly then) reuses the kept result — even if main has since moved without
+ * a conflict, the head is re-merged onto the moved tip, recorded, and pushed with no second trial.
+ * A new head never carries the marker, so its flight trials afresh.
  */
 export async function mergeOne(ports: MergePorts, item: Work): Promise<MergeOutcome> {
   const candidate = item.candidate;
