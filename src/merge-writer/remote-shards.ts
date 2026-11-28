@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { missingImageFault, trialContainerFault, trialHotCelsius } from './trial-load.js';
 import { stateDirectory } from '../install/layout.js';
 import { declaredServe, type TrialE2eCase } from './e2e-trial.js';
-import { parseCase } from '../e2e/case.js';
+import { loadCase } from '../e2e/case.js';
 import { localEnvironment } from '../app-environments.js';
 import { featureMapCaseId } from '../app-feature-check.js';
 
@@ -964,10 +964,8 @@ export async function catalogHosts(input: { root: string; commit: string; baseTi
  */
 export async function hostableTrialCase(worktree: string, name: string): Promise<boolean> {
   if (name === featureMapCaseId) return false;
-  let text: string;
-  try { text = await readFile(join(worktree, 'e2e/cases', `${name}.json`), 'utf8'); } catch { return false; }
-  let definition: ReturnType<typeof parseCase>;
-  try { definition = parseCase(`e2e/cases/${name}.json`, text); } catch { return false; }
+  let definition: Awaited<ReturnType<typeof loadCase>>['definition'];
+  try { definition = (await loadCase(worktree, `e2e/cases/${name}.json`)).definition; } catch { return false; }
   if (definition.environment !== localEnvironment || definition.secrets.length || definition.tags.some(tag => tag === 'compose' || tag === 'fixture' || tag === 'sandbox')) return false;
   const declared = declaredServe(worktree);
   const application = declared.applications.find(entry => entry.id === declared.bindings[name]) ?? (declared.serve ? null : declared.applications.length === 1 ? declared.applications[0]! : null);

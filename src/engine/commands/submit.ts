@@ -1,5 +1,6 @@
 import { record } from '../../store/mutations.js';
 import { activeLease, demand } from '../../model.js';
+import { clearContainedFailures } from '../../model/contained-step.js';
 import { allocateChangeNumber } from '../../merge-writer/change-numbers.js';
 import { observeHead } from '../../model/attempt-bound.js';
 import { observeBaseHold } from '../../model/behind-base.js';
@@ -52,6 +53,7 @@ export async function run(c: Ctx) {
     work.observation = observed!;
     observeBaseHold(work, observed!.at);
   }
+  work.containedFailures = clearContainedFailures(work.containedFailures);
   work.reworkRequested = false;
   recordSubmission(work, data.epoch, now);
   // Binding the candidate ends the implementation lease in the same transaction: submitted
