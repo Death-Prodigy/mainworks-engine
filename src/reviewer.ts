@@ -1075,7 +1075,7 @@ export async function launchReview(root: string, work: Work, profileName: string
       /** GY-3331 / GY-3662: the head itself, served detached for a product review until its session ends. */
       let serving: { url: string; directory: string; close: () => Promise<void> } | null = null, noApp = false;
       /** GY-4131: the head served on the build machine the review runs on: its address there and the words that start it before the runtime. */
-      let remoteServe: { url: string; prefix: string[] } | null = null;
+      let remoteServe: { url: string; prefix: string[]; prepareLocal: () => Promise<{ url: string; directory: string; close: () => Promise<void> }> } | null = null;
       /** The session the run is on: a headless run moves off a logged-out account (GY-3218). */
       const on = { current: selected };
       try {
@@ -1114,18 +1114,11 @@ export async function launchReview(root: string, work: Work, profileName: string
             const report = await servingReport(root, config.repository, config.baseBranch, args => Promise.resolve((dependencies.run ?? defaultChildRun)('git', ['-C', root, ...args])).then(String)).catch(() => null);
             if (!report?.serve?.url) {
               const declared = await headServeDeclaration(root, binding.sha, dependencies.run);
-              if (declared && host) {
-                // GY-4131: on a build machine the head is built and served inside the review's own container, where its reviewer reaches it.
-                const port = String(await freePort()), target = new URL(declared.url);
-                target.port = port;
-                const manager = packageManager(checkout.worktree), build = buildArgv(manager, null);
-                const scripts = await readFile(join(checkout.worktree, 'package.json'), 'utf8').then(text => JSON.parse(text)?.scripts, () => undefined);
-                remoteServe = { url: target.origin, prefix: serveStarter(declared, target.href, port, build && (scripts?.build || (manager.name === 'pnpm' && manager.workspace)) ? build : null) };
-              } else if (declared) {
+              const prepareLocalServe = async () => {
                 // The head's serve command runs from a worktree of the exact head, in the checkout
                 // this launch already allocated for the session.
                 const git = dependencies.run ?? defaultChildRun;
-                await git('git', ['-C', root, 'worktree', 'add', '--detach', checkout.worktree, binding.sha]);
+                if (!existsSync(checkout.worktree)) await git('git', ['-C', root, 'worktree', 'add', '--detach', checkout.worktree, binding.sha]);
                 // GY-3999: a failed step's last lines are recorded on the item, so its reader sees whether the head or the machine failed.
                 const stepFailed = async (argv: string[], error: unknown, startedAt: number) => {
                   const reason = `${argv.join(' ')} failed in the review checkout of ${binding.sha.slice(0, 12)}: ${failedStepTail(error, Date.now() - startedAt)}`;
@@ -1152,7 +1145,17 @@ export async function launchReview(root: string, work: Work, profileName: string
                   catch (error) { throw await stepFailed(build, error, startedAt); }
                 }
                 // GY-3751: each review serves on its own free port; a command that binds the declared port takes turns on it.
-                serving = await serveReviewHead({ root, id, worktree: checkout.worktree, serve: declared, env: buildEnv, refuseTurn: dependencies.refuseServeTurn });
+                return serveReviewHead({ root, id, worktree: checkout.worktree, serve: declared!, env: buildEnv, refuseTurn: dependencies.refuseServeTurn });
+              };
+              if (declared && host) {
+                // GY-4131: on a build machine the head is built and served inside the review's own container, where its reviewer reaches it; if the run falls back here, prepareLocalServe serves it on this machine instead.
+                const port = String(await freePort()), target = new URL(declared.url);
+                target.port = port;
+                const manager = packageManager(checkout.worktree), build = buildArgv(manager, null);
+                const scripts = await readFile(join(checkout.worktree, 'package.json'), 'utf8').then(text => JSON.parse(text)?.scripts, () => undefined);
+                remoteServe = { url: target.origin, prefix: serveStarter(declared, target.href, port, build && (scripts?.build || (manager.name === 'pnpm' && manager.workspace)) ? build : null), prepareLocal: prepareLocalServe };
+              } else if (declared) {
+                serving = await prepareLocalServe();
               } else noApp = true;
             }
           }
@@ -1175,16 +1178,22 @@ export async function launchReview(root: string, work: Work, profileName: string
             return { kind: moved.kind!, account: next.account?.name ?? null, args: [...moved.args, ...rules.args], environment: withVerificationPath(rules.environment, moved.environment), contract: moved.contract, role: rules.role,
               credentialMask: credentialMaskFor(config, { credentialFile: null, runtimeHomes: runtimeLoginHomes(moved.environment, moved.contract?.homeVariable, moved.kind) }) };
           });
+          const diffAndAnswer = `${await reviewDiff(root, binding.baseSha, binding.sha, dependencies.run)}\n${headlessReviewAnswer(binding.key, product, headlessContext.screenshots)}`;
           // One child, its request carrying the exact diff; its JSON answer goes through review post's own path under this launch's token.
           ({ settled: answered } = await startHeadlessSession({ name: agentName, work: binding.key, subject: id, kind: launch.kind!, account: on.current.account?.name ?? profileAccount(profile.name), args: [...launch.args, ...harness.args], environment: own, directory: host ? checkout.worktree : checkout.directory,
             contract: launch.contract, coordinatorRoot: dependencies.coordinatorRoot, credentialMask, role: harness.role, exec: headless, moveAccount,
-            ...(host ? { remote: { host, cli: config.cliPath ?? launcherPath } } : {}), ...(remoteServe ? { prefix: remoteServe.prefix } : {}),
+            ...(host ? { remote: { host, cli: config.cliPath ?? launcherPath, ...(remoteServe ? { prefix: remoteServe.prefix, onLocalFallback: async () => {
+              serving = await remoteServe!.prepareLocal();
+              headlessContext!.serve = serving.directory;
+              await updateReviewLedger(root, ledger => { const record = ledger.reviews.find(entry => entry.id === id); if (record) record.serve = serving!.directory; }).catch(() => {});
+              return request(diffAndAnswer);
+            } } : {}) } } : {}),
             onRun: async run => {
               headlessContext!.kind = run.kind;
               await updateReviewLedger(root, ledger => { const record = ledger.reviews.find(entry => entry.id === id); if (record) { record.headless = run; record.session = registrySessionOf(on.current); if (on.current.account?.name) record.account = on.current.account.name; } });
             },
             holdAccount: notice => recordObservedExhaustion(config, on.current.account?.name ?? profileAccount(profile.name), { at: now().toISOString(), resetsAt: notice.resetsAt, reason: notice.reason, role: 'reviewer', profile: profile.name, work: binding.key }, now().getTime(), { registry: dependencies.probe?.registry, smoke: dependencies.probe?.smoke }),
-            prompt: request(`${await reviewDiff(root, binding.baseSha, binding.sha, dependencies.run)}\n${headlessReviewAnswer(binding.key, product, headlessContext.screenshots)}`),
+            prompt: request(diffAndAnswer),
             answer: output => postHeadlessReview(root, headlessContext!, output, dependencies.run), root, route: 'review', context: headlessContext }));
         }
       } catch (error) {

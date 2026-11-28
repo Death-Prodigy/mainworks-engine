@@ -49,8 +49,8 @@ export const hostCommands = defineCommands([{
       if (separator < 0 || !cli || !context.args[separator + 1]) throw new Error('Usage: mainworks host session USER@HOST [--home DIR]... [--env NAME]... --cli PATH -- COMMAND ARGS');
       const env = Object.fromEntries(values('--env').flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]!]]));
       const confine = values('--confine')[0];
-      const local = values('--local')[0], record = values('--record')[0];
-      process.exitCode = await runRemoteSession({ target, worktree: process.cwd(), homes: values('--home'), cli, argv: context.args.slice(separator + 1), env, confine: confine ? JSON.parse(confine) as string[] : [], ...(local ? { localArgv: JSON.parse(local) as string[] } : {}), onLocal: () => {
+      const local = values('--local')[0], record = values('--record')[0], noLocal = flags.includes('--no-local');
+      process.exitCode = await runRemoteSession({ target, worktree: process.cwd(), homes: values('--home'), cli, argv: context.args.slice(separator + 1), env, confine: confine ? JSON.parse(confine) as string[] : [], ...(local ? { localArgv: JSON.parse(local) as string[] } : {}), ...(noLocal ? { noLocal: true } : {}), onLocal: () => {
         if (record) {
           const session = JSON.parse(readFileSync(record, 'utf8'));
           delete session.host;

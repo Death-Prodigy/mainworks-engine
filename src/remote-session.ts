@@ -190,6 +190,8 @@ export interface RemoteSession {
   hostsFile?: string;
   /** The launcher's local command, including confinement and local runtime flags. */
   localArgv?: string[];
+  /** GY-4131: return `remoteFallbackExit` on host preparation failure instead of starting `localArgv`, so the caller can prepare local dependencies and serving first. */
+  noLocal?: boolean;
   onLocal?: () => void;
   /** Login homes whose sign-in files are handed over: each becomes an in-memory home at the same path there. */
   homes: string[];
@@ -203,6 +205,8 @@ export interface RemoteSession {
 
 /** The exit code a dropped host gives: SSH's own. */
 const droppedExit = 255;
+/** GY-4131: exit code returned when `noLocal` is set and host preparation failed, telling the caller to fall back locally (distinct from 75, which bin/mainworks.mjs treats as a release handover). */
+export const remoteFallbackExit = 76;
 
 /** Host-side `--settings` harness files outside the worktree: handed into the container's tmpfs, never written back. */
 function remoteSettingsFiles(argv: readonly string[], worktree: string): string[] {
@@ -232,6 +236,7 @@ export async function runRemoteSession(input: RemoteSession): Promise<number> {
     if (!paused) await coolSessionHost(input.target, error.message, input.hostsFile);
     (input.errors ?? process.stderr).write(`Sessions paused on ${input.target}: ${error.message}. Starting this attempt on this machine.\n`);
     input.onLocal?.();
+    if (input.noLocal) return remoteFallbackExit;
     const [command, ...args] = input.localArgv ?? [...input.confine ?? [], ...input.argv];
     return new Promise<number>((resolve, reject) => {
       const child = spawn(command!, args, { cwd: input.worktree, env: { ...process.env, ...input.env }, stdio: ['ignore', 'pipe', 'pipe'] });
