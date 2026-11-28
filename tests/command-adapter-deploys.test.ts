@@ -26,7 +26,7 @@ test('integration:command-adapter-runs-both-deploy-commands-in-order — a verif
   for (const run of attempt.runs) assert.ok(run.startedAt <= run.endedAt);
   assert.deepEqual(attempt.runs[0]!.tail, ['deploying with ***']);
   assert.ok(!JSON.stringify(attempt).includes(secret), 'no record holds the secret');
-  assert.match(deployLines(attempt).join('\n'), /^UAT deploy of aaaaaaaaaaaa: done .*\nProduction deploy of aaaaaaaaaaaa: done/);
+  assert.match(deployLines(attempt).join('\n'), /^UAT deploy of aaaaaaaaaaaa: done, \S+ to \S+\nProduction deploy of aaaaaaaaaaaa: done, \S+ to \S+$/);
 });
 
 test('integration:command-adapter-runs-both-deploy-commands-in-order — a failing UAT run never reaches production', async () => {
