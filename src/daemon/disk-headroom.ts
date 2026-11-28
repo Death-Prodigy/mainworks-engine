@@ -99,7 +99,7 @@ export function diskHeadroomSummary(shortage: DaemonState['diskHeadroom'], use: 
 /** The launcher key under which the hourly disk-use-by-kind reading runs beside the cycle (GY-3980). */
 const diskUseKey = 'disk-headroom:use';
 
-export async function diskHeadroomStep(cycle: { config: Pick<MasterConfig, 'run'>; state: DaemonState; effects: DaemonEffects; now: () => number; performed: DaemonAction[]; launcher?: { submit: (key: string, holds: string[], body: (sink: DaemonAction[]) => Promise<void>) => boolean } }) {
+export async function diskHeadroomStep(cycle: { config: Pick<MasterConfig, 'run'>; state: DaemonState; effects: DaemonEffects; now: () => number; performed: DaemonAction[]; launcher?: { submit: (key: string, holds: string[], body: (sink: DaemonAction[]) => Promise<void>) => boolean }; afterReclaim?: Promise<void> }) {
   const { config, state, effects, now, performed } = cycle;
   if (!effects.diskVolumes) return;
   const floor = diskFloorBytes(config);
@@ -117,6 +117,7 @@ export async function diskHeadroomStep(cycle: { config: Pick<MasterConfig, 'run'
     };
     if (!effects.diskUseByKind) save([]);
     else if (cycle.launcher) cycle.launcher.submit(diskUseKey, [], async () => {
+      await cycle.afterReclaim;
       save(await effects.diskUseByKind!().catch(() => [] as DiskKind[]));
       await effects.persist(state);
     });
