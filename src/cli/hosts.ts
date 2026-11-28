@@ -17,13 +17,20 @@ export const hostCommands = defineCommands([{
     '  host sessions USER@HOST N     Let the host run N agent sessions at once (0: test shards only).',
     '                                Builders start there first; each login is handed over per session',
     '                                in memory and never written to the host\'s disk',
+    '  host login-home serve [--bind IP] [--port N] [--host HOST] [--token-file FILE] [--home DIR]... [--install]',
+    '                                Serve this machine\'s agent logins to linked Lead machines over the tailnet',
+    '                                (defaults: hostname, ~/.config/mainworks/login-home.token auto-created 0600,',
+    '                                standard agent homes, port 4395, bind 127.0.0.1; --install writes and starts',
+    '                                a persistent systemd user unit)',
+    '  host login-home run --url URL --host HOST --account NAME --home DIR [--token-file FILE] [--home-var VAR] -- COMMAND ARGS',
+    '                                Run one command with an account login borrowed in memory from the login home',
     '  host remove USER@HOST         Stop reading the host',
     '  host list                     The recorded hosts, and whether turbo or boost is off on each',
   ],
   readsConnection: () => false,
   async run(context) {
-    const [{ addHost, hostBench, hostPrepareScript, localPublicKey, probeHost, readHosts, removeHost, sessionHelperProblem, setHostSessions, shareHost, sessionCooldown }, { runRemoteSession }] = await Promise.all([
-      import('../hosts.js'), import('../remote-session.js'),
+    const [{ addHost, hostBench, hostPrepareScript, localPublicKey, probeHost, readHosts, removeHost, sessionHelperProblem, setHostSessions, shareHost, sessionCooldown }, { runRemoteSession }, { createLoginHomeClient, defaultLoginHomeDirs, defaultLoginHomeTokenFile, ensureLoginHomeTokenFile, injectMemoryHomeIntoBwrap, loginHomeUnitContent, startLoginHomeServer, withBorrowedLogin }] = await Promise.all([
+      import('../hosts.js'), import('../remote-session.js'), import('../login-home.js'),
     ]);
     const [target] = context.args;
     if (context.id === 'prepare') {
@@ -50,13 +57,73 @@ export const hostCommands = defineCommands([{
       const env = Object.fromEntries(values('--env').flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]!]]));
       const confine = values('--confine')[0];
       const local = values('--local')[0], record = values('--record')[0];
-      process.exitCode = await runRemoteSession({ target, worktree: process.cwd(), homes: values('--home'), cli, argv: context.args.slice(separator + 1), env, confine: confine ? JSON.parse(confine) as string[] : [], ...(local ? { localArgv: JSON.parse(local) as string[] } : {}), onLocal: () => {
+      const lhUrl = values('--login-home-url')[0], lhHost = values('--login-home-host')[0], lhAccount = values('--login-home-account')[0], lhTokenFile = values('--login-home-token-file')[0];
+      const homes = values('--home');
+      const lhDir = values('--login-home-dir')[0] ?? homes[0];
+      const lhHomeVar = values('--login-home-var')[0];
+      const lhFactory = values('--factory')[0];
+      const loginHome = lhUrl && lhHost && lhAccount && lhTokenFile && lhDir
+        ? { client: createLoginHomeClient({ url: lhUrl, host: lhHost, token: readFileSync(lhTokenFile, 'utf8').trim() }), account: lhAccount, home: lhDir, sessionId: values('--session-id')[0] ?? `session-${process.pid}`, holder: values('--holder')[0] ?? 'lead', conversation: values('--conversation')[0], ...(lhFactory ? { factory: lhFactory } : {}), ...(lhHomeVar ? { homeVariable: lhHomeVar } : {}) }
+        : undefined;
+      process.exitCode = await runRemoteSession({ target, worktree: process.cwd(), homes: loginHome ? [] : homes, ...(loginHome ? { loginHome } : {}), cli, argv: context.args.slice(separator + 1), env, confine: confine ? JSON.parse(confine) as string[] : [], ...(local ? { localArgv: JSON.parse(local) as string[] } : {}), onLocal: () => {
         if (record) {
           const session = JSON.parse(readFileSync(record, 'utf8'));
           delete session.host;
           writeFileSync(record, JSON.stringify(session), { mode: 0o600 });
         }
       } });
+    } else if (context.id === 'login-home' && target === 'serve') {
+      const { homedir, hostname } = await import('node:os');
+      const { mkdirSync } = await import('node:fs');
+      const { join } = await import('node:path');
+      const flags = context.args.slice(1);
+      const val = (flag: string) => { const at = flags.indexOf(flag); return at >= 0 ? flags[at + 1] : undefined; };
+      const all = (flag: string) => flags.flatMap((word, index) => word === flag && flags[index + 1] ? [flags[index + 1]!] : []);
+      const host = val('--host') ?? hostname();
+      const tokenResult = ensureLoginHomeTokenFile(val('--token-file') ?? defaultLoginHomeTokenFile());
+      const homes = all('--home');
+      const allowedHomes = homes.length ? homes : defaultLoginHomeDirs();
+      const bind = val('--bind') ?? '127.0.0.1';
+      const port = Number(val('--port') ?? 4395);
+      if (flags.includes('--install')) {
+        const { execFileSync } = await import('node:child_process');
+        const unitDir = join(homedir(), '.config', 'systemd', 'user');
+        mkdirSync(unitDir, { recursive: true, mode: 0o700 });
+        const unitFile = join(unitDir, 'mainworks-login-home.service');
+        writeFileSync(unitFile, loginHomeUnitContent({ execPath: process.execPath, cliPath: process.argv[1]!, host, tokenFile: tokenResult.path, homes: allowedHomes, bind, port }), { mode: 0o644 });
+        execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'inherit' });
+        execFileSync('systemctl', ['--user', 'enable', '--now', 'mainworks-login-home.service'], { stdio: 'inherit' });
+        console.log(`Installed and started mainworks-login-home.service (${host}) on http://${bind}:${port}. Token file: ${tokenResult.path}${tokenResult.created ? ' (created mode 0600)' : ''}.`);
+        return;
+      }
+      const started = await startLoginHomeServer({ host, token: tokenResult.token, allowedHomes, bind, port });
+      console.log(`Login home (${host}) serving on ${started.url}. Token file: ${tokenResult.path}${tokenResult.created ? ' (created mode 0600)' : ''}.`);
+      await new Promise<void>(resolve => {
+        const stop = () => { void started.close().then(() => resolve()); };
+        process.once('SIGINT', stop);
+        process.once('SIGTERM', stop);
+      });
+    } else if (context.id === 'login-home' && target === 'run') {
+      const { spawn } = await import('node:child_process');
+      const separator = context.args.indexOf('--'), flags = context.args.slice(1, separator);
+      const val = (flag: string) => { const at = flags.indexOf(flag); return at >= 0 ? flags[at + 1] : undefined; };
+      const url = val('--url'), host = val('--host'), account = val('--account'), home = val('--home'), tokenFile = val('--token-file') ?? defaultLoginHomeTokenFile(), homeVar = val('--home-var'), factory = val('--factory');
+      const command = context.args[separator + 1], args = context.args.slice(separator + 2);
+      if (separator < 0 || !url || !host || !account || !home || !command) throw new Error('Usage: mainworks host login-home run --url URL --host HOST --account NAME --home DIR [--token-file FILE] [--home-var VAR] -- COMMAND ARGS');
+      const client = createLoginHomeClient({ url, host, token: readFileSync(tokenFile, 'utf8').trim() });
+      process.exitCode = await withBorrowedLogin(client, { account, home, sessionId: val('--session-id') ?? `session-${process.pid}`, holder: val('--holder') ?? 'lead', conversation: val('--conversation'), ...(factory ? { factory } : {}) }, ({ memoryHome }) => new Promise<number>((resolve, reject) => {
+        const env: NodeJS.ProcessEnv = { ...process.env };
+        for (const [k, v] of Object.entries(env)) if (v === home) env[k] = memoryHome;
+        if (homeVar) env[homeVar] = memoryHome;
+        const spawnArgs = injectMemoryHomeIntoBwrap(command, args, memoryHome, homeVar);
+        const child = spawn(command, spawnArgs, { stdio: 'inherit', env });
+        const forward = (signal: NodeJS.Signals) => { try { child.kill(signal); } catch {} };
+        process.on('SIGTERM', forward);
+        process.on('SIGINT', forward);
+        const cleanup = () => { process.off('SIGTERM', forward); process.off('SIGINT', forward); };
+        child.on('error', error => { cleanup(); reject(error); });
+        child.on('close', code => { cleanup(); resolve(code ?? 1); });
+      }));
     } else if ((context.id === 'share' || context.id === 'unshare') && target && context.args[1]) {
       // HOST may be a recorded target or its host name; an unrecorded name means gy-compute there.
       const host = (await readHosts()).find(entry => entry.target === target || entry.target.replace(/^.*@/, '').replace(/:\d+$/, '') === target)?.target ?? (target.includes('@') ? target : `gy-compute@${target}`);
