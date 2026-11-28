@@ -49,6 +49,13 @@ import { stateDirectory } from './install/layout.js';
 
 /** How long one gate may run before it counts as failed (gate timeout). */
 export const gateLimitMs = 45 * 60_000;
+/** GY-4159: how long the gate pauses before retrying the same tip after failing naming no failing test. */
+export const gateNoTestRetryMs = 15 * 60_000;
+/** GY-4159: whether the gate's last settled outcome on `tip` was an error naming no failing test. */
+export const gateFailedNamingNoTest = (record: Pick<GateRecord, 'lastOutcome'> | null | undefined, tip: string): boolean =>
+  record?.lastOutcome?.outcome === 'error'
+  && record.lastOutcome.tip?.toLowerCase() === tip.toLowerCase()
+  && /naming no failing test/i.test(record.lastOutcome.reason ?? '');
 /** GY-3507: the hard ceiling on one gate run's bound, however slow its recent runs were. */
 export const gateCeilingMs = 90 * 60_000;
 /**
@@ -466,6 +473,10 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
   const held = record.held;
   if (held && held.tip === tip && !timeoutHold(held)) return { outcome: 'idle' };
   if (held) { record.held = null; record.attempt = { recuts: 0, timeouts: 0 }; }
+  // GY-4159: when the gate failed on this tip naming no failing test, do not retry the same red
+  // gate every cycle with nothing else moving: wait for main to move (a hotfix or gate repair
+  // landing) or for the cooldown to pass before retrying the same tip.
+  if (!adopted && gateFailedNamingNoTest(record, tip) && ports.now() - Date.parse(record.lastOutcome!.finishedAt) < gateNoTestRetryMs) return { outcome: 'idle' };
   const at = () => new Date(ports.now()).toISOString();
   const landings = await ports.landings(verified, tip);
   // The cut is the cut: an adopted batch keeps the files and checks it was cut with, re-derived only
