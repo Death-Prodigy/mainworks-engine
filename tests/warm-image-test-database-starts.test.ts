@@ -47,7 +47,7 @@ if (args[0] === 'run') {
   fs.rmSync(root, { recursive: true, force: true });
   if (tags[image]) fs.cpSync(path.join(state, 'images', tags[image].slice(7)), root, { recursive: true, verbatimSymlinks: true });
   else fs.mkdirSync(root, { recursive: true });
-  const script = args.at(-1).replace(/(^|[\s"'(=:])\/(deps|warm)\b/g, (_, before, dir) => before + root + '/' + dir);
+  const script = args.at(-1).replace(/(^|[\s"'(=:])\/(home\/node|deps|warm)\b/g, (_, before, dir) => before + root + '/' + dir);
   const ran = spawnSync('/bin/sh', ['-c', script], { stdio: 'inherit' });
   if (args.includes('--rm')) fs.rmSync(root, { recursive: true, force: true });
   process.exit(ran.status ?? 1);
@@ -99,7 +99,7 @@ test('integration:warm-image-test-database-starts — the warm image build links
 
   // The tagged image's Postgres starts: run it the way a shard does, from the committed image.
   const id = JSON.parse(await readFile(join(state, 'tags.json'), 'utf8'))[tag] as string;
-  const pgBin = String(execFileSync('sh', ['-c', `echo ${join(state, 'images', id.slice(7))}/deps/node_modules/@embedded-postgres/*/native/bin`], { encoding: 'utf8' })).trim();
+  const pgBin = String(execFileSync('sh', ['-c', `echo ${join(state, 'images', id.slice(7))}/home/node/deps/node_modules/@embedded-postgres/*/native/bin`], { encoding: 'utf8' })).trim();
   assert.match(execFileSync(join(pgBin, 'postgres'), ['--version'], { encoding: 'utf8' }), /postgres \(PostgreSQL\) \d+/);
   const data = join(base, 'data');
   execFileSync(join(pgBin, 'initdb'), ['-D', data, '-U', 'check', '--auth=trust', '--no-sync'], { stdio: 'ignore' });
