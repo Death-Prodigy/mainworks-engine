@@ -7,27 +7,48 @@ import { VERIFY_TIMEOUT_MS } from '../web/pages/login';
 test.describe.configure({ timeout: 2 * VERIFY_TIMEOUT_MS });
 
 // GET /api/board (GY-200): the Work page renders the groups the server serves. The fixture builds it
-// with the server's own module over the snapshot the page is served, read back through the page's
-// routes, so a test that overrides the snapshot is served that snapshot's board.
+// with the server's own module over the snapshot the page was just served, observed from the page's
+// own /api/work-snapshot responses (never via a nested page.evaluate(fetch), which adds extra CDP
+// round-trips under host load), so a test that overrides the snapshot is served that snapshot's board.
 // A read that fails (offline) or is still in flight when its test ends is aborted rather than left hanging.
-async function serveBoard(page: Page, route: Route) {
+async function serveBoard(route: Route, latestSnapshot: Promise<{ work?: unknown[]; now?: string } | null>) {
   try {
-    const snapshot = await page.evaluate(() => fetch('/api/work-snapshot', { headers: { Authorization: 'Bearer browser-fixture' } }).then(response => response.json()));
-    await route.fulfill({ json: boardFromStatus(snapshot?.work ?? [], Date.parse(snapshot?.now ?? new Date().toISOString()), null) });
+    const snapshot = await latestSnapshot;
+    await route.fulfill({ json: boardFromStatus((snapshot?.work ?? []) as any, Date.parse(snapshot?.now ?? new Date().toISOString()), null) });
   } catch { await route.abort().catch(() => {}); /* the read failed (offline) or the page closed under it: settle the request so polling does not stall */ }
+}
+
+/** Waits until the initial post-sign-in poll has finished and scheduled its next timer (safe under page.clock). */
+async function waitForPollSettled(page: Page, initialPoll: Promise<void>) {
+  await initialPoll;
+  await page.evaluate(() => new Promise<void>(resolve => { const channel = new MessageChannel(); channel.port1.onmessage = () => resolve(); channel.port2.postMessage(null); }));
 }
 
 // Browser-only API fixtures: no production requests, credentials, or writes.
 const work = { dependencies: [], scenarioRequirements: [], id: 'fixture-work', key: 'GY-1', title: 'Browser fixture', description: 'Isolated UI audit', type: 'feature', priority: 1, stage: 'review', stageEnteredAt: '2026-01-01T00:00:00Z', ready: true, policy: { review: true, reviewProvider: 'github', checks: ['test'] }, policyRevision: 1, revision: 1, violations: [], workspaces: [], criteria: [{ id: 'AC-1', text: 'Observable behavior', proofs: ['manual:browser'] }], evidence: [], gates: [{ name: 'review', passed: false, reasons: ['Independent review required'] }], submission: { epoch: 1 }, candidate: { pr: 1, sha: 'abcdef1234567890abcdef1234567890abcdef12' } };
 async function fixture(page: Page, role = 'admin', extra: Record<string, unknown> = {}) {
-  const state = { offline: false, unauthorized: false, writes: 0, pause: false };
+  let latestSnapshot: Promise<{ work?: unknown[]; now?: string } | null> = Promise.resolve({ work: [work], now: '2026-01-01T00:00:00Z' });
+  const seen = { status: 0, snapshot: 0, board: 0 };
+  let settleInitialPoll!: () => void;
+  const initialPoll = new Promise<void>(resolve => { settleInitialPoll = resolve; });
+  page.on('response', response => {
+    try {
+      const path = new URL(response.url()).pathname;
+      if (path.endsWith('/work-snapshot') && response.ok()) { latestSnapshot = response.json().catch(() => null); seen.snapshot++; }
+      else if (path.endsWith('/status') && response.ok()) seen.status++;
+      else if (path.endsWith('/board') && response.ok()) seen.board++;
+      else return;
+      if (seen.status >= 2 && seen.snapshot >= 2 && seen.board >= 2) void response.finished().then(settleInitialPoll, settleInitialPoll);
+    } catch { /* ignore non-URL responses */ }
+  });
+  const state = { offline: false, unauthorized: false, writes: 0, pause: false, initialPoll };
   await page.route('**/api/**', async route => {
     if (state.offline) return route.abort();
     if (state.pause) await new Promise(r => setTimeout(r, 500));
     if (route.request().headers().authorization !== 'Bearer browser-fixture' || state.unauthorized) return route.fulfill({ status: 401, json: { error: 'Rejected', code: 'session_expired' } });
     if (route.request().method() !== 'GET') state.writes++;
     const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/board')) return serveBoard(page, route);
+    if (path.endsWith('/board')) return serveBoard(route, latestSnapshot);
     return route.fulfill({ json: path.endsWith('/status') ? { ...extra, actor: { id: 'fixture', role, sessionKind: role === 'admin' ? 'human' : 'ai' }, github: true, reviewProviders: ['github'], repository: 'fixture/repository', jobs: [], delegation: { limits: { maxLeads: 3, minReviewers: 1, maxReviewers: 2 }, slices: [{ id: 'product', name: 'Product', lead: { id: 'product-lead', displayName: 'Pine', role: 'slice-lead', sessionKind: 'ai' }, engineers: [{ id: 'engineer-a', displayName: 'Atlas', role: 'worker', sessionKind: 'ai' }, { id: 'human-pair', displayName: 'Rivera', role: 'worker', sessionKind: 'human' }], workers: [{ key: 'GY-1', id: 'engineer-a', displayName: 'Atlas', role: 'worker', sessionKind: 'ai' }, { key: 'GY-2', id: 'human-pair', displayName: 'Rivera', role: 'worker', sessionKind: 'human' }, { key: 'GY-3', id: 'engineer-a', displayName: 'Atlas', role: 'worker', sessionKind: 'ai' }], bottlenecks: [{ key: 'GY-1', reason: 'Independent review required' }] }, { id: 'infrastructure', name: 'Infrastructure', lead: null, workers: [], bottlenecks: [] }, { id: 'docs-experience', name: 'Docs/experience', lead: null, workers: [], bottlenecks: [] }], reviewers: [{ id: 'reviewer-a', displayName: 'Rowan', role: 'producer', sessionKind: 'ai' }, { id: 'legacy-proof', displayName: null, role: 'producer', sessionKind: 'undeclared' }] } } : path.endsWith('/work-snapshot') ? {work:[work],now:'2026-01-01T00:00:00Z'} : path.endsWith('/work') ? [work] : [] });
   });
   await page.goto('/?sign-in#work'); return state;
@@ -70,6 +91,7 @@ async function sidebarEntry(page: Page, entry: string) {
 async function openPage(page: Page, section: 'Work' | 'Tests' | 'Settings', tab: string) {
   await sidebarEntry(page, section === 'Settings' ? 'Settings' : 'Work');
   const tabs = page.getByRole('navigation', { name: 'Pages in this section' });
+  await expect(tabs).toBeVisible();
   const advanced = tabs.locator('details.tabs-advanced');
   const btn = tabs.getByRole('button', { name: tab, exact: true });
   if (!(await btn.isVisible()) && (await advanced.count())) await advanced.locator('summary').click();
@@ -259,6 +281,7 @@ const nextPoll = (page: Page) => page.clock.runFor(5000), settled = { timeout: 1
 test('connection loss labels stale data, recovers, and revoked sessions clear the dashboard', async ({ page }) => {
   await page.clock.install();
   const state = await fixture(page); await login(page);
+  await waitForPollSettled(page, state.initialPoll);
   await expect(workHeading(page)).toBeVisible(settled);
   const connection = page.locator('.top-bar .connection');
   await expect(connection).toHaveCount(0, settled);
@@ -400,13 +423,15 @@ test('a delayed post-create refresh cannot restore the signed-out session or lea
 });
 
  test('polling retains loaded history when an event refresh fails', async ({ page }) => {
-  await fixture(page); let eventReads = 0;
+  await page.clock.install();
+  const state = await fixture(page); let eventReads = 0;
   await page.route('**/api/events**', route => {
     eventReads++;
     return eventReads === 1 ? route.fulfill({ json: [{ seq: 1, kind: 'fixture-created', actor: 'fixture', created_at: '2026-01-01T00:00:00Z' }] }) : route.fulfill({ status: 503, json: { error: 'History temporarily unavailable' } });
   });
-  await login(page); await cardSelect(page).click(); await fullHistory(page);
+  await login(page); await waitForPollSettled(page, state.initialPoll); await cardSelect(page).click(); await fullHistory(page);
   await expect(itemPage(page).getByText('fixture-created', { exact: true })).toBeVisible();
+  await nextPoll(page);
   await expect.poll(() => eventReads, { timeout: 10000 }).toBeGreaterThan(1);
   await expect(itemPage(page).getByText('fixture-created', { exact: true })).toBeVisible();
  });
