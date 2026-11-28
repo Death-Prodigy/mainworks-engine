@@ -13,3 +13,5 @@ a680d97226f082e44d60e0edb0a7823f02c36392:tests/deploy-key.test.ts:private-key:14
 # GY-1661: a fake provider key in the payload-redaction test fixture (now generated at runtime).
 d7ebe4ca959b3d1f3c4f43b10029c62cafa22774:tests/pi-payload-validation-detail.test.ts:generic-api-key:49
 00a546f818e4a8b21d74d7e74c5522c310089c81:tests/pi-payload-validation-detail.test.ts:generic-api-key:50
+# GY-4120: a fake GitHub token in the contained-step-repro test fixture (now generated at runtime).
+10c5d5ab7e3e24c249bf5d87c97945d1228db891:tests/contained-step-repro.test.ts:generic-api-key:120

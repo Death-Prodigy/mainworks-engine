@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "smoke loads steps from e2e/cases/smoke.d/ in name order without conflicts (GY-4138)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/smoke-steps-from-directory.test.ts",
+  "timeoutSeconds": 60
+}

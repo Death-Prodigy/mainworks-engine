@@ -60,6 +60,8 @@ import { runEnvironment } from './runner/pi.js';
 import { browserInstallCommand, browserToolName, provisionBrowserTool } from './browser-tool.js';
 import { endRegistrySessionById } from './master/registry-slot.js';
 import { stateDirectory } from './install/layout.js';
+import { containedStepOf, type ContainedStepInput } from './model/contained-step.js';
+import { postContainedStepFailure, preparedContainedStepPayload } from './contained-failure-client.js';
 
 const sha40 = z.string().regex(/^[0-9a-f]{40}$/i);
 /** The most BLOCKING lines of a post-merge verdict that are each filed as their own follow-up item (GY-1525 AC-4). */
@@ -481,9 +483,9 @@ export function productLaunchRefusal(config: Pick<MasterConfig, 'url' | 'cliPath
   return null;
 }
 /** GY-3331: how the launcher records a could-not-run product review on the item, with the loop's own coordinator credential. */
-export async function recordCouldNotRunReview(config: Pick<MasterConfig, 'url' | 'credentialFile'>, work: Work, review: { reviewer: string; sha: string; baseSha: string; reason: string }) {
+export async function recordCouldNotRunReview(config: Pick<MasterConfig, 'url' | 'credentialFile'>, work: Work, review: { reviewer: string; sha: string; baseSha: string; reason: string; containedStep?: ContainedStepInput }) {
   const token = await readCredentialFile(config.credentialFile);
-  const response = await fetch(`${config.url}/api/work/${encodeURIComponent(work.id)}/product-review`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': `product-could-not-run:${review.sha}:${createHash('sha256').update(review.reason).digest('hex').slice(0, 16)}` }, body: JSON.stringify({ reviewer: review.reviewer, sha: review.sha, baseSha: review.baseSha, verdict: 'could-not-run', findings: review.reason.slice(0, 65_536), screenshots: [] }), signal: AbortSignal.timeout(30_000) });
+  const response = await fetch(`${config.url}/api/work/${encodeURIComponent(work.id)}/product-review`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': `product-could-not-run:${review.sha}:${createHash('sha256').update(review.reason).digest('hex').slice(0, 16)}` }, body: JSON.stringify({ reviewer: review.reviewer, sha: review.sha, baseSha: review.baseSha, verdict: 'could-not-run', findings: review.reason.slice(0, 65_536), screenshots: [], ...(review.containedStep ? { containedStep: preparedContainedStepPayload(review.containedStep) } : {}) }), signal: AbortSignal.timeout(30_000) });
   if (!response.ok) throw new Error(`The control plane refused the could-not-run record for ${work.key} (${response.status})`);
 }
 /**
@@ -1095,9 +1097,10 @@ export async function launchReview(root: string, work: Work, profileName: string
                 const git = dependencies.run ?? defaultChildRun;
                 await git('git', ['-C', root, 'worktree', 'add', '--detach', checkout.worktree, binding.sha]);
                 // GY-3999: a failed step's last lines are recorded on the item, so its reader sees whether the head or the machine failed.
-                const stepFailed = async (argv: string[], error: unknown, startedAt: number) => {
+                const stepFailed = async (argv: string[], error: unknown, startedAt: number, contained: { argv: string[]; cwd: string; env: NodeJS.ProcessEnv; label?: string }) => {
                   const reason = `${argv.join(' ')} failed in the review checkout of ${binding.sha.slice(0, 12)}: ${failedStepTail(error, Date.now() - startedAt)}`;
-                  await (dependencies.recordCouldNotRun ?? recordCouldNotRunReview)(config, work, { reviewer: reviewerIdentity, sha: binding.sha, baseSha: binding.baseSha, reason }).catch(() => { /* the launch failure itself is reported */ });
+                  const containedStep: ContainedStepInput = { step: 'review', label: contained.label ?? argv.join(' '), argv: contained.argv, cwd: contained.cwd, env: contained.env, error: reason, sha: binding.sha };
+                  await (dependencies.recordCouldNotRun ?? recordCouldNotRunReview)(config, work, { reviewer: reviewerIdentity, sha: binding.sha, baseSha: binding.baseSha, reason, containedStep }).catch(() => { /* the launch failure itself is reported */ });
                   return new Error(reason);
                 };
                 // GY-3999: each review checkout builds with its own temporary and cache directories, never the host's shared ones.
@@ -1107,9 +1110,10 @@ export async function launchReview(root: string, work: Work, profileName: string
                 // GY-3579: a head the shared install cannot answer for (its lockfile differs) installs its own, the frozen contained install a worker's worktree gets.
                 if ((await shareDependencies(root, checkout.worktree)).skipped.length && lockfiles.some(name => existsSync(join(checkout.worktree, name)))) {
                   const argv = installArgv(packageManager(checkout.worktree)), install = containedInstall(checkout.worktree, argv);
+                  const installEnv = npmCiEnvironment();
                   const startedAt = Date.now();
-                  try { await git(install.command, install.args, { cwd: checkout.worktree, env: npmCiEnvironment(), timeoutMs: 600_000 }); }
-                  catch (error) { throw await stepFailed(argv, error, startedAt); }
+                  try { await git(install.command, install.args, { cwd: checkout.worktree, env: installEnv, timeoutMs: 600_000 }); }
+                  catch (error) { throw await stepFailed(argv, error, startedAt, { argv: [install.command, ...install.args], cwd: checkout.worktree, env: installEnv, label: argv.join(' ') }); }
                 }
                 // GY-3581: the repository's own build step runs before the command, as the merge trial's does, so a dashboard served from dist/ answers.
                 const manager = packageManager(checkout.worktree), build = buildArgv(manager, null);
@@ -1117,7 +1121,7 @@ export async function launchReview(root: string, work: Work, profileName: string
                 if (build && (scripts?.build || (manager.name === 'pnpm' && manager.workspace))) {
                   const startedAt = Date.now();
                   try { await git(build[0]!, build.slice(1), { cwd: checkout.worktree, env: buildEnv, timeoutMs: 1_200_000 }); }
-                  catch (error) { throw await stepFailed(build, error, startedAt); }
+                  catch (error) { throw await stepFailed(build, error, startedAt, { argv: build, cwd: checkout.worktree, env: buildEnv, label: build.join(' ') }); }
                 }
                 // GY-3751: each review serves on its own free port; a command that binds the declared port takes turns on it.
                 serving = await serveReviewHead({ root, id, worktree: checkout.worktree, serve: declared, env: buildEnv, refuseTurn: dependencies.refuseServeTurn });
@@ -1156,6 +1160,8 @@ export async function launchReview(root: string, work: Work, profileName: string
             answer: output => postHeadlessReview(root, headlessContext!, output, dependencies.run), root, route: 'review', context: headlessContext }));
         }
       } catch (error) {
+        const failedStep = containedStepOf(error);
+        if (product && failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'review', sha: binding.sha }).catch(() => {});
         await serving?.close();
         await on.current.release?.(`reviewer launch failed: ${String(error)}`.slice(0, 400));
         // A launch that never became a session leaves no checkout behind.
@@ -1185,7 +1191,12 @@ export async function launchReview(root: string, work: Work, profileName: string
       }
       // The posted answer is the record's verdict, which the next reconcile settles; a run with no
       // accepted answer settles as a session that finished without one, and the request relaunches.
-      if (answered) void answered.finally(() => on.current.release?.(`the headless review of ${work.key} finished`)).then(posted => settleHeadlessReview(root, headlessContext!, posted, { run: dependencies.run, now }), failure => settleHeadlessReview(root, headlessContext!, failure instanceof Error ? failure.message : String(failure), { run: dependencies.run, now }))
+      if (answered) void answered.finally(() => on.current.release?.(`the headless review of ${work.key} finished`)).then(posted => settleHeadlessReview(root, headlessContext!, posted, { run: dependencies.run, now }), async failure => {
+        // GY-4120: a product review run that failed in its confinement records that command on the item.
+        const failedStep = containedStepOf(failure);
+        if (product && failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'review', sha: binding.sha }).catch(() => {});
+        return settleHeadlessReview(root, headlessContext!, failure instanceof Error ? failure.message : String(failure), { run: dependencies.run, now });
+      })
         .catch(() => { /* reconciliation settles a record this could not write */ });
       // The head this review walks stays served until its session ends (GY-3331).
       if (serving) void answered?.then(() => serving!.close(), () => serving!.close());

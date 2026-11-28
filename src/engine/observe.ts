@@ -6,6 +6,7 @@ import { requireCurrent, currentCarry, refreshedCarriedApproval, demand } from '
 import type { CarriedApproval, Principal, Work, Observation } from '../model.js';
 import { gitRunnerFor, observeHead as observeLocalHead } from '../merge-writer/local-observation.js';
 import { sameObservationInputs } from '../model/observation-save.js';
+import { clearContainedFailures } from '../model/contained-step.js';
 import { observeHead } from '../model/attempt-bound.js';
 import { observeBaseHold } from '../model/behind-base.js';
 import { workIdByRef } from '../store/locked-read.js';
@@ -131,6 +132,7 @@ export async function observe(engine: Engine, id: string, expectedRevision: numb
     // request number; a GitHub reading of the pull request that happens to bear it is not this candidate.
     if (work.observation?.source === 'control-plane' && observation.source === undefined) return work;
     // When this pull request's head was first observed (GY-1460): the worker bound reads a push from it, never a poll.
+    if (work.candidate?.sha !== observation.candidate.sha) work.containedFailures = clearContainedFailures(work.containedFailures);
     observeHead(work, observation.candidate, observation.at);
     work.candidate = observation.candidate;
     work.observation = observation;
