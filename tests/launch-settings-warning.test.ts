@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rm } from 'node:fs/promises';
 import { awaitRuntimeStart, SessionStartError, startAgentSession } from '../src/master/launch.js';
 import { emptySourceStarts, sessionHarnessPlan, workerHarnessPlan } from '../src/master/harness.js';
 import { bashRuleMatches, claudeRuleProblem, masterHarnessPlan } from '../src/harness.js';
@@ -66,12 +65,10 @@ test('unit:fresh-worktree-settings-warning — the launcher names Claude Code\'s
     assert.equal(blocked.calls.some(call => call[1] === 'send-keys'), false, status);
   }
   const directory = await temporaryDirectory('settings-warning');
-  try {
-    const launched = pane(warningScreen, 'blocked');
-    await assert.rejects(startAgentSession('graphyard-claude-1', 'claude', 'w1V:p27J', ['--permission-mode', 'bypassPermissions'], 'Implement GY-159', launched.run, { directory, ...launched.bounds }),
-      (error: unknown) => error instanceof SessionStartError && error.startCase === 'blocked');
-    assert.equal(launched.calls.some(call => call[1] === 'send-keys'), false);
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  const launched = pane(warningScreen, 'blocked');
+  await assert.rejects(startAgentSession('graphyard-claude-1', 'claude', 'w1V:p27J', ['--permission-mode', 'bypassPermissions'], 'Implement GY-159', launched.run, { directory, ...launched.bounds }),
+    (error: unknown) => error instanceof SessionStartError && error.startCase === 'blocked');
+  assert.equal(launched.calls.some(call => call[1] === 'send-keys'), false);
 });
 
 test('unit:generated-rules-claude-accepts — every rule Mainworks writes for a Claude Code session is one Claude Code takes, and the empty-source refspec is still denied', () => {
