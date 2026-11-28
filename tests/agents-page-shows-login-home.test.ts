@@ -31,11 +31,12 @@ function buildRegistry(): AgentRegistry {
       { name: 'claude-a', runtime: 'claude', model: 'opus', credential: { host: LOGIN_HOME, home: '/home/owner/.coding_agents/claude-a' } },
       { name: 'codex-a', runtime: 'codex', model: 'gpt', credential: { host: OTHER_HOST, home: '/home/owner/.coding_agents/codex-a' } },
       { name: 'pi-a', runtime: 'pi', model: 'glm', credential: { host: LOGIN_HOME, home: '/home/owner/.coding_agents/pi-a' } },
+      { name: 'pi-b', runtime: 'pi', model: 'glm', credential: { host: OTHER_HOST, home: '/home/owner/.coding_agents/pi-b' } },
       { name: 'muse-a', runtime: 'muse', model: 'opus', credential: { host: LOGIN_HOME, home: '/home/owner/.coding_agents/muse-a' } },
       { name: 'agy-a', runtime: 'agy', model: 'opus', credential: { host: LOGIN_HOME, home: '/home/owner/.coding_agents/agy-a' } },
     ],
     roles: [
-      { name: 'worker', accounts: ['claude-a', 'codex-a', 'pi-a', 'muse-a', 'agy-a'], concurrency: 4 },
+      { name: 'worker', accounts: ['claude-a', 'codex-a', 'pi-a', 'pi-b', 'muse-a', 'agy-a'], concurrency: 4 },
       { name: 'master', accounts: ['claude-a'], concurrency: 1 },
     ],
     reason: 'login home UI fixture',
@@ -68,7 +69,7 @@ test('e2e:agents-page-shows-login-home — Settings → Agents shows login home 
   const html = renderToStaticMarkup(createElement(FleetOverview, { fleet: view, now }));
 
   // Each account appears once.
-  assert.equal(html.split('data-account-row=').length - 1, 5, 'each account appears exactly once');
+  assert.equal(html.split('data-account-row=').length - 1, 6, 'each account appears exactly once');
 
   // Login home and derived factories appear once above the table, NOT repeated on every row.
   const bannerStart = html.indexOf(`data-login-home="${LOGIN_HOME}"`);
@@ -88,13 +89,17 @@ test('e2e:agents-page-shows-login-home — Settings → Agents shows login home 
   assert.match(rowMarkup(tableHtml, 'claude-a'), /Login home/i, 'claude-a Login cell points to Login home');
   assert.ok(rowMarkup(tableHtml, 'codex-a').includes(OTHER_HOST), 'codex-a Login cell names its differing host');
 
-  // Pi, muse and agy list where they can run (not build machines).
+  // Pi, muse and agy list where they can run (not build machines), without repeating another host's name.
   for (const name of ['pi-a', 'muse-a', 'agy-a']) {
     const row = rowMarkup(tableHtml, name);
     assert.ok(row.includes('Lead machines only (not build machines)'), `${name} states where it can run: ${row}`);
   }
+  const piBRow = rowMarkup(tableHtml, 'pi-b');
+  assert.ok(piBRow.includes(`<td data-label="Login">${OTHER_HOST}</td>`), `pi-b Login cell names its host: ${piBRow}`);
+  assert.ok(piBRow.includes('This machine only (not build machines)</small>'), `pi-b Runs cell says This machine only without repeating host: ${piBRow}`);
+  assert.equal(piBRow.includes(`${OTHER_HOST} only (not build machines)</small>`), false, `pi-b Runs cell does not repeat host in visible text: ${piBRow}`);
 
-  // Unreachable login home: host named once in the alert, includes a plain next step, no false "not logged in".
+  // Unreachable login home: host named once in the alert, includes a plain next step, row Why omits host, no false "not logged in".
   foldObservations(doc, {
     host: OTHER_HOST,
     observations: [],
@@ -108,8 +113,10 @@ test('e2e:agents-page-shows-login-home — Settings → Agents shows login home 
   const alertHtml = unreachableHtml.slice(alertStart, alertEnd);
   assert.equal(alertHtml.split(LOGIN_HOME).length - 1, 1, `unreachable alert names ${LOGIN_HOME} once, not twice: ${alertHtml}`);
   assert.match(alertHtml, /login-home serve|tailnet/i, `unreachable alert gives a concrete next step: ${alertHtml}`);
-  assert.ok(rowMarkup(unreachableHtml, 'claude-a').includes(`login home unreachable (${LOGIN_HOME})`), 'account row shows login home unreachable');
-  assert.equal(rowMarkup(unreachableHtml, 'claude-a').includes('not logged in'), false, 'account row never shows a false not logged in');
+  const claudeUnreachableRow = rowMarkup(unreachableHtml, 'claude-a');
+  assert.ok(claudeUnreachableRow.includes('>login home unreachable</td>'), `account row Why shows login home unreachable without repeating host: ${claudeUnreachableRow}`);
+  assert.equal(claudeUnreachableRow.includes(`>login home unreachable (${LOGIN_HOME})</td>`), false, 'account row Why does not repeat login home host');
+  assert.equal(claudeUnreachableRow.includes('not logged in'), false, 'account row never shows a false not logged in');
 
   // ConnectWizard defaults to the login home host when set.
   const wizardHtml = renderToStaticMarkup(createElement(ConnectWizard, {

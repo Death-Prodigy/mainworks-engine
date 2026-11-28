@@ -22,11 +22,12 @@ function buildRegistry(reachable: boolean): AgentRegistry {
       { name: 'claude-a', runtime: 'claude', model: 'opus', credential: { host: LOGIN_HOME, home: '/home/owner/.coding_agents/claude-a' } },
       { name: 'codex-a', runtime: 'codex', model: 'gpt', credential: { host: OTHER_HOST, home: '/home/owner/.coding_agents/codex-a' } },
       { name: 'pi-a', runtime: 'pi', model: 'glm', credential: { host: LOGIN_HOME, home: '/home/owner/.coding_agents/pi-a' } },
+      { name: 'pi-b', runtime: 'pi', model: 'glm', credential: { host: OTHER_HOST, home: '/home/owner/.coding_agents/pi-b' } },
       { name: 'muse-a', runtime: 'muse', model: 'opus', credential: { host: LOGIN_HOME, home: '/home/owner/.coding_agents/muse-a' } },
       { name: 'agy-a', runtime: 'agy', model: 'opus', credential: { host: LOGIN_HOME, home: '/home/owner/.coding_agents/agy-a' } },
     ],
     roles: [
-      { name: 'worker', accounts: ['claude-a', 'codex-a', 'pi-a', 'muse-a', 'agy-a'], concurrency: 4 },
+      { name: 'worker', accounts: ['claude-a', 'codex-a', 'pi-a', 'pi-b', 'muse-a', 'agy-a'], concurrency: 4 },
       { name: 'master', accounts: ['claude-a'], concurrency: 1 },
     ],
     reason: 'login home browser fixture',
@@ -95,16 +96,20 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
 
     // Each account appears once; table does not repeat factory list or login home hostname.
     const table = main.getByRole('table', { name: 'Accounts at a glance' });
-    await expect(table.locator('[data-account-row]')).toHaveCount(5);
+    await expect(table.locator('[data-account-row]')).toHaveCount(6);
     await expect(table).not.toContainText('factory-alpha');
     await expect(table.locator('[data-account-row="claude-a"]')).toContainText('Login home');
     await expect(table.locator('[data-account-row="claude-a"]')).not.toContainText(LOGIN_HOME);
     await expect(table.locator('[data-account-row="codex-a"]')).toContainText(OTHER_HOST);
 
-    // Pi, muse and agy list where they can run.
+    // Pi, muse and agy list where they can run, without repeating another host's name in Runs.
     for (const name of ['pi-a', 'muse-a', 'agy-a']) {
       await expect(table.locator(`[data-account-row="${name}"]`)).toContainText('Lead machines only (not build machines)');
     }
+    const piBRow = table.locator('[data-account-row="pi-b"]');
+    await expect(piBRow).toContainText('This machine only (not build machines)');
+    const piBText = await piBRow.innerText();
+    expect(piBText.split(OTHER_HOST).length - 1, `pi-b names ${OTHER_HOST} once (Login only): ${piBText}`).toBe(1);
 
     // Connect an account signs in at the login home by default.
     await main.locator('[data-connect-account]').click();
@@ -134,8 +139,11 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     const text = await alert.innerText();
     expect(text.split(LOGIN_HOME).length - 1, `host named once in alert: ${text}`).toBe(1);
     expect(text).toMatch(/login-home serve|tailnet/i);
+    const codeDisplay = await alert.locator('code').evaluate(el => getComputedStyle(el).display);
+    expect(codeDisplay, 'command inside unreachable alert stays inline').toBe('inline');
     const claudeRow = main.locator('[data-account-row="claude-a"]');
-    await expect(claudeRow).toContainText(`login home unreachable (${LOGIN_HOME})`);
+    await expect(claudeRow).toContainText('login home unreachable');
+    await expect(claudeRow).not.toContainText(LOGIN_HOME);
     await expect(claudeRow).not.toContainText('not logged in');
     const fits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
     expect(fits, `no horizontal scroll at ${viewport.width}px in unreachable state`).toBe(true);

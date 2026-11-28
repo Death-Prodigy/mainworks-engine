@@ -206,7 +206,7 @@ export function AccountsTable({ fleet, now }: { fleet: FleetView; now: number })
       <td data-label="Usage">{shared ? <span className="muted" title={`shared with ${plan!.name}, shown above`}>plan</span> : <UsageBars plan={plan}/>}</td>
       <td data-label="Roles">{account.roles.map(entry => entry.role).join(', ') || '—'}</td>
       <td data-label="Login">{account.loginHome ? <span className="muted">Login home</span> : account.host}</td>
-      <td data-label="Runs">{account.runtime} · {account.model}{account.runsOn && account.runsOn.includes('not build machines') ? <> <small data-runs-on={account.runsOn}>{account.runsOn}</small></> : null}</td>
+      <td data-label="Runs">{account.runtime} · {account.model}{account.runsOn?.includes('not build machines') ? <> <small data-runs-on={account.runsOn}>{account.loginHome ? account.runsOn : 'This machine only (not build machines)'}</small></> : null}</td>
     </tr>;
   // Spent accounts back on the same day: one summary row, then their own rows, hidden until it is opened.
   const bodyRows = (rows: AccountRow[]) => {
