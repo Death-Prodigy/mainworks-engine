@@ -87,7 +87,8 @@ import { join } from 'node:path';
 const home = process.env.CLAUDE_CONFIG_DIR;
 if (!home?.startsWith('/dev/shm/')) throw new Error('login was not borrowed in memory');
 const credentials = JSON.parse(readFileSync(join(home, '.credentials.json'), 'utf8'));
-if (!credentials.claudeAiOauth.accessToken.startsWith('access-v1')) throw new Error('missing borrowed login');
+const previousRuns = existsSync(${JSON.stringify(seen)}) ? readFileSync(${JSON.stringify(seen)}, 'utf8').trim().split('\\n').length : 0;
+if (credentials.claudeAiOauth.accessToken !== 'access-v1' + '-refreshed'.repeat(previousRuns)) throw new Error('missing borrowed or refreshed login');
 if (existsSync(join(home, 'projects'))) throw new Error('one-shot session restored prior transcripts');
 mkdirSync(join(home, 'projects', 'work'), { recursive: true });
 writeFileSync(join(home, 'projects', 'work', 'conversation.jsonl'), 'one-shot transcript');
@@ -106,7 +107,7 @@ console.log('[]');
         assert.ok(args.includes('login-home'), 'every role carries the login-home wrapper');
         assert.equal(args.includes('--conversation'), false, 'one-shot roles must not persist conversations');
         const { stdout } = await promisify(execFile)(command, args.map(arg => arg === 'claude' ? join(fakeBin, 'claude') : arg), { cwd: options.cwd,
-        env: { ...options.env, PATH: `${fakeBin}:${process.env.PATH}` } });
+          env: { ...options.env, PATH: `${fakeBin}:${process.env.PATH}` } });
         calls++;
         return stdout;
       } catch (error) { executionError = error; throw error; }
