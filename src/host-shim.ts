@@ -32,7 +32,6 @@
 import { createHash } from 'node:crypto';
 import { trialLauncher } from './merge-writer/trial-container.js';
 import { trialAppArmorProfile } from './merge-writer/trial-apparmor.js';
-import { readFileSync } from 'node:fs';
 import { cpuSensorNames, defaultDiskFloorGb, minimumTrialContainers, trialHotCelsius, trialPressureBoundSeconds, trialStartOrder } from './merge-writer/trial-load.js';
 
 /** GY-4008: the CPU's sysfs directory; the fixture points it elsewhere. */
@@ -107,10 +106,12 @@ export const missingTrialVerbs = (probe: { shim: string | null; verbs: string[] 
   return required.filter(verb => !speaks.includes(verb) && !(olderTrialVerbs[verb] ?? []).some(older => speaks.includes(older)));
 };
 
-/** GY-4010: the shares files this release ships, by the hostname of the machine each is for. */
-export const shippedShares = Object.fromEntries(['omarchypc-compute', 'vish-msi-compute']
-  .map(host => JSON.parse(readFileSync(new URL(`../deploy/shares/${host}.json`, import.meta.url), 'utf8')) as { hostname: string })
-  .map(file => [file.hostname, file]));
+/** GY-4010: the shares files this release ships (deploy/shares/*.json, which the owner copies to a host), by machine hostname;
+ * built in, so the bundled server and image, which carry no deploy/ folder, load without reading them. */
+export const shippedShares: Record<string, object> = {
+  omarchypc: { host: 'omarchypc-compute', hostname: 'omarchypc', totals: { shards: 30, containers: 16, sessions: 4 }, owner: { shards: 16, containers: 8, sessions: 2 }, default: { shards: 14, containers: 8, sessions: 2 }, installs: {} },
+  'vish-msi': { host: 'vish-msi-compute', hostname: 'vish-msi', totals: { shards: 22, containers: 12, sessions: 4 }, owner: { shards: 12, containers: 6, sessions: 2 }, default: { shards: 10, containers: 6, sessions: 2 }, installs: {} },
+};
 const shimDigestSlot = '@GRAPHYARD_SHIM_DIGEST@';
 const shimSignerSlot = '@GRAPHYARD_FALLBACK_SIGNER@';
 const shimTemplate = `#!/bin/sh
