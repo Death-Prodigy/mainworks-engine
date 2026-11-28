@@ -20,7 +20,7 @@ import { heatReading } from '../merge-writer/trial-load.js';
 import { overloadAlarm, overloaded, sessionFigures } from '../session-share.js';
 import { profileHealth, repeatedLaunchFailures } from '../daemon/sessions.js';
 import { unlaunchableLine, unlaunchableNext, workerAccounts, workersAllowed } from '../master/worker-pool.js';
-import { fixedHeavyJobLimit, heavyDrainLine, heavyJobBudget, heavyJobLimit, heavyJobsDirectory, imbalanceLine, liveSlots, readHeavyDrain, readMachines, readStrictCap, shardsOnHost, slotHolders } from '../master/verification-slots.js';
+import { fixedHeavyJobLimit, heavyDrainLine, heavyJobBudget, heavyJobLimit, heavyJobsDirectory, imbalanceLine, liveSlots, readHeavyDrain, readMachines, readStrictCap, shardsOnHost, slotHolders, trialPlacementLines } from '../master/verification-slots.js';
 import { budgetLine, fallbackLine, machineLine } from '../model/machine-load.js';
 import { lastHostFallbacks } from '../merge-writer/trial-run.js';
 import { standingLimit } from '../master/profiles.js';
@@ -348,7 +348,10 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     heavyDrain: drain,
     // GY-3447: who holds the host's heavy-job slots (trials, gates, whole suites, deploy builds) and the limit they share.
     // GY-3528: the budget across this machine and every ready host, and each machine's load, one line each; GY-3704: with its last check fallback.
-    heavyJobs: { limit: heavyJobLimit(heavyJobsDirectory()), budget: budgetLine(heavyJobBudget(heavyJobsDirectory()).machines), machines: hostFallbackLines(root), holders: slotHolders(heavyJobsDirectory(), await liveSlots(heavyJobsDirectory())), heatFallbacksLastHour: heatFallbacksInLastHour(readHeatFallbacks(root), now) },
+    heavyJobs: await (async () => {
+      const live = await liveSlots(heavyJobsDirectory());
+      return { limit: heavyJobLimit(heavyJobsDirectory()), budget: budgetLine(heavyJobBudget(heavyJobsDirectory()).machines), machines: hostFallbackLines(root), trials: trialPlacementLines(heavyJobsDirectory(), live), holders: slotHolders(heavyJobsDirectory(), live), heatFallbacksLastHour: heatFallbacksInLastHour(readHeatFallbacks(root), now) };
+    })(),
     // GY-3694: heads waiting for or running a merge trial against twice the available trial slots (local heavy-job limit plus ready hosts).
     testQueue: testQueueStatus(open, state?.mergeWriter, state?.hosts, now),
     // GY-3446: the temporary limits standing now, each with the time it reverts to the default; null once expired or never set.

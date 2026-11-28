@@ -291,6 +291,8 @@ export type ShardSshSession = ReturnType<typeof shardSshSession>;
 export interface RemoteCheckEnd { out: string; status: number; steps: { step: string; ms: number }[] }
 /** What a remote shard answered: its exit and output, and the per-file records it wrote. */
 export interface RemoteShardEnd { ok: boolean; out: string; status: number | null; records: string; verdictError?: string }
+/** GY-4176: what a trial step (install, build, scan, selection, or non-selected check) run on a host answered. */
+export interface RemoteStepEnd { ok: boolean; out: string; status: number | null; verdictError?: string }
 
 /** The name of this checkout's mirror on a host (~/.graphyard/mirrors/NAME.git): one per checkout this install trials from. */
 export const mirrorName = (root: string) => `${createHash('sha1').update(root).digest('hex').slice(0, 8)}-${basename(root).replace(/[^A-Za-z0-9._-]/g, '-')}`.slice(0, 100);
@@ -665,6 +667,34 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
       const ok = end.ok && status === 0;
       if (!ok && !records.trim()) throw new HostDroppedError(target, said || `the SSH connection to ${target} closed mid-shard (exit ${status ?? 'signal'})`);
       return { ok, out: parsed.stripped, status, records };
+    },
+    /** GY-4176: run one trial step (install, build, scan, selection, or a non-selected check) on `target` through the existing `run-shard` verb in its prepared checkout. */
+    async step(target: string, index: number, argv: readonly string[], cpus: number): Promise<RemoteStepEnd> {
+      if (!ready.has(target)) ready.set(target, prepare(target));
+      const run = await ready.get(target)!;
+      const nonce = supportsRunShardNonce(verbsByHost.get(target)) ? generateTrialVerdictNonce() : null;
+      const request = JSON.stringify(nonce
+        ? { files: ['-'], argv: [...argv], cpus, deadline: input.deadline, nonce }
+        : { files: ['-'], argv: [...argv], cpus, deadline: input.deadline });
+      let end: { ok: boolean; out: string; status: number | null };
+      try { end = { ok: true, out: String(await transport.session(target, words => input.run('sh', ['-c', `printf '%s' ${shellQuote(request)} | ${['ssh', ...words, `run-shard ${run} ${index}`].map(shellQuote).join(' ')}`], { timeoutMs: remaining(), ...(input.signal ? { signal: input.signal } : {}) }))), status: 0 }; }
+      catch (error) {
+        const failed = error as { status?: number | null; stdout?: unknown; stderr?: unknown; timedOut?: boolean };
+        if (failed.timedOut) throw error;
+        end = { ok: false, out: `${String(failed.stdout ?? '')}${String(failed.stderr ?? '')}`, status: failed.status ?? null };
+      }
+      if (!end.ok && /graphyard-host-shim: yielded borrowed share/i.test(end.out)) throw new HostBusyError(target);
+      const fault = trialContainerFault(end.out);
+      const said = /Cannot find (?:package|module) '[^'\n]+'[^\n]*/.exec(end.out)?.[0] ?? end.out.replace(/^(?:graphyard|mainworks) trial container: (waiting|starting).*\n/gm, '').slice(-500).trim();
+      if (!end.ok && (end.status === 255 || end.status === null || fault)) throw new HostDroppedError(target, fault ?? (said || `the SSH connection to ${target} closed mid-step (exit ${end.status ?? 'signal'})`));
+      if (nonce === null) return end;
+      const parsed = parseTrialVerdict<{ status?: unknown }>(end.out, nonce);
+      if (!parsed.ok || typeof parsed.value !== 'object' || parsed.value === null) {
+        if (!end.ok && /graphyard-host-shim refuses:/i.test(end.out)) throw new HostDroppedError(target, said);
+        return { ok: false, out: `${parsed.stripped ? `${parsed.stripped}\n` : ''}${trialVerdictMissingNonce}`, status: end.status || 1, verdictError: trialVerdictMissingNonce };
+      }
+      const status = typeof parsed.value.status === 'number' ? parsed.value.status : end.status;
+      return { ok: end.ok && status === 0, out: parsed.stripped, status };
     },
     /** GY-3645: run a whole check on `target`: its Compose services started in the run directory, `argv` run on their network, the project removed. */
     async check(target: string, check: { file: string; services: { service: string; port: number }[]; argv: string[]; cpus: number }): Promise<RemoteCheckEnd> {

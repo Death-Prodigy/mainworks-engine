@@ -11,7 +11,8 @@ import { isolatedTestEnvironment, npmCiEnvironment } from '../cli/test-isolation
 import { affectedPackages, buildArgv, installArgv, packageManager, pnpm, testArgv, type PackageManager } from '../package-manager.js';
 import { pinnedNodePath } from '../node-pin.js';
 import { readTempOwner, tempOwnerGone, tempOwnerMarker, writeTempOwner } from '../tmp-reclaim.js';
-import { runSecretScan, secretScanArgv, secretScanCacheDirectory, type SecretScanInput, type SecretScanResult } from './secret-scan.js';
+import { gitleaksIgnorePath, runSecretScan, secretScanArgv, secretScanCacheDirectory, type SecretScanInput, type SecretScanResult } from './secret-scan.js';
+import { machineName } from '../model/machine-load.js';
 import type { TrialE2eCase } from './e2e-trial.js';
 import { underTestRunner } from '../runtime-environment.js';
 import type { HostMemoryReading } from '../master/host-memory.js';
@@ -879,6 +880,8 @@ export interface RunTrialInput {
   only?: string;
   /** GY-3412: the hosts a selection's shards fan out to — those `mainworks host add` recorded unless a test names others — and how they are read. */
   remote?: { hosts: readonly string[]; read?: (hosts: readonly string[], transport: ShardSshSession) => Promise<HostReading[]>; transport?: ShardSshSession; heatRereadMs?: number; /** GY-3953: the heat reread's wait, a fake clock in tests. */ heatSleep?: (ms: number) => Promise<void> };
+  /** GY-4176: the ready build machine this trial is placed whole on (checkout, install, build, scan, selection and shards), holding that machine's heavy-job slot; absent, runs on this machine. */
+  trialHost?: string;
   /** GY-3704: a check with services ran on `host`, or fell back from it to this machine for `fallback` (at most 500 characters). */
   onHostCheck?: (entry: { check: string; host: string; fallback?: string }) => void;
   /** GY-3526: a worker verification's label: it holds a host heavy-job slot under it only while a test shard or check runs on this machine, never while its shards run on other hosts. */
@@ -1140,13 +1143,15 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     stepAt = at;
     input.onStep?.(label);
   };
-  const checkout = await allocateSessionCheckout(input.base, 'trial', input.key ?? 'trial', input.mergeSha, randomUUID());
+  let checkout: Awaited<ReturnType<typeof allocateSessionCheckout>> | null = null;
   // A fresh, empty temporary directory made for this trial alone, and a short one its checkout goes in on a durable root
   // with room outside every temporary root (else the session directory's checkout), each removed with the session and marked as this process's.
   const roots = input.temporaryRoots ?? trialTemporaryRoots();
-  let home: string | null = null, temporary: string | null = null, place: string | null = null, worktree = checkout.worktree, guarded: string | null = null;
+  let home: string | null = null, temporary: string | null = null, place: string | null = null, worktree = '', guarded: string | null = null;
   let env: Record<string, string>, wrapper: string[], unqueued: string[] | undefined, boundary: ReturnType<typeof trialContainerBoundary>, runImage: string | undefined;
   let dependencies: string | null = null, warm: string | null = null, caches = '';
+  let localPrepared = false, localBuilt = false;
+  let remoteTrial: { host: string; shortHost: string; reading: HostReading; transport: ShardSshSession; session: ReturnType<typeof remoteShardSession>; stepIndex: number } | null = null;
   // GY-3640: a caching trial runs in its commit's kept built tree (keptBaseBuild), built by the
   // first pass on the commit and reused by every later one.
   const keptSha = input.caches ? input.mergeSha.toLowerCase() : null;
@@ -1254,6 +1259,9 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     try { await removeTree(directory); } finally { await rm(tempOwnerMarker(directory), { force: true }).catch(() => {}); }
   };
   const prepare = async () => {
+    if (localPrepared) return;
+    checkout ??= await allocateSessionCheckout(input.base, 'trial', input.key ?? 'trial', input.mergeSha, randomUUID());
+    worktree = checkout.worktree;
     // GY-2954: the short durable fallback may not exist yet on a host that has not run the suite;
     // make it, or the trial would land its temporary directory in the session directory.
     if (!input.temporaryRoots) await mkdir(durableTemporaryRoot(), { recursive: true }).catch(() => {});
@@ -1270,6 +1278,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       if (near) { place = await mkdtemp(join(near, trialCheckoutPrefix)); await writeTempOwner(place); worktree = join(place, 'checkout'); }
       await run('git', ['-C', input.root, 'worktree', 'add', '--detach', worktree, input.mergeSha], { timeoutMs: remaining(), ...(input.signal ? { signal: input.signal } : {}) });
     }
+    localPrepared = true;
   };
   // GY-3275: a repository that commits graphyard.trial.Dockerfile runs its trials in its own image,
   // built from the base tip over the image the trials would otherwise run in; a candidate's edits to
@@ -1315,7 +1324,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       caches = resolve(input.root, String(await run('git', ['-C', input.root, 'rev-parse', '--git-common-dir'], { timeoutMs: remaining() })).trim());
       dependencies = dependencyKey(chosen ?? trialImage(), lockfile); warm = warmDependencies(caches, dependencies);
     }
-    boundary = trialContainerBoundary([checkout.directory, place, kept, temporary, home], [...trialContainerDependencies(input.root), ...(warm ? [warm] : [])], Date.now() + remaining(), { ...await trialLoad(input.root, input.key === gateTrialKey ? 'gate' : 'merge', cpu.cores(), input.cores ?? availableParallelism()), owner: trialStartOwner(input.root, input.mergeSha) }, chosen ?? undefined);
+    boundary = trialContainerBoundary([checkout!.directory, place, kept, temporary, home], [...trialContainerDependencies(input.root), ...(warm ? [warm] : [])], Date.now() + remaining(), { ...await trialLoad(input.root, input.key === gateTrialKey ? 'gate' : 'merge', cpu.cores(), input.cores ?? availableParallelism()), owner: trialStartOwner(input.root, input.mergeSha) }, chosen ?? undefined);
     wrapper = boundary();
     unqueued = boundary(undefined, false);
     runImage = chosen ?? undefined;
@@ -1406,7 +1415,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
   const readOnly = (phase: string, ended: Ended) => {
     if (ended.ok) return;
     const path = readOnlyPath(ended.out);
-    const granted = [checkout.directory, place, kept, temporary, home].filter((directory): directory is string => !!directory);
+    const granted = [checkout?.directory ?? null, place, kept, temporary, home].filter((directory): directory is string => !!directory);
     if (path && granted.some(directory => path === directory || path.startsWith(`${directory}/`))) throw new TrialReadOnlyError(phase, path);
   };
   // GY-3249: a step whose output shows a failed fetch from an external host runs once more; failing so again, it is a trial-host fault.
@@ -1449,16 +1458,89 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     }
     return listing.split('\n').some(line => line.trim() === path);
   };
+  const gitShow = (path: string) => Promise.resolve().then(() => run('git', ['-C', input.root, 'show', `${input.mergeSha}:${path}`], { timeoutMs: remaining() })).then(String);
+  const remoteStep = async (stepPhase: TrialTimeoutError['phase'], argv: readonly string[], extraEnv?: Record<string, string>): Promise<Ended> => {
+    const active = remoteTrial!;
+    const fullArgv = extraEnv && Object.keys(extraEnv).length
+      ? ['/usr/bin/env', ...Object.entries(extraEnv).map(([k, v]) => `${k}=${v}`), ...argv]
+      : argv;
+    for (;;) {
+      if (input.signal?.aborted) throw input.signal.reason;
+      try {
+        const ended = await active.session.step(active.host, active.stepIndex++, fullArgv, Math.max(1, Math.floor(active.reading.cores)));
+        log.push(`$ [${active.shortHost}] ${argv.join(' ')}\n${ended.out}`);
+        if (ended.verdictError) throw runnerFailure(stepPhase, { ok: false, out: ended.out, status: ended.status, signal: null, cause: ended.verdictError });
+        if (now() >= deadline) throw new TrialTimeoutError(stepPhase, Math.max(0, now() - startedAt), tail());
+        return { ok: ended.ok, out: ended.out, status: ended.status, signal: null, cause: undefined };
+      } catch (error) {
+        if (error instanceof HostBusyError) {
+          if (now() >= deadline) throw new TrialTimeoutError(stepPhase, Math.max(0, now() - startedAt), tail());
+          await new Promise(done => setTimeout(done, 250));
+          continue;
+        }
+        if ((error as { timedOut?: boolean }).timedOut || now() >= deadline) throw new TrialTimeoutError(stepPhase, Math.max(0, now() - startedAt), tail());
+        throw error;
+      }
+    }
+  };
+  const prepareRemote = async (): Promise<TrialRun | boolean> => {
+    const target = input.trialHost!;
+    const shortHost = machineName(target);
+    enterStep(`checkout on ${shortHost}`);
+    const transport = input.remote?.transport ?? shardSshSession(run);
+    let session: ReturnType<typeof remoteShardSession> | null = null;
+    try {
+      const readHosts = (named: readonly string[]) => (input.remote?.read ?? ((targets, shared) => readShardHosts(targets, run, cpu.cores(), shared)))(named, transport);
+      const readings = await readHosts([target]);
+      const reading = readings[1];
+      if (!reading || reading.away || !underHeatLimit(reading)) {
+        log.push(`[remote] trial host ${target} is not ready (${reading?.reason ?? (reading?.away ? 'away' : 'too hot')}); falling back to this machine`);
+        if (!input.remote?.transport) await transport.close().catch(() => {});
+        return false;
+      }
+      if (input.changedFiles.includes(trialDockerfile) || await holds(trialDockerfile)) {
+        await prepare();
+        const imaged = await image();
+        if (imaged) { if (!input.remote?.transport) await transport.close().catch(() => {}); return imaged; }
+      } else if (input.caches) {
+        const lockfile = await gitShow('package-lock.json').catch(() => gitShow('pnpm-lock.yaml')).catch(() => null);
+        if (lockfile !== null) {
+          caches = resolve(input.root, String(await run('git', ['-C', input.root, 'rev-parse', '--git-common-dir'], { timeoutMs: remaining() })).trim());
+          dependencies = dependencyKey(runImage ?? trialImage(), lockfile);
+        }
+      }
+      session = remoteShardSession({ root: input.root, sha: input.mergeSha, baseTip: input.baseTip, image: runImage ?? trialImage(), run, deadline, signal: input.signal, transport, hosts: [reading], onWait: imageWait });
+      await session.ready(target);
+      remoteTrial = { host: target, shortHost, reading, transport, session, stepIndex: 9001 };
+      return true;
+    } catch (error) {
+      if (error instanceof HostDroppedError) {
+        log.push(`[remote] trial host ${target} dropped checkout (${error.reason}); falling back to this machine`);
+        await (session ? session.close() : !input.remote?.transport ? transport.close() : Promise.resolve()).catch(() => {});
+        return false;
+      }
+      await (session ? session.close() : !input.remote?.transport ? transport.close() : Promise.resolve()).catch(() => {});
+      throw error;
+    }
+  };
   const scan = async (): Promise<TrialRun | undefined> => {
     // GY-2009: the merge writer's trial runs the secret scan (formerly the Actions secrets job).
-    const scan = input.secretScan === false ? null
+    const scanFn = input.secretScan === false ? null
       : input.secretScan ?? (underTestRunner() ? null : runSecretScan);
-    if (scan) {
-      enterStep('scan');
+    if (scanFn) {
+      enterStep(remoteTrial ? `scan on ${remoteTrial.shortHost}` : 'scan');
+      if (remoteTrial && scanFn === runSecretScan) {
+        const ignore = await holds(gitleaksIgnorePath);
+        const args = secretScanArgv('.', 'gitleaks', ignore, input.baseTip);
+        const remote = await remoteStep('install', ['/bin/sh', '-c', 'command -v gitleaks >/dev/null 2>&1 || exit 127; exec "$@"', 'sh', ...args]);
+        if (remote.ok) return;
+        if (remote.status === 1) { enter('build'); return finish('fail', { passed: 0, failed: ['secret-scan'], files: 0 }); }
+        if (remote.status !== 127) throw runnerFailure('install', { ...remote, cause: remote.cause ?? `gitleaks exited with status ${remote.status ?? 'unknown'}, not its findings status` });
+      }
       // The binary is cached under the managed root, so only the first trial on a host downloads it.
-      const scanned = await scan({ worktree, cacheDirectory: secretScanCacheDirectory(input.base), run, timeoutMs: remaining(), ...(input.baseTip ? { baseTip: input.baseTip } : {}) });
+      const scanned = await scanFn({ worktree: remoteTrial && !localPrepared ? input.root : worktree, ...(remoteTrial && !localPrepared ? { head: input.mergeSha } : {}), cacheDirectory: secretScanCacheDirectory(input.base), run, timeoutMs: remaining(), ...(input.baseTip ? { baseTip: input.baseTip } : {}) });
       if (!scanned.ok) {
-        log.push(`$ ${secretScanArgv(worktree, undefined, undefined, input.baseTip).join(' ')}\n${scanned.detail}`);
+        log.push(`$ ${secretScanArgv(remoteTrial && !localPrepared ? input.root : worktree, undefined, undefined, input.baseTip, remoteTrial && !localPrepared ? input.mergeSha : 'HEAD').join(' ')}\n${scanned.detail}`);
         // A binary the host could not obtain says nothing about the merge: no verdict, tried again.
         if (scanned.unavailable) throw runnerFailure('install', { ok: false, out: scanned.detail, status: null, signal: null, cause: scanned.detail });
         // A scan the deadline killed is the trial's timeout, and one a signal, the runner or an error exit ended is
@@ -1478,7 +1560,38 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
   let manager: PackageManager = { name: 'npm' };
   // GY-3250: the pnpm workspace packages the candidate's own changes affect; null builds and tests all.
   let affected: string[] | null = null;
-  const build = async (): Promise<TrialRun | undefined> => {
+  const build = async (forceLocal = false): Promise<TrialRun | undefined> => {
+    if (remoteTrial && !forceLocal) {
+      enterStep(`install on ${remoteTrial.shortHost}`);
+      nodePackage = await holds('package.json');
+      if (nodePackage) {
+        const manifest = await gitShow('package.json').catch(() => undefined);
+        try { packageScripts = manifest === undefined ? undefined : JSON.parse(manifest)?.scripts; } catch { enter('build'); return finish('fail', { passed: 0, failed: [], files: 0 }); }
+        const hasPnpmLock = await holds('pnpm-lock.yaml');
+        const hasPnpmWorkspace = hasPnpmLock && await holds('pnpm-workspace.yaml');
+        if (hasPnpmLock) {
+          let version = '10';
+          try { const pm = typeof (manifest ? JSON.parse(manifest)?.packageManager : undefined) === 'string' ? JSON.parse(manifest!).packageManager as string : ''; version = /^pnpm@(.+)$/.exec(pm)?.[1] ?? '10'; } catch { /* ignore */ }
+          manager = { name: 'pnpm', version, workspace: hasPnpmWorkspace, turbo: await holds('turbo.json') };
+        } else {
+          manager = { name: 'npm' };
+        }
+        if (manager.name === 'npm' && await holds('package-lock.json')) {
+          log.push(`dependency image reused in warm image on ${remoteTrial.shortHost}`);
+        } else if (manager.name === 'pnpm') {
+          const installed = await remoteStep('install', installArgv(manager));
+          if (!installed.ok) return finish('fail', { passed: 0, failed: [], files: 0 });
+        }
+        const argv = buildArgv(manager, affected);
+        if (argv && (packageScripts === undefined || packageScripts?.build || (manager.name === 'pnpm' && manager.workspace))) {
+          enter('build');
+          enterStep(`build on ${remoteTrial.shortHost}`);
+          const built = await remoteStep('build', argv);
+          if (!built.ok) return finish('fail', { passed: 0, failed: [], files: 0 });
+        }
+      }
+      return;
+    }
     enterStep('install');
     nodePackage = await holds('package.json');
     if (nodePackage) {
@@ -1552,6 +1665,13 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       await writeFile(keptBaseBuildMarker(keptEntry!), `${new Date().toISOString()}\n`).catch(() => {});
       if (!needsExclusive) await releaseKeptLock();
     }
+    localBuilt = true;
+  };
+  const ensureLocalBuilt = async () => {
+    if (localBuilt) return;
+    await prepare();
+    if (!boundary) await image();
+    await build(true);
   };
   const finishTests = async (...verdict: Parameters<typeof finish>) => {
     await input.countProofs?.({
@@ -1646,21 +1766,29 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     // GY-2965: the item's bound E2E cases run against the head served here in the trial checkout, whatever test checks follow; a missing or failing case refuses the head (trialFailureReason).
     if (input.e2eProofs?.length) {
       enter('tests');
-      enterStep('tests: e2e');
+      enterStep(remoteTrial ? `tests: e2e on ${remoteTrial.shortHost}` : 'tests: e2e');
       // Run the candidate's proof against the base application, including edited cases and assertion scripts.
-      const overlay = kept ? e2eOverlay : (input.e2eFrom ? String(await run('git', ['-C', worktree, 'diff', '--name-only', '-z', input.mergeSha, input.e2eFrom, '--', 'e2e/', 'tests/'], { timeoutMs: remaining() })).split('\0').filter(Boolean) : []);
-      if (overlay.length) await run('git', ['-C', worktree, 'restore', '--source', input.e2eFrom!, '--staged', '--worktree', '--', ...overlay], { timeoutMs: remaining() });
+      const overlay = kept ? e2eOverlay : (input.e2eFrom ? String(await run('git', ['-C', localPrepared ? worktree : input.root, 'diff', '--name-only', '-z', input.mergeSha, input.e2eFrom, '--', 'e2e/', 'tests/'], { timeoutMs: remaining() })).split('\0').filter(Boolean) : []);
+      if (overlay.length) {
+        await ensureLocalBuilt();
+        await run('git', ['-C', worktree, 'restore', '--source', input.e2eFrom!, '--staged', '--worktree', '--', ...overlay], { timeoutMs: remaining() });
+      }
       const cpuBefore = cpu.sample();
-      const here = (proofs: readonly string[]) => proofs.length ? containerTrialE2e({
-        worktree, mergeSha: input.mergeSha, proofs, env, wrapper, origins: input.e2eOrigins,
-        networkWrapper: boundary, runDirectory: input.runDirectory,
-        scratch: temporary ?? checkout.directory, budgetMs: remaining(), run, log: line => log.push(line),
-      }).catch(async error => { throw await networkPoolFault(error, env) ?? error; }) : Promise.resolve([]);
+      const here = async (proofs: readonly string[]) => {
+        if (!proofs.length) return [];
+        await ensureLocalBuilt();
+        return containerTrialE2e({
+          worktree, mergeSha: input.mergeSha, proofs, env, wrapper, origins: input.e2eOrigins,
+          networkWrapper: boundary, runDirectory: input.runDirectory,
+          scratch: temporary ?? checkout!.directory, budgetMs: remaining(), run, log: line => log.push(line),
+        }).catch(async error => { throw await networkPoolFault(error, env) ?? error; });
+      };
       const ran = await (async () => {
         // GY-4002: the head's cases that may run on a test machine run there as the daily catalog's do, the rest here at
         // the same time; a case a host faulted on, or no host took, runs here once after them, its fault in the log. Base proof runs (an overlay) stay here.
-        const hosts = overlay.length ? [] : input.remote?.hosts ?? await shardHosts();
+        const hosts = overlay.length ? [] : remoteTrial ? [remoteTrial.host] : (input.remote?.hosts ?? await shardHosts());
         const hostable: string[] = [], stay: string[] = [];
+        if (hosts.length && !localPrepared) await ensureLocalBuilt();
         for (const proof of hosts.length ? input.e2eProofs! : []) (await hostableTrialCase(worktree, proof.slice(4)) ? hostable : stay).push(proof);
         if (!hostable.length) return here(input.e2eProofs!);
         const [remote, local] = await Promise.all([
@@ -1687,8 +1815,9 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       // Bounded so the trial record the merge writer posts stays within its schema.
       e2e.push(...ran.filter(entry => !entry.hostFailure).map(entry => entry.failingStep ? { ...entry, failingStep: entry.failingStep.slice(0, 1000) } : entry));
     }
-    const edited = kept ? proofOverlay : await editedProofFiles(worktree);
+    const edited = kept ? proofOverlay : await editedProofFiles(localPrepared ? worktree : input.root);
     if (!edited.length) return testChecks(checks);
+    await ensureLocalBuilt();
     await run('git', ['-C', worktree, 'restore', '--source', input.e2eFrom!, '--staged', '--worktree', '--', ...edited], { timeoutMs: remaining() });
     try { return await testChecks(checks, true); }
     finally {
@@ -1738,8 +1867,10 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         continue;
       }
       files++;
-      enterStep(`tests: ${check.check}`);
-      const ran = (!localOnly && check.services?.length ? await onHost(check) : null) ?? await withServices(check, () => onThisMachine(() => child('tests', check.argv[0]!, check.argv.slice(1))));
+      enterStep(remoteTrial && !localOnly ? `tests: ${check.check} on ${remoteTrial.shortHost}` : `tests: ${check.check}`);
+      const ran = (!localOnly && remoteTrial && !check.services?.length)
+        ? await remoteStep('tests', check.argv)
+        : (!localOnly && check.services?.length ? await onHost(check) : null) ?? await (async () => { await ensureLocalBuilt(); return withServices(check, () => onThisMachine(() => child('tests', check.argv[0]!, check.argv.slice(1)))); })();
       if ('services' in ran) { checkResults[check.check] = 'fail'; failed.push(check.check); detail = { failingCase: ran.services }; runnerExit = null; break; }
       if (hostEnded(ran)) throw runnerFailure('tests', ran);
       if (!ran.ok) {
@@ -1773,41 +1904,52 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         : -1;
       const selectorScript = selectorIndex >= 0 ? selectorArgs[selectorIndex] : undefined;
       let selectorDirectory: string | null = null;
-      if (selectorScript) {
-        const baseSelector = await Promise.resolve(run('git', ['-C', input.root, 'show', `${input.baseTip}:${selectorScript}`], { timeoutMs: remaining() })).then(String, () => null);
-        if (baseSelector !== null) {
-          const segments = selectorScript.split('/').filter(part => part && part !== '.');
-          let safeInTree = segments.length > 0;
-          for (let depth = 1; safeInTree && depth <= segments.length; depth++) {
-            const info = await lstat(join(worktree, ...segments.slice(0, depth))).catch(() => null);
-            safeInTree = !!info && !info.isSymbolicLink() && (depth < segments.length ? info.isDirectory() : info.isFile());
-          }
-          const matchesBase = safeInTree && await readFile(join(worktree, ...segments), 'utf8').catch(() => null) === baseSelector;
-          if (!matchesBase) {
-            selectorDirectory = await mkdtemp(join(temporary!, 'selector-'));
-            for (let depth = 0; depth < segments.length; depth++) {
-              const sourceDirectory = join(worktree, ...segments.slice(0, depth));
-              const targetDirectory = join(selectorDirectory, ...segments.slice(0, depth));
-              await mkdir(targetDirectory, { recursive: true });
-              const info = await lstat(sourceDirectory).catch(() => null);
-              if (!info?.isDirectory()) continue;
-              for (const entry of await readdir(sourceDirectory).catch(() => [] as string[])) {
-                if (entry !== segments[depth]) await symlink(join(sourceDirectory, entry), join(targetDirectory, entry));
-              }
-            }
-            const copiedSelector = join(selectorDirectory, ...segments);
-            await writeFile(copiedSelector, baseSelector, 'utf8');
-            selectorArgs[selectorIndex] = copiedSelector;
-          }
-        }
-      }
       let selection: Ended;
       // GY-3866: an item's trial narrows to the direct importers of its changed files; the batch gate and reruns keep the transitive selection.
       const narrow = input.key !== gateTrialKey && !input.rerun;
-      try {
-        selection = await child('selection', selector[0]!, [...selectorArgs, ...input.changedFiles], input.baseTip ? { wrapper: unqueued, env: { ...env, GRAPHYARD_SELECTION_BASE: input.baseTip, ...(narrow ? { GRAPHYARD_SELECTION_IMPORTERS: '1' } : {}) } } : { wrapper: unqueued });
-      } finally {
-        if (selectorDirectory) await rm(selectorDirectory, { recursive: true, force: true }).catch(() => {});
+      const runSelectorRemotely = !!remoteTrial && !localOnly && !(selectorScript && await (async () => {
+        const baseSelector = await Promise.resolve(run('git', ['-C', input.root, 'show', `${input.baseTip}:${selectorScript}`], { timeoutMs: remaining() })).then(String, () => null);
+        if (baseSelector === null) return false;
+        const headSelector = await gitShow(selectorScript).catch(() => null);
+        return headSelector !== baseSelector;
+      })());
+      if (runSelectorRemotely) {
+        selection = await remoteStep('selection', [selector[0]!, ...selectorArgs, ...input.changedFiles], input.baseTip ? { GRAPHYARD_SELECTION_BASE: input.baseTip, ...(narrow ? { GRAPHYARD_SELECTION_IMPORTERS: '1' } : {}) } : undefined);
+      } else {
+        await ensureLocalBuilt();
+        if (selectorScript) {
+          const baseSelector = await Promise.resolve(run('git', ['-C', input.root, 'show', `${input.baseTip}:${selectorScript}`], { timeoutMs: remaining() })).then(String, () => null);
+          if (baseSelector !== null) {
+            const segments = selectorScript.split('/').filter(part => part && part !== '.');
+            let safeInTree = segments.length > 0;
+            for (let depth = 1; safeInTree && depth <= segments.length; depth++) {
+              const info = await lstat(join(worktree, ...segments.slice(0, depth))).catch(() => null);
+              safeInTree = !!info && !info.isSymbolicLink() && (depth < segments.length ? info.isDirectory() : info.isFile());
+            }
+            const matchesBase = safeInTree && await readFile(join(worktree, ...segments), 'utf8').catch(() => null) === baseSelector;
+            if (!matchesBase) {
+              selectorDirectory = await mkdtemp(join(temporary!, 'selector-'));
+              for (let depth = 0; depth < segments.length; depth++) {
+                const sourceDirectory = join(worktree, ...segments.slice(0, depth));
+                const targetDirectory = join(selectorDirectory, ...segments.slice(0, depth));
+                await mkdir(targetDirectory, { recursive: true });
+                const info = await lstat(sourceDirectory).catch(() => null);
+                if (!info?.isDirectory()) continue;
+                for (const entry of await readdir(sourceDirectory).catch(() => [] as string[])) {
+                  if (entry !== segments[depth]) await symlink(join(sourceDirectory, entry), join(targetDirectory, entry));
+                }
+              }
+              const copiedSelector = join(selectorDirectory, ...segments);
+              await writeFile(copiedSelector, baseSelector, 'utf8');
+              selectorArgs[selectorIndex] = copiedSelector;
+            }
+          }
+        }
+        try {
+          selection = await child('selection', selector[0]!, [...selectorArgs, ...input.changedFiles], input.baseTip ? { wrapper: unqueued, env: { ...env, GRAPHYARD_SELECTION_BASE: input.baseTip, ...(narrow ? { GRAPHYARD_SELECTION_IMPORTERS: '1' } : {}) } } : { wrapper: unqueued });
+        } finally {
+          if (selectorDirectory) await rm(selectorDirectory, { recursive: true, force: true }).catch(() => {});
+        }
       }
       if (hostEnded(selection)) throw runnerFailure('selection', selection);
       if (!selection.ok) return null;
@@ -1820,7 +1962,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       // GY-3418: a selected file that passed in an earlier trial with the same content, imports, data
       // files and dependencies is not run again; the proof files the caller adds always run. GY-3639:
       // each file's key decides alone, so a doc or a case edited beside code leaves the others cached.
-      const cached = dependencies ? cachedPasses(caches, testResultKeys(worktree, selected, dependencies)) : new Set<string>();
+      const cached = dependencies && localPrepared ? cachedPasses(caches, testResultKeys(worktree, selected, dependencies)) : new Set<string>();
       if (cached.size) {
         log.push(`test-result cache: ${cached.size} file(s) passed in an earlier trial with the same content, imports and dependencies, so they are not run again: ${[...cached].join(', ')}`);
         selected = selected.filter(file => !cached.has(file));
@@ -1834,7 +1976,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     let chosen = reruns ? { selected: given, cached: new Set<string>() } : input.selections?.get(check.check);
     if (!chosen) {
       enter('selection');
-      enterStep('selection');
+      enterStep(remoteTrial ? `selection on ${remoteTrial.shortHost}` : 'selection');
       chosen = await select() ?? undefined;
       if (!chosen) return result({ passed: 0, failed: [strategy.command], files: 0 });
       input.selections?.set(check.check, chosen);
@@ -1852,38 +1994,53 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     // An affected selection of nothing runs nothing.
     if (!files.length) return result({ passed: counted, failed: [], files: counted });
     enter('tests');
-    enterStep('tests');
+    enterStep(remoteTrial ? `tests on ${remoteTrial.shortHost}` : 'tests');
     // Each shard is one runner process over the same checkout, `lanes` of them at once. Failing per-file
     // records decide which files failed; the human-readable log is read when those records name none —
     // including a partial-record run that finished some files and printed a named failure for another
     // (GY-1548). A shard that ends non-zero naming no failing file is a runner failure, unless another
     // shard named one: a named failing test is the merge's, and stays a failing verdict.
     const cores = cpu.cores();
+    // GY-4176: a trial placed whole on a build machine runs its remoteable shards in that machine's already-prepared checkout.
+    const wholeRemote = remoteTrial && !localOnly ? remoteTrial : null;
     // GY-3412: with added hosts, every host is read once and the selection is cut for this machine's
     // lanes plus the real free cores of every remote host under its heat limit.
-    const hosts = localOnly ? [] : (input.remote?.hosts ?? await shardHosts());
+    const hosts = localOnly ? [] : wholeRemote ? [wholeRemote.host] : (input.remote?.hosts ?? await shardHosts());
     // GY-3534: one SSH transport carries the probe and every shard, over a few multiplexed connections per host.
-    const transport = hosts.length ? shardSshSession(run) : undefined;
+    const transport = wholeRemote ? wholeRemote.transport : hosts.length ? shardSshSession(run) : undefined;
     const readHosts = (named: readonly string[]) => (input.remote?.read ?? ((targets, shared) => readShardHosts(targets, run, cores, shared)))(named, transport!);
-    const initialReadings = hosts.length ? await readHosts(hosts) : [];
-    const readings = hosts.length
-      ? [initialReadings[0]!, ...(await rereadHotHosts(initialReadings.slice(1), async named => (await readHosts(named)).slice(1), { delayMs: input.remote?.heatRereadMs, sleep: input.remote?.heatSleep, signal: input.signal }))]
-      : [];
+    const initialReadings = wholeRemote
+      ? [{ name: hostname(), cores, busy: 0, steal: 0, celsius: null, limit: Infinity, away: false }, wholeRemote.reading]
+      : hosts.length ? await readHosts(hosts) : [];
+    const readings = wholeRemote
+      ? initialReadings
+      : hosts.length
+        ? [initialReadings[0]!, ...(await rereadHotHosts(initialReadings.slice(1), async named => (await readHosts(named)).slice(1), { delayMs: input.remote?.heatRereadMs, sleep: input.remote?.heatSleep, signal: input.signal }))]
+        : [];
     const remoteLanes = readings.slice(1).filter(underHeatLimit).reduce((sum, reading) => sum + Math.floor(realFreeCores(reading)), 0);
     // GY-3419, GY-3612: test files naming Docker or host-pinned confinement stay local-only;
     // database and browser tests run on remote shards (browser tests stay local when the trial image
     // lacks a browser, recorded once). Each pool is cut into its own shards, so a local-only file
     // never pins a whole shared shard to this machine, and placement keeps local-only shards here.
-    const split = await splitLocalOnlyTests(files, file => readFile(join(worktree, file), 'utf8'),
+    const readTestSource = (file: string) => localPrepared ? readFile(join(worktree, file), 'utf8') : gitShow(file);
+    const split = await splitLocalOnlyTests(files, readTestSource,
       hosts.length ? { remoteBrowser: () => trialImageHasBrowser(runImage ?? trialImage(), run) } : {});
     if (split.browserLocalOnly) log.push('browser tests stay on this machine: the trial image lacks a browser');
-    const durations = await checkoutDurations(worktree, input.root, strategy.durations, { baseTip: input.baseTip, selectorApproved: input.selectorApproved, run });
+    if (split.localOnly.length > 0 && !localBuilt) await ensureLocalBuilt();
+    const durations = localPrepared
+      ? await checkoutDurations(worktree, input.root, strategy.durations, { baseTip: input.baseTip, selectorApproved: input.selectorApproved, run })
+      : strategy.durations
+        ? Object.assign({}, ...await Promise.all([
+          Promise.resolve(run('git', ['-C', input.root, 'show', `${input.baseTip && !input.selectorApproved ? input.baseTip : input.mergeSha}:${strategy.durations}`])).then(text => durationsIn(String(text)), () => ({})),
+          readFile(refreshedDurationsPath(input.root, strategy.durations), 'utf8').then(durationsIn, () => ({})),
+        ]))
+        : {};
     const shards: string[][] = [], pinned: boolean[] = [];
     for (const pool of [{ files: split.remoteable, lanes: trialShardLanes(cores) + remoteLanes, local: false }, { files: split.localOnly, lanes: trialShardLanes(cores), local: true }])
       for (const group of input.groupSize === undefined ? shardTestFiles(pool.files, pool.lanes, durations) : groupTestFiles(pool.files, input.groupSize)) { shards.push(group); pinned.push(pool.local); }
     const slots = await import('../master/verification-slots.js');
     const slotsDirectory = setting(slots.slotsDirectoryVariable);
-    const { lanes, breadth } = trialShardBreadth(cores, shards.length, await trialAffordableFiles(input.memory));
+    const { lanes, breadth } = trialShardBreadth(wholeRemote ? wholeRemote.reading.cores : cores, shards.length, wholeRemote ? null : await trialAffordableFiles(input.memory));
     input.onTiming?.(`tests: ${lanes} lanes, breadth ${breadth}`, 0);
     const settledShards: ({ group: TrialGroup; entries: string[]; unattributed: TrialRunnerError | null; passed: string[]; records: string } | undefined)[] = [];
     let stopped: unknown = null;
@@ -1891,20 +2048,20 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     let outputShown = false;
     // A shard a host turned away is noted after every shard's output, so the note stays in the log tail kept on the item.
     const dropped = new Map<string, HostDroppedError>();
-    const session = hosts.length ? remoteShardSession({ root: input.root, sha: input.mergeSha, baseTip: input.baseTip, image: runImage ?? trialImage(), run, deadline, signal: input.signal, transport, hosts: readings, onWait: imageWait }) : null;
+    const session = wholeRemote ? wholeRemote.session : hosts.length ? remoteShardSession({ root: input.root, sha: input.mergeSha, baseTip: input.baseTip, image: runImage ?? trialImage(), run, deadline, signal: input.signal, transport, hosts: readings, onWait: imageWait }) : null;
     // One shard on this machine, or on `remote`; a remote host that turned it away rethrows, so it runs elsewhere.
     const shard = async (index: number, remote?: string) => {
       const group = shards[index]!, entries: string[] = [];
       try {
-        const list = join(checkout.directory, `tests-${index + 1}.txt`), records = join(checkout.directory, `tests-${index + 1}.jsonl`);
         const argv = (list: string, records: string) => [...check.argv.slice(1), ...input.reporter?.args ?? [], '--files-from', list, '--durations', records, `--test-concurrency=${breadth}`, `--file-timeout=${trialFileTimeoutMs}`];
         const shardAt = now();
         let tests: Ended, recordText: string, verdictError: string | undefined;
         try {
           if (remote) {
             // GY-3528: a shard placed on a host takes a slot on that host's share, never this machine's; a spent share tries another host until one frees.
-            const held = slotsDirectory ? await slots.takeHostSlot(slotsDirectory, remote, `${slots.testMergeLabel(input.key ?? input.mergeSha.slice(0, 12))} shard ${index + 1}`, setting(slots.projectVariable)) : null;
-            if (slotsDirectory && !held) throw new HostBusyError(remote);
+            // GY-4176: a trial placed whole on a build machine already holds that machine's heavy-job trial slot.
+            const held = !wholeRemote && slotsDirectory ? await slots.takeHostSlot(slotsDirectory, remote, `${slots.testMergeLabel(input.key ?? input.mergeSha.slice(0, 12))} shard ${index + 1}`, setting(slots.projectVariable)) : null;
+            if (!wholeRemote && slotsDirectory && !held) throw new HostBusyError(remote);
             // GY-3910: the shard may use the host's cores, as a shard on this machine does; held to its breadth (one CPU), a file running four browsers took 60 s.
             const cpus = Math.max(breadth, Math.floor(readings[hosts.indexOf(remote) + 1]?.cores ?? 0));
             const ended = await session!.run(remote, index, group, (list, records) => [check.argv[0]!, ...argv(list, records)], cpus).finally(() => held?.release());
@@ -1913,6 +2070,8 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
             recordText = ended.records;
             verdictError = ended.verdictError;
           } else {
+            await ensureLocalBuilt();
+            const list = join(checkout!.directory, `tests-${index + 1}.txt`), records = join(checkout!.directory, `tests-${index + 1}.jsonl`);
             await writeFile(list, `${group.join('\n')}\n`);
             tests = await onThisMachine(() => child('tests', check.argv[0]!, argv(list, records), { entries }));
             recordText = await readFile(records, 'utf8').catch(() => '');
@@ -1943,15 +2102,15 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       }
     };
     // The shards' files stay declared on the host's verification slots until every shard stops, so a suite that starts meanwhile deducts them before they allocate.
-    const release = await declareTrialFiles(slotsDirectory, input.key ?? input.mergeSha.slice(0, 12), lanes * breadth);
+    const release = wholeRemote ? async () => {} : await declareTrialFiles(slotsDirectory, input.key ?? input.mergeSha.slice(0, 12), lanes * breadth);
     try {
       // A lane takes the next shard until none is left or another lane's shard ended the trial; a running shard is always awaited, never orphaned.
       // GY-3706: a host takes as many shards as it has free cores, less two.
-      const hostShare = (host: string) => slotsDirectory ? slots.hostShardRoom(slotsDirectory, host) : Infinity;
+      const hostShare = (host: string) => wholeRemote ? Infinity : slotsDirectory ? slots.hostShardRoom(slotsDirectory, host) : Infinity;
       const local: PlacedHost<string> = { name: readings[0]?.name ?? 'local', room: lanes, reading: readings[0] ?? { name: 'local', cores, busy: 0, steal: 0, celsius: null, limit: Infinity, away: false } };
       const placed = [local, ...hosts.map((host, index) => {
         const reading = readings[index + 1]!;
-        const byCores = Math.floor(realFreeCores(reading) / breadth);
+        const byCores = Math.max(wholeRemote ? 1 : 0, Math.floor(realFreeCores(reading) / breadth));
         const byShare = reading.share ? Math.min(reading.share.shardsTotal, Math.max(reading.share.shards, Math.min(Math.max(0, reading.share.shardsTotal - reading.share.shardsOthers), byCores))) : byCores;
         return { name: host, remote: host, reading, room: Math.min(byShare, hostShare(host)) };
       })];
@@ -1996,7 +2155,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
           queuedWhileIdle: placement.queuedWhileIdle, host: local.name, celsius: local.reading.celsius,
           hosts: readings.map(reading => ({ name: reading.name, away: reading.away || placement.dropped.includes(reading.name), reason: dropped.get(reading.name)?.reason ?? reading.reason, celsius: reading.celsius, freeCores: Math.round(realFreeCores(reading) * 10) / 10 })) }).catch(() => {});
       }
-    } finally { await release(); await session?.close(); }
+    } finally { await release(); if (!wholeRemote) await session?.close(); }
     const ran = settledShards.filter(shard => shard !== undefined);
     for (const shard of ran) log.push(...shard.entries);
     log.push(...[...dropped.values()].map(error => `[remote] ${error.message}; its shard runs on another host`));
@@ -2006,7 +2165,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     const groups = ran.map(shard => shard.group);
     // GY-3418: a trial's passing files key the test-result cache (a worker's own run never reaches here).
     const passedFiles = ran.flatMap(shard => shard.passed);
-    if (dependencies && passedFiles.length) await recordPasses(caches, [...testResultKeys(worktree, passedFiles, dependencies).values()]).catch(() => {});
+    if (dependencies && localPrepared && passedFiles.length) await recordPasses(caches, [...testResultKeys(worktree, passedFiles, dependencies).values()]).catch(() => {});
     const failingOutput = ran.filter(shard => shard.group.failed.length).map(shard => shard.entries.at(-1)!);
     const unattributed = ran.find(shard => shard.unattributed)?.unattributed ?? null;
     const failed = [...new Set(groups.flatMap(group => group.failed))];
@@ -2018,30 +2177,46 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     return { ...result({ passed: Math.max(0, counted - failed.length), failed, files: counted }, worst ? exitCode({ status: worst.status, signal: worst.signal, cause: undefined }) : 0, groups,
       failingOutput.length && log.join('\n').length > tailLength ? failureTail(failingOutput) : tail()), ...(slowest ? { slowest } : {}) };
   };
+  const runBody = async (): Promise<TrialRun> => {
+    const scanned = await scan();
+    if (scanned) return scanned;
+    const built = await build();
+    if (built) return built;
+    let preMerge: TrialCheckDeclaration[] | null = null;
+    if (await holds('graphyard.json')) {
+      const declared = declaredPreMerge(remoteTrial ? await gitShow('graphyard.json') : await readFile(join(worktree, 'graphyard.json'), 'utf8'));
+      if ('refusal' in declared) {
+        log.push(declared.refusal);
+        return finish('pass', { passed: 0, failed: ['graphyard.json'], files: 0 }, null, undefined, undefined, { failingCase: declared.refusal });
+      }
+      preMerge = declared.preMerge;
+    }
+    const checks = repositoryTrialChecks({ preMerge, scripts: packageScripts, manager: { test: testArgv(manager, affected), run: manager.name === 'pnpm' ? pnpm(manager.version, 'run') : ['npm', 'run'] } });
+    if (input.only === undefined) return await runChecks(checks);
+    const named = checks.find(entry => entry.check === input.only);
+    if (!named) throw new Error(`No pre-merge check named ${input.only}; this head declares: ${checks.map(entry => entry.check).join(', ') || 'none'}`);
+    const { paths: _paths, ...only } = named;
+    return await runChecks([only]);
+  };
   const trial = async (): Promise<TrialRun> => {
     try {
+      if (input.trialHost) {
+        const prepared = await prepareRemote();
+        if (typeof prepared === 'object') return prepared;
+        if (prepared) {
+          try { return await runBody(); }
+          catch (error) {
+            if (!(error instanceof HostDroppedError)) throw error;
+            log.push(`[remote] trial host ${remoteTrial!.host} dropped (${error.reason}); falling back to this machine`);
+            await remoteTrial!.session.close().catch(() => {});
+            remoteTrial = null;
+          }
+        }
+      }
       await prepare();
       const imaged = await image();
       if (imaged) return imaged;
-      const scanned = await scan();
-      if (scanned) return scanned;
-      const built = await build();
-      if (built) return built;
-      let preMerge: TrialCheckDeclaration[] | null = null;
-      if (await holds('graphyard.json')) {
-        const declared = declaredPreMerge(await readFile(join(worktree, 'graphyard.json'), 'utf8'));
-        if ('refusal' in declared) {
-          log.push(declared.refusal);
-          return finish('pass', { passed: 0, failed: ['graphyard.json'], files: 0 }, null, undefined, undefined, { failingCase: declared.refusal });
-        }
-        preMerge = declared.preMerge;
-      }
-      const checks = repositoryTrialChecks({ preMerge, scripts: packageScripts, manager: { test: testArgv(manager, affected), run: manager.name === 'pnpm' ? pnpm(manager.version, 'run') : ['npm', 'run'] } });
-      if (input.only === undefined) return await runChecks(checks);
-      const named = checks.find(entry => entry.check === input.only);
-      if (!named) throw new Error(`No pre-merge check named ${input.only}; this head declares: ${checks.map(entry => entry.check).join(', ') || 'none'}`);
-      const { paths: _paths, ...only } = named;
-      return await runChecks([only]);
+      return await runBody();
     } catch (error) {
       if (error instanceof TrialTimeoutError || error instanceof TrialRunnerError || trialOverloadFault(error)) throw error;
       log.push(`trial checkout failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -2053,7 +2228,12 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
   // The checkout goes whatever the trial did; a removal that fails is reported, never swallowed.
   const cpu = trialCpuMonitor(input.cpu, input.cores);
   let settled: { verdict: TrialRun } | { error: unknown };
-  try { settled = { verdict: await trial() }; } catch (error) { settled = { error }; } finally { cpu.close(); closeStep(); }
+  try { settled = { verdict: await trial() }; } catch (error) { settled = { error }; } finally {
+    cpu.close();
+    closeStep();
+    const activeRemote = remoteTrial as { session: ReturnType<typeof remoteShardSession> } | null;
+    if (activeRemote) { await activeRemote.session.close().catch(() => {}); remoteTrial = null; }
+  }
   // An attempt that reached no verdict keeps the phase it ended in and every phase's time (GY-1832).
   if ('error' in settled && typeof settled.error === 'object' && settled.error) attemptContext.set(settled.error, { phase, phases: enter() });
   // A root that was clean when chosen and is not now may have shadowed the trial's lookups: whatever it answered is no verdict.
@@ -2062,7 +2242,8 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
   // The short checkout's files go first, so the session's removal prunes its registration in the repository.
   const failures: { directory: string; cause: unknown }[] = [];
   for (const directory of [temporary, home, place]) if (directory) await clear(directory).catch(cause => { failures.push({ directory, cause }); });
-  await (input.remove ?? removeSessionCheckout)(input.root, input.base, checkout.directory, input.run).catch(cause => { failures.push({ directory: checkout.directory, cause }); });
+  const activeCheckout = checkout as Awaited<ReturnType<typeof allocateSessionCheckout>> | null;
+  if (activeCheckout) await (input.remove ?? removeSessionCheckout)(input.root, input.base, activeCheckout.directory, input.run).catch(cause => { failures.push({ directory: activeCheckout.directory, cause }); });
   // GY-3589: the kept built tree stays for the next pass on the same commit; this pass's lock and use go.
   await releaseKeptLock();
   await releaseKeptUse();

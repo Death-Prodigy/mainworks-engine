@@ -140,6 +140,12 @@
       "name": "Run the daily catalog inside 45 minutes: this machine's cases in lanes dealt by the timing baseline, a test machine's in one shard per six free cores each in its own checkout, and each lane's run adopted after a restart",
       "run": "node --import tsx tests/helpers/run-tests.ts tests/e2e-catalog-fits-bound.test.ts",
       "timeoutSeconds": 300
+    },
+    {
+      "kind": "command",
+      "name": "Run three merge trials at once across two fake build machines and a one-slot Lead machine, showing where each runs in status, and fall back locally when no host is free",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/merge-trials-run-whole-on-build-machines.test.ts",
+      "timeoutSeconds": 600
     }
   ]
 }
