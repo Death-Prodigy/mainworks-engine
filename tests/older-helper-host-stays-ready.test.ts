@@ -250,7 +250,7 @@ test(`${proof} — fails when any helper trial verb version is raised without th
   // Parse the verbs directly from the helper script source so any bump in src/host-shim.ts is caught.
   const verbsMatch = /echo "verbs ([^"]+)"/.exec(hostShimScript);
   assert.ok(verbsMatch, 'helper source must print its verbs line');
-  const scriptTrialVerbs = verbsMatch[1]!.split(' ').filter(verb => !/^(?:run-session|update-shim|share):/.test(verb));
+  const scriptTrialVerbs = verbsMatch[1]!.split(' ').filter(verb => !/^(?:run-session|update-shim|shares?):/.test(verb));
   assert.deepEqual(scriptTrialVerbs, trialVerbs);
 
   // Baseline floor: run-shard:2 predates versioned compatibility (run-shard:1 is intentionally retired);
