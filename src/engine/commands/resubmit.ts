@@ -38,6 +38,8 @@ export async function run(c: Ctx) {
   work.epoch += 1;
   beginAttempt(work, { epoch: work.epoch, owner: actor.id }, now);
   work.lastAssignment = { owner: actor.id, epoch: work.epoch, claimedAt: now.toISOString() };
+  // GY-4167: record the workspace for the resubmission epoch so control-plane observations match it.
+  work.workspaces.push({ host: workspace.host, path: workspace.path, branch: workspace.branch, epoch: work.epoch, owner: actor.id });
   work.submission = { epoch: work.epoch, pr: number };
   const candidate = { sha: data.head, baseSha: observation.baseTip!, pr: number, branch: workspace.branch, author: record.owner };
   observeHead(work, candidate, observation.at);
