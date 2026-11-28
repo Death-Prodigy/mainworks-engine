@@ -19,7 +19,7 @@ export const hostCommands = defineCommands([{
     '                                in memory and never written to the host\'s disk',
     '  host login-home serve [--bind IP] [--port N] [--host HOST] [--token-file FILE] [--home DIR]... [--install]',
     '                                Serve this machine\'s agent logins to linked Lead machines over the tailnet',
-    '                                (defaults: hostname, ~/.config/graphyard/login-home.token auto-created 0600,',
+    '                                (defaults: hostname, ~/.config/mainworks/login-home.token auto-created 0600,',
     '                                standard agent homes, port 4395, bind 127.0.0.1; --install writes and starts',
     '                                a persistent systemd user unit)',
     '  host login-home run --url URL --host HOST --account NAME --home DIR [--token-file FILE] [--home-var VAR] -- COMMAND ARGS',

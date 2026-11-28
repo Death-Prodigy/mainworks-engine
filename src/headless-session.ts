@@ -209,7 +209,9 @@ async function prepareHeadlessRun(on: HeadlessAccountLaunch, prompt: string, dir
   on = { ...on, environment: { ...on.environment, VITEST_MAX_WORKERS: budget, PLAYWRIGHT_WORKERS: budget } };
   headlessArgs(on.kind, on.args, prompt, on.contract);
   assertLaunchable(on.kind, on.contract ? { ...on.contract, args: on.contract.headlessArgs ?? on.contract.args } : null);
-  const trust = await launchRecipe(on.kind)?.trust?.(directory, on.environment, on.args);
+  // GY-4086: when borrowing an account's login from a remote login home, never touch the login
+  // home path on this machine's disk (trust records belong on the login home, not host B).
+  const trust = on.loginHome ? undefined : await launchRecipe(on.kind)?.trust?.(directory, on.environment, on.args);
   const confinement = await sessionConfinement(on.kind, on.args, { directory, cwd: directory, environment: on.environment, ...(ownGitHubCredential ? { ownGitHubCredential: true } : { secretsBus: null }), credentialMask: on.credentialMask }, coordinatorRoot);
   if (trust) await launchRecipe(on.kind)?.verify?.(trust);
   const wrapper = confinement?.wrapper ?? [], args = wrapper.length ? confinedRuntimeArgs(on.kind, on.args) : on.args;

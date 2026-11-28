@@ -382,7 +382,7 @@ export async function selectFleetSession(config: FleetConfig, role: FleetRoleNam
     }
     if (!existsSync(lhTokenFile)) {
       await client.end(chosen.session.id, `login home token file ${lhTokenFile} is missing`).catch(() => {});
-      throw new Error(`login home token file ${lhTokenFile} is missing; copy ~/.config/graphyard/login-home.token (mode 0600) from ${registry.loginHome!.host}`);
+      throw new Error(`login home token file ${lhTokenFile} is missing; copy ~/.config/mainworks/login-home.token (mode 0600) from ${registry.loginHome!.host}`);
     }
     loginHomeInfo = {
       url: lhUrl,

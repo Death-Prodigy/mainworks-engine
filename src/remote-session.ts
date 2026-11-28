@@ -338,6 +338,10 @@ async function runOnHost(input: RemoteSession): Promise<number> {
     let agentStarted = false, preparationError = '', printed = false;
     const code = await transport.session(input.target, words => new Promise<number>(resolve => {
       const child = spawn('ssh', [...words, `run-session ${runName}`], { stdio: ['pipe', 'pipe', 'pipe'] });
+      const forward = (signal: NodeJS.Signals) => { try { child.kill(signal); } catch {} };
+      process.on('SIGTERM', forward);
+      process.on('SIGINT', forward);
+      const cleanupSignals = () => { process.off('SIGTERM', forward); process.off('SIGINT', forward); };
       child.stdin.on('error', () => {});
       child.stdin.write(`${JSON.stringify(request)}\n${JSON.stringify({ files, back: login })}\n`);
       child.stdout.on('data', chunk => { printed = true; output.write(chunk); });
@@ -382,8 +386,8 @@ async function runOnHost(input: RemoteSession): Promise<number> {
           }
         }).catch(error => { errors.write(`mainworks relay: ${error instanceof Error ? error.message : String(error)}\n`); });
       });
-      child.on('error', error => { preparationError = error.message; resolve(droppedExit); });
-      child.on('close', status => { void queue.then(() => resolve(status ?? droppedExit)); });
+      child.on('error', error => { cleanupSignals(); preparationError = error.message; resolve(droppedExit); });
+      child.on('close', status => { cleanupSignals(); void queue.then(() => resolve(status ?? droppedExit)); });
     }));
     // GY-4057: the helper's own failure before the agent started. GY-4062: an agent that starts on a host which cannot run it and exits at
     // once with nothing written is the same setup failure, so the attempt goes on elsewhere and is not spent. A session that exits 0 finished,

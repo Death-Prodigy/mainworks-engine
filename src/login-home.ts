@@ -16,7 +16,11 @@ export class LoginHomeUnreachableError extends Error {
 }
 
 /** Default 0600 bearer token file shared between the login home and linked Lead machines. */
-export const defaultLoginHomeTokenFile = (home = homedir()) => join(home, '.config', 'graphyard', 'login-home.token');
+export const defaultLoginHomeTokenFile = (home = homedir()) => {
+  const preferred = join(home, '.config', 'mainworks', 'login-home.token');
+  const legacy = join(home, '.config', 'graphyard', 'login-home.token');
+  return !existsSync(preferred) && existsSync(legacy) ? legacy : preferred;
+};
 
 /** Create a 0600 random bearer token file when absent, or read the existing token. */
 export function ensureLoginHomeTokenFile(file = defaultLoginHomeTokenFile()): { path: string; token: string; created: boolean } {
