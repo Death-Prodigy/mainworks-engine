@@ -5,10 +5,9 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'n
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { setting } from '../setting.js';
-import { masterInboxDirectory } from '../master/inbox.js';
 import { currentCliPath, installLauncherPath, resolvedLauncher } from './cli-release.js';
 import { stateDirectory } from './layout.js';
-import { readInstallRecord, tokenFile, type InstallRecord } from './secrets.js';
+import { installInboxDirectory, readInstallRecord, tokenFile, type InstallRecord } from './secrets.js';
 import { installIdFor } from './types.js';
 import { deployUnitOf, installSlug, installUnitsPath, legacyLoopUnit, readInstallUnits, unitCheckout, userUnitDirectory } from './units.js';
 
@@ -330,7 +329,7 @@ export async function resolveInstallPaths(options: ResolveInstallPathsOptions = 
     deployUnit,
     cliRelease: resolveCliRelease(target.configDir, checkout, master),
     checkout,
-    inbox: checkout ? masterInboxDirectory(checkout) : null,
+    inbox: target.configDir ? installInboxDirectory(target.configDir) : null,
   };
 }
 

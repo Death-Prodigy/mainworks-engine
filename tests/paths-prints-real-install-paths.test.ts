@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { installLoopSupervisor } from '../src/install/loop-unit.js';
 import { cliReleasePath, currentCliPath } from '../src/install/cli-release.js';
+import { installInboxDirectory } from '../src/install/secrets.js';
 import { guideText } from '../src/guide.js';
 import { caretakerPrompt } from '../src/master/caretaker-prompt.js';
 import { readFileSync } from 'node:fs';
@@ -110,7 +111,7 @@ test('integration:paths-prints-real-install-paths — prints every real path for
     deployUnit: `mainworks-deploy-${freshInstall}.service`,
     cliRelease: freshRelease,
     checkout: freshCheckout,
-    inbox: join(freshCheckout, '.mainworks', 'master-inbox'),
+    inbox: installInboxDirectory(freshConfig),
   });
 
   const legacyJson = await runPaths(['--install', legacyInstall, '--json'], { cwd: outside, home });
@@ -124,7 +125,7 @@ test('integration:paths-prints-real-install-paths — prints every real path for
     deployUnit: `graphyard-deploy-${legacyInstall}.service`,
     cliRelease: legacyRelease,
     checkout: legacyCheckout,
-    inbox: join(legacyCheckout, '.graphyard', 'master-inbox'),
+    inbox: installInboxDirectory(legacyConfig),
   });
 
   // Plain-text output carries every real path, and omitting --install inside a checkout resolves that checkout's install.
@@ -133,7 +134,7 @@ test('integration:paths-prints-real-install-paths — prints every real path for
   for (const expected of [
     freshConfig, freshCred, freshDeployEnv,
     `mainworks-master-${freshInstall}.service`, `mainworks-deploy-${freshInstall}.service`,
-    freshRelease, freshCheckout, join(freshCheckout, '.mainworks', 'master-inbox'),
+    freshRelease, freshCheckout, installInboxDirectory(freshConfig),
   ]) assert.ok(freshText.stdout.includes(expected), `fresh text output includes ${expected}:\n${freshText.stdout}`);
 
   const legacyText = await runPaths([], { cwd: legacyCheckout, home });
@@ -141,7 +142,7 @@ test('integration:paths-prints-real-install-paths — prints every real path for
   for (const expected of [
     legacyConfig, legacyCred, legacyDeployEnv,
     `graphyard-master-${legacyInstall}.service`, `graphyard-deploy-${legacyInstall}.service`,
-    legacyRelease, legacyCheckout, join(legacyCheckout, '.graphyard', 'master-inbox'),
+    legacyRelease, legacyCheckout, installInboxDirectory(legacyConfig),
   ]) assert.ok(legacyText.stdout.includes(expected), `legacy text output includes ${expected}:\n${legacyText.stdout}`);
 
   // Install guides point to `mainworks paths`, and the confined caretaker prompt does not send it there.
@@ -166,7 +167,7 @@ test('integration:paths-prints-real-install-paths — prints every real path for
     deployUnit: `mainworks-deploy-${freshInstall}.service`,
     cliRelease: freshRelease,
     checkout: freshCheckout,
-    inbox: join(freshCheckout, '.mainworks', 'master-inbox'),
+    inbox: installInboxDirectory(freshConfig),
   });
 
   // 2) Inside a checkout whose config dir itself is hidden (e.g. tmpfs-masked), deployEnvFile is null and master.json/units.json still answer.
@@ -191,7 +192,7 @@ test('integration:paths-prints-real-install-paths — prints every real path for
     deployUnit: 'mainworks-deploy-acme-masked.service',
     cliRelease: join(freshRelease, 'bin', 'graphyard.mjs'),
     checkout: maskedCheckout,
-    inbox: join(maskedCheckout, '.mainworks', 'master-inbox'),
+    inbox: installInboxDirectory(maskedConfig),
   });
 
   // 3) Inside an unrelated git repo (no .mainworks/.graphyard state, unconfined host) with no installs, `paths` says no install was found and to run `mainworks up --repo OWNER/NAME`.
@@ -235,4 +236,5 @@ test('integration:paths-prints-real-install-paths — prints every real path for
   const bareParsed = JSON.parse(bareJson.stdout);
   assert.equal(bareParsed.loopUnit, null, 'bare install prints null loopUnit when no unit exists');
   assert.equal(bareParsed.deployUnit, null, 'bare install prints null deployUnit when no unit exists');
+  assert.equal(bareParsed.inbox, installInboxDirectory(bareConfig), 'bare install prints <configDir>/inbox even without a checkout');
 });
