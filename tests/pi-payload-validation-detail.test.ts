@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { piRunner } from '../src/runner/pi.js';
@@ -22,20 +22,18 @@ const settled = [{ type: 'agent_end', messages: [], willRetry: false }, { type: 
 
 test('unit:pi-payload-validation-detail — a payload failing validation is reported with the error and at most 1000 characters of the payload', async () => {
   const directory = await temporaryDirectory('pi-payload-detail');
-  try {
-    const script = join(directory, 'fake-pi.mjs'), scenario = join(directory, 'scenario.json');
-    await writeFile(script, fakePi);
-    const payload = { reason: `the item is broad ${'x'.repeat(1500)}`, children: 'none' };
-    await writeFile(scenario, JSON.stringify([{ type: 'agent_start' }, decompose(payload), ...settled]));
-    const runner = piRunner({ command: process.execPath, commandArgs: [script, scenario], model: 'zai/glm-5.3-flash', extension: '/extensions/graphyard.ts', exitGraceMs: 2_000 });
-    const result = await runner.start('Split GY-1', { cwd: directory, tool: testTool, validate: (value: unknown) => testPayloadSchema.parse(value), timeoutMs: 5_000 }).result();
-    assert.equal(!result.ok && result.failure.reason, 'invalid-payload');
-    const detail = !result.ok ? result.failure.detail : '';
-    assert.match(detail, new RegExp(`^the ${testTool} payload failed validation: `));
-    assert.match(detail, /children/, 'the validation error names the field it refused');
-    const shown = detail.slice(detail.indexOf('; payload: ') + '; payload: '.length);
-    assert.equal(shown, JSON.stringify(payload).slice(0, 1000), 'the first 1000 characters of the payload, and no more');
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  const script = join(directory, 'fake-pi.mjs'), scenario = join(directory, 'scenario.json');
+  await writeFile(script, fakePi);
+  const payload = { reason: `the item is broad ${'x'.repeat(1500)}`, children: 'none' };
+  await writeFile(scenario, JSON.stringify([{ type: 'agent_start' }, decompose(payload), ...settled]));
+  const runner = piRunner({ command: process.execPath, commandArgs: [script, scenario], model: 'zai/glm-5.3-flash', extension: '/extensions/graphyard.ts', exitGraceMs: 2_000 });
+  const result = await runner.start('Split GY-1', { cwd: directory, tool: testTool, validate: (value: unknown) => testPayloadSchema.parse(value), timeoutMs: 5_000 }).result();
+  assert.equal(!result.ok && result.failure.reason, 'invalid-payload');
+  const detail = !result.ok ? result.failure.detail : '';
+  assert.match(detail, new RegExp(`^the ${testTool} payload failed validation: `));
+  assert.match(detail, /children/, 'the validation error names the field it refused');
+  const shown = detail.slice(detail.indexOf('; payload: ') + '; payload: '.length);
+  assert.equal(shown, JSON.stringify(payload).slice(0, 1000), 'the first 1000 characters of the payload, and no more');
 });
 
 test('unit:pi-payload-validation-detail — a short or unserialisable payload is named whole, never throwing', async () => {
@@ -63,40 +61,34 @@ test('unit:pi-payload-validation-detail — the run\'s injected secrets and cred
 
 test('unit:pi-payload-validation-detail — a registry runner\'s environment key never appears in an invalid-payload failure', async () => {
   const directory = await temporaryDirectory('pi-payload-redact');
-  try {
-    const script = join(directory, 'fake-pi.mjs'), scenario = join(directory, 'scenario.json');
-    const key = 'provider-key-9f8e7d6c5b4a3210';
-    await writeFile(script, fakePi);
-    await writeFile(scenario, JSON.stringify([{ type: 'agent_start' }, decompose({ reason: `env says ${key}`, children: 'none' }), ...settled]));
-    const runner = piRunner({ command: process.execPath, commandArgs: [script, scenario], model: 'zai/glm-5.3-flash', extension: '/extensions/graphyard.ts', exitGraceMs: 2_000, environment: { ZAI_API_KEY: key } });
-    const result = await runner.start('Split GY-1', { cwd: directory, tool: testTool, validate: (value: unknown) => testPayloadSchema.parse(value), timeoutMs: 5_000 }).result();
-    const detail = !result.ok ? result.failure.detail : '';
-    assert.equal(!result.ok && result.failure.reason, 'invalid-payload');
-    assert.ok(!detail.includes(key) && detail.includes('env says [redacted]'), detail);
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  const script = join(directory, 'fake-pi.mjs'), scenario = join(directory, 'scenario.json');
+  const key = 'provider-key-9f8e7d6c5b4a3210';
+  await writeFile(script, fakePi);
+  await writeFile(scenario, JSON.stringify([{ type: 'agent_start' }, decompose({ reason: `env says ${key}`, children: 'none' }), ...settled]));
+  const runner = piRunner({ command: process.execPath, commandArgs: [script, scenario], model: 'zai/glm-5.3-flash', extension: '/extensions/graphyard.ts', exitGraceMs: 2_000, environment: { ZAI_API_KEY: key } });
+  const result = await runner.start('Split GY-1', { cwd: directory, tool: testTool, validate: (value: unknown) => testPayloadSchema.parse(value), timeoutMs: 5_000 }).result();
+  const detail = !result.ok ? result.failure.detail : '';
+  assert.equal(!result.ok && result.failure.reason, 'invalid-payload');
+  assert.ok(!detail.includes(key) && detail.includes('env says [redacted]'), detail);
 });
 
 test('unit:pi-payload-validation-detail — an inherited credential the run can read never appears in its failure, started or adopted', async t => {
   const directory = await temporaryDirectory('pi-payload-inherited');
   const name = 'GY1661_CI_ACCESS', value = `opaque${'q'.repeat(12)}`;
   patchEnv({ [name]: value }, t);
-  try {
-    const script = join(directory, 'fake-pi.mjs'), scenario = join(directory, 'scenario.json'), runs = join(directory, 'runs');
-    await writeFile(script, fakePi);
-    await writeFile(scenario, JSON.stringify([{ type: 'agent_start' }, decompose({ reason: `the env holds ${value}`, children: 'none' }), ...settled]));
-    const options = { tool: testTool, validate: (payload: unknown) => testPayloadSchema.parse(payload), timeoutMs: 5_000 };
-    const runner = () => piRunner({ command: process.execPath, commandArgs: [script, scenario], model: 'zai/glm-5.3-flash', extension: '/extensions/graphyard.ts', exitGraceMs: 2_000 });
-    const started = runner().start('Split GY-1', { ...options, cwd: directory, runs });
-    const result = await started.result();
-    const detail = !result.ok ? result.failure.detail : '';
-    assert.equal(!result.ok && result.failure.reason, 'invalid-payload');
-    assert.ok(!detail.includes(value) && detail.includes('the env holds [redacted]'), detail);
-    // A restarted loop adopting the same run judges it against the same environment.
-    const adopted = await runner().adopt!(join(runs, started.id), options).result();
-    const again = !adopted.ok ? adopted.failure.detail : '';
-    assert.equal(!adopted.ok && adopted.failure.reason, 'invalid-payload');
-    assert.ok(!again.includes(value) && again.includes('the env holds [redacted]'), again);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  const script = join(directory, 'fake-pi.mjs'), scenario = join(directory, 'scenario.json'), runs = join(directory, 'runs');
+  await writeFile(script, fakePi);
+  await writeFile(scenario, JSON.stringify([{ type: 'agent_start' }, decompose({ reason: `the env holds ${value}`, children: 'none' }), ...settled]));
+  const options = { tool: testTool, validate: (payload: unknown) => testPayloadSchema.parse(payload), timeoutMs: 5_000 };
+  const runner = () => piRunner({ command: process.execPath, commandArgs: [script, scenario], model: 'zai/glm-5.3-flash', extension: '/extensions/graphyard.ts', exitGraceMs: 2_000 });
+  const started = runner().start('Split GY-1', { ...options, cwd: directory, runs });
+  const result = await started.result();
+  const detail = !result.ok ? result.failure.detail : '';
+  assert.equal(!result.ok && result.failure.reason, 'invalid-payload');
+  assert.ok(!detail.includes(value) && detail.includes('the env holds [redacted]'), detail);
+  // A restarted loop adopting the same run judges it against the same environment.
+  const adopted = await runner().adopt!(join(runs, started.id), options).result();
+  const again = !adopted.ok ? adopted.failure.detail : '';
+  assert.equal(!adopted.ok && adopted.failure.reason, 'invalid-payload');
+  assert.ok(!again.includes(value) && again.includes('the env holds [redacted]'), again);
 });
