@@ -1,7 +1,7 @@
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Observation, Work } from '../src/model.js';
@@ -36,45 +36,43 @@ function requested(key: string): Work {
 
 test('e2e:launch-probe-backoff — a reviewer profile failing its launch probe twice is skipped for the next profile on the next cycle, and master status names it with its cause', async () => {
   const root = await temporaryDirectory('launch-probe-backoff'), credentials = await temporaryDirectory('launch-probe-backoff-credentials');
-  try {
-    execFileSync('git', ['init', '-q', root]);
-    const credentialFile = join(credentials, 'coordinator.token'); await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-    const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', hostId: 'huck-host', masterAgentName: 'graphyard-master-project',
-      run: { reviewerProfile: 'codex-reviewer' },
-      reviewers: [{ name: 'codex-reviewer', agentName: 'review-codex-1', kind: 'codex' }, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' }], producers: [] });
-    const item = requested('GY-1');
-    const attempts: string[] = [];
-    const effects: DispatchEffects = {
-      snapshot: async () => ({ work: [item], now: at }),
-      agents: () => [],
-      credentials: async () => ({}),
-      reconcileReviews: async () => ({ reviews: [] }),
-      reconcileProducers: async () => ({ producers: [] }),
-      launchReview: async (_item, _request, profile) => {
-        attempts.push(profile.name);
-        if (profile.kind === 'codex') throw new WorkerSandboxError('codex', '/srv/huck/.git', 'touch: Read-only file system', 'reviewer');
-        return { agentName: profile.agentName, pane: 'pane-1' };
-      },
-      launchProducer: async () => {},
-      persist: async cursor => writeDispatchCursor(config, cursor),
-    };
-    const cursor = emptyDispatchCursor(config);
-    const tick = (offsetMs: number) => runDispatchTick(config, cursor, effects, () => start + offsetMs);
-    const first = await tick(0), second = await tick(5_000);
-    assert.deepEqual(attempts, ['codex-reviewer', 'codex-reviewer'], 'the first profile is tried on each of the first two cycles');
-    assert.deepEqual([first.refused.length, second.refused.length], [0, 0], 'a probe failure is the profile\'s, never a refusal counted against the request');
-    assert.equal(cursor.failures[Object.keys(cursor.failures)[0]], undefined);
-    const third = await tick(10_000);
-    assert.deepEqual(attempts, ['codex-reviewer', 'codex-reviewer', 'claude-reviewer'], 'the next cycle launches the next profile');
-    assert.deepEqual(third.launched.map(entry => entry.profile), ['claude-reviewer']);
+  execFileSync('git', ['init', '-q', root]);
+  const credentialFile = join(credentials, 'coordinator.token'); await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
+  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', hostId: 'huck-host', masterAgentName: 'graphyard-master-project',
+    run: { reviewerProfile: 'codex-reviewer' },
+    reviewers: [{ name: 'codex-reviewer', agentName: 'review-codex-1', kind: 'codex' }, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' }], producers: [] });
+  const item = requested('GY-1');
+  const attempts: string[] = [];
+  const effects: DispatchEffects = {
+    snapshot: async () => ({ work: [item], now: at }),
+    agents: () => [],
+    credentials: async () => ({}),
+    reconcileReviews: async () => ({ reviews: [] }),
+    reconcileProducers: async () => ({ producers: [] }),
+    launchReview: async (_item, _request, profile) => {
+      attempts.push(profile.name);
+      if (profile.kind === 'codex') throw new WorkerSandboxError('codex', '/srv/huck/.git', 'touch: Read-only file system', 'reviewer');
+      return { agentName: profile.agentName, pane: 'pane-1' };
+    },
+    launchProducer: async () => {},
+    persist: async cursor => writeDispatchCursor(config, cursor),
+  };
+  const cursor = emptyDispatchCursor(config);
+  const tick = (offsetMs: number) => runDispatchTick(config, cursor, effects, () => start + offsetMs);
+  const first = await tick(0), second = await tick(5_000);
+  assert.deepEqual(attempts, ['codex-reviewer', 'codex-reviewer'], 'the first profile is tried on each of the first two cycles');
+  assert.deepEqual([first.refused.length, second.refused.length], [0, 0], 'a probe failure is the profile\'s, never a refusal counted against the request');
+  assert.equal(cursor.failures[Object.keys(cursor.failures)[0]], undefined);
+  const third = await tick(10_000);
+  assert.deepEqual(attempts, ['codex-reviewer', 'codex-reviewer', 'claude-reviewer'], 'the next cycle launches the next profile');
+  assert.deepEqual(third.launched.map(entry => entry.profile), ['claude-reviewer']);
 
-    const report = await masterStatusReport(root, config, async () => ({ work: [], now: new Date(start + 10_000).toISOString() }), async () => { throw new Error('no git in the fixture'); });
-    const line = report.attention.find(entry => entry.subject === 'reviewer profile codex-reviewer');
-    assert.ok(line, JSON.stringify(report.attention));
-    assert.match(line.text, new RegExp(`^Backed off until ${new Date(start + 5_000 + 30 * 60_000).toISOString().replace(/\./g, '\\.')}`));
-    assert.match(line.text, /cannot write \/srv\/huck\/\.git \(touch: Read-only file system\)/, 'the cause is named');
-    // Once the backoff ends the profile is tried again.
-    await tick(5_000 + 30 * 60_000 + 1);
-    assert.equal(attempts.at(-1), 'codex-reviewer');
-  } finally { await rm(root, { recursive: true, force: true }); await rm(credentials, { recursive: true, force: true }); }
+  const report = await masterStatusReport(root, config, async () => ({ work: [], now: new Date(start + 10_000).toISOString() }), async () => { throw new Error('no git in the fixture'); });
+  const line = report.attention.find(entry => entry.subject === 'reviewer profile codex-reviewer');
+  assert.ok(line, JSON.stringify(report.attention));
+  assert.match(line.text, new RegExp(`^Backed off until ${new Date(start + 5_000 + 30 * 60_000).toISOString().replace(/\./g, '\\.')}`));
+  assert.match(line.text, /cannot write \/srv\/huck\/\.git \(touch: Read-only file system\)/, 'the cause is named');
+  // Once the backoff ends the profile is tried again.
+  await tick(5_000 + 30 * 60_000 + 1);
+  assert.equal(attempts.at(-1), 'codex-reviewer');
 });

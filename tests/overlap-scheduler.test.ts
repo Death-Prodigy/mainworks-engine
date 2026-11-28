@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -63,16 +63,14 @@ test('unit:overlap-detection — dispatch never holds an overlapping item, exclu
 
   // `master dispatch` launches the overlapping item with no override and records the overlap.
   const root = await temporaryDirectory('overlap'); const credentialDirectory = await temporaryDirectory('overlap-credentials');
-  try {
-    execFileSync('git', ['init', '-q', root]); execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
-    const credential = join(credentialDirectory, 'worker.token'); await writeFile(credential, workerToken, { mode: 0o600 });
-    await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory }, (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch);
-    const profile: WorkerProfile = { name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {} };
-    const prepare = async () => ({ epoch: 2, path: join(root, 'assigned'), base: 'c'.repeat(40) });
-    const result = await dispatchWork(root, item, profile, { allWork: [item, live], prepare, release: async () => {}, observedAt: iso(0), headless: async () => '', probe: registryFixture(hostname(), ['codex']).probe });
-    assert.match(result.ownership, /supervising/);
-    assert.deepEqual(result.overlap?.concurrent.map(entry => entry.key), ['GY-2']); assert.match(result.overlap?.note ?? '', /lands second/);
-  } finally { await rm(root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); }
+  execFileSync('git', ['init', '-q', root]); execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const credential = join(credentialDirectory, 'worker.token'); await writeFile(credential, workerToken, { mode: 0o600 });
+  await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory }, (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch);
+  const profile: WorkerProfile = { name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {} };
+  const prepare = async () => ({ epoch: 2, path: join(root, 'assigned'), base: 'c'.repeat(40) });
+  const result = await dispatchWork(root, item, profile, { allWork: [item, live], prepare, release: async () => {}, observedAt: iso(0), headless: async () => '', probe: registryFixture(hostname(), ['codex']).probe });
+  assert.match(result.ownership, /supervising/);
+  assert.deepEqual(result.overlap?.concurrent.map(entry => entry.key), ['GY-2']); assert.match(result.overlap?.note ?? '', /lands second/);
 });
 
 function daemonConfig(credentialFile: string, workers: WorkerProfile[]): MasterConfig {
@@ -82,26 +80,24 @@ const launchProfile = (name: string, credentialFile: string): WorkerProfile => (
 
 test('integration:overlap-scheduler — the durable loop offers ready items oldest first and dispatches an overlapping item beside the one in flight', async () => {
   const directory = await temporaryDirectory('overlap-daemon');
-  try {
-    const token = join(directory, 'coordinator.token'); await writeFile(token, coordinatorToken, { mode: 0o600 });
-    const credential = join(directory, 'worker.token'); await writeFile(credential, workerToken, { mode: 0o600 });
-    const master = daemonConfig(token, [launchProfile('one', credential), launchProfile('two', credential), launchProfile('three', credential)]);
-    const older = work('GY-older', { createdAt: iso(-7_200_000) });
-    const newer = work('GY-newer', { createdAt: iso(-60_000) });
-    const overlapping = submitted('GY-overlap', ['src/cli/index.ts'], '9'.repeat(40), { createdAt: iso(-3_600_000), reworkRequested: true });
-    const inFlight = submitted('GY-inflight', ['src/cli/index.ts']);
-    let snapshotWork = [older, newer, overlapping, inFlight];
-    const log: string[] = [];
-    const effects: DaemonEffects = {
-      agents: () => [], credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
-      snapshot: async () => ({ work: snapshotWork, now: iso(0) }),
-      closeSession: () => {}, dispatch: async (item, profile) => { log.push(`${item.key}→${profile.name}`); },
-      persist: async () => {},
-    };
-    const state = emptyDaemonState(master);
-    await runCycle(master, state, effects, () => clock);
-    assert.deepEqual(log, ['GY-overlap→one', 'GY-older→two', 'GY-newer→three'], 'the returned rework first, then oldest first; the item overlapping GY-inflight is not held');
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  const token = join(directory, 'coordinator.token'); await writeFile(token, coordinatorToken, { mode: 0o600 });
+  const credential = join(directory, 'worker.token'); await writeFile(credential, workerToken, { mode: 0o600 });
+  const master = daemonConfig(token, [launchProfile('one', credential), launchProfile('two', credential), launchProfile('three', credential)]);
+  const older = work('GY-older', { createdAt: iso(-7_200_000) });
+  const newer = work('GY-newer', { createdAt: iso(-60_000) });
+  const overlapping = submitted('GY-overlap', ['src/cli/index.ts'], '9'.repeat(40), { createdAt: iso(-3_600_000), reworkRequested: true });
+  const inFlight = submitted('GY-inflight', ['src/cli/index.ts']);
+  let snapshotWork = [older, newer, overlapping, inFlight];
+  const log: string[] = [];
+  const effects: DaemonEffects = {
+    agents: () => [], credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
+    snapshot: async () => ({ work: snapshotWork, now: iso(0) }),
+    closeSession: () => {}, dispatch: async (item, profile) => { log.push(`${item.key}→${profile.name}`); },
+    persist: async () => {},
+  };
+  const state = emptyDaemonState(master);
+  await runCycle(master, state, effects, () => clock);
+  assert.deepEqual(log, ['GY-overlap→one', 'GY-older→two', 'GY-newer→three'], 'the returned rework first, then oldest first; the item overlapping GY-inflight is not held');
 });
 
 test('unit:overlap-holds-nothing — whatever the priority or pull-request state, an overlapping item is dispatchable', () => {
