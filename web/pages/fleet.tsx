@@ -109,7 +109,7 @@ export function AccountCard({ account, connect, onChangeRoles, now = Date.now() 
     <p>Quota: {account.quota}{account.usage.length ? ` — ${usageText(account.usage)}` : ''} · Resets: {account.resetUnknown ? `unknown (held until ${when(account.resetsAt)})` : when(account.resetsAt)} · Login: {account.loggedIn === null ? 'not observed' : account.loggedIn ? 'logged in' : 'logged out'} · Observed {when(account.observedAt)}{account.quotaSource === 'operator' ? ' (marked by an operator)' : ''} <span className={`probe ${probe.tone}`} data-probe={probe.tone}>{probe.text}</span></p>
     {account.spend && <p data-spend="extra-usage">{account.spend}</p>}
     {connect?.placement && <p className="muted">Joined by default: {connect.placement.join(', ')}</p>}
-    <p className="muted">Capability: {account.capability?.tier ?? 'unknown'}{account.capability?.contextTokens ? ` · ${account.capability.contextTokens.toLocaleString()} token context` : ''} · {cost(account)} · Credential by reference: {account.home ?? 'the runtime\'s own default login'} on {account.host}{account.enabled ? '' : ' · disabled'}</p>
+    <p className="muted">Capability: {account.capability?.tier ?? 'unknown'}{account.capability?.contextTokens ? ` · ${account.capability.contextTokens.toLocaleString()} token context` : ''} · {cost(account)} · Credential by reference: {account.home ?? 'the runtime\'s own default login'} on {account.host}{account.loginHome ? ' (login home)' : ''}{account.runsOn ? ` · Runs on: ${account.runsOn}` : ''}{account.enabled ? '' : ' · disabled'}</p>
   </div>;
 }
 
@@ -205,7 +205,8 @@ export function AccountsTable({ fleet, now }: { fleet: FleetView; now: number })
       <td data-label="Back">{status.until ? <time dateTime={status.until} title={status.until}>{localTime(status.until)} <small>{countdown(status.until, now)}</small></time> : '—'}</td>
       <td data-label="Usage">{shared ? <span className="muted" title={`shared with ${plan!.name}, shown above`}>plan</span> : <UsageBars plan={plan}/>}</td>
       <td data-label="Roles">{account.roles.map(entry => entry.role).join(', ') || '—'}</td>
-      <td data-label="Runs">{account.runtime} · {account.model}</td>
+      <td data-label="Login">{account.loginHome ? <span className="muted">Login home</span> : account.host}</td>
+      <td data-label="Runs">{account.runtime} · {account.model}{account.runsOn && account.runsOn.includes('not build machines') ? <> <small data-runs-on={account.runsOn}>{account.runsOn}</small></> : null}</td>
     </tr>;
   // Spent accounts back on the same day: one summary row, then their own rows, hidden until it is opened.
   const bodyRows = (rows: AccountRow[]) => {
@@ -216,7 +217,7 @@ export function AccountsTable({ fleet, now }: { fleet: FleetView; now: number })
       const same = day ? days.get(day)! : [];
       if (!day || same.length < 2) return [accountRow(entry)];
       const open = opened.includes(day);
-      const summary = same[0] === entry ? [<tr key={`spent:${day}`} className="spent-summary" data-spent-summary={day}><td colSpan={7}>
+      const summary = same[0] === entry ? [<tr key={`spent:${day}`} className="spent-summary" data-spent-summary={day}><td colSpan={8}>
         <button type="button" aria-expanded={open} onClick={() => setOpened(list => open ? list.filter(entry => entry !== day) : [...list, day])}>
           <span className="status-chip tone-wait">{same.length} spent until {day}</span> · {same.map(entry => entry.account.name).join(', ')}
         </button></td></tr>] : [];
@@ -224,9 +225,9 @@ export function AccountsTable({ fleet, now }: { fleet: FleetView; now: number })
     });
   };
 
-  return <div className="table-scroll"><table className="sessions-table compact-table agents-table" aria-label="Accounts at a glance"><thead><tr>{['Account', 'Status', 'Why', 'Back', 'Usage', 'Roles', 'Runs'].map(column => <th key={column} scope="col">{column}</th>)}</tr></thead>
+  return <div className="table-scroll"><table className="sessions-table compact-table agents-table" aria-label="Accounts at a glance"><thead><tr>{['Account', 'Status', 'Why', 'Back', 'Usage', 'Roles', 'Login', 'Runs'].map(column => <th key={column} scope="col">{column}</th>)}</tr></thead>
     {bodies.map((body, index) => <tbody key={body.plan?.id ?? `accounts-${index}`} data-plan-group={body.plan?.name}>
-      {body.plan && <tr className="plan-header-row" data-plan={body.plan.name}><th colSpan={7} className="plan-header">
+      {body.plan && <tr className="plan-header-row" data-plan={body.plan.name}><th colSpan={8} className="plan-header">
         <span className="plan-header-content"><span className="plan-name" data-plan-name={body.plan.name}>{body.plan.name}</span><UsageBars plan={body.plan}/></span>
       </th></tr>}
       {bodyRows(body.rows)}
@@ -263,6 +264,13 @@ export function FleetOverview({ fleet, connects = [], now = Date.now(), onChange
     {fleet.roles.length > 0 && <PageSection title="Role summary"><RoleLaunches fleet={fleet} now={now}/></PageSection>}
     <PageSection title="Accounts" count={fleet.accounts.length}>
       {connects.map(connect => <ConnectCard key={connect.id} connect={connect} onCancel={onCancelConnect} onAnswer={onAnswerConnect} onRetry={onRetryConnect} onRemove={onRemoveConnect}/>)}
+      {fleet.loginHome && (fleet.loginHome.reachable === false
+        ? <div role="alert" className="notice danger" data-login-home={fleet.loginHome.host} data-login-home-unreachable>
+            Login home: <strong>{fleet.loginHome.host}</strong> — unreachable{fleet.loginHome.factories?.length ? <> · Used by: {fleet.loginHome.factories.join(', ')}</> : null}. Start the login-home service on that machine (<code>{COMMAND_NAME} host login-home serve</code>) or check its tailnet address.
+          </div>
+        : <p className="muted" data-login-home={fleet.loginHome.host}>
+            Login home: <strong>{fleet.loginHome.host}</strong>{fleet.loginHome.factories?.length ? <> · Used by: {fleet.loginHome.factories.join(', ')}</> : null}
+          </p>)}
       {fleet.accounts.length > 0 && <AccountsTable fleet={fleet} now={now}/>}
       {!fleet.accounts.length && !connects.length && <p>No account is connected yet. Connect an account above: pick a provider, paste its key or finish its sign-in — no shell, no configuration files.</p>}
       {fleet.accounts.length > 0 && <MoreDetails summary="Account details">
@@ -300,23 +308,28 @@ interface WizardState { open: boolean; provider: string | null; host: string | n
 const closedWizard: WizardState = { open: false, provider: null, host: null, key: '', error: '', busy: '' };
 
 /** Pick a provider, paste its key (sealed to the host in this browser) or start its login. */
-export function ConnectWizard({ providers, hosts, wizard, setWizard, onConnect, onClose }: {
-  providers: ConnectProviderView[]; hosts: ConnectHostView[]; wizard: WizardState;
+export function ConnectWizard({ providers, hosts, loginHome = null, wizard, setWizard, onConnect, onClose }: {
+  providers: ConnectProviderView[]; hosts: ConnectHostView[]; loginHome?: string | null; wizard: WizardState;
   setWizard: (next: WizardState) => void; onConnect: (provider: string, host: string, key: string) => void; onClose: () => void;
 }) {
   const provider = providers.find(entry => entry.id === wizard.provider) ?? null;
-  const hostKeys = hosts.find(entry => entry.host === wizard.host)?.publicKey ?? null;
+  const selectedHost = wizard.host ?? loginHome ?? hosts[0]?.host ?? '';
+  const hostOptions = [
+    ...(loginHome && !hosts.some(entry => entry.host === loginHome) ? [{ host: loginHome, label: `${loginHome} (login home)` }] : []),
+    ...hosts.map(entry => ({ host: entry.host, label: entry.host === loginHome ? `${entry.host} (login home)` : entry.host })),
+  ];
+  const hostKeys = hosts.find(entry => entry.host === selectedHost)?.publicKey ?? null;
   return <div className="criterion" data-connect-wizard>
     <strong>Connect an account</strong>
     {!provider && <p>Pick the provider of the key or subscription you are connecting. A pasted key is sealed to your agent host in this browser and is never readable by the server.</p>}
     {!provider && <ul className="connect-providers">{providers.map(entry => <li key={entry.id}>
-      <button data-pick-provider={entry.id} onClick={() => setWizard({ ...wizard, provider: entry.id, host: wizard.host ?? hosts[0]?.host ?? null, error: '' })}>
+      <button data-pick-provider={entry.id} onClick={() => setWizard({ ...wizard, provider: entry.id, host: wizard.host ?? loginHome ?? hosts[0]?.host ?? null, error: '' })}>
         <strong>{entry.label}</strong><br/><small>{entry.help}</small>
       </button></li>)}</ul>}
-    {!provider && !hosts.length && <p role="status">No agent host has registered its key yet. Start the master loop on your agent host; it registers its key by itself, and this list fills in.</p>}
-    {provider && <form className="grant-form" aria-label="Connect the account" onSubmit={event => { event.preventDefault(); onConnect(provider.id, wizard.host ?? hosts[0]?.host ?? '', wizard.key); }}>
+    {!provider && !hosts.length && !loginHome && <p role="status">No agent host has registered its key yet. Start the master loop on your agent host; it registers its key by itself, and this list fills in.</p>}
+    {provider && <form className="grant-form" aria-label="Connect the account" onSubmit={event => { event.preventDefault(); onConnect(provider.id, selectedHost, wizard.key); }}>
       <p>{provider.label} — {provider.kind === 'api-key' ? 'paste the key; it is sealed to the host in this browser before it is sent.' : 'the host starts the provider\'s own login; you finish the sign-in in your own browser.'}</p>
-      <label>Agent host<select name="host" value={wizard.host ?? ''} onChange={event => setWizard({ ...wizard, host: event.target.value })}>{hosts.map(entry => <option key={entry.host} value={entry.host}>{entry.host}</option>)}</select></label>
+      <label>Agent host<select name="host" value={selectedHost} onChange={event => setWizard({ ...wizard, host: event.target.value })}>{hostOptions.map(entry => <option key={entry.host} value={entry.host}>{entry.label}</option>)}</select></label>
       {provider.kind === 'api-key' && <label>The provider's key<input type="password" name="key" autoComplete="off" value={wizard.key} onChange={event => setWizard({ ...wizard, key: event.target.value })}/></label>}
       {provider.kind === 'api-key' && !hostKeys && <p role="status" className="amber">That host has not registered its key yet; its master loop registers it by itself shortly.</p>}
       {wizard.error && <p role="alert" className="amber">{wizard.error}</p>}
@@ -418,16 +431,22 @@ export default function FleetPage({ api, status, observedAt }: Pick<Dashboard, '
   const launchable = fleet ? fleet.roles.filter(role => roleLaunch(role, fleet, now).canLaunch).length : 0;
   const accounts = fleet ? `${fleet.accounts.length} ${fleet.accounts.length === 1 ? 'account' : 'accounts'}` : '';
   return <><PageHeader title="Agents" fact={!fleet ? (loadError ? 'The agents could not be read.' : 'Reading the agents…') : fleet.roles.length ? `${launchable} of ${fleet.roles.length} roles ready · ${accounts}` : `${accounts}; no role is configured yet.`}
-      actions={<>{fleet && canEdit && !wizard.open && <button className="connect-button" data-connect-account onClick={() => setWizard({ ...closedWizard, open: true, host: hosts[0]?.host ?? null })}>Connect an account</button>}</>}/>
+      actions={<>{fleet && canEdit && !wizard.open && <button className="connect-button" data-connect-account onClick={() => setWizard({ ...closedWizard, open: true, host: fleet.loginHome?.host ?? hosts[0]?.host ?? null })}>Connect an account</button>}</>}/>
     {loadError && <div role="alert" className="notice danger">{loadError} <button onClick={() => void load()}>Retry loading the agents</button></div>}
     {fleet && canEdit && wizard.open && <PageSection title="Connect an account">
-      <ConnectWizard providers={providers} hosts={hosts} wizard={wizard} setWizard={setWizard} onConnect={id => void connect(id, wizard.host ?? hosts[0]?.host ?? '', wizard.key)} onClose={() => setWizard(closedWizard)}/>
+      <ConnectWizard providers={providers} hosts={hosts} loginHome={fleet.loginHome?.host ?? null} wizard={wizard} setWizard={setWizard} onConnect={(id, targetHost) => void connect(id, targetHost || fleet.loginHome?.host || hosts[0]?.host || '', wizard.key)} onClose={() => setWizard(closedWizard)}/>
     </PageSection>}
     {fleet && <FleetOverview fleet={fleet} connects={connects.filter(connect => !removed.includes(connect.id))} now={now} onChangeRoles={canEdit ? changeRoles : undefined} onCancelConnect={canEdit ? id => void cancel(id) : undefined} onAnswerConnect={status?.actor?.role === 'admin' ? answer : undefined} onRetryConnect={status?.actor?.role === 'admin' ? retry : undefined} onRemoveConnect={canEdit ? remove : undefined}/>}
     {fleet && canEdit && <section className="panel"><MoreDetails className="advanced" detailsRef={advanced} summary="Advanced">
       <p className="muted">Everything below names where a login lives — never the credential. Connect accounts at the top of the page; use this only to shape the fleet itself. Every change is recorded with its reason.</p>
       <FleetReference fleet={fleet}/>
       {formError && <p role="alert" className="amber">{formError}</p>}
+      <form className="grant-form" aria-label="Set login home" onSubmit={submit(() => 'agent-registry/login-home', form => ({ host: optional(form, 'host'), target: optional(form, 'target'), reason: field(form, 'reason') }))}>
+        <label>Login home machine (blank to clear)<input name="host" defaultValue={fleet.loginHome?.host ?? ''} placeholder="login-host-1"/></label>
+        <label>Tailnet address (optional)<input name="target" defaultValue={fleet.loginHome?.target ?? ''} placeholder="http://login-host-1.tailnet:4395"/></label>
+        <label>Audit reason<input name="reason" required placeholder="Pick one machine to hold agent logins"/></label>
+        <button disabled={busy}>Save login home</button>
+      </form>
       <form className="grant-form" aria-label="Add or change a runtime" onSubmit={submit(() => 'agent-registry/runtimes', form => ({ runtime: { name: field(form, 'name'), launch: { kind: field(form, 'kind') || field(form, 'name'), args: field(form, 'args').split(/\s+/).filter(Boolean), homeVariable: optional(form, 'homeVariable'), modelFlag: optional(form, 'modelFlag'), toolsFlag: optional(form, 'toolsFlag'), login: optional(form, 'login'), loginFile: optional(form, 'loginFile') } }, reason: field(form, 'reason') }))}>
         <label>Runtime<input name="name" required placeholder="muse"/></label>
         <label>Executable / Herdr kind<input name="kind" placeholder="muse"/></label>
