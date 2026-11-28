@@ -214,3 +214,114 @@ test('integration:compaction-removes-bounded-whole-saves — deleting expired wh
     assert.deepEqual(atRev, expected, `revision ${expected.revision} still resolves identically via graphyard_work_at_revision`);
   }
 });
+
+test('integration:compaction-clears-backlog-per-pass — one compaction pass removes at least 10,000 expired github.observed rows (including whole-save bases) within its budget with resolution unchanged', async t => {
+  const store = await withDatabase('compaction-clears-backlog');
+  t.after(() => store.close());
+  await store.init();
+
+  // Seed 20,000 expired github.observed rows across 20 items (1,000 each):
+  // 800 ~35 KB whole saves (matching core's pre-GY-979 backlog) + 200 expired deltas per item,
+  // plus 5 recent surviving deltas referencing the last expired whole save of each item (whole-save bases).
+  const items = 20;
+  const pad = 'x'.repeat(32_000);
+  const now = new Date().toISOString();
+  const itemIds: string[] = [];
+
+  for (let i = 0; i < items; i++) {
+    const id = randomUUID();
+    itemIds.push(id);
+    const doc = {
+      id, key: `GY-BL${i}`, title: `Backlog ${i}`, type: 'feature', priority: 2, stage: 'build',
+      ready: true, revision: 1, createdAt: now, updatedAt: now, epoch: 1, lease: null,
+      submission: null, workspaces: [], dependencies: [], evidence: [],
+      criteria: [{ id: 'AC-1', text: pad, proofs: ['integration:x'] }],
+      actionQueue: { actions: [] }, gates: [], observation: { pass: 0 },
+    };
+    await store.pool.query('INSERT INTO work_items(id, document) VALUES($1,$2)', [id, JSON.stringify(doc)]);
+    await store.pool.query(
+      `INSERT INTO events(work_id, actor, kind, payload, created_at) VALUES($1,'fixture','create',$2, now() - interval '30 days')`,
+      [id, JSON.stringify({ work: doc })],
+    );
+
+    const wholeSeqs = (await store.pool.query(
+      `INSERT INTO events(work_id, actor, kind, payload, created_at)
+       SELECT $1, 'fixture', 'github.observed',
+         jsonb_build_object('work', jsonb_set($2::jsonb, '{revision}', to_jsonb(10 + g))),
+         now() - interval '15 days' + (g * 1000 + $3::int) * interval '1 millisecond'
+       FROM generate_series(1, 800) g RETURNING seq`,
+      [id, JSON.stringify(doc), i],
+    )).rows.map(r => Number(r.seq));
+
+    const midWhole = wholeSeqs[400];
+    const lastWhole = wholeSeqs[wholeSeqs.length - 1];
+
+    // 200 expired deltas referencing midWhole.
+    await store.pool.query(
+      `INSERT INTO events(work_id, actor, kind, payload, created_at)
+       SELECT $1, 'fixture', 'github.observed',
+         jsonb_build_object('stage', 'build', 'delta', jsonb_build_object(
+           'base', $2::bigint, 'revision', 900 + g, 'updatedAt', $3::text,
+           'lease', null, 'submission', null,
+           'ops', jsonb_build_array(jsonb_build_array(jsonb_build_array('revision'), 900 + g))
+         )),
+         now() - interval '10 days' + (g * 1000 + $4::int) * interval '1 millisecond'
+       FROM generate_series(1, 200) g`,
+      [id, midWhole, now, i],
+    );
+
+    // 5 recent surviving deltas referencing lastWhole (so deleting lastWhole must move its base forward).
+    await store.pool.query(
+      `INSERT INTO events(work_id, actor, kind, payload, created_at)
+       SELECT $1, 'fixture', 'github.observed',
+         jsonb_build_object('stage', 'build', 'delta', jsonb_build_object(
+           'base', $2::bigint, 'revision', 1200 + g, 'updatedAt', $3::text,
+           'lease', null, 'submission', null,
+           'ops', jsonb_build_array(
+             jsonb_build_array(jsonb_build_array('revision'), 1200 + g),
+             jsonb_build_array(jsonb_build_array('observation'), jsonb_build_object('pass', g))
+           )
+         )),
+         now() - interval '1 day' + g * interval '1 second'
+       FROM generate_series(1, 5) g`,
+      [id, lastWhole, now],
+    );
+
+    const newestDoc = { ...doc, revision: 1205, observation: { pass: 5 } };
+    await store.pool.query('UPDATE work_items SET document = $2 WHERE id = $1', [id, JSON.stringify(newestDoc)]);
+  }
+  await store.pool.query('ANALYZE events');
+
+  // Snapshot surviving recent rows' resolved documents before compaction.
+  const recentBefore = new Map<string, Work>(
+    (await store.pool.query(
+      `SELECT seq, ${resolvedPayloadSql()} AS payload FROM events WHERE work_id IS NOT NULL AND created_at >= now() - interval '7 days' ORDER BY seq`,
+    )).rows.map(r => [String(r.seq), r.payload.work as Work]),
+  );
+  assert.equal(recentBefore.size, items * 5, '100 recent surviving rows exist before compaction');
+
+  // Run ONE compaction pass with default batch, budget (60s) and pause between batches.
+  const startedAt = performance.now();
+  const result = await compactLedger(store.pool);
+  const elapsedMs = performance.now() - startedAt;
+
+  assert.ok(
+    (result.removed['github.observed'] ?? 0) >= 10_000,
+    `one compaction pass must remove at least 10,000 expired github.observed rows (removed ${result.removed['github.observed'] ?? 0} in ${result.batches} batches, ${(elapsedMs / 1000).toFixed(2)}s)`,
+  );
+  assert.ok(result.batches >= 5, `pass runs in multiple short batches (ran ${result.batches})`);
+
+  // Every surviving recent row resolves to the exact same document and its base (if delta) still exists.
+  const recentAfter = (await store.pool.query(
+    `SELECT seq, work_id, payload, ${resolvedPayloadSql()} AS resolved FROM events WHERE work_id IS NOT NULL AND created_at >= now() - interval '7 days' ORDER BY seq`,
+  )).rows as { seq: string; work_id: string; payload: any; resolved: { work: Work } }[];
+  assert.equal(recentAfter.length, recentBefore.size, 'all recent rows survived compaction');
+  for (const row of recentAfter) {
+    assert.deepEqual(row.resolved.work, recentBefore.get(String(row.seq)), `surviving row ${row.seq} resolves identically`);
+  }
+  for (const id of itemIds) {
+    const newest = (await store.events(id))[0].payload.work as Work;
+    assert.equal(newest.revision, 1205, `item ${id} still resolves to newest revision 1205`);
+    assert.deepEqual(newest.observation, { pass: 5 }, `item ${id} observation unchanged`);
+  }
+});

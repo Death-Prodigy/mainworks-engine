@@ -11,6 +11,7 @@ import { databaseUrl } from './helpers/postgres.js';
 import { listen } from './helpers/http-server.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { upSteps } from '../src/up.js';
 
 // GY-3214: a host that holds no Mainworks checkout goes from `npx @cryptob1/graphyard up` to a working
 // install. The npm registry and the image registry are local ones standing in for npm and GHCR,
@@ -208,7 +209,7 @@ test('e2e:clean-host-npx-up — a fresh account runs npx @cryptob1/graphyard up 
   const up = await mainworks('up', '--repo', 'owner/scratch', '--agent', '--wait', '1');
   const result = JSON.parse(up.stdout.slice(up.stdout.indexOf('{')));
   const events = up.stderr.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line));
-  assert.deepEqual(result.completed, ['preflight', 'control-plane', 'host-supervisor', 'deploy-key', 'master-autonomy', 'onboarding'], `${up.stderr.slice(-4000)}\n${result.next}`);
+  assert.deepEqual(result.completed, upSteps.slice(0, upSteps.indexOf('accounts')), `${up.stderr.slice(-4000)}\n${result.next}`);
   // A fresh account has signed in to no AI coding account yet: that is the one step left to its person, at the Setup link.
   assert.equal(up.code, 3, result.next);
   assert.match(result.next, /Still waiting on Connect an AI coding account/);
