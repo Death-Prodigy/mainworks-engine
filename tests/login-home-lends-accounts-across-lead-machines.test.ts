@@ -4,7 +4,10 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { startHeadlessWorker } from '../src/headless-session.js';
 import { withDatabase } from './helpers/postgres.js';
 import { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
@@ -359,6 +362,73 @@ test(`${proof} — host B dispatches local and build-machine sessions borrowing 
     await closeLoginHome?.();
     await closePlane?.();
     await store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test(`${proof} — a local rework whose conversation is gone borrows again for its fresh fallback`, async () => {
+  const dir = await temporaryDirectory('login-home-fresh');
+  const home = join(dir, 'host-a');
+  const bin = join(dir, 'bin');
+  await mkdir(home);
+  await mkdir(bin);
+  const credentials = join(home, '.credentials.json');
+  const v1 = JSON.stringify({ claudeAiOauth: { accessToken: 'v1', refreshToken: 'r1' } });
+  const v2 = JSON.stringify({ claudeAiOauth: { accessToken: 'v2', refreshToken: 'r2' } });
+  await writeFile(credentials, v1);
+  const tokenFile = join(dir, 'login-home.token');
+  const { token } = ensureLoginHomeTokenFile(tokenFile);
+  const loginHome = await startLoginHomeServer({ host: 'host-a', token, allowedHomes: [home] });
+  const homesFile = join(dir, 'memory-homes');
+  try {
+    await writeFile(join(bin, 'claude'), `#!/usr/bin/env node
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const home = process.env.CLAUDE_CONFIG_DIR;
+if (!home || !home.startsWith('/dev/shm/')) process.exit(21);
+if (readFileSync(join(home, '.credentials.json'), 'utf8') !== ${JSON.stringify(v1)}) process.exit(22);
+appendFileSync(${JSON.stringify(homesFile)}, home + '\\n');
+if (process.argv.includes('--resume')) {
+  console.error('No conversation found with session ID: gone');
+  process.exit(1);
+}
+writeFileSync(join(home, '.credentials.json'), ${JSON.stringify(v2)});
+`, { mode: 0o755 });
+    let fallbackRan = false;
+    let executionError: unknown;
+    const started = await startHeadlessWorker({
+      name: 'worker-fresh', work: 'GY-9903', subject: 'rework', epoch: 1,
+      principal: 'worker', account: 'claude-a', kind: 'claude', args: [],
+      environment: { PATH: `${bin}:${process.env.PATH ?? ''}`, CLAUDE_CONFIG_DIR: home },
+      directory: dir, root: dir, prompt: 'resume work', session: 'gone', freshPrompt: 'start work',
+      supervisor: [], timeoutMs: 30_000, startupMs: 30_000,
+      loginHome: { url: loginHome.url, host: 'host-a', tokenFile, account: 'claude-a', home,
+        homeVariable: 'CLAUDE_CONFIG_DIR', sessionId: 'rework', holder: 'host-b', cliPath: resolve('bin/graphyard.mjs') },
+      exec: async (command, args, options) => {
+        try {
+          const execute = promisify(execFile);
+          await assert.rejects(execute(command, args, { cwd: options.cwd, env: options.env }), /No conversation found/);
+          const fresh: string[] = JSON.parse(await readFile(join(options.run, 'fresh.json'), 'utf8'));
+          await execute(fresh[0]!, fresh.slice(1), { cwd: options.cwd, env: options.env });
+          fallbackRan = true;
+          return 'done';
+        } catch (error) { executionError = error; throw error; }
+      },
+    });
+    if (executionError) throw executionError;
+    assert.equal(started.ended?.ok, true, 'fresh fallback succeeds with a borrowed login');
+    assert.equal(fallbackRan, true);
+    assert.equal(await readFile(credentials, 'utf8'), v2, 'fresh fallback writes refreshed tokens back to A');
+    const homes = (await readFile(homesFile, 'utf8')).trim().split('\n');
+    assert.equal(homes.length, 2, 'resume and fallback each borrow a login');
+    assert.notEqual(homes[0], homes[1]);
+    for (const memoryHome of homes) assert.equal(existsSync(memoryHome), false);
+    const client = createLoginHomeClient({ url: loginHome.url, host: 'host-a', token });
+    const next = await client.lend({ account: 'claude-a', home, sessionId: 'next', holder: 'host-b' });
+    assert.equal(next.canRefresh, true, 'fallback releases the refresh lease');
+    await client.release({ account: 'claude-a', leaseId: next.leaseId! });
+  } finally {
+    await loginHome.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

@@ -424,7 +424,7 @@ export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: 
   if (fresh && headlessPromptInput(launch.kind, fresh, launch.contract) === undefined && !headlessPromptNeedsFile(launch.kind, fresh, launch.contract)) {
     const freshLocal = [...(!remote && launch.loginHome ? loginHomeRunPrefix(launch.loginHome) : []), ...launch.wrapper, ...await headlessArgv(launch, fresh, env)];
     const freshRemote = remote ? remote.map((word, index) => remote![index - 1] === '--local' ? JSON.stringify(freshLocal) : word) : undefined;
-    writeFileSync(join(directory, 'fresh.json'), JSON.stringify([...freshRemote ?? launch.wrapper, ...await headlessArgv({ ...launch, ...(remote ? { remote: true } : {}) }, fresh, env)]), { mode: 0o600 });
+    writeFileSync(join(directory, 'fresh.json'), JSON.stringify(freshRemote ? [...freshRemote, ...await headlessArgv({ ...launch, remote: true }, fresh, env)] : freshLocal), { mode: 0o600 });
   }
   const stop = new AbortController(), detached = new AbortController();
   const running = input.exec(argv[0]!, argv.slice(1), { cwd: input.directory, env, timeoutMs: input.timeoutMs, signal: stop.signal, run: directory, detached: detached.signal, ...(stdin !== undefined ? { stdin } : {}) });
