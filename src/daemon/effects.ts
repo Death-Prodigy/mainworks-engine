@@ -55,6 +55,8 @@ export interface DaemonEffects {
   closeSession: (pane: string) => void | Promise<void>;
   /** Records a session's handle on its item: the launch writes it running, the close step finished. */
   recordSession?: (work: Work, handle: SessionHandleInput) => Promise<unknown>;
+  /** GY-4120: records a failed or could-not-run contained step's exact argv and masked env on the item. */
+  recordContainedFailure?: (work: Pick<Work, 'id' | 'key'>, step: import('../model/contained-step.js').ContainedStepInput) => Promise<unknown>;
   /** The session's terminal, as text — a headless worker's run-log tail; null when the runtime cannot be read (the limit-notice judge reads it). A master pane is judged by pane and name alone. */
   sessionScreen?: (session: Pick<SessionHandle, 'pane' | 'agentName'> & { transcript?: string | null }) => string | null | Promise<string | null>;
   /**

@@ -19,6 +19,7 @@ import { hostCommands } from './hosts.js';
 import { benchCommands } from './bench.js';
 import { teamAccessCommands } from './team-access.js';
 import { infraCommands } from './infra.js';
+import { reproCommands } from './repro.js';
 import { COMMAND_NAME, PRODUCT_NAME } from '../model/product.js';
 
 /**
@@ -29,7 +30,7 @@ export const commands: readonly CliCommand[] = [
   ...installCommands, ...dbCommands, ...masterCommands, ...workCommands, ...askCommands, ...admissionAuditCommands, ...policyCommands,
   ...deliveryCommands, ...scenarioCommands,
   ...operatorAgentCommands, ...leaseCommands, ...workspaceCommands,
-  ...reviewCommands, ...guideCommands, ...versionCommands, ...upgradeCommands, ...hostCommands, ...benchCommands, ...teamAccessCommands, ...infraCommands,
+  ...reviewCommands, ...guideCommands, ...versionCommands, ...upgradeCommands, ...hostCommands, ...benchCommands, ...teamAccessCommands, ...infraCommands, ...reproCommands,
 ];
 
 export function renderHelp() {

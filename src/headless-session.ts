@@ -23,6 +23,9 @@ import type { ExhaustionSignal } from './model/capacity.js';
 import type { CredentialMask } from './master/confinement.js';
 import { endRun, liveRun, registerRun, sessionTestBudget, type AdoptedRun } from './runner/registry.js';
 import { sessionLaunch, processIdentity, readRunMeta, runAlive, runContainment, runEnvironment, runFiles, signalRun, type RunMeta } from './runner/pi.js';
+import { attachContainedStep } from './model/contained-step.js';
+import { reservedCpuPrefix, reservedCpuProperties } from './reserved-cpus.js';
+import { sessionScopeProperties } from './session-share.js';
 import { runRecord } from './runner/types.js';
 import { underTestRunner } from './runtime-environment.js';
 import { confinedRuntimeArgs } from './worker-sandbox.js';
@@ -74,7 +77,19 @@ export const spawnHeadless: HeadlessExec = async (command, args, options) => {
   const meta: RunMeta = { version: 1, id, command: command.slice(0, 4000), pid: child.pid ?? null, identity: child.pid ? processIdentity(child.pid) : null, containment, unit: launch.unit,
     startedAt: new Date().toISOString(), timeoutMs: options.timeoutMs, exitGraceMs: 0 };
   writeFileSync(runFiles(options.run).meta, JSON.stringify(meta), { mode: 0o600 });
-  return awaitHeadlessRun(options.run, { signal: options.signal, detached: options.detached, failure: () => failure });
+  const reproArgv = containment === 'systemd'
+    ? ['systemd-run', '--user', '--scope', '--quiet', '--collect', ...sessionScopeProperties(), ...reservedCpuProperties(), '--', ...reservedCpuPrefix(), command, ...args]
+    : [...reservedCpuPrefix(), command, ...args];
+  return awaitHeadlessRun(options.run, { signal: options.signal, detached: options.detached, failure: () => failure }).catch(error => {
+    throw attachContainedStep(error instanceof Error ? error : new Error(String(error)), {
+      step: 'worker',
+      label: command,
+      argv: reproArgv,
+      cwd: options.cwd,
+      env: options.env,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 };
 
 /**

@@ -15,6 +15,7 @@ import type { AgentRequest } from './agent-requests.js';
 import type { SessionHandle } from './sessions.js';
 import type { Delivery, ReleaseDelivery } from './delivery.js';
 import type { BlockingRulingAction } from './delegation.js';
+import type { ContainedStepFailure } from './contained-step.js';
 import { demand } from './refusal.js';
 export const stages = ['backlog', 'ready', 'build', 'review', 'test', 'acceptance', 'merge', 'done'] as const;
 export type Stage = typeof stages[number];
@@ -250,6 +251,8 @@ export interface Work extends Create {
   // Durable state for a blocking lead ruling. History records the ruling; this
   // field is what the gate evaluator and the merge broker read independently.
   leadHold?: { action: BlockingRulingAction; rulingId: string; leadId: string; slice: SliceId; ruleId: string; reason: string; at: string } | null;
+  /** GY-4120: the latest failed or could-not-run contained step per kind (review, proof, trial, worker), with exact argv and masked env. */
+  containedFailures?: ContainedStepFailure[];
   gates: Gate[]; violations: string[];
 }
 // One scope rule for every scoped read and mutation, so a route cannot answer

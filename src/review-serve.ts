@@ -10,6 +10,8 @@ import { join, resolve } from 'node:path';
 import { detachedLaunch, processIdentity, readRunMeta, runAlive, runContainment, runFiles, signalRun, type RunContainment, type RunMeta } from './runner/pi.js';
 import type { E2eServe } from './model/repository-policy.js';
 import { ServeCommandError, serveTailLines } from './merge-writer/serve-head.js';
+import { attachContainedStep } from './model/contained-step.js';
+import { reservedCpuPrefix, reservedCpuProperties } from './reserved-cpus.js';
 import { stateDirectory } from './install/layout.js';
 import { freePort } from './serve-app.js';
 
@@ -79,10 +81,20 @@ export async function startReviewServe(input: {
     return text ? text.split('\n').slice(-serveTailLines) : [];
   };
   const readExit = () => { try { return readFileSync(runFiles(directory).exit, 'utf8').trim(); } catch { return null; } };
+  const reproArgv = containment === 'systemd'
+    ? ['systemd-run', '--user', '--scope', '--quiet', '--collect', ...reservedCpuProperties(), '--', ...reservedCpuPrefix(), 'sh', '-c', serve.command]
+    : [...reservedCpuPrefix(), 'sh', '-c', serve.command];
   const fail = async (reason: string): Promise<never> => {
     const output = readOutput();
     await stopReviewServe(directory);
-    throw new ServeCommandError(reason, output, startedAt, Date.now());
+    throw attachContainedStep(new ServeCommandError(reason, output, startedAt, Date.now()), {
+      step: 'review',
+      label: 'review-serve',
+      argv: reproArgv,
+      cwd: input.worktree,
+      env: input.env,
+      error: reason,
+    });
   };
 
   for (;;) {

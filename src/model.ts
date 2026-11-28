@@ -26,3 +26,4 @@ export * from './model/trial-screenshots.js';
 export * from './model-boundary/product-review.js';
 export * from './model/human-proof.js';
 export * from './model/single-case.js';
+export * from './model/contained-step.js';

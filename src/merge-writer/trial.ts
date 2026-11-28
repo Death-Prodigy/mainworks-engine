@@ -24,6 +24,7 @@ import { configHome } from '../install/secrets.js';
 import { mergeGateSchema } from '../model-boundary/delivery-policy.js';
 import type { GateCheck } from '../model/delivery-policy.js';
 import { containerTrialE2e, trialContainerBoundary, trialContainerDependencies, trialImage } from './trial-container.js';
+import { attachContainedStep, type ContainedStepInput } from '../model/contained-step.js';
 import { cachedPasses, commitDependencies, dependencyKey, recordPasses, testResultKeys, warmDependencies } from './trial-caches.js';
 import { shellQuote } from '../shell-quote.js';
 import { recordTestSelection, selectionCounts } from './test-selection.js';
@@ -444,6 +445,8 @@ export interface TrialRun {
   checks?: Record<string, 'pass' | 'fail'>;
   /** GY-3639: of the selected test files, how many an earlier trial's pass served and how many ran; present when any was selected under the cache. */
   testCache?: { cached: number; ran: number };
+  /** GY-4120: the last failed contained command in this trial, for recording on the item. */
+  containedStep?: ContainedStepInput;
 }
 /** A trial's phases, in order (GY-1832): the checkout and its install, the build, the test selection, the test run. */
 export const trialPhases = ['install', 'build', 'selection', 'tests'] as const;
@@ -1359,27 +1362,33 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     }
     return { ok: false, out, status, signal, cause: failed.cause };
   };
+  let lastFailedContainedStep: ContainedStepInput | undefined;
   // A shard's output goes to its own `entries` while the shards run, so the log keeps shard order whichever finishes first.
   const child = async (phase: TrialTimeoutError['phase'], command: string, args: string[], options: { env?: NodeJS.ProcessEnv; entries?: string[]; wrapper?: string[] } = {}): Promise<Ended> => {
     const entries = options.entries ?? log;
     let out: string;
     const cpuBefore = cpu.sample();
+    const effectiveWrapper = options.wrapper ?? wrapper;
+    const effectiveEnv = (options.env ?? env) as Record<string, string>;
+    const fullArgv = effectiveWrapper?.length ? [...effectiveWrapper, command, ...args] : [command, ...args];
     if (input.signal?.aborted) throw input.signal.reason;
-    try { out = String(await run(command, args, { cwd: worktree, env: (options.env ?? env) as Record<string, string>, timeoutMs: remaining(), ...(options.wrapper ?? wrapper ? { wrapper: options.wrapper ?? wrapper } : {}), ...(input.signal ? { signal: input.signal } : {}) })); }
+    try { out = String(await run(command, args, { cwd: worktree, env: effectiveEnv, timeoutMs: remaining(), ...(effectiveWrapper ? { wrapper: effectiveWrapper } : {}), ...(input.signal ? { signal: input.signal } : {}) })); }
     catch (error) {
       const out = output(error);
       const ended = endedOf(error, out);
       const timedOut = !!(error as { timedOut?: boolean }).timedOut || now() >= deadline || repositoryCheckFailure(out).timedOut || /Timed out waiting \d+ms from config\.webServer|file timed out|file timeout/i.test(out);
+      const failedStep: ContainedStepInput = { step: 'trial', label: stepLabel, argv: fullArgv, cwd: worktree, env: effectiveEnv, error: ending({ status: ended.status, signal: ended.signal, cause: ended.cause }), sha: input.mergeSha };
+      lastFailedContainedStep = failedStep;
       cpu.finish(stepLabel, cpuBefore, timedOut, line => entries.push(line));
       // GY-3535: a step that timed out while its containers waited over a minute for the CPU to cool measures the heat, not the head.
-      if (timedOut && heatWaitSeconds(out) > 60) { entries.push(`$ ${command} ${args.join(' ')}\n${out}`); throw new TrialHeatError(stepLabel, heatWaitSeconds(out)); }
+      if (timedOut && heatWaitSeconds(out) > 60) { entries.push(`$ ${command} ${args.join(' ')}\n${out}`); throw attachContainedStep(new TrialHeatError(stepLabel, heatWaitSeconds(out)), failedStep); }
       entries.push(`$ ${command} ${args.join(' ')}\n${out}\n${ending({ status: ended.status, signal: ended.signal, cause: ended.cause })}`);
-      if ((error as { timedOut?: boolean }).timedOut || now() >= deadline) throw new TrialTimeoutError(phase, Math.max(0, now() - startedAt), tail());
+      if ((error as { timedOut?: boolean }).timedOut || now() >= deadline) throw attachContainedStep(new TrialTimeoutError(phase, Math.max(0, now() - startedAt), tail()), failedStep);
       // GY-3332: a container start that gave up waiting on host pressure is no verdict on the head.
       const fault = trialContainerFault(out);
-      if (fault) throw new TrialHostFaultError(phase, null, fault.slice(fault.indexOf(': ') + 2));
+      if (fault) throw attachContainedStep(new TrialHostFaultError(phase, null, fault.slice(fault.indexOf(': ') + 2)), failedStep);
       const denied = nestedSandboxDenied.exec(out.replace(ansiEscape, ''));
-      if (denied) throw new TrialSandboxFaultError(phase, denied[0]);
+      if (denied) throw attachContainedStep(new TrialSandboxFaultError(phase, denied[0]), failedStep);
       return ended;
     }
     cpu.finish(stepLabel, cpuBefore, now() >= deadline, line => entries.push(line));
@@ -1433,7 +1442,8 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       ...(detail?.failingCase ? { failingCase: detail.failingCase } : {}),
       ...(detail?.timedOut ? { timedOut: true } : {}),
       ...(testCache.cached + testCache.ran ? { testCache } : {}),
-      ...(e2e.length ? { e2e } : {}) };
+      ...(e2e.length ? { e2e } : {}),
+      ...((build === 'fail' || tests.failed.length > 0 || failedE2e) && lastFailedContainedStep ? { containedStep: lastFailedContainedStep } : {}) };
   };
   const holds = async (path: string) => {
     try { await run('git', ['-C', input.root, 'cat-file', '-e', `${input.mergeSha}:${path}`], { timeoutMs: remaining() }); return true; }

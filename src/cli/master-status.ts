@@ -89,7 +89,8 @@ export function itemLine(item: Work, now: number, launched: AttemptLaunch | null
   const lease = item.lease && Date.parse(item.lease.expiresAt) > now ? item.lease : null;
   const stage = plainStage(item, now);
   return { key: item.key, title: item.title, stage, ...(stage === 'Waiting' ? { waiting: waitingReason(item) } : {}), attempt: attemptLabel(item.epoch, launched), owner: lease?.owner ?? null, humanOwner: item.owner ?? null, head: short(item.candidate?.sha),
-    blocker: item.blocker ?? (item.humanRequest && !item.humanRequest.answer ? `waits on a human: ${item.humanRequest.needed}` : null) };
+    blocker: item.blocker ?? (item.humanRequest && !item.humanRequest.answer ? `waits on a human: ${item.humanRequest.needed}` : null),
+    ...(item.containedFailures?.length ? { containedFailures: item.containedFailures } : {}) };
 }
 
 /** Read npm's latest release without confusing it with the managed repository's serving state. */
@@ -239,8 +240,9 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
   const couldNotRunReviews = open.flatMap(item => {
     const review = item.productReview;
     if (!review || review.verdict !== 'could-not-run' || review.sha !== item.candidate?.sha) return [];
+    const repro = item.containedFailures?.find(entry => entry.step === 'review')?.repro;
     return [{ subject: item.key, text: `${item.key}'s product review could not run on ${review.sha.slice(0, 12)}: ${(review.findings.split('\n')[0] ?? '').slice(0, 300)}; another eligible reviewer is tried, and the item never returns to its worker for this`,
-      next: 'Fix what the review names (its GRAPHYARD_URL, the Mainworks CLI, or a browser tool on the reviewer\'s PATH), or route product review to a runtime that has them' }];
+      next: repro ? `Reproduce with: ${repro}` : 'Fix what the review names (its GRAPHYARD_URL, the Mainworks CLI, or a browser tool on the reviewer\'s PATH), or route product review to a runtime that has them' }];
   });
   // GY-3299: worker-pool growth the loop could not do, with the cause and the capacity it leaves, until growth succeeds.
   // GY-3304: a drain stands until master resume; it names why and who asked.

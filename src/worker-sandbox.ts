@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { attachContainedStep } from './model/contained-step.js';
 
 /**
  * What a worker session must be able to write, and how each runtime's sandbox is made to allow it.
@@ -175,20 +176,36 @@ export function verifyWorkerSandbox(launch: { kind?: string; args: string[]; env
   const inner = sandbox && sandbox.mode(launch.args) !== null ? sandbox.probe(launch.args, cwd, script, wrapper.length > 0) : { command: script[0], args: script.slice(1) };
   const probe = wrapper.length ? { command: wrapper[0], args: [...wrapper.slice(1), inner.command, ...inner.args] } : inner;
   const where = wrapper.length ? ` inside the coordinator confinement (${wrapper[0]})` : '';
+  const probeEnv = { ...process.env, ...launch.environment };
+  const probeStep = (errorText: string) => ({
+    step: (role === 'reviewer' ? 'review' : role === 'producer' ? 'proof' : 'worker') as 'review' | 'proof' | 'worker',
+    label: `${kind}-sandbox-probe`,
+    argv: [probe.command, ...probe.args],
+    cwd,
+    env: probeEnv,
+    error: errorText,
+  });
   let output: string;
-  try { output = run(probe.command, probe.args, { cwd, env: { ...process.env, ...launch.environment } }); }
+  try { output = run(probe.command, probe.args, { cwd, env: probeEnv }); }
   catch (error: any) {
     output = `${error?.stdout ?? ''}`;
     if (!/unwritable\t/.test(output)) {
       // A sandbox that could not start names the path it refused on (`bwrap: Can't create file
       // <path>: Read-only file system`): that path, not the list, is what the launch failed on.
       const stderr = `${error?.stderr ?? ''}`.trim(), refused = environmentFailure({ message: stderr }, cwd);
-      throw new WorkerSandboxError(kind, refused && stderr ? refused.path : paths.join(', '), `the sandbox probe \`${inner.command} ${inner.args.slice(0, 1).join(' ')}\`${where} did not run: ${stderr || (error instanceof Error ? error.message : String(error))}`.slice(0, 400), role);
+      const detail = `the sandbox probe \`${inner.command} ${inner.args.slice(0, 1).join(' ')}\`${where} did not run: ${stderr || (error instanceof Error ? error.message : String(error))}`.slice(0, 400);
+      throw attachContainedStep(new WorkerSandboxError(kind, refused && stderr ? refused.path : paths.join(', '), detail, role), probeStep(detail));
     }
   }
   const denied = /^unwritable\t([^\t]*)\t(.*)$/m.exec(output);
-  if (denied) throw new WorkerSandboxError(kind, denied[1], denied[2].trim() || 'write refused', role);
-  if (!/^writable$/m.test(output)) throw new WorkerSandboxError(kind, paths.join(', '), `the sandbox probe reported nothing: ${output.trim().slice(0, 200) || 'no output'}`, role);
+  if (denied) {
+    const detail = denied[2].trim() || 'write refused';
+    throw attachContainedStep(new WorkerSandboxError(kind, denied[1], detail, role), probeStep(detail));
+  }
+  if (!/^writable$/m.test(output)) {
+    const detail = `the sandbox probe reported nothing: ${output.trim().slice(0, 200) || 'no output'}`;
+    throw attachContainedStep(new WorkerSandboxError(kind, paths.join(', '), detail, role), probeStep(detail));
+  }
   return { runtime: kind, sandbox: sandbox?.mode(launch.args) ?? null, verified: paths };
 }
 

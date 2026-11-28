@@ -8,6 +8,7 @@ import { resolve, sep } from 'node:path';
 import { dataDirectory } from '../install/worktree-root.js';
 import { sessionName } from '../session-name.js';
 import type { Work } from '../model.js';
+import { containedStepOf } from '../model/contained-step.js';
 import type { MasterConfig, WorkerProfile } from '../master/profiles.js';
 import { workersAllowed } from '../master/worker-pool.js';
 import { assertDispatchable, HeadlessWorkerExit, workerRunHandle, type WorkerRun } from '../master/dispatch.js';
@@ -1005,6 +1006,8 @@ async function launchWorker(cycle: Cycle, item: Work, key: string, profile: Work
     const builder = launched?.account ? `${launched.account.environment} (${launched.runtime ?? 'unknown runtime'})` : profile.name;
     sink.push(await entry('done', `Dispatched ${item.key} to ${builder}; the worker launcher claimed under ${profile.principal}`));
   } catch (error) {
+    const failedStep = containedStepOf(error);
+    if (failedStep) await effects.recordContainedFailure?.(item, { ...failedStep, step: 'worker', sha: item.candidate?.sha ?? null })?.catch(() => undefined);
     await settle(null, undefined, undefined);
     const full = capacityRefusal(error);
     if (full) {

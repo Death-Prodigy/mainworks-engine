@@ -37,6 +37,8 @@ import { liveInstallGuidance, liveInstallProof, liveInstallRequiredEnv, liveInst
 import { runRecordSchema, type RunRecord, type Runner } from './runner/types.js';
 import { projectMemoryDigest, type ProjectMemory } from './model/project-memory.js';
 import { readProjectMemory } from './project-memory.js';
+import { containedStepOf } from './model/contained-step.js';
+import { postContainedStepFailure } from './contained-failure-client.js';
 
 /**
  * The local secrets a live-install proof producer may receive from the repo-root .env
@@ -495,6 +497,8 @@ export async function launchProducer(root: string, work: Work, request: Dispatch
       // from the request file in the session's checkout so the typed line stays short (GY-121).
       ({ delivery, consent } = await launchSession({ name: agentName, kind: launch.kind!, args: [...launch.args, ...harness.args], text: producerPrompt(config, binding, profile, checkout, memory), workspace: config.herdrWorkspace, label: `${binding.key} ${binding.group} proofs · ${agentName}`, run: dependencies.run, onPane: (nextPane, nextTab) => { pane = nextPane; tabId = nextTab; }, start: { ...dependencies.prompt, ...dependencies.start, timeoutMs: dependencies.start?.timeoutMs ?? launchStartMs(config), directory: checkout.directory, cwd: checkout.directory, environment, prefix, role: harness.role, contract: launch.contract, coordinatorRoot: dependencies.coordinatorRoot, credentialMask } }));
     } catch (error) {
+      const failedStep = containedStepOf(error);
+      if (failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'proof', sha: binding.sha }).catch(() => {});
       // A launch that never became a session leaves no checkout behind.
       await removeSessionCheckout(root, dirname(checkout.directory), checkout.directory).catch(() => {});
       const malformedTab = (error as any)?.herdrTab as string | undefined;
