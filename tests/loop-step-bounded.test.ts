@@ -164,3 +164,41 @@ test('unit:loop-step-bounded — a slow disk-use-by-kind reading runs beside the
   await cycle();
   assert.equal(reads, 1, 'a fresh disk-use reading is not started again within the hour');
 });
+
+// GY-4128: the hourly job-leftovers reclaim (trial tree removal, Docker container/network/image
+// cleanup and `docker buildx prune`, each with a 60 s timeout) and the hourly CLI release sweep
+// (`git worktree remove --force` with a 300 s timeout per old release) were awaited directly inside
+// the close step, so a slow cleanup took the close step past its 60 s timeout. Both now run beside
+// the cycle, one at a time.
+test('unit:loop-step-bounded — slow hourly job-leftovers reclaim and CLI release sweep run beside the cycle: the close step settles, neither starts twice, and both outcomes are recorded when they end', async () => {
+  const now = Date.parse('2030-04-02T12:00:00Z');
+  let finishLeftovers!: (removed: string[]) => void;
+  let finishReleases!: (result: { removed: string[]; bytes: number; left: string[] }) => void;
+  let leftoverRuns = 0, releaseRuns = 0;
+  const effects: DaemonEffects = {
+    snapshot: async () => ({ work: [], now: new Date(now).toISOString() }),
+    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, persist: async () => {},
+    reclaimJobLeftovers: () => { leftoverRuns++; return new Promise(resolve => { finishLeftovers = resolve; }); },
+    sweepCliReleases: () => { releaseRuns++; return new Promise(resolve => { finishReleases = resolve; }); },
+  };
+  const state = emptyDaemonState(config), launcher = new Launcher(), lines: string[] = [];
+  const cycle = () => Promise.race([runCycle(config, state, effects, () => now, launcher, line => lines.push(line)),
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the cycle waited on hourly close-step cleanup')), 2_000).unref())]);
+  await cycle();
+  assert.equal(leftoverRuns, 1, 'the job-leftovers reclaim started');
+  assert.equal(releaseRuns, 1, 'the CLI release sweep started');
+  assert.ok(!lines.some(line => line.includes('the close step failed')), lines.join('\n'));
+  await cycle();
+  assert.equal(leftoverRuns, 1, 'a job-leftovers reclaim still running is not started again');
+  assert.equal(releaseRuns, 1, 'a CLI release sweep still running is not started again');
+  finishLeftovers(['container mainworks-trial-1', 'network graphyard-preview-trial-1']);
+  finishReleases({ removed: ['/install/cli-releases/old'], bytes: 50_000_000, left: [] });
+  await launcher.idle();
+  assert.equal(state.leftovers.counts.reclaimed, 1);
+  assert.equal(state.leftovers.counts.networks, 1);
+  assert.equal(state.leftovers.counts.cliReleases, 1);
+  assert.equal(state.leftovers.counts.cliReleaseBytes, 50_000_000);
+  const next = await cycle();
+  assert.ok(next.actions.some(action => action.kind === 'reclaim' && action.detail.includes('container mainworks-trial-1')), 'the settled job-leftovers reclaim is reported with the next cycle');
+  assert.ok(next.actions.some(action => action.kind === 'reclaim' && action.detail.includes('/install/cli-releases/old')), 'the settled CLI release sweep is reported with the next cycle');
+});

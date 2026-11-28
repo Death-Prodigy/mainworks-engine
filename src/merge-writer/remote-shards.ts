@@ -307,13 +307,30 @@ const warmDatabaseChecks = [
   { command: 'postgres start-and-stop', script: 'd=$(mktemp -d) && "$bin/initdb" -D "$d/data" -U check --auth=trust --no-sync >/dev/null && "$bin/pg_ctl" -D "$d/data" -o "-c listen_addresses= -k $d" -w -t 60 start >/dev/null && "$bin/pg_ctl" -D "$d/data" -w stop >/dev/null' },
 ].map(check => ({ ...check, script: `bin=; for d in /deps/node_modules/@embedded-postgres/*/native/bin; do if [ -x "$d/postgres" ]; then bin=$d; fi; done; [ -n "$bin" ] || exit 0; ${check.script}` }));
 
+/** GY-4139: BuildKit's containerd GC can drop a commit lease mid-diff; retry once under the host image lock. */
+const isWarmCommitLeaseError = (error: unknown) => {
+  const detail = error as { stderr?: unknown; message?: string } | null;
+  const text = `${String(detail?.stderr ?? '')}\n${detail?.message ?? String(error)}`;
+  return /\bNotFound\b.*\blease does not exist\b|\blease does not exist\b.*\bnot found\b/i.test(text);
+};
+
+async function commitWarmContainer(local: (command: string, args: string[]) => Promise<string>, args: string[]) {
+  await withHostLock(imageLock, async () => {
+    try { await local('docker', ['commit', ...args]); }
+    catch (error) {
+      if (!isWarmCommitLeaseError(error)) throw error;
+      await local('docker', ['commit', ...args]);
+    }
+  }, { holder: 'a warm test image commit' });
+}
+
 /**
  * GY-3936: commit the build container `name` and tag it `tag` only once the test database starts inside it;
  * an image that fails is removed untagged, with an error naming the failing command.
  */
 async function commitCheckedWarmImage(local: (command: string, args: string[]) => Promise<string>, name: string, tag: string, changes: string[] = []) {
   const candidate = `graphyard-warm-check:${randomUUID().slice(0, 12)}`;
-  await local('docker', ['commit', ...changes, name, candidate]);
+  await commitWarmContainer(local, [...changes, name, candidate]);
   try {
     for (const check of warmDatabaseChecks) {
       const runner = `${name}-check`;
@@ -865,7 +882,7 @@ async function catalogImage(input: { root: string; commit: string; baseTip?: str
     const name = `mainworks-catalog-${randomUUID().slice(0, 8)}`, files = ['src', 'bin', 'scripts/e2e-shard.mjs', 'package.json'];
     try {
       await local('sh', ['-c', `set -o pipefail 2>/dev/null; tar -cf - -C ${shellQuote(source)} ${files.join(' ')} -C ${shellQuote(dirname(harnessModules))} ${shellQuote(basename(harnessModules))} | docker run -i --name ${name} ${warmBuildDockerFlags()} --entrypoint /bin/sh ${shellQuote(warm)} -c ${shellQuote('mkdir -p /warm/harness && tar -xf - -C /warm/harness && chmod -R a+rX /warm/harness')}`]);
-      await local('docker', ['commit', name, tag]);
+      await commitWarmContainer(local, [name, tag]);
     } finally { await local('docker', ['rm', '-f', name]).catch(() => {}); }
     await pruneWarmImageFamily(tag, local);
     return tag;
