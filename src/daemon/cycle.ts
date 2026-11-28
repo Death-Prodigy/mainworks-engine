@@ -33,7 +33,7 @@ import { neededRework, reworkKey } from './rework.js';
 import { dueHumanProofs } from '../model/human-proof.js';
 import { hotspots } from './hotspots.js';
 import { settledPurpose } from '../model/session-state.js';
-import { loopOwnedRefusal, ownerHoldRefusal } from '../model/loop-owned.js';
+import { hostCauseRefusal, loopOwnedRefusal, ownerHoldRefusal } from '../model/loop-owned.js';
 import { attemptClaimedAt, attemptProgressFresh, attemptProgressWindowMs } from '../model/attempt-bound.js';
 import { attemptBoundMs, attemptCeilingMs, boundMinutes } from '../master/attempt-bound.js';
 import { backedOffAccounts, canaryOffer, canaryVerdict, profileHealth, recordLaunchFailure } from './sessions.js';
@@ -50,7 +50,7 @@ import { workerLaunchHealth, earlyExitKey } from './worker-launch-health.js';
 import { actionStallDelay, actionStallThreshold } from '../model/action-progress.js';
 import { syncProjectMemory } from '../project-memory.js';
 import { reconcileMasterMemory } from '../model/project-memory.js';
-import { diskHeadroomStep, noteReclaimSkip, type Reclaimed } from './disk-headroom.js';
+import { diskHeadroomStep, noteReclaimSkip } from './disk-headroom.js';
 import { cpuPressureStep, cpuWaiting, heatClear, sessionUsageStep } from './cpu-pressure.js';
 import { causeCleared, environmentCause } from './environment-blockers.js';
 import { leftoversStep, tallyLeftovers } from './leftovers.js';
@@ -548,24 +548,45 @@ async function closeStep(cycle: Cycle) {
   const trials = await effects.stopOrphanTrials?.() ?? [];
   tallyLeftovers(state, 'trialContainers', trials.length);
   if (trials.length) await note(cycle, `trial-orphans:${state.cycle}`, 'reclaim', null, 'done', `Stopped ${trials.join(', ')}: a trial container whose checkout is gone or that outlived twice the trial deadline`);
-  const swept = await effects.reclaimJobLeftovers?.() ?? null, leftovers: Reclaimed = swept ?? [];
-  const networks = leftovers.filter(entry => entry.startsWith('network ')).length;
-  tallyLeftovers(state, 'reclaimed', leftovers.length - networks);
-  tallyLeftovers(state, 'networks', networks);
-  if (leftovers.length) await note(cycle, `job-leftovers:${state.cycle}`, 'reclaim', null, 'done', `Removed ${leftovers.join(', ')}: left behind by jobs that have ended`);
-  if (swept) { const skip = await noteReclaimSkip(state, 'job-leftovers:skipped', swept, cycle.now(), effects.persist); if (skip) cycle.performed.push(skip); }
-  const releases = await effects.sweepCliReleases?.().catch(error => { cycle.log(`[mainworks-master] the CLI release sweep failed: ${message(error)}`); return null; });
-  if (releases?.removed.length) {
-    tallyLeftovers(state, 'cliReleases', releases.removed.length);
-    tallyLeftovers(state, 'cliReleaseBytes', releases.bytes);
-    await note(cycle, `cli-releases:${state.cycle}`, 'reclaim', null, 'done', `Removed ${releases.removed.length} CLI release copies (${Math.round(releases.bytes / 1e6)} MB) nothing serves or runs: ${releases.removed.join(', ')}`);
+  // GY-4128: the hourly job-leftovers reclaim (trial tree removal, Docker container/network/image
+  // cleanup and buildx prune) and CLI release sweep (git worktree remove with a 300s bound) can
+  // outlast the close step's timeout; each runs beside the cycle, one at a time.
+  let reclaimDone: Promise<void> | undefined;
+  if (effects.reclaimJobLeftovers) {
+    const cycleNumber = state.cycle;
+    let settled!: () => void;
+    const pending = new Promise<void>(resolve => { settled = resolve; });
+    if (cycle.launcher.submit('leftovers:job-reclaim', [], async sink => {
+      try {
+        const swept = await effects.reclaimJobLeftovers!() ?? null;
+        if (!swept) return;
+        const networks = swept.filter(entry => entry.startsWith('network ')).length;
+        tallyLeftovers(state, 'reclaimed', swept.length - networks);
+        tallyLeftovers(state, 'networks', networks);
+        if (swept.length) sink.push(await record(state, `job-leftovers:${cycleNumber}`, { kind: 'reclaim', work: null, principal: null, state: 'done', detail: `Removed ${swept.join(', ')}: left behind by jobs that have ended`, attempts: (state.actions[`job-leftovers:${cycleNumber}`]?.attempts ?? 0) + 1, cycle: cycleNumber }, cycle.now(), effects.persist));
+        const skip = await noteReclaimSkip(state, 'job-leftovers:skipped', swept, cycle.now(), effects.persist);
+        if (skip) sink.push(skip);
+      } catch (error) { cycle.log(`[mainworks-master] the job leftovers reclaim failed: ${message(error)}`); }
+      finally { settled(); }
+    })) reclaimDone = pending;
   }
-  if (releases?.left.length) cycle.log(`[mainworks-master] CLI release copies left in place: ${releases.left.join('; ')}`);
+  if (effects.sweepCliReleases) {
+    const cycleNumber = state.cycle;
+    cycle.launcher.submit('leftovers:cli-releases', [], async sink => {
+      const releases = await effects.sweepCliReleases!().catch(error => { cycle.log(`[mainworks-master] the CLI release sweep failed: ${message(error)}`); return null; });
+      if (releases?.removed.length) {
+        tallyLeftovers(state, 'cliReleases', releases.removed.length);
+        tallyLeftovers(state, 'cliReleaseBytes', releases.bytes);
+        sink.push(await record(state, `cli-releases:${cycleNumber}`, { kind: 'reclaim', work: null, principal: null, state: 'done', detail: `Removed ${releases.removed.length} CLI release copies (${Math.round(releases.bytes / 1e6)} MB) nothing serves or runs: ${releases.removed.join(', ')}`, attempts: (state.actions[`cli-releases:${cycleNumber}`]?.attempts ?? 0) + 1, cycle: cycleNumber }, cycle.now(), effects.persist));
+      }
+      if (releases?.left.length) cycle.log(`[mainworks-master] CLI release copies left in place: ${releases.left.join('; ')}`);
+    });
+  }
   // GY-3553: a served CLI release whose commit stamp names another commit than it holds is restamped.
   const restamped = await cycle.effects.repairCliStamp?.().catch(error => { cycle.log(`[mainworks-master] the CLI release stamp check failed: ${message(error)}`); return null; });
   if (restamped) await note(cycle, `cli-stamp:${restamped.commit}`, 'reclaim', null, 'done', `Restored the CLI release commit stamp ${restamped.file} to ${restamped.commit.slice(0, 12)}, the commit checked out in it (was ${restamped.was?.slice(0, 12) ?? 'missing'})`);
   // GY-3122: with ended worktrees and settled checkouts gone, the volumes are measured against the floor.
-  await diskHeadroomStep(cycle);
+  await diskHeadroomStep(reclaimDone ? { ...cycle, afterReclaim: reclaimDone } : cycle);
   // GY-3348: and the host's CPU is read, so the dispatch and merge-writer steps below hold new
   // launches while it is saturated — before anything of this cycle starts one.
   await cpuPressureStep(cycle);
@@ -910,7 +931,7 @@ function anythingInTestOrMerge(work: readonly Work[], mergeWriter: Pick<MergeWri
  */
 function releasableBacklog(work: readonly Work[], identity?: { id: string; role: 'operator-agent' }): Work[] {
   return work
-    .filter(item => item.criteria.length > 0 && item.stage !== 'done' && !item.ready && !item.hold && !item.blocker && !loopOwnedRefusal(item) && !ownerHoldRefusal(item, identity)
+    .filter(item => item.criteria.length > 0 && item.stage !== 'done' && !item.ready && !item.hold && !item.blocker && !loopOwnedRefusal(item) && !ownerHoldRefusal(item, identity) && !hostCauseRefusal(item)
       && item.dependencies.every(dep => work.find(entry => entry.id === dep)?.stage === 'done'))
     .sort((a, b) => Number(!!b.yardRepair) - Number(!!a.yardRepair) || a.priority - b.priority || Date.parse(a.createdAt) - Date.parse(b.createdAt));
 }
