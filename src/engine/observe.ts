@@ -121,7 +121,11 @@ export async function observe(engine: Engine, id: string, expectedRevision: numb
     const work = all.find(w => w.id === id);
     requireCurrent(work && (work.revision === expectedRevision || await onlyActionsMovedSince(db, work, expectedRevision, sameObservationInputs)), 'Task changed while GitHub was being observed; retry');
     demand(work.submission?.pr === observation.candidate.pr, 'Unassigned pull request');
-    demand(work.workspaces.some(w => w.epoch === work.submission!.epoch && w.branch === observation.candidate.branch), 'PR branch does not match the assigned workspace');
+    // GY-4167: match the submission epoch's workspace when present; if a legacy submission has no
+    // workspace row at its epoch (e.g. an item resubmitted before GY-4167), fall back to any of
+    // the item's workspaces so its observation job saves instead of starving forever.
+    const submissionWorkspace = work.workspaces.find(w => w.epoch === work.submission!.epoch);
+    demand(submissionWorkspace ? submissionWorkspace.branch === observation.candidate.branch : work.workspaces.some(w => w.branch === observation.candidate.branch), 'PR branch does not match the assigned workspace');
     if (work.stage === 'done') return work;
     // GY-1523: a candidate the control plane observed itself carries a change number, not a pull
     // request number; a GitHub reading of the pull request that happens to bear it is not this candidate.

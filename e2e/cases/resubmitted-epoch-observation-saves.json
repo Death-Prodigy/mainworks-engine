@@ -1,0 +1,14 @@
+{
+  "id": "resubmitted-epoch-observation-saves",
+  "title": "A resubmitted item keeps its epoch workspace and its observation job saves without starving",
+  "description": "GY-4167: resubmitting a finished head at a new epoch records a workspace for that epoch so control-plane observations save and finish their jobs; an item already stuck with a submission epoch lacking a workspace row (like GY-4140) also observes and advances without an operator.",
+  "tags": ["api", "work", "delivery"],
+  "target": "any",
+  "required": false,
+  "steps": [{
+    "kind": "command",
+    "name": "resubmitted epoch workspace exists and both new and already-stuck items save observations and finish their jobs",
+    "run": "node --import tsx tests/helpers/run-tests.ts tests/resubmitted-epoch-observation-saves.test.ts",
+    "timeoutSeconds": 300
+  }]
+}
