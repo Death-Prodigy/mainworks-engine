@@ -65,6 +65,7 @@ import { repeatedFailureAttention } from '../model/incidents.js';
 import { ownerAttentionLine } from '../check-in-author.js';
 import { readImagePulls, slowPullAttention } from '../install/image-pulls.js';
 import { githubCallsSummary } from '../daemon/github-calls.js';
+import { activeContainedFailures, containedStepLabel } from '../model/contained-step.js';
 import type { LockHold, SlowQuery } from '../store/slow-queries.js';
 
 /** GY-3105: an item's whole non-routine ledger, oldest first, paged by cursor to the end; null when any page cannot be read.
@@ -88,9 +89,10 @@ const short = (sha: string | null | undefined) => sha ? sha.slice(0, 12) : null;
 export function itemLine(item: Work, now: number, launched: AttemptLaunch | null = null) {
   const lease = item.lease && Date.parse(item.lease.expiresAt) > now ? item.lease : null;
   const stage = plainStage(item, now);
+  const failures = activeContainedFailures(item);
   return { key: item.key, title: item.title, stage, ...(stage === 'Waiting' ? { waiting: waitingReason(item) } : {}), attempt: attemptLabel(item.epoch, launched), owner: lease?.owner ?? null, humanOwner: item.owner ?? null, head: short(item.candidate?.sha),
     blocker: item.blocker ?? (item.humanRequest && !item.humanRequest.answer ? `waits on a human: ${item.humanRequest.needed}` : null),
-    ...(item.containedFailures?.length ? { containedFailures: item.containedFailures } : {}) };
+    ...(failures.length ? { containedFailures: failures } : {}) };
 }
 
 /** Read npm's latest release without confusing it with the managed repository's serving state. */
@@ -237,13 +239,25 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
   const reworked = reworkAttention(open.filter(item => !reworkCapHeld(item)));
   // GY-3331: a product review that could not run, one line per item — the fault is the launch's
   // or the reviewer's own environment, retried on another eligible reviewer, never the worker's.
+  const couldNotRunReviewKeys = new Set<string>();
   const couldNotRunReviews = open.flatMap(item => {
     const review = item.productReview;
     if (!review || review.verdict !== 'could-not-run' || review.sha !== item.candidate?.sha) return [];
-    const repro = item.containedFailures?.find(entry => entry.step === 'review')?.repro;
+    couldNotRunReviewKeys.add(item.key);
+    const repro = activeContainedFailures(item).find(entry => entry.step === 'review')?.repro;
     return [{ subject: item.key, text: `${item.key}'s product review could not run on ${review.sha.slice(0, 12)}: ${(review.findings.split('\n')[0] ?? '').slice(0, 300)}; another eligible reviewer is tried, and the item never returns to its worker for this`,
       next: repro ? `Reproduce with: ${repro}` : 'Fix what the review names (its GRAPHYARD_URL, the Mainworks CLI, or a browser tool on the reviewer\'s PATH), or route product review to a runtime that has them' }];
   });
+  // GY-4120: every active failed step (review, proof, trial, worker) surfaces an attention line with its repro command.
+  const containedFailureAttention = open.flatMap(item => activeContainedFailures(item).flatMap(entry => {
+    if (entry.step === 'review' && couldNotRunReviewKeys.has(item.key)) return [];
+    const head = entry.sha ?? item.candidate?.sha ?? null;
+    return [{
+      subject: item.key,
+      text: `${item.key}'s ${containedStepLabel[entry.step].toLowerCase()} failed${head ? ` on ${head.slice(0, 12)}` : ''}: ${(entry.error.split('\n')[0] ?? '').slice(0, 300)}`,
+      next: `Reproduce with: ${entry.repro}`,
+    }];
+  }));
   // GY-3299: worker-pool growth the loop could not do, with the cause and the capacity it leaves, until growth succeeds.
   // GY-3304: a drain stands until master resume; it names why and who asked.
   const drain = readHeavyDrain(heavyJobsDirectory()), strictCap = readStrictCap(heavyJobsDirectory(), now);
@@ -329,7 +343,7 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
       : { on: true },
     // GY-3095: the pipeline has stopped where a role cannot launch; each line names the role, the refusal, how long it has lasted and the next command.
     // GY-3204: and each application whose versionUrl lags main or fails to answer.
-    attention: [...signoffAttention(open, now), ...plannerDraftAttention(open), ...humanAttention, ...reworkCaps, ...leaseLosses, ...blockerAttention, ...drained, ...fixedLimitAttention, ...imbalanceAttention, ...growth, ...trialImageFault, ...unconfirmedWriteAttention(state?.mergeWriter, now), ...trialFloorAttention(), ...stopped, ...launchFailures, ...reworked, ...couldNotRunReviews, ...(cursor ? reviewLaunchAttention(open, cursor, now, reviews) : []), ...backedOff, ...unlaunchableWorkerAttention(fleet), ...unspecifiedModelAttention(fleet), ...loggedOutAttention(fleet), ...wrongModelAttention(fleet), ...checkFaultAttention(fleet), ...allowanceAttention(fleet, now), ...applicationAttention(observed), ...(declarationError ? [{ subject: 'delivery.applications', text: `Applications not observed: ${declarationError}`, next: `Fix graphyard.json delivery on ${master.baseBranch}` }] : []), ...stepFailureAttention, ...messageAttention, ...fetchRefused, ...launchBackoff, ...heldGateAttention, ...outdatedShimAttention(state?.hosts ?? []), ...connectionResetAttention(remoteRuns), ...zeroRemoteShareAttention(remoteRuns, state?.hosts), ...gateStalled, ...deployReleaseAttention(state, now), ...controlPlaneUpdateAttention(controlRecord), ...overloadAttention, ...flowAttention, ...databaseAttention, ...slowQueryAttention(slowest, now), ...lockHoldAttention(slowRead.lockHold ?? null, now), ...linkAttention, ...ownerAttention, ...(bench?.attention ? [bench.attention] : []), ...slowPullAttention(readImagePulls()), ...repeatedFailureAttention(snapshot.work, now),
+    attention: [...signoffAttention(open, now), ...plannerDraftAttention(open), ...humanAttention, ...reworkCaps, ...leaseLosses, ...blockerAttention, ...drained, ...fixedLimitAttention, ...imbalanceAttention, ...growth, ...trialImageFault, ...unconfirmedWriteAttention(state?.mergeWriter, now), ...trialFloorAttention(), ...stopped, ...launchFailures, ...reworked, ...couldNotRunReviews, ...containedFailureAttention, ...(cursor ? reviewLaunchAttention(open, cursor, now, reviews) : []), ...backedOff, ...unlaunchableWorkerAttention(fleet), ...unspecifiedModelAttention(fleet), ...loggedOutAttention(fleet), ...wrongModelAttention(fleet), ...checkFaultAttention(fleet), ...allowanceAttention(fleet, now), ...applicationAttention(observed), ...(declarationError ? [{ subject: 'delivery.applications', text: `Applications not observed: ${declarationError}`, next: `Fix graphyard.json delivery on ${master.baseBranch}` }] : []), ...stepFailureAttention, ...messageAttention, ...fetchRefused, ...launchBackoff, ...heldGateAttention, ...outdatedShimAttention(state?.hosts ?? []), ...connectionResetAttention(remoteRuns), ...zeroRemoteShareAttention(remoteRuns, state?.hosts), ...gateStalled, ...deployReleaseAttention(state, now), ...controlPlaneUpdateAttention(controlRecord), ...overloadAttention, ...flowAttention, ...databaseAttention, ...slowQueryAttention(slowest, now), ...lockHoldAttention(slowRead.lockHold ?? null, now), ...linkAttention, ...ownerAttention, ...(bench?.attention ? [bench.attention] : []), ...slowPullAttention(readImagePulls()), ...repeatedFailureAttention(snapshot.work, now),
       // GY-4070: observation polling slowed at the share of the hourly GitHub limit.
       ...(github?.slowed ? [{ subject: 'GitHub API', text: github.detail!, next: 'Nothing is owed: polling speeds up as the hour drains. To give this install more of the token, mainworks lead config githubCallSharePercent=N; the rest stays for whoever shares it' }] : []), ...(report.onboarding.fault ? [{ subject: 'e2e.serve', text: `${report.onboarding.fault} Master fault: ${master.repository} is not onboarded.`, next: 'The Master must declare the real application serve and feature map on main.' }] : [])] as (Partial<StoppedRole> & Pick<StoppedRole, 'subject' | 'text' | 'next'>)[],
     // GY-3199: the control plane's own update record — the Mainworks commit this install runs, its

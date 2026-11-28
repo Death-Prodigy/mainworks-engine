@@ -10,7 +10,7 @@ import { reviewEvents, verdictStateOf } from '../review-post.js';
 import { blockingFindings, verdictRefusal } from '../review-cap.js';
 import { validateAssertionRulings } from '../model/changed-assertions.js';
 import { productVerdicts, type ProductReview } from '../model/product-review.js';
-import { sanitizeContainedStep, upsertContainedFailure, type ContainedStepInput } from '../model/contained-step.js';
+import { clearContainedFailures, sanitizeContainedStep, upsertContainedFailure, type ContainedStepInput } from '../model/contained-step.js';
 import { containedStepBodySchema } from './contained-failure.js';
 import { save } from '../store.js';
 import { decisionWork } from '../store/decision-read.js';
@@ -284,6 +284,7 @@ export async function recordReviewVerdict(services: Services, actor: Principal, 
     }
     writeLaunch({ ...launch!, verdict });
     if (product) work!.productReview = { sha: launch!.head, baseSha, verdict: productVerdict!, reviewer: launch!.reviewer, findings: data.body, screenshots: await keepProductScreenshots(db, work!.id, data.screenshots ?? [], productScreenshots(data.body)), at: submittedAt };
+    if (!product || productVerdict !== 'could-not-run') work!.containedFailures = clearContainedFailures(work!.containedFailures, 'review');
     if (launch!.postMerge) work!.postMergeReview = 'reviewed';
     if (work!.stage !== 'done') {
       engine.evaluate(work!, all, now);
@@ -321,7 +322,9 @@ export async function recordProductReviewByHand(services: Services, actor: Princ
     await db.query('INSERT INTO events(work_id,actor,kind,payload) VALUES($1,$2,$3,$4)', [work!.id, actor.id, productReviewVerdictEvent, JSON.stringify({ key: work!.key, reviewer: data.reviewer, sha: data.sha, baseSha: data.baseSha, verdict: data.verdict, by: actor.id })]);
     work!.productReview = productReview;
     if (data.containedStep) {
-      work!.containedFailures = upsertContainedFailure(work!.containedFailures, sanitizeContainedStep(data.containedStep as ContainedStepInput, work!.key, submittedAt));
+      work!.containedFailures = upsertContainedFailure(work!.containedFailures, sanitizeContainedStep({ ...data.containedStep, sha: data.containedStep.sha ?? data.sha } as ContainedStepInput, work!.key, submittedAt));
+    } else if (data.verdict !== 'could-not-run') {
+      work!.containedFailures = clearContainedFailures(work!.containedFailures, 'review');
     }
     if (work!.stage !== 'done') {
       services.engine.evaluate(work!, all, now);

@@ -19,12 +19,16 @@ import { main as runCli } from '../src/cli/index.js';
 import { hostname } from 'node:os';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { withEnv } from './helpers/env.js';
+import { spawnHeadless } from '../src/headless-session.js';
+import { activeContainedFailures, containedStepOf, stripSystemdUnit } from '../src/model/contained-step.js';
 
 const repository = 'owner/project';
 const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const worker: Principal = { id: 'graphyard-claude-1', role: 'worker' };
 const reader: Principal = { id: 'viewer-1', role: 'reader' };
-const credentials = [coordinator, worker, reader].map(principal => ({ ...principal, token: `${principal.id}-token-${'x'.repeat(32)}` }));
+const producer: Principal = { id: 'prover-1', role: 'producer' };
+const operatorAgent: Principal = { id: 'master-agent', role: 'operator-agent' };
+const credentials = [coordinator, worker, reader, producer, operatorAgent].map(principal => ({ ...principal, token: `${principal.id}-token-${'x'.repeat(32)}` }));
 const tokenOf = (principal: Principal) => credentials.find(credential => credential.id === principal.id)!.token;
 
 let store: Store, url: string;
@@ -155,16 +159,18 @@ exit 1
   assert.ok(!serialized.includes(rawSecret), 'Raw secret must not appear anywhere on the item');
   assert.ok(!serialized.includes(rawGhToken), 'Raw GitHub token must not appear anywhere on the item');
 
-  // 2. Verify master status exposes the recorded contained failure and repro command.
+  // 2. Verify master status exposes the recorded contained failure and an attention line with the repro command.
   const masterApi = async (path: string) => (await api(url, tokenOf(coordinator), path)).body;
   const status = await masterStatusReport(root, config, masterApi);
   const statusItem = status.items.find(entry => entry.key === work.key) as { key: string; containedFailures?: typeof fetched.containedFailures } | undefined;
   assert.ok(statusItem?.containedFailures?.some(entry => entry.step === 'review' && entry.argv[0] === fakeBwrap), 'Expected master status item to include containedFailures');
+  assert.ok(status.attention.some(entry => entry.subject === work.key && entry.next.includes(`mainworks repro review ${work.key}`)), 'Expected master status attention to name the repro command');
 
-  // 3. Rerun through `mainworks repro review GY-4120` and verify it runs the exact recorded command and prints where its output went.
-  const reproOut = await withEnv({ MAINWORKS_URL: url, MAINWORKS_TOKEN: tokenOf(coordinator) }, () =>
+  // 3. Rerun through `mainworks repro review GY-4120` and verify it prints the command first, runs it, and prints where its output went.
+  const reproOut = await withEnv({ MAINWORKS_URL: url, MAINWORKS_TOKEN: tokenOf(coordinator), GRAPHYARD_URL: url, GRAPHYARD_TOKEN: tokenOf(coordinator), GRAPHYARD_TOKEN_FILE: undefined, MAINWORKS_TOKEN_FILE: undefined }, () =>
     captureStdout(() => runCli(['repro', 'review', work.key])),
   );
+  assert.ok(reproOut.indexOf('Command:') >= 0 && reproOut.indexOf('Command:') < reproOut.indexOf('Repro '), `Expected Command: printed before execution, got:\n${reproOut}`);
   const outputMatch = /Output:\s*(\S+)/.exec(reproOut);
   assert.ok(outputMatch, `Expected repro to print Output: <path>, got:\n${reproOut}`);
   const outputPath = outputMatch[1]!;
@@ -172,13 +178,24 @@ exit 1
   assert.match(logged, /stand-in bwrap failure: npm ci exploded inside confinement/);
   const runs = (await readFile(markerFile, 'utf8')).trim().split('\n');
   assert.ok(runs.length >= 2, `Expected stand-in bwrap to have run initially and again via repro, got ${runs.length} runs`);
+
+  // 4. Verify a passing product review clears the stale review failure on the item.
+  const clearRes = await api(url, tokenOf(coordinator), `work/${work.key}/product-review`, {
+    method: 'POST',
+    body: { sha: headSha, baseSha, verdict: 'approved', reviewer: 'review-claude-1', findings: 'Looks good', screenshots: [] },
+  });
+  assert.equal(clearRes.status, 200, `Expected 200 clearing review failure, got ${clearRes.status}: ${JSON.stringify(clearRes.body)}`);
+  const cleared = (await api(url, tokenOf(coordinator), `work/${work.key}`)).body as Work;
+  assert.equal(activeContainedFailures(cleared).length, 0, 'Expected passing product review to clear review contained failure');
 });
 
-test('integration:contained-step-repro — proof, trial, and worker failures mask secrets in argv and env, enforce auth, and repro reruns proof and trial', async () => {
+test('integration:contained-step-repro — enforces coordinator/admin auth, restores host secrets on repro, records real worker launch argv, and surfaces attention', async () => {
   const binDir = await temporaryDirectory('repro-other-steps');
-  directories.push(binDir);
+  const root = await temporaryDirectory('repro-other-root');
+  const credsDir = await temporaryDirectory('repro-other-creds');
+  directories.push(binDir, root, credsDir);
   const fakeCmd = join(binDir, 'fake-systemd-run');
-  await writeFile(fakeCmd, '#!/bin/sh\necho "reran:$*"\nexit 2\n', 'utf8');
+  await writeFile(fakeCmd, '#!/bin/sh\necho "reran:$*"\necho "token_len:${#MY_TOKEN}:missing:${MISSING_API_SECRET:-unset}"\nexit 2\n', 'utf8');
   await chmod(fakeCmd, 0o755);
 
   const work = workFixture({
@@ -194,26 +211,24 @@ test('integration:contained-step-repro — proof, trial, and worker failures mas
     updatedAt: new Date().toISOString(),
     stageEnteredAt: new Date().toISOString(),
     epoch: 1,
-    candidate: null,
-    submission: null,
+    candidate: { sha: 'a'.repeat(40), baseSha: 'b'.repeat(40), pr: 12, branch: 'graphyard/gy-4121-1', author: worker.id },
+    submission: { epoch: 1, pr: 12 },
     workspaces: [],
     gates: [],
   });
   await insert(work);
 
-  // Worker and reader cannot record contained failures.
-  const workerAttempt = await api(url, tokenOf(worker), `work/${work.key}/contained-failure`, {
-    method: 'POST',
-    body: { step: 'trial', argv: [fakeCmd], cwd: binDir, env: {}, error: 'boom' },
-  });
-  assert.equal(workerAttempt.status, 403);
-  const readerAttempt = await api(url, tokenOf(reader), `work/${work.key}/contained-failure`, {
-    method: 'POST',
-    body: { step: 'trial', argv: [fakeCmd], cwd: binDir, env: {}, error: 'boom' },
-  });
-  assert.equal(readerAttempt.status, 403);
+  // Worker, reader, producer, and operator-agent cannot record contained failures.
+  for (const denied of [worker, reader, producer, operatorAgent]) {
+    const attempt = await api(url, tokenOf(denied), `work/${work.key}/contained-failure`, {
+      method: 'POST',
+      body: { step: 'trial', argv: [fakeCmd], cwd: binDir, env: {}, error: 'boom' },
+    });
+    assert.equal(attempt.status, 403, `Expected 403 for role ${denied.role}, got ${attempt.status}`);
+  }
 
   // Record proof, trial, and worker contained failures with secrets in argv (--setenv) and env.
+  const restoredTokenValue = `restored-env-token-${'z'.repeat(12)}`;
   for (const step of ['proof', 'trial', 'worker'] as const) {
     const res = await api(url, tokenOf(coordinator), `work/${work.key}/contained-failure`, {
       method: 'POST',
@@ -222,27 +237,62 @@ test('integration:contained-step-repro — proof, trial, and worker failures mas
         label: `${step}-step`,
         argv: [fakeCmd, '--user', '--scope', '--', 'bwrap', '--setenv', 'API_SECRET', 'raw-argv-secret', '--', 'echo', step],
         cwd: binDir,
-        env: { PATH: process.env.PATH ?? '', DATABASE_URL: 'postgres://user:pass123@localhost/db', MY_TOKEN: 'raw-env-token', KEEP_ME: 'ok' },
+        env: { PATH: process.env.PATH ?? '', DATABASE_URL: 'postgres://user:pass123@localhost/db', MY_TOKEN: 'raw-env-token', MISSING_API_SECRET: 'never-in-host', KEEP_ME: 'ok' },
         error: `${step} exited with code 2`,
       },
     });
     assert.equal(res.status, 200, `Expected 200 for ${step}, got ${res.status}: ${JSON.stringify(res.body)}`);
   }
 
-  const fetched = (await api(url, tokenOf(coordinator), `work/${work.key}`)).body as Work & { containedFailures?: Array<{ step: string; argv: string[]; env: Record<string, string>; repro?: string }> };
+  const fetched = (await api(url, tokenOf(coordinator), `work/${work.key}`)).body as Work;
   assert.equal(fetched.containedFailures?.length, 3);
+  assert.ok(fetched.containedFailures?.every(entry => entry.sha === work.candidate!.sha), 'Expected candidate sha recorded on each failure');
   const json = JSON.stringify(fetched);
   assert.ok(!json.includes('raw-argv-secret'), 'Secret in bwrap --setenv must be masked');
   assert.ok(!json.includes('raw-env-token'), 'Secret in env must be masked');
   assert.ok(!json.includes('pass123'), 'Password in URL must be masked');
 
+  // Verify master status surfaces attention lines with repro commands for proof, trial, and worker failures.
+  execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main']);
+  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/owner/project.git']);
+  const statusFetch = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository, baseBranch: 'main', githubAppId: 1234 }));
+  await setupMaster(root, { url, token: tokenOf(coordinator), cliPath: '/bin/true', credentialDirectory: credsDir, herdrWorkspace: 'w1' }, statusFetch as typeof fetch);
+  const config = await loadMasterConfig(root);
+  const masterApi = async (path: string) => (await api(url, tokenOf(coordinator), path)).body;
+  const status = await masterStatusReport(root, config, masterApi);
+  for (const step of ['proof', 'trial', 'worker'] as const) {
+    assert.ok(status.attention.some(entry => entry.subject === work.key && entry.next === `Reproduce with: mainworks repro ${step} ${work.key}`),
+      `Expected master status attention for ${step} failure`);
+  }
+
+  // Verify repro restores MY_TOKEN from host env, omits MISSING_API_SECRET and reports it in one line, and never leaks restored secrets to stdout/log.
   for (const step of ['proof', 'trial'] as const) {
-    const out = await withEnv({ MAINWORKS_URL: url, MAINWORKS_TOKEN: tokenOf(coordinator) }, () =>
+    const out = await withEnv({ MAINWORKS_URL: url, MAINWORKS_TOKEN: tokenOf(coordinator), GRAPHYARD_URL: url, GRAPHYARD_TOKEN: tokenOf(coordinator), GRAPHYARD_TOKEN_FILE: undefined, MAINWORKS_TOKEN_FILE: undefined, MY_TOKEN: restoredTokenValue, MISSING_API_SECRET: undefined }, () =>
       captureStdout(() => runCli(['repro', step, work.key])),
     );
+    assert.ok(!out.includes(restoredTokenValue), 'Restored secret must not be printed to stdout');
+    assert.match(out, /Unrestored secrets.*MISSING_API_SECRET/, `Expected unrestored secret notice, got:\n${out}`);
     const match = /Output:\s*(\S+)/.exec(out);
     assert.ok(match, `Expected Output: <path> for repro ${step}, got:\n${out}`);
     const content = await readFile(match[1]!, 'utf8');
+    assert.ok(!content.includes(restoredTokenValue), 'Restored secret must not be written into output header');
     assert.match(content, new RegExp(`reran:.*${step}`));
+    assert.match(content, new RegExp(`token_len:${restoredTokenValue.length}:missing:unset`));
   }
+
+  // Verify stale failures on an old head are filtered out by activeContainedFailures.
+  assert.equal(activeContainedFailures({ ...fetched, candidate: { ...work.candidate!, sha: 'c'.repeat(40) } }).length, 0);
+
+  // Verify spawnHeadless records the real spawned /bin/sh launch with stdin prompt file and stripSystemdUnit strips --unit.
+  const runDir = await temporaryDirectory('repro-headless-run');
+  directories.push(runDir);
+  let headlessErr: unknown;
+  try {
+    await spawnHeadless('false', [], { cwd: binDir, env: { PATH: process.env.PATH ?? '' }, timeoutMs: 5_000, signal: new AbortController().signal, detached: new AbortController().signal, run: runDir, stdin: 'worker prompt payload' });
+  } catch (error) { headlessErr = error; }
+  const attached = containedStepOf(headlessErr);
+  assert.ok(attached, 'Expected spawnHeadless failure to attach contained step');
+  assert.ok(attached.argv.includes('/bin/sh') && attached.argv.includes('-c'), `Expected real /bin/sh -c launch in argv, got: ${attached.argv.join(' ')}`);
+  assert.ok(attached.argv.some(word => word.includes('stdin.txt')), 'Expected stdin prompt redirection preserved in recorded launch');
+  assert.deepEqual(stripSystemdUnit(['systemd-run', '--user', '--scope', '--unit=graphyard-run-123.scope', '--', '/bin/sh', '-c', 'true']), ['systemd-run', '--user', '--scope', '--', '/bin/sh', '-c', 'true']);
 });

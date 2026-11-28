@@ -3,6 +3,7 @@ import { record } from '../../store/mutations.js';
 import { randomUUID } from 'node:crypto';
 import { authorizedForProof } from '../../model/proof.js';
 import { attachedCriteria, exerciseRefusal, deploySmokeProof, deploySmokeRequired, demand } from '../../model.js';
+import { clearContainedFailures } from '../../model/contained-step.js';
 import type { Evidence } from '../../model.js';
 import { attestedProof } from '../../model/mechanical-proofs.js';
 import { producerIndependenceRefusal } from '../../delegation.js';
@@ -45,6 +46,7 @@ export async function run(c: Ctx) {
   const evidence: Evidence = { ...data, id: randomUUID(), producer: actor.id, trusted: trusted && !unexercised, at: now.toISOString(), ...(unexercised ? { unexercised } : {}), ...(docsDigest ? { docsDigest } : {}) };
   if (unexercised) await record(db, work, actor.id, 'evidence.exercise.refused', { details: { proof: data.proof, criteria: attachedCriteria(work, all, data.proof), behaviour: data.exercise?.behaviour ?? null, sha: data.sha, reason: unexercised } });
   await appendEvidence(work, evidence, db);
+  if (evidence.trusted && evidence.result === 'pass') work.containedFailures = clearContainedFailures(work.containedFailures, 'proof');
   // GY-162: a trusted e2e: record is also a run of its test case, appended to the case's history.
   if (data.proof === deploySmokeProof) work.delivery!.smoke = { evidenceId: evidence.id, result: data.result, sha: data.sha, mergeSha: data.baseSha, producer: actor.id, at: evidence.at, executed: data.executed, skipped: data.skipped, ...(data.url ? { url: data.url } : {}) };
 }

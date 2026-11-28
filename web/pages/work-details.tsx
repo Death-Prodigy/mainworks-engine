@@ -5,7 +5,7 @@ import type { CostSummary } from '../../src/model/token-costs';
 import LiveRun from '../components/live-run';
 import { ChangedFiles, Checks, LeadDecisions, PipelineRow, useEvidence, type ChangedFile, type TaskTimings } from '../components/task-evidence';
 import { friendlyName } from '../fun';
-import { deploySmokeRequired, formatShellArgv, isClosed, needsProductReview, type Work } from '../../src/model';
+import { activeContainedFailures, containedStepLabel, deploySmokeRequired, formatShellArgv, isClosed, needsProductReview, type Work } from '../../src/model';
 import { sessionSummary, transcriptRun, type SessionHandle } from '../../src/model/sessions';
 import { handleEpoch } from '../../src/model/session-launch-window';
 import { openAgentRequests } from '../../src/model/agent-requests';
@@ -356,18 +356,24 @@ export default function WorkDetails({ item, work, status, token, observedAt, job
             <ul className="proof-markers">{own.map(p => <li key={p.proof} className={`marker-${marker[p.status]?.tone ?? 'pending'}`}>{marker[p.status]?.symbol ?? '○'} <Term term="proof">{p.proof}</Term> {marker[p.status]?.word ?? p.status}{p.stands ? ` · ${p.stands}` : ''}</li>)}</ul></div>; })}</section>
     </details>
     {item.preview && <PreviewPanel preview={item.preview}/>}
-    {!!item.containedFailures?.length && <section className="panel" aria-label="Failed contained steps" data-contained-failures>
-      <h2>Failed contained steps</h2>
-      {item.containedFailures.map(failure => <div className="criterion" key={`${failure.step}:${failure.at}`}>
-        <strong>{failure.step}{failure.label ? ` · ${failure.label}` : ''}</strong>
-        <p className="muted">{failure.error}</p>
-        <p>Reproduce: <code>{failure.repro}</code></p>
-        <pre className="run-log mono">{formatShellArgv(failure.argv)}</pre>
-        <details><summary>Environment ({Object.keys(failure.env).length})</summary>
-          <pre className="run-log mono">{Object.entries(failure.env).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('\n')}</pre>
-        </details>
-      </div>)}
-    </section>}
+    {(() => {
+      const stepFailures = activeContainedFailures(item);
+      if (!stepFailures.length) return null;
+      return <section className="panel" aria-label="Failed steps" data-contained-failures>
+        <h2>Failed steps</h2>
+        {stepFailures.map(failure => {
+          const head = failure.sha ?? item.candidate?.sha ?? null;
+          return <div className="criterion" key={`${failure.step}:${failure.at}`}>
+            <p><strong>{containedStepLabel[failure.step]} failed</strong>{head ? <> on <span className="mono">{head.slice(0, 8)}</span></> : null} · <code>{failure.repro}</code></p>
+            <details><summary>Details</summary>
+              <p className="muted">{failure.error}</p>
+              <pre className="run-log mono">{formatShellArgv(failure.argv)}</pre>
+              <pre className="run-log mono">{Object.entries(failure.env).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('\n')}</pre>
+            </details>
+          </div>;
+        })}
+      </section>;
+    })()}
       <ItemCostsView costs={costs?.windows ? costs : null}/>
     {/* The Lead tab lists its decisions; here only the full record, folded. */}
     <section className="panel activity" aria-label="Activity"><h2>Activity</h2>

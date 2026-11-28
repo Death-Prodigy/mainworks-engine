@@ -10,8 +10,7 @@ import { join, resolve } from 'node:path';
 import { detachedLaunch, processIdentity, readRunMeta, runAlive, runContainment, runFiles, signalRun, type RunContainment, type RunMeta } from './runner/pi.js';
 import type { E2eServe } from './model/repository-policy.js';
 import { ServeCommandError, serveTailLines } from './merge-writer/serve-head.js';
-import { attachContainedStep } from './model/contained-step.js';
-import { reservedCpuPrefix, reservedCpuProperties } from './reserved-cpus.js';
+import { attachContainedStep, stripSystemdUnit } from './model/contained-step.js';
 import { stateDirectory } from './install/layout.js';
 import { freePort } from './serve-app.js';
 
@@ -81,9 +80,7 @@ export async function startReviewServe(input: {
     return text ? text.split('\n').slice(-serveTailLines) : [];
   };
   const readExit = () => { try { return readFileSync(runFiles(directory).exit, 'utf8').trim(); } catch { return null; } };
-  const reproArgv = containment === 'systemd'
-    ? ['systemd-run', '--user', '--scope', '--quiet', '--collect', ...reservedCpuProperties(), '--', ...reservedCpuPrefix(), 'sh', '-c', serve.command]
-    : [...reservedCpuPrefix(), 'sh', '-c', serve.command];
+  const reproArgv = stripSystemdUnit([launch.file, ...launch.args]);
   const fail = async (reason: string): Promise<never> => {
     const output = readOutput();
     await stopReviewServe(directory);

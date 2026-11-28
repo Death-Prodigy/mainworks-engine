@@ -15,7 +15,7 @@ export const containedStepBodySchema = z.object({
   sha: z.string().max(64).nullable().optional(),
 }).strict();
 
-const allowedRoles = new Set<Principal['role']>(['coordinator', 'admin', 'operator-agent', 'producer']);
+const allowedRoles = new Set<Principal['role']>(['coordinator', 'admin']);
 
 /**
  * GY-4120: records a failed or could-not-run contained step's exact bwrap/systemd-run argv and
@@ -23,12 +23,12 @@ const allowedRoles = new Set<Principal['role']>(['coordinator', 'admin', 'operat
  * `mainworks repro <step> <key>` can inspect and rerun it.
  */
 export async function recordContainedFailure(services: Services, actor: Principal, id: string, body: unknown) {
-  demand(allowedRoles.has(actor.role), 'Only the coordinator, an admin, an operator-agent or a producer may record a failed contained step', 403);
+  demand(allowedRoles.has(actor.role), 'Only the coordinator or an admin may record a failed contained step', 403);
   const data = containedStepBodySchema.parse(body);
   return services.engine.store.transaction(async (db, now) => {
     const work = await itemDocument(db, id);
     demand(work, 'Work item not found', 404);
-    const entry = sanitizeContainedStep(data as ContainedStepInput, work!.key, now.toISOString());
+    const entry = sanitizeContainedStep({ ...data, sha: data.sha ?? work!.candidate?.sha ?? null } as ContainedStepInput, work!.key, now.toISOString());
     work!.containedFailures = upsertContainedFailure(work!.containedFailures, entry);
     await save(db, work!, actor.id, 'contained-step.failed', now, { step: entry.step, label: entry.label, sha: entry.sha ?? null });
     return { recorded: true, key: work!.key, failure: entry };

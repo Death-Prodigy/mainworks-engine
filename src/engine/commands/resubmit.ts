@@ -1,6 +1,7 @@
 // Concern: GY-3335 — the loop's own submission of a finished head a blocked worker named.
 import { readReceipt } from '../../store/mutations.js';
 import { demand, type Work } from '../../model.js';
+import { clearContainedFailures } from '../../model/contained-step.js';
 import { allocateChangeNumber } from '../../merge-writer/change-numbers.js';
 import { gitRunnerFor, observeHead as observeLocalHead } from '../../merge-writer/local-observation.js';
 import { observeHead } from '../../model/attempt-bound.js';
@@ -44,6 +45,7 @@ export async function run(c: Ctx) {
   work.candidate = candidate;
   work.observation = { ...observation, candidate };
   observeBaseHold(work, observation.at);
+  work.containedFailures = clearContainedFailures(work.containedFailures);
   work.reworkRequested = false;
   work.finishedBlockerHead = null;
   recordSubmission(work, work.epoch, now);
