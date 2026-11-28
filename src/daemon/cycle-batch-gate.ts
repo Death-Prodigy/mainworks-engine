@@ -2,7 +2,7 @@ import { featureMapCaseId } from '../app-feature-check.js';
 // Concern: the loop's batch gate on main (GY-3119): one gate at a time beside the cycle, the
 // scheduled diagnostics beside it, both over the merge writer's trial container and git.
 import type { Work } from '../model.js';
-import { bootstrapGate, clearGateNote, gateLimitMs, type CatalogShard, type DiagnosePort, gateOutcomeReason, gateRecordPath, mergeFilings, readGateRecord, runDiagnostics, runGate, writeGateRecord, type GatePorts, type GateRecord } from '../batch-gate.js';
+import { bootstrapGate, clearGateNote, gateFailedNamingNoTest, gateLimitMs, type CatalogShard, type DiagnosePort, gateOutcomeReason, gateRecordPath, mergeFilings, readGateRecord, runDiagnostics, runGate, writeGateRecord, type GatePorts, type GateRecord } from '../batch-gate.js';
 import { mainworksRepository } from '../scenarios.js';
 import { releaseNotesPath, releaseNote, appendReleaseNote } from '../release-notes.js';
 import { deployRecordPath, readDeployRecord } from '../deploy-watch.js';
@@ -728,7 +728,10 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
         if (stopped.has(cycle.state)) return;
         // The failed run's outcome is the record's last (GY-3141); its batch is settled, so the next cycle runs afresh (GY-3567).
         await mergeGateRecord(file, latest => ({ ...current, ...diagnosticFields(latest, current) })).catch(() => undefined);
-        note('batch-gate', 'failed', `The batch gate failed and runs again next cycle: ${message(error)}`);
+        const paused = current.lastOutcome?.tip && gateFailedNamingNoTest(current, current.lastOutcome.tip);
+        note('batch-gate', 'failed', paused
+          ? `The batch gate failed naming no failing test; pausing retries on ${current.lastOutcome!.tip!.slice(0, 12)} so hotfixes and gate repairs can trial: ${message(error)}`
+          : `The batch gate failed and runs again next cycle: ${message(error)}`);
       }
       finally { live.gate = null; ended.abort(); gateRuns.delete(cycle.state); gateStarts.delete(cycle.state); }
     })();
