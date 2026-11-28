@@ -199,7 +199,7 @@ elif command == 'run':
                             dst = os.path.join(warm_dir, 'dist', entry)
                             shutil.move(src, dst)
                             os.symlink(dst, src)
-                    m = re.search(r"printf '%s\\\\n' '?([0-9a-f]{40})'? > /warm/commit", ' '.join(args))
+                    m = re.search(r"printf '%s\\\\n' '?([0-9a-f]{40})'? > (?:/home/node)?/warm/commit", ' '.join(args))
                     if m:
                         open(os.path.join(warm_dir, 'commit'), 'w').write(m.group(1) + '\\n')
                     subprocess.check_call(['node', 'bin/graphyard.mjs', '--help'], cwd=build, stdout=subprocess.DEVNULL,
@@ -291,7 +291,7 @@ elif command == 'start':
     container = s['containers'][args[-1]]
     nm = container.get('deps') or os.environ.get('GRAPHYARD_STANDIN_NODE_MODULES')
     nm_link = os.path.join(container['workdir'], 'node_modules')
-    if nm and os.path.isdir(nm) and os.path.islink(nm_link) and os.readlink(nm_link) == '/deps/node_modules':
+    if nm and os.path.isdir(nm) and os.path.islink(nm_link) and os.readlink(nm_link) in ('/deps/node_modules', '/home/node/deps/node_modules'):
         os.unlink(nm_link)
         os.symlink(nm, nm_link)
     proc = subprocess.Popen(container['command'], cwd=container['workdir'], env=container['env'])
