@@ -362,12 +362,12 @@ test(`${proof} — host B dispatches local and build-machine sessions borrowing 
     assert.equal(downStatus.chip, 'unavailable');
     assert.equal(downStatus.reason, 'login home unreachable (host-a)');
     const downWhy = whyText(downA, downStatus, downView, now);
-    assert.equal(downWhy.text, 'login home unreachable (host-a)');
+    assert.equal(downWhy.text, 'login home unreachable');
     const page = renderToStaticMarkup(createElement(FleetOverview, { fleet: downView, now }));
     const rowStart = page.indexOf('data-account-row="claude-a"');
     assert.ok(rowStart >= 0, 'claude-a has a row in Settings › Agents');
     const rowHtml = page.slice(rowStart, page.indexOf('</tr>', rowStart));
-    assert.ok(rowHtml.includes('<td data-label="Why" class="why">login home unreachable (host-a)</td>'), `expected plain unreachable text in Why cell, got: ${rowHtml}`);
+    assert.ok(rowHtml.includes('<td data-label="Why" class="why" title="login home unreachable (host-a)">login home unreachable</td>'), `expected plain unreachable text in Why cell, got: ${rowHtml}`);
     assert.ok(!rowHtml.includes('Sign-in needed'), `row must never show false Sign-in needed: ${rowHtml}`);
     assert.ok(!rowHtml.includes('claude-a: login home unreachable'), `row must omit account-name prefix: ${rowHtml}`);
 

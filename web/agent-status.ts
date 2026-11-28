@@ -38,8 +38,6 @@ const limitPattern = /\b429\b|rate.?limit|usage.?limit|quota|too many requests|r
  * the raw text belongs in the element's title. A short plain reason passes through unchanged.
  */
 export function plainReason(raw: string, fallback = 'Launch failed'): string {
-  const unreachable = /login home unreachable \([^)]+\)/i.exec(raw);
-  if (unreachable) return unreachable[0];
   if (/login home unreachable/i.test(raw)) return 'login home unreachable';
   if (limitPattern.test(raw)) return 'Limit reached';
   if (/model/i.test(raw) && /not.?found|unavailable|does not exist|not supported|\b404\b|no access/i.test(raw)) return 'Model unavailable';
