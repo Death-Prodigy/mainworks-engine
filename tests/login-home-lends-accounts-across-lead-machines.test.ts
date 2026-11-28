@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -19,6 +21,8 @@ import { startLoginHomeServer, createLoginHomeClient, ensureLoginHomeTokenFile, 
 import type { Principal, Work } from '../src/model.js';
 import type { AgentRegistry as Registry } from '../src/model/registry.js';
 import type { WorkerProfile } from '../src/master/profiles.js';
+import { accountStatus } from '../web/agent-status.js';
+import { FleetOverview, whyText } from '../web/pages/fleet.js';
 
 const proof = 'integration:login-home-lends-accounts-across-lead-machines';
 
@@ -333,6 +337,21 @@ test(`${proof} — host B dispatches local and build-machine sessions borrowing 
     assert.equal(downA.loggedIn, true, 'loggedIn is never falsely flipped to false');
     assert.match(downA.ineligible, /login home unreachable \(host-a\)/);
     assert.doesNotMatch(downA.ineligible, /not logged in/);
+
+    // Settings › Agents renders the unreachable state in plain words without a false 'Sign-in needed' or account-name prefix.
+    const now = Date.now();
+    const downStatus = accountStatus(downA, downView, now);
+    assert.equal(downStatus.chip, 'unavailable');
+    assert.equal(downStatus.reason, 'login home unreachable (host-a)');
+    const downWhy = whyText(downA, downStatus, downView, now);
+    assert.equal(downWhy.text, 'login home unreachable (host-a)');
+    const page = renderToStaticMarkup(createElement(FleetOverview, { fleet: downView, now }));
+    const rowStart = page.indexOf('data-account-row="claude-a"');
+    assert.ok(rowStart >= 0, 'claude-a has a row in Settings › Agents');
+    const rowHtml = page.slice(rowStart, page.indexOf('</tr>', rowStart));
+    assert.ok(rowHtml.includes('<td data-label="Why" class="why">login home unreachable (host-a)</td>'), `expected plain unreachable text in Why cell, got: ${rowHtml}`);
+    assert.ok(!rowHtml.includes('Sign-in needed'), `row must never show false Sign-in needed: ${rowHtml}`);
+    assert.ok(!rowHtml.includes('claude-a: login home unreachable'), `row must omit account-name prefix: ${rowHtml}`);
 
     const doc: Registry = await ok('agent-registry/document', operator);
     assert.ok(doc.accounts.some(a => a.name === 'claude-a'), 'account remains in registry document');
