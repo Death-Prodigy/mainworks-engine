@@ -17,6 +17,19 @@ async function fits(page: Page, label: string) {
 // the loop, no owner, nothing to price and no test case yet; the agents read is slow.
 async function openSparse(page: Page) {
   await page.clock.setFixedTime(new Date(NOW));
+  const seen = { status: 0, snapshot: 0, board: 0 };
+  let settleInitialPoll!: () => void;
+  const initialPoll = new Promise<void>(resolve => { settleInitialPoll = resolve; });
+  page.on('response', response => {
+    try {
+      const path = new URL(response.url()).pathname;
+      if (path.endsWith('/status')) seen.status++;
+      else if (path.endsWith('/work-snapshot')) seen.snapshot++;
+      else if (path.endsWith('/board')) seen.board++;
+      else return;
+      if (seen.status >= 2 && seen.snapshot >= 2 && seen.board >= 2) void response.finished().then(settleInitialPoll, settleInitialPoll);
+    } catch { /* ignore non-URL responses */ }
+  });
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url()), path = url.pathname.slice('/api/'.length);
     if (path === 'costs') return route.fulfill({ json: {} });
@@ -27,9 +40,11 @@ async function openSparse(page: Page) {
     const { project: _project, ...status } = json;
     return route.fulfill({ json: { ...status, owner: null, setup: { ...json.setup, loop: true, alerts: null } } });
   });
-  await page.goto('/?sign-in');
+  await page.goto('/?sign-in#work');
   await page.getByLabel('Access token').fill('fixture');
   await page.getByRole('button', { name: 'Open control plane' }).click();
+  await initialPoll;
+  await page.evaluate(() => new Promise<void>(resolve => { const channel = new MessageChannel(); channel.port1.onmessage = () => resolve(); channel.port2.postMessage(null); }));
   await expect(page.getByRole('heading', { name: 'Work', level: 1 })).toBeVisible();
 }
 
