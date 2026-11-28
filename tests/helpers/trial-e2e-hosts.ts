@@ -20,8 +20,9 @@ const tests = ['tests/unit.test.ts'];
 const recordingCase = (id: string, ranLog: string, extra: Record<string, unknown> = {}, run = `node -e "require('fs').appendFileSync(process.argv[1], '${id} ' + require('path').resolve(String(require('child_process').execFileSync('git', ['rev-parse', '--git-common-dir'])).trim()) + '\\\\n')" ${ranLog}`) =>
   JSON.stringify({ id, title: `The ${id} case`, tags: ['api'], target: 'any', required: false, ...extra, steps: [{ kind: 'command', name: `record ${id}`, run, timeoutSeconds: 60 }] });
 
-/** Hosts `helpers` (name to verbs line, or null for this release's helper) and a repository holding cases alpha, beta and gamma (whose step fails), delta (declaring a secret) and epsilon (naming an environment). */
-export async function trialE2eHosts(label: string, helpers: Record<string, string | null>) {
+/** Hosts `helpers` (name to verbs line, or null for this release's helper) and a repository holding cases alpha, beta and gamma (whose step fails), delta (declaring a secret) and epsilon (naming an environment);
+ * `files(port)` replaces or adds repository files, `port` being the one the serve listens on. */
+export async function trialE2eHosts(label: string, helpers: Record<string, string | null>, files: (port: number) => Record<string, string> = () => ({})) {
   const image = `mainworks-trial:${label}`;
   const hosts: ShardHostsFixture = await shardHosts(label, Object.keys(helpers), { [image]: `sha256:${'4002'.repeat(16)}` });
   const ranLog = join(hosts.root, 'ran.log');
@@ -62,6 +63,7 @@ SSH_ORIGINAL_COMMAND="$last" exec "$shim"
     'e2e/cases/gamma.json': recordingCase('gamma', ranLog, {}, `node -e "require('fs').appendFileSync(process.argv[1], 'gamma ' + require('path').resolve(String(require('child_process').execFileSync('git', ['rev-parse', '--git-common-dir'])).trim()) + '\\\\n'); process.exit(3)" ${ranLog}`),
     'e2e/cases/delta.json': recordingCase('delta', ranLog, { secrets: ['FIXTURE_TOKEN'] }),
     'e2e/cases/epsilon.json': recordingCase('epsilon', ranLog, { environment: 'staging' }),
+    ...files(port),
   });
   /** The trial's children: its local E2E runner against this checkout's harness, as e2e-host-start-failure does; the rest as the trial runs them, through the fake hosts' ssh and Docker. */
   const run: ChildRun = async (command, args, options) => {

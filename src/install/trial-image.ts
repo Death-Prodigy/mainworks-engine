@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publishedSourceImages, type AdapterContext } from './adapters.js';
 import type { PlanAction } from './types.js';
@@ -11,8 +14,91 @@ import { imageLock, withHostLock } from '../host-lock.js';
 
 /** GY-3188: trial images build on Mainworks's own builder, so its cache is pruned without touching another project's. */
 export const trialBuilder = 'mainworks-trial';
+/** GY-4169: OCI label recording the digest of the trial target and its build-context inputs. */
+export const trialInputsLabel = 'mainworks.trial.inputs';
 const trialBuilderCreateArgs = ['buildx', 'create', '--name', trialBuilder, '--driver', 'docker-container'];
-export const trialImageBuildArgs = (root: string, archive: string) => ['buildx', 'build', ...(process.env.MAINWORKS_BUILD_NO_CACHE === '1' ? ['--no-cache'] : []), '--builder', trialBuilder, '--output', `type=docker,dest=${archive}`, '--target', 'trial', '--tag', trialContainerImage, root];
+export const trialImageBuildArgs = (root: string, archive: string, inputsDigest?: string | null) => [
+  'buildx', 'build',
+  ...(process.env.MAINWORKS_BUILD_NO_CACHE === '1' ? ['--no-cache'] : []),
+  '--builder', trialBuilder,
+  '--output', `type=docker,dest=${archive}`,
+  '--target', 'trial',
+  '--tag', trialContainerImage,
+  ...(inputsDigest ? ['--label', `${trialInputsLabel}=${inputsDigest}`] : []),
+  root,
+];
+
+/**
+ * GY-4169: digest of the Dockerfile `trial` target, every stage it mounts or copies from, and the
+ * build-context files those stages copy. Returns null when `root` has no local Dockerfile `trial`
+ * stage or a referenced context file is missing, so provisioning falls back to building.
+ */
+export function trialImageInputsDigest(root: string): string | null {
+  let dockerfile: string;
+  try { dockerfile = readFileSync(join(root, 'Dockerfile'), 'utf8'); } catch { return null; }
+  const instructions = dockerfile.replace(/\\\r?\n/g, ' ').split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  const stages: { name: string | null; lines: string[] }[] = [];
+  for (const line of instructions) {
+    if (/^FROM\s+/i.test(line)) {
+      const asMatch = line.match(/\s+AS\s+([^\s]+)$/i);
+      stages.push({ name: asMatch ? asMatch[1]!.toLowerCase() : null, lines: [line] });
+    } else if (stages.length > 0) {
+      stages.at(-1)!.lines.push(line);
+    }
+  }
+  const byName = new Map(stages.filter((stage): stage is { name: string; lines: string[] } => stage.name !== null).map(stage => [stage.name, stage]));
+  if (!byName.has('trial')) return null;
+
+  const needed = new Set<string>(['trial']);
+  const queue = ['trial'];
+  while (queue.length > 0) {
+    const stage = byName.get(queue.shift()!)!;
+    for (const line of stage.lines) {
+      for (const match of line.matchAll(/(?:^FROM\s+|--from=|\bfrom=)([^\s,]+)/gi)) {
+        const ref = match[1]!.toLowerCase();
+        if (byName.has(ref) && !needed.has(ref)) { needed.add(ref); queue.push(ref); }
+      }
+    }
+  }
+
+  const hash = createHash('sha256');
+  const contextSources = new Set<string>();
+  for (const stage of stages) {
+    if (!stage.name || !needed.has(stage.name)) continue;
+    for (const line of stage.lines) {
+      hash.update(line).update('\n');
+      if (!/^(?:COPY|ADD)\s+/i.test(line) || /\s--from=/i.test(line)) continue;
+      const body = line.replace(/^(?:COPY|ADD)\s+/i, '').replace(/^(?:--\S+\s+)+/, '').trim();
+      let parts: string[];
+      if (body.startsWith('[')) {
+        try { parts = JSON.parse(body) as string[]; } catch { return null; }
+      } else {
+        parts = body.split(/\s+/);
+      }
+      for (const source of parts.slice(0, -1)) contextSources.add(source);
+    }
+  }
+
+  const rootReal = resolve(root);
+  const hashPath = (relativePath: string): boolean => {
+    const full = resolve(rootReal, relativePath);
+    let stats;
+    try { stats = statSync(full); } catch { return false; }
+    if (stats.isDirectory()) {
+      hash.update(`dir:${relativePath}\0`);
+      for (const entry of readdirSync(full).sort()) {
+        if (!hashPath(join(relativePath, entry))) return false;
+      }
+      return true;
+    }
+    hash.update(`file:${relativePath}\0`).update(readFileSync(full)).update('\0');
+    return true;
+  };
+  for (const source of [...contextSources].sort()) {
+    if (!hashPath(source)) return null;
+  }
+  return hash.digest('hex');
+}
 /** `published` (GY-3214) is the trial image Mainworks published for the source checkout's commit, null for a tree no published image holds. */
 export const trialImagePlan = (ctx: Pick<AdapterContext, 'sourceRoot'>, published: string | null): PlanAction => ({
   id: 'provider.trial-image', target: 'provider', state: 'update',
@@ -36,6 +122,14 @@ export const provisionTrialImage = async (ctx: Pick<AdapterContext, 'transport' 
   const marker = pulledTrialImageFile(ctx.sourceRoot);
   if (published && await timedPull(ctx.transport, published)) return ctx.transport.putFile(marker, `${published}\n`, 0o644);
   await ctx.transport.exec('rm', ['-f', marker], { allowFailure: true });
+  const inputsDigest = trialImageInputsDigest(ctx.sourceRoot);
+  if (inputsDigest) {
+    const existing = await ctx.transport.exec('docker', ['image', 'inspect', '--format', `{{index .Config.Labels "${trialInputsLabel}"}}`, trialContainerImage], { allowFailure: true });
+    if (existing.code === 0 && existing.stdout.trim() === inputsDigest) {
+      if (await trialImageUsable(ctx.transport, trialContainerImage)) return;
+      await ctx.transport.exec('docker', ['image', 'rm', '-f', trialContainerImage], { allowFailure: true });
+    }
+  }
   if ((await ctx.transport.exec('docker', ['buildx', 'inspect', trialBuilder], { allowFailure: true })).code !== 0) await ctx.transport.exec('docker', trialBuilderCreateArgs);
   // GY-4117: --load streams an OCI export straight into Docker's containerd importer.
   // An importer/ingest failure closes that pipe and hides its diagnostic behind BuildKit's
@@ -43,7 +137,7 @@ export const provisionTrialImage = async (ctx: Pick<AdapterContext, 'transport' 
   const directory = (await ctx.transport.exec('mktemp', ['-d', '/tmp/mainworks-image-XXXXXX'])).stdout.trim();
   try {
     const buildAndLoad = async () => {
-      await ctx.transport.exec('docker', trialImageBuildArgs(ctx.sourceRoot, `${directory}/image.tar`), { timeout: 1_800_000 });
+      await ctx.transport.exec('docker', trialImageBuildArgs(ctx.sourceRoot, `${directory}/image.tar`, inputsDigest), { timeout: 1_800_000 });
       await ctx.transport.exec('docker', ['load', '--input', `${directory}/image.tar`], { timeout: 1_800_000 });
     };
     await retryImagePipe(buildAndLoad);

@@ -10,6 +10,7 @@
 //                                  or `need-pack LAST` / `need-image` when the host lacks either
 //   run-shard RUN INDEX            JSON {files, argv, cpus, deadline} on stdin, nothing else; the trial launcher runs argv
 //                                  in IMAGE with --network=none, CPU, memory and process limits, only RUN mounted
+//   run-e2e RUN INDEX              GY-4140: as run-shard, for a shard of e2e cases, on Docker's bridge network (outbound allowed) as a local trial's e2e cases run
 //   fetch-records RUN INDEX        the shard's per-file records
 //   run-check RUN                  JSON {file, services, argv, cpus, deadline} on stdin (GY-3645): the commit's own Compose file
 //                                  started as one project, argv run by the trial launcher on its first service's network
@@ -62,11 +63,11 @@ const sessionHours = 8;
  * changes what it does in a way a trial relies on, and add a new verb here; any other change to the
  * shim (its launcher, limits, wording) leaves this list alone, so hosts on the older shim keep taking shards.
  */
-export const hostShimVerbs = ['probe:1', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1', 'shares:1'];
+export const hostShimVerbs = ['probe:1', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'run-e2e:1', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1', 'shares:1'];
 /** GY-4010: `shares:1` marks a helper carrying this release's shipped shares, so the loop sends it to every host. */
 /** GY-3645: `run-check` is no trial verb: a host takes a whole check once its probe names a Compose plugin, which only a shim with the verb prints. */
 /** The verbs a merge trial uses: a host whose shim lacks any of them (and every older form the coordinator still speaks) takes no shards until prepare runs again there. */
-export const trialVerbs = hostShimVerbs.filter(verb => !/^(?:run-session|update-shim|shares?):/.test(verb));
+export const trialVerbs = hostShimVerbs.filter(verb => !/^(?:run-session|update-shim|shares?|run-e2e):/.test(verb));
 /**
  * GY-3804: older verb revisions the coordinator still speaks beside the current one in `hostShimVerbs`.
  * A host speaking any listed revision for a trial verb stays ready; one lacking every supported revision
@@ -95,6 +96,9 @@ export const supportsCheckImages = (verbs?: readonly string[] | null) =>
 /** GY-3928: whether a host's probed verbs accept the GY-3914 per-run nonce on run-shard and return its nonce-authenticated verdict (absent verbs default to current). */
 export const supportsRunShardNonce = (verbs?: readonly string[] | null) =>
   !verbs || verbs.includes('run-shard:3');
+/** GY-4140: whether a host's probed verbs run e2e cases on the bridge network (absent verbs default to current); a host without it runs none, and readiness never depends on it. */
+export const supportsNetworkedE2e = (verbs?: readonly string[] | null) =>
+  !verbs || verbs.includes('run-e2e:1');
 /** GY-3952: the verbs this release speaks that a probed helper lacks; a coordinator updates a helper only for one of these, never for its digest alone. */
 export const missingHelperVerbs = (probe: { shim: string | null; verbs: string[] | null }) => {
   const speaks = probeShimVerbs(probe);
@@ -311,7 +315,7 @@ CHECK_IMAGE = r'[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}'
 IMAGE_ID = r'sha256:[0-9a-f]{64}'
 INDEX = r'[1-9][0-9]{0,3}'
 SHAPES = {'receive-pack': [NAME, SHA], 'receive-image': [IMAGE], 'prepare-run': [NAME, SHA, r'(?:' + IMAGE + r'|' + BASE_IMAGE + r')'],
-          'run-shard': [RUN, INDEX], 'run-check': [RUN], 'fetch-records': [RUN, INDEX], 'clean': [RUN], 'run-session': [RUN], 'update-shim': [r'[0-9a-f]{64}'], 'share': [], 'unshare': []}
+          'run-shard': [RUN, INDEX], 'run-e2e': [RUN, INDEX], 'run-check': [RUN], 'fetch-records': [RUN, INDEX], 'clean': [RUN], 'run-session': [RUN], 'update-shim': [r'[0-9a-f]{64}'], 'share': [], 'unshare': []}
 def matches_shape(shape, values):
     return len(values) == len(shape) and all(re.fullmatch(pattern, value) for pattern, value in zip(shape, values))
 check_image_receive = verb == 'receive-image' and (matches_shape([RUN, CHECK_FILE, CHECK_IMAGE, IMAGE_ID], args) or matches_shape([RUN, CHECK_FILE, CHECK_IMAGE, IMAGE_ID, r'check'], args))
@@ -664,24 +668,24 @@ else:
     run = os.path.join(runs, args[0])
     project = 'mainworks-check-' + args[0][6:].lower()
     # A request names its files or Compose file, command, CPUs and deadline only: one asking for anything else (a mount, an image, a network) is refused.
-    if verb in ('run-shard', 'run-check'):
+    if verb in ('run-shard', 'run-e2e', 'run-check'):
         try:
             request = json.load(sys.stdin)
         except ValueError:
             refuse()
-        if verb == 'run-shard':
+        if verb in ('run-shard', 'run-e2e'):
             if not isinstance(request, dict) or not ({'files', 'argv', 'cpus', 'deadline'} <= set(request) <= {'files', 'argv', 'cpus', 'deadline', 'nonce'}):
                 refuse()
         elif not isinstance(request, dict) or set(request) != {'file', 'services', 'argv', 'cpus', 'deadline'}:
             refuse()
         argv, cpus, deadline = request['argv'], request['cpus'], request['deadline']
         strings = lambda values, forbidden: isinstance(values, list) and 0 < len(values) <= 5000 and all(isinstance(value, str) and not set(forbidden) & set(value) for value in values)
-        nonce = request.get('nonce') if verb == 'run-shard' else None
+        nonce = request.get('nonce') if verb in ('run-shard', 'run-e2e') else None
         if not strings(argv, '\\0') or type(cpus) is not int or type(deadline) is not int or (nonce is not None and not (isinstance(nonce, str) and re.fullmatch(r'[0-9a-f]{16,128}', nonce))):
             refuse()
     if not os.path.isdir(run):
         sys.exit('graphyard-host-shim: no run ' + args[0])
-    if verb in ('run-shard', 'run-check'):
+    if verb in ('run-shard', 'run-e2e', 'run-check'):
         name_image(open(os.path.join(run, 'image')).read().strip())
     def launch(network, command, variables={}, held_share=None, **options):
         run_image = open(os.path.join(run, 'image')).read().strip()
@@ -780,7 +784,7 @@ else:
             sys.stdout.write(open(os.path.join(run, 'tests-' + args[1] + '.jsonl')).read())
         except OSError:
             pass
-    elif verb == 'run-shard':
+    elif verb in ('run-shard', 'run-e2e'):
         files = request['files']
         if not strings(files, '\\0\\n'):
             refuse()
@@ -789,7 +793,8 @@ else:
             file.write('\\n'.join(files) + '\\n')
         held_share = acquire_shares(('shards', 'containers'))
         try:
-            code = launch('none', [{'{list}': listed, '{records}': records}.get(word, word) for word in argv], held_share=held_share)
+            # GY-4140: e2e cases get the network a local trial gives them; test shards get none.
+            code = launch('bridge' if verb == 'run-e2e' else 'none', [{'{list}': listed, '{records}': records}.get(word, word) for word in argv], held_share=held_share)
         finally:
             release_shares(held_share)
         # GY-3914: the shim reports the shard's verdict on its own output stream carrying the per-run nonce (never passed into the container).
@@ -880,7 +885,7 @@ ${hostProbeScript.split('\n').map(line => `    ${line}`).join('\n')}
     case "$(id -un)@$(uname -n | cut -d. -f1)" in gy-compute@${Object.keys(shippedShares).join('|gy-compute@')}) run_verbs "$@" ;; esac
     [ ! -f "$HOME/.graphyard/shares.json" ] || run_verbs "$@"
     ;;
-  receive-pack\\ *|receive-image\\ *|prepare-run\\ *|run-shard\\ *|run-check\\ *|fetch-records\\ *|clean\\ *|run-session\\ *|update-shim\\ *|share|unshare)
+  receive-pack\\ *|receive-image\\ *|prepare-run\\ *|run-shard\\ *|run-e2e\\ *|run-check\\ *|fetch-records\\ *|clean\\ *|run-session\\ *|update-shim\\ *|share|unshare)
     # The verbs that take arguments, validated and run in Python.
     run_verbs "$@" ;;
   *) refuse ;;
