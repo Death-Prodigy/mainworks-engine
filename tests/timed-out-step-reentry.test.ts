@@ -180,10 +180,12 @@ test('unit:timed-out-step-reentry-pinned — a loop that does not hang its merge
   proc.stderr!.on('data', data => { logs += String(data); });
   const exited = once(proc, 'exit').then(([code]) => { throw new Error(`the adopting loop exited ${code} on a slow step; stderr: ${logs}`); });
   const readCursor = async () => { try { return JSON.parse(await readFile(cursor, 'utf8')); } catch { return null; } };
+  let done = false;
   try {
-    await Promise.race([exited, waitFor(readCursor, value => (value?.cycle ?? 0) >= 3, 'adopting loop runs three cycles')]);
+    await Promise.race([exited, waitFor(readCursor, value => done || (value?.cycle ?? 0) >= 3, 'adopting loop runs three cycles')]);
     assert.equal(proc.exitCode, null, logs);
   } finally {
+    done = true;
     exited.catch(() => {});
     if (proc.exitCode === null && proc.signalCode === null) { const gone = once(proc, 'exit'); proc.kill('SIGKILL'); await gone; }
     await world.close();
