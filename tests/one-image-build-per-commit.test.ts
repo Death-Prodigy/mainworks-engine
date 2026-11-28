@@ -9,6 +9,7 @@ import { composeAdapter, type AdapterContext } from '../src/install/adapters.js'
 import type { Transport } from '../src/install/transport.js';
 import { deployOnce, readDeployRecord } from '../src/deploy-watch.js';
 import { deployPorts } from './helpers/deploy-ports.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3710: two installs on one host that deploy the same commit at once run one image build;
 // the second waits for the first and reuses its image.
@@ -50,13 +51,12 @@ async function install(host: ReturnType<typeof dockerHost>, log: string[], name:
   return { file: join(directory, '.graphyard', 'deploy.json'), ports, state, log: (line: string) => log.push(`${name}: ${line}`) };
 }
 
-test('integration:one-image-build-per-commit — two installs on one host deploying the same commit at once run one image build: the second waits and reuses it, both serve the commit; a commit without an image is built as today', async () => {
+test('integration:one-image-build-per-commit — two installs on one host deploying the same commit at once run one image build: the second waits and reuses it, both serve the commit; a commit without an image is built as today', async t => {
   const from = randomBytes(20).toString('hex'), to = randomBytes(20).toString('hex'), other = randomBytes(20).toString('hex');
-  process.env.GRAPHYARD_VERSION = '2026.11.23'; process.env.GRAPHYARD_BUILD_REVISION = to;
   // GY-4040: the test's own lock directory, so it never waits on or holds the host's image lock that real deploys take.
-  const locks = process.env.MAINWORKS_LOCK_ROOT = await temporaryDirectory('one-image-build-locks');
-  try {
-    const host = dockerHost(locks), log: string[] = [];
+  const locks = await temporaryDirectory('one-image-build-locks');
+  patchEnv({ GRAPHYARD_VERSION: '2026.11.23', GRAPHYARD_BUILD_REVISION: to, MAINWORKS_LOCK_ROOT: locks, MAINWORKS_HELD_LOCKS: undefined }, t);
+  const host = dockerHost(locks), log: string[] = [];
     const mainworks = await install(host, log, 'mainworks', from, to), huck = await install(host, log, 'huck', from, to);
     const outcomes = await Promise.all([mainworks, huck].map(one => deployOnce(one.file, one.ports, one.log)));
     assert.deepEqual(host.builds, [`graphyard-local:${to.slice(0, 12)}`], 'one image build for the commit');
@@ -72,7 +72,4 @@ test('integration:one-image-build-per-commit — two installs on one host deploy
     assert.equal(await deployOnce(third.file, third.ports, third.log), 'deployed');
     assert.deepEqual(host.builds, [`graphyard-local:${to.slice(0, 12)}`, `graphyard-local:${other.slice(0, 12)}`]);
     assert.deepEqual(host.lockedBuilds, [true, true], 'each build holds the image lock in the test\'s own lock directory');
-  } finally {
-    delete process.env.GRAPHYARD_VERSION; delete process.env.GRAPHYARD_BUILD_REVISION; delete process.env.MAINWORKS_LOCK_ROOT;
-  }
 });

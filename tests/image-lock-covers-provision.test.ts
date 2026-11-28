@@ -10,6 +10,7 @@ import type { Transport } from '../src/install/transport.js';
 import { deployOnce } from '../src/deploy-watch.js';
 import { pruneImages } from '../src/cli/upgrade.js';
 import { deployPorts } from './helpers/deploy-ports.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3718: an install whose release image already exists provisions without building, and old-image
 // removal by any install on the host waits for the image lock another install's provisioning holds.
@@ -69,13 +70,12 @@ async function install(host: ReturnType<typeof dockerHost>, name: string, from: 
 
 const local = (sha: string) => `mainworks-local:${sha.slice(0, 12)}`;
 
-test('integration:image-lock-covers-provision — a deploy whose image exists provisions without building while another install removes old images; a deploy that builds holds the image lock against old-image removal', async () => {
+test('integration:image-lock-covers-provision — a deploy whose image exists provisions without building while another install removes old images; a deploy that builds holds the image lock against old-image removal', async t => {
   const old = randomBytes(20).toString('hex'), from = randomBytes(20).toString('hex'), to = randomBytes(20).toString('hex'), other = randomBytes(20).toString('hex');
-  process.env.GRAPHYARD_VERSION = '2026.11.23'; process.env.GRAPHYARD_BUILD_REVISION = to;
   // GY-4040: the test's own lock directory, so it never waits on or holds the host's image lock that real deploys take.
-  const locks = process.env.MAINWORKS_LOCK_ROOT = await temporaryDirectory('image-lock-locks');
-  try {
-    const host = dockerHost([local(old), local(from)]);
+  const locks = await temporaryDirectory('image-lock-locks');
+  patchEnv({ GRAPHYARD_VERSION: '2026.11.23', GRAPHYARD_BUILD_REVISION: to, MAINWORKS_LOCK_ROOT: locks, MAINWORKS_HELD_LOCKS: undefined }, t);
+  const host = dockerHost([local(old), local(from)]);
 
     // Huck's watch deploys the verified commit first: one build of its image.
     const huck = await install(host, 'huck', from, to);
@@ -108,7 +108,4 @@ test('integration:image-lock-covers-provision — a deploy whose image exists pr
     assert.equal(host.builds.filter(tag => tag === local(other)).length, 1, 'one build of the new commit image');
     const events = host.events.slice(host.events.indexOf(`build ${local(other)}`));
     assert.ok(events.indexOf(`rm ${local(old)}`) > events.indexOf(`built ${local(other)}`), `old-image removal waits for the build: ${events.join(', ')}`);
-  } finally {
-    delete process.env.GRAPHYARD_VERSION; delete process.env.GRAPHYARD_BUILD_REVISION; delete process.env.MAINWORKS_LOCK_ROOT;
-  }
 });
