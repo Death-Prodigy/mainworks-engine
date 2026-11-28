@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { reconcileAutoDispatch, productReviewNeed } from '../src/model-boundary/dispatch.js';
@@ -131,156 +130,152 @@ test('unit:product-review-gates-features — an approval carries to a head only 
 test('unit:product-review-gates-features — the loop launches the product review like the code review, with no preview to wait for, one session per head', async () => {
   const host = await temporaryDirectory('product-review-loop');
   const credentialDirectory = await temporaryDirectory('product-review-credentials');
-  try {
-    const { execFileSync } = await import('node:child_process');
-    execFileSync('git', ['init', '-q', host]);
-    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: host });
-    const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-    await setupMaster(host, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'wP' }, status as typeof fetch);
-    await saveReviewerProfile(host, { name: 'product-reviewer', agentName: 'product-reviewer', kind: 'claude' });
-    const config = await loadMasterConfig(host);
+  const { execFileSync } = await import('node:child_process');
+  execFileSync('git', ['init', '-q', host]);
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: host });
+  const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
+  await setupMaster(host, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'wP' }, status as typeof fetch);
+  await saveReviewerProfile(host, { name: 'product-reviewer', agentName: 'product-reviewer', kind: 'claude' });
+  const config = await loadMasterConfig(host);
 
-    // No previewable application, no passed trial: the repository GY-2989's rework named, where the
-    // old served-wait deadlocked against the review gate it waits behind. The launch happens all the
-    // same — the reviewer walks the served app against the head's diff.
-    const item = feature('GY-20');
-    item.preview = null; item.gates = [];
-    // The request is raised beside the code review's the moment the head is eligible.
-    reconcileAutoDispatch(item, [item], new Date());
-    assert.equal(item.autoDispatch?.product?.state, 'requested', 'a user-facing feature requests its product review');
-    assert.equal(productReviewNeed(item).needed, true);
-    assert.ok(item.autoDispatch?.review, 'the code review request stands as it always has; its launch waits for the merge');
+  // No previewable application, no passed trial: the repository GY-2989's rework named, where the
+  // old served-wait deadlocked against the review gate it waits behind. The launch happens all the
+  // same — the reviewer walks the served app against the head's diff.
+  const item = feature('GY-20');
+  item.preview = null; item.gates = [];
+  // The request is raised beside the code review's the moment the head is eligible.
+  reconcileAutoDispatch(item, [item], new Date());
+  assert.equal(item.autoDispatch?.product?.state, 'requested', 'a user-facing feature requests its product review');
+  assert.equal(productReviewNeed(item).needed, true);
+  assert.ok(item.autoDispatch?.review, 'the code review request stands as it always has; its launch waits for the merge');
 
-    const launches: { work: string; sha: string }[] = [];
-    const fleet = registryFixture(config.hostId, ['claude'], ['reviewer']);
-    const agents: { name: string; pane_id?: string; agent_status?: string }[] = [];
-    const effects = {
-      snapshot: async () => ({ work: [item], now: at }),
-      agents: () => [...agents],
-      credentials: async () => ({}),
-      reconcileReviews: async () => ({ reviews: [] }),
-      reconcileProducers: async () => ({ producers: [] }),
-      launchReview: async () => { throw new Error('no code review is launched here'); },
-      launchProducer: async () => { throw new Error('no producer is launched here'); },
-      // The stubbed product reviewer: it takes its slot from the registry, as every launch does
-      // (GY-3030), and records the session it would start, as the ledger would.
-      launchProductReview: async (work: Work, request: { sha: string }, profile: { name: string }) => { await selectAccount(config, 'reviewer', profile, { ...fleet.probe, work: work.key }); launches.push({ work: work.key, sha: request.sha }); agents.push({ name: 'product-reviewer' }); return { agentName: 'product-reviewer', pane: null }; },
-      persist: async () => {},
-    };
-    // GY-3963: a pending code-review session on the head no longer holds back the product review;
-    // both run side by side, while a failed launch still keeps its failure across the tick.
-    const failing = emptyDispatchCursor(config);
-    await runDispatchTick(config, failing, { ...effects, launchProductReview: async () => { throw new Error('reviewer runtime unavailable'); } } as never, Date.now);
-    assert.ok(failing.failures[item.autoDispatch!.product!.id], 'the product request\'s launch failure is kept across the tick');
-    const codeReviewRecord = { id: randomUUID(), key: 'GY-20', pr: 0, sha: H, baseSha: B, policyRevision: 1, profile: 'code-reviewer', agentName: 'code-reviewer', pane: null, sessionDirectory: '/s', requestedAt: at, tokenExpiresAt: at, requestId: 'code-review-request', state: 'pending' };
-    const tick = await runDispatchTick(config, emptyDispatchCursor(config), { ...effects, reconcileReviews: async () => ({ reviews: [codeReviewRecord] }) } as never, Date.now);
-    assert.deepEqual(tick.launched.map(entry => [entry.work, entry.reason]), [['GY-20', 'product review']]);
-    assert.deepEqual(launches, [{ work: 'GY-20', sha: H }]);
-    // The request is that one session's: a second tick launches no second reviewer.
-    const again = await runDispatchTick(config, emptyDispatchCursor(config), effects as never, Date.now);
-    assert.equal(again.launched.length, 0, 'one product review request is answered by one session');
-    assert.ok(again.waiting.some(entry => /role reviewer already reserved for GY-20/.test(entry.reason)), 'the registry\'s reservation for the item is what holds the second launch');
-    assert.equal(launches.length, 1);
+  const launches: { work: string; sha: string }[] = [];
+  const fleet = registryFixture(config.hostId, ['claude'], ['reviewer']);
+  const agents: { name: string; pane_id?: string; agent_status?: string }[] = [];
+  const effects = {
+    snapshot: async () => ({ work: [item], now: at }),
+    agents: () => [...agents],
+    credentials: async () => ({}),
+    reconcileReviews: async () => ({ reviews: [] }),
+    reconcileProducers: async () => ({ producers: [] }),
+    launchReview: async () => { throw new Error('no code review is launched here'); },
+    launchProducer: async () => { throw new Error('no producer is launched here'); },
+    // The stubbed product reviewer: it takes its slot from the registry, as every launch does
+    // (GY-3030), and records the session it would start, as the ledger would.
+    launchProductReview: async (work: Work, request: { sha: string }, profile: { name: string }) => { await selectAccount(config, 'reviewer', profile, { ...fleet.probe, work: work.key }); launches.push({ work: work.key, sha: request.sha }); agents.push({ name: 'product-reviewer' }); return { agentName: 'product-reviewer', pane: null }; },
+    persist: async () => {},
+  };
+  // GY-3963: a pending code-review session on the head no longer holds back the product review;
+  // both run side by side, while a failed launch still keeps its failure across the tick.
+  const failing = emptyDispatchCursor(config);
+  await runDispatchTick(config, failing, { ...effects, launchProductReview: async () => { throw new Error('reviewer runtime unavailable'); } } as never, Date.now);
+  assert.ok(failing.failures[item.autoDispatch!.product!.id], 'the product request\'s launch failure is kept across the tick');
+  const codeReviewRecord = { id: randomUUID(), key: 'GY-20', pr: 0, sha: H, baseSha: B, policyRevision: 1, profile: 'code-reviewer', agentName: 'code-reviewer', pane: null, sessionDirectory: '/s', requestedAt: at, tokenExpiresAt: at, requestId: 'code-review-request', state: 'pending' };
+  const tick = await runDispatchTick(config, emptyDispatchCursor(config), { ...effects, reconcileReviews: async () => ({ reviews: [codeReviewRecord] }) } as never, Date.now);
+  assert.deepEqual(tick.launched.map(entry => [entry.work, entry.reason]), [['GY-20', 'product review']]);
+  assert.deepEqual(launches, [{ work: 'GY-20', sha: H }]);
+  // The request is that one session's: a second tick launches no second reviewer.
+  const again = await runDispatchTick(config, emptyDispatchCursor(config), effects as never, Date.now);
+  assert.equal(again.launched.length, 0, 'one product review request is answered by one session');
+  assert.ok(again.waiting.some(entry => /role reviewer already reserved for GY-20/.test(entry.reason)), 'the registry\'s reservation for the item is what holds the second launch');
+  assert.equal(launches.length, 1);
 
-    // The verdict settles the request the way a control-plane verdict does: recorded on the item,
-    // then reconciled. An approval satisfies it and passes the gate.
-    item.productReview = review('approved');
-    reconcileAutoDispatch(item, [item], new Date());
-    assert.equal(item.autoDispatch!.product, null);
-    assert.equal(item.autoDispatch!.history.at(-1)?.state, 'satisfied');
-    assert.equal(reviewGate(item).passed, true);
+  // The verdict settles the request the way a control-plane verdict does: recorded on the item,
+  // then reconciled. An approval satisfies it and passes the gate.
+  item.productReview = review('approved');
+  reconcileAutoDispatch(item, [item], new Date());
+  assert.equal(item.autoDispatch!.product, null);
+  assert.equal(item.autoDispatch!.history.at(-1)?.state, 'satisfied');
+  assert.equal(reviewGate(item).passed, true);
 
-    // A change request cancels the request for this head — the next head is requested afresh.
-    const rework = feature('GY-21');
-    reconcileAutoDispatch(rework, [rework], new Date());
-    rework.productReview = review('changes-requested');
-    reconcileAutoDispatch(rework, [rework], new Date());
-    assert.equal(rework.autoDispatch!.product, null);
-    assert.equal(rework.autoDispatch!.history.at(-1)?.state, 'cancelled');
-    // A reject does the same: no session is asked for a head a reject has answered.
-    const rejected = feature('GY-22');
-    reconcileAutoDispatch(rejected, [rejected], new Date());
-    rejected.productReview = review('rejected');
-    reconcileAutoDispatch(rejected, [rejected], new Date());
-    assert.equal(rejected.autoDispatch!.product, null);
-  } finally { await rm(host, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }).catch(() => {}); }
+  // A change request cancels the request for this head — the next head is requested afresh.
+  const rework = feature('GY-21');
+  reconcileAutoDispatch(rework, [rework], new Date());
+  rework.productReview = review('changes-requested');
+  reconcileAutoDispatch(rework, [rework], new Date());
+  assert.equal(rework.autoDispatch!.product, null);
+  assert.equal(rework.autoDispatch!.history.at(-1)?.state, 'cancelled');
+  // A reject does the same: no session is asked for a head a reject has answered.
+  const rejected = feature('GY-22');
+  reconcileAutoDispatch(rejected, [rejected], new Date());
+  rejected.productReview = review('rejected');
+  reconcileAutoDispatch(rejected, [rejected], new Date());
+  assert.equal(rejected.autoDispatch!.product, null);
 });
 
 test('unit:product-review-gates-features — the loop drives each verdict from a stubbed product reviewer: an approval lets the head merge, a change request returns it to rework with the findings, a reject leaves it unmerged and owed to the master, and a bug launches none', async () => {
   const host = await temporaryDirectory('product-review-verdicts');
   const credentialDirectory = await temporaryDirectory('product-review-verdict-credentials');
-  try {
-    const { execFileSync } = await import('node:child_process');
-    execFileSync('git', ['init', '-q', host]);
-    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: host });
-    const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-    await setupMaster(host, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'wP' }, status as typeof fetch);
-    await saveReviewerProfile(host, { name: 'product-reviewer', agentName: 'product-reviewer', kind: 'claude' });
-    const config = await loadMasterConfig(host);
-    const { neededRework } = await import('../src/daemon/rework.js');
+  const { execFileSync } = await import('node:child_process');
+  execFileSync('git', ['init', '-q', host]);
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: host });
+  const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
+  await setupMaster(host, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'wP' }, status as typeof fetch);
+  await saveReviewerProfile(host, { name: 'product-reviewer', agentName: 'product-reviewer', kind: 'claude' });
+  const config = await loadMasterConfig(host);
+  const { neededRework } = await import('../src/daemon/rework.js');
 
-    /**
-     * One loop round for one item: the tick launches the stubbed product reviewer, which posts its
-     * verdict as a launched session does (recorded on `work.productReview`, the item re-evaluated);
-     * the next tick then reads the item as the loop would.
-     */
-    async function drive(item: Work, verdict: ProductReview['verdict'] | null) {
-      reconcileAutoDispatch(item, [item], new Date());
-      const launches: string[] = [];
-      const effects = {
-        snapshot: async () => ({ work: [item], now: at }),
-        agents: () => [],
-        credentials: async () => ({}),
-        reconcileReviews: async () => ({ reviews: [] }),
-        reconcileProducers: async () => ({ producers: [] }),
-        launchReview: async () => { throw new Error('no code review is launched here'); },
-        launchProducer: async () => { throw new Error('no producer is launched here'); },
-        launchProductReview: async (work: Work, request: { sha: string }) => {
-          launches.push(request.sha);
-          if (verdict) {
-            work.productReview = review(verdict, request.sha);
-            reconcileAutoDispatch(work, [work], new Date());
-            work.gates = evaluate(work, [work], new Date()).gates;
-          }
-          return { agentName: 'product-reviewer', pane: null };
-        },
-        persist: async () => {},
-      };
-      const tick = await runDispatchTick(config, emptyDispatchCursor(config), effects as never, Date.now);
-      const next = await runDispatchTick(config, emptyDispatchCursor(config), effects as never, Date.now);
-      return { tick, next, launches, action: nextAction(item, [item], new Date()), rework: neededRework(item) };
-    }
+  /**
+   * One loop round for one item: the tick launches the stubbed product reviewer, which posts its
+   * verdict as a launched session does (recorded on `work.productReview`, the item re-evaluated);
+   * the next tick then reads the item as the loop would.
+   */
+  async function drive(item: Work, verdict: ProductReview['verdict'] | null) {
+    reconcileAutoDispatch(item, [item], new Date());
+    const launches: string[] = [];
+    const effects = {
+      snapshot: async () => ({ work: [item], now: at }),
+      agents: () => [],
+      credentials: async () => ({}),
+      reconcileReviews: async () => ({ reviews: [] }),
+      reconcileProducers: async () => ({ producers: [] }),
+      launchReview: async () => { throw new Error('no code review is launched here'); },
+      launchProducer: async () => { throw new Error('no producer is launched here'); },
+      launchProductReview: async (work: Work, request: { sha: string }) => {
+        launches.push(request.sha);
+        if (verdict) {
+          work.productReview = review(verdict, request.sha);
+          reconcileAutoDispatch(work, [work], new Date());
+          work.gates = evaluate(work, [work], new Date()).gates;
+        }
+        return { agentName: 'product-reviewer', pane: null };
+      },
+      persist: async () => {},
+    };
+    const tick = await runDispatchTick(config, emptyDispatchCursor(config), effects as never, Date.now);
+    const next = await runDispatchTick(config, emptyDispatchCursor(config), effects as never, Date.now);
+    return { tick, next, launches, action: nextAction(item, [item], new Date()), rework: neededRework(item) };
+  }
 
-    const held = feature('GY-30');
-    assert.equal(reviewGate(held).passed, false, 'before its verdict the head is held');
-    const approvedItem = feature('GY-31');
-    const approved = await drive(approvedItem, 'approved');
-    assert.deepEqual(approved.launches, [H], 'the stubbed reviewer is launched once for the head');
-    assert.equal(approved.next.launched.length, 0, 'a judged head launches no second reviewer');
-    assert.equal(reviewGate(approvedItem).passed, true, 'an approval lets the head merge');
-    assert.equal(approved.rework, null, 'an approval returns nothing to a worker');
-    assert.notEqual(approved.action?.kind, 'request-rework');
+  const held = feature('GY-30');
+  assert.equal(reviewGate(held).passed, false, 'before its verdict the head is held');
+  const approvedItem = feature('GY-31');
+  const approved = await drive(approvedItem, 'approved');
+  assert.deepEqual(approved.launches, [H], 'the stubbed reviewer is launched once for the head');
+  assert.equal(approved.next.launched.length, 0, 'a judged head launches no second reviewer');
+  assert.equal(reviewGate(approvedItem).passed, true, 'an approval lets the head merge');
+  assert.equal(approved.rework, null, 'an approval returns nothing to a worker');
+  assert.notEqual(approved.action?.kind, 'request-rework');
 
-    const changes = feature('GY-32');
-    const changed = await drive(changes, 'changes-requested');
-    assert.deepEqual(changed.launches, [H]);
-    assert.equal(reviewGate(changes).passed, false, 'a change request holds the head');
-    assert.equal(changed.action?.kind, 'request-rework', 'the loop returns the head to rework');
-    assert.match(changed.rework?.reason ?? '', /product review requested changes on aaaaaaaaaaaa: The wording on the settings screen is not where a user would look/, 'with the findings');
+  const changes = feature('GY-32');
+  const changed = await drive(changes, 'changes-requested');
+  assert.deepEqual(changed.launches, [H]);
+  assert.equal(reviewGate(changes).passed, false, 'a change request holds the head');
+  assert.equal(changed.action?.kind, 'request-rework', 'the loop returns the head to rework');
+  assert.match(changed.rework?.reason ?? '', /product review requested changes on aaaaaaaaaaaa: The wording on the settings screen is not where a user would look/, 'with the findings');
 
-    const rejected = feature('GY-33');
-    const refused = await drive(rejected, 'rejected');
-    assert.deepEqual(refused.launches, [H]);
-    assert.equal(reviewGate(rejected).passed, false, 'a rejected head never merges');
-    assert.equal(refused.action?.kind, 'attention', 'it is owed to the master');
-    assert.match(refused.action?.reason ?? '', /closes the item unmerged/);
-    assert.equal(refused.rework, null, 'a reject is not reworked');
+  const rejected = feature('GY-33');
+  const refused = await drive(rejected, 'rejected');
+  assert.deepEqual(refused.launches, [H]);
+  assert.equal(reviewGate(rejected).passed, false, 'a rejected head never merges');
+  assert.equal(refused.action?.kind, 'attention', 'it is owed to the master');
+  assert.match(refused.action?.reason ?? '', /closes the item unmerged/);
+  assert.equal(refused.rework, null, 'a reject is not reworked');
 
-    const bug = { ...feature('GY-34'), type: 'bug' } as Work;
-    const fixed = await drive(bug, null);
-    assert.deepEqual(fixed.launches, [], 'a bug launches no product reviewer');
-    assert.equal(reviewGate(bug).passed, true, 'and merges without one');
-  } finally { await rm(host, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }).catch(() => {}); }
+  const bug = { ...feature('GY-34'), type: 'bug' } as Work;
+  const fixed = await drive(bug, null);
+  assert.deepEqual(fixed.launches, [], 'a bug launches no product reviewer');
+  assert.equal(reviewGate(bug).passed, true, 'and merges without one');
 });
 
 test('unit:product-review-gates-features — a failed product reviewer attempt stays pinned in the review ledger while its product request is open, so its retries stay counted', async () => {

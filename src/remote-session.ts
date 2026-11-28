@@ -94,13 +94,20 @@ def send():
         head = out('rev-parse', 'HEAD')
         if not head:
             return
+        merge_head = out('rev-parse', '-q', '--verify', 'MERGE_HEAD') or None
+        unmerged = [line for line in out('diff', '--name-only', '--diff-filter=U').splitlines() if line] if merge_head else []
+        merge_msg = None
+        if merge_head:
+            msg_path = out('rev-parse', '--path-format=absolute', '--git-path', 'MERGE_MSG')
+            if msg_path and os.path.exists(msg_path):
+                merge_msg = open(msg_path, 'r', encoding='utf-8', errors='replace').read()
         index = os.path.join(session, 'index')
         shutil.copyfile(out('rev-parse', '--path-format=absolute', '--git-path', 'index'), index)
         env = dict(os.environ, GIT_INDEX_FILE=index, GIT_AUTHOR_NAME='Mainworks', GIT_AUTHOR_EMAIL='mainworks@localhost', GIT_COMMITTER_NAME='Mainworks', GIT_COMMITTER_EMAIL='mainworks@localhost')
         # The helper links the warm image's node_modules into the checkout: a symlink no node_modules/ rule ignores, never the session's work.
         git('add', '-A', '--', '.', ':(exclude)node_modules', env=env)
         tree = out('write-tree', env=env)
-        if sent.get('state') == (head, tree):
+        if sent.get('state') == (head, tree, merge_head, tuple(unmerged)):
             return
         work = head if tree == out('rev-parse', 'HEAD^{tree}') else out('commit-tree', tree, '-p', head, '-m', 'uncommitted work', env=env)
         if not work:
@@ -111,8 +118,11 @@ def send():
             path = os.path.join(session, 'work.bundle')
             if git('bundle', 'create', path, 'refs/graphyard/work', '^' + start, *(['^' + sent['head']] if sent.get('head') else [])).returncode == 0:
                 bundle = base64.b64encode(open(path, 'rb').read()).decode()
-        say('work', json.dumps({'head': head, 'work': work, 'bundle': bundle}))
-        sent.update(head=head, state=(head, tree))
+        payload = {'head': head, 'work': work, 'bundle': bundle}
+        if merge_head:
+            payload.update(mergeHead=merge_head, unmerged=unmerged, mergeMsg=merge_msg)
+        say('work', json.dumps(payload))
+        sent.update(head=head, state=(head, tree, merge_head, tuple(unmerged)))
 def said():
     global unfinished
     while True:
@@ -144,7 +154,23 @@ def answers():
                 open(path, 'wb').write(base64.b64decode(reply['commits']))
                 tips = out('bundle', 'unbundle', path).split()
                 if tips:
-                    git('merge', '-q', '--ff-only', tips[0])
+                    if out('rev-parse', '-q', '--verify', 'MERGE_HEAD'):
+                        git('reset', '-q', '--hard', tips[0])
+                    else:
+                        git('merge', '-q', '--ff-only', tips[0])
+                if reply.get('originRef') and reply.get('originSha'):
+                    git('update-ref', reply['originRef'], reply['originSha'])
+        elif reply.get('merge'):
+            merge = reply['merge']
+            with state:
+                if merge.get('bundle'):
+                    path = os.path.join(session, 'merge.bundle')
+                    open(path, 'wb').write(base64.b64decode(merge['bundle']))
+                    out('bundle', 'unbundle', path)
+                if merge.get('ref'):
+                    git('update-ref', merge['ref'], merge['head'])
+                if out('rev-parse', '-q', '--verify', 'MERGE_HEAD') != merge['head']:
+                    git('merge', '--no-commit', '--no-edit', merge.get('ref') or merge['head'])
         target = os.path.join(session, 'answer-' + reply['id'] + '.json')
         open(target + '.part', 'wb').write(text)
         os.rename(target + '.part', target)
@@ -323,7 +349,9 @@ async function runOnHost(input: RemoteSession): Promise<number> {
     };
     /** Make the worktree what the session's checkout is: its HEAD, with the snapshot's changes uncommitted on top, as a local session's would be. */
     const mirror = async (body: string) => {
-      const { head, work, bundle } = JSON.parse(body) as { head: string; work: string; bundle: string | null };
+      const { head, work, bundle, mergeHead, unmerged, mergeMsg } = JSON.parse(body) as {
+        head: string; work: string; bundle: string | null; mergeHead?: string | null; unmerged?: string[]; mergeMsg?: string | null;
+      };
       if (bundle) {
         const path = join(scratch, `${randomUUID()}.bundle`);
         await writeFile(path, Buffer.from(bundle, 'base64'));
@@ -332,6 +360,21 @@ async function runOnHost(input: RemoteSession): Promise<number> {
       }
       await git('reset', '-q', '--hard', head);
       await git('clean', '-fdq', '-e', 'node_modules');
+      if (mergeHead) {
+        if (!unmerged?.length) {
+          // The remote session resolved and staged every conflict: mirror the resolved tree into the
+          // real index with MERGE_HEAD and MERGE_MSG so a continuing `sync` commits the merge.
+          await git('read-tree', '-u', '--reset', work);
+          const mergeHeadPath = await git('rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD');
+          const mergeMsgPath = await git('rev-parse', '--path-format=absolute', '--git-path', 'MERGE_MSG');
+          await writeFile(mergeHeadPath, `${mergeHead}\n`);
+          await writeFile(mergeMsgPath, mergeMsg ?? `Merge commit '${mergeHead}'\n`);
+          return;
+        }
+        // Merge still has unresolved conflicts: recreate the merge state on the coordinator and apply
+        // any partial working-tree edits through a scratch index so unmerged entries stay intact.
+        await git('merge', '--no-commit', '--no-edit', mergeHead).catch(() => '');
+      }
       if (work !== head) {
         // Apply the snapshot through a scratch index so the real index stays at `head` and mirrored
         // uncommitted files never briefly appear staged (`A `) between read-tree and reset.
@@ -342,6 +385,12 @@ async function runOnHost(input: RemoteSession): Promise<number> {
           await run('git', ['-C', input.worktree, 'read-tree', '-u', '--reset', work], { env: { ...process.env, GIT_INDEX_FILE: index } });
         } finally {
           await rm(index, { force: true });
+        }
+        if (mergeHead && unmerged?.length) {
+          const still = new Set(unmerged);
+          const currentUnmerged = (await git('diff', '--name-only', '--diff-filter=U').catch(() => '')).split('\n').filter(Boolean);
+          const resolved = currentUnmerged.filter(path => !still.has(path));
+          if (resolved.length) await git('add', '--', ...resolved);
         }
       }
     };
@@ -358,21 +407,48 @@ async function runOnHost(input: RemoteSession): Promise<number> {
       let queue = Promise.resolve();
       const call = async (text: string) => {
         const { id, argv } = JSON.parse(text) as { id: string; argv: string[] };
-        let reply: { status: number; stdout: string; stderr: string; commits: string | null } = { status: 1, stdout: '', stderr: '', commits: null };
+        let reply: {
+          status: number; stdout: string; stderr: string; commits: string | null;
+          originRef?: string | null; originSha?: string | null;
+          merge?: { head: string; ref: string; bundle: string | null } | null;
+        } = { status: 1, stdout: '', stderr: '', commits: null };
         try {
           const before = await git('rev-parse', 'HEAD');
           const [program, ...words] = [...input.confine ?? [], process.execPath, input.cli, ...argv];
           const ran = await new Promise<{ status: number; stdout: string; stderr: string }>(done => execFile(program!, words, { cwd: input.worktree, maxBuffer: 64 * 1024 * 1024 },
             (error, stdout, stderr) => done({ status: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout: String(stdout), stderr: String(stderr) })));
           const after = await git('rev-parse', 'HEAD');
+          const mergeHead = await git('rev-parse', '-q', '--verify', 'MERGE_HEAD').catch(() => '');
+          const originRefFor = async (sha: string) => {
+            const refs = (await git('for-each-ref', '--format=%(objectname) %(refname)', 'refs/remotes/origin/').catch(() => '')).split('\n').map(line => line.split(' '));
+            return refs.find(([oid, ref]) => oid === sha && ref && ref !== 'refs/remotes/origin/HEAD')?.[1] ?? 'refs/remotes/origin/main';
+          };
           let back: string | null = null;
+          let originRef: string | null = null, originSha: string | null = null;
+          let merge: { head: string; ref: string; bundle: string | null } | null = null;
           if (after !== before) {
             const bundle = join(scratch, `${id}.bundle`);
             await git('bundle', 'create', bundle, 'HEAD', `^${before}`);
             back = readFileSync(bundle).toString('base64');
             rmSync(bundle, { force: true });
+            const secondParent = await git('rev-parse', '-q', '--verify', 'HEAD^2').catch(() => '');
+            if (secondParent) {
+              originSha = secondParent;
+              originRef = await originRefFor(secondParent);
+            }
+          } else if (mergeHead) {
+            // GY-4168: a conflicting `sync` leaves MERGE_HEAD without moving HEAD; bundle the base
+            // commit and its remote-tracking ref back to the remote checkout so the session can
+            // inspect origin/main, see MERGE_HEAD and conflict markers, resolve them, and finish sync.
+            const ref = await originRefFor(mergeHead);
+            const bundle = join(scratch, `${id}-merge.bundle`);
+            const bundleRef = (await git('rev-parse', '-q', '--verify', ref).catch(() => '')) === mergeHead ? ref : 'MERGE_HEAD';
+            await git('bundle', 'create', bundle, bundleRef, `^${before}`);
+            const mergeBundle = readFileSync(bundle).toString('base64');
+            rmSync(bundle, { force: true });
+            merge = { head: mergeHead, ref, bundle: mergeBundle };
           }
-          reply = { ...ran, commits: back };
+          reply = { ...ran, commits: back, ...(originRef ? { originRef, originSha } : {}), ...(merge ? { merge } : {}) };
         } catch (error) { reply.stderr = `mainworks relay: ${error instanceof Error ? error.message : String(error)}\n`; }
         child.stdin.write(`${JSON.stringify({ id, ...reply })}\n`);
       };
@@ -421,12 +497,20 @@ export async function remoteSessionHost(kind: string, live: () => readonly strin
   if (!remoteRuntimes.includes(kind)) return null;
   for (const host of await readHosts(file).catch(() => [])) {
     if (await sessionCooldown(host.target, file)) continue;
-    if (!host.sessions || live().filter(target => target === host.target).length >= host.sessions) continue;
+    const mine = live().filter(target => target === host.target).length;
+    if (!host.sessions || mine >= host.sessions) continue;
     // A helper older than sessions takes shards only, until `host add` updates it; `host list` names why.
     const probe = await probeHost(host.target, run);
     // GY-4004: a host whose load leaves its trials no shard room (cores less two, as shards are placed) takes no builder.
     const shardRoom = probe.ok && probe.cores ? probe.cores - 2 - (probe.load ?? 0) : 0;
-    if (probe.ok && probe.verbs?.includes('run-session:1') && (probe.celsius === null || probe.celsius < trialHotCelsius) && shardRoom > 0) return host.target;
+    if (!probe.ok || !probe.verbs?.includes('run-session:1') || (probe.celsius !== null && probe.celsius >= trialHotCelsius) || shardRoom <= 0) continue;
+    // GY-4010: when the compute host has a shares file, respect this install's share and cross-install usage.
+    if (probe.share) {
+      const borrowable = Math.max(0, probe.share.sessionsTotal - probe.share.sessionsOthers);
+      const room = Math.min(probe.share.sessionsTotal, Math.max(probe.share.sessions, borrowable));
+      if (probe.share.sessionsTotal <= 0 || mine >= Math.min(host.sessions, room)) continue;
+    }
+    return host.target;
   }
   return null;
 }

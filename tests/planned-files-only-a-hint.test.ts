@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withDatabase } from './helpers/postgres.js';
@@ -48,7 +48,7 @@ before(async () => {
   engine = new Engine(store, 120, 'owner/project');
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
 });
-after(async () => { if (store) await store.close(); if (root) await rm(root, { recursive: true, force: true }); });
+after(async () => { if (store) await store.close(); });
 
 const retired = ['scopeRequest', 'carriedScopeRequest', 'heldGroundings', 'scopeDecision', 'parent', 'children', 'researchBrief', 'decomposition', 'split', 'research', 'triage', 'pendingFollowUps', 'blockerProbe'];
 const events = async (id: string) => (await store.pool.query('SELECT kind FROM events WHERE work_id=$1', [id])).rows.map(row => row.kind as string);
@@ -95,15 +95,13 @@ test('unit:planned-files-only-a-hint — an item with twelve planned source file
     persist: async () => {},
   };
   const state = emptyDaemonState(config);
-  try {
-    await runCycle(config, state, effects, Date.now, undefined, () => {});
-    assert.deepEqual(dispatched.map(item => item.key), [w.key], 'the item itself is offered to a worker on the next cycle');
-    assert.deepEqual(writes, [], 'no split, research or triage record was written');
-    const after = (await store.list()).find(item => item.id === w.id)!;
-    assert.equal(after.criteria.length, 6, 'whole: every criterion stays on the one item');
-    for (const field of retired) assert.equal(field in after, false, `no ${field}`);
-    assert.equal((await store.list()).length, 2, 'no child item was filed');
-    assert.deepEqual(Object.keys(state.actions).filter(key => /^(decomposition|research|triage):/.test(key)), [], 'the loop ran no split or research');
-    assert.deepEqual((await events(w.id)).filter(kind => judged.test(kind)), []);
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  await runCycle(config, state, effects, Date.now, undefined, () => {});
+  assert.deepEqual(dispatched.map(item => item.key), [w.key], 'the item itself is offered to a worker on the next cycle');
+  assert.deepEqual(writes, [], 'no split, research or triage record was written');
+  const after = (await store.list()).find(item => item.id === w.id)!;
+  assert.equal(after.criteria.length, 6, 'whole: every criterion stays on the one item');
+  for (const field of retired) assert.equal(field in after, false, `no ${field}`);
+  assert.equal((await store.list()).length, 2, 'no child item was filed');
+  assert.deepEqual(Object.keys(state.actions).filter(key => /^(decomposition|research|triage):/.test(key)), [], 'the loop ran no split or research');
+  assert.deepEqual((await events(w.id)).filter(kind => judged.test(kind)), []);
 });
