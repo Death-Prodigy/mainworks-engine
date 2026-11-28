@@ -30,7 +30,7 @@ import { shellQuote } from './install/transport.js';
 /** `sessions` (GY-3405): how many agent sessions the host takes at once; absent or 0, it takes test shards only. `login` (GY-3836): the owner's USER@HOST login the host was added with. */
 export interface HostRecord { target: string; addedAt: string; sessions?: number; login?: string }
 /** GY-3517: `at` is when this probe read the host; `update` marks one away only because its shim lacks a trial verb. */
-export interface HostReading { sessionCooldown?: SessionCooldown; /** GY-4062: why a host opened to sessions takes none while its helper lacks run-session; it keeps taking test shards. */ takesNone?: string; host: string; local?: boolean; at?: string; away: boolean; /** GY-3601: when an away host stopped answering. */ since?: string; update?: boolean; /** GY-3780: why it did not take this release's helper; GY-3896: when, so the loop retries at most hourly. */ updateError?: string; updateFailedAt?: string; /** GY-3744: its helper's digest is not this release's. */ older?: boolean; /** GY-3891: updated through update-shim:1 without sudo; the root-installed helper is still the previous one. */ migrated?: boolean; /** GY-3836: the owner's login target (`USER@HOST`) for hints. */ login?: string; reason?: string; cores: number | null; celsius: number | null; steal: number | null; runs: number | null; /** GY-3528: cores busy (the 1-minute load). */ busy?: number | null; /** GY-4008: turbo or boost is off; absent on a CPU with neither. */ turboOff?: boolean; stat?: { total: number; steal: number } | null }
+export interface HostReading { sessionCooldown?: SessionCooldown; /** GY-4160: benched after a missing-image or pull-denied fault. */ bench?: HostBench; /** GY-4062: why a host opened to sessions takes none while its helper lacks run-session; it keeps taking test shards. */ takesNone?: string; host: string; local?: boolean; at?: string; away: boolean; /** GY-3601: when an away host stopped answering. */ since?: string; update?: boolean; /** GY-3780: why it did not take this release's helper; GY-3896: when, so the loop retries at most hourly. */ updateError?: string; updateFailedAt?: string; /** GY-3744: its helper's digest is not this release's. */ older?: boolean; /** GY-3891: updated through update-shim:1 without sudo; the root-installed helper is still the previous one. */ migrated?: boolean; /** GY-3836: the owner's login target (`USER@HOST`) for hints. */ login?: string; reason?: string; cores: number | null; celsius: number | null; steal: number | null; runs: number | null; /** GY-3528: cores busy (the 1-minute load). */ busy?: number | null; /** GY-4008: turbo or boost is off; absent on a CPU with neither. */ turboOff?: boolean; stat?: { total: number; steal: number } | null }
 
 /** Machine-wide, beside the machine-share link (team-access.ts): every install's loop on this machine reads the same hosts. */
 export const hostsFile = (home = configHome()) => join(home, 'machine', 'hosts.json');
@@ -47,6 +47,25 @@ export async function coolSessionHost(target: string, reason: string, file?: str
   const path = sessionCooldownFile(target, file);
   await mkdir(dirname(path), { recursive: true });
   await atomicPrivateWrite(path, { reason: reason.slice(-500), until: new Date(Date.now() + 30 * 60_000).toISOString() });
+}
+/** GY-4160: a host benched after a missing-image or pull-denied fault, until its cooldown expires or is cleared. */
+export interface HostBench { reason: string; image?: string; until: string }
+export const hostBenchMs = 30 * 60_000;
+const hostBenchFile = (target: string, file = hostsFile()) => join(dirname(file), `host-bench-${createHash('sha256').update(target).digest('hex')}.json`);
+export async function hostBench(target: string, file?: string): Promise<HostBench | null> {
+  const bench = JSON.parse(await readFile(hostBenchFile(target, file), 'utf8').catch(() => 'null')) as HostBench | null;
+  return bench && Date.parse(bench.until) > Date.now() ? bench : null;
+}
+export async function benchHost(target: string, reason: string, options: { image?: string; file?: string; durationMs?: number } = {}): Promise<HostBench> {
+  const path = hostBenchFile(target, options.file);
+  await mkdir(dirname(path), { recursive: true });
+  const record: HostBench = {
+    reason: reason.replace(/\s+/g, ' ').trim().slice(0, 300),
+    ...(options.image ? { image: options.image } : {}),
+    until: new Date(Date.now() + (options.durationMs ?? hostBenchMs)).toISOString(),
+  };
+  await atomicPrivateWrite(path, record);
+  return record;
 }
 /** SSH options that pin compute host keys to the machine folder with accept-new. */
 const hostKeySshOptions = (knownHosts = hostKnownHostsFile()) => ['-o', `UserKnownHostsFile=${knownHosts}`, '-o', 'StrictHostKeyChecking=accept-new'];
@@ -550,8 +569,8 @@ export async function readHostReadings(previous: HostReading[], options: { file?
         if (updateError) updateFailedAt = new Date().toISOString();
       }
     }
-    const cooldown = target ? await sessionCooldown(target, options.file) : null;
-    const failure = { ...(updateError ? { updateError, updateFailedAt } : {}), ...(cooldown ? { sessionCooldown: cooldown } : {}) };
+    const [cooldown, bench] = target ? await Promise.all([sessionCooldown(target, options.file), hostBench(target, options.file)]) : [null, null];
+    const failure = { ...(updateError ? { updateError, updateFailedAt } : {}), ...(cooldown ? { sessionCooldown: cooldown } : {}), ...(bench ? { bench } : {}) };
     const at = new Date().toISOString();
     if (!probe.ok) {
       if (target && !login) login = await resolveLoginTarget(target, { run: options.run });
@@ -563,6 +582,7 @@ export async function readHostReadings(previous: HostReading[], options: { file?
     if (target && (older || migrated) && !login) login = await resolveLoginTarget(target, { run: options.run });
     // GY-4062: a host opened to sessions whose helper lacks run-session takes none, and status says why; it keeps taking test shards.
     const takesNone = record?.sessions && target ? sessionHelperReason(target, probe, login) : null;
+    if (bench) return { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), at, away: true, since: was?.away ? was.since ?? was.at ?? at : at, ...(older ? { older: true } : {}), ...failure, ...(migrated ? { migrated: true } : {}), ...(takesNone ? { takesNone } : {}), reason: bench.reason, cores: probe.cores, celsius: probe.celsius, steal: stealPercent(before, probe.stat), runs: probe.runs, busy: probe.load, ...(probe.turboOff === null ? {} : { turboOff: probe.turboOff }), stat: probe.stat };
     return { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), at, away: false, ...(older ? { older: true } : {}), ...failure, ...(migrated ? { migrated: true } : {}), ...(takesNone ? { takesNone } : {}), cores: probe.cores, celsius: probe.celsius, steal: stealPercent(before, probe.stat), runs: probe.runs, busy: probe.load, ...(probe.turboOff === null ? {} : { turboOff: probe.turboOff }), stat: probe.stat };
   }));
 }

@@ -13,10 +13,10 @@ import type { ChildRun } from '../child-runner.js';
 import { shellQuote } from '../shell-quote.js';
 import { allowedCpus } from '../reserved-cpus.js';
 import { probeShimVerbs, supportsCheckImages, supportsRunShardNonce, supportsWarmImageV2 } from '../host-shim.js';
-import { hostAddCommand, hostKnownHostsFile, hostLoginTarget, probeHost, readHosts, sshTarget, type HostReading as HostProbe } from '../hosts.js';
+import { benchHost, hostAddCommand, hostBench, hostKnownHostsFile, hostLoginTarget, probeHost, readHosts, sshTarget, type HostReading as HostProbe } from '../hosts.js';
 import { generateTrialVerdictNonce, harnessModules, parseTrialVerdict, trialImage, trialVerdictMissingNonce } from './trial-container.js';
 import { fileURLToPath } from 'node:url';
-import { trialContainerFault, trialHotCelsius } from './trial-load.js';
+import { missingImageFault, trialContainerFault, trialHotCelsius } from './trial-load.js';
 import { stateDirectory } from '../install/layout.js';
 import { declaredServe, type TrialE2eCase } from './e2e-trial.js';
 import { parseCase } from '../e2e/case.js';
@@ -149,8 +149,11 @@ export async function splitLocalOnlyTests(
 export async function readShardHosts(targets: readonly string[], run: ChildRun, cores: number, transport?: ShardSshSession): Promise<HostReading[]> {
   const ssh = transport ?? shardSshSession(run);
   try { return await Promise.all([null, ...targets].map(async target => {
-    const probe = await probeHost(target, async (program, args, options) => target && program === 'ssh' ? ssh.session(target, words => run(program, [...words, args.at(-1)!], options)) : run(program, args, options));
     const name = target ?? hostname();
+    // GY-4160: a host benched after a missing-image or pull-denied fault is skipped until its bench expires.
+    const bench = target ? await hostBench(target) : null;
+    if (bench) return { name, cores: 0, busy: 0, steal: 0, celsius: null, limit: trialHotCelsius, away: true, reason: bench.reason };
+    const probe = await probeHost(target, async (program, args, options) => target && program === 'ssh' ? ssh.session(target, words => run(program, [...words, args.at(-1)!], options)) : run(program, args, options));
     // This machine always takes shards: an unreadable reading here means only that its Docker or sensors did not answer.
     if (!probe.ok) return { name, cores: target ? 0 : cores, busy: 0, steal: 0, celsius: null, limit: trialHotCelsius, away: target !== null, ...(target ? { reason: probe.reason } : {}) };
     const verbs = target ? probeShimVerbs(probe) : undefined;
@@ -563,12 +566,19 @@ export const warmInUseDirectory = (home = homedir()) => join(home, '.graphyard',
  * there through the shim's `run-shard`; `close` cleans every run directory.
  */
 export function remoteShardSession(input: { root: string; sha: string; baseTip?: string; image: string; run: ChildRun; deadline: number; signal?: AbortSignal; transport?: ShardSshSession; hosts?: readonly Pick<HostReading, 'name' | 'verbs'>[]; /** GY-3907: the image every host runs, in place of the trial's warm image, in the form the host's helper takes. */ warm?: (version: 'v1' | 'v2') => Promise<string>;
-  /** GY-4053: hears what an image send waits for when it starts waiting for the host's image lock, and null once it holds it. */ onWait?: (reason: string | null) => unknown }) {
+  /** GY-4053: hears what an image send waits for when it starts waiting for the host's image lock, and null once it holds it. */ onWait?: (reason: string | null) => unknown; hostsFile?: string }) {
   const repo = mirrorName(input.root);
   const remaining = () => Math.max(1_000, input.deadline - Date.now());
   const local = async (command: string, args: string[]) => String(await input.run(command, args, { timeoutMs: remaining() })).trim();
   const transport = input.transport ?? shardSshSession(input.run);
   const verbsByHost = new Map((input.hosts ?? []).map(host => [host.name, host.verbs]));
+  /** GY-4160: record a missing-image or pull-denied fault on `target` by benching it with a one-line reason naming the image. */
+  const noteMissingImage = async (target: string, output: string) => {
+    const missing = missingImageFault(output);
+    if (!missing) return null;
+    await benchHost(target, `${target}: ${missing.reason}`, { ...(missing.image ? { image: missing.image } : {}), file: input.hostsFile }).catch(() => {});
+    return missing;
+  };
   /** One shim verb on `target`, with `source`'s output as its input; any failure turns the host away. */
   const shim = async (target: string, verb: string, source?: string) => {
     try {
@@ -580,7 +590,9 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
     } catch (error) {
       const failed = error as { stderr?: unknown; message?: string; timedOut?: boolean };
       if (failed.timedOut && verb.startsWith('run-check ')) throw error;
-      throw new HostDroppedError(target, (String(failed.stderr ?? '').trim() || String(failed.message ?? error)).slice(-500));
+      const detail = (String(failed.stderr ?? '').trim() || String(failed.message ?? error)).slice(-500);
+      const missing = await noteMissingImage(target, detail);
+      throw new HostDroppedError(target, missing ? missing.reason : detail);
     }
   };
   const warmByVersion = new Map<'v1' | 'v2', Promise<string>>(), markers: string[] = [];
@@ -602,6 +614,8 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
     return pending;
   };
   const prepare = async (target: string) => {
+    const bench = await hostBench(target, input.hostsFile);
+    if (bench) throw new HostDroppedError(target, bench.reason);
     const version = supportsWarmImageV2(verbsByHost.get(target)) ? 'v2' : 'v1';
     // GY-3936: a warm image that could not be built or failed its test database check turns the host away, so its shards run here.
     const image = await warmImage(version).catch(error => { throw new HostDroppedError(target, error instanceof Error ? error.message : String(error)); });
@@ -648,10 +662,16 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
       const said = /Cannot find (?:package|module) '[^'\n]+'[^\n]*/.exec(end.out)?.[0] ?? end.out.replace(/^(?:graphyard|mainworks) trial container: (waiting|starting).*\n/gm, '').slice(-500).trim();
       if (nonce === null) {
         const records = end.ok || end.status !== 255 ? await shim(target, `fetch-records ${run} ${shard}`) : '';
-        if (!end.ok && (end.status === 255 || end.status === null || fault || !records.trim())) throw new HostDroppedError(target, fault ?? (said || `the SSH connection to ${target} closed mid-shard (exit ${end.status ?? 'signal'})`));
+        if (!end.ok && (end.status === 255 || end.status === null || fault || !records.trim())) {
+          await noteMissingImage(target, end.out);
+          throw new HostDroppedError(target, fault ?? (said || `the SSH connection to ${target} closed mid-shard (exit ${end.status ?? 'signal'})`));
+        }
         return { ...end, records };
       }
-      if (!end.ok && (end.status === 255 || end.status === null || fault)) throw new HostDroppedError(target, fault ?? (said || `the SSH connection to ${target} closed mid-shard (exit ${end.status ?? 'signal'})`));
+      if (!end.ok && (end.status === 255 || end.status === null || fault)) {
+        await noteMissingImage(target, end.out);
+        throw new HostDroppedError(target, fault ?? (said || `the SSH connection to ${target} closed mid-shard (exit ${end.status ?? 'signal'})`));
+      }
       // GY-3914: take the remote shard's verdict and records from the shim's own nonce-authenticated output stream; a verdict without the right nonce fails the trial with one line saying so.
       const parsed = parseTrialVerdict<{ status?: unknown; records?: unknown }>(end.out, nonce);
       if (!parsed.ok || typeof parsed.value !== 'object' || parsed.value === null) {
@@ -661,7 +681,10 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
       const records = typeof parsed.value.records === 'string' ? parsed.value.records : '';
       const status = typeof parsed.value.status === 'number' ? parsed.value.status : end.status;
       const ok = end.ok && status === 0;
-      if (!ok && !records.trim()) throw new HostDroppedError(target, said || `the SSH connection to ${target} closed mid-shard (exit ${status ?? 'signal'})`);
+      if (!ok && !records.trim()) {
+        await noteMissingImage(target, end.out);
+        throw new HostDroppedError(target, said || `the SSH connection to ${target} closed mid-shard (exit ${status ?? 'signal'})`);
+      }
       return { ok, out: parsed.stripped, status, records };
     },
     /** GY-3645: run a whole check on `target`: its Compose services started in the run directory, `argv` run on their network, the project removed. */
@@ -682,7 +705,12 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
           }
         }
       }
-      return remoteCheckEnd(target, await shim(target, `run-check ${run}`, `printf '%s' ${shellQuote(JSON.stringify({ ...check, deadline: input.deadline }))}`));
+      const out = await shim(target, `run-check ${run}`, `printf '%s' ${shellQuote(JSON.stringify({ ...check, deadline: input.deadline }))}`);
+      try { return remoteCheckEnd(target, out); }
+      catch (error) {
+        if (error instanceof HostDroppedError) await noteMissingImage(target, out);
+        throw error;
+      }
     },
     async close() {
       await Promise.all([...ready.entries()].map(async ([target, prepared]) => {
@@ -820,6 +848,14 @@ export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 
   : !probe.away && probe.older ? [{ subject: `host ${probe.host}`, text: `${probe.host} runs an older helper: run ${hostAddCommand(probe.host, probe.login)} to update it`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
   // GY-3891: a host migrated without sudo stays ready; one low-priority line says how to replace the root-installed helper when convenient.
   : !probe.away && probe.migrated ? [{ subject: `host ${probe.host}`, text: `${probe.host}: updated without sudo; run mainworks host add ${hostLoginTarget(probe.host, probe.login)} when convenient to replace the installed helper`, next: `Run mainworks host add ${hostLoginTarget(probe.host, probe.login)} when convenient to replace the installed helper` }] : []);
+
+/** GY-4160: one attention line for each host benched after a missing-image or pull-denied fault, naming the host and image. */
+export const benchedHostAttention = (probes: readonly Pick<HostProbe, 'host' | 'bench'>[]) => probes.flatMap(probe =>
+  probe.bench ? [{
+    subject: `host ${probe.host}`,
+    text: `${probe.host} is benched: ${probe.bench.image ? `missing image ${probe.bench.image}` : probe.bench.reason}`,
+    next: `Send or rebuild ${probe.bench.image ?? 'the trial base image'} on ${probe.host}; the bench clears after 30 minutes`,
+  }] : []);
 
 /** GY-3534: one attention line for each host the latest trial left away because its SSH server reset the connection. */
 export const connectionResetAttention = (runs: readonly RemoteShardRun[]) => (runs.at(-1)?.hosts ?? []).filter(host => host.away && /connection reset|kex_exchange_identification/i.test(host.reason ?? '')).map(host =>

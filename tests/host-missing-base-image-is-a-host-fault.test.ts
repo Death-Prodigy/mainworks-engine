@@ -1,0 +1,189 @@
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
+import { readHostReadings, hostBench } from '../src/hosts.js';
+import { benchedHostAttention, readShardHosts, remoteShardSession, runShardsOnHosts, shardSshSession, type PlacedHost } from '../src/merge-writer/remote-shards.js';
+import { trialContainerFault } from '../src/merge-writer/trial-load.js';
+import { runTrial, TrialHostFaultError } from '../src/merge-writer/trial.js';
+import { reclaimJobLeftovers, reclaimMainworksLeftovers } from '../src/daemon/disk-headroom.js';
+import { trialContainerImage, trialImage } from '../src/merge-writer/trial-container.js';
+import { shardHosts, shardRepository } from './helpers/shard-hosts.js';
+import { temporaryDirectory } from './helpers/temp-dirs.js';
+
+const proof = 'integration:host-missing-base-image-is-a-host-fault';
+
+const savedConfigHome = process.env.GRAPHYARD_CONFIG_HOME;
+const savedTrialImage = process.env.GRAPHYARD_TRIAL_IMAGE;
+after(() => {
+  if (savedConfigHome === undefined) delete process.env.GRAPHYARD_CONFIG_HOME; else process.env.GRAPHYARD_CONFIG_HOME = savedConfigHome;
+  if (savedTrialImage === undefined) delete process.env.GRAPHYARD_TRIAL_IMAGE; else process.env.GRAPHYARD_TRIAL_IMAGE = savedTrialImage;
+});
+
+test(`${proof} — two host fixtures, one without the base image: trial passes via the other host, missing-image host is benched, status names host and image in one line, and no attempt is charged`, { timeout: 120_000 }, async () => {
+  const baseImage = 'mainworks-trial:gy-4160';
+  const baseDigest = `sha256:${'4160'.repeat(16)}`;
+  const hosts = await shardHosts('gy-4160-hosts', ['broken', 'healthy'], { [baseImage]: baseDigest });
+  const configHome = await temporaryDirectory('gy-4160-config');
+  process.env.GRAPHYARD_CONFIG_HOME = configHome;
+  const hostsFile = join(configHome, 'machine', 'hosts.json');
+  await mkdir(join(configHome, 'machine'), { recursive: true });
+  await writeFile(hostsFile, JSON.stringify([
+    { target: 'gy-compute@broken', addedAt: new Date().toISOString() },
+    { target: 'gy-compute@healthy', addedAt: new Date().toISOString() },
+  ]));
+
+  // Simulate broken host: its Docker lacks the base image and returns Docker's exact missing-image / pull-denied error when creating a container.
+  const brokenDocker = join(hosts.root, 'hosts', 'broken', 'bin', 'docker');
+  const originalDocker = await readFile(brokenDocker, 'utf8');
+  await writeFile(brokenDocker, originalDocker.replace(
+    "elif command == 'create':",
+    `elif command == 'create':\n    sys.stderr.write("Unable to find image '${baseImage}' locally\\ndocker: Error response from daemon: pull access denied for mainworks-trial, repository does not exist or may require 'docker login'\\n")\n    sys.exit(125)\nelif False:`,
+  ));
+  await chmod(brokenDocker, 0o755);
+
+  const { root, sha } = await shardRepository('gy-4160-repo', ['tests/a.test.ts', 'tests/b.test.ts']);
+  const run: ChildRun = (command, args, options) => defaultChildRun(command, args, {
+    ...options,
+    env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}` },
+  });
+
+  // 1. Run a sharded trial across both hosts: broken fails with missing-image, is benched, and healthy finishes all shards with no failure.
+  const transport = shardSshSession(run);
+  const readings = await readShardHosts(['gy-compute@broken', 'gy-compute@healthy'], run, 2, transport);
+  assert.equal(readings[1]!.away, false, `broken probe failed: ${readings[1]!.reason}`);
+  assert.equal(readings[2]!.away, false, `healthy probe failed: ${readings[2]!.reason}`);
+  const session = remoteShardSession({ root, sha, image: baseImage, run, deadline: Date.now() + 60_000, transport, hosts: readings.slice(1), hostsFile });
+  try {
+    const placed: PlacedHost<string>[] = [
+      { name: readings[0]!.name, room: 1, reading: readings[0]! },
+      // Give broken more free cores so placement picks it first.
+      { name: 'gy-compute@broken', remote: 'gy-compute@broken', room: 2, reading: { ...readings[1]!, cores: 16, busy: 0 } },
+      { name: 'gy-compute@healthy', remote: 'gy-compute@healthy', room: 2, reading: { ...readings[2]!, cores: 4, busy: 0 } },
+    ];
+    const placement = await runShardsOnHosts({
+      count: 2,
+      hosts: placed,
+      breadth: 1,
+      run: async (host, index) => {
+        assert.ok(host.remote, `expected remote host, got local ${host.name}`);
+        const files = index === 0 ? ['tests/a.test.ts'] : ['tests/b.test.ts'];
+        const ended = await session.run(host.remote, index, files, (list, records) => ['node', 'scripts/tests.mjs', '--files-from', list, '--durations', records], 1);
+        assert.equal(ended.ok, true, ended.out);
+      },
+    });
+    assert.ok(placement.dropped.includes('gy-compute@broken'), `broken host should be dropped: ${JSON.stringify(placement)}`);
+    assert.deepEqual(placement.ran, ['gy-compute@healthy', 'gy-compute@healthy'], 'every shard completed on the healthy host');
+  } finally {
+    await session.close();
+  }
+
+  // 2. Broken host is now benched with a one-line reason naming the missing image.
+  const bench = await hostBench('gy-compute@broken', hostsFile);
+  assert.ok(bench, 'broken host is benched after missing-image fault');
+  assert.equal(bench.image, baseImage);
+  assert.match(bench.reason, new RegExp(baseImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.doesNotMatch(bench.reason, /\n/, 'bench reason is one line');
+
+  // 3. Subsequent placement reads the benched host as away so no step starts there.
+  const nextReadings = await readShardHosts(['gy-compute@broken', 'gy-compute@healthy'], run, 2);
+  const brokenNext = nextReadings.find(entry => entry.name === 'gy-compute@broken')!;
+  assert.equal(brokenNext.away, true, 'benched host is skipped by subsequent placement');
+  assert.match(brokenNext.reason ?? '', new RegExp(baseImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+  // 4. Status names the host and the missing image in one line.
+  const hostReadings = await readHostReadings([], { file: hostsFile, run, local: 'coordinator' });
+  const attention = benchedHostAttention(hostReadings);
+  assert.equal(attention.length, 1, 'one attention line for the benched host');
+  assert.match(attention[0]!.text, /gy-compute@broken/);
+  assert.match(attention[0]!.text, new RegExp(baseImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.doesNotMatch(attention[0]!.text, /\n/, 'status attention text is one line');
+
+  // 5. Missing-image error on a local build/test step is classified as a TrialHostFaultError, never a build/merge failure.
+  const missingOut = `Unable to find image '${baseImage}' locally\ndocker: Error response from daemon: pull access denied for mainworks-trial, repository does not exist or may require 'docker login'\n`;
+  const fault = trialContainerFault(missingOut);
+  assert.ok(fault, 'trialContainerFault recognizes missing-image / pull-denied');
+  assert.match(fault, new RegExp(baseImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+  // 6. A host without the trial base image can be checked and sent the base image via receive-image before a step starts.
+  const checkBefore = String(await run('ssh', ['gy-compute@healthy', `receive-image ${baseImage} ${baseDigest} check`], { timeoutMs: 30_000 })).trim();
+  assert.equal(checkBefore, 'need-image', 'healthy host reports need-image before base image is sent');
+  await run('sh', ['-c', `set -o pipefail 2>/dev/null; docker save '${baseImage}' | ssh gy-compute@healthy 'receive-image ${baseImage} ${baseDigest}'`], { timeoutMs: 30_000 });
+  const checkAfter = String(await run('ssh', ['gy-compute@healthy', `receive-image ${baseImage} ${baseDigest} check`], { timeoutMs: 30_000 })).trim();
+  assert.equal(checkAfter, 'have', 'healthy host reports have after base image is sent');
+
+  const trialWork = await temporaryDirectory('gy-4160-local-fault');
+  const failingRun: ChildRun = async (command, args, options) => {
+    if (command === 'npm' && (args.includes('ci') || args.includes('build'))) {
+      const error = Object.assign(new Error(missingOut), { status: 125, stdout: '', stderr: missingOut });
+      throw error;
+    }
+    return defaultChildRun(command, args, options);
+  };
+  await assert.rejects(
+    () => runTrial({
+      root,
+      base: trialWork,
+      mergeSha: sha,
+      changedFiles: ['tests/a.test.ts'],
+      files: ['tests/a.test.ts'],
+      run: failingRun,
+      secretScan: false,
+      timeoutMs: 60_000,
+    }),
+    (error: unknown) => error instanceof TrialHostFaultError && error.message.includes(baseImage),
+    'local build step failing with missing-image throws TrialHostFaultError instead of failing the build/charging an attempt',
+  );
+});
+
+test(`${proof} — image and build-cache reclaim never removes the current trial base image or warm images named by running or queued trials`, async () => {
+  const warmInUse = await temporaryDirectory('gy-4160-reclaim-in-use');
+  const currentDigest = 'f47775432f94';
+  const currentId = `sha256:${currentDigest}${'0'.repeat(52)}`;
+  const queuedWarm = `graphyard-warm:${currentDigest}-111111111111-aaaaaaaaaaaa`;
+  const runningWarm = `graphyard-warm:999999999999-222222222222-bbbbbbbbbbbb`;
+  const staleWarm = 'graphyard-warm:111111111111-333333333333-cccccccccccc';
+  const staleTrial = 'graphyard-trial:old-tag';
+  await writeFile(join(warmInUse, `${runningWarm.slice('graphyard-warm:'.length)}.${process.pid}.run1`), '');
+
+  process.env.GRAPHYARD_TRIAL_IMAGE = 'ghcr.io/cryptob1/mainworks-trial:v2026';
+  const current = trialImage();
+  const images = new Map<string, string>([
+    [current, currentId],
+    [trialContainerImage, currentId],
+    [queuedWarm, `sha256:${'a'.repeat(64)}`],
+    [runningWarm, `sha256:${'b'.repeat(64)}`],
+    [staleWarm, `sha256:${'c'.repeat(64)}`],
+    [staleTrial, `sha256:${'d'.repeat(64)}`],
+  ]);
+
+  const run: ChildRun = async (command, args) => {
+    assert.equal(command, 'docker');
+    if (args[0] === 'ps') return '';
+    if (args[0] === 'image' && args[1] === 'inspect') return images.get(args.at(-1)!) ?? '';
+    if (args[0] === 'images') {
+      const repo = args[1]!;
+      return [...images.keys()]
+        .filter(name => name.startsWith(`${repo}:`))
+        .map(name => args.at(-1)?.includes('CreatedAt') ? `2026-11-28\t${name}` : name)
+        .join('\n');
+    }
+    if (args[0] === 'image' && args[1] === 'rm') {
+      images.delete(args[2]!);
+      return '';
+    }
+    if (args[0] === 'buildx') return 'Total: 0B';
+    return '';
+  };
+
+  await reclaimJobLeftovers(run, { temporary: [], checkouts: [], verification: [], warmInUse });
+  await reclaimMainworksLeftovers(run, { temporary: [], checkouts: [], verification: [], warmInUse });
+
+  assert.ok(images.has(current), 'current trialImage() remains after reclaim');
+  assert.ok(images.has(trialContainerImage), 'mainworks-trial:local remains after reclaim even when GRAPHYARD_TRIAL_IMAGE is set');
+  assert.ok(images.has(queuedWarm), 'warm image for the current trial base image remains after reclaim');
+  assert.ok(images.has(runningWarm), 'warm image named by a running trial remains after reclaim');
+  assert.equal(images.has(staleWarm), false, 'stale warm image is still reclaimed');
+  assert.equal(images.has(staleTrial), false, 'stale trial image is still reclaimed');
+});

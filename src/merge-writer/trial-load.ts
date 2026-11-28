@@ -248,10 +248,23 @@ export function launcherLines(line: (text: string) => void): (chunk: string) => 
     for (const text of lines) { const words = launcherPattern.exec(text); if (words) line(text.slice(words[0].length)); }
   };
 }
-/** The trial-host fault a launcher gave up waiting with, from its output; null when it never did. */
+/** GY-4160: detect a missing-image or pull-denied Docker error in step output, naming the image in one line. */
+export function missingImageFault(output: string): { image: string | null; reason: string } | null {
+  const unable = /Unable to find image ['"]?([^\s'"]+)['"]? locally/i.exec(output);
+  if (unable) return { image: unable[1]!, reason: `missing image ${unable[1]!}` };
+  const noSuch = /Error(?: response from daemon)?:\s*No such image:\s*([^\s'"]+)/i.exec(output);
+  if (noSuch) return { image: noSuch[1]!, reason: `missing image ${noSuch[1]!}` };
+  const denied = /pull access denied for ([^\s,'"]+)/i.exec(output);
+  if (denied) return { image: denied[1]!, reason: `missing image ${denied[1]!} (pull access denied)` };
+  return null;
+}
+
+/** The trial-host fault a launcher gave up waiting with (or a missing-image / pull-denied Docker fault), from its output; null when it never did. */
 export const trialContainerFault = (output: string): string | null => {
   const fault = [...output.matchAll(new RegExp(`${launcherWords}(Trial-host fault: [^\\n]*)`, 'g'))].at(-1);
-  return fault ? fault[1]! : null;
+  if (fault) return fault[1]!;
+  const missing = missingImageFault(output);
+  return missing ? `Trial-host fault: ${missing.reason}` : null;
 };
 /** GY-3332: the disk-floor readings live launchers on this machine wait on now, one per start. */
 function trialFloorWaits(slots = trialSlots()): string[] {

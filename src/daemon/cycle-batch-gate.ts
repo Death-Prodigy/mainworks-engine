@@ -11,6 +11,7 @@ import { onboardingCase } from '../onboarding-time.js';
 import { baseStillFails, relandItemFor, revertMergeCommit, serveLandings, serveRangeCommits, trialAndPushRevert, type ServeRevertPorts } from '../merge-writer/serve-revert.js';
 import { gateTrialKey, trialStartOwner, trialStartWaiting } from '../merge-writer/trial-load.js';
 import { HostDroppedError, caseTestsRemoteable, localOnlyTestPattern, realFreeCores, type HostReading } from '../merge-writer/remote-shards.js';
+import { missingImageFault } from '../merge-writer/trial-load.js';
 import { heavyTrial, oweServeRevertRecord, trialShareAllowance, type MergeWriterReads } from './cycle-merge-writer.js';
 import { criterionProofs, e2eProofsOf, openFlakyItem } from '../merge-writer/executor.js';
 import type { Cycle } from './cycle.js';
@@ -249,6 +250,11 @@ async function shardedCatalog(reads: MergeWriterReads & { git: NonNullable<Merge
           dropped.add(host.name);
           reasons.push(error.message);
         }
+      }
+      // GY-4160: when every remote host dropped the shard for a missing-image / pull-denied fault, run it locally in the same gate instead of failing the gate.
+      if (reasons.length && reasons.every(reason => missingImageFault(reason) !== null)) {
+        const outcome = await survive(trialFailures(reads, commit, group, [], gateLimitMs, trusted, true));
+        return { host: 'local', cases: group.length, ms: reads.now() - started, ...outcome };
       }
       return { host: 'none', cases: group.length, ms: reads.now() - started, ...failure(`no test machine took shard ${index + 1} of ${group.length} cases: ${reasons.join('; ')}`) };
     };
