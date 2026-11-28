@@ -794,11 +794,13 @@ export function remoteShardSummary(runs: readonly RemoteShardRun[], probes?: rea
   };
 }
 
-/** GY-3476, GY-3517: one attention line for each host the latest probe reads away because its shim lacks a verb trials use, or (GY-3744) reads ready on an older helper, or (GY-3891) was migrated without sudo; it clears with the probe. */
-export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 'away' | 'update' | 'updateError' | 'older' | 'migrated' | 'login'>[]) => probes.flatMap(probe =>
+/** GY-3476, GY-3517: one attention line for each host the latest probe reads away because its shim lacks a verb trials use, or (GY-3744) reads ready on an older helper, or (GY-4150) still runs the old per-install slot pool, or (GY-3891) was migrated without sudo; it clears with the probe. */
+export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 'away' | 'update' | 'updateError' | 'older' | 'perInstallPool' | 'migrated' | 'login'>[]) => probes.flatMap(probe =>
   probe.away && probe.update ? [{ subject: `host ${probe.host}`, text: `${probe.host} takes no trial shards: its graphyard-host-shim is older than this release`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
   // GY-3896: a failed update never takes a ready host out; one line names it and the reason.
-  : !probe.away && probe.updateError ? [{ subject: `host ${probe.host}`, text: `${probe.host} keeps taking shards but did not take this release's helper: ${probe.updateError}`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
+  : !probe.away && probe.updateError ? [{ subject: `host ${probe.host}`, text: `${probe.host} keeps taking shards${probe.perInstallPool ? ' with the old per-install trial-slots pool' : ''} but did not take this release's helper: ${probe.updateError}`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
+  // GY-4150: a ready host whose helper predates run-shard:4 still counts trial slots per install instead of machine-wide; one line says so.
+  : !probe.away && probe.perInstallPool ? [{ subject: `host ${probe.host}`, text: `${probe.host} runs an older helper (per-install trial-slots pool): run ${hostAddCommand(probe.host, probe.login)} to update it`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
   // GY-3744: a ready host on another release's helper keeps taking shards; one line says how to update it.
   : !probe.away && probe.older ? [{ subject: `host ${probe.host}`, text: `${probe.host} runs an older helper: run ${hostAddCommand(probe.host, probe.login)} to update it`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
   // GY-3891: a host migrated without sudo stays ready; one low-priority line says how to replace the root-installed helper when convenient.
