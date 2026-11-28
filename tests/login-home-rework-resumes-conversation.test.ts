@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { startHeadlessWorker } from '../src/headless-session.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { startLoginHomeServer, createLoginHomeClient, ensureLoginHomeTokenFile } from '../src/login-home.js';
+import { gitRepo } from './helpers/git-repo.js';
+import { sessionBoot } from '../src/remote-session.js';
+import { startLoginHomeServer, createLoginHomeClient, ensureLoginHomeTokenFile, withBorrowedLogin } from '../src/login-home.js';
 
 for (const [kind, variable, state] of [
   ['claude', 'CLAUDE_CONFIG_DIR', 'projects/work/conversation-1.jsonl'],
@@ -83,6 +85,63 @@ if (process.argv.includes('--resume') || process.argv.includes('resume') || proc
     await client.release({ account: 'claude-a', leaseId: next.leaseId! });
   } finally {
     await loginHome.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('integration:login-home-rework-resumes-conversation — another work item retains its state without the refresh lease', async () => {
+  const home = await temporaryDirectory('login-home-concurrent-state');
+  const token = 'fixture-token';
+  const credentials = JSON.stringify({ tokens: { access_token: 'access', refresh_token: 'refresh' } });
+  await writeFile(join(home, 'auth.json'), credentials);
+  const server = await startLoginHomeServer({ host: 'host-a', token, allowedHomes: [home] });
+  const client = createLoginHomeClient({ url: server.url, host: 'host-a', token });
+  try {
+    const holder = await client.lend({ account: 'codex', home, holder: 'host-b', sessionId: 'one', conversation: 'repo:GY-1' });
+    await withBorrowedLogin(client, { account: 'codex', home, holder: 'host-c', sessionId: 'two', conversation: 'repo:GY-2' }, async ({ memoryHome, canRefresh }) => {
+      assert.equal(canRefresh, false);
+      await mkdir(join(memoryHome, 'sessions'));
+      await writeFile(join(memoryHome, 'sessions', 'two.jsonl'), 'second work context');
+      await writeFile(join(memoryHome, 'auth.json'), 'must not replace the login');
+    });
+    assert.equal(await readFile(join(home, 'auth.json'), 'utf8'), credentials);
+    await client.release({ account: 'codex', leaseId: holder.leaseId! });
+    const resumed = await client.lend({ account: 'codex', home, holder: 'host-c', sessionId: 'three', conversation: 'repo:GY-2' });
+    assert.equal(Buffer.from(resumed.conversationFiles!['sessions/two.jsonl']!, 'base64').toString(), 'second work context');
+    await client.release({ account: 'codex', leaseId: resumed.leaseId! });
+    const other = await client.lend({ account: 'codex', home, holder: 'host-b', sessionId: 'four', conversation: 'repo:GY-1' });
+    assert.deepEqual(other.conversationFiles, {}, 'one work item never reads another work item\'s conversation');
+    await client.release({ account: 'codex', leaseId: other.leaseId! });
+  } finally {
+    await server.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('integration:login-home-rework-resumes-conversation — build-machine handover returns new and unchanged conversation files', async () => {
+  const dir = await temporaryDirectory('login-home-remote-state');
+  const memory = await temporaryDirectory('login-home-remote-state', '/dev/shm');
+  const repo = await gitRepo({ label: 'login-home-remote-state', files: { 'README.md': 'fixture' } });
+  const transcript = join(memory, 'sessions', 'conversation.jsonl');
+  const unchanged = join(memory, 'sessions', 'prior.jsonl');
+  try {
+    const output = await new Promise<string>((done, reject) => {
+      const child = spawn('python3', ['-I', '-c', sessionBoot.replaceAll('/tmp/mainworks-session', join(dir, 'session')),
+        process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(transcript)}, 'new conversation')`],
+      { cwd: repo.root, env: { ...process.env, HOME: memory }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let printed = '';
+      child.stderr.on('data', data => { printed += data; });
+      child.on('error', reject);
+      child.on('close', code => code === 0 ? done(printed) : reject(new Error(printed)));
+      child.stdin.write(JSON.stringify({ files: { [unchanged]: Buffer.from('prior context').toString('base64') }, back: [], conversation: [join(memory, 'sessions')] }) + '\n');
+    });
+    const frame = output.split('\n').find(line => line.startsWith('\u001emainworks-login '));
+    assert.ok(frame, 'remote session sends its final home state');
+    const files = JSON.parse(frame.slice('\u001emainworks-login '.length));
+    assert.equal(Buffer.from(files[transcript], 'base64').toString(), 'new conversation');
+    assert.equal(Buffer.from(files[unchanged], 'base64').toString(), 'prior context', 'snapshot retains unchanged transcripts too');
+  } finally {
+    await rm(memory, { recursive: true, force: true });
     await rm(dir, { recursive: true, force: true });
   }
 });

@@ -32,7 +32,6 @@ test('integration:login-home-every-role-borrows — caretaker and planner on hos
     await mkdir(hostBRoot, { recursive: true, mode: 0o700 });
     await mkdir(worktree, { recursive: true, mode: 0o700 });
     const v1Body = JSON.stringify({ claudeAiOauth: { accessToken: 'access-v1', refreshToken: 'refresh-v1' } });
-    const v2Body = JSON.stringify({ claudeAiOauth: { accessToken: 'access-v2', refreshToken: 'refresh-v2' } });
     const credPath = join(hostAHome, '.credentials.json');
     await writeFile(credPath, v1Body, { mode: 0o600 });
 
