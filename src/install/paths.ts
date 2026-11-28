@@ -222,6 +222,12 @@ function targetFromCheckout(cwdCheckout: string, installFilter?: string): { inst
   return { install, configDir: inferredConfigDir };
 }
 
+const hasCheckoutState = (root: string): boolean =>
+  isDir(join(root, '.mainworks')) || isDir(join(root, '.graphyard'));
+
+const isConfinedSession = (env: NodeJS.ProcessEnv): boolean =>
+  Boolean(setting('CONFINEMENT', env)?.trim());
+
 export async function resolveInstallPaths(options: ResolveInstallPathsOptions = {}): Promise<InstallPaths> {
   const env = options.env ?? process.env;
   const home = options.home ?? (env.HOME?.trim() || homedir());
@@ -230,6 +236,7 @@ export async function resolveInstallPaths(options: ResolveInstallPathsOptions = 
   const homes = installConfigHomes({ home, configHome: options.configHome, env });
 
   const cwdCheckout = checkoutFromCwd(cwd);
+  const confined = Boolean((cwdCheckout && hasCheckoutState(cwdCheckout)) || isConfinedSession(env));
   let target: { install: string; configDir: string | null } | null = null;
   let checkout: string | null = null;
 
@@ -242,10 +249,10 @@ export async function resolveInstallPaths(options: ResolveInstallPathsOptions = 
         checkout = cwdCheckout;
       } else {
         const available = discoverInstalls(homes).map(entry => entry.name);
-        if (!available.length && cwdCheckout) {
+        if (!available.length && confined) {
           throw new Error(`The install record for ${options.install} is hidden from this session (checked ${homes.join(' and ')}); run mainworks paths on the host outside a confined session`);
         }
-        throw new Error(`No install named ${options.install} found under ${homes.join(' or ')}${available.length ? ` (available: ${available.join(', ')})` : ''}`);
+        throw new Error(`No install named ${options.install} found under ${homes.join(' or ')}${available.length ? ` (available: ${available.join(', ')})` : '; run mainworks up --repo OWNER/NAME'}`);
       }
     }
   } else {
@@ -272,16 +279,16 @@ export async function resolveInstallPaths(options: ResolveInstallPathsOptions = 
         target = { install: available[0]!.name, configDir: available[0]!.dir };
       } else if (available.length > 1) {
         throw new Error(`Multiple installs found (${available.map(entry => entry.name).join(', ')}); pass --install NAME`);
-      } else if (cwdCheckout) {
-        const fromCheckout = targetFromCheckout(cwdCheckout);
+      } else {
+        const fromCheckout = cwdCheckout ? targetFromCheckout(cwdCheckout) : null;
         if (fromCheckout) {
           target = fromCheckout;
           checkout = cwdCheckout;
-        } else {
+        } else if (confined) {
           throw new Error(`The install record is hidden from this session (checked ${homes.join(' and ')}); run mainworks paths on the host outside a confined session`);
+        } else {
+          throw new Error(`No install found under ${homes.join(' or ')}; run mainworks up --repo OWNER/NAME`);
         }
-      } else {
-        throw new Error(`No install found under ${homes.join(' or ')}; pass --install NAME`);
       }
     }
   }

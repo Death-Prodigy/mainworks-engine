@@ -25,8 +25,8 @@ const cleanEnv = (home: string) => ({
   XDG_CONFIG_HOME: join(home, '.config'),
 });
 
-const runPaths = (args: string[], options: { cwd: string; home: string }) =>
-  exec(process.execPath, [cli, 'paths', ...args], { cwd: options.cwd, env: cleanEnv(options.home) })
+const runPaths = (args: string[], options: { cwd: string; home: string; env?: Record<string, string> }) =>
+  exec(process.execPath, [cli, 'paths', ...args], { cwd: options.cwd, env: { ...cleanEnv(options.home), ...options.env } })
     .then(result => ({ code: 0, stdout: result.stdout, stderr: result.stderr }),
       (error: any) => ({ code: Number(error.code ?? 1), stdout: String(error.stdout ?? ''), stderr: String(error.stderr ?? '') }));
 
@@ -195,16 +195,35 @@ test('integration:paths-prints-real-install-paths — prints every real path for
     inbox: join(maskedCheckout, '.mainworks', 'master-inbox'),
   });
 
-  // 3) Inside a checkout with no master.json or units.json and a scratch HOME, `paths` says the install record is hidden rather than "No install found".
-  const bareWorktree = join(base, 'bare-worktree');
-  await mkdir(join(bareWorktree, '.git'), { recursive: true });
-  await exec('git', ['init', '-q'], { cwd: bareWorktree });
-  const hiddenResult = await runPaths([], { cwd: bareWorktree, home: scratchHome });
-  assert.notEqual(hiddenResult.code, 0, 'paths in bare checkout with scratch HOME exits non-zero');
-  assert.match(hiddenResult.stderr, /install record is hidden from this session/i, `expected hidden-session message, got: ${hiddenResult.stderr}`);
-  assert.doesNotMatch(hiddenResult.stderr, /No install found/i, `must not falsely say No install found: ${hiddenResult.stderr}`);
+  // 3) Inside an unrelated git repo (no .mainworks/.graphyard state, unconfined host) with no installs, `paths` says no install was found and to run `mainworks up --repo OWNER/NAME`.
+  const unrelatedRepo = join(base, 'unrelated-repo');
+  await mkdir(unrelatedRepo, { recursive: true });
+  await exec('git', ['init', '-q'], { cwd: unrelatedRepo });
+  const noInstallResult = await runPaths([], { cwd: unrelatedRepo, home: scratchHome });
+  assert.notEqual(noInstallResult.code, 0, 'paths in unrelated git repo with no installs exits non-zero');
+  assert.match(noInstallResult.stderr, /No install found under .*mainworks up --repo OWNER\/NAME/, `expected no-install message, got: ${noInstallResult.stderr}`);
+  assert.doesNotMatch(noInstallResult.stderr, /hidden from this session/i, `must not falsely say hidden on unconfined host: ${noInstallResult.stderr}`);
 
-  // 4) A bare install with only install.json and no unit files prints null (none) for units instead of inventing one.
+  const noNamedInstall = await runPaths(['--install', 'acme-missing'], { cwd: unrelatedRepo, home: scratchHome });
+  assert.notEqual(noNamedInstall.code, 0, 'paths --install NAME in unrelated git repo with no installs exits non-zero');
+  assert.match(noNamedInstall.stderr, /No install named acme-missing found under .*mainworks up --repo OWNER\/NAME/, `expected no-named-install message, got: ${noNamedInstall.stderr}`);
+  assert.doesNotMatch(noNamedInstall.stderr, /hidden from this session/i, `must not falsely say hidden for --install on unconfined host: ${noNamedInstall.stderr}`);
+
+  // 4) Inside a checkout holding .mainworks/.graphyard state (e.g. connection.json, no master.json/units.json) or a known confined session with a scratch HOME, `paths` says the install record is hidden.
+  const stateCheckout = join(base, 'state-checkout');
+  await mkdir(join(stateCheckout, '.graphyard'), { recursive: true });
+  await writeFile(join(stateCheckout, '.graphyard', 'connection.json'), JSON.stringify({ url: 'http://127.0.0.1:4310' }));
+  const hiddenByState = await runPaths([], { cwd: stateCheckout, home: scratchHome });
+  assert.notEqual(hiddenByState.code, 0, 'paths in checkout with .graphyard state and scratch HOME exits non-zero');
+  assert.match(hiddenByState.stderr, /install record is hidden from this session/i, `expected hidden-session message, got: ${hiddenByState.stderr}`);
+  assert.doesNotMatch(hiddenByState.stderr, /No install found/i, `must not falsely say No install found: ${hiddenByState.stderr}`);
+
+  const hiddenByEnv = await runPaths([], { cwd: unrelatedRepo, home: scratchHome, env: { GRAPHYARD_CONFINEMENT: 'master' } });
+  assert.notEqual(hiddenByEnv.code, 0, 'paths in confined session with scratch HOME exits non-zero');
+  assert.match(hiddenByEnv.stderr, /install record is hidden from this session/i, `expected hidden-session message for confined env, got: ${hiddenByEnv.stderr}`);
+  assert.doesNotMatch(hiddenByEnv.stderr, /No install found/i, `must not falsely say No install found for confined env: ${hiddenByEnv.stderr}`);
+
+  // 5) A bare install with only install.json and no unit files prints null (none) for units instead of inventing one.
   const bareInstall = 'acme-bare';
   const bareConfig = join(home, '.config', 'mainworks', bareInstall);
   await mkdir(bareConfig, { recursive: true, mode: 0o700 });
