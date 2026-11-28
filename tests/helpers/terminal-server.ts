@@ -36,11 +36,13 @@ const http = server(engine, [
   { id: 'install-a', role: 'reporter', token: 'test-install-a' },
 ]);
 loopPanesRegistry(engine).observe({ configHome: null, session: null, host: 'host-1', running: true, master: 'w1:master' });
-let item = await engine.execute(operator, 'create', null, { type: 'chore', title: 'Watch a worker', criteria: [{ id: 'AC-1', text: 'Proven', proofs: ['e2e:fixture'] }] }, randomUUID());
-item = await engine.execute(operator, 'ready', item.id, {}, randomUUID());
-item = await engine.execute(worker, 'claim', item.id, {}, randomUUID());
-await engine.execute(coordinator, 'session', item.id, { id: 'worker-1', kind: 'implementation', runtime: 'claude', host: 'host-1', workspace: 'w1', agentName: 'work-claude',
-  pane: 'w1:worker', attach: 'herdr pane attach w1:worker --workspace w1', subject: `${item.key}: Watch a worker`, state: 'running', observed: 'working', observedAt: new Date().toISOString() }, randomUUID());
+if (!(await store.list()).some(w => w.title === 'Watch a worker')) {
+  let item = await engine.execute(operator, 'create', null, { type: 'chore', title: 'Watch a worker', criteria: [{ id: 'AC-1', text: 'Proven', proofs: ['e2e:fixture'] }] }, randomUUID());
+  item = await engine.execute(operator, 'ready', item.id, {}, randomUUID());
+  item = await engine.execute(worker, 'claim', item.id, {}, randomUUID());
+  await engine.execute(coordinator, 'session', item.id, { id: 'worker-1', kind: 'implementation', runtime: 'claude', host: 'host-1', workspace: 'w1', agentName: 'work-claude',
+    pane: 'w1:worker', attach: 'herdr pane attach w1:worker --workspace w1', subject: `${item.key}: Watch a worker`, state: 'running', observed: 'working', observedAt: new Date().toISOString() }, randomUUID());
+}
 // The dashboard is served from ./dist, as an install serves it.
 process.chdir(site);
 const bridgeState = process.env.GRAPHYARD_TEST_BRIDGE_STATE;
