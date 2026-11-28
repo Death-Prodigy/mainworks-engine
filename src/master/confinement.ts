@@ -157,13 +157,13 @@ export interface CredentialMask {
 
 /** GY-3228: where a host user's personal credentials live by default, with package-manager publish tokens (GY-3248), and the cursor sign-in cursor-agent itself keeps on a host with no desktop keyring (GY-3329). Each is masked only where it exists. */
 export const hostCredentialPaths = (home = homedir()): string[] =>
-  ['.ssh', '.config/gh', '.config/cursor', '.cursor', '.git-credentials', '.netrc', '.docker/config.json', '.aws', '.config/gcloud', '.azure', '.kube', '.railway', '.config/railway',
+  ['.config/mainworks/login-home.token', '.config/graphyard/login-home.token', '.ssh', '.config/gh', '.config/cursor', '.cursor', '.git-credentials', '.netrc', '.docker/config.json', '.aws', '.config/gcloud', '.azure', '.kube', '.railway', '.config/railway',
     '.npmrc', '.yarnrc', '.yarnrc.yml', '.pypirc', '.gem/credentials', '.cargo/credentials', '.cargo/credentials.toml'].map(path => join(home, path));
 type MaskConfig = { cliPath?: string; credentialFile?: string; confinement?: { maskPaths?: readonly string[] }; environments?: readonly { home: string }[]; run?: { mergeWriter?: { deployKeyFile?: string; tokenFile?: string } }; upstream?: { url?: string; credentialFile?: string }; loginHome?: { tokenFile?: string } };
 /** The personal credentials, the install's declared extras, and every configured agent account home that is not the session's own. */
 const hostPathsFor = (config: MaskConfig, runtimeHomes: readonly string[] = []) => {
   const own = runtimeHomes.map(home => canonicalPath(home));
-  return [...hostCredentialPaths(), ...(config.confinement?.maskPaths ?? []),
+  return [...hostCredentialPaths(), ...[config.loginHome?.tokenFile, setting('LOGIN_HOME_TOKEN_FILE')].flatMap(file => file ? [resolve(file)] : []), ...(config.confinement?.maskPaths ?? []),
     ...(config.environments ?? []).map(environment => environment.home).filter(home => !own.some(kept => kept === canonicalPath(home) || withinCheckout(canonicalPath(home), kept))),
   ].filter(isAbsolute);
 };
@@ -183,7 +183,7 @@ export function credentialMaskFor(
   const operatorHome = configHome(home);
   return {
     configHome: operatorHome,
-    extraPaths: [...recorded(config.credentialFile), ...recorded(config.run?.mergeWriter?.deployKeyFile), ...recorded(config.run?.mergeWriter?.tokenFile), ...recorded(config.upstream?.credentialFile), ...recorded(config.loginHome?.tokenFile), ...(config.confinement?.maskPaths ?? []).flatMap(path => recorded(path))],
+    extraPaths: [...recorded(config.credentialFile), ...recorded(config.run?.mergeWriter?.deployKeyFile), ...recorded(config.run?.mergeWriter?.tokenFile), ...recorded(config.upstream?.credentialFile), ...(config.confinement?.maskPaths ?? []).flatMap(path => recorded(path))],
     own: [own.credentialFile ?? null, ...(own.runtimeHomes ?? [])].filter((path): path is string => !!path && isAbsolute(path)),
     cli: keptCli(config, operatorHome),
     hostPaths: hostPathsFor(config, own.runtimeHomes),
