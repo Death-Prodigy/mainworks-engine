@@ -44,7 +44,7 @@ Mainworks is the part around the agent:
 3. **Review** — a different agent reads the diff and runs the proof for each requirement.
 4. **Merge trial** — the change is tested on top of the latest main.
 5. **Deploy** — each verified main runs `delivery.deploy.uat`, the UAT cases, then `delivery.deploy.production`.
-   Variables live in `~/.config/graphyard/<install>/deploy.env` (mode 0600).
+   Variables live in `~/.config/mainworks/<install>/deploy.env` (mode 0600).
 6. **Watch** — a release that fails its check is rolled back and the change reopened.
 
 ## Try it
