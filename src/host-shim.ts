@@ -524,7 +524,7 @@ elif verb == 'prepare-run':
     subprocess.check_call(['git', '-C', checkout, '-c', 'advice.detachedHead=false', 'checkout', '-q', '--detach', args[1]])
     parts = args[2].split(':', 1)[1].split('-')
     if args[2].startswith('graphyard-warm:') and len(parts) > 1 and parts[1] != 'none' and not os.path.lexists(os.path.join(checkout, 'node_modules')):
-        os.symlink('/deps/node_modules', os.path.join(checkout, 'node_modules'))
+        os.symlink('/home/node/deps/node_modules', os.path.join(checkout, 'node_modules'))
     with open(os.path.join(run, 'image'), 'w') as file:
         file.write(args[2])
     # Container GID 0 maps to the host user's group under rootless Docker. Only this
@@ -709,6 +709,7 @@ else:
         prelude = (
             'umask 0002; '
             'warm="\${GRAPHYARD_WARM_DIR:-/warm}"; '
+            'if [ ! -e node_modules ] && [ -d /deps/node_modules ]; then ln -sfn /deps/node_modules node_modules; fi; '
             'if [ -d "$warm/compile-cache" ] && [ -z "\${NODE_COMPILE_CACHE:-}" ]; then export NODE_COMPILE_CACHE="$warm/compile-cache"; fi; '
             'if [ -f "$warm/commit" ] && [ -f "$warm/dist/cli.mjs" ]; then '
             '  mkdir -p dist; exec 9>dist/.warm-lock; flock 9; '

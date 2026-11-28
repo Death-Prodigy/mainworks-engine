@@ -297,8 +297,10 @@ export interface RemoteShardEnd { ok: boolean; out: string; status: number | nul
 
 /** The name of this checkout's mirror on a host (~/.graphyard/mirrors/NAME.git): one per checkout this install trials from. */
 export const mirrorName = (root: string) => `${createHash('sha1').update(root).digest('hex').slice(0, 8)}-${basename(root).replace(/[^A-Za-z0-9._-]/g, '-')}`.slice(0, 100);
-/** GY-3627: where the warm image stores its filled Node compile cache. */
-const warmCompileCacheDirectory = '/warm/compile-cache';
+/** GY-3627 / GY-4164: warm image directories under /home/node (owned by uid 1000 in every node-based trial image). */
+const warmDepsDirectory = '/home/node/deps';
+const warmDirectory = '/home/node/warm';
+const warmCompileCacheDirectory = `${warmDirectory}/compile-cache`;
 /** GY-3914: warm-image builds run dependency installation and build steps unprivileged with all capabilities dropped. */
 const warmBuildDockerFlags = () => {
   const cpus = allowedCpus();
@@ -308,7 +310,7 @@ const warmBuildDockerFlags = () => {
 const warmDatabaseChecks = [
   { command: 'postgres --version', script: '"$bin/postgres" --version' },
   { command: 'postgres start-and-stop', script: 'd=$(mktemp -d) && "$bin/initdb" -D "$d/data" -U check --auth=trust --no-sync >/dev/null && "$bin/pg_ctl" -D "$d/data" -o "-c listen_addresses= -k $d" -w -t 60 start >/dev/null && "$bin/pg_ctl" -D "$d/data" -w stop >/dev/null' },
-].map(check => ({ ...check, script: `bin=; for d in /deps/node_modules/@embedded-postgres/*/native/bin; do if [ -x "$d/postgres" ]; then bin=$d; fi; done; [ -n "$bin" ] || exit 0; ${check.script}` }));
+].map(check => ({ ...check, script: `bin=; for d in ${warmDepsDirectory}/node_modules/@embedded-postgres/*/native/bin /deps/node_modules/@embedded-postgres/*/native/bin; do if [ -x "$d/postgres" ]; then bin=$d; fi; done; [ -n "$bin" ] || exit 0; ${check.script}` }));
 
 /** GY-4139: BuildKit's containerd GC can drop a commit lease mid-diff; retry once under the host image lock. */
 const isWarmCommitLeaseError = (error: unknown) => {
@@ -415,10 +417,10 @@ async function ensureWarmImageV1(input: { root: string; sha: string; image: stri
   const build = withHostLock(imageLock, async (): Promise<string> => {
     if (await local('docker', ['image', 'inspect', '--format', '{{.Id}}', tag]).then(() => true, () => false)) return tag;
     if (lock === null) { await local('docker', ['tag', input.image, tag]); return tag; }
-    const name = `graphyard-warm-${randomUUID().slice(0, 8)}`, install = 'mkdir -p /deps && cd /deps && tar -xf - && HOME=/tmp npm ci --ignore-scripts --no-audit --no-fund >/dev/null && ' + linkNativeLibraries;
+    const name = `graphyard-warm-${randomUUID().slice(0, 8)}`, install = `mkdir -p ${warmDepsDirectory} && cd ${warmDepsDirectory} && tar -xf - && HOME=/tmp npm ci --ignore-scripts --no-audit --no-fund >/dev/null && ${linkNativeLibraries} && ([ -w /deps ] && ln -sfn ${warmDepsDirectory}/node_modules /deps/node_modules || true)`;
     try {
       await local('sh', ['-c', `set -o pipefail 2>/dev/null; git -C ${shellQuote(input.root)} archive ${shellQuote(input.sha)} package.json package-lock.json | docker run -i --name ${name} ${warmBuildDockerFlags()} --entrypoint /bin/sh ${shellQuote(input.image)} -c ${shellQuote(install)}`]);
-      await commitCheckedWarmImage(local, name, tag);
+      await commitCheckedWarmImage(local, name, tag, ['--change', `ENV GRAPHYARD_DEPS_DIR=${warmDepsDirectory}`]);
     } finally { await local('docker', ['rm', '-f', name]).catch(() => {}); }
     return tag;
   }, { holder: 'a warm test image build' });
@@ -454,15 +456,19 @@ export async function ensureWarmImage(input: { root: string; commit: string; ima
     const script = [
       'set -e',
       'export HOME=/tmp',
-      'mkdir -p /deps /warm/build /warm/dist /warm/compile-cache',
-      'cd /warm/build && tar -xf -',
-      `if [ -f package-lock.json ]; then cp package.json package-lock.json /deps/ && (cd /deps && npm ci --ignore-scripts --no-audit --no-fund >/dev/null && ${linkNativeLibraries}) && ln -s /deps/node_modules /warm/build/node_modules && ln -s /deps/node_modules /warm/node_modules; fi`,
-      `if [ -f bin/built-entry.mjs ] && [ -d node_modules ]; then node bin/built-entry.mjs && mv dist/cli.mjs /warm/dist/cli.mjs && mv dist/server.mjs /warm/dist/server.mjs && ln -s /warm/dist/cli.mjs dist/cli.mjs && ln -s /warm/dist/server.mjs dist/server.mjs && printf '%s\\n' ${shellQuote(input.commit)} > /warm/commit && chmod -R a+rX /warm && chmod 777 /warm/compile-cache && NODE_COMPILE_CACHE=/warm/compile-cache node bin/graphyard.mjs --help >/dev/null; fi`,
-      'rm -rf /warm/build',
+      `mkdir -p ${warmDepsDirectory} ${warmDirectory}/build ${warmDirectory}/dist ${warmCompileCacheDirectory}`,
+      `cd ${warmDirectory}/build && tar -xf -`,
+      `if [ -f package-lock.json ]; then cp package.json package-lock.json ${warmDepsDirectory}/ && (cd ${warmDepsDirectory} && npm ci --ignore-scripts --no-audit --no-fund >/dev/null && ${linkNativeLibraries}) && ln -s ${warmDepsDirectory}/node_modules ${warmDirectory}/build/node_modules && ln -s ${warmDepsDirectory}/node_modules ${warmDirectory}/node_modules && ([ -w /deps ] && ln -sfn ${warmDepsDirectory}/node_modules /deps/node_modules || true); fi`,
+      `if [ -f bin/built-entry.mjs ] && [ -d node_modules ]; then node bin/built-entry.mjs && mv dist/cli.mjs ${warmDirectory}/dist/cli.mjs && mv dist/server.mjs ${warmDirectory}/dist/server.mjs && ln -s ${warmDirectory}/dist/cli.mjs dist/cli.mjs && ln -s ${warmDirectory}/dist/server.mjs dist/server.mjs && printf '%s\\n' ${shellQuote(input.commit)} > ${warmDirectory}/commit && chmod -R a+rX ${warmDirectory} && chmod 777 ${warmCompileCacheDirectory} && NODE_COMPILE_CACHE=${warmCompileCacheDirectory} node bin/graphyard.mjs --help >/dev/null; fi`,
+      `rm -rf ${warmDirectory}/build`,
     ].join(' && ');
     try {
       await local('sh', ['-c', `set -o pipefail 2>/dev/null; git -C ${shellQuote(input.root)} archive ${shellQuote(input.commit)} | docker run -i --name ${name} ${warmBuildDockerFlags()} --entrypoint /bin/sh ${shellQuote(input.image)} -c ${shellQuote(script)}`]);
-      await commitCheckedWarmImage(local, name, tag, ['--change', `ENV NODE_COMPILE_CACHE=${warmCompileCacheDirectory}`]);
+      await commitCheckedWarmImage(local, name, tag, [
+        '--change', `ENV GRAPHYARD_WARM_DIR=${warmDirectory}`,
+        '--change', `ENV GRAPHYARD_DEPS_DIR=${warmDepsDirectory}`,
+        '--change', `ENV NODE_COMPILE_CACHE=${warmCompileCacheDirectory}`,
+      ]);
     } finally { await local('docker', ['rm', '-f', name]).catch(() => {}); }
     await pruneWarmImageFamily(tag, local);
     return { tag, built: true };
@@ -894,7 +900,7 @@ export function zeroRemoteShareAttention(
 }
 
 /** GY-3907: where a catalog image holds Mainworks' own E2E runner, its sources and modules, as a local catalog run mounts them at /mainworks-harness. */
-const catalogHarness = '${GRAPHYARD_WARM_DIR:-/warm}/harness';
+const catalogHarness = `\${GRAPHYARD_WARM_DIR:-${warmDirectory}}/harness`;
 
 /**
  * GY-3907: the image a remote catalog shard runs: a warm image (the project's locked packages in /deps)
@@ -917,8 +923,8 @@ async function catalogImage(input: { root: string; commit: string; baseTip?: str
     if (await local('docker', ['image', 'inspect', '--format', '{{.Id}}', tag]).then(() => true, () => false)) return tag;
     const name = `mainworks-catalog-${randomUUID().slice(0, 8)}`, files = ['src', 'bin', 'scripts/e2e-shard.mjs', 'package.json'];
     try {
-      await local('sh', ['-c', `set -o pipefail 2>/dev/null; tar -cf - -C ${shellQuote(source)} ${files.join(' ')} -C ${shellQuote(dirname(harnessModules))} ${shellQuote(basename(harnessModules))} | docker run -i --name ${name} ${warmBuildDockerFlags()} --entrypoint /bin/sh ${shellQuote(warm)} -c ${shellQuote('mkdir -p /warm/harness && tar -xf - -C /warm/harness && chmod -R a+rX /warm/harness')}`]);
-      await commitWarmContainer(local, [name, tag]);
+      await local('sh', ['-c', `set -o pipefail 2>/dev/null; tar -cf - -C ${shellQuote(source)} ${files.join(' ')} -C ${shellQuote(dirname(harnessModules))} ${shellQuote(basename(harnessModules))} | docker run -i --name ${name} ${warmBuildDockerFlags()} --entrypoint /bin/sh ${shellQuote(warm)} -c ${shellQuote(`mkdir -p ${warmDirectory}/harness && tar -xf - -C ${warmDirectory}/harness && chmod -R a+rX ${warmDirectory}/harness`)}`]);
+      await commitWarmContainer(local, ['--change', `ENV GRAPHYARD_WARM_DIR=${warmDirectory}`, name, tag]);
     } finally { await local('docker', ['rm', '-f', name]).catch(() => {}); }
     await pruneWarmImageFamily(tag, local);
     return tag;
