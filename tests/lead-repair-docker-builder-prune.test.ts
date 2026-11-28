@@ -187,6 +187,8 @@ test('e2e:lead-repair-docker-builder-prune — AC-1 & AC-2: operator-agent only,
       const beforeCliFingerprint = faultFingerprintFor('deploy-restart', beforeFault, commit);
       const afterCliFingerprint = faultFingerprintFor('deploy-restart', afterFault, commit);
       assert.ok(beforeCliFingerprint && afterCliFingerprint && beforeCliFingerprint !== afterCliFingerprint, 'distinct long faults must produce distinct fingerprints');
+      const prefixChangedFingerprint = faultFingerprintFor('deploy-restart', `prefix-changed ${beforeFault}`, commit);
+      assert.notEqual(prefixChangedFingerprint, beforeCliFingerprint, 'long faults differing only before the last 1000 chars must produce distinct fingerprints');
 
       const queuedFail = await api(baseUrl, 'lead/repair', leadOpToken, {
         kind: 'docker-builder-prune', step: 'deploy-restart', reason: 'Try pruning build cache for deploy restart',

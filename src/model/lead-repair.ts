@@ -1,5 +1,4 @@
 // Concern: GY-4152 — typed host repairs the Lead may queue for the loop (fixed list of kinds, no arbitrary shell arguments).
-import { createHash } from 'node:crypto';
 
 /** The fixed list of repair kinds the Lead may request. */
 export const repairKinds = ['docker-builder-prune'] as const;
@@ -53,12 +52,24 @@ export function outputTail(text: string, maxChars = 1500): string {
   return trimmed.length <= maxChars ? trimmed : trimmed.slice(-maxChars);
 }
 
+/** Pure 128-bit digest of the full string (keeps src/model/ free of Node runtime imports). */
+function digest128(text: string): string {
+  const mask = 0xffff_ffff_ffff_ffffn;
+  let h1 = 0xcbf29ce484222325n;
+  let h2 = 0x84222325cbf29ce4n;
+  for (let i = 0; i < text.length; i++) {
+    const code = BigInt(text.charCodeAt(i));
+    h1 = ((h1 ^ code) * 0x100000001b3n) & mask;
+    h2 = ((h2 ^ (code + BigInt(i))) * 0x100000001b3n) & mask;
+  }
+  return h1.toString(16).padStart(16, '0') + h2.toString(16).padStart(16, '0');
+}
+
 /** Normalize a fault's full text into a stable fingerprint so unchanged faults match across CLI and loop regardless of length. */
 export function faultFingerprintFor(step: RepairStep, detail: string | null | undefined, subject?: string | null): string | null {
   const normalized = (detail ?? '').trim().replace(/\s+/g, ' ');
   if (!normalized) return null;
-  const digest = createHash('sha256').update(normalized).digest('hex').slice(0, 32);
-  return `${step}:${subject ?? ''}:${digest}`;
+  return `${step}:${subject ?? ''}:${digest128(normalized)}`;
 }
 
 export interface QueuedLeadRepair {
