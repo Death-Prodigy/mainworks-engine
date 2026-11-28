@@ -409,6 +409,7 @@ tr.spent-summary td{padding:6px var(--space-4)}tr.spent-summary button{all:unset
 .lead-kind{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--text-3)}
 .lead-card.approval .lead-kind{color:var(--needs-you)}
 .lead-card h3{margin:0;font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.repair-output{margin:6px 0 0;padding:8px;border-radius:6px;background:var(--bg);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow-y:auto}
 .lead-what{margin:0;font-size:14px;overflow-wrap:anywhere}
 .lead-why{margin:0;font-size:var(--type-small);color:var(--text-2);overflow-wrap:anywhere}
 .lead-actions{display:flex;flex-wrap:wrap;gap:8px}

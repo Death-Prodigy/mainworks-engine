@@ -59,6 +59,7 @@ import { deliveryAlertStep } from './delivery-alerts.js';
 import { recordStallAlarm, stallAlarm } from './stall-alarm.js';
 import { plannerStep } from './planner.js';
 import { controlPlaneStep } from './control-plane.js';
+import { leadRepairStep } from './lead-repair.js';
 import { reworkWorktreePath } from '../cli/workspace-worktree.js';
 
 /** How many session launches the launcher runs at once when master.json sets no `run.launchConcurrency` (GY-616). */
@@ -287,6 +288,8 @@ export async function runCycle(config: MasterConfig, state: DaemonState, effects
     if (!config.forPerson) await yardAlertStep(cycle);
     // GY-3529: newly served items and a failed release candidate, each announced once.
     if (!config.forPerson) await deliveryAlertStep(cycle);
+    // GY-4152: queued typed Lead host repairs (prune under host image lock, rerun step, clear or escalate).
+    if (!config.forPerson) await leadRepairStep(cycle);
     // GY-3199, GY-3233: the control plane's own faults — a stuck upgrade, a stalled step — reported upstream once, and the daily staleness line.
     if (!config.forPerson) await controlPlaneStep(cycle, stalled);
     if (!config.forPerson) await leftoversStep(state, clock, effects.leftoverDisk, log);
