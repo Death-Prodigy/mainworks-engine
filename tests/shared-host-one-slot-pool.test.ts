@@ -32,7 +32,7 @@ before(async () => {
   hosts = await shardHosts('gy-4150-hosts', ['box'], { [warmImage]: `sha256:${'4150'.repeat(16)}` });
   // Cap the host fixture at 2 trial containers so two installs holding 1 each fill the shared pool.
   const cappedShim = fixtureShim(hostShimScript, hosts.root)
-    .replace(`cap = max(2, max(${minimumTrialContainers}, cores // 2))`, 'cap = 2');
+    .replace(`cap = held_share['totals']['containers'] if held_share else max(2, max(${minimumTrialContainers}, cores // 2))`, 'cap = 2');
   assert.ok(cappedShim.includes('cap = 2'), 'fixture shim must have cap = 2');
   await writeFile(hosts.shim, cappedShim);
 

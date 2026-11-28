@@ -395,16 +395,21 @@ def load_compose_config(run_dir, project_name, file_path):
     return base, config
 if verb in ('receive-pack', 'prepare-run'):
     mirror = os.path.join(mirrors, args[0] + '.git')
-    if not os.path.isdir(mirror):
+    if not os.path.isfile(os.path.join(mirror, 'HEAD')):
         os.makedirs(mirrors, exist_ok=True)
-        subprocess.check_call(['git', 'init', '-q', '--bare', mirror])
+        with open(mirror + '.lock', 'a') as init_lock:
+            fcntl.flock(init_lock, fcntl.LOCK_EX)
+            if not os.path.isfile(os.path.join(mirror, 'HEAD')):
+                subprocess.check_call(['git', 'init', '-q', '--bare', mirror])
     def has_commit(sha):
         return quiet('git', '--git-dir=' + mirror, 'cat-file', '-e', sha + '^{commit}')
 if verb == 'receive-pack':
     subprocess.check_call(['git', '--git-dir=' + mirror, 'index-pack', '--stdin'], stdout=subprocess.DEVNULL)
     if not has_commit(args[1]):
         sys.exit('graphyard-host-shim: the pack does not hold ' + args[1])
-    subprocess.check_call(['git', '--git-dir=' + mirror, 'update-ref', 'refs/graphyard/last', args[1]])
+    with open(mirror + '.lock', 'a') as ref_lock:
+        fcntl.flock(ref_lock, fcntl.LOCK_EX)
+        subprocess.check_call(['git', '--git-dir=' + mirror, 'update-ref', 'refs/graphyard/last', args[1]])
     quiet('git', '--git-dir=' + mirror, 'gc', '--auto', '-q')
 elif verb == 'receive-image' and check_image_receive:
     run_dir = os.path.join(runs, args[0])
