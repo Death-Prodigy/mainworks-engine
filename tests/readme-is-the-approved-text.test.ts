@@ -45,11 +45,12 @@ Mainworks is the part around the agent:
 
 ## How it works
 
-1. **Goal** — you write what you want and why. A lead agent turns it into requirements that can be checked.
+1. **Goal** — you write what you want and why. A lead agent turns it into checkable requirements.
 2. **Build** — a coding agent writes the change and its tests in a sandbox.
 3. **Review** — a different agent reads the diff and runs the proof for each requirement.
 4. **Merge trial** — the change is tested on top of the latest main.
-5. **Deploy** — main ships itself to your server.
+5. **Deploy** — each verified main runs \`delivery.deploy.uat\`, the UAT cases, then \`delivery.deploy.production\`.
+   Variables live in \`~/.config/graphyard/<install>/deploy.env\` (mode 0600).
 6. **Watch** — a release that fails its check is rolled back and the change reopened.
 
 ## Try it
@@ -64,7 +65,7 @@ node bin/mainworks.mjs up --repo OWNER/NAME
 
 \`up\` prints a link. Open it, connect an agent account, and type your first goal.
 
-Something missing on your machine? \`mainworks doctor\` names it and the command that fixes it. The full list is in the [setup guide](docs/setup.md).
+\`mainworks doctor\` names anything missing and its fix. The full list is in the [setup guide](docs/setup.md).
 
 ## How fast is it?
 
