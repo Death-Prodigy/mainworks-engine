@@ -111,13 +111,47 @@ export function parseCase(file: string, source: string): E2eCase {
   return parsed.data;
 }
 
+const stepListSchema = z.array(step).min(1);
+
+/** Validate one step file under `<case>.d/` (a single step object or a non-empty array of steps). */
+function parseStepFile(file: string, source: string): E2eStep[] {
+  let raw: unknown;
+  try { raw = JSON.parse(source); } catch (error) { throw new Error(`${file}: (step): not valid JSON: ${(error as Error).message}`); }
+  const parsed = Array.isArray(raw) ? stepListSchema.safeParse(raw) : step.safeParse(raw);
+  if (!parsed.success) throw new Error(parsed.error.issues.map(issue => `${file}: ${fieldOf(issue.path)}: ${issue.message}`).join('\n'));
+  const steps = Array.isArray(parsed.data) ? parsed.data : [parsed.data];
+  steps.forEach((s, index) => {
+    if (JSON.stringify(s).length > 2000) throw new Error(`${file}: ${Array.isArray(raw) ? index : '(step)'}: a step is at most 2000 characters of JSON`);
+  });
+  return steps;
+}
+
+/** Load one case file and append any step files from its `<case>.d/` directory in name order (GY-4138). */
+export async function loadCase(root: string, file: string): Promise<CaseFile> {
+  const definition = parseCase(file, await readFile(join(root, file), 'utf8'));
+  const dir = file.replace(/\.json$/, '.d');
+  let names: string[];
+  try { names = (await readdir(join(root, dir))).filter(name => name.endsWith('.json')).sort(); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { file, definition };
+    throw error;
+  }
+  if (!names.length) return { file, definition };
+  const extra: E2eStep[] = [];
+  for (const name of names) {
+    const stepFile = `${dir}/${name}`;
+    extra.push(...parseStepFile(stepFile, await readFile(join(root, stepFile), 'utf8')));
+  }
+  return { file, definition: { ...definition, steps: [...definition.steps, ...extra] } };
+}
+
 /** Every case file under `directory` (relative to `root`), sorted by id: the valid ones, and each malformed file with why. */
 async function inspectCases(root: string, directory = caseDirectory) {
   const names = (await readdir(join(root, directory))).filter(name => name.endsWith('.json')).sort();
   const invalid: { id: string; file: string; error: string }[] = []; const cases: CaseFile[] = [];
   for (const name of names) {
     const file = `${directory}/${name}`;
-    try { cases.push({ file, definition: parseCase(file, await readFile(join(root, file), 'utf8')) }); } catch (error) { invalid.push({ id: basename(name, '.json'), file, error: (error as Error).message }); }
+    try { cases.push(await loadCase(root, file)); } catch (error) { invalid.push({ id: basename(name, '.json'), file, error: (error as Error).message }); }
   }
   return { cases, invalid };
 }
