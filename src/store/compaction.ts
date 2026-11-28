@@ -115,8 +115,11 @@ const batchLookupNextSql = `SELECT seq, work_id, created_at::text AS created_at_
   ORDER BY created_at LIMIT $5`;
 
 // Per-batch candidate evaluation operating strictly on the batch's primary keys ($1::bigint[]).
-const batchItems = `WITH items AS MATERIALIZED (SELECT w.work_id, (SELECT x.payload->'work'->'delivery'->>'authorizationRevision' FROM events x
-      WHERE x.work_id = w.work_id AND ${DELIVERY_EVENT_PREDICATE} ORDER BY x.seq LIMIT 1) AS cited
+const batchItems = `WITH items AS MATERIALIZED (SELECT w.work_id,
+    (SELECT x.payload->'work'->'delivery'->>'authorizationRevision' FROM events x
+      WHERE x.work_id = w.work_id AND ${DELIVERY_EVENT_PREDICATE} ORDER BY x.seq LIMIT 1) AS cited,
+    (SELECT n.seq FROM events n
+      WHERE n.work_id = w.work_id AND (n.payload ? 'work' OR n.payload ? 'delta') ORDER BY n.seq DESC LIMIT 1) AS newest
     FROM (SELECT DISTINCT work_id FROM events WHERE seq = ANY($1::bigint[]) AND work_id IS NOT NULL) w JOIN work_index i ON i.id = w.work_id
     WHERE NOT COALESCE(i.pr_state = 'merged' AND i.stage IS DISTINCT FROM 'done', false))`;
 
@@ -125,7 +128,7 @@ const batchLooseSql = `${batchItems}
   SELECT e.seq FROM events e JOIN items c ON c.work_id = e.work_id
   WHERE e.seq = ANY($1::bigint[]) AND NOT (e.payload ? 'work')
     AND c.cited IS DISTINCT FROM (e.payload->'delta'->>'revision')
-    AND EXISTS (SELECT 1 FROM events n WHERE n.work_id = e.work_id AND n.seq > e.seq AND (n.payload ? 'work' OR n.payload ? 'delta'))
+    AND e.seq < c.newest
   UNION ALL
   SELECT seq FROM events WHERE seq = ANY($1::bigint[]) AND work_id IS NULL`;
 
@@ -138,7 +141,7 @@ const batchWholeSql = `${batchItems}
     AND c.cited IS DISTINCT FROM (e.payload->'work'->>'revision')
     AND prev.stage IS NOT DISTINCT FROM e.payload->'work'->'stage'
     AND prev.delivery IS NOT DISTINCT FROM e.payload->'work'->'delivery'
-    AND EXISTS (SELECT 1 FROM events n WHERE n.work_id = e.work_id AND n.seq > e.seq AND (n.payload ? 'work' OR n.payload ? 'delta'))
+    AND e.seq < c.newest
     AND NOT EXISTS (SELECT 1 FROM events x WHERE x.seq = e.seq AND ${DELIVERY_EVENT_PREDICATE})
   ORDER BY e.seq`;
 
@@ -156,42 +159,70 @@ export function compactionLine(run: CompactionRun | null, now = Date.now()) {
   return `Compaction ran ${Math.floor((now - Date.parse(run.at)) / 60_000)} min ago: removed ${run.rows} rows, ${size(run.bytes)}${kinds.length ? ` (${kinds.join(', ')})` : ''}`;
 }
 
+type DependentDelta = { work_id: string; base_seq: string; seq: string; payload: Record<string, unknown>; doc: Work | null };
+
 /**
- * Move any surviving deltas referencing `wholeSeq` forward before `wholeSeq` is deleted:
- * promotes the earliest surviving delta to a whole save and re-bases any later deltas onto it.
- * Caller must hold a row lock on `work_items(workId)` so no concurrent save can extend `wholeSeq`.
+ * Move any surviving deltas referencing `wholeRows` forward before those whole saves are deleted:
+ * one batched lookup scans each locked item's events at most once (skipping whole rows via
+ * `stage IS NULL`), then for each base with dependents promotes the earliest surviving delta to a
+ * whole save and re-bases any later deltas onto it.
+ * Caller must hold row locks on `work_items` for every `work_id` in `wholeRows`.
  */
-async function moveBaseForward(db: pg.PoolClient, workId: string, wholeSeq: string): Promise<boolean> {
+async function moveBasesForward(db: pg.PoolClient, wholeRows: { seq: string; work_id: string }[]): Promise<string[]> {
+  if (!wholeRows.length) return [];
+  const workIds = wholeRows.map(w => w.work_id);
+  const wholeSeqs = wholeRows.map(w => w.seq);
   const dependents = (await db.query(
-    `SELECT seq, payload, graphyard_event_work(work_id, payload) AS doc FROM events
-     WHERE work_id = $1 AND seq > $2 AND payload ? 'delta' AND payload->'delta'->>'base' = $3 ORDER BY seq`,
-    [workId, wholeSeq, wholeSeq],
-  )).rows as { seq: string; payload: Record<string, unknown>; doc: Work | null }[];
-  if (!dependents.length) return true;
-  const first = dependents[0];
-  if (!first.doc) return false;
-  const firstDocJson = JSON.stringify(first.doc);
-  await db.query(
-    `UPDATE events SET payload = (payload - 'delta' - 'stage') || jsonb_build_object('work', $2::jsonb), stage = $2::jsonb->>'stage' WHERE seq = $1`,
-    [first.seq, firstDocJson],
-  );
-  for (const dep of dependents.slice(1)) {
-    if (!dep.doc) return false;
-    const { delta: _old, ...rest } = dep.payload;
-    const nextPayload = {
-      ...rest,
-      delta: {
-        base: Number(first.seq),
-        revision: dep.doc.revision,
-        updatedAt: dep.doc.updatedAt,
-        lease: dep.doc.lease ?? null,
-        submission: dep.doc.submission ?? null,
-        ops: workDiff(first.doc, dep.doc),
-      },
-    };
-    await db.query('UPDATE events SET payload = $2::jsonb WHERE seq = $1', [dep.seq, JSON.stringify(nextPayload)]);
+    `SELECT e.work_id, e.payload->'delta'->>'base' AS base_seq, e.seq, e.payload, graphyard_event_work(e.work_id, e.payload) AS doc
+     FROM events e
+     JOIN (
+       SELECT work_id, min(seq) AS min_seq
+       FROM unnest($1::uuid[], $2::bigint[]) AS w(work_id, seq)
+       GROUP BY work_id
+     ) lo ON lo.work_id = e.work_id AND e.seq > lo.min_seq
+     WHERE e.stage IS NULL
+       AND e.payload ? 'delta'
+       AND e.payload->'delta'->>'base' = ANY($3::text[])
+     ORDER BY e.work_id, e.seq`,
+    [workIds, wholeSeqs, wholeSeqs],
+  )).rows as DependentDelta[];
+
+  const byBase = new Map<string, DependentDelta[]>();
+  for (const dep of dependents) {
+    const list = byBase.get(dep.base_seq);
+    if (list) list.push(dep);
+    else byBase.set(dep.base_seq, [dep]);
   }
-  return true;
+
+  const deletable: string[] = [];
+  for (const w of wholeRows) {
+    const deps = byBase.get(w.seq);
+    if (!deps?.length) { deletable.push(w.seq); continue; }
+    const first = deps[0];
+    if (!first.doc || deps.some(d => !d.doc)) continue;
+    const firstDocJson = JSON.stringify(first.doc);
+    await db.query(
+      `UPDATE events SET payload = (payload - 'delta' - 'stage') || jsonb_build_object('work', $2::jsonb), stage = $2::jsonb->>'stage' WHERE seq = $1`,
+      [first.seq, firstDocJson],
+    );
+    for (const dep of deps.slice(1)) {
+      const { delta: _old, ...rest } = dep.payload;
+      const nextPayload = {
+        ...rest,
+        delta: {
+          base: Number(first.seq),
+          revision: dep.doc!.revision,
+          updatedAt: dep.doc!.updatedAt,
+          lease: dep.doc!.lease ?? null,
+          submission: dep.doc!.submission ?? null,
+          ops: workDiff(first.doc, dep.doc!),
+        },
+      };
+      await db.query('UPDATE events SET payload = $2::jsonb WHERE seq = $1', [dep.seq, JSON.stringify(nextPayload)]);
+    }
+    deletable.push(w.seq);
+  }
+  return deletable;
 }
 
 /**
@@ -285,11 +316,8 @@ export async function compactLedger(
             const locked = new Set(
               (await db.query('SELECT id FROM work_items WHERE id = ANY($1::uuid[]) FOR UPDATE SKIP LOCKED', [workIds])).rows.map(r => r.id as string),
             );
-            const deletableWhole: string[] = [];
-            for (const w of wholeRows) {
-              if (!locked.has(w.work_id)) continue;
-              if (await moveBaseForward(db, w.work_id, w.seq)) deletableWhole.push(w.seq);
-            }
+            const lockedWhole = wholeRows.filter(w => locked.has(w.work_id));
+            const deletableWhole = await moveBasesForward(db, lockedWhole);
             if (deletableWhole.length) {
               rows.push(...(await db.query(
                 'DELETE FROM events WHERE seq = ANY($1::bigint[]) RETURNING seq, kind, pg_column_size(payload) AS bytes',
