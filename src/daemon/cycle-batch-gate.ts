@@ -11,7 +11,6 @@ import { onboardingCase } from '../onboarding-time.js';
 import { baseStillFails, relandItemFor, revertMergeCommit, serveLandings, serveRangeCommits, trialAndPushRevert, type ServeRevertPorts } from '../merge-writer/serve-revert.js';
 import { gateTrialKey, trialStartOwner, trialStartWaiting } from '../merge-writer/trial-load.js';
 import { HostDroppedError, caseTestsRemoteable, localOnlyTestPattern, realFreeCores, type HostReading } from '../merge-writer/remote-shards.js';
-import { missingImageFault } from '../merge-writer/trial-load.js';
 import { heavyTrial, oweServeRevertRecord, trialShareAllowance, type MergeWriterReads } from './cycle-merge-writer.js';
 import { criterionProofs, e2eProofsOf, openFlakyItem } from '../merge-writer/executor.js';
 import type { Cycle } from './cycle.js';
@@ -231,12 +230,13 @@ async function shardedCatalog(reads: MergeWriterReads & { git: NonNullable<Merge
     if (sandboxLanes.length) dealCases(sandboxed, sandboxLanes.length, weighs).forEach((group, index) => shards[sandboxLanes[index]!]!.push(...group));
     const failure = (detail: string): CatalogRun => ({ failed: ['e2e-catalog'], details: { 'e2e-catalog': detail }, outputs: {} });
     const none: CatalogRun & CatalogShard & { ms: number } = { host: 'none', cases: 0, ms: 0, failed: [], details: {}, outputs: {} };
-    const dropped = new Set<string>(), started = reads.now();
+    const dropped = new Map<string, string>(), started = reads.now();
     const onHost = async (index: number): Promise<CatalogRun & CatalogShard & { ms: number }> => {
       const group = shards[index]!, reasons: string[] = [];
       const sandbox = group.some(proof => sandboxed.includes(proof));
       for (const host of [lanes[index]!, ...ready.filter(other => other !== lanes[index] && (other.sandbox || !sandbox))]) {
-        if (dropped.has(host.name)) continue;
+        // A host a sibling shard dropped keeps the reason it was dropped for.
+        if (dropped.has(host.name)) { reasons.push(dropped.get(host.name)!); continue; }
         try {
           const ran = await remote!.run(host.name, index + 1, group);
           // A case the trial leaves out (a Compose preview or the fixture's own application) returns no
@@ -247,12 +247,12 @@ async function shardedCatalog(reads: MergeWriterReads & { git: NonNullable<Merge
             outputs: Object.fromEntries(failing.filter(entry => entry.output?.length).map(entry => [entry.proof, entry.output!.slice(-outputLines)])) };
         } catch (error) {
           if (!(error instanceof HostDroppedError)) return { host: host.name, cases: group.length, ms: reads.now() - started, ...failure(`shard ${index + 1} on ${host.name}: ${message(error)}`) };
-          dropped.add(host.name);
+          dropped.set(host.name, error.message);
           reasons.push(error.message);
         }
       }
       // GY-4160: when every remote host dropped the shard for a missing-image / pull-denied fault, run it locally in the same gate instead of failing the gate.
-      if (reasons.length && reasons.every(reason => missingImageFault(reason) !== null)) {
+      if (reasons.length && reasons.every(reason => /\bmissing image \S/.test(reason))) {
         const outcome = await survive(trialFailures(reads, commit, group, [], gateLimitMs, trusted, true));
         return { host: 'local', cases: group.length, ms: reads.now() - started, ...outcome };
       }

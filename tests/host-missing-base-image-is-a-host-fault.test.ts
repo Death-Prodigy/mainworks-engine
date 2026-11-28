@@ -7,6 +7,10 @@ import { readHostReadings, hostBench } from '../src/hosts.js';
 import { benchedHostAttention, readShardHosts, remoteShardSession, runShardsOnHosts, shardSshSession, type PlacedHost } from '../src/merge-writer/remote-shards.js';
 import { trialContainerFault } from '../src/merge-writer/trial-load.js';
 import { runTrial, runTrialAttempt, TrialHostFaultError, TrialRunnerError } from '../src/merge-writer/trial.js';
+import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
+import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import type { MergeTrialRun } from '../src/merge-writer/executor.js';
+import { HostDroppedError } from '../src/merge-writer/remote-shards.js';
 import { reclaimJobLeftovers, reclaimMainworksLeftovers } from '../src/daemon/disk-headroom.js';
 import { trialContainerImage, trialImage } from '../src/merge-writer/trial-container.js';
 import { ensureTrialImage } from '../src/install/trial-image.js';
@@ -114,6 +118,10 @@ test(`${proof} — two host fixtures, one without the base image: trial passes v
   await run('sh', ['-c', `set -o pipefail 2>/dev/null; docker save '${baseImage}' | ssh gy-compute@healthy 'receive-image ${baseImage} ${baseDigest}'`], { timeoutMs: 30_000 });
   const checkAfter = String(await run('ssh', ['gy-compute@healthy', `receive-image ${baseImage} ${baseDigest} check`], { timeoutMs: 30_000 })).trim();
   assert.equal(checkAfter, 'have', 'healthy host reports have after base image is sent');
+  // A registry-qualified base image name (as published) is recorded on the host like a local one.
+  const published = `ghcr.io/cryptob1/${baseImage}`;
+  const checkPublished = String(await run('ssh', ['gy-compute@healthy', `receive-image ${published} ${baseDigest} check`], { timeoutMs: 30_000 })).trim();
+  assert.equal(checkPublished, 'have', 'a registry-qualified base image is tagged and named on the host');
 
   const trialWork = await temporaryDirectory('gy-4160-local-fault');
   const failingRun: ChildRun = async (command, args, options) => {
@@ -234,4 +242,32 @@ test(`${proof} — a base image tag whose content is gone is untagged and rebuil
   // The build step passes on the rebuilt image: the trial reaches its tests (the fixture's runner is not this proof's concern).
   if ('error' in trial) assert.ok(trial.error instanceof TrialRunnerError && trial.error.phase === 'tests', `the trial stopped before its tests: ${String(trial.error)}`);
   else assert.equal(trial.build, 'pass', 'the build step passes on the rebuilt image');
+});
+
+test(`${proof} — a batch gate whose every test machine drops its shard for a missing base image runs the shard here and passes`, async () => {
+  const image = 'mainworks-trial:gy-4160';
+  const local: string[] = [];
+  const reading = (name: string) => ({ name, cores: 8, busy: 0, steal: 0, celsius: null, limit: 90, away: false });
+  const reads = {
+    baseBranch: 'main', now: Date.now, fetch: async () => 'a'.repeat(40),
+    git: async (args: string[]) => args[0] === 'ls-tree' ? ['one', 'two', 'three', 'four'].map(id => `${id}.json`).join('\n') : '',
+    trial: async (_commit: string, files: readonly string[], item: { criteria: { proofs: string[] }[] }) => {
+      const proofs = item.criteria.flatMap(criterion => criterion.proofs);
+      local.push(...proofs);
+      return { build: 'pass', tests: { passed: 1, failed: [], files: files.length }, durationMs: 1, logTail: '', files: [], proofs: {},
+        e2e: proofs.map(entry => ({ proof: entry, case: entry.slice(4), executed: 1, failed: 0 })) } as unknown as MergeTrialRun;
+    },
+    gate: {
+      root: '/nowhere', repository: 'o/r',
+      catalogHosts: async () => ({ hosts: [reading('host-a'), reading('host-b')], close: async () => {},
+        run: async (host: string) => {
+          await new Promise(resolve => setTimeout(resolve, host === 'host-a' ? 20 : 0));
+          // The session's normalized reasons: a bench read before the step, and a fault the step hit.
+          throw new HostDroppedError(host, host === 'host-a' ? `${host}: missing image ${image}` : `Trial-host fault: missing image ${image} (pull access denied)`);
+        } }),
+    },
+  } as unknown as MergeWriterReads;
+  const result = await batchGatePorts({ ...reads, git: reads.git! }, []).diagnose('b'.repeat(40));
+  assert.deepEqual(result.failed, [], `the gate's verdict is unchanged by the host fault: ${JSON.stringify(result.details)}`);
+  assert.deepEqual([...local].sort(), ['e2e:four', 'e2e:one', 'e2e:three', 'e2e:two'], 'every dropped shard reruns on this machine');
 });

@@ -169,7 +169,7 @@ def has_image(image):
 named = os.path.join(home, '.graphyard', 'warm-named')
 def name_image(image):
     os.makedirs(named, exist_ok=True)
-    open(os.path.join(named, image.replace(':', '_')), 'w').close()
+    open(os.path.join(named, image.replace(':', '_').replace('/', '_')), 'w').close()
 def image_id(image):
     result = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', image], capture_output=True, text=True)
     return result.stdout.strip() if result.returncode == 0 else ''
