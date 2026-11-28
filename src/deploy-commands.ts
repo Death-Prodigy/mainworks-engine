@@ -86,6 +86,6 @@ export async function deployProject(root: string, installDirectory: string, comm
 
 /** One line per run for status: stage, commit, exit and when it ended. */
 export const deployLines = (attempt: DeployAttempt | null | undefined): string[] => !attempt ? [] : [
-  ...attempt.runs.map(run => `${run.stage === 'uat' ? 'UAT' : 'Production'} deploy of ${run.commit.slice(0, 12)}: ${run.exitCode === 0 ? 'done' : `failed (exit ${run.exitCode ?? 'none'})`} at ${run.endedAt}`),
+  ...attempt.runs.map(run => `${run.stage === 'uat' ? 'UAT' : 'Production'} deploy of ${run.commit.slice(0, 12)}: ${run.exitCode === 0 ? 'done' : `failed (exit ${run.exitCode ?? 'none'})`}, ${run.startedAt} to ${run.endedAt}`),
   ...(attempt.problem ? [attempt.problem] : []),
 ];
