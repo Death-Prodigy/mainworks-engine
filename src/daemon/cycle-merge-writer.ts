@@ -1207,7 +1207,10 @@ export async function mergeWriterStep(cycle: Cycle) {
   const hostCap = trialSlotCount(reads.cores ?? availableParallelism(), reads.parallel ?? 1, await trialAffordableFiles(reads.memory));
   const fullCap = Math.min(hostCap, standingLimit(cycle.config?.run.trialCap, cycle.now()) ?? Infinity);
   if (state.cpuPressure) state.cpuPressure.trialCap = { now: trialCapNow(state, fullCap), full: fullCap };
-  const parallel = Math.min(trialCapNow(state, fullCap), trialCapNow(state, hostCap) - batchGateBusySlots(state));
+  const mergeCap = trialCapNow(state, fullCap), hostNow = trialCapNow(state, hostCap);
+  // GY-4166: while a release check runs, merge trials keep at least half of the trial slots (when the host has at least two).
+  const mergeFloor = hostNow >= 2 ? Math.ceil(mergeCap / 2) : 0;
+  const parallel = Math.min(mergeCap, Math.max(mergeFloor, hostNow - batchGateBusySlots(state)));
   // GY-4159: when the batch gate failed naming no failing test, keep one slot open for hotfixes and
   // batch-gate-repaired items so a busy gate/diagnostics slot cannot starve the repair.
   const gateRedRecord = reads.gate ? readGateRecord(gateRecordPath(reads.gate.root)) : null;
