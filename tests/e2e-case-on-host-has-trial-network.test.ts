@@ -1,7 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { listen } from './helpers/http-server.js';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { outdatedShimAttention } from '../src/merge-writer/remote-shards.js';
@@ -15,12 +14,11 @@ import { trialE2eHosts } from './helpers/trial-e2e-hosts.js';
 // run-e2e:1 (the live machines' helpers) stays ready and keeps its shards; its e2e cases run here.
 
 const proof = 'integration:e2e-case-on-host-has-trial-network';
-let server: Server, fixture: Awaited<ReturnType<typeof trialE2eHosts>>;
+let server: Awaited<ReturnType<typeof listen>>, fixture: Awaited<ReturnType<typeof trialE2eHosts>>;
 
 before(async () => {
-  server = createServer((_, response) => response.end('toolchain'));
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const file = `http://127.0.0.1:${(server.address() as AddressInfo).port}/toolchain.tar.gz`;
+  server = await listen((_, response) => response.end('toolchain'));
+  const file = `${server.url}/toolchain.tar.gz`;
   fixture = await trialE2eHosts('gy-4140-network', { current: null, modern: liveModernVerbs, oldest: liveOldestVerbs }, port => ({
     // As hwd-backend's serve downloads its toolchain at start: no network, no serve.
     'serve.cjs': `fetch(${JSON.stringify(file)}).then(r => r.text()).then(body => { if (body !== 'toolchain') process.exit(2); require('node:http').createServer((request, response) => response.end('{}')).listen(${port}, '127.0.0.1'); }, error => { console.error(String(error)); process.exit(2); });\n`,
@@ -34,7 +32,7 @@ process.exit(reached ? 1 : 0);
 `,
   }));
 });
-after(async () => { await fixture?.restore(); server?.close(); });
+after(async () => { await fixture?.restore(); await server?.close(); });
 
 test(`${proof} — an e2e case on a host fetches over the network and passes; a test shard there has none; an older helper's host keeps its e2e cases here and stays ready`, { timeout: 600_000 }, async () => {
   const ran = await fixture.trial(['gy-compute@current'], ['e2e:alpha']);
