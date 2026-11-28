@@ -147,6 +147,6 @@ test('unit:plain-account-reason — a raw provider failure reads as one short ph
   assert.equal(plainReason('401 Unauthorized: {"type":"authentication_error"}'), 'Sign-in needed');
   assert.equal(plainReason('500 {"error":"internal"}'), 'Launch failed');
   assert.equal(plainReason('disabled for maintenance'), 'disabled for maintenance');
-  assert.equal(plainReason('login home unreachable (host-a)'), 'login home unreachable (host-a)');
-  assert.equal(plainReason('claude-a: login home unreachable (host-a)'), 'login home unreachable (host-a)');
+  assert.equal(plainReason('login home unreachable (host-a)'), 'login home unreachable');
+  assert.equal(plainReason('claude-a: login home unreachable (host-a)'), 'login home unreachable');
 });
