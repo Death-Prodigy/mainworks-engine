@@ -36,7 +36,8 @@ const http = server(engine, [
   { id: 'install-a', role: 'reporter', token: 'test-install-a' },
 ]);
 loopPanesRegistry(engine).observe({ configHome: null, session: null, host: 'host-1', running: true, master: 'w1:master' });
-if (!(await store.list()).some(w => w.stage !== 'done' && w.title === 'Watch a worker')) {
+// A deploy restarts this fixture on the same database; preserve its running worker.
+if (!(await store.list()).some(item => item.stage !== 'done' && item.title === 'Watch a worker')) {
   let item = await engine.execute(operator, 'create', null, { type: 'chore', title: 'Watch a worker', criteria: [{ id: 'AC-1', text: 'Proven', proofs: ['e2e:fixture'] }] }, randomUUID());
   item = await engine.execute(operator, 'ready', item.id, {}, randomUUID());
   item = await engine.execute(worker, 'claim', item.id, {}, randomUUID());

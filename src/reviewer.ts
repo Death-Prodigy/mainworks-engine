@@ -1140,10 +1140,12 @@ export async function launchReview(root: string, work: Work, profileName: string
             const moved = accountLaunch(profile, next.account, { writable, headless: true });
             const rules = await prepareSessionHarness(root, config, { role: 'reviewer', kind: moved.kind, profile: profile.name, pr: binding.pr, checkout: checkout.worktree });
             return { kind: moved.kind!, account: next.account?.name ?? null, args: [...moved.args, ...rules.args], environment: withVerificationPath(rules.environment, moved.environment), contract: moved.contract, role: rules.role,
+              ...(moved.loginHome ? { loginHome: { ...moved.loginHome, cliPath: config.cliPath } } : {}),
               credentialMask: credentialMaskFor(config, { credentialFile: null, runtimeHomes: runtimeLoginHomes(moved.environment, moved.contract?.homeVariable, moved.kind) }) };
           });
           // One child, its request carrying the exact diff; its JSON answer goes through review post's own path under this launch's token.
           ({ settled: answered } = await startHeadlessSession({ name: agentName, work: binding.key, subject: id, kind: launch.kind!, account: on.current.account?.name ?? profileAccount(profile.name), args: [...launch.args, ...harness.args], environment: own, directory: checkout.directory,
+            ...(launch.loginHome ? { loginHome: { ...launch.loginHome, cliPath: config.cliPath } } : {}),
             contract: launch.contract, coordinatorRoot: dependencies.coordinatorRoot, credentialMask, role: harness.role, exec: headless, moveAccount,
             onRun: async run => {
               headlessContext!.kind = run.kind;

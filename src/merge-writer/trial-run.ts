@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { detachedLaunch, processIdentity, readRunMeta, runAlive, runContainment, runEnvironment, runFiles, signalRun, type RunMeta } from '../runner/pi.js';
 import { setTrialAttempts, TrialCancelledError, TrialTimeoutError, TrialRunnerError, type TrialNoVerdict, type TrialStepReport } from './trial.js';
 import { TrialHeatError } from './trial-load.js';
-import { harnessModules } from './trial-container.js';
+import { harnessModules, trialImage } from './trial-container.js';
 import { heldJobEnvironment } from '../master/verification-slots.js';
 import { setting } from '../setting.js';
 import type { MergeTrialRun } from './executor.js';
@@ -146,7 +146,7 @@ export function launchTrialRun(input: { runsRoot: string; spec: TrialRunSpec; sp
   const launch = detachedLaunch(directory, id, command, args, containment, [], selfBoundSeconds(spec.timeoutMs));
   if (!failure) {
     try {
-      const child = (input.spawn ?? spawn)(launch.file, launch.args, { env: runEnvironment(process.env, { ...heldJobEnvironment(), ...(setting('RESERVED_CPUS') ? { MAINWORKS_RESERVED_CPUS: setting('RESERVED_CPUS')! } : {}) }), stdio: ['ignore', 'ignore', 'ignore'], detached: true });
+      const child = (input.spawn ?? spawn)(launch.file, launch.args, { env: runEnvironment(process.env, { ...heldJobEnvironment(), MAINWORKS_TRIAL_IMAGE: trialImage(), ...(setting('RESERVED_CPUS') ? { MAINWORKS_RESERVED_CPUS: setting('RESERVED_CPUS')! } : {}) }), stdio: ['ignore', 'ignore', 'ignore'], detached: true });
       child.on('error', error => { failure = `${command} could not be started: ${error.message}`; });
       child.unref();
       meta = { ...meta, pid: child.pid ?? null, identity: child.pid ? processIdentity(child.pid) : null };

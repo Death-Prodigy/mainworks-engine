@@ -38,6 +38,9 @@ const limitPattern = /\b429\b|rate.?limit|usage.?limit|quota|too many requests|r
  * the raw text belongs in the element's title. A short plain reason passes through unchanged.
  */
 export function plainReason(raw: string, fallback = 'Launch failed'): string {
+  const unreachable = /login home unreachable \([^)]+\)/i.exec(raw);
+  if (unreachable) return unreachable[0];
+  if (/login home unreachable/i.test(raw)) return 'login home unreachable';
   if (limitPattern.test(raw)) return 'Limit reached';
   if (/model/i.test(raw) && /not.?found|unavailable|does not exist|not supported|\b404\b|no access/i.test(raw)) return 'Model unavailable';
   if (/\b40[13]\b|unauthori[sz]ed|authenticat|log ?in|sign.?in|credential|api key|expired token|token expired/i.test(raw)) return 'Sign-in needed';
@@ -100,7 +103,12 @@ export function accountStatus(account: FleetAccountView, fleet: Pick<FleetView, 
   if (failing) return status('launch-failing', `${failing.reason}${failing.until ? `; retried ${whenText(failing.until, now)}` : ''}`, failing.until);
   const live = account.liveSessions;
   const full = account.maxSessions !== null && live.length >= account.maxSessions;
-  if (account.ineligible && !full) return status('unavailable', account.ineligible.startsWith(`${account.name} `) ? account.ineligible.slice(account.name.length + 1) : account.ineligible);
+  if (account.ineligible && !full) {
+    const reason = account.ineligible.startsWith(`${account.name}: `) ? account.ineligible.slice(account.name.length + 2)
+      : account.ineligible.startsWith(`${account.name} `) ? account.ineligible.slice(account.name.length + 1)
+      : account.ineligible;
+    return status('unavailable', reason);
+  }
   if (live.length) return status('working', `${live.length} live — ${live.map(session => `${session.role}${session.work ? ` on ${session.work}` : ''}`).join(', ')}${full ? ` (at its limit of ${account.maxSessions})` : ''}`);
   return status('idle', `ready for ${account.roles.map(entry => entry.role).join(', ')}`);
 }
