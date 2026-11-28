@@ -1,7 +1,7 @@
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { useTestStore } from './helpers/test-store.js';
+import { withDatabase } from './helpers/postgres.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { Store, StaleWrite, save } from '../src/store.js';
 import { Engine } from '../src/engine.js';
@@ -25,8 +25,8 @@ const workers: Principal[] = Array.from({ length: 22 }, (_, i) => ({ id: `worker
 let store: Store, engine: Engine;
 let queryLatencyMs = 0;
 
-useTestStore('per-item-locking', { principals: [operator, ...workers] }, ctx => {
-  ({ store, engine } = ctx);
+before(async () => {
+  store = await withDatabase('per-item-locking');
   // Every statement on every connection waits `queryLatencyMs` first: the round trip to a hosted
   // database, which a local one lacks. Registered before any connection opens; zero unless a test sets it.
   for (const pool of [store.pool, store.leasePool]) pool.on('connect', client => {
@@ -34,8 +34,14 @@ useTestStore('per-item-locking', { principals: [operator, ...workers] }, ctx => 
     (client as unknown as { query: (...args: unknown[]) => unknown }).query = (...args: unknown[]) => !queryLatencyMs || typeof args.at(-1) === 'function'
       ? query(...args) : sleep(queryLatencyMs).then(() => query(...args));
   });
+  await store.init();
+  engine = new Engine(store, 120, 'owner/project');
+  engine.principals = [operator, ...workers];
 });
 
+after(async () => {
+  await store?.close();
+});
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 let created = 0;
