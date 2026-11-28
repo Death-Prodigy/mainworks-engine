@@ -26,6 +26,7 @@ import { liveSessionHosts, runningReviewPlaces, spawnHeadless } from '../src/hea
 import { remoteSessionHost } from '../src/remote-session.js';
 import { trialImage } from '../src/merge-writer/trial-container.js';
 import { clearRuns, liveRun } from '../src/runner/registry.js';
+import { freePort } from '../src/serve-app.js';
 
 // GY-4131 AC-1: reviews run on the build machines too. A fixture host (the real graphyard-host-shim, Docker's
 // read-only-root stand-in, where --tmpfs is memory) is opened to sessions; a code review and a product review
@@ -78,8 +79,10 @@ before(async () => {
   const serveIt = (marker: string) => `import { createServer } from 'node:http';
 createServer((request, response) => { response.writeHead(200, { 'content-type': 'text/html' }); response.end('<h1>candidate-marker: ${marker}</h1>'); }).listen(Number(process.env.PORT), '127.0.0.1');
 `;
+  // A merge trial running this case holds 4391 itself, so the fixture's declared serve address uses a free port.
+  const declaredPort = await freePort();
   const repository = await shardRepository('reviews-on-host-root', [], {
-    'graphyard.json': JSON.stringify({ e2e: { serve: { command: 'node serve-it.mjs', url: 'http://127.0.0.1:4391/', readySeconds: 30 } } }),
+    'graphyard.json': JSON.stringify({ e2e: { serve: { command: 'node serve-it.mjs', url: `http://127.0.0.1:${declaredPort}/`, readySeconds: 30 } } }),
     'serve-it.mjs': serveIt('base'),
   });
   root = repository.root; base = repository.sha;
