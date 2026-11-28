@@ -1,22 +1,30 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import {
+  gateSlot,
   heavyJobLimit,
+  heldSlots,
+  hostShardRoom,
+  readyTrialHosts,
   remoteTrialSlots,
   slotHolders,
   slotsDirectoryVariable,
+  takeHostSlot,
   testMergeLabel,
   totalTrialBudget,
   trialPlacementLines,
+  tryTakeHostTrialSlot,
   withTrialHeavyJob,
   writeMachines,
   type Machine,
 } from '../src/master/verification-slots.js';
-import { readShardHosts } from '../src/merge-writer/remote-shards.js';
+import { heavyTrial } from '../src/daemon/cycle-merge-writer.js';
+import { hostableTrialCase, readShardHosts } from '../src/merge-writer/remote-shards.js';
+import { testResultKeys, testResultKeysFromGit } from '../src/merge-writer/trial-caches.js';
 import { runTrial } from '../src/merge-writer/trial.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
@@ -263,4 +271,130 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
   assert.ok(localEvents.some(ev => ev.key === 'GY-4' && ev.step === 'build' && ev.where === 'here'), 'with no free host, build runs locally');
   assert.ok(localEvents.some(ev => ev.key === 'GY-4' && ev.step === 'test' && ev.where === 'here'), 'with no free host, tests run locally');
   assert.deepEqual(slotHolders(slots), [], 'local slot released after trial');
+
+  // Verify build steps on hosts ran with bridge network (same as local trial) while test shards ran with --network=none.
+  const hostCreates = ['host-a', 'host-b'].flatMap(name => {
+    const file = join(hosts.root, 'hosts', name, 'docker', 'creates.jsonl');
+    return existsSync(file)
+      ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as string[])
+      : [];
+  });
+  const buildCreates = hostCreates.filter(argv => argv.some(word => word === 'build' || word.includes('scripts/build.mjs')));
+  const testCreates = hostCreates.filter(argv => argv.some(word => word.includes('scripts/tests.mjs')));
+  assert.ok(buildCreates.length >= 2, `host build steps recorded: ${buildCreates.length}`);
+  assert.ok(buildCreates.every(argv => argv.includes('--network=bridge')), 'remote build steps use --network=bridge, matching local trials');
+  assert.ok(testCreates.length >= 2, `host test shards recorded: ${testCreates.length}`);
+  assert.ok(testCreates.every(argv => argv.includes('--network=none')), 'remote test shards keep --network=none');
+});
+
+test('GY-4176: batch gate keeps reserved local slot and host slot accounting includes shards', async () => {
+  writeMachines(slots, machinesTwoHosts(false));
+
+  // Batch gate (gate = true) takes the reserved local gateSlot and never takes a build machine's trial slot.
+  await heavyTrial('batch-gate', undefined, undefined, async trialHost => {
+    assert.equal(trialHost, undefined, 'batch gate runs locally and never claims a build host');
+    const held = heldSlots(slots);
+    assert.ok(held.some(entry => entry.slot === gateSlot), `batch gate holds reserved gateSlot (${gateSlot}): ${JSON.stringify(held)}`);
+    assert.equal(readyTrialHosts(slots).reduce((sum, host) => sum + host.freeSlots, 0), 2, 'both build hosts keep their trial slots free');
+  }, undefined, true);
+  assert.deepEqual(slotHolders(slots), [], 'gate slot released');
+
+  // Shards placed on a 6-core host reduce its free trial slots so whole trials cannot exceed the host's limit.
+  const shardHeld = await takeHostSlot(slots, 'gy-compute@host-a', 'test merge GY-9 shard 1');
+  assert.ok(shardHeld, 'took shard slot on host-a');
+  try {
+    const ready = readyTrialHosts(slots);
+    const hostA = ready.find(host => host.name === 'gy-compute@host-a');
+    const hostB = ready.find(host => host.name === 'gy-compute@host-b');
+    assert.equal(hostA?.freeSlots, 0, 'host-a with an active shard has 0 free whole-trial slots on 6 cores');
+    assert.equal(hostB?.freeSlots, 1, 'host-b remains free');
+    const taken = await tryTakeHostTrialSlot(slots, testMergeLabel('GY-10'));
+    assert.equal(taken?.host, 'gy-compute@host-b', 'whole trial skips host-a and takes host-b');
+    assert.equal(hostShardRoom(slots, 'gy-compute@host-b'), 0, 'host-b with a whole trial leaves 0 shard room on 6 cores');
+    taken?.release();
+  } finally {
+    shardHeld.release();
+  }
+});
+
+test('GY-4176: remote trials use the same test-result cache and check E2E hostability from git without local checkout', { timeout: 300_000 }, async () => {
+  writeMachines(slots, machinesTwoHosts(false));
+  const repo = await shardRepository('whole-trial-cache', [], {
+    'package.json': JSON.stringify({
+      name: 'whole-trial-cache',
+      type: 'module',
+      scripts: { build: 'node scripts/build.mjs', test: 'node scripts/tests.mjs' },
+    }),
+    'package-lock.json': JSON.stringify({ name: 'whole-trial-cache', lockfileVersion: 3, packages: {} }),
+    'graphyard.json': JSON.stringify({
+      e2e: { serve: { command: 'node scripts/serve.mjs', url: 'http://127.0.0.1:4176', readySeconds: 5 } },
+      delivery: { mergeGate: { perCandidate: [], preMerge: [{ check: 'test', command: 'node scripts/tests.mjs', source: 'script', reason: 'fixture', selection: { command: 'node scripts/select.mjs', pattern: '^tests/[\\w./-]+\\.test\\.ts$' } }] } },
+    }),
+    'e2e/cases/smoke.json': JSON.stringify({ id: 'smoke', title: 'Smoke', description: 'Smoke check', tags: ['api'], target: 'any', required: false, steps: [{ kind: 'command', name: 'ok', run: 'node -e "process.exit(0)"' }] }),
+    'scripts/select.mjs': 'console.log("tests/a.test.ts\\ntests/b.test.ts");\n',
+    'scripts/build.mjs': buildScript('GY-CACHE'),
+    'scripts/tests.mjs': testScript('GY-CACHE'),
+    'tests/a.test.ts': 'test("cache a", () => equal(1 + 1, 2));\n',
+    'tests/b.test.ts': 'test("cache b", () => equal(2 + 2, 4));\n',
+  });
+
+  // testResultKeysFromGit matches testResultKeys byte-for-byte.
+  const files = ['tests/a.test.ts', 'tests/b.test.ts'];
+  const deps = 'dep-key-gy4176';
+  assert.deepEqual(
+    [...testResultKeysFromGit(repo.root, repo.sha, files, deps).entries()],
+    [...testResultKeys(repo.root, files, deps).entries()],
+    'git-backed test result keys match worktree keys identically',
+  );
+
+  // hostableTrialCase works from git without a local worktree.
+  const run = makeRun(files);
+  const gitShow = (path: string) => Promise.resolve().then(() => run('git', ['-C', repo.root, 'show', `${repo.sha}:${path}`])).then(String);
+  assert.equal(await hostableTrialCase('', 'smoke', gitShow), true, 'hostableTrialCase reads from git without local worktree');
+
+  // First remote trial populates the test-result cache; second remote trial skips both cached files.
+  const base = await temporaryDirectory('whole-cache-base');
+  const read = async (named: readonly string[]) =>
+    (await readShardHosts(named, run, 6)).map(reading => ({
+      ...reading,
+      cores: 6,
+      busy: 0,
+      steal: 0,
+      celsius: 50,
+      away: false,
+    }));
+  await rm(eventsFile, { force: true });
+  const first = await runTrial({
+    root: repo.root,
+    base,
+    caches: true,
+    mergeSha: repo.sha,
+    changedFiles: ['src/index.ts'],
+    timeoutMs: 240_000,
+    key: 'GY-CACHE-1',
+    run,
+    cores: 6,
+    trialHost: 'gy-compute@host-a',
+    remote: { hosts: ['gy-compute@host-a'], read },
+  });
+  assert.equal(first.build, 'pass', first.logTail);
+  assert.equal(first.tests.passed, 2);
+  assert.deepEqual(first.testCache, { cached: 0, ran: 2 }, 'first remote trial runs both files and records passes');
+
+  const second = await runTrial({
+    root: repo.root,
+    base,
+    caches: true,
+    mergeSha: repo.sha,
+    changedFiles: ['src/index.ts'],
+    timeoutMs: 240_000,
+    key: 'GY-CACHE-2',
+    run,
+    cores: 6,
+    trialHost: 'gy-compute@host-a',
+    remote: { hosts: ['gy-compute@host-a'], read },
+  });
+  assert.equal(second.build, 'pass', second.logTail);
+  assert.equal(second.tests.passed, 2);
+  assert.deepEqual(second.testCache, { cached: 2, ran: 0 }, 'second remote trial reuses cached passes from the first');
 });

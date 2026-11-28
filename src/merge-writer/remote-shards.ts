@@ -18,7 +18,7 @@ import { generateTrialVerdictNonce, harnessModules, parseTrialVerdict, trialImag
 import { fileURLToPath } from 'node:url';
 import { trialContainerFault, trialHotCelsius } from './trial-load.js';
 import { stateDirectory } from '../install/layout.js';
-import { declaredServe, type TrialE2eCase } from './e2e-trial.js';
+import { declaredServe, declaredServeFromText, type TrialE2eCase } from './e2e-trial.js';
 import { parseCase } from '../e2e/case.js';
 import { localEnvironment } from '../app-environments.js';
 import { featureMapCaseId } from '../app-feature-check.js';
@@ -668,16 +668,21 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
       if (!ok && !records.trim()) throw new HostDroppedError(target, said || `the SSH connection to ${target} closed mid-shard (exit ${status ?? 'signal'})`);
       return { ok, out: parsed.stripped, status, records };
     },
-    /** GY-4176: run one trial step (install, build, scan, selection, or a non-selected check) on `target` through the existing `run-shard` verb in its prepared checkout. */
-    async step(target: string, index: number, argv: readonly string[], cpus: number): Promise<RemoteStepEnd> {
+    /** GY-4176: run one trial step (install, build, scan, selection, or a non-selected check) on `target` through the existing `run-e2e` (bridge network) or `run-shard` (`--network=none`) verb in its prepared checkout. */
+    async step(target: string, index: number, argv: readonly string[], cpus: number, options?: { network?: boolean }): Promise<RemoteStepEnd> {
       if (!ready.has(target)) ready.set(target, prepare(target));
       const run = await ready.get(target)!;
+      const network = options?.network === true;
+      if (network && !supportsNetworkedE2e(verbsByHost.get(target))) {
+        throw new HostDroppedError(target, 'host helper lacks run-e2e:1 for networked trial steps');
+      }
+      const verb = network ? 'run-e2e' : 'run-shard';
       const nonce = supportsRunShardNonce(verbsByHost.get(target)) ? generateTrialVerdictNonce() : null;
       const request = JSON.stringify(nonce
         ? { files: ['-'], argv: [...argv], cpus, deadline: input.deadline, nonce }
         : { files: ['-'], argv: [...argv], cpus, deadline: input.deadline });
       let end: { ok: boolean; out: string; status: number | null };
-      try { end = { ok: true, out: String(await transport.session(target, words => input.run('sh', ['-c', `printf '%s' ${shellQuote(request)} | ${['ssh', ...words, `run-shard ${run} ${index}`].map(shellQuote).join(' ')}`], { timeoutMs: remaining(), ...(input.signal ? { signal: input.signal } : {}) }))), status: 0 }; }
+      try { end = { ok: true, out: String(await transport.session(target, words => input.run('sh', ['-c', `printf '%s' ${shellQuote(request)} | ${['ssh', ...words, `${verb} ${run} ${index}`].map(shellQuote).join(' ')}`], { timeoutMs: remaining(), ...(input.signal ? { signal: input.signal } : {}) }))), status: 0 }; }
       catch (error) {
         const failed = error as { status?: number | null; stdout?: unknown; stderr?: unknown; timedOut?: boolean };
         if (failed.timedOut) throw error;
@@ -956,20 +961,21 @@ export async function catalogHosts(input: { root: string; commit: string; baseTi
  * application (only this machine gives it Docker), and neither it nor a test it names needs what
  * only this machine has (localOnlyTestPattern, as the daily catalog splits its cases).
  */
-export async function hostableTrialCase(worktree: string, name: string): Promise<boolean> {
+export async function hostableTrialCase(worktree: string, name: string, read?: (path: string) => Promise<string>): Promise<boolean> {
   if (name === featureMapCaseId) return false;
+  const readSource = read ?? (file => readFile(join(worktree, file), 'utf8'));
   let text: string;
-  try { text = await readFile(join(worktree, 'e2e/cases', `${name}.json`), 'utf8'); } catch { return false; }
+  try { text = await readSource(`e2e/cases/${name}.json`); } catch { return false; }
   let definition: ReturnType<typeof parseCase>;
   try { definition = parseCase(`e2e/cases/${name}.json`, text); } catch { return false; }
   if (definition.environment !== localEnvironment || definition.secrets.length || definition.tags.some(tag => tag === 'compose' || tag === 'fixture' || tag === 'sandbox')) return false;
-  const declared = declaredServe(worktree);
+  const declared = read ? declaredServeFromText(await readSource('graphyard.json').catch(() => null)) : declaredServe(worktree);
   const application = declared.applications.find(entry => entry.id === declared.bindings[name]) ?? (declared.serve ? null : declared.applications.length === 1 ? declared.applications[0]! : null);
   if (application?.kind === 'compose') return false;
   // What the case runs decides, not its prose: a step's name or the description may say Docker.
   const runs = definition.steps.flatMap(step => step.kind === 'command' ? [step.run] : []).join('\n');
   const named = [...new Set(runs.match(/tests\/[\w./-]+\.[cm]?[jt]s/g) ?? [])];
-  return !localOnlyTestPattern.test(runs) && caseTestsRemoteable(named, file => readFile(join(worktree, file), 'utf8'));
+  return !localOnlyTestPattern.test(runs) && caseTestsRemoteable(named, readSource);
 }
 
 /**

@@ -390,9 +390,11 @@ export function readyTrialHosts(directory: string): { name: string; slots: numbe
     if (machine.away || !machine.cores) return [];
     if (machine.celsius !== null && machine.celsius >= trialHotCelsius) return [];
     const slots = machineSlots(machine.cores);
-    const freeCores = Math.max(0, machine.cores - (machine.busy ?? 0));
+    const busyShards = shardsOnHost(directory, machine.name);
+    const freeCores = Math.max(0, machine.cores - (machine.busy ?? 0) - busyShards);
     if (slots <= 0 || freeCores <= 0) return [];
-    const freeSlots = Math.max(0, slots - trialsOnHost(directory, machine.name));
+    const usedSlots = trialsOnHost(directory, machine.name) + Math.ceil(busyShards / 6);
+    const freeSlots = Math.max(0, slots - usedSlots);
     return [{ name: machine.name, slots, freeSlots, freeCores }];
   });
 }
@@ -405,14 +407,14 @@ export const totalTrialBudget = (directory: string) => heavyJobLimit(directory) 
  * holding that machine's slot instead of this machine's; returns null when no build machine has room.
  */
 export async function tryTakeHostTrialSlot(directory: string, label: string, project?: string): Promise<(HeldSlot & { host: string }) | null> {
-  for (const entry of heldSlots(directory)) if (entry.slot >= hostTrialSlot && entry.slot < hostSlot) await reclaimStale(join(directory, `slot-${entry.slot}`));
+  for (const entry of heldSlots(directory)) if (entry.slot >= hostTrialSlot) await reclaimStale(join(directory, `slot-${entry.slot}`));
   const candidates = readyTrialHosts(directory)
     .filter(host => host.freeSlots > 0)
     .sort((a, b) => b.freeSlots - a.freeSlots || b.freeCores - a.freeCores);
   for (const candidate of candidates) {
     const held = await tryTake(directory, hostSlot - hostTrialSlot, { identity, locked: true, pid: process.pid, label, host: candidate.name, ...(project ? { project } : {}), cwd: process.cwd(), at: new Date().toISOString() }, hostTrialSlot);
     if (!held) continue;
-    if (trialsOnHost(directory, candidate.name) <= candidate.slots) return { ...held, host: candidate.name };
+    if (trialsOnHost(directory, candidate.name) + Math.ceil(shardsOnHost(directory, candidate.name) / 6) <= candidate.slots) return { ...held, host: candidate.name };
     held.release();
   }
   return null;
@@ -420,9 +422,9 @@ export async function tryTakeHostTrialSlot(directory: string, label: string, pro
 /** The shards every install on this machine has placed on `host` now. */
 export const shardsOnHost = (directory: string, host: string) => heldSlots(directory).filter(entry => entry.slot >= hostSlot && entry.owner?.host === host).length;
 /**
- * GY-3706: the shards `host` accepts at once — while its last read busy cores plus the shards placed
- * there stay under its cores less two. Unbounded with a `limit` file or before the loop read the
- * machines; none for a host away or never read.
+ * GY-3706: the shards `host` accepts at once — while its last read busy cores plus the shards and
+ * whole trials placed there stay under its cores less two. Unbounded with a `limit` file or before
+ * the loop read the machines; none for a host away or never read.
  */
 export function hostShardRoom(directory: string, host: string): number {
   if (limitFile(directory) !== null) return Infinity;
@@ -430,7 +432,7 @@ export function hostShardRoom(directory: string, host: string): number {
   if (!machines) return Infinity;
   const reading = machines.slice(1).find(machine => machine.name === host);
   if (!reading || reading.away || !reading.cores) return 0;
-  const free = Math.max(0, Math.ceil(reading.cores - 2 - (reading.busy ?? 0)));
+  const free = Math.max(0, Math.ceil(reading.cores - 2 - (reading.busy ?? 0) - trialsOnHost(directory, host) * 6));
   if (reading.share) {
     const borrowable = Math.max(0, reading.share.shardsTotal - reading.share.shardsOthers);
     return Math.min(reading.share.shardsTotal, Math.max(reading.share.shards, Math.min(borrowable, free)));
@@ -564,7 +566,8 @@ export async function acquireVerificationSlot(options: AcquireOptions): Promise<
         continue;
       }
       // GY-4176: a merge trial takes a free slot on a ready, cool build machine first, leaving this machine's slots untouched.
-      if (options.preferHost && options.firstSlot === undefined) {
+      // Reserved deploy-path jobs (batch gate, deploy build) keep their reserved local slot.
+      if (options.preferHost && !options.reserved && options.firstSlot === undefined) {
         const remote = await tryTakeHostTrialSlot(options.directory, options.label, options.project);
         if (remote) return remote;
       }

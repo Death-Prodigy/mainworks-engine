@@ -10,8 +10,8 @@ import { projectCaseSuite } from '../release-project.js';
 import type { CaseOutcome, E2eReport } from '../e2e/runner.js';
 import { confinedSession } from '../e2e/steps.js';
 import { composeProjectName } from '../compose-preview.js';
-import { checkoutRepositoryPolicy } from '../model-boundary/repository-policy.js';
-import { loadProjectDelivery } from '../model-boundary/project-applications.js';
+import { checkoutRepositoryPolicy, parseRepositoryPolicyText } from '../model-boundary/repository-policy.js';
+import { loadProjectDelivery, parseProjectDelivery } from '../model-boundary/project-applications.js';
 import { previewable, type PreviewableApplication } from '../project-applications.js';
 import { isPlaceholderServe, onboardingCaseId, placeholderServeRefusal } from '../model/onboarding-work.js';
 import { commandApplication, serveHead, ServeCommandError, type CommandApplication, type ServedApplication } from './serve-head.js';
@@ -61,6 +61,20 @@ export const serveOutputName = (id: string, sha: string) => `serve-${id}-${sha.s
 
 /** What serves the head while the cases run, and how it is stopped. */
 interface Served { origin: string; close(): Promise<void>; ended?(): string | null }
+
+/** The checkout's own declarations parsed from its graphyard.json text (null when absent). */
+export function declaredServeFromText(text: string | null): { serve: CommandApplication | null; applications: PreviewableApplication[]; bindings: Record<string, string>; environments: Record<string, AppEnvironment> } {
+  const environments = declaredEnvironments(text);
+  let serve: CommandApplication | null = null;
+  if (text !== null) {
+    try { const declared = parseRepositoryPolicyText(text).e2e.serve; serve = declared ? commandApplication(declared) : null; } catch { /* a policy the head broke: no serve, the case run names it */ }
+    try {
+      const delivery = parseProjectDelivery(text);
+      if (delivery.previews !== 'off') return { serve, applications: previewable(delivery.applications), bindings: delivery.cases, environments };
+    } catch { /* a delivery the head broke: the case run refuses naming why */ }
+  }
+  return { serve, applications: [], bindings: {}, environments };
+}
 
 /** The checkout's own declarations, read from its graphyard.json and never from the process's: its `e2e.serve` read as a command application (its migration source). */
 export function declaredServe(worktree: string): { serve: CommandApplication | null; applications: PreviewableApplication[]; bindings: Record<string, string>; environments: Record<string, AppEnvironment> } {

@@ -25,10 +25,11 @@ import { configHome } from '../install/secrets.js';
 import { mergeGateSchema } from '../model-boundary/delivery-policy.js';
 import type { GateCheck } from '../model/delivery-policy.js';
 import { containerTrialE2e, trialContainerBoundary, trialContainerDependencies, trialImage } from './trial-container.js';
-import { cachedPasses, commitDependencies, dependencyKey, recordPasses, testResultKeys, warmDependencies } from './trial-caches.js';
+import { cachedPasses, commitDependencies, dependencyKey, recordPasses, testResultKeys, testResultKeysFromGit, warmDependencies } from './trial-caches.js';
 import { shellQuote } from '../shell-quote.js';
 import { recordTestSelection, selectionCounts } from './test-selection.js';
-import { supportsCheckImages } from '../host-shim.js';
+import { supportsCheckImages, supportsNetworkedE2e } from '../host-shim.js';
+import type { HeldSlot } from '../master/verification-slots.js';
 import { HostBusyError, HostDroppedError, readShardHosts, recordHeatFallback, rereadHotHosts, shardSshSession, type ShardSshSession, runShardsOnHosts, realFreeCores, recordRemoteShardRun, remoteShardSession, shardHosts, hostableTrialCase, trialE2eOnHosts, splitLocalOnlyTests, trialImageHasBrowser, underHeatLimit, type HostReading, type PlacedHost } from './remote-shards.js';
 import { repositoryTrialImage, trialDockerfile, TrialRepositoryImageError } from './repository-trial-image.js';
 import { addressPoolsSpent, checkServiceVariables, dockerEnvironment, previewNetworkCount, startCheckServices, tcpAcceptProbe, type CheckServices } from '../compose-preview.js';
@@ -1151,6 +1152,10 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
   let env: Record<string, string>, wrapper: string[], unqueued: string[] | undefined, boundary: ReturnType<typeof trialContainerBoundary>, runImage: string | undefined;
   let dependencies: string | null = null, warm: string | null = null, caches = '';
   let localPrepared = false, localBuilt = false;
+  let localFallbackSlot: HeldSlot | null = null;
+  // GY-4176: step indices start at 9001 (within the shim's 1..9999 INDEX range) so step record
+  // files (`tests-9001.jsonl`..) never collide with test shard files (`tests-1.jsonl`..).
+  const firstRemoteStepIndex = 9001;
   let remoteTrial: { host: string; shortHost: string; reading: HostReading; transport: ShardSshSession; session: ReturnType<typeof remoteShardSession>; stepIndex: number } | null = null;
   // GY-3640: a caching trial runs in its commit's kept built tree (keptBaseBuild), built by the
   // first pass on the commit and reused by every later one.
@@ -1258,8 +1263,26 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     if (directory === place) return clearTrialCheckout(directory);
     try { await removeTree(directory); } finally { await rm(tempOwnerMarker(directory), { force: true }).catch(() => {}); }
   };
+  // GY-4176: a trial placed on a build machine holds that host's slot, not a Lead machine slot.
+  // If it ever falls back to local checkout/install/build on the Lead machine, acquire a Lead
+  // heavy-job slot first so the Lead machine never runs unslotted work past its limits.
+  const acquireLocalFallbackSlot = async () => {
+    if (!input.trialHost || localFallbackSlot) return;
+    const slots = await import('../master/verification-slots.js');
+    const directory = setting(slots.slotsDirectoryVariable);
+    if (!directory) return;
+    localFallbackSlot = await slots.acquireVerificationSlot({
+      directory,
+      label: slots.testMergeLabel(input.key ?? input.mergeSha.slice(0, 12)),
+      project: setting(slots.projectVariable),
+      onWait: () => enterStep(slots.waitStep(directory)),
+      signal: input.signal,
+      drainable: true,
+    });
+  };
   const prepare = async () => {
     if (localPrepared) return;
+    await acquireLocalFallbackSlot();
     checkout ??= await allocateSessionCheckout(input.base, 'trial', input.key ?? 'trial', input.mergeSha, randomUUID());
     worktree = checkout.worktree;
     // GY-2954: the short durable fallback may not exist yet on a host that has not run the suite;
@@ -1459,7 +1482,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     return listing.split('\n').some(line => line.trim() === path);
   };
   const gitShow = (path: string) => Promise.resolve().then(() => run('git', ['-C', input.root, 'show', `${input.mergeSha}:${path}`], { timeoutMs: remaining() })).then(String);
-  const remoteStep = async (stepPhase: TrialTimeoutError['phase'], argv: readonly string[], extraEnv?: Record<string, string>): Promise<Ended> => {
+  const remoteStep = async (stepPhase: TrialTimeoutError['phase'], argv: readonly string[], extraEnv?: Record<string, string>, options?: { network?: boolean }): Promise<Ended> => {
     const active = remoteTrial!;
     const fullArgv = extraEnv && Object.keys(extraEnv).length
       ? ['/usr/bin/env', ...Object.entries(extraEnv).map(([k, v]) => `${k}=${v}`), ...argv]
@@ -1467,7 +1490,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     for (;;) {
       if (input.signal?.aborted) throw input.signal.reason;
       try {
-        const ended = await active.session.step(active.host, active.stepIndex++, fullArgv, Math.max(1, Math.floor(active.reading.cores)));
+        const ended = await active.session.step(active.host, active.stepIndex++, fullArgv, Math.max(1, Math.floor(active.reading.cores)), options);
         log.push(`$ [${active.shortHost}] ${argv.join(' ')}\n${ended.out}`);
         if (ended.verdictError) throw runnerFailure(stepPhase, { ok: false, out: ended.out, status: ended.status, signal: null, cause: ended.verdictError });
         if (now() >= deadline) throw new TrialTimeoutError(stepPhase, Math.max(0, now() - startedAt), tail());
@@ -1493,8 +1516,9 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       const readHosts = (named: readonly string[]) => (input.remote?.read ?? ((targets, shared) => readShardHosts(targets, run, cpu.cores(), shared)))(named, transport);
       const readings = await readHosts([target]);
       const reading = readings[1];
-      if (!reading || reading.away || !underHeatLimit(reading)) {
-        log.push(`[remote] trial host ${target} is not ready (${reading?.reason ?? (reading?.away ? 'away' : 'too hot')}); falling back to this machine`);
+      if (!reading || reading.away || !underHeatLimit(reading) || !supportsNetworkedE2e(reading.verbs)) {
+        const why = !reading ? 'away' : reading.away ? (reading.reason ?? 'away') : !underHeatLimit(reading) ? 'too hot' : 'helper lacks run-e2e:1';
+        log.push(`[remote] trial host ${target} is not ready (${why}); falling back to this machine`);
         if (!input.remote?.transport) await transport.close().catch(() => {});
         return false;
       }
@@ -1511,7 +1535,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       }
       session = remoteShardSession({ root: input.root, sha: input.mergeSha, baseTip: input.baseTip, image: runImage ?? trialImage(), run, deadline, signal: input.signal, transport, hosts: [reading], onWait: imageWait });
       await session.ready(target);
-      remoteTrial = { host: target, shortHost, reading, transport, session, stepIndex: 9001 };
+      remoteTrial = { host: target, shortHost, reading, transport, session, stepIndex: firstRemoteStepIndex };
       return true;
     } catch (error) {
       if (error instanceof HostDroppedError) {
@@ -1532,7 +1556,8 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       if (remoteTrial && scanFn === runSecretScan) {
         const ignore = await holds(gitleaksIgnorePath);
         const args = secretScanArgv('.', 'gitleaks', ignore, input.baseTip);
-        const remote = await remoteStep('install', ['/bin/sh', '-c', 'command -v gitleaks >/dev/null 2>&1 || exit 127; exec "$@"', 'sh', ...args]);
+        // Scan runs in the install phase (matching local scan's phase); a findings exit (1) fails the build verdict.
+        const remote = await remoteStep('install', ['/bin/sh', '-c', 'command -v gitleaks >/dev/null 2>&1 || exit 127; exec "$@"', 'sh', ...args], undefined, { network: true });
         if (remote.ok) return;
         if (remote.status === 1) { enter('build'); return finish('fail', { passed: 0, failed: ['secret-scan'], files: 0 }); }
         if (remote.status !== 127) throw runnerFailure('install', { ...remote, cause: remote.cause ?? `gitleaks exited with status ${remote.status ?? 'unknown'}, not its findings status` });
@@ -1577,16 +1602,18 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
           manager = { name: 'npm' };
         }
         if (manager.name === 'npm' && await holds('package-lock.json')) {
-          log.push(`dependency image reused in warm image on ${remoteTrial.shortHost}`);
+          // Reuse /deps/node_modules linked from the warm image when present; otherwise run npm ci on the bridge network as a local trial does.
+          const installed = await fetching('install', () => remoteStep('install', ['/bin/sh', '-c', 'if [ -e node_modules ] || [ -L node_modules ]; then echo "dependency image reused in warm image"; else exec "$@"; fi', 'sh', ...installArgv(manager)], undefined, { network: true }));
+          if (!installed.ok) return finish('fail', { passed: 0, failed: [], files: 0 });
         } else if (manager.name === 'pnpm') {
-          const installed = await remoteStep('install', installArgv(manager));
+          const installed = await fetching('install', () => remoteStep('install', installArgv(manager), undefined, { network: true }));
           if (!installed.ok) return finish('fail', { passed: 0, failed: [], files: 0 });
         }
         const argv = buildArgv(manager, affected);
         if (argv && (packageScripts === undefined || packageScripts?.build || (manager.name === 'pnpm' && manager.workspace))) {
           enter('build');
           enterStep(`build on ${remoteTrial.shortHost}`);
-          const built = await remoteStep('build', argv);
+          const built = await fetching('build', () => remoteStep('build', argv, undefined, { network: true }));
           if (!built.ok) return finish('fail', { passed: 0, failed: [], files: 0 });
         }
       }
@@ -1722,6 +1749,25 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       for (const host of from) input.onHostCheck?.({ check: check.check, host, fallback: reason.slice(0, 500) });
       return null;
     };
+    if (remoteTrial?.reading.compose) {
+      try {
+        enterStep(`tests: ${check.check} on ${remoteTrial.shortHost}`);
+        const probe = tcpAcceptProbe(check.services!.map(({ service, port }) => ({ host: service, port })), 120_000);
+        const ended = await remoteTrial.session.check(remoteTrial.host, { file: check.services![0]!.file, services: check.services!.map(({ service, port }) => ({ service, port })), cpus: Math.max(1, remoteTrial.reading.cores),
+          argv: ['/bin/sh', '-c', `${probe.map(shellQuote).join(' ')} && exec ${check.argv.map(shellQuote).join(' ')}`] });
+        input.onHostCheck?.({ check: check.check, host: remoteTrial.host });
+        for (const { step, ms } of ended.steps) input.onTiming?.(`${step}: ${check.check} on ${remoteTrial.host}`, ms);
+        log.push(`[remote] check ${check.check} ran on ${remoteTrial.host}: ${ended.steps.map(({ step, ms }) => `${step} ${stepSeconds(ms)}`).join(', ')}`, `$ [${remoteTrial.host}] ${check.argv.join(' ')}\n${ended.out}`);
+        return { ok: ended.status === 0, out: ended.out, status: ended.status, signal: null, cause: undefined };
+      } catch (error) {
+        if (error instanceof HostDroppedError) {
+          if (/CPU sensor|too hot/i.test(error.reason)) await recordHeatFallback(input.root, { kind: 'check', count: 1, at: new Date().toISOString(), hosts: [error.host] }).catch(() => {});
+          return here(error.message, [error.host]);
+        }
+        if ((error as { timedOut?: boolean }).timedOut) throw new TrialTimeoutError('tests', Math.max(0, now() - startedAt), tail());
+        throw error;
+      }
+    }
     const hosts = input.remote?.hosts ?? await shardHosts();
     if (!hosts.length) return here('no compute host is added');
     const transport = input.remote?.transport ?? shardSshSession(run);
@@ -1788,8 +1834,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         // the same time; a case a host faulted on, or no host took, runs here once after them, its fault in the log. Base proof runs (an overlay) stay here.
         const hosts = overlay.length ? [] : remoteTrial ? [remoteTrial.host] : (input.remote?.hosts ?? await shardHosts());
         const hostable: string[] = [], stay: string[] = [];
-        if (hosts.length && !localPrepared) await ensureLocalBuilt();
-        for (const proof of hosts.length ? input.e2eProofs! : []) (await hostableTrialCase(worktree, proof.slice(4)) ? hostable : stay).push(proof);
+        for (const proof of hosts.length ? input.e2eProofs! : []) (await hostableTrialCase(worktree, proof.slice(4), localPrepared ? undefined : gitShow) ? hostable : stay).push(proof);
         if (!hostable.length) return here(input.e2eProofs!);
         const [remote, local] = await Promise.all([
           trialE2eOnHosts({ root: input.root, commit: input.mergeSha, baseTip: input.baseTip, proofs: hostable, run, deadline, image: runImage, hosts, read: input.remote?.read, heatRereadMs: input.remote?.heatRereadMs, heatSleep: input.remote?.heatSleep, signal: input.signal })
@@ -1869,7 +1914,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       files++;
       enterStep(remoteTrial && !localOnly ? `tests: ${check.check} on ${remoteTrial.shortHost}` : `tests: ${check.check}`);
       const ran = (!localOnly && remoteTrial && !check.services?.length)
-        ? await remoteStep('tests', check.argv)
+        ? await remoteStep('tests', check.argv, undefined, { network: true })
         : (!localOnly && check.services?.length ? await onHost(check) : null) ?? await (async () => { await ensureLocalBuilt(); return withServices(check, () => onThisMachine(() => child('tests', check.argv[0]!, check.argv.slice(1)))); })();
       if ('services' in ran) { checkResults[check.check] = 'fail'; failed.push(check.check); detail = { failingCase: ran.services }; runnerExit = null; break; }
       if (hostEnded(ran)) throw runnerFailure('tests', ran);
@@ -1962,7 +2007,9 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       // GY-3418: a selected file that passed in an earlier trial with the same content, imports, data
       // files and dependencies is not run again; the proof files the caller adds always run. GY-3639:
       // each file's key decides alone, so a doc or a case edited beside code leaves the others cached.
-      const cached = dependencies && localPrepared ? cachedPasses(caches, testResultKeys(worktree, selected, dependencies)) : new Set<string>();
+      const cached = dependencies
+        ? cachedPasses(caches, localPrepared ? testResultKeys(worktree, selected, dependencies) : testResultKeysFromGit(input.root, input.mergeSha, selected, dependencies))
+        : new Set<string>();
       if (cached.size) {
         log.push(`test-result cache: ${cached.size} file(s) passed in an earlier trial with the same content, imports and dependencies, so they are not run again: ${[...cached].join(', ')}`);
         selected = selected.filter(file => !cached.has(file));
@@ -2165,7 +2212,10 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     const groups = ran.map(shard => shard.group);
     // GY-3418: a trial's passing files key the test-result cache (a worker's own run never reaches here).
     const passedFiles = ran.flatMap(shard => shard.passed);
-    if (dependencies && localPrepared && passedFiles.length) await recordPasses(caches, [...testResultKeys(worktree, passedFiles, dependencies).values()]).catch(() => {});
+    if (dependencies && passedFiles.length) {
+      const keys = localPrepared ? testResultKeys(worktree, passedFiles, dependencies) : testResultKeysFromGit(input.root, input.mergeSha, passedFiles, dependencies);
+      await recordPasses(caches, [...keys.values()]).catch(() => {});
+    }
     const failingOutput = ran.filter(shard => shard.group.failed.length).map(shard => shard.entries.at(-1)!);
     const unattributed = ran.find(shard => shard.unattributed)?.unattributed ?? null;
     const failed = [...new Set(groups.flatMap(group => group.failed))];
@@ -2233,6 +2283,8 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     closeStep();
     const activeRemote = remoteTrial as { session: ReturnType<typeof remoteShardSession> } | null;
     if (activeRemote) { await activeRemote.session.close().catch(() => {}); remoteTrial = null; }
+    const activeFallback = localFallbackSlot as HeldSlot | null;
+    if (activeFallback) { activeFallback.release(); localFallbackSlot = null; }
   }
   // An attempt that reached no verdict keeps the phase it ended in and every phase's time (GY-1832).
   if ('error' in settled && typeof settled.error === 'object' && settled.error) attemptContext.set(settled.error, { phase, phases: enter() });
