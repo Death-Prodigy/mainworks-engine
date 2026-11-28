@@ -85,7 +85,7 @@ export const workCommands = defineCommands([
     name: 'caretaker',
     help: ['  caretaker report FILE|-       Save the caretaker run\'s report (at most 12 lines: checked:, fixed:, filed:, needs the owner:)',
       '  caretaker registry [account probe NAME | account quota NAME STATE --reason TEXT]  Read the fleet, probe an account, or correct its quota mark',
-      '  caretaker restart REASON | dispatch GY-N PROFILE  Ask the loop to restart, or to dispatch an item, when this run ends'],
+      '  caretaker restart REASON | dispatch GY-N PROFILE  Ask the loop to restart when this run ends, or dispatch an item immediately'],
     run: async ({ id, args, api, print }) => {
       if (id === 'report' && args[0]) {
         const text = args[0] === '-' ? readFileSync(0, 'utf8') : readFileSync(args[0], 'utf8');
