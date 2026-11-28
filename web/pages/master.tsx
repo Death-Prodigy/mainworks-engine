@@ -305,9 +305,9 @@ export default function MasterPage({ work, observedAt, token, api, setSelected, 
                 </article>}
                 {entry.kind === 'repair' && <article className="lead-card repair" data-repair-verdict={entry.verdict}>
                   <div className="lead-kind">Host repair · {entry.verdict === 'passed' ? 'Passed' : 'Failed'}</div>
-                  <p className="lead-what">{entry.repairKind} on {entry.step} — {entry.verdict === 'passed' ? 'rerun passed, fault cleared' : 'rerun failed, escalated to operator'}</p>
+                  <p className="lead-what">{entry.repairKind === 'docker-builder-prune' ? 'Pruned Docker build cache' : entry.repairKind} — {entry.step === 'deploy-restart' ? 'deploy restart' : entry.step === 'trial-image' ? 'trial image build' : entry.step} {entry.verdict === 'passed' ? 'cleared' : 'still fails, escalated to operator'}</p>
                   <MoreDetails className="lead-why" summary="Details">
-                    <p className="muted">Requested by {entry.requestedBy}</p>
+                    <p className="muted">{entry.repairKind} on {entry.step} · Requested by {entry.requestedBy}</p>
                     <p><code>{entry.command}</code></p>
                     {entry.reason && <p>{entry.reason}</p>}
                     {entry.outputTail && <pre className="repair-output">{entry.outputTail}</pre>}
