@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { trialContainerFault, trialHotCelsius } from './trial-load.js';
 import { stateDirectory } from '../install/layout.js';
 import { declaredServe, declaredServeFromText, type TrialE2eCase } from './e2e-trial.js';
-import { parseCase } from '../e2e/case.js';
+import { loadCase, parseCase } from '../e2e/case.js';
 import { localEnvironment } from '../app-environments.js';
 import { featureMapCaseId } from '../app-feature-check.js';
 
@@ -964,10 +964,12 @@ export async function catalogHosts(input: { root: string; commit: string; baseTi
 export async function hostableTrialCase(worktree: string, name: string, read?: (path: string) => Promise<string>): Promise<boolean> {
   if (name === featureMapCaseId) return false;
   const readSource = read ?? (file => readFile(join(worktree, file), 'utf8'));
-  let text: string;
-  try { text = await readSource(`e2e/cases/${name}.json`); } catch { return false; }
-  let definition: ReturnType<typeof parseCase>;
-  try { definition = parseCase(`e2e/cases/${name}.json`, text); } catch { return false; }
+  let definition: Awaited<ReturnType<typeof loadCase>>['definition'];
+  try {
+    definition = read
+      ? parseCase(`e2e/cases/${name}.json`, await readSource(`e2e/cases/${name}.json`))
+      : (await loadCase(worktree, `e2e/cases/${name}.json`)).definition;
+  } catch { return false; }
   if (definition.environment !== localEnvironment || definition.secrets.length || definition.tags.some(tag => tag === 'compose' || tag === 'fixture' || tag === 'sandbox')) return false;
   const declared = read ? declaredServeFromText(await readSource('graphyard.json').catch(() => null)) : declaredServe(worktree);
   const application = declared.applications.find(entry => entry.id === declared.bindings[name]) ?? (declared.serve ? null : declared.applications.length === 1 ? declared.applications[0]! : null);

@@ -50,7 +50,6 @@ export const gate = (item: Work, name: string) => item.gates.find(entry => entry
  * for its trial, never above 1; a priority 0 head keeps 0, so a hotfix still goes first.
  */
 export const effectivePriority = (priority: number, waitingMs: number) => priority === 0 ? 0 : Math.max(1, priority - Math.floor(Math.max(0, waitingMs) / 3_600_000));
-const createdAtOf = (item: Pick<Work, 'createdAt'>) => Date.parse(item.createdAt) || 0;
 /** A hotfix (an item titled `Hotfix: …`) is merged before every other queued head, so a fix to a bottleneck never waits out the queue. */
 export const isHotfix = (item: Pick<Work, 'title'>) => /^hotfix:/i.test(item.title ?? '');
 /** A base-failure repair, titled `Base branch B fails CHECK test: T`: it unblocks every held head, so it goes first too. */
@@ -125,18 +124,17 @@ export function awaitsMerge(item: Work, ledger: Readonly<Record<string, MergeLed
 }
 
 /**
- * The control-plane candidates owed a merge, hotfixes and base-failure repairs first, then by effective priority (0 first, GY-3098; aged per hour waited, GY-3695), then the oldest item (by `createdAt`, ties by submission) first.
+ * The control-plane candidates owed a merge, hotfixes and base-failure repairs first, then by effective priority (0 first, GY-3098; aged per hour waited, GY-3695), then longest-waiting submission (`submittedAt`) first (GY-4179).
  * An item whose ledger holds an open intent or an unreconciled push blocks the whole queue:
  * `reconcileIntents` settles it before any new flight starts.
  */
 export function mergeQueue(work: readonly Work[], ledger: Readonly<Record<string, MergeLedgerState>>, now: number): MergeQueue {
   const blocking = Object.values(ledger).find(open);
-  // The order dispatch releases in (GY-3098): highest priority first, then the oldest item, by when it was filed, not by its latest
-  // submission: lead time runs from release, so a head redone after a refusal goes ahead of newer work instead of rejoining at the back.
   // GY-3695: by effective priority — the item's own, one level higher per full hour its head has waited.
+  // GY-4179: among heads at the same effective priority, order by how long the current head has waited (submittedAt), oldest first.
   const level = (item: Work) => effectivePriority(item.priority, now - submittedAtOf(item));
   const owed = work.filter(item => awaitsMerge(item, ledger, now))
-    .sort((a, b) => Number(mergesFirst(b)) - Number(mergesFirst(a)) || level(a) - level(b) || createdAtOf(a) - createdAtOf(b) || submittedAtOf(a) - submittedAtOf(b) || a.key.localeCompare(b.key));
+    .sort((a, b) => Number(mergesFirst(b)) - Number(mergesFirst(a)) || level(a) - level(b) || submittedAtOf(a) - submittedAtOf(b) || a.key.localeCompare(b.key));
   const queue = owed.map(item => { const at = submittedAtOf(item); return { key: item.key, id: item.id, head: item.candidate!.sha.toLowerCase(), submittedAt: new Date(at).toISOString(), waitingMs: Math.max(0, now - at), priority: level(item) }; });
   return { next: blocking ? null : owed[0] ?? null, due: blocking ? [] : owed, queue, blockedBy: blocking?.key ?? null };
 }
