@@ -1,6 +1,6 @@
 import { COMMAND_NAME, PRODUCT_NAME } from '../model/product.js';
 
-export default `Everything runs on one Linux lead host plus any added compute machines. \`OWNER-NAME\` below is the repository's slug in every name the install owns; an install from before per-install names keeps the legacy \`graphyard-master.service\` and \`graphyard-deploy.service\`. The Setup page's 'Where things run' panel shows this install's own values.
+export default `Everything runs on one Linux lead host plus any added compute machines. \`OWNER-NAME\` below is the repository's slug in every name the install owns; an install from before per-install names keeps the legacy \`graphyard-master.service\` and \`graphyard-deploy.service\`. Run \`${COMMAND_NAME} paths [--install NAME]\` to print an install's real config directory, credentials file, deploy env file, units, pinned CLI release, checkout and inbox, and see the Setup page's 'Where things run' panel for this install's own values.
 
 | Part | Runs as | Where | Port | Logs |
 | --- | --- | --- | --- | --- |
@@ -11,7 +11,7 @@ export default `Everything runs on one Linux lead host plus any added compute ma
 | Merge trials | one short-lived \`mainworks-trial-…\` container per trial, beside any compose services a check declares | compute machines first, lead host's Docker as fallback | — | the item page carries each trial's output |
 | Item previews | one \`graphyard-preview-KEY-…\` Compose project per previewed item | the host's Docker | — | the item page's Preview panel |
 | The Lead, caretaker and agent sessions | Herdr panes and headless runs confined by bubblewrap/Landlock | the host, in worktrees under the checkout | — | the item pages |
-| ${PRODUCT_NAME}'s files | — | the checkout's \`.mainworks/\` and \`~/.config/mainworks/<install>/\` (credentials 0600, CLI releases) | — | — |
+| ${PRODUCT_NAME}'s files | — | run \`${COMMAND_NAME} paths\` (the checkout's \`.mainworks/\` and \`~/.config/mainworks/<install>/\`, credentials 0600, CLI releases) | — | — |
 | The heavy-job budget | lock directory shared by every install of this user | \`~/.local/share/graphyard/heavy-jobs/\`; one job per six cores of this machine and each ready host (at least 2); its \`limit\` file, if present, sets the budget | — | projects holding none go first; waiters name holders |
 | Compute machines | Add a machine once with \`${COMMAND_NAME} host add YOU@HOST\` in a terminal: it prepares gy-compute with rootless Docker over SSH, asking sudo there once, then records it. Another install joins it with \`${COMMAND_NAME} host share HOST KEY\` here, no root. Helper updates then need nobody. Merge trials send test shards to compute machines first, and a host could forge its own shard results, so add only your own machines; \`${COMMAND_NAME} host sessions gy-compute@HOST N\` also lets it run N worker sessions, each login handed over in memory for that session only | listed on Workers with cores, temperature, steal and runs now, Away while unreachable | — | \`${COMMAND_NAME} host list\`; \`${COMMAND_NAME} host remove USER@HOST\` |
 | The app under test | \`local\`: served inside the merge trial; a named environment: one instance per batch gate | the host, or wherever the environment's \`up\` command provisions it | — | the Tests page's Where tests run block |
