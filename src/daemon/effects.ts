@@ -14,6 +14,7 @@ import type { ProfileAccountHealth } from '../master/environments.js';
 import type { CheckoutTrustFleet, CheckoutTrustRefusal } from '../harness.js';
 import type { MasterSessionEffects } from '../master/master-session.js';
 import type { MasterMessage } from './master-stalled-delivery.js';
+import type { NotMovingItem } from './stall-alarm.js';
 import { type DaemonState, type DiskKind, type LeftoverDisk, type LoopRelease, record } from './state.js';
 import type { MergeWriterReads } from './cycle-merge-writer.js';
 import type { AdoptedRun } from './run-adoption.js';
@@ -43,7 +44,7 @@ export function refusedBodyDetail(result: unknown): string {
 export interface DaemonEffects {
   inventory?: () => Promise<SessionInventory>;
   /** The coordination read: the work snapshot, one GET. */
-  snapshot: () => Promise<{ work: Work[]; now: string }>;
+  snapshot: () => Promise<{ work: Work[]; now: string; workerVerifications?: { key: string; host: string; state: string }[] }>;
   /** Full session history, read only to recover ownership of leftover panes omitted by coordination. */
   sessionHistory?: (work: Work) => Promise<SessionHandle[]>;
   /** Herdr's agent inventory: an empty list when Herdr cannot be read. */
@@ -98,7 +99,7 @@ export interface DaemonEffects {
   /** GY-3743: Mainworks's disk use by kind (Docker images by repository, build cache, worktrees, trial runs, CLI releases), read at most once an hour. */
   diskUseByKind?: () => Promise<DiskKind[]>;
   /** Reclaims Mainworks's own leftovers when free space is below the floor (GY-3122): what it removed, by name. */
-  reclaimDisk?: () => Promise<string[]>;
+  reclaimDisk?: () => Promise<import('./disk-headroom.js').Reclaimed>;
   /**
    * GY-3348: the host's CPU reading — the text of /proc/pressure/cpu and /proc/stat, or null where
    * the pressure file is missing (not Linux), in which case nothing is held. Absent, no reading is
@@ -119,7 +120,8 @@ export interface DaemonEffects {
   /** Stops running trial containers whose checkout is gone or that outlived twice the trial deadline (GY-3186), answering what was stopped. */
   stopOrphanTrials?: () => Promise<string[]>;
   /** Takes back what ended jobs left: owner-gone trial and verification scratch, stopped trial containers with their volumes, and trial build cache older than a day (GY-3188), answering what was removed. */
-  reclaimJobLeftovers?: () => Promise<string[]>;
+  /** Null when the hourly sweep is not due. */
+  reclaimJobLeftovers?: () => Promise<import('./disk-headroom.js').Reclaimed | null>;
   /** Removes the install's CLI release copies nothing uses (GY-3334), answering what went, the bytes freed and the copies left with why. */
   sweepCliReleases?: () => Promise<{ removed: string[]; bytes: number; left: string[] }>;
   /** GY-3553: restamps the served CLI release when its commit stamp names another commit than it holds; what it rewrote, or null. */
@@ -178,12 +180,16 @@ export interface DaemonEffects {
   servingCommit?: () => string | null;
   /** The loop's own master session (GY-898): absent, none is launched. */
   masterSession?: MasterSessionEffects;
+  /** GY-4029: record that no account can serve a role on an item (`POST work/:id/capacity`). */
+  reportCapacity?: (work: Work, event: { event: 'spent'; role: 'master'; accounts: { account: string; profile: string; resetsAt: string | null; reason: string }[] }) => Promise<unknown>;
   /** GY-3593: one caretaker pass on the caretaker role's first available account, settled with its result line or why it was skipped. */
   caretaker?: () => Promise<import('./caretaker.js').CaretakerOutcome>;
   /** GY-3835: one headless planner run when the empty-board alarm holds for 30 minutes, drafting at most three unreleased items. */
   planner?: (input: import('./planner.js').PlannerInput) => Promise<import('./planner.js').PlannerOutcome>;
   /** GY-3345: the messages to this install's Master (`GET master/messages`); each unanswered one from another install wakes the session once. Absent, none is read. */
   masterMessages?: () => Promise<MasterMessage[]>;
+  /** GY-4000: the control plane's flow read (`GET flow`), carrying not-moving open items. Absent, none are read. */
+  flow?: () => Promise<{ notMoving?: NotMovingItem[] } | null>;
   personalMasterSession?: (config: MasterConfig) => MasterSessionEffects;
   /** The control-plane merge executor's reads (cycle-merge-writer.ts); absent, the merge writer does nothing. */
   mergeWriter?: MergeWriterReads | null;
@@ -193,6 +199,8 @@ export interface DaemonEffects {
   notify?: (state: 'ready' | 'alive') => void | Promise<void>;
   /** POSTs one plain-text line to the operator's alert webhook (GY-3101: `run.alertUrl`, any receiver that takes a body, such as an ntfy topic). Absent, no alert is sent. */
   alertWebhook?: (text: string) => Promise<void>;
+  /** GY-4073: whether the factory's Slack app is connected, so the alerts also post to its channel without run.alertUrl. */
+  slackConnected?: () => boolean;
   /** GY-3233: files a control-plane fault to the upstream install master.json's `upstream` names. Absent, no upstream is configured. */
   fileUpstream?: (input: FaultItem, key: string) => Promise<{ key?: string } | null>;
   /** GY-3274: the master lessons and product brief recorded in `.graphyard/project-memory.json`; absent, none are adopted. */

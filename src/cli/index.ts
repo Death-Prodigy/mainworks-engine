@@ -1,9 +1,11 @@
+import { accountsCommands } from './accounts.js';
 import type { CliCommand } from './registry.js';
 import { installCommands } from './install.js';
 import { dbCommands } from './db.js';
 import { masterCommands } from './master.js';
 import { admissionAuditCommands } from './merge-admission-audit.js';
 import { workCommands } from './work.js';
+import { briefCommands } from './brief.js';
 import { askCommands } from './ask.js';
 import { policyCommands } from './policy.js';
 import { deliveryCommands } from './delivery.js';
@@ -26,7 +28,7 @@ import { COMMAND_NAME, PRODUCT_NAME } from '../model/product.js';
  * one module, or adds a module here; nothing else in the launcher changes.
  */
 export const commands: readonly CliCommand[] = [
-  ...installCommands, ...dbCommands, ...masterCommands, ...workCommands, ...askCommands, ...admissionAuditCommands, ...policyCommands,
+  ...accountsCommands, ...installCommands, ...dbCommands, ...masterCommands, ...workCommands, ...briefCommands, ...askCommands, ...admissionAuditCommands, ...policyCommands,
   ...deliveryCommands, ...scenarioCommands,
   ...operatorAgentCommands, ...leaseCommands, ...workspaceCommands,
   ...reviewCommands, ...guideCommands, ...versionCommands, ...upgradeCommands, ...hostCommands, ...benchCommands, ...teamAccessCommands, ...infraCommands,
@@ -47,7 +49,7 @@ export async function main(argv = process.argv.slice(2)) {
   try { process.loadEnvFile(); } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
   const [command, id, ...args] = argv;
   if (!command || command === 'help' || command === '--help') { console.log(renderHelp()); return; }
-  const selected = commands.find(entry => entry.name === command);
+  const selected = commands.find(entry => entry.name === command || entry.aliases?.includes(command));
   // A subcommand's help flag is answered by the launcher before any command runs, so
   // `mainworks login --help` prints login's help instead of minting a sign-in link (GY-3172).
   if (selected && [id, ...args].some(word => word === '--help' || word === '-h')) { console.log(selected.help.join('\n')); return; }

@@ -16,7 +16,7 @@ type ReworkCause = typeof reworkCauses[number];
  * ends) and whether it flaked (its failing tests passed on the rerun, or failed the same way on the
  * base); a `merge.serve-revert` whether it reverted.
  */
-export interface FlowEvent { kind: string; at: string; stage?: string | null; reason?: string | null; binding?: string | null; head?: string | null; durationMs?: number | null; flaky?: boolean; flakes?: FlakeEvent[]; failures?: FlakeEvent[]; reverted?: boolean }
+export interface FlowEvent { kind: string; at: string; stage?: string | null; reason?: string | null; binding?: string | null; head?: string | null; base?: string | null; durationMs?: number | null; flaky?: boolean; flakes?: FlakeEvent[]; failures?: FlakeEvent[]; reverted?: boolean }
 /** GY-3849: one test file that failed a trial or release check then passed on its rerun, with its first failing assertion line when the run named one. */
 export interface FlakeEvent { file: string; at: string; assertion: string | null }
 export interface FlowItem {
@@ -28,11 +28,12 @@ export interface FlowItem {
   attempts: { claimedAt: string; endedAt: string | null; end: string | null }[];
   events: FlowEvent[];
 }
-type CheckCount = { check: string; count: number; assertion: string | null };
-/** Test files by how often they failed, the most first, each with its latest assertion line. */
+/** GY-4069: `lastFailedAt` is kept for the planner prompt, which prints it as an age. */
+type CheckCount = { newest?: { key: string; head: string | null; base: string | null }; check: string; count: number; assertion: string | null; lastFailedAt: string };
+/** Test files by how often they failed, the most first, each with its latest assertion line and when it last failed. */
 function topChecks(failures: readonly FlakeEvent[]): CheckCount[] {
   const checks = new Map<string, CheckCount>();
-  for (const { file, assertion } of [...failures].sort((a, b) => ms(a.at) - ms(b.at))) checks.set(file, { check: file, count: (checks.get(file)?.count ?? 0) + 1, assertion });
+  for (const { file, assertion, at } of [...failures].sort((a, b) => ms(a.at) - ms(b.at))) checks.set(file, { check: file, count: (checks.get(file)?.count ?? 0) + 1, assertion, lastFailedAt: at });
   return [...checks.values()].sort((a, b) => b.count - a.count).slice(0, 5);
 }
 interface StationWait { median: number; p90: number; samples: number; oldest: { key: string; title: string; minutes: number; waiting: boolean } }
@@ -68,10 +69,13 @@ function reviewReason(reason: string): string {
   const line = /BLOCKING:?\s*(.*)/.exec(reason)?.[1] ?? '';
   const prefix = /\s[-–—]\s/.exec(line);
   const finding = prefix ? line.slice(prefix.index + prefix[0].length) : line;
+  if (/\bplanner\b.*\bmaster\b/i.test(finding)) return 'old planner name';
   if (/weaken|assertion|\bcheck\b.*\b(?:deleted|removed|dropped)\b/i.test(finding)) return 'weakened assertion';
   if (/regress|no longer|used to/i.test(finding)) return 'regression';
-  if (/\b(tests?|proofs?)\b/i.test(finding)) return 'missing test';
+  if (/allows only [`'"]?master|instead of [`'"]?mainworks lead|still says? [`'"]?(?:coordinator|master)|now-hidden command|appears twice|shown twice|backwards compatibility with .* callers|sibling/i.test(finding)) return 'missed sibling';
+  if (/private(?:-root)?(?: merge-)?trial container|not installed in the private trial|passes on the base tip|move the pin to a new .*pinned\.test\.ts|outside each install's temporary directory/i.test(finding)) return 'flawed proof test';
   if (/criteri|\bAC-\d|not met|unmet|requirement/i.test(finding)) return 'criterion unmet';
+  if (/\b(tests?|proofs?)\b/i.test(finding)) return 'missing test';
   if (/\bUI\b|page|screen|layout|overflow|button|scroll|\d+ ?px|render|display|click/i.test(finding)) return 'UI defect';
   return 'other';
 }
@@ -157,6 +161,12 @@ export function flowNumbers(items: readonly FlowItem[], hours: number, now: numb
   const reviewReasons = [...reasons].map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count).slice(0, 3);
   const flakyChecks = topChecks([...events.flatMap(event => event.flakes ?? []), ...releaseFlakes.filter(flake => inWindow(ms(flake.at)))]);
   const trialFailures = topChecks(events.flatMap(event => event.failures ?? []));
+  for (const check of trialFailures) {
+    const newest = items.flatMap(item => item.events
+      .filter(event => event.failures?.some(failure => failure.file === check.check && failure.at === check.lastFailedAt))
+      .map(event => ({ key: item.key, head: event.head ?? null, base: event.base ?? null }))).at(-1);
+    if (newest) check.newest = newest;
+  }
   // GY-3732: like merges an hour, the live station counts only merges made inside the window.
   const stays = items.flatMap(item => visits(item, now).filter(visit => visit.station === 'live' ? inWindow(visit.start) : visit.end > from).map(visit => ({ item, visit, ms: visit.end - visit.start })));
   const stations = Object.fromEntries(flowStations.map(station => {

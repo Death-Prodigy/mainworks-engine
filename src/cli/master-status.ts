@@ -37,7 +37,7 @@ import { signoffAttention, stalledDelivery, stalledDeliveryAction } from '../dae
 import { failureHeld, repeatedFailureCause } from '../daemon/repeated-failure.js';
 import { reworkCapCause, reworkCapHeld } from '../model/rework-ground.js';
 import { alertMinutesOf } from '../daemon/yard-alerts.js';
-import { stallAlarmKey } from '../daemon/stall-alarm.js';
+import { formatHeldLines, formatNotMovingLines, isHeldWithReason, stallAlarmKey, type HeldItem, type NotMovingItem } from '../daemon/stall-alarm.js';
 import { plannerDraftAttention } from '../daemon/planner.js';
 import { stoppedRoles, type StoppedRole } from '../master/stopped-roles.js';
 import { deliverySpeed, type MergedItem, type SpeedEvent } from '../pipeline-speed.js';
@@ -53,15 +53,18 @@ import { humanAsk } from '../model/human-ask.js';
 import { blockerSince } from '../model/work.js';
 import { formatAge } from '../model/duration.js';
 import { loadProjectDelivery, parseProjectDelivery } from '../model-boundary/project-applications.js';
-import { backedOffProfiles, readDispatchCursor, type DispatchCursor } from '../dispatch/cursor.js';
+import { backedOffProfiles, readDispatchCursor, standingHostCauses, type DispatchCursor } from '../dispatch/cursor.js';
 import { liveReviewRequest } from '../model/dispatch.js';
-import { remoteWorkerRuns } from '../headless-session.js';
+import { remoteWorkerRuns, runningWorkerPlaces } from '../headless-session.js';
+import { readHosts, sessionCooldown } from '../hosts.js';
+import { builderSessionCounts } from '../remote-session.js';
 import { readReviewLedger, staleReviewReason, type ReviewRecord } from '../reviewer.js';
 import { allowanceSentence, allowanceWarning } from '../model/allowance.js';
 import { benchResultsPath, benchStatus, readBenchResults } from '../bench.js';
 import { repeatedFailureAttention } from '../model/incidents.js';
 import { ownerAttentionLine } from '../check-in-author.js';
 import { readImagePulls, slowPullAttention } from '../install/image-pulls.js';
+import { githubCallsSummary } from '../daemon/github-calls.js';
 import type { LockHold, SlowQuery } from '../store/slow-queries.js';
 
 /** GY-3105: an item's whole non-routine ledger, oldest first, paged by cursor to the end; null when any page cannot be read.
@@ -104,10 +107,20 @@ export async function npmPublishedVersion(run: ChildRun): Promise<string> {
 /** GY-3704: each machine's load line, a compute host's with its last check fallback until a check next runs there. */
 const hostFallbackLines = (root: string) => { const fallbacks = lastHostFallbacks(root); return (readMachines(heavyJobsDirectory()) ?? []).map(read => read.local ? read : { ...read, shards: shardsOnHost(heavyJobsDirectory(), read.name) }).map(machine => { const fallback = fallbacks.get(machine.name); return fallback ? `${machineLine(machine)} · ${fallbackLine(fallback)}` : machineLine(machine); }); };
 
-/** GY-4001: `master status` — while the control plane's startup runs it answers that it is starting, never an empty board. */
+const startingStatus = (controlPlane?: unknown) => ({
+  starting: true,
+  detail: 'The control plane is starting; status shows the board once startup completes',
+  ...(controlPlane ? { controlPlane } : {}),
+});
+
+/** GY-4001, GY-4065: `master status` — while the control plane restarts or starts up (including when unreachable / health returns nothing), it answers that it is starting with no board or worker counts, never an empty board. */
 export const masterStatus = (root: string, master: MasterConfig, masterApi: (path: string) => Promise<any>, run: ChildRun = defaultChildRun) =>
-  masterStatusReport(root, master, masterApi, run).catch(error => {
-    if (error?.status === 503 && /"starting":true/.test(String(error.message))) return { starting: true, detail: 'The control plane is starting; status shows the board once startup completes' };
+  masterStatusReport(root, master, masterApi, run).then(report =>
+    report.controlPlane.reachable ? report : startingStatus(report.controlPlane),
+  ).catch(error => {
+    if ((error?.status === 503 && /"starting":true/.test(String(error.message))) || error?.status === 502 || error?.status === 503 || error?.status === 504) {
+      return startingStatus();
+    }
     throw error;
   });
 
@@ -116,6 +129,10 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
   let unreachable: string | null = null;
   // GY-3699: the flow numbers come from their own route, read beside the other reads so a slow or failed read delays nothing; a failure carries its reason.
   const flowRead: Promise<FlowReport | { error: string }> = Promise.resolve().then(() => masterApi('flow')).catch(error => ({ error: `The flow numbers could not be read: ${error instanceof Error ? error.message : String(error)}` }));
+  const notMovingRead = Promise.resolve().then(() => masterApi('not-moving')).then(body => ({
+    notMoving: Array.isArray(body?.notMoving) ? body.notMoving as NotMovingItem[] : [],
+    held: Array.isArray(body?.held) ? body.held as HeldItem[] : [],
+  }), () => ({ notMoving: [] as NotMovingItem[], held: [] as HeldItem[] }));
   const [snapshot, runtime, credentials, state] = await Promise.all([(masterApi('work-snapshot') as Promise<{ work: Work[]; now: string; workerVerifications?: ReturnType<typeof pendingWorkerVerifications> }>).catch(error => {
     if (typeof error?.status === 'number') throw error;
     unreachable = error instanceof Error ? error.message : String(error);
@@ -267,6 +284,14 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
   const flowAnswer = await flowRead;
   const flow = 'error' in flowAnswer ? null : flowAnswer;
   const flowAttention = flow?.attention ? [flow.attention] : [];
+  const heldWork = open.filter(isHeldWithReason);
+  const heldKeys = new Set(heldWork.map(item => item.key));
+  const notMovingBody = await notMovingRead;
+  const notMoving = formatNotMovingLines(notMovingBody.notMoving.filter(item => !heldKeys.has(item.key)));
+  const heldItems = notMovingBody.held.length
+    ? notMovingBody.held
+    : heldWork.map(item => ({ key: item.key, title: item.title, stage: item.stage, ageMs: 0, reason: item.holdReason!.trim() }));
+  const held = formatHeldLines(heldItems);
   // GY-3690: one line while the owner turned the public link on and someone is invited, but the link is not public.
   const linkOff: { doing: string; lastPublic: string | null } | null = unreachable ? null : await Promise.resolve().then(() => masterApi('team-access/host')).then(body => body?.publicLinkOff ?? null, () => null);
   // GY-3850: one line while no owner is named; commits are then authored 'Mainworks'.
@@ -277,15 +302,24 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
   const slowRead: { slowest?: SlowQuery | null; lockHold?: LockHold | null } = unreachable ? {} : await Promise.resolve().then(() => masterApi('slowest-query')).then(body => body ?? {}, () => ({}));
   const slowest = slowRead.slowest ?? null;
   // GY-4005: one line once the database passes 80% of its bound.
-  const databaseBound: string | null = unreachable ? null : await Promise.resolve().then(() => masterApi('database-bound')).then(body => body?.warning ?? null, () => null);
+  const databaseRead: { warning?: string | null; compaction?: string } | null = unreachable ? null : await Promise.resolve().then(() => masterApi('database-bound')).then(body => body ?? null, () => null);
+  const databaseBound = databaseRead?.warning ?? null;
   const databaseAttention = databaseBound ? [{ subject: 'database', text: databaseBound, next: 'Do what the line names; it clears once the database is under 80% of its bound' }] : [];
   // GY-3634: the latest trial benchmark beside the median of the previous ten on the same file list, with one attention line on >25% wall regression.
   const bench = benchStatus(readBenchResults(benchResultsPath(root)));
   const remoteRuns = readRemoteShardRuns(root);
+  // GY-4070: the GitHub API calls the loop made in the last hour by source, the limit remaining from GitHub's response headers, and the slowdown of its observation polling while the hour holds the share.
+  const github = state ? githubCallsSummary(state.github, master.run.githubCallSharePercent, now) : null;
   return {
-    // GY-3432: the stall alarm the loop raised, first, until a launch starts or the item is acted on.
+    // GY-3778: the empty-board alarm, when standing.
     stallAlarm: state?.actions[stallAlarmKey]?.detail ?? null,
+    // GY-4000: open items that have stopped moving, oldest first, at most five plus rest count; omitted when none.
+    ...(notMoving.length ? { notMoving } : {}),
+    // GY-4046: items deliberately held by the Lead with a reason, shown separately from notMoving.
+    ...(held.length ? { held } : {}),
     // GY-3593: when the caretaker last ran, and its result line.
+    // GY-4080: the last compaction run, with the rows and bytes it removed by kind.
+    ...(databaseRead?.compaction ? { compaction: databaseRead.compaction } : {}),
     caretaker: state?.caretaker ? `Last ran ${formatAge(Date.parse(state.caretaker.at), now)} ago: ${state.caretaker.result}` : 'Not run yet',
     // GY-3890: whether the empty-board/low-water planner is on, or off with who turned it off.
     planner: master.run.planner?.enabled === false
@@ -293,7 +327,9 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
       : { on: true },
     // GY-3095: the pipeline has stopped where a role cannot launch; each line names the role, the refusal, how long it has lasted and the next command.
     // GY-3204: and each application whose versionUrl lags main or fails to answer.
-    attention: [...signoffAttention(open, now), ...plannerDraftAttention(open), ...humanAttention, ...reworkCaps, ...leaseLosses, ...blockerAttention, ...drained, ...fixedLimitAttention, ...imbalanceAttention, ...growth, ...trialImageFault, ...unconfirmedWriteAttention(state?.mergeWriter, now), ...trialFloorAttention(), ...stopped, ...launchFailures, ...reworked, ...couldNotRunReviews, ...(cursor ? reviewLaunchAttention(open, cursor, now, reviews) : []), ...backedOff, ...unlaunchableWorkerAttention(fleet), ...unspecifiedModelAttention(fleet), ...loggedOutAttention(fleet), ...wrongModelAttention(fleet), ...checkFaultAttention(fleet), ...allowanceAttention(fleet, now), ...applicationAttention(observed), ...(declarationError ? [{ subject: 'delivery.applications', text: `Applications not observed: ${declarationError}`, next: `Fix graphyard.json delivery on ${master.baseBranch}` }] : []), ...stepFailureAttention, ...messageAttention, ...fetchRefused, ...launchBackoff, ...heldGateAttention, ...outdatedShimAttention(state?.hosts ?? []), ...connectionResetAttention(remoteRuns), ...zeroRemoteShareAttention(remoteRuns, state?.hosts), ...gateStalled, ...deployReleaseAttention(state, now), ...controlPlaneUpdateAttention(controlRecord), ...overloadAttention, ...flowAttention, ...databaseAttention, ...slowQueryAttention(slowest, now), ...lockHoldAttention(slowRead.lockHold ?? null, now), ...linkAttention, ...ownerAttention, ...(bench?.attention ? [bench.attention] : []), ...slowPullAttention(readImagePulls()), ...repeatedFailureAttention(snapshot.work, now), ...(report.onboarding.fault ? [{ subject: 'e2e.serve', text: `${report.onboarding.fault} Master fault: ${master.repository} is not onboarded.`, next: 'The Master must declare the real application serve and feature map on main.' }] : [])] as (Partial<StoppedRole> & Pick<StoppedRole, 'subject' | 'text' | 'next'>)[],
+    attention: [...signoffAttention(open, now), ...plannerDraftAttention(open), ...humanAttention, ...reworkCaps, ...leaseLosses, ...blockerAttention, ...drained, ...fixedLimitAttention, ...imbalanceAttention, ...growth, ...trialImageFault, ...unconfirmedWriteAttention(state?.mergeWriter, now), ...trialFloorAttention(), ...stopped, ...launchFailures, ...reworked, ...couldNotRunReviews, ...(cursor ? reviewLaunchAttention(open, cursor, now, reviews) : []), ...(cursor ? hostCauseAttention(cursor) : []), ...backedOff, ...unlaunchableWorkerAttention(fleet), ...unspecifiedModelAttention(fleet), ...loggedOutAttention(fleet), ...wrongModelAttention(fleet), ...checkFaultAttention(fleet), ...allowanceAttention(fleet, now), ...applicationAttention(observed), ...(declarationError ? [{ subject: 'delivery.applications', text: `Applications not observed: ${declarationError}`, next: `Fix graphyard.json delivery on ${master.baseBranch}` }] : []), ...stepFailureAttention, ...messageAttention, ...fetchRefused, ...launchBackoff, ...heldGateAttention, ...outdatedShimAttention(state?.hosts ?? []), ...connectionResetAttention(remoteRuns), ...zeroRemoteShareAttention(remoteRuns, state?.hosts), ...gateStalled, ...deployReleaseAttention(state, now), ...controlPlaneUpdateAttention(controlRecord), ...overloadAttention, ...flowAttention, ...databaseAttention, ...slowQueryAttention(slowest, now), ...lockHoldAttention(slowRead.lockHold ?? null, now), ...linkAttention, ...ownerAttention, ...(bench?.attention ? [bench.attention] : []), ...slowPullAttention(readImagePulls()), ...repeatedFailureAttention(snapshot.work, now),
+      // GY-4070: observation polling slowed at the share of the hourly GitHub limit.
+      ...(github?.slowed ? [{ subject: 'GitHub API', text: github.detail!, next: 'Nothing is owed: polling speeds up as the hour drains. To give this install more of the token, mainworks lead config githubCallSharePercent=N; the rest stays for whoever shares it' }] : []), ...(report.onboarding.fault ? [{ subject: 'e2e.serve', text: `${report.onboarding.fault} Master fault: ${master.repository} is not onboarded.`, next: 'The Master must declare the real application serve and feature map on main.' }] : [])] as (Partial<StoppedRole> & Pick<StoppedRole, 'subject' | 'text' | 'next'>)[],
     // GY-3199: the control plane's own update record — the Mainworks commit this install runs, its
     // last check and last update, the step of a failed upgrade, and the staleness the daily
     // diagnostics reports (a check over a day old, or a verified commit first seen over a day ago
@@ -337,7 +373,7 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     delivery: stalled.length ? { state: 'stalled', reason: stalled.map(cause => cause.detail).join('\n'), nextAction: stalledDeliveryAction }
       : { state: state?.mergeWriter.inFlight ? 'validating' : 'no shared base failure', reason: null, nextAction: null },
     deliverySpeed: deliverySpeed(merged, open, now),
-    flow: flow ? { '6h': flow['6h'], '24h': flow['24h'], '7d': flow['7d'] } : null,
+    flow: flow ? { '6h': flow['6h'], '24h': flow['24h'], '7d': flow['7d'], onboarding: flow.onboarding } : null,
     flowError: 'error' in flowAnswer ? flowAnswer.error : null,
     // GY-3763: the server computes flow at most once a minute; this is how old the numbers above are.
     flowAgeSeconds: flow?.ageSeconds ?? null,
@@ -348,7 +384,9 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     workerVerifications: snapshot.workerVerifications ?? [],
     items: open.map((item, index) => itemLine(item, now, launched[index])),
     ...(personalScopes > 0 ? { personalScopes: `${personalScopes} items in personal scopes` } : {}),
-    mergeWriter: (({ queue, inFlight, inFlights, lastMergeAt, untrialledLandings, refusals, serveRevert, trials, stepMedians }) => ({ queue, inFlight, ...(inFlights ? { inFlights } : {}), lastMergeAt,
+    mergeWriter: (({ queue, inFlight, inFlights, lastMergeAt, untrialledLandings, refusals, serveRevert, trials, stepMedians, pushHold }) => ({ queue, inFlight, ...(inFlights ? { inFlights } : {}), lastMergeAt,
+      // GY-4020: the pushes a pending batch gate revert holds, and why.
+      ...(pushHold ? { pushHold } : {}),
       // GY-3881: landings that went onto a moved tip without a second trial.
       untrialledLandings: untrialledLandings ?? 0, trials: trials ?? [], stepMedians: stepMedians ?? {}, lastRefusal: refusals.at(-1) ?? null,
       // GY-2990: a revert that failed its own trial is held here, with the serve and reason that held it.
@@ -366,6 +404,8 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     batchGate: gateSummary(gateRecord),
     // GY-3833: non-blank lines in src/ and tests/ at the latest verified commit, with the seven-day change.
     codeSize: codeSizeSummary(gateRecord),
+    // GY-4070: the loop's GitHub API calls in the last hour by source, the limit remaining, and the slowdown of its observation polling at the share.
+    github,
     // GY-3399: the week's reverts beside the week's gates removed (lessons turned into code), with their items.
     thisWeek: await thisWeekReport(root, now),
     // GY-3146: what the latest verified batch changed and how to try it.
@@ -377,9 +417,15 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     sessions,
     // GY-3405: the latest sessions that ran on an added host, running or ended: which item, where, and how it stands.
     remoteSessions: remoteWorkerRuns(root).slice(0, 10),
+    // GY-4004: builder sessions running on each host open to sessions, of its room, and on this machine; GY-4062: why one opened to sessions takes none, as the loop last read it.
+    builderSessions: builderSessionCounts(runningWorkerPlaces(root), await Promise.all((await readHosts().catch(() => [])).map(async host => ({ ...host, sessionCooldown: await sessionCooldown(host.target), takesNone: state?.hosts.find(reading => reading.host === host.target)?.takesNone })))),
     freeWorkers: health.filter(entry => entry.healthy).map(entry => entry.profile.name),
   };
 }
+/** GY-4121: each host cause once, with how many items it blocks and the operator's one-line fix. */
+export const hostCauseAttention = (cursor: Pick<DispatchCursor, 'hostCauses' | 'failures'>) => standingHostCauses(cursor).map(cause => ({ subject: 'this host',
+  text: `${cause.key[0]!.toUpperCase()}${cause.key.slice(1)} blocks ${cause.items.length} item${cause.items.length === 1 ? '' : 's'} (${cause.items.join(', ')}); their retries are paused`,
+  next: cause.tool ? `${cause.fix}, or mainworks master host-causes clear once fixed` : cause.fix }));
 /** GY-3757: one line naming the slowest database query of the last 10 minutes, when the server reports one past 3 s. */
 export const slowQueryAttention = (slowest: SlowQuery | null, now: number) => slowest ? [{ subject: 'database',
   text: `The slowest database query of the last 10 minutes took ${(slowest.ms / 1000).toFixed(1)} s, ${formatAge(slowest.at, now)} ago${slowest.caller ? `, asked by ${slowest.caller}` : ''}: ${slowest.name}`,
@@ -394,11 +440,13 @@ export const lockHoldAttention = (hold: LockHold | null, now: number) => hold ? 
  * eligible and what would make one eligible. GY-3729: none while a reviewer session is live on the
  * item's current head — the same pending record master review refuses a second launch for.
  */
-export function reviewLaunchAttention(open: readonly Work[], cursor: Pick<DispatchCursor, 'failures' | 'abandoned' | 'capacity'>, now: number, reviews: readonly ReviewRecord[] = []) {
+export function reviewLaunchAttention(open: readonly Work[], cursor: Pick<DispatchCursor, 'failures' | 'abandoned' | 'capacity'> & Partial<Pick<DispatchCursor, 'hostCauses'>>, now: number, reviews: readonly ReviewRecord[] = []) {
   const capacity = cursor.capacity.review && Date.parse(cursor.capacity.review.recheckAt) > now ? cursor.capacity.review : null;
   return open.flatMap(item => {
     const request = liveReviewRequest(item);
     const live = reviews.some(record => record.state === 'pending' && record.key === item.key && !staleReviewReason(record, [...open]));
+    // GY-4121: a refusal for a standing host cause is named once, on the cause's own line.
+    if (request && cursor.hostCauses?.[cursor.failures[request.id]?.hostCause ?? '']) return [];
     const reason = request && !live && ((cursor.abandoned[request.id] ?? cursor.failures[request.id])?.reason ?? capacity?.reason);
     return reason ? [{ subject: item.key, text: `${item.key}'s review of ${request.sha.slice(0, 12)} has no reviewer: ${reason}`,
       next: `Make a reviewer account eligible — log it in, wait for its reset, or add one to the reviewer role (mainworks master registry role set reviewer ACCOUNT[,ACCOUNT…] --reason R) — then mainworks master review ${item.key}` }] : [];

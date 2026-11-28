@@ -1,4 +1,4 @@
-import { once } from './store/mutations.js';
+import { digest, once, receipt } from './store/mutations.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -6,7 +6,7 @@ import { demand, type Principal } from './model.js';
 import type { Store } from './store.js';
 import { advisoryLocks } from './store/locks.js';
 import { unownedFamilySql } from './store/tables/work.js';
-import { fleetRoles, RegistryError, chooseSession, emptyRegistry, fleetView, foldObservations, liveSessions, endRegistrySession, runOutcomes, refusalHistoryLimit, settleSessions, type AgentRegistry as RegistryDocument, type FleetSession, type RegistryMutation } from './model/registry.js';
+import { accountIneligibility, fleetRoles, RegistryError, chooseSession, emptyRegistry, fleetView, foldObservations, liveSessions, endRegistrySession, runOutcomes, refusalHistoryLimit, settleSessions, type AgentRegistry as RegistryDocument, type FleetSession, type RegistryMutation } from './model/registry.js';
 import { applyRegistryMutation, registryMutationSchemas, observationRequestSchema, selectionRequestSchema } from './model-boundary/registry.js';
 import { implementerAccount, implementerProvider, type ReviewDiversity } from './model/review-diversity.js';
 import { recordSessionModel, requestLimitNoticeCheck } from './model/account-quota.js';
@@ -143,6 +143,55 @@ export class AgentRegistry {
     return (await this.settled()).registry;
   }
   /**
+   * GY-4033: registered runtimes and accounts that `mainworks ask` may launch as a read-only
+   * investigator, in role preference order (worker first, then reviewer and master), carrying only
+   * the launch environment and login-home reference needed to resolve the runtime like a worker launch.
+   */
+  async investigatorCandidates(actor: Principal, host: string | null = null) {
+    demand(!['reader', 'reporter'].includes(actor.role) || actor.team === 'maintainer', 'A viewer reads items; ask a maintainer, a worker or the master to ask', 403);
+    const { registry, at } = await this.settled();
+    const now = Date.parse(at);
+    const investigatorKinds = new Set(['claude', 'codex']);
+    const roleOrder = ['worker', 'reviewer', 'master', 'producer', 'caretaker'] as const;
+    const orderedNames: string[] = [];
+    for (const roleName of roleOrder) {
+      const role = registry.roles.find(entry => entry.name === roleName);
+      if (role) for (const name of role.accounts) if (!orderedNames.includes(name)) orderedNames.push(name);
+    }
+    for (const account of registry.accounts) if (!orderedNames.includes(account.name)) orderedNames.push(account.name);
+
+    const candidates: { account: string | null; runtime: string; kind: string; home: string | null; homeVariable: string | null; environment: Record<string, string> }[] = [];
+    const coveredRuntimes = new Set<string>();
+    for (const name of orderedNames) {
+      const account = registry.accounts.find(entry => entry.name === name);
+      if (!account) continue;
+      const runtime = registry.runtimes.find(entry => entry.name === account.runtime);
+      if (!runtime || !investigatorKinds.has(runtime.launch.kind)) continue;
+      if (accountIneligibility(registry, account, now, host)) continue;
+      coveredRuntimes.add(runtime.name);
+      candidates.push({
+        account: account.name,
+        runtime: runtime.name,
+        kind: runtime.launch.kind,
+        home: account.credential.home,
+        homeVariable: runtime.launch.homeVariable,
+        environment: runtime.launch.environment,
+      });
+    }
+    for (const runtime of registry.runtimes) {
+      if (!investigatorKinds.has(runtime.launch.kind) || coveredRuntimes.has(runtime.name)) continue;
+      candidates.push({
+        account: null,
+        runtime: runtime.name,
+        kind: runtime.launch.kind,
+        home: null,
+        homeVariable: runtime.launch.homeVariable,
+        environment: runtime.launch.environment,
+      });
+    }
+    return { candidates };
+  }
+  /**
    * The registry with every session whose lease or request has gone read as ended (GY-974), so a
    * stale session stops counting at once. Every read the loop and status make goes through here,
    * and a read never writes (GY-4005): the next registry write records each end with its reason.
@@ -237,20 +286,26 @@ export class AgentRegistry {
   /**
    * What an executor observed of the accounts on its own host, reported the moment a session sees one
    * spent rather than with its next selection (GY-1573), so an account on the same provider login is
-   * refused on every host at once. Folded as a selection folds it; appends only on a change.
+   * refused on every host at once. Folded as a selection folds it; appends and records a receipt only
+   * on a change (GY-4036).
    */
   async observe(actor: Principal, input: unknown, key: string) {
     demand((configurators as readonly string[]).includes(actor.role), 'Observations are reported by the executor\'s coordinator identity (or an admin)', 403);
     demand(key && key.length <= 200, 'An Idempotency-Key is required', 400);
     const request = observationRequestSchema.parse(input);
     const receiptInput = { kind: 'observe', request };
-    return this.transaction(async (db, now) => once(db, actor, key, receiptInput, async () => {
+    return this.transaction(async (db, now) => {
+      const previous = await receipt(db, actor, key, receiptInput);
+      if (previous) return previous.result as { changed: boolean; revision: number };
       const registry = await readRegistry(db), at = now.toISOString();
       const changed = foldObservations(registry, request, { actor: actor.id, at });
-      if (changed) { registry.revision++; registry.updatedAt = at; await this.append(db, actor, 'observed', registry, { host: request.host }); }
+      if (!changed) return { changed: false, revision: registry.revision };
+      registry.revision++; registry.updatedAt = at;
+      await this.append(db, actor, 'observed', registry, { host: request.host });
       const result = { changed, revision: registry.revision };
+      await db.query('INSERT INTO receipts(actor,key,fingerprint,result) VALUES($1,$2,$3,$4)', [actor.id, key, digest(receiptInput), JSON.stringify(result)]);
       return result;
-    }));
+    });
   }
 
   /**

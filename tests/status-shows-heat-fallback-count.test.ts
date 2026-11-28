@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { masterStatusReport } from '../src/cli/master-status.js';
@@ -16,7 +17,9 @@ const proof = 'unit:status-shows-heat-fallback-count';
 test(`${proof} — status shows smoothed per-host heat and counts checks and shards placed elsewhere for heat in the last hour`, async () => {
   const root = await temporaryDirectory('gy-3948-status-root');
   const heavy = join(root, 'heavy-jobs');
-  const now = Date.parse('2026-11-26T12:00:00.000Z');
+  // GY-4021: recordHeatFallback prunes by the real clock (24h retention), so the fixture's times
+  // must be relative to it; a fixed date expired every record a day after GY-3948 landed.
+  const now = Date.now();
 
   // Probe output with a 96C instantaneous spike but a 78C smoothed median.
   const probed = parseHostProbe([
@@ -36,9 +39,7 @@ test(`${proof} — status shows smoothed per-host heat and counts checks and sha
 
   assert.equal(heatFallbacksInLastHour(readHeatFallbacks(root), now), 4);
 
-  const previous = process.env[slotsDirectoryVariable];
-  process.env[slotsDirectoryVariable] = heavy;
-  try {
+  await withEnv({ [slotsDirectoryVariable]: heavy }, async () => {
     writeMachines(heavy, [
       { name: 'this machine', local: true, away: false, cores: 8, busy: 2, celsius: 60 },
       { name: 'gy-compute@vish-msi:2222', away: false, cores: 24, busy: 3, celsius: probed.celsius },
@@ -63,8 +64,5 @@ test(`${proof} — status shows smoothed per-host heat and counts checks and sha
       'vish-msi: 3 of 24 cores busy, 0 shards, 78°C',
     ]);
     assert.equal(status.heavyJobs.heatFallbacksLastHour, 4);
-  } finally {
-    if (previous === undefined) delete process.env[slotsDirectoryVariable];
-    else process.env[slotsDirectoryVariable] = previous;
-  }
+  });
 });

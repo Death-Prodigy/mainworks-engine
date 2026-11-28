@@ -10,13 +10,14 @@ import { notCovered, servedPreviewCases } from '../merge-writer/served-previews.
 import { onboardingCase } from '../onboarding-time.js';
 import { baseStillFails, relandItemFor, revertMergeCommit, serveLandings, serveRangeCommits, trialAndPushRevert, type ServeRevertPorts } from '../merge-writer/serve-revert.js';
 import { gateTrialKey, trialStartOwner, trialStartWaiting } from '../merge-writer/trial-load.js';
-import { HostDroppedError, localOnlyTestPattern, realFreeCores, type HostReading } from '../merge-writer/remote-shards.js';
-import { heavyTrial, trialShareAllowance, type MergeWriterReads } from './cycle-merge-writer.js';
+import { HostDroppedError, caseTestsRemoteable, localOnlyTestPattern, realFreeCores, type HostReading } from '../merge-writer/remote-shards.js';
+import { heavyTrial, oweServeRevertRecord, trialShareAllowance, type MergeWriterReads } from './cycle-merge-writer.js';
 import { criterionProofs, e2eProofsOf, openFlakyItem } from '../merge-writer/executor.js';
 import type { Cycle } from './cycle.js';
 import { actionLine } from './run.js';
-import { actionDetailMax, message, storeAction } from './state.js';
+import { actionDetailMax, message, storeAction, type DaemonState } from './state.js';
 import { batchGateFlights as flights, busyTrialSlots } from './trial-slots.js';
+import { holdingMergePushes } from './gate-revert-hold.js';
 import { fileLoopFault, gateFiledItem, readProjectCapabilities, repairedProof } from './control-plane.js';
 import { currentEvidence } from '../model/evidence.js';
 import { EnvironmentFault, declaredEnvironments, environmentSecretsFile, environmentStatePath, localEnvironment, loopLifecycle, trustedCheckout, type AppEnvironment } from '../app-environments.js';
@@ -196,7 +197,7 @@ async function shardedCatalog(reads: MergeWriterReads & { git: NonNullable<Merge
   try {
     const ready = [...remote?.hosts ?? []].sort((a, b) => realFreeCores(b) - realFreeCores(a));
     const lanes = ready.flatMap(host => Array<typeof host>(hostLanes(host)).fill(host));
-    const here: string[] = [], roaming: string[] = [], provisioned = new Set<string>(), weighs: Record<string, number> = {};
+    const here: string[] = [], roaming: string[] = [], sandboxed: string[] = [], provisioned = new Set<string>(), weighs: Record<string, number> = {};
     // A case bound to a Compose application needs Docker, which only this machine gives it.
     let compose = new Set<string>();
     // GY-3542's timing baseline: a case weighs its start and the recorded time of the tests it names, as a trial's shards weigh their files.
@@ -211,24 +212,29 @@ async function shardedCatalog(reads: MergeWriterReads & { git: NonNullable<Merge
     for (const proof of cases) {
       const text = await reads.git(['show', `${commit}:e2e/cases/${proof.slice(4)}.json`]).catch(() => '');
       const named = [...new Set(text.match(/tests\/[\w./-]+\.[cm]?[jt]s/g) ?? [])];
-      const tests = await Promise.all(named.map(file => reads.git(['show', `${commit}:${file}`]).catch(() => '')));
       weighs[proof] = 5_000 + named.reduce((sum, file) => sum + (durations[file] ?? median), 0);
       const environment = /"environment"/.test(text);
-      if (compose.has(proof) || environment || localOnlyTestPattern.test([text, ...tests].join('\n'))) here.push(proof);
+      if (compose.has(proof) || environment || localOnlyTestPattern.test(text) || !await caseTestsRemoteable(named, file => reads.git(['show', `${commit}:${file}`]))) here.push(proof);
+      // GY-4111: a case tagged `sandbox` needs the confined runtime sandbox, so only a host whose probe says it works there takes it.
+      else if (/"tags"\s*:\s*\[[^\]]*"sandbox"/.test(text)) sandboxed.push(proof);
       else roaming.push(proof);
       // GY-3296: a named environment is provisioned around one trial, so its cases share a lane.
       if (environment) provisioned.add(proof);
     }
     // With no test machine every case runs here.
     if (!lanes.length) { here.push(...roaming); roaming.length = 0; }
+    const sandboxLanes = lanes.flatMap((host, index) => host.sandbox ? [index] : []);
+    if (!sandboxLanes.length) here.push(...sandboxed);
     const local = dealCases(here, Math.min(lanesHere, Math.max(1, Math.ceil(here.length / laneCases))), weighs, provisioned).filter(group => group.length);
     const shards = dealCases(roaming, lanes.length, weighs);
+    if (sandboxLanes.length) dealCases(sandboxed, sandboxLanes.length, weighs).forEach((group, index) => shards[sandboxLanes[index]!]!.push(...group));
     const failure = (detail: string): CatalogRun => ({ failed: ['e2e-catalog'], details: { 'e2e-catalog': detail }, outputs: {} });
     const none: CatalogRun & CatalogShard & { ms: number } = { host: 'none', cases: 0, ms: 0, failed: [], details: {}, outputs: {} };
     const dropped = new Set<string>(), started = reads.now();
     const onHost = async (index: number): Promise<CatalogRun & CatalogShard & { ms: number }> => {
       const group = shards[index]!, reasons: string[] = [];
-      for (const host of [lanes[index]!, ...ready.filter(other => other !== lanes[index])]) {
+      const sandbox = group.some(proof => sandboxed.includes(proof));
+      for (const host of [lanes[index]!, ...ready.filter(other => other !== lanes[index] && (other.sandbox || !sandbox))]) {
         if (dropped.has(host.name)) continue;
         try {
           const ran = await remote!.run(host.name, index + 1, group);
@@ -319,8 +325,8 @@ async function recordRepaired(record: GateRecord, work: readonly Work[], attest:
   }
 }
 
-/** The gate's ports over the merge writer's reads. */
-export function batchGatePorts(reads: MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> }, work: readonly Work[], trusted: () => string | null = () => null): GatePorts & { diagnose: DiagnosePort } {
+/** The gate's ports over the merge writer's reads; `state` is the loop's, which holds its merge pushes during a revert and keeps a revert record the control plane did not take. */
+export function batchGatePorts(reads: MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> }, work: readonly Work[], trusted: () => string | null = () => null, state?: DaemonState): GatePorts & { diagnose: DiagnosePort } {
   const git = reads.git;
   // GY-3973: the work a run holds predates its own filings, so an item these ports filed is open to them until a later cycle's work says otherwise.
   const filed = new Set<string>();
@@ -392,7 +398,8 @@ export function batchGatePorts(reads: MergeWriterReads & { git: NonNullable<Merg
       }
       return current;
     },
-    revert: async (landing, gated, check, prior = [], onStep) => {
+    // GY-4020: from main as it stands to the leased push, the merge writer's pushes on `state` wait for the revert.
+    revert: (landing, gated, check, prior = [], onStep) => holdingMergePushes(state, landing.item.key, reads.now, async () => {
       // Merges may have landed while the gate ran: the revert goes onto main as it stands now.
       const tip = (await reads.fetch()).toLowerCase();
       let current = tip;
@@ -407,14 +414,22 @@ export function batchGatePorts(reads: MergeWriterReads & { git: NonNullable<Merg
       const pushed = await trialAndPushRevert({ trial, push: reads.push }, { revertSha: current, files, baseTip: tip, culpritKey: landing.item.key, mergeSha: landing.sha, onStep, startMs: reads.revertStartMs });
       if ('held' in pushed) return { held: pushed.held };
       if ('retry' in pushed) return { retry: pushed.retry, ...(pushed.retry === baseStillFails ? { revertSha: current } : {}) };
-      const failingCase = check.startsWith('e2e:') ? check.slice(4) : null;
+      // GY-4068: the control plane judges a revert record against its checkout's refs/remotes/origin/<base>, which a push to an
+      // explicit URL leaves where it was: main is fetched first, as a merge is before it is reconciled. A fetch that fails here
+      // costs only the record below: the push already stands, and a refused record is owed to the loop.
+      await reads.fetch().catch(() => null);
+      const failingCase = check.startsWith('e2e:') ? check.slice(4) : null, failingReason = `the batch gate's check ${check} failed`;
       for (const entry of all) {
-        const reland = relandItemFor(entry.item, { serve: gated, failingCase: failingCase ?? check, failingStep: null, failingReason: `the batch gate's check ${check} failed`, mergeSha: entry.sha, baseBranch: reads.baseBranch });
+        const reland = relandItemFor(entry.item, { serve: gated, failingCase: failingCase ?? check, failingStep: null, failingReason, mergeSha: entry.sha, baseBranch: reads.baseBranch });
         // A build or test failure names no case: the re-land carries the original criteria alone.
-        await reads.createWork?.(failingCase ? reland : { ...reland, criteria: entry.item.criteria.map(({ id, text, proofs }) => ({ id, text, proofs: [...proofs] })) }, `gate-reland:${entry.sha}`).catch(() => null);
+        const filed = (await reads.createWork?.(failingCase ? reland : { ...reland, criteria: entry.item.criteria.map(({ id, text, proofs }) => ({ id, text, proofs: [...proofs] })) }, `gate-reland:${entry.sha}`).catch(() => null))?.key ?? null;
+        // GY-4068: the revert goes on the reverted item's ledger as a loop serve revert's does (settleServeRevertFlight), so the flow numbers count it.
+        const receipt = { serve: gated, mergeSha: entry.sha, revertSha: current, reland: filed, failingCase: failingCase ?? check, failingStep: null, failingReason, at: new Date(reads.now()).toISOString() };
+        // The push already stands, so the run goes on whatever the control plane answers; a record it does not take is owed to the loop, which writes it again.
+        await reads.record(entry.item, { kind: 'serve-revert', outcome: 'reverted', reason: null, ...receipt }).catch(() => oweServeRevertRecord(state, { culprit: entry.item.key, ...receipt }));
       }
       return { revertSha: current };
-    },
+    }),
     file,
     faultDedup: key => work.some(item => item.faultKey === key),
     // GY-3973: an item the cycle's work lists is open until it is done; a closed one is not listed at all.
@@ -606,7 +621,7 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
       return launched.trial(progress, timing, signal);
     });
   };
-  const ports = batchGatePorts({ ...reading, git, trial }, cycle.snapshot.work, () => readGateRecord(file)?.verified ?? null);
+  const ports = batchGatePorts({ ...reading, git, trial }, cycle.snapshot.work, () => readGateRecord(file)?.verified ?? null, cycle.state);
   // GY-3444: the gate's bound leaves out the time its checks wait for a slot. GY-3474: only its own
   // check's wait — the host heavy-job slot, or its own container start held by the cap, heat or the
   // disk floor. The loop's CPU hold on other launches and another install's gate are not its waits,

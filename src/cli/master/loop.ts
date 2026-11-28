@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { liveMasterConfig } from '../../master/config.js';
 import { daemonEffects, retriedSnapshot } from '../../daemon/effects.js';
 import { readDaemonState } from '../../daemon/state.js';
+import { noteGithubCall } from '../../daemon/github-calls.js';
 import { runDaemon } from '../../daemon/run.js';
 import { coordinationViewHeader } from '../../server/work-view.js';
 import { encodeLoopCheckoutTrust, encodeLoopCpu, encodeLoopHosts, loopHostsHeader, encodeLoopSessions, loopSessionsHeader, encodeLoopPanes, loopAlertsHeader, loopCheckoutTrustHeader, loopCpuHeader, loopFetchRefusalHeader, loopStallAlarmHeader, loopStepFailureHeader, loopSupervisionHeader, loopWorkerGrowthHeader, loopPanesHeader, loopPresenceHeader } from '../../model/loop-presence.js';
@@ -28,6 +29,7 @@ import { alertMinutesOf } from '../../daemon/yard-alerts.js';
 import { heavyJobBudget, heavyJobsDirectory, hostsWithSlots, joinHostHeavyBudget } from '../../master/verification-slots.js';
 import { lastHostFallbacks } from '../../merge-writer/trial-run.js';
 import { recordLoopOwner } from '../../check-in-author.js';
+import { runSlackBridge, syncSlackSetup } from '../../master/slack.js';
 
 /** The Herdr server the loop names on each read (GY-1511): the instance its herdr calls target, its host, whether it last answered, and the master's pane (GY-3211). */
 const loopHerdrReport = (host: string | null, master: string | null = null) => encodeLoopPanes({ configHome: herdrTarget()?.configHome ?? null, session: herdrTarget()?.session ?? null, host, running: herdrServerSeen(), master });
@@ -84,7 +86,10 @@ export async function loopCommand(session: MasterSession): Promise<unknown> {
       return snapshot;
     };
     const effects = daemonEffects(root, current, { snapshot: retriedSnapshot(ownedSnapshot), sessionHistory: async work => (await masterApi(`work/${work.id}`, masterToken)).sessions ?? [], mutate: masterMutation,
-      messages: async () => (await masterApi('master/messages', masterToken)).messages ?? [] });
+      messages: async () => (await masterApi('master/messages', masterToken)).messages ?? [],
+      flow: async () => masterApi('not-moving', masterToken).catch(() => null),
+      // GY-4070: the merge writer's GitHub API calls are counted on this loop's cursor.
+      github: { state } });
     // GY-1603: a stopped loop's process exits within its unit's stop bound, whatever handle is left open.
     const exit = exitWhenStopped();
     const held = state.lock && state.lock.pid !== process.pid ? state.lock : null;
@@ -102,12 +107,15 @@ export async function loopCommand(session: MasterSession): Promise<unknown> {
       processConnectAccounts(current(), { checkouts: [root] }).catch(error => console.error(`[mainworks-master] connect-account worker: ${error instanceof Error ? error.message : String(error)}`))
         // GY-3294: and carries Setup's team access to this machine's shared record and back (a server without the routes answers 404).
         .then(() => syncTeamAccess(current())).catch(error => { if (error?.status !== 404) console.error(`[mainworks-master] team access: ${error instanceof Error ? error.message : String(error)}`); })
+        // GY-4073: and collects a Slack setup finished in Settings › Slack, reporting the connection back.
+        .then(() => syncSlackSetup(installDirectory(installIdFor(master.repository)), (path, body) => masterMutation(path, body))).catch(error => console.error(`[mainworks-master] slack setup: ${error instanceof Error ? error.message : String(error)}`))
         .finally(() => { connecting = false; });
     }, 15_000);
     connects?.unref?.();
     stopping.signal.addEventListener('abort', () => clearInterval(connects));
     // GY-3709: until something merges, the loop reports the repository's open issues for the first-run page's step 3.
     const issues = values.once ? undefined : setInterval(function report() {
+      noteGithubCall(state.github, 'other', Date.now(), current().run.githubCallSharePercent);
       reportOpenIssues(master.repository, body => masterMutation('first-run/issues', body))
         .then(wanted => { if (!wanted) clearInterval(issues); })
         .catch(error => console.error(`[mainworks-master] first-run issues: ${error instanceof Error ? error.message : String(error)}`));
@@ -117,6 +125,9 @@ export async function loopCommand(session: MasterSession): Promise<unknown> {
     stopping.signal.addEventListener('abort', () => clearInterval(issues));
     // GY-3241: and streams the Master page's terminal for a server (a compose container) that has no Herdr of its own,
     // and the headless worker run logs this host holds for the item page (GY-3259).
+    // GY-4073: and holds the factory's one Slack Socket Mode connection, dialling out, once lead slack connect stored its tokens.
+    if (!values.once) void runSlackBridge({ directory: installDirectory(installIdFor(master.repository)), signal: stopping.signal,
+      mainworks: { get: path => masterApi(path, masterToken), post: (path, body, key) => masterMutation(path, body, key) } });
     if (!values.once && current().url) bridgeTerminals(current().url!, masterToken, stopping.signal, undefined, terminalSessionReader(current), root);
     const result = await daemonRun;
     // A cycle that threw was recorded and retried in-process (GY-119); it is reported here, never as an exit.

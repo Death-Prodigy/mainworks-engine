@@ -1,36 +1,44 @@
 // GY-3874: one shard of the daily e2e catalog on a test machine. The host shim runs it in the trial
 // image over the commit's checkout: it reads the case files the shard holds from LIST, runs them as a
 // trial runs its bound cases, and writes one JSON line per case to RECORDS for the coordinator.
-// Usage: node --import tsx scripts/e2e-shard.mjs LIST RECORDS BUDGET_MS
+// Usage: node --import tsx scripts/e2e-shard.mjs LIST RECORDS BUDGET_MS [screenshots]
+// GY-4002: a merge trial's shard passes `screenshots` to keep each case's last screenshot; a shard that
+// cannot make its worktree or build marks its cases host failures, so a trial runs them on the coordinator.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { runTrialE2eCases } from '../src/merge-writer/e2e-trial.ts';
 import { buildArgv, packageManager } from '../src/package-manager.ts';
 
-const [list, records, budget] = process.argv.slice(2), written = resolve(records);
+const [list, records, budget, keep] = process.argv.slice(2), written = resolve(records);
 const proofs = readFileSync(resolve(list), 'utf8').split('\n').map(line => line.match(/^e2e\/cases\/(.+)\.json$/)?.[1]).filter(Boolean).map(id => `e2e:${id}`);
 const mergeSha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 writeFileSync(written, '');
 // GY-3974: a test machine runs several catalog shards over one clone at once, and a shard serves the head from
 // where it works (scripts/e2e-serve.mjs writes its seed file into the checkout, GY-3666), so each works in its
-// own worktree of the commit, as a trial's checkout is one: its own files and index, the clone's objects and packages.
-const checkout = process.cwd(), scratch = mkdtempSync(join(tmpdir(), 'e2e-shard-')), worktree = join(scratch, 'checkout');
+// own checkout of the commit: its own files and index, the clone's objects and packages.
+// GY-4114: a repository borrowing the clone's objects, not a worktree: git lists the clone's worktrees while it
+// adds one, so two shards adding at once failed reading the other's half-written .git/worktrees entry.
+// GY-4105, GY-4111: the checkout sits in the shard's run directory beside the clone on the host's disk:
+// the container's /tmp (and HOME=/tmp) is a tmpfs, where Mainworks refuses a managed worktree root (GY-88).
+const checkout = process.cwd(), scratch = mkdtempSync(join(dirname(checkout), 'e2e-shard-')), worktree = join(scratch, 'checkout');
 const git = args => execFileSync('git', args, { stdio: 'pipe' });
-/** The shard ends with its worktree, as a trial does, leaving the clone as the shim made it. */
+/** The shard ends with its checkout, as a trial does, leaving the clone as the shim made it. */
 const finish = code => {
-  try { git(['-C', checkout, 'worktree', 'remove', '--force', worktree]); } catch { /* never registered, or already gone */ }
+  try { rmSync(scratch, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
   process.exit(code);
 };
 /** Every case of the shard fails with one step when its worktree or build fails, so the day's filing names why. */
 const refuse = (step, error) => {
   const failingStep = `${step} failed: ${String(error.stderr || error.stdout || error.message).trim().split('\n').slice(-5).join(' | ')}`;
-  for (const proof of proofs) appendFileSync(written, `${JSON.stringify({ proof, case: proof.slice(4), executed: 0, failed: 1, failingStep })}\n`);
+  for (const proof of proofs) appendFileSync(written, `${JSON.stringify({ proof, case: proof.slice(4), executed: 0, failed: 1, failingStep, hostFailure: true })}\n`);
   finish(1);
 };
 try {
-  git(['worktree', 'add', '--detach', worktree, mergeSha]);
+  git(['init', '-q', worktree]);
+  const objects = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-path', 'objects'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(worktree, '.git', 'objects', 'info', 'alternates'), `${objects}\n`);
+  git(['-C', worktree, 'checkout', '-q', '--detach', mergeSha]);
   if (existsSync(join(checkout, 'node_modules'))) symlinkSync(join(checkout, 'node_modules'), join(worktree, 'node_modules'));
   process.chdir(worktree);
 } catch (error) { refuse(`the shard's worktree of ${mergeSha.slice(0, 12)}`, error); }
@@ -43,5 +51,5 @@ if (build) {
 }
 const cases = await runTrialE2eCases({ worktree, mergeSha, proofs, env: { ...process.env }, scratch,
   budgetMs: Number(budget), holds: async path => existsSync(join(worktree, path)), log: line => console.log(line) });
-for (const entry of cases) appendFileSync(written, `${JSON.stringify({ ...entry, screenshot: undefined })}\n`);
+for (const entry of cases) appendFileSync(written, `${JSON.stringify(keep === 'screenshots' ? entry : { ...entry, screenshot: undefined })}\n`);
 finish(cases.some(entry => entry.failed > 0 || entry.missing || entry.executed === 0) ? 1 : 0);

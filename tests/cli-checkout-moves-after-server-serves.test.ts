@@ -1,16 +1,17 @@
 import { test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { createServer as createHttpServer } from 'node:http';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { applyInstall, buildPlan, installRequestFromArgs, prepareInstall } from '../src/install/index.js';
 import { gitWatchPorts, watchPorts } from '../src/cli/upgrade.js';
-import { deployRecordPath, readDeployRecord, watchMain, type DeployWatchPorts } from '../src/deploy-watch.js';
+import { deployRecordPath, readDeployRecord, watchMain } from '../src/deploy-watch.js';
 import { cliReleasePath } from '../src/install/cli-release.js';
 import { defaultChildRun } from '../src/child-runner.js';
 import { harness } from './install-harness.js';
+import { gitDeployPorts } from './helpers/deploy-ports.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { listen } from './helpers/http-server.js';
@@ -35,18 +36,17 @@ async function repositories(label: string, seed?: (pusher: string) => Promise<vo
   return { checkout, commit, a };
 }
 
-test('unit:cli-checkout-moves-after-server-serves — a deploy pass builds and restarts the server while the CLI checkout holds the old commit, moves the checkout once health passes, and leaves it on the old commit when health fails', async () => {
+test('unit:cli-checkout-moves-after-server-serves — a deploy pass builds and restarts the server while the CLI checkout holds the old commit, moves the checkout once health passes, and leaves it on the old commit when health fails', async (t) => {
   const { checkout, commit, a } = await repositories('cli-checkout-deploy');
   const b = await commit('B');
   let served = a, refused: string | null = null;
-  const { url, close } = await listen(createHttpServer((request, response) => {
+  const { url } = await listen((request, response) => {
     const ok = served !== refused;
     response.writeHead(ok ? 200 : 503, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok, healthy: ok, commit: served }));
-  }));
+  }, t);
   const tree = gitWatchPorts(checkout, defaultChildRun);
   const samples: string[] = [];
-  const ports: DeployWatchPorts = {
-    ...tree,
+  const ports = gitDeployPorts(checkout, {
     checkout: async sha => { samples.push(`checkout ${short(sha)} @ ${short(head(checkout))}`); await tree.checkout(sha); },
     build: async sha => { samples.push(`build ${short(sha)} @ ${short(head(checkout))}`); },
     restart: async sha => { samples.push(`restart ${short(sha)} @ ${short(head(checkout))}`); served = sha; },
@@ -56,34 +56,29 @@ test('unit:cli-checkout-moves-after-server-serves — a deploy pass builds and r
       if (!response.ok || !body.ok || body.commit !== sha) throw new Error(`health failed: /healthz answered ${response.status} for ${body.commit.slice(0, 7)}`);
     },
     pin: async sha => { samples.push(`pin ${short(sha)} @ ${short(head(checkout))}`); },
-    prune: async () => {},
-    schema: async () => 7, database: async () => 7,
-  };
+  });
   const root = await temporaryDirectory('cli-checkout-record'), file = deployRecordPath(root);
-  try {
-    // The server reports the new commit healthy only after the restart, and the checkout moves then — never before.
-    await watchMain(file, ports, { intervalMs: 1000, once: true, log: () => {} });
-    assert.deepEqual(samples, [`build ${short(b)} @ ${short(a)}`, `restart ${short(b)} @ ${short(a)}`, `health ${short(b)} @ ${short(a)}`, `checkout ${short(b)} @ ${short(a)}`, `pin ${short(b)} @ ${short(b)}`],
-      'the CLI checkout holds the old commit through build, restart and health, and is moved only before the pin that follows');
-    assert.equal(head(checkout), b, 'the checkout is on the new tip after the server serves it');
-    assert.equal(readDeployRecord(file)?.tip, b);
+  // The server reports the new commit healthy only after the restart, and the checkout moves then — never before.
+  await watchMain(file, ports, { intervalMs: 1000, once: true, log: () => {} });
+  assert.deepEqual(samples, [`build ${short(b)} @ ${short(a)}`, `restart ${short(b)} @ ${short(a)}`, `health ${short(b)} @ ${short(a)}`, `checkout ${short(b)} @ ${short(a)}`, `pin ${short(b)} @ ${short(b)}`],
+    'the CLI checkout holds the old commit through build, restart and health, and is moved only before the pin that follows');
+  assert.equal(head(checkout), b, 'the checkout is on the new tip after the server serves it');
+  assert.equal(readDeployRecord(file)?.tip, b);
 
-    // A server deploy that fails health rolls back, and the CLI checkout stays on the commit the server went back to.
-    const c = await commit('C');
-    refused = c;
-    samples.length = 0;
-    await watchMain(file, ports, { intervalMs: 1000, once: true, log: () => {} });
-    assert.deepEqual(samples, [`build ${short(c)} @ ${short(b)}`, `restart ${short(c)} @ ${short(b)}`, `health ${short(c)} @ ${short(b)}`, `build ${short(b)} @ ${short(b)}`, `restart ${short(b)} @ ${short(b)}`, `health ${short(b)} @ ${short(b)}`, `checkout ${short(b)} @ ${short(b)}`, `pin ${short(b)} @ ${short(b)}`],
-      'the failed deploy never moved the CLI checkout, and the rollback finds it already on the old commit');
-    assert.equal(head(checkout), b, 'the CLI checkout stays on the old commit');
-    assert.deepEqual([readDeployRecord(file)?.tip, readDeployRecord(file)?.failed], [b, c]);
-  } finally { await close(); }
+  // A server deploy that fails health rolls back, and the CLI checkout stays on the commit the server went back to.
+  const c = await commit('C');
+  refused = c;
+  samples.length = 0;
+  await watchMain(file, ports, { intervalMs: 1000, once: true, log: () => {} });
+  assert.deepEqual(samples, [`build ${short(c)} @ ${short(b)}`, `restart ${short(c)} @ ${short(b)}`, `health ${short(c)} @ ${short(b)}`, `build ${short(b)} @ ${short(b)}`, `restart ${short(b)} @ ${short(b)}`, `health ${short(b)} @ ${short(b)}`, `checkout ${short(b)} @ ${short(b)}`, `pin ${short(b)} @ ${short(b)}`],
+    'the failed deploy never moved the CLI checkout, and the rollback finds it already on the old commit');
+  assert.equal(head(checkout), b, 'the CLI checkout stays on the old commit');
+  assert.deepEqual([readDeployRecord(file)?.tip, readDeployRecord(file)?.failed], [b, c]);
 });
 
 test('unit:deploy-builds-from-its-own-worktree — a watch pass over a fixture install redeploys from the install\'s build worktree at the new commit while the watched checkout still holds the old one, then publishes the ready CLI without moving or npm-ci-ing the watched checkout', async () => {
   const fixture = await harness({ provider: 'compose', serverUrl: 'http://127.0.0.1:4310' });
-  const saved = { configHome: process.env.GRAPHYARD_CONFIG_HOME, testCli: process.env.GRAPHYARD_TEST_CLI, testLog: process.env.GRAPHYARD_TEST_REDEPLOY_LOG };
-  process.env.GRAPHYARD_CONFIG_HOME = fixture.configHome;
+  const restoreEnv = patchEnv({ GRAPHYARD_CONFIG_HOME: fixture.configHome, GRAPHYARD_TEST_CLI: process.env.GRAPHYARD_TEST_CLI, GRAPHYARD_TEST_REDEPLOY_LOG: process.env.GRAPHYARD_TEST_REDEPLOY_LOG });
   try {
     const session = await prepareInstall(fixture.root, installRequestFromArgs(['--provider', 'compose', '--repo', 'owner/project', '--apply']).request, fixture.deps, 'apply');
     await applyInstall(session, await buildPlan(session));
@@ -115,11 +110,11 @@ appendFileSync(process.env.GRAPHYARD_TEST_REDEPLOY_LOG, JSON.stringify({ args: p
     process.env.GRAPHYARD_TEST_REDEPLOY_LOG = log;
     const b = await commit('B');
 
-    const { url, close } = await listen(createHttpServer((request, response) => {
+    const { url, close } = await listen((request, response) => {
       // The new commit serves only once the redeploy restarted the server (GY-3700: the watch probes first).
       const up = existsSync(log);
       response.writeHead(up ? 200 : 503, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: up, healthy: up, version: up ? `unreleased ${b.slice(0, 12)}` : 'unreleased old' }));
-    }));
+    });
     const repoRoot = await temporaryDirectory('deploy-build-repo'), file = deployRecordPath(repoRoot);
     const ports = await watchPorts({ cliRoot: checkout, repoRoot, repository: 'owner/project', url, run: defaultChildRun });
     if (typeof ports === 'string') throw new Error(ports);
@@ -149,9 +144,7 @@ appendFileSync(process.env.GRAPHYARD_TEST_REDEPLOY_LOG, JSON.stringify({ args: p
       assert.equal(published.root, build + '/', 'the watched launcher loads the published source and its isolated loader');
     } finally { await close(); }
   } finally {
-    for (const [name, value] of [['GRAPHYARD_CONFIG_HOME', saved.configHome], ['GRAPHYARD_TEST_CLI', saved.testCli], ['GRAPHYARD_TEST_REDEPLOY_LOG', saved.testLog]] as const) {
-      if (value === undefined) delete process.env[name]; else process.env[name] = value;
-    }
+    restoreEnv();
     await fixture.cleanup();
   }
 });

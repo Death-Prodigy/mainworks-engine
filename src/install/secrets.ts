@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { observeShaGrant, principalGrants, type PrincipalGrant } from '../server/principals.js';
 import { REDACTED, type DeclaredSessionKind, type PlannedPrincipal, type Role } from './types.js';
 import { setting } from '../setting.js';
-import { defaultConfigHome } from './layout.js';
+import { defaultConfigHome, resolveInstallDirectory } from './layout.js';
 
 /** 32 random bytes rendered base64url: 43 characters, far above the 32-character floor. */
 export const generateToken = () => randomBytes(32).toString('base64url');
@@ -85,7 +85,7 @@ export const installRecordSchema = z.object({
 export type InstallRecord = z.infer<typeof installRecordSchema>;
 
 export const configHome = (override?: string) => resolve(override ?? setting('CONFIG_HOME') ?? defaultConfigHome());
-export const installDirectory = (installId: string, override?: string) => resolve(configHome(override), installId);
+export const installDirectory = (installId: string, override?: string) => resolveInstallDirectory(installId, { configHome: override });
 
 /** Credentials never live inside the managed repository, its worktrees, or any Git checkout. */
 export function assertOutsideRepository(directory: string, repositoryRoot: string | null) {
@@ -103,10 +103,14 @@ async function atomicPrivate(file: string, content: string) {
   await chmod(file, 0o600);
 }
 
+export const installInboxDirectory = (directory: string) => resolve(directory, 'inbox');
+
 export async function prepareInstallDirectory(directory: string, repositoryRoot: string | null) {
   assertOutsideRepository(directory, repositoryRoot);
+  const inbox = installInboxDirectory(directory);
   await mkdir(resolve(directory, 'tokens'), { recursive: true, mode: 0o700 });
-  await chmod(directory, 0o700); await chmod(resolve(directory, 'tokens'), 0o700);
+  await mkdir(inbox, { recursive: true, mode: 0o700 });
+  await chmod(directory, 0o700); await chmod(resolve(directory, 'tokens'), 0o700); await chmod(inbox, 0o700);
   return directory;
 }
 

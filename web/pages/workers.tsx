@@ -203,7 +203,7 @@ export function AccountAvailability({ accounts, now }: { accounts: FleetAccountV
   </ul></section>;
 }
 
-type HostRow = { host: string; local?: boolean; at?: string; away: boolean; update?: boolean; reason?: string; cores: number | null; celsius: number | null; steal: number | null; runs: number | null; busy?: number | null; slots?: number; fallback?: { reason: string; at: string } };
+type HostRow = { sessionCooldown?: { reason: string; until: string }; host: string; local?: boolean; at?: string; away: boolean; update?: boolean; reason?: string; cores: number | null; celsius: number | null; steal: number | null; runs: number | null; busy?: number | null; slots?: number; turboOff?: boolean; fallback?: { reason: string; at: string } };
 /**
  * GY-3407: the hosts the loop watches — this machine first, then each one added with
  * `mainworks host add USER@HOST` — as the loop read them this cycle. A host that does not answer
@@ -222,6 +222,8 @@ function Hosts({ hosts, now }: { hosts: HostRow[]; now: number }) {
     <thead><tr><th scope="col">Host</th><th scope="col">Cores</th><th scope="col">Temperature</th><th scope="col">Steal</th><th scope="col">Runs now</th><th scope="col">Read</th></tr></thead>
     <tbody>{hosts.map(host => <tr key={host.host} data-host={host.host} data-away={host.away || undefined}>
       <th scope="row" data-label="Host">{machineName(host.host)}{host.local ? <span className="muted"> (this machine)</span> : null}
+        {host.turboOff === undefined || host.away ? null : <div className="muted" data-host-turbo>{host.turboOff ? 'Turbo off' : 'Turbo on'}</div>}
+        {host.sessionCooldown && Date.parse(host.sessionCooldown.until) > now ? <div className="muted" data-session-cooldown>Sessions paused for {Math.ceil((Date.parse(host.sessionCooldown.until) - now) / 60_000)} min: {host.sessionCooldown.reason}</div> : null}
         {host.fallback ? <div className="muted" data-host-fallback>{fallbackLine(host.fallback)}</div> : null}</th>
       {host.away ? <td data-label="State" colSpan={4}><span className="muted" title={host.reason}>{host.update ? 'Away: needs an update, see the line at the top' : 'Away: not answering, tried again each cycle'}</span></td> : <>
         <td data-label="Cores">{cores(host)}</td>

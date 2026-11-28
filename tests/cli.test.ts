@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -35,7 +36,7 @@ test('master-only commands ignore an unrelated unavailable worker token file', a
     await exec('git', ['init', '-q'], { cwd });
     await mkdir(join(cwd, '.graphyard')); await writeFile(join(cwd, '.graphyard/connection.json'), '{broken', { mode: 0o644 });
     const result = await exec(process.execPath, [launcher, 'master', 'guide'], { cwd, env: { ...process.env, GRAPHYARD_TOKEN_FILE: join(cwd, 'removed-worker.token'), GRAPHYARD_HOST_ID: '   ' } });
-    assert.match(result.stdout, /Master-agent operating mode/);
+    assert.match(result.stdout, /Lead-agent operating mode/);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -104,13 +105,10 @@ test('watch refuses the wrong workspace and uses a fresh heartbeat key despite c
   } finally { await close(); await rm(cwd, { recursive: true, force: true }); }
 });
 
-test('implementation subprocesses do not inherit Mainworks server credentials', async () => {
-  const previous = process.env.GRAPHYARD_PRINCIPALS;
-  process.env.GRAPHYARD_PRINCIPALS = 'test-only-server-credential';
-  try {
-    const code = await supervise(process.execPath, ['-e', "process.exit(process.env.GRAPHYARD_PRINCIPALS === undefined ? 0 : 1)"], 1, async () => renewal(), { graceMs: 25 });
-    assert.equal(code, 0);
-  } finally { if (previous === undefined) delete process.env.GRAPHYARD_PRINCIPALS; else process.env.GRAPHYARD_PRINCIPALS = previous; }
+test('implementation subprocesses do not inherit Mainworks server credentials', async t => {
+  patchEnv({ GRAPHYARD_PRINCIPALS: 'test-only-server-credential' }, t);
+  const code = await supervise(process.execPath, ['-e', "process.exit(process.env.GRAPHYARD_PRINCIPALS === undefined ? 0 : 1)"], 1, async () => renewal(), { graceMs: 25 });
+  assert.equal(code, 0);
 });
 
 
@@ -150,16 +148,13 @@ test('supervisor stops a worker when renewal hangs beyond the granted lease', as
   assert.equal(code, 1); assert.equal(count, 3); assert.ok(performance.now() - started < 2000);
 });
 
-test('Muse remains inside the common supervisor and is terminated on lease loss without server credentials', async () => {
-  const previous = process.env.GRAPHYARD_PRINCIPALS;
-  process.env.GRAPHYARD_PRINCIPALS = 'operator-and-producer-fixture';
+test('Muse remains inside the common supervisor and is terminated on lease loss without server credentials', async t => {
+  patchEnv({ GRAPHYARD_PRINCIPALS: 'operator-and-producer-fixture' }, t);
   let renewals = 0;
-  try {
-    const museFixture = "if(process.env.GRAPHYARD_PRINCIPALS)process.exit(9);process.on('SIGTERM',()=>{});setInterval(()=>{},20)";
-    const code = await supervise(process.execPath, ['-e', museFixture], 12,
-      async () => ++renewals === 1 ? { ...renewal(200), lease: { ...renewal(200).lease, epoch: 12 } } : Promise.reject(Object.assign(new Error('lease epoch superseded'), { confirmedRefusal: true })), { intervalMs: 25, graceMs: 50 });
-    assert.equal(code, 1); assert.equal(renewals, 2);
-  } finally { if (previous === undefined) delete process.env.GRAPHYARD_PRINCIPALS; else process.env.GRAPHYARD_PRINCIPALS = previous; }
+  const museFixture = "if(process.env.GRAPHYARD_PRINCIPALS)process.exit(9);process.on('SIGTERM',()=>{});setInterval(()=>{},20)";
+  const code = await supervise(process.execPath, ['-e', museFixture], 12,
+    async () => ++renewals === 1 ? { ...renewal(200), lease: { ...renewal(200).lease, epoch: 12 } } : Promise.reject(Object.assign(new Error('lease epoch superseded'), { confirmedRefusal: true })), { intervalMs: 25, graceMs: 50 });
+  assert.equal(code, 1); assert.equal(renewals, 2);
 });
 
 test('supervisor kills surviving descendants even after their group leader exits successfully', async () => {
@@ -391,7 +386,7 @@ test('master run executes the durable loop as a supervised process and master st
     // both commits.
     skewed = true;
     await assert.rejects(exec(process.execPath, [launcher, 'master', 'run', '--once'], { cwd: root, env }), new RegExp(`server runs an unknown commit, CLI expects [0-9a-f]{40}: deploy main first \\(server merge protocol ${MERGE_PROTOCOL - 1}, CLI merge protocol ${MERGE_PROTOCOL}`));
-    await assert.rejects(exec(process.execPath, [launcher, 'master', 'merge'], { cwd: root, env }), /There is no master merge/);
+    await assert.rejects(exec(process.execPath, [launcher, 'master', 'merge'], { cwd: root, env }), /There is no lead merge/);
   } finally { await close(); await rm(root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); } });
 
 test('sync merges origin/BASE without rebasing and judges only the merge: in-scope, new and outside files all pass, and a real conflict stops the merge', async () => {

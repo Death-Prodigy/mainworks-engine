@@ -1,3 +1,4 @@
+import { listen } from './helpers/http-server.js';
 // GY-3785 AC-2: the quiet-update wait counts running builder sessions as work in flight with the
 // same 4-hour upper bound, and a stub builder session under `watch` survives a control-plane
 // restart mid-item and submits without a new attempt.
@@ -20,18 +21,16 @@ import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { workerRunsDirectory } from '../src/headless-session.js';
 import { processIdentity, runFiles } from '../src/runner/pi.js';
 import { installInFlight } from '../src/cli/upgrade.js';
-import { controlPlaneRecordPath, controlPlaneSummary, deployOnce, deployRecordPath, readControlPlaneRecord, writeControlPlaneRecord, type DeployWatchPorts } from '../src/deploy-watch.js';
+import { controlPlaneRecordPath, controlPlaneSummary, deployOnce, deployRecordPath, readControlPlaneRecord, writeControlPlaneRecord } from '../src/deploy-watch.js';
 import { loopStateContext } from '../src/loop-state.js';
 import { mainworksRepository } from '../src/scenarios.js';
 import type { Principal, Work } from '../src/model.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
+import { deployPorts } from './helpers/deploy-ports.js';
 
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-const listen = (http: Server, port = 0) => new Promise<void>(resolve => http.listen(port, '127.0.0.1', resolve));
-const close = (http: Server) => new Promise<void>(resolve => { http.close(() => resolve()); http.closeAllConnections(); });
-const portOf = (http: Server) => (http.address() as { port: number }).port;
 
 test('e2e:builder-survives-update — quiet-update wait counts running builder sessions as in flight with a 4-hour upper bound', async t => {
   const root = await temporaryDirectory('quiet-builder-wait');
@@ -70,13 +69,11 @@ test('e2e:builder-survives-update — quiet-update wait counts running builder s
       checkedAt: null, verified: a, verifiedSeenAt: null, failedStep: null, failedReason: null, failedAt: null,
     });
     const restarts: string[] = [];
-    const ports: DeployWatchPorts = {
-      fetch: async () => a, head: async () => a, verifiedUpstream: async () => b,
+    const ports = deployPorts(a, a, {
+      verifiedUpstream: async () => b,
       busy: () => installInFlight(root, 'owner/consumer', slots), hotfix: async () => false,
-      build: async () => {}, restart: async commit => { restarts.push(commit); },
-      health: async () => {}, checkout: async () => {}, pin: async () => {}, prune: async () => {},
-      schema: async () => 1, database: async () => 1,
-    };
+      restart: async commit => { restarts.push(commit); },
+    });
 
     assert.equal(await deployOnce(file, ports, () => {}, mainworksRepository), 'unchanged');
     assert.deepEqual(restarts, [], 'update waits while builder is running');
@@ -115,8 +112,7 @@ test('e2e:builder-survives-update — restarts the control plane mid-item and as
   engine.gitRunner = gitRunnerFor(worktree);
   let stopBeat = await engine.startPlaneBeat(500);
   let http: Server | undefined = server(engine, [operator, worker]);
-  await listen(http);
-  const port = portOf(http);
+  let { port, close } = await listen(http);
   const base = `http://127.0.0.1:${port}`;
 
   let watchChild: ReturnType<typeof spawn> | undefined;
@@ -178,7 +174,7 @@ test('e2e:builder-survives-update — restarts the control plane mid-item and as
 
     // Restart the control plane: stop it for 5s (longer than the 3s lease!) then bring a fresh Engine + server back up.
     stopBeat();
-    await close(http);
+    await close();
     http = undefined;
     await delay(5_000);
     assert.equal(exited, null, `watch killed builder during control plane restart: ${stderr}`);
@@ -188,7 +184,7 @@ test('e2e:builder-survives-update — restarts the control plane mid-item and as
     engine.gitRunner = gitRunnerFor(worktree);
     stopBeat = await engine.startPlaneBeat(500);
     http = server(engine, [operator, worker]);
-    await listen(http, port);
+    ({ close } = await listen(http, port));
 
     // Run reconcile right after restart — the builder must still keep its item and renew on epoch 1.
     await engine.reconcile();
@@ -208,7 +204,7 @@ test('e2e:builder-survives-update — restarts the control plane mid-item and as
   } finally {
     try { watchChild?.kill('SIGKILL'); } catch {}
     stopBeat();
-    if (http) await close(http);
+    if (http) await close();
     await store.close();
   }
 });

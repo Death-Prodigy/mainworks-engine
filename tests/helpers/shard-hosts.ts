@@ -2,7 +2,8 @@
 // `mainworks host prepare` installs it, in its own home; only Docker is a stand-in, keeping its images
 // and containers in a state file, logging each call, and running a container's command in its working
 // directory — under `unshare -cn` (no network, nonroot as `--user 1000:0`) when it was created with --network=none, and with a
-// read-only root (bubblewrap) on a host whose Docker state holds a `read-only-root` file. This machine
+// read-only root (bubblewrap) on a host whose Docker state holds a `read-only-root` file, and a tmpfs temporary
+// directory (under /dev/shm) on one holding a `tmpfs-tmp` file. This machine
 // has the same stand-in Docker. `ssh` here routes USER@NAME to the host named NAME (exit 255 while
 // NAME.down exists, as OpenSSH does for a host it cannot reach); `sshd` runs a real OpenSSH server.
 // GY-3645: `docker compose` reads a Compose file written as JSON: `up` starts a TCP listener on 127.0.0.1 for
@@ -17,6 +18,7 @@ import { temporaryDirectory } from './temp-dirs.js';
 import { git, gitRepo } from './git-repo.js';
 import { hostShimScript } from '../../src/host-shim.js';
 import { helperSigner } from '../../src/hosts.js';
+import { harnessModules } from '../../src/merge-writer/trial-container.js';
 
 const executable = async (path: string, text: string) => { await writeFile(path, text); await chmod(path, 0o755); };
 
@@ -163,8 +165,12 @@ elif command == 'run':
         if s['warm'].get(base) and os.path.isdir(s['warm'][base]):
             shutil.copytree(s['warm'][base], warm_dir, symlinks=True)
         os.makedirs(os.path.join(warm_dir, 'harness'), exist_ok=True)
+        # GY-4136: the tar's node_modules is this checkout's harnessModules: link it rather than unpack 150 MB that
+        # every commit, host load and cleanup then copies again.
         with tarfile.open(fileobj=io.BytesIO(data), mode='r:*') as tar:
-            tar.extractall(os.path.join(warm_dir, 'harness'))
+            tar.extractall(os.path.join(warm_dir, 'harness'), members=[m for m in tar if m.name.split('/')[0] != 'node_modules'])
+        if not os.path.lexists(os.path.join(warm_dir, 'harness', 'node_modules')):
+            os.symlink(${JSON.stringify(harnessModules)}, os.path.join(warm_dir, 'harness', 'node_modules'))
         s['containers'][name] = {'warm': warm_dir, 'deps': s['deps'].get(base) or os.environ.get('GRAPHYARD_STANDIN_NODE_MODULES')}
         save()
         sys.exit(0)
@@ -226,12 +232,14 @@ elif command == 'commit':
     save()
 elif command == 'rm':
     for name in args[1:]:
-        entry = s['containers'].pop(name, None)
-        if isinstance(entry, dict) and entry.get('pid'):
+        gone = s['containers'].pop(name, None) or {}
+        if isinstance(gone, dict) and gone.get('pid'):
             try:
-                os.kill(entry['pid'], 15)
+                os.kill(gone['pid'], 15)
             except OSError:
                 pass
+        if isinstance(gone, dict) and gone.get('env', {}).get('TMPDIR', '').startswith('/dev/shm/standin-tmp-'):
+            shutil.rmtree(gone['env']['TMPDIR'], ignore_errors=True)
     save()
 elif command == 'create':
     at = args.index('--entrypoint')
@@ -262,6 +270,10 @@ elif command == 'create':
         env['GRAPHYARD_WARM_DIR'] = warm_dir
         if os.path.isdir(os.path.join(warm_dir, 'compile-cache')) and 'NODE_COMPILE_CACHE' not in env:
             env['NODE_COMPILE_CACHE'] = os.path.join(warm_dir, 'compile-cache')
+    if '--tmpfs' in args and os.path.exists(os.path.join(STATE, 'tmpfs-tmp')):
+        # GY-4111: the container's /tmp is a tmpfs, as Docker's --tmpfs /tmp makes it, for a host that asks: its temporary directory is one under /dev/shm.
+        import tempfile
+        env['TMPDIR'] = tempfile.mkdtemp(prefix='standin-tmp-', dir='/dev/shm')
     if '--read-only' in args and os.path.exists(os.path.join(STATE, 'read-only-root')):
         # Docker's --read-only, for a host that asks: only the container's tmpfs and bind mounts are writable.
         isolate = ['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc'] + (['--unshare-net'] if isolate else [])
@@ -297,6 +309,37 @@ export const fixtureShim = (script: string, root: string) => {
   return script.replaceAll('/etc/ssh/graphyard_helper_signers', join(root, 'mainworks-helper-signers'))
     .replaceAll('/sys/class/hwmon', join(root, 'hwmon'));
 };
+
+/** The helper verb sets installed on the live test machines (2026-11-27): vish-msi's, and omarchypc's oldest. */
+export const liveModernVerbs = 'probe:1 receive-pack:1 receive-image:3 prepare-run:2 run-shard:2 fetch-records:1 clean:1 run-session:1 update-shim:2 share:1';
+export const liveOldestVerbs = 'probe:1 receive-pack:1 receive-image:1 prepare-run:1 run-shard:2 fetch-records:1 clean:1';
+
+/**
+ * Derive a faithful pre-GY-3914 helper script from the current shim:
+ * - prints the given pre-GY-3914 verbs line (with run-shard:2) and a non-current digest
+ * - enforces pre-GY-3914 strict `set(request) != {'files', 'argv', 'cpus', 'deadline'}` (refusing `nonce`)
+ * - optionally enforces pre-GY-3627 2-part warm image tags (oldest helper)
+ */
+export function buildPreGy3914Shim(root: string, verbs: string, digestChar: string, v1ImageOnly: boolean): string {
+  let script = fixtureShim(hostShimScript, root);
+  script = script.replace(/^    echo "shim [0-9a-f]{64}"$/m, `    echo "shim ${digestChar.repeat(64)}"`);
+  script = script.replace(/^    echo "verbs .*"$/m, `    echo "verbs ${verbs}"`);
+  script = script.replace(
+    /if verb == 'run-shard':\n            if not isinstance\(request, dict\) or not \(\{'files', 'argv', 'cpus', 'deadline'\} <= set\(request\) <= \{'files', 'argv', 'cpus', 'deadline', 'nonce'\}\):\n                refuse\(\)\n        elif not isinstance\(request, dict\) or set\(request\) != \{'file', 'services', 'argv', 'cpus', 'deadline'\}:/,
+    "if not isinstance(request, dict) or set(request) != ({'files', 'argv', 'cpus', 'deadline'} if verb == 'run-shard' else {'file', 'services', 'argv', 'cpus', 'deadline'}):",
+  );
+  if (v1ImageOnly) {
+    script = script.replace(
+      /warm_image = r'\^graphyard-warm:\[0-9a-f\]\{12\}-\(\?:\\?\[0-9a-f\]\{12\}\|none\)\(\?:-\[0-9a-f\]\{12\}\)\?\$'/,
+      "warm_image = r'^graphyard-warm:[0-9a-f]{12}-(?:[0-9a-f]{12}|none)$'",
+    );
+    script = script.replace(
+      /\^graphyard-warm:\[0-9a-f\]\{12\}-\(\?:\[0-9a-f\]\{12\}\|none\)\(\?:-\[0-9a-f\]\{12\}\)\?\$/,
+      '^graphyard-warm:[0-9a-f]{12}-(?:[0-9a-f]{12}|none)$',
+    );
+  }
+  return script;
+}
 
 export interface ShardHostsFixture { root: string; bin: string; shim: string; localState: string; home(name: string): string; state(name: string): string; down(name: string, down: boolean): Promise<void> }
 

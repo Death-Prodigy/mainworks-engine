@@ -187,6 +187,22 @@ export type DiskKind = z.infer<typeof diskKindSchema>;
 export type DiskSample = z.infer<typeof diskSampleSchema>;
 export type DiskUse = z.infer<typeof diskUseSchema>;
 
+/** GY-4070: one UTC minute's GitHub API calls by source; the minute leaves the hour an hour after it began. */
+const githubCallMinuteSchema = z.object({ minute: z.number().int(), observation: z.number().int().min(0), releasePublish: z.number().int().min(0), other: z.number().int().min(0) }).strict();
+/**
+ * GY-4070: the GitHub API calls the loop made in the last hour (daemon/github-calls.ts) — per minute
+ * by source, the limit remaining as GitHub's response headers last reported it, and the slowdown of
+ * observation polling while the hour holds its share.
+ */
+const githubCallsSchema = z.object({
+  minutes: z.array(githubCallMinuteSchema).max(120).default([]),
+  rateLimit: z.object({ limit: z.number(), remaining: z.number(), reset: z.string(), at: z.string() }).strict().nullable().default(null),
+  /** When GitHub was last asked for its limit, answered or not: it is asked at most once a minute. */
+  limitAskedAt: z.string().nullable().default(null),
+  /** Set while the hour's calls are at the share: since when, and how many observation polls have waited. */
+  slowed: z.object({ since: z.string(), waited: z.number().int().min(0) }).strict().nullable().default(null),
+}).strict().default({ minutes: [], rateLimit: null, limitAskedAt: null, slowed: null });
+
 export const daemonStateSchema = z.object({
   version: z.literal(1), url: z.string(), repository: z.string(),
   /** `pidNamespace` (GY-1370): the PID namespace the pid was taken in, absent on a lock written before it was recorded. */
@@ -245,9 +261,9 @@ export const daemonStateSchema = z.object({
   /** GY-3438: every live agent session's scope as the last cycle read it from its cgroup — CPU in cores since the cycle before, memory, its fair share of both, and since when it has used far more than its share of a saturated machine. */
   sessions: z.array(z.object({ unit: z.string().max(200), name: z.string().max(200).optional(), at: z.string(), usec: z.number().min(0), cpu: z.number().min(0).nullable(), cpuShare: z.number().min(0),
     memory: z.number().min(0), memoryShare: z.number().min(0), overSince: z.string().nullable() }).strict()).default([]),
-  /** GY-3407: every host as the last cycle read it — this machine first, then each added host (src/hosts.ts); an unanswering host reads away. */
-  hosts: z.array(z.object({ host: z.string().max(300), local: z.boolean().optional(), at: z.string().optional(), away: z.boolean(), update: z.boolean().optional(), reason: z.string().max(1000).optional(),
-    cores: z.number().nullable(), celsius: z.number().nullable(), steal: z.number().nullable(), runs: z.number().nullable(),
+  /** GY-3407: every host as the last cycle read it — this machine first, then each added host (src/hosts.ts); an unanswering host reads away. GY-4062: `takesNone` is why one opened to sessions takes none. */
+  hosts: z.array(z.object({ host: z.string().max(300), local: z.boolean().optional(), at: z.string().optional(), away: z.boolean(), update: z.boolean().optional(), reason: z.string().max(1000).optional(), takesNone: z.string().max(500).optional(),
+    cores: z.number().nullable(), celsius: z.number().nullable(), steal: z.number().nullable(), runs: z.number().nullable(), turboOff: z.boolean().optional(),
     stat: z.object({ total: z.number().min(0), steal: z.number().min(0) }).strict().nullable().optional() }).strict()).default([]),
   /** GY-3190: the UTC day being tallied, its counts so far, and the latest day's report. */
   leftovers: z.object({ day: z.string().max(10).nullable(), counts: leftoverCountsSchema,
@@ -277,6 +293,8 @@ export const daemonStateSchema = z.object({
   deliveryAlerts: z.object({ served: z.string().max(64).nullable().default(null), uatFailed: z.string().max(64).nullable().default(null) }).strict().default({ served: null, uatFailed: null }),
   /** Shared project memory (GY-1125): recent decisions and merges. */
   projectMemory: projectMemorySchema.default(() => emptyProjectMemory(new Date().toISOString())),
+  /** GY-4070: the GitHub API calls the loop made in the last hour, by source, and the share its observation polling stays under. */
+  github: githubCallsSchema,
 }).strip();
 export type DaemonState = z.infer<typeof daemonStateSchema>;
 

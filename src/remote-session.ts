@@ -1,5 +1,6 @@
 // Concern: GY-3405 — an agent session on an added host. A host that `mainworks host sessions` opened to
-// sessions takes worker sessions of the runtimes its image holds. The session's commit goes to the host
+// sessions takes worker sessions of the runtimes its image holds; GY-4004: that is every runtime the
+// builders use, so a builder runs on a host with room before this machine. The session's commit goes to the host
 // as a merge trial's does (its mirror, the warm image), and the shim's `run-session` runs the runtime there
 // in a container with the checkout mounted at the worktree's own path. The account login is handed over
 // for that one session: it travels on the SSH channel's stdin into the container, which writes it into an
@@ -9,21 +10,23 @@
 // channel and run here in the worktree. The worktree here mirrors the host's checkout while the session
 // runs (its commits and, uncommitted, its changed files), so the loop's attempt bound sees its progress,
 // a stop keeps its uncommitted work as a local session's, and `complete` submits a head held here. A host that drops ends the SSH channel, so the
-// runtime exits and its `watch` supervisor releases the lease: the item returns to the queue.
+// runtime exits and its `watch` supervisor releases the lease: the item returns to the queue. A host that cannot run the session (GY-4057's failed
+// preparation, GY-4062's agent that exits at once with nothing written) never spends the attempt: the same supervisor starts it here instead.
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { defaultChildRun, type ChildRun } from './child-runner.js';
-import { probeHost, readHosts } from './hosts.js';
+import { coolSessionHost, sessionCooldown, probeHost, readHosts, type HostRecord, type SessionCooldown } from './hosts.js';
 import { remoteShardSession, shardSshSession } from './merge-writer/remote-shards.js';
 import { trialImage } from './merge-writer/trial-container.js';
+import { trialHotCelsius } from './merge-writer/trial-load.js';
 
 /** Runtimes the worker image holds (the Dockerfile's trial stage): only their sessions run on a host. */
-const remoteRuntimes = ['codex'];
+export const remoteRuntimes: readonly string[] = ['claude', 'codex', 'opencode', 'cursor'];
 /** The files of a login home that hold its sign-in and settings: what is handed over, and handed back when changed. */
 const loginFiles = ['.credentials.json', '.claude.json', 'settings.json', 'auth.json', 'config.toml', 'opencode/auth.json', 'cursor/auth.json', 'cli-config.json'];
 const sessionDirectory = '/tmp/mainworks-session';
@@ -151,6 +154,7 @@ def watch():
         if not pending:
             sync()
 runtime = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
+say('started', '{}')
 errors = threading.Thread(target=said, daemon=True)
 errors.start()
 for task in (calls, answers, watch):
@@ -183,6 +187,10 @@ process.stdout.write(reply.stdout); process.stderr.write(reply.stderr); process.
 
 export interface RemoteSession {
   target: string; worktree: string;
+  hostsFile?: string;
+  /** The launcher's local command, including confinement and local runtime flags. */
+  localArgv?: string[];
+  onLocal?: () => void;
   /** Login homes whose sign-in files are handed over: each becomes an in-memory home at the same path there. */
   homes: string[];
   /** This machine's CLI, which the relayed calls run; the session's `mainworks` at the same path is the relay. */
@@ -196,8 +204,47 @@ export interface RemoteSession {
 /** The exit code a dropped host gives: SSH's own. */
 const droppedExit = 255;
 
-/** Run one agent session on `target` and return its exit code; the commits it made are in the worktree after. */
+/** Host-side `--settings` harness files outside the worktree: handed into the container's tmpfs, never written back. */
+function remoteSettingsFiles(argv: readonly string[], worktree: string): string[] {
+  const root = resolve(worktree);
+  const paths: string[] = [];
+  for (let index = 1; index < argv.length; index++) {
+    const word = argv[index]!;
+    const value = word === '--settings' ? argv[++index] : word.startsWith('--settings=') ? word.slice('--settings='.length) : undefined;
+    if (!value || !isAbsolute(value)) continue;
+    const target = resolve(value);
+    if (target === root || target.startsWith(`${root}/`)) continue;
+    try { if (statSync(target).isFile()) paths.push(value); } catch {}
+  }
+  return [...new Set(paths)];
+}
+
+class SessionPreparationError extends Error {}
+
+/** Preparation never ends the attempt: the same supervisor starts its local command instead. */
 export async function runRemoteSession(input: RemoteSession): Promise<number> {
+  const paused = await sessionCooldown(input.target, input.hostsFile);
+  try {
+    if (paused) throw new SessionPreparationError(paused.reason);
+    return await runOnHost(input);
+  } catch (error) {
+    if (!(error instanceof SessionPreparationError)) throw error;
+    if (!paused) await coolSessionHost(input.target, error.message, input.hostsFile);
+    (input.errors ?? process.stderr).write(`Sessions paused on ${input.target}: ${error.message}. Starting this attempt on this machine.\n`);
+    input.onLocal?.();
+    const [command, ...args] = input.localArgv ?? [...input.confine ?? [], ...input.argv];
+    return new Promise<number>((resolve, reject) => {
+      const child = spawn(command!, args, { cwd: input.worktree, env: { ...process.env, ...input.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+      child.stdout.on('data', chunk => (input.output ?? process.stdout).write(chunk));
+      child.stderr.on('data', chunk => (input.errors ?? process.stderr).write(chunk));
+      child.on('error', reject);
+      child.on('close', code => resolve(code ?? droppedExit));
+    });
+  }
+}
+
+/** Run one agent session on `target` and return its exit code; the commits it made are in the worktree after. */
+async function runOnHost(input: RemoteSession): Promise<number> {
   const run = input.run ?? defaultChildRun, output = input.output ?? process.stdout, errors = input.errors ?? process.stderr;
   const git = async (...args: string[]) => String(await run('git', ['-C', input.worktree, ...args])).trim();
   const sha = await git('rev-parse', 'HEAD');
@@ -208,9 +255,14 @@ export async function runRemoteSession(input: RemoteSession): Promise<number> {
   try {
     let runName: string;
     try { runName = await shards.ready(input.target); }
-    catch (error) { errors.write(`The session could not start on ${input.target}: ${error instanceof Error ? error.message : String(error)}\n`); return droppedExit; }
+    catch (error) { throw new SessionPreparationError(error instanceof Error ? error.message : String(error)); }
     const login = input.homes.flatMap(home => loginFiles.map(name => join(home, name)).filter(path => existsSync(path)));
-    const files = Object.fromEntries([...login.map(path => [path, readFileSync(path).toString('base64')]), [input.cli, Buffer.from(sessionRelay).toString('base64')]]);
+    const harness = remoteSettingsFiles(input.argv, input.worktree);
+    const files = Object.fromEntries([
+      ...login.map(path => [path, readFileSync(path).toString('base64')]),
+      ...harness.map(path => [path, readFileSync(path).toString('base64')]),
+      [input.cli, Buffer.from(sessionRelay).toString('base64')],
+    ]);
     // The session commits under this machine's Git identity: its home there is empty.
     const setting = (key: string) => git('config', key).catch(() => '');
     const [name, email] = [await setting('user.name'), await setting('user.email')];
@@ -218,7 +270,7 @@ export async function runRemoteSession(input: RemoteSession): Promise<number> {
     const request = {
       argv: ['python3', '-I', '-c', sessionBoot, basename(input.argv[0]!), ...input.argv.slice(1)],
       env: { ...identity, ...input.env, HOME: '/tmp/mainworks-home', GRAPHYARD_CLI: input.cli, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '*' },
-      cwd: input.worktree, homes: [...new Set([...input.homes, dirname(input.cli)])],
+      cwd: input.worktree, homes: [...new Set([...input.homes, ...harness.map(path => dirname(path)), dirname(input.cli)])],
     };
     /** Make the worktree what the session's checkout is: its HEAD, with the snapshot's changes uncommitted on top, as a local session's would be. */
     const mirror = async (body: string) => {
@@ -244,11 +296,12 @@ export async function runRemoteSession(input: RemoteSession): Promise<number> {
         }
       }
     };
+    let agentStarted = false, preparationError = '', printed = false;
     const code = await transport.session(input.target, words => new Promise<number>(resolve => {
       const child = spawn('ssh', [...words, `run-session ${runName}`], { stdio: ['pipe', 'pipe', 'pipe'] });
       child.stdin.on('error', () => {});
       child.stdin.write(`${JSON.stringify(request)}\n${JSON.stringify({ files, back: login })}\n`);
-      child.stdout.on('data', chunk => output.write(chunk));
+      child.stdout.on('data', chunk => { printed = true; output.write(chunk); });
       let queue = Promise.resolve();
       const call = async (text: string) => {
         const { id, argv } = JSON.parse(text) as { id: string; argv: string[] };
@@ -271,16 +324,22 @@ export async function runRemoteSession(input: RemoteSession): Promise<number> {
         child.stdin.write(`${JSON.stringify({ id, ...reply })}\n`);
       };
       createInterface({ input: child.stderr }).on('line', line => {
-        if (!line.startsWith(marker)) { errors.write(`${line}\n`); return; }
+        if (!line.startsWith(marker)) { printed = true; preparationError = (preparationError + line + '\n').slice(-500); errors.write(`${line}\n`); return; }
         const space = line.indexOf(' '), kind = line.slice(marker.length, space), body = line.slice(space + 1);
         queue = queue.then(async () => {
-          if (kind === 'call') await call(body);
+          if (kind === 'started') agentStarted = true;
+          else if (kind === 'call') await call(body);
           else if (kind === 'work') await mirror(body);
           else if (kind === 'login') for (const [path, text] of Object.entries(JSON.parse(body) as Record<string, string>)) if (login.includes(path)) writeFileSync(path, Buffer.from(text, 'base64'), { mode: 0o600 });
         }).catch(error => { errors.write(`mainworks relay: ${error instanceof Error ? error.message : String(error)}\n`); });
       });
+      child.on('error', error => { preparationError = error.message; resolve(droppedExit); });
       child.on('close', status => { void queue.then(() => resolve(status ?? droppedExit)); });
     }));
+    // GY-4057: the helper's own failure before the agent started. GY-4062: an agent that starts on a host which cannot run it and exits at
+    // once with nothing written is the same setup failure, so the attempt goes on elsewhere and is not spent. A session that exits 0 finished,
+    // whatever it printed, and a host that drops (exit 255) still ends the attempt as before: that is a lost connection, not a host's refusal.
+    if (code !== 0 && (!agentStarted || (!printed && code !== droppedExit))) throw new SessionPreparationError(preparationError.trim() || (agentStarted ? `the agent exited ${code} before writing any output` : `helper exited ${code} before the agent started`));
     if (code === droppedExit) errors.write(`The session on ${input.target} ended: the host dropped, so the attempt ends and the item returns to the queue\n`);
     return code;
   } finally {
@@ -289,15 +348,18 @@ export async function runRemoteSession(input: RemoteSession): Promise<number> {
   }
 }
 
-/** An added host open to sessions with room for one more of `kind`, answering its probe now; null keeps the session on this machine. */
+/** A ready, cool added host open to sessions with room for one more of `kind` and shard room left; null keeps the session on this machine. */
 export async function remoteSessionHost(kind: string, live: () => readonly string[], run: ChildRun = defaultChildRun, file?: string): Promise<string | null> {
   if (!remoteRuntimes.includes(kind)) return null;
   for (const host of await readHosts(file).catch(() => [])) {
+    if (await sessionCooldown(host.target, file)) continue;
     const mine = live().filter(target => target === host.target).length;
     if (!host.sessions || mine >= host.sessions) continue;
-    // A shim older than sessions takes shards only, until prepare runs there again.
+    // A helper older than sessions takes shards only, until `host add` updates it; `host list` names why.
     const probe = await probeHost(host.target, run);
-    if (!probe.ok || !probe.verbs?.includes('run-session:1')) continue;
+    // GY-4004: a host whose load leaves its trials no shard room (cores less two, as shards are placed) takes no builder.
+    const shardRoom = probe.ok && probe.cores ? probe.cores - 2 - (probe.load ?? 0) : 0;
+    if (!probe.ok || !probe.verbs?.includes('run-session:1') || (probe.celsius !== null && probe.celsius >= trialHotCelsius) || shardRoom <= 0) continue;
     // GY-4010: when the compute host has a shares file, respect this install's share and cross-install usage.
     if (probe.share) {
       const borrowable = Math.max(0, probe.share.sessionsTotal - probe.share.sessionsOthers);
@@ -307,4 +369,12 @@ export async function remoteSessionHost(kind: string, live: () => readonly strin
     return host.target;
   }
   return null;
+}
+
+/** GY-4004: the builder sessions running now on this machine (null) and on each host open to sessions, beside its room; GY-4062: `takesNone` is why one takes none. */
+export function builderSessionCounts(running: readonly (string | null)[], hosts: readonly (Pick<HostRecord, 'target' | 'sessions'> & { sessionCooldown?: SessionCooldown | null; takesNone?: string })[]) {
+  return {
+    coordinator: running.filter(host => !host).length,
+    hosts: hosts.filter(host => host.sessions).map(host => ({ host: host.target, running: running.filter(entry => entry === host.target).length, room: host.sessions!, ...(host.takesNone ? { takesNone: host.takesNone } : {}), ...(host.sessionCooldown ? { sessionCooldown: host.sessionCooldown } : {}) })),
+  };
 }

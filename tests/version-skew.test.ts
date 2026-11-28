@@ -8,6 +8,7 @@
 // version wrote through read and write, so a rollback or a held-CLI snapshot neither fails nor
 // silently drops what a newer version recorded.
 import { test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -66,9 +67,12 @@ test('unit:version-skew — a CLI whose release differs from the server refuses 
     response.statusCode = 404;
     response.end(JSON.stringify({ error: 'Not found' }));
   }, t);
-  const failure = await exec(process.execPath, [launcher, 'status', 'GY-1'], { cwd, env: { ...process.env, GRAPHYARD_VERSION: '1.4.2', GRAPHYARD_TOKEN: 'test-only', GRAPHYARD_URL: url } }).then(() => null, (error: any) => error);
+  const failure = await exec(process.execPath, [launcher, 'status', 'GY-1'], { cwd, env: { ...process.env, GRAPHYARD_VERSION: '1.4.2', GRAPHYARD_TOKEN: 'test-only', GRAPHYARD_URL: url, GRAPHYARD_RELEASE_HANDOVER_MS: '3000' } }).then(() => null, (error: any) => error);
   assert.match(failure?.stderr, /CLI 1\.4\.2 and server 2\.0\.0 differ: run mainworks upgrade/);
-  assert.deepEqual(requests, Array(4).fill('/healthz'), 'the initial probe and three bounded retries send no API request');
+  assert.match(failure?.stderr, /still serves another commit after 3s; giving up/, 'the bounded handover window ends by name');
+  const retries = (failure?.stderr.match(/release handover: retry/g) ?? []).length;
+  assert.ok(retries >= 1);
+  assert.deepEqual(requests, Array(retries + 1).fill('/healthz'), 'the initial probe and every bounded retry send no API request');
 });
 
 test('unit:version-skew — equal versions behave as today: the release is read once and the request is made', async t => {
@@ -100,9 +104,11 @@ test('unit:version-skew — an unreleased build compares commits: another commit
   }, t);
   const env = { ...process.env, GRAPHYARD_TOKEN: 'test-only', GRAPHYARD_URL: url } as Record<string, string | undefined>;
   delete env.GRAPHYARD_VERSION; // an unreleased build: no stamped release, so the commit is what it compares
-  const behind = await exec(process.execPath, [launcher, 'status', 'GY-1'], { cwd, env }).then(() => null, (error: any) => error);
+  const behind = await exec(process.execPath, [launcher, 'status', 'GY-1'], { cwd, env: { ...env, GRAPHYARD_RELEASE_HANDOVER_MS: '3000' } }).then(() => null, (error: any) => error);
   assert.match(behind?.stderr, new RegExp(`CLI commit ${head} and server commit ${servingCommit} differ: run mainworks upgrade`));
-  assert.deepEqual(requests, Array(4).fill('/healthz'), 'three handover retries still refuse the mismatch before any API request');
+  const retries = (behind?.stderr.match(/release handover: retry/g) ?? []).length;
+  assert.ok(retries >= 1);
+  assert.deepEqual(requests, Array(retries + 1).fill('/healthz'), 'every handover retry still refuses the mismatch before any API request');
   requests.length = 0;
   servingCommit = head;
   const current = await exec(process.execPath, [launcher, 'status', 'GY-1'], { cwd, env }).then(() => null, (error: any) => error);
@@ -136,13 +142,14 @@ test('unit:version-skew — an unstamped CLI on a dated checkout takes its relea
   assert.deepEqual(requests, ['/healthz', '/api/work/GY-1']);
   requests.length = 0;
   servingVersion = '2026.10.18';
-  const behind = await exec(process.execPath, [launcher, 'status', 'GY-1'], { cwd, env }).then(() => null, (error: any) => error);
+  const behind = await exec(process.execPath, [launcher, 'status', 'GY-1'], { cwd, env: { ...env, GRAPHYARD_RELEASE_HANDOVER_MS: '3000' } }).then(() => null, (error: any) => error);
   assert.match(behind?.stderr, /CLI 2026\.10\.17 and server 2026\.10\.18 differ: run mainworks upgrade/);
-  assert.deepEqual(requests, Array(4).fill('/healthz'), 'the initial probe and three bounded retries send no API request');
+  const retries = (behind?.stderr.match(/release handover: retry/g) ?? []).length;
+  assert.ok(retries >= 1);
+  assert.deepEqual(requests, Array(retries + 1).fill('/healthz'), 'the initial probe and every bounded retry send no API request');
 });
 
 test('unit:version-skew — an Invalid input answer from a server at a different version is reported as the skew message, and a same-version one is not', async t => {
-  const savedUrl = process.env.GRAPHYARD_URL, savedToken = process.env.GRAPHYARD_TOKEN, savedVersion = process.env.GRAPHYARD_VERSION;
   let healthzReads = 0;
   const { url } = await listen((request, response) => {
     response.setHeader('Content-Type', 'application/json');
@@ -156,11 +163,8 @@ test('unit:version-skew — an Invalid input answer from a server at a different
     response.statusCode = 400;
     return response.end(JSON.stringify({ error: 'Invalid input', issues: [{ path: ['work'], message: 'older shape' }] }));
   }, t);
-  try {
-    process.env.GRAPHYARD_URL = url;
-    process.env.GRAPHYARD_TOKEN = 'test-only';
-    process.env.GRAPHYARD_VERSION = '1.0.0';
-    // The gate's own read could not name a release, the request met Invalid input, and the re-read names the other version: the skew, by its name.
+  patchEnv({ GRAPHYARD_URL: url, GRAPHYARD_TOKEN: 'test-only', GRAPHYARD_VERSION: '1.0.0' }, t);
+  // The gate's own read could not name a release, the request met Invalid input, and the re-read names the other version: the skew, by its name.
     const unreadable = await createContext('status', 'GY-1', [], false);
     await assert.rejects(unreadable.api('work/GY-1'), /CLI 1\.0\.0 and server 9\.9\.0 differ: run mainworks upgrade/);
     // The gate read this CLI's own release, the server moved to another before the request, and its Invalid input is reported as that move.
@@ -169,11 +173,6 @@ test('unit:version-skew — an Invalid input answer from a server at a different
     // A same-version server's Invalid input is the validation answer it always was.
     const same = await createContext('status', 'GY-1', [], false);
     await assert.rejects(same.api('work/GY-1'), (error: any) => { assert.equal(error.status, 400); assert.match(error.message, /Invalid input/); assert.doesNotMatch(error.message, /differ: run mainworks upgrade/); return true; });
-  } finally {
-    if (savedUrl === undefined) delete process.env.GRAPHYARD_URL; else process.env.GRAPHYARD_URL = savedUrl;
-    if (savedToken === undefined) delete process.env.GRAPHYARD_TOKEN; else process.env.GRAPHYARD_TOKEN = savedToken;
-    if (savedVersion === undefined) delete process.env.GRAPHYARD_VERSION; else process.env.GRAPHYARD_VERSION = savedVersion;
-  }
 });
 
 test('unit:state-files-forward-tolerant — master.json reads and writes an unknown top-level and nested field back unchanged', async () => {

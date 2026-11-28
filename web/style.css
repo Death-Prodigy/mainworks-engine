@@ -380,6 +380,7 @@ tr.spent-summary td{padding:6px var(--space-4)}tr.spent-summary button{all:unset
 .main:has(.master-tabs) .invite-button,.main:has(.master-tabs) .text-button,.main:has(.master-tabs) .palette-button{padding:3px 10px;min-height:0}
 .main:has(.master-tabs) .page-heading{margin:0}
 .main:has(.master-tabs)>:not(.master-tabpanel){flex-shrink:0}
+.main:has(.master-tabs)>[data-not-moving],.main:has(.master-tabs)>[data-held]{max-height:28dvh;overflow-y:auto}
 .master-tabs{flex-shrink:0}
 .master-tabpanel{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden}
 .master-tabpanel>.live-terminal,.master-tabpanel>.terminal-mount>.live-terminal{flex:1;min-height:0;height:auto}
@@ -423,9 +424,9 @@ tr.spent-summary td{padding:6px var(--space-4)}tr.spent-summary button{all:unset
 .lead-rail ol{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:5px;font-size:var(--type-small)}
 .lead-rail ol .text-button{text-align:left}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
-@media(max-width:1000px){.lead-body{flex-direction:column}.lead-rail{flex:0 0 auto;border-left:0;border-top:1px solid var(--border);padding:var(--space-3) 0 0;flex-direction:row;flex-wrap:wrap;gap:var(--space-4)}.lead-rail ol{gap:2px}.lead-card{max-width:92%}.lead-message{max-width:88%}}
+@media(max-width:1000px){.lead-body{flex-direction:column;overflow-y:auto}.lead-feed-col{flex:1 0 180px;overflow:hidden}.lead-rail{flex:0 0 auto;border-left:0;border-top:1px solid var(--border);padding:var(--space-3) 0 0;flex-direction:row;flex-wrap:wrap;gap:var(--space-4)}.lead-rail ol{gap:2px}.lead-card{max-width:92%}.lead-message{max-width:88%}}
 @media(max-width:1000px){.main:has(.master-tabs){padding:var(--space-3) var(--space-5) 24px}}
-@media(max-width:650px){.shell:has(.master-tabs){display:flex;flex-direction:column;height:100dvh;overflow:hidden}.main:has(.master-tabs){flex:1;height:auto;min-height:0;padding:12px var(--space-4) 68px;gap:var(--space-2)}}
+@media(max-width:650px){.shell:has(.master-tabs){display:flex;flex-direction:column;height:100dvh;overflow:hidden}.main:has(.master-tabs){flex:1;height:auto;min-height:0;padding:12px var(--space-4) 68px;gap:var(--space-2)}.main:has(.master-tabs)>[data-not-moving],.main:has(.master-tabs)>[data-held]{max-height:22dvh}}
 /* GY-3345: threads with other installs' Masters, in the Messages tab; long words wrap, never widen the page. */
 .stall-alarm{margin:0 0 var(--space-2);padding:var(--space-2) var(--space-3);border-left:3px solid var(--blocked);border-radius:var(--radius);background:var(--raised);color:var(--text);overflow-wrap:anywhere}
 .master-messages{min-width:0;margin-top:8px}
@@ -633,6 +634,9 @@ header.main-top-bar{height:auto;min-height:60px;display:flex;flex-wrap:wrap;alig
 /* GY-3671: Home's since you last looked, active goals and the box to the Lead. */
 .since-looked ul{margin:var(--space-2) 0 0;padding-left:18px}.since-looked li{overflow-wrap:anywhere}.goals ul{margin:0;padding-left:20px}.goals li{overflow-wrap:anywhere}
 .tell-lead label{display:block;font-weight:600;margin-bottom:6px}.tell-lead-row{display:flex;gap:var(--space-2);align-items:flex-end}.tell-lead textarea{flex:1;min-width:0}
+/* GY-4066: Home's day-one checklist. One column at every width; its lines wrap, never widening the page. */
+.first-time ol{margin:0;padding-left:22px;display:grid;gap:var(--space-2);font-size:var(--type-body);line-height:1.65;color:var(--text-2)}
+.first-time li,.first-time p{overflow-wrap:anywhere}.first-time p{margin:0}.first-time>button{align-self:flex-start}
 /* GY-3601: Home's status line and incident cards. */
 .home-status-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;margin:18px 0 0;font-size:30px;font-weight:600;letter-spacing:-.6px;line-height:1.2;overflow-wrap:anywhere}
 .home-status-line span{font-weight:450;color:var(--text-2)}
@@ -684,3 +688,5 @@ header.main-top-bar{height:auto;min-height:60px;display:flex;flex-wrap:wrap;alig
 .raw-steps pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .show-more{display:block;margin:var(--space-3) auto}
 .infra-actions{list-style:none;margin:0;padding:0;display:grid;gap:4px}.infra-actions li{font-size:var(--type-small);overflow-wrap:anywhere;min-width:0}.infra-actions time{color:var(--text-3);font-size:11px}
+.slack-steps{list-style:none;padding:0;margin:12px 0;display:grid;gap:12px}.slack-step h3{margin:0 0 6px;display:flex;gap:8px;flex-wrap:wrap;align-items:baseline}.slack-step label{display:block;margin:8px 0;overflow-wrap:anywhere}.slack-step label.inline{display:inline-flex;gap:6px;margin:4px 12px 4px 0}.slack-step input[type=password],.slack-step select{display:block;width:100%;max-width:100%;box-sizing:border-box;margin-top:4px}.slack-step fieldset{border:0;padding:0;margin:8px 0;min-width:0}
+.slack-step select{margin-bottom:8px}

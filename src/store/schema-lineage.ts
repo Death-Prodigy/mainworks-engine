@@ -89,6 +89,12 @@ export const schemaGenerations: readonly (string | null)[] = [
   'sha256:055746cec2b8073ed1b522b414445a00c875239b32c9cd00fb305d4292e6ac8a',
   // GY-4005: the agent registry's document in its own row (agent_registry); unread registry kinds expire after a week.
   'sha256:55f9a2260431c7041b542d21f4de11f991e3bce670d472019e786ea3a40f075a',
+  // GY-4061: the work index's projection (the coordination view's SQL document) removes each document's keys once and reads each tail's array once.
+  'sha256:538b194731de7a5d173b0473e5488dc3de3c81eddb3892f64da766f77fc37aa2',
+  // GY-4080: the events trigger lets compaction remove github.queue and merge-writer.trial-step rows too.
+  'sha256:337ae3fdb7748d4f34cf13ddf1fb870de591bf5d82bc476a411a0483aeaf9fe9',
+  // GY-4132: the events trigger lets compaction promote or re-base delta rows when deleting expired whole saves.
+  'sha256:ade3c62b42bcf0e04117fd0ae5a10d9250bb5d07a5de9367919ab46581001723',
 ];
 /** The schema generation the code in this process expects: its table definitions' place in the lineage. */
 export const schemaVersion = schemaGenerations.length - 1;

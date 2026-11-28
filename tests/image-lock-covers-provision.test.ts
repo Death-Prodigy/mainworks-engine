@@ -1,13 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { composeAdapter, type AdapterContext } from '../src/install/adapters.js';
 import type { Transport } from '../src/install/transport.js';
-import { deployOnce, type DeployWatchPorts } from '../src/deploy-watch.js';
+import { deployOnce } from '../src/deploy-watch.js';
 import { pruneImages } from '../src/cli/upgrade.js';
+import { deployPorts } from './helpers/deploy-ports.js';
 
 // GY-3718: an install whose release image already exists provisions without building, and old-image
 // removal by any install on the host waits for the image lock another install's provisioning holds.
@@ -44,9 +46,7 @@ function dockerHost(tags: string[]) {
 /** An install on that host: a restart that provisions the commit's image and serves it, and a prune of old images. */
 async function install(host: ReturnType<typeof dockerHost>, name: string, from: string, to: string) {
   const directory = await temporaryDirectory(`image-lock-${name}`), state = { serving: from }, log: string[] = [];
-  const ports: DeployWatchPorts = {
-    fetch: async () => to, head: async () => from,
-    build: async () => {},
+  const ports = deployPorts(to, from, {
     restart: async commit => {
       const image = `mainworks-local:${commit.slice(0, 12)}`;
       await composeAdapter.provision({ sourceRoot: directory, image, transport: host.transport } as unknown as AdapterContext, {} as never);
@@ -54,10 +54,8 @@ async function install(host: ReturnType<typeof dockerHost>, name: string, from: 
       state.serving = commit;
     },
     health: async commit => { if (state.serving !== commit) throw new Error(`/healthz answers ${state.serving.slice(0, 7)}`); },
-    checkout: async () => {}, pin: async () => {},
     prune: keep => pruneImages(host.run, keep, line => log.push(line)),
-    schema: async () => 1, database: async () => 1,
-  };
+  });
   return { file: join(directory, '.graphyard', 'deploy.json'), ports, state, log, deploy: () => deployOnce(join(directory, '.graphyard', 'deploy.json'), ports, line => log.push(line)) };
 }
 
@@ -66,6 +64,8 @@ const local = (sha: string) => `mainworks-local:${sha.slice(0, 12)}`;
 test('integration:image-lock-covers-provision — a deploy whose image exists provisions without building while another install removes old images; a deploy that builds holds the image lock against old-image removal', async () => {
   const old = randomBytes(20).toString('hex'), from = randomBytes(20).toString('hex'), to = randomBytes(20).toString('hex'), other = randomBytes(20).toString('hex');
   process.env.GRAPHYARD_VERSION = '2026.11.23'; process.env.GRAPHYARD_BUILD_REVISION = to;
+  // GY-4040: the test's own lock directory, so it never waits on or holds the host's image lock that real deploys take.
+  const locks = process.env.MAINWORKS_LOCK_ROOT = await temporaryDirectory('image-lock-locks');
   try {
     const host = dockerHost([local(old), local(from)]);
 
@@ -91,12 +91,13 @@ test('integration:image-lock-covers-provision — a deploy whose image exists pr
     const third = await install(host, 'third', to, other);
     const building = third.deploy();
     await delay(50);
+    assert.ok(existsSync(join(locks, 'graphyard-local-images.lock')), 'the build holds the image lock in the test\'s own lock directory');
     await pruneImages(host.run, [to, other], () => {});
     assert.equal(await building, 'deployed', third.log.join('\n'));
     assert.equal(host.builds.filter(tag => tag === local(other)).length, 1, 'one build of the new commit image');
     const events = host.events.slice(host.events.indexOf(`build ${local(other)}`));
     assert.ok(events.indexOf(`rm ${local(old)}`) > events.indexOf(`built ${local(other)}`), `old-image removal waits for the build: ${events.join(', ')}`);
   } finally {
-    delete process.env.GRAPHYARD_VERSION; delete process.env.GRAPHYARD_BUILD_REVISION;
+    delete process.env.GRAPHYARD_VERSION; delete process.env.GRAPHYARD_BUILD_REVISION; delete process.env.MAINWORKS_LOCK_ROOT;
   }
 });

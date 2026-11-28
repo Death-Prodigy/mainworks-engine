@@ -6,7 +6,9 @@ export { type MergeWriterState, type RevertFlight } from './merge-writer-state.j
 // Concern: the control-plane merge executor's cycle step (GY-1524) — reconcile open intents, pick the next head, run one merge beside the cycle and record what it did.
 import { randomUUID } from 'node:crypto';
 import { availableParallelism } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { batchGateBusySlots, busyTrialSlots } from './trial-slots.js';
+import { githubApiUrl, githubCall, isGithubHttps, noteGithubCycle, readGithubRateLimit, type GithubRateLimit, type GithubCallSource } from './github-calls.js';
 import { trialHeatFault, trialSlotCount } from '../merge-writer/trial-load.js';
 import { trialAffordableFiles } from '../merge-writer/trial.js';
 import type { ChildRun } from '../child-runner.js';
@@ -29,6 +31,7 @@ import { slotsDirectoryVariable, testMergeLabel, waitStep, withHeavyJob } from '
 import { adoptTrialRun, finishedTrialRun, launchTrialRun, stopTrialRun, trialRunsDirectory, type TrialRunHandle, type TrialRunRequest } from '../merge-writer/trial-run.js';
 import { loadProjectDelivery } from '../model-boundary/project-applications.js';
 import { standingBaseFailure } from '../merge-writer/base-failure-hold.js';
+import { afterGateRevert, gatePushHold, notePushHeld } from './gate-revert-hold.js';
 import { baseFailureHoldMs, baseFailurePrefix, isBaseRepair, isHotfix, checkProofsOf, criterionProofs, pushPassedTrial, mergeHeads, mergeBatches, type HeadResult, e2eProofsOf, firstParentHolds, keyReusedRefusal, mergeRecordStatus, mergeQueue, previewRecordEvent, proofTestFiles, pushArgs, pushEnvironment, mergeWriterRemote, pushFailureWithStderr, reconcileIntents, runMergeTrial, staleLeaseRejection, trialAheadOfReviewPrefix, trialRefusalHeld, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../merge-writer/executor.js';
 import { mainworksVerifiedRef, publishedVersion } from '../release.js';
 import { message, storeAction, type DaemonState } from './state.js';
@@ -89,6 +92,8 @@ export interface MergeWriterReads extends MergePorts {
   pushVerified?(commit: string): Promise<void>;
   /** Pushes the release tag with the merge writer's deploy key after successful deployment. */
   pushReleaseTag?(commit: string): Promise<string>;
+  /** GY-4070: GitHub's rate limit as the response headers of `GET /rate_limit` report it, read with the token these reads' git calls carry; null when GitHub did not answer. Absent, the remaining limit is never read. */
+  githubRateLimit?(): Promise<GithubRateLimit | null>;
   /**
    * GY-3159: launches one merge flight's trial as a detached run that survives this loop's restart
    * onto a new release. Absent (a test's substituted trial, or a reads set that never detached),
@@ -115,16 +120,20 @@ const output = (error: unknown) => { const failed = error as { stdout?: unknown;
 export const heavyTrial = <T>(key: string, onStep: ((step: string) => void) | undefined, signal: AbortSignal | undefined, trial: () => Promise<T>, until?: AbortSignal, gate?: boolean) =>
   withHeavyJob(testMergeLabel(key), trial, { onWait: () => onStep?.(waitStep(setting(slotsDirectoryVariable)!)), signal, until, reserved: gate });
 
+/** GY-4070: the loop's cursor, on which these reads count the GitHub API calls they make; `sleep` is how a slowed observation poll waits. */
+export interface GithubCallsOptions { state: Pick<DaemonState, 'github'>; sleep?: (ms: number) => Promise<void> }
+
 /**
  * The reads over the coordinator checkout `root` (its object store holds every submitted head,
  * GY-1523, and the trial commits). Git writes are the trial ref and the one leased push to
  * `origin`; a trial checkout under `base` is the only worktree made. The push child's environment
  * is `pushEnvironment`: the deploy key as GIT_SSH_COMMAND and no other credential. The loop wires
- * them in effects.ts; a test hands its own through `effects.mergeWriter`.
+ * them in effects.ts; a test hands its own through `effects.mergeWriter`. With `github` the reads
+ * count their GitHub API calls on that cursor (GY-4070), and `githubApi` is the API the limit is read from.
  */
 export function mergeWriterReads(config: Pick<MasterConfig, 'baseBranch' | 'run' | 'repository'>, root: string, run: ChildRun,
   options: { base: string; record: MergePorts['record']; hold?: MergePorts['hold']; holdOpening?: MergePorts['holdOpening']; trial?: typeof runMergeTrial; environment?: NodeJS.ProcessEnv; now?: () => number;
-    itemPreviews?: Partial<ItemPreviewPorts> }): MergeWriterReads {
+    itemPreviews?: Partial<ItemPreviewPorts>; github?: GithubCallsOptions; githubApi?: string }): MergeWriterReads {
   const git = async (...args: string[]) => String(await run('git', ['-C', root, ...args]));
   const gitAs = async (args: string[], env?: Record<string, string>) => String(await run('git', ['-C', root, ...args], env ? { env: { ...(options.environment ?? process.env), ...env } } : undefined));
   const settings = mergeWriterSettings(config.run, installIdFor(config.repository));
@@ -138,10 +147,25 @@ export function mergeWriterReads(config: Pick<MasterConfig, 'baseBranch' | 'run'
     if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`The coordinator checkout holds no ${ref} to merge onto`);
     return sha;
   };
+  // GY-4070: a git call spends the host's GitHub API limit when it carries the GitHub token. With a
+  // token or the gh login every call to the remote does; with the deploy key alone a push never does
+  // (it is SSH, the key alone) and a fetch does only when origin fetches GitHub over https, where the
+  // host's credential helper supplies the token.
+  const tokenRemote = !!(settings.tokenFile || settings.pushAuth);
+  let githubHttpsOrigin: Promise<boolean> | undefined;
+  const counted = async (source: GithubCallSource, carriesToken: boolean | Promise<boolean>) => {
+    if (options.github && await carriesToken) await githubCall(options.github.state.github, source, { sharePercent: config.run.githubCallSharePercent, now: options.now, sleep: options.github.sleep });
+  };
+  // The token git sends GitHub: the merge writer's token file, else the gh login's.
+  const githubToken = async () => settings.tokenFile
+    ? readFile(settings.tokenFile, 'utf8').then(text => text.trim() || null, () => null)
+    : Promise.resolve(run('gh', ['auth', 'token'], { timeoutMs: 15_000 })).then(text => text.trim() || null, () => null);
   return {
     baseBranch: base, parallel: settings.parallel, now: options.now ?? Date.now, record: options.record, drain: () => readHeavyDrain(heavyJobsDirectory()), ...(options.hold ? { hold: options.hold } : {}), ...(options.holdOpening ? { holdOpening: options.holdOpening } : {}),
     git: (args, env) => gitAs(args, env),
     fetch: async () => {
+      // `git remote get-url` names the URL a fetch of origin uses (its insteadOf rewrites applied) and reaches no remote.
+      await counted('observation', tokenRemote || (githubHttpsOrigin ??= git('remote', 'get-url', 'origin').then(url => isGithubHttps(url.trim()), () => false)));
       if (settings.tokenFile || settings.pushAuth) await gitAs(['fetch', '--no-tags', remote, `+refs/heads/${base}:${ref}`], pushEnvironment(settings, options.environment));
       else await git('fetch', '--no-tags', 'origin', base);
       return tip();
@@ -168,19 +192,25 @@ export function mergeWriterReads(config: Pick<MasterConfig, 'baseBranch' | 'run'
     moveTouches: (from, to, files, at) => moveTouches(args => git(...args), from, to, files, at),
     // Only git's own stale-lease wording is a rejection the executor re-reads the tip for; a remote's refusal (a branch rule, a hook) or a transport failure is thrown as it came, with git's stderr in the message (GY-2940).
     push: async (mergeSha, baseTip) => {
+      await counted('other', tokenRemote);
       try { await run('git', ['-C', root, ...pushArgs(base, baseTip, mergeSha, remote)], { env: pushEnvironment(settings, options.environment) }); return 'pushed'; }
       catch (error) { if (staleLeaseRejection(output(error))) return 'rejected'; throw pushFailureWithStderr(error); }
     },
     // GY-3199: the batch gate's own publication — the verified commit at refs/graphyard/verified, pushed with the deploy key alone like every other push.
     pushVerified: async commit => {
+      await counted('releasePublish', tokenRemote);
       await run('git', ['-C', root, 'push', remote, `${commit}:${mainworksVerifiedRef}`], { env: pushEnvironment(settings, options.environment) });
     },
     pushReleaseTag: async commit => {
+      await counted('releasePublish', tokenRemote);
       const date = new Date(Number((await git('show', '-s', '--format=%ct', commit)).trim()) * 1000);
       const tag = `v${publishedVersion(commit, date)}`;
       await run('git', ['-C', root, 'push', remote, `${commit}:refs/tags/${tag}`], { env: pushEnvironment(settings, options.environment) });
       return tag;
     },
+    // GY-4070: GitHub's remaining limit, read from its response headers with the token git sends it. Only reads that
+    // count their calls read it, and a GitHub login that answers nothing reads as no reading, never as a limit.
+    ...(options.github ? { githubRateLimit: async () => { const token = await githubToken(); return token ? readGithubRateLimit(options.githubApi ?? githubApiUrl, token, options.now?.()) : null; } } : {}),
     // The whole first-parent history, not a window of it: an intent older than any bound is still a push (AC-5).
     holds: sha => firstParentHolds(args => git(...args), ref, sha),
     // GY-3159: the merge flights' trials run detached from this process (cycle-merge-writer
@@ -234,7 +264,7 @@ const flightSlots = (state: DaemonState) => [...flights.get(state) ?? []].reduce
 const revertWaiting = new WeakSet<DaemonState>();
 /** GY-3182: the base reads and writes (fetch, merge, push) of every flight take one turn, so two flights never write the checkout's refs at once. */
 const turns = new WeakMap<DaemonState, { turn: Promise<unknown> }>();
-function sharedTurns(state: DaemonState, reads: MergeWriterReads): MergeWriterReads {
+export function sharedTurns(state: DaemonState, reads: MergeWriterReads): MergeWriterReads {
   let holder = turns.get(state);
   if (!holder) turns.set(state, holder = { turn: Promise.resolve() });
   const held = holder;
@@ -243,7 +273,13 @@ function sharedTurns(state: DaemonState, reads: MergeWriterReads): MergeWriterRe
     held.turn = next.catch(() => {});
     return next;
   };
-  return { ...reads, fetch: serial(reads.fetch), merge: serial(reads.merge), push: serial(reads.push), ...(reads.pushVerified ? { pushVerified: serial(reads.pushVerified) } : {}) };
+  // GY-4020: a push waits outside the turn while the batch gate lands a revert, so fetches and merges for trials go on.
+  const push = serial(reads.push);
+  const waiting: MergeWriterReads['push'] = async (sha, baseTip) => {
+    if (gatePushHold(state)) await afterGateRevert(state, (await reads.git?.(['log', '-1', '--format=%s', sha]).catch(() => ''))?.trim() || sha.slice(0, 12));
+    return push(sha, baseTip);
+  };
+  return { ...reads, fetch: serial(reads.fetch), merge: serial(reads.merge), push: waiting, ...(reads.pushVerified ? { pushVerified: serial(reads.pushVerified) } : {}) };
 }
 /** GY-3182: `inFlight` names the first head in flight, with its flight's attempt; nothing in flight clears both. */
 function nameFlight(state: DaemonState) {
@@ -290,10 +326,12 @@ const mergeWriterActionKey = (key: string, head: string) => `merge-writer:${key}
 /** The ledger states the snapshot carries, by item key: what `mergeQueue` and `reconcileIntents` read. */
 export const snapshotLedger = (work: readonly Work[]): Record<string, MergeLedgerState> => Object.fromEntries(work.flatMap(item => item.mergeLedger ? [[item.key, item.mergeLedger] as const] : []));
 /** The rework a failed trial grounds (AC-3): its binding names the head and the ground, as every loop rework does, so the server's lane rework finds it. */
+/** The start of a refusal whose trial merge conflicted with main. */
+const conflictRefusalPrefix = `${trialFailurePrefix}: the merge conflicts in `;
 export const trialFailureRework = (work: Work, head: string, reason: string) => {
   // GY-3150: the refusal may fill its 2,000 characters with the failing tests and log tail; the rework cuts the tail's oldest lines to fit the engine's bound.
   // GY-3488: the tail names the next action: a conflict syncs, a failed test or e2e trial reproduces the files.
-  const lead = `${work.key}: the merge writer's trial of candidate ${head.slice(0, 12)} failed: `, tail = reason.startsWith(`${trialFailurePrefix}: the merge conflicts in `)
+  const lead = `${work.key}: the merge writer's trial of candidate ${head.slice(0, 12)} failed: `, tail = reason.startsWith(conflictRefusalPrefix)
     ? `. The base moved: run sync ${work.key}, resolve the files above keeping both sides' intent, rerun your bound tests, then complete ${work.key} EPOCH --head NEWSHA.`
     : `. Reproduce with node --import tsx tests/helpers/run-tests.ts FILES (the files named above), fix the cause rather than the test, then complete ${work.key} EPOCH --head NEWSHA.`;
   const room = reworkReasonMax - lead.length - tail.length, marker = '\nlog tail:\n', at = reason.indexOf(marker) + marker.length;
@@ -492,7 +530,7 @@ export const mergeWriterReworkKey = (key: string, head: string) => `${mergeWrite
  * transient failure never loses the rework. Without the decision effects the record waits, named
  * for the operator. Answers whether the state changed.
  */
-async function requestPendingReworks(cycle: Pick<Cycle, 'state' | 'effects' | 'now' | 'snapshot' | 'performed'>): Promise<boolean> {
+async function requestPendingReworks(cycle: Pick<Cycle, 'state' | 'effects' | 'now' | 'snapshot' | 'performed'>, reads: MergeWriterReads): Promise<boolean> {
   const { state, effects, now, snapshot, performed } = cycle;
   const writer = state.mergeWriter;
   const at = () => new Date(now()).toISOString();
@@ -519,6 +557,23 @@ async function requestPendingReworks(cycle: Pick<Cycle, 'state' | 'effects' | 'n
     const action = (actionState: 'done' | 'failed', detail: string) => performed.push(storeAction(state, key, { kind: 'judgement', work: pending.key, principal: null, state: actionState, detail: detail.slice(0, 1900), attempts: pending.attempts + 1, epoch: null, cycle: state.cycle, at: at() }));
     if (applied) { action('done', `The rework the merge writer's refusal of ${pending.key} head ${pending.head} grounds is applied: the snapshot shows the item ${!item || item.stage === 'done' ? 'done' : item.reworkRequested ? 'returned to a worker' : 'on a new head'}`); continue; }
     if (!effects.rework) { kept.push({ ...pending, attempts: pending.attempts + 1, lastError: 'this loop runs without the master identity' }); action('failed', `The rework the merge writer's refusal of ${pending.key} head ${pending.head} grounds waits: this loop runs without the master identity, so apply it with mainworks master rework ${pending.key} REASON`); continue; }
+    // GY-4016: a merge conflict is judged again on main as it is now; a head that merges onto it cleanly is queued for its trial there, not returned.
+    if (pending.reason.startsWith(conflictRefusalPrefix)) {
+      // A write of this item still unconfirmed is replayed later this step; waiting on it here would never end, so the rework waits a cycle.
+      if (hasUnconfirmed(writer, item.id)) { kept.push(pending); continue; }
+      try {
+        const tip = await reads.fetch(), merged = await reads.merge(pending.head, tip, item);
+        if (!('conflict' in merged)) {
+          // A fresh attempt keys the write, as every merge record is keyed (GY-1852), so it never reuses another refusal's key.
+          await attemptRecorder(writer, reads.record, randomUUID(), at)(item, { kind: 'refused', head: pending.head, reason: `${reads.baseBranch} moved to ${tip.slice(0, 12)}, onto which head ${pending.head.slice(0, 12)} merges without conflict, so the head is queued again for its trial there` });
+          action('done', `${pending.key} head ${pending.head.slice(0, 12)} now merges cleanly onto ${reads.baseBranch} ${tip.slice(0, 12)}: it is trialled there instead of returned to a worker`);
+          continue;
+        }
+      } catch (error) {
+        kept.push({ ...pending, attempts: pending.attempts + 1, lastError: (error instanceof Error ? error.message : String(error)).slice(0, 2000) });
+        continue;
+      }
+    }
     const rework = trialFailureRework(item, pending.head, pending.reason);
     try {
       await effects.rework(item, rework.reason, rework.input.binding);
@@ -539,6 +594,18 @@ type ServeRevertCycle = Pick<Cycle, 'state' | 'effects' | 'now' | 'snapshot' | '
 
 /** The loop's persisted serve-revert state, created on first use. */
 const serveRevertState = (state: DaemonState) => state.mergeWriter.serveRevert ??= { lastVerified: null, reverts: [], held: null, retry: null, answered: null };
+
+/** One revert the loop keeps: a pushed revert and the serve it answered (merge-writer-state.ts `serveRevert.reverts`). */
+type RevertReceipt = NonNullable<MergeWriterState['serveRevert']>['reverts'][number];
+
+/**
+ * GY-4068: a revert the batch gate pushed whose `merge.serve-revert` record the control plane did
+ * not take. It rides as an unrecorded receipt, which mergeWriterStep records again, each cycle,
+ * until the item's ledger holds it. Without a loop state nothing keeps it.
+ */
+export function oweServeRevertRecord(state: DaemonState | undefined, owed: Omit<RevertReceipt, 'recorded'>): void {
+  if (state) serveRevertState(state).reverts.push({ recorded: false, ...owed });
+}
 
 /**
  * Settles a serve-revert flight: the pushed revert is recorded owing its re-land
@@ -871,6 +938,20 @@ async function adoptRestartedTrials(cycle: Pick<Cycle, 'state' | 'effects' | 'no
 }
 
 /**
+ * GY-4070: once a minute, the remaining limit is read again from GitHub's response headers, so status
+ * shows what the token still allows whoever shares it. GitHub is asked at most once a minute whether
+ * or not it answers, so a missing login or an outage costs one attempt a minute, never one a cycle; a
+ * GitHub that does not answer keeps the last reading.
+ */
+async function refreshGithubRateLimit(cycle: Pick<Cycle, 'state' | 'now'>, reads: Pick<MergeWriterReads, 'githubRateLimit'>) {
+  const calls = cycle.state.github, now = cycle.now();
+  if (!reads.githubRateLimit || (calls.limitAskedAt && Date.parse(calls.limitAskedAt) + 60_000 > now)) return;
+  calls.limitAskedAt = new Date(now).toISOString();
+  const reading = await reads.githubRateLimit().catch(() => null);
+  if (reading) calls.rateLimit = reading;
+}
+
+/**
  * Cycle step 6b' (right after the merge step). Without `effects.mergeWriter` it does nothing. Each cycle: the merge that settled since the last one is recorded
  * (delivered, refused, re-queued or failed), and every rework a trial failure grounds is requested
  * until the server confirms it (AC-3); then, with nothing in flight, every intent a crash left open is reconciled
@@ -882,6 +963,8 @@ export async function mergeWriterStep(cycle: Cycle) {
   const { state, effects, now, snapshot, performed } = cycle;
   if (!effects.mergeWriter) return;
   const reads = sharedTurns(state, effects.mergeWriter);
+  noteGithubCycle(state.github);
+  await refreshGithubRateLimit(cycle, reads);
   // GY-1902: item previews start, settle and end beside the cycle under any merger; a failure here never holds a merge.
   if (reads.itemPreviews) {
     let live = itemPreviews.get(state);
@@ -1073,7 +1156,7 @@ export async function mergeWriterStep(cycle: Cycle) {
       changed = true;
     }
   }
-  if (await requestPendingReworks(cycle)) changed = true;
+  if (await requestPendingReworks(cycle, reads)) changed = true;
   // GY-2990: a served commit that fails live verification reverts only the item that broke it.
   // The attempt runs beside the cycle like a merge (its trial and leased push), so once one is
   // in flight the merges below wait; one owed behind running flights holds new ones until they settle (GY-3182).
@@ -1109,6 +1192,8 @@ export async function mergeWriterStep(cycle: Cycle) {
     const ledger = snapshotLedger(snapshot.work);
     for (const item of snapshot.work) {
       if (busy.has(item.key) || settledNow.has(item.key) || heldByUnconfirmed(item.key) || !awaitsMerge(item, ledger, now())) continue;
+      // GY-4020: while the batch gate lands a revert this push waits for the next cycle, never inside this one.
+      if (gatePushHold(state)) { notePushHeld(state, item.key); continue; }
       const record = attemptRecorder(writer, reads.record, randomUUID(), at);
       try {
         const landed = await pushPassedTrial({ ...reads, record }, item);
@@ -1195,6 +1280,9 @@ export async function mergeWriterStep(cycle: Cycle) {
       if (due?.candidate && heads.length) await startMergeFlight(cycle, reads, heads);
     }
   }
+  // GY-4020: status names the pushes a pending batch gate revert holds, and why.
+  const pushHold = gatePushHold(state) ?? undefined;
+  if (JSON.stringify(pushHold) !== JSON.stringify(writer.pushHold)) { writer.pushHold = pushHold; changed = true; }
   if (changed) await effects.persist(state);
 }
 
@@ -1228,6 +1316,8 @@ export type MergeWriterSummary = {
   serveRevert?: MergeWriterState['serveRevert'];
   /** GY-3981: unconfirmed merge writes still awaiting replay, one line each; absent when none. */
   unconfirmed?: string[];
+  /** GY-4020: the pushes a pending batch gate revert holds, and why; absent when none. */
+  pushHold?: MergeWriterState['pushHold'];
 };
 export const mergeWriterSummary = (writer: MergeWriterState | null | undefined, now?: number): MergeWriterSummary => {
   if (!writer) return { queue: [], inFlight: null, lastMergeAt: null, refusals: [], reworks: [] };
@@ -1236,7 +1326,7 @@ export const mergeWriterSummary = (writer: MergeWriterState | null | undefined, 
     return Number.isFinite(at) && now !== undefined ? { ...entry, stepMs: Math.max(0, now - at), stalled: now - at >= mergeStallMs } : entry;
   };
   const inFlight = writer.inFlight && timed(writer.inFlight);
-  return { trials: writer.trials, stepMedians: trialStepMedians(writer.trials ?? []), queue: writer.queue, inFlight, ...(writer.inFlights ? { inFlights: writer.inFlights.map(timed) } : {}), lastMergeAt: writer.lastMergeAt, untrialledLandings: writer.untrialledLandings ?? 0, refusals: writer.refusals, reworks: writer.reworks, progress: writer.progress, motionBoundMs: writer.motionBoundMs, serveRevert: writer.serveRevert, ...(writer.unconfirmed?.length ? { unconfirmed: writer.unconfirmed.map(entry => unconfirmedWriteLine(entry, now ?? Date.now())) } : {}) };
+  return { trials: writer.trials, stepMedians: trialStepMedians(writer.trials ?? []), queue: writer.queue, inFlight, ...(writer.inFlights ? { inFlights: writer.inFlights.map(timed) } : {}), lastMergeAt: writer.lastMergeAt, untrialledLandings: writer.untrialledLandings ?? 0, refusals: writer.refusals, reworks: writer.reworks, progress: writer.progress, motionBoundMs: writer.motionBoundMs, serveRevert: writer.serveRevert, ...(writer.pushHold ? { pushHold: writer.pushHold } : {}), ...(writer.unconfirmed?.length ? { unconfirmed: writer.unconfirmed.map(entry => unconfirmedWriteLine(entry, now ?? Date.now())) } : {}) };
 };
 ;
 ;

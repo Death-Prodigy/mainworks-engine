@@ -9,7 +9,7 @@ import { type SandboxExec, environmentBlocker, WorkerSandboxError, verifyWorkerS
 import { assertNoApprovalOptOut } from '../harness.js';
 import { parkedOnHuman, humanDecisionLabel, answerCommand, dispatchHumanWait } from '../model/human-request.js';
 import { supersededByObservation } from '../model/park-withdrawal.js';
-import { loopOwnedRefusal } from '../model/loop-owned.js';
+import { hostCauseRefusal, loopOwnedRefusal } from '../model/loop-owned.js';
 import { workerPreference } from '../model-boundary/worker-preference.js';
 import { loopObservation, loopObservationProofs, observationWindowHold, servingReleaseProof, type Work } from '../model.js';
 import type { MasterConfig, WorkerProfile } from './profiles.js';
@@ -142,7 +142,7 @@ export function assertDispatchable(work: Work, allWork: Work[], observedAt: stri
   // GY-1760: an item only the master side can satisfy is never handed to a worker — not by the
   // loop's dispatch step, not by a hand launch — whoever released it, so its master-only steps
   // never reach a worker that must block on them.
-  const loopOwned = loopOwnedRefusal(work);
+  const loopOwned = loopOwnedRefusal(work) ?? hostCauseRefusal(work);
   if (loopOwned) throw new Error(loopOwned);
   const unfinished = work.dependencies.map(id => allWork.find(item => item.id === id)).filter(dependency => !dependency || dependency.stage !== 'done');
   if (unfinished.length) throw new Error(`Dispatch blocked by unfinished dependencies: ${unfinished.map(dependency => dependency?.key ?? 'unknown').join(', ')}`);
@@ -395,7 +395,7 @@ async function launchWorker(root: string, config: MasterConfig, work: Work, prof
       const forwarded = [...Object.keys(environment), 'VITEST_MAX_WORKERS', 'PLAYWRIGHT_WORKERS'].filter(name => !['GRAPHYARD_TOKEN_FILE', 'GRAPHYARD_TOKEN', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'PATH'].includes(name));
       const remote = host ? { host, words: [process.execPath, config.cliPath, 'host', 'session', host, ...runtimeLoginHomes(launch.environment, launch.contract?.homeVariable, launch.kind).flatMap(home => ['--home', home]), ...forwarded.flatMap(name => ['--env', name]), '--cli', config.cliPath, '--'] } : undefined;
       const start = (session: string | null) => startHeadlessWorker({ remote, name: profile.agentName, work: work.key, subject: `${work.key}: ${work.title}`, epoch: prepared.epoch, principal: profile.principal, account: launch.account ?? null,
-        kind: launch.kind!, args: [...args, ...sessionHarness.args], contract: launch.contract, credentialMask, role: sessionHarness.role, directory: prepared.path, prompt: session ? continuedPrompt(config, work, prepared.epoch, rework!) : prompt, session, root, exec: headless, coordinatorRoot,
+        kind: launch.kind!, args: [...args, ...sessionHarness.args], contract: launch.contract, credentialMask, role: sessionHarness.role, directory: prepared.path, prompt: session ? continuedPrompt(config, work, prepared.epoch, rework!) : prompt, session, freshPrompt: prompt, root, exec: headless, coordinatorRoot,
         environment,
         supervisor: [process.execPath, config.cliPath, 'watch', work.key, String(prepared.epoch), '--'], timeoutMs: attemptCeilingMs(config.run), startupMs,
         settle: async ({ output, ok }) => { await stoppedOnLimit(output, ok).catch(() => null); await settleReservation?.(`the ${launch.kind} worker run ended`); } });

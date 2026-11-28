@@ -298,6 +298,10 @@ export const masterRunSchema = z.object({
   // ignored once `until` passes.
   trialCap: temporaryLimit(z.number().int().min(1).max(maxMergeWriterParallel)).optional(),
   launchHotCelsius: temporaryLimit(z.number().int().min(40).max(trialHotCelsius)).optional(),
+  // GY-4070: the percent of the hourly GitHub API limit the loop may spend in an hour; at it, its
+  // observation polling of GitHub slows until the hour drains, so the rest stays for whatever else
+  // shares the token. Unset: 50.
+  githubCallSharePercent: z.number().int().min(1).max(100).optional(),
   // GY-3890: on by default (absent); `master config planner=off` turns the planner off with the operator-agent identity, and `planner=on` (or `planner=`) clears it.
   planner: z.object({ enabled: z.literal(false), by: z.string().trim().min(1).max(200), at: z.string().datetime() }).strict().optional(),
   runtimes: narrowRoleRuntimeSchema.optional(),
@@ -335,6 +339,7 @@ export const masterConfigSchema = forwardTolerant(z.object({
   // Retained for older master.json files; control-plane reviews need no GitHub App.
   githubAppId: z.number().int().nonnegative().optional(),
   hostId: z.string().trim().min(1).max(200),
+  loopStateScope: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   herdrWorkspace: z.string().trim().min(1).max(200).optional(),
   // Legacy private server, retained only until its existing panes have drained.
   herdrInstance: z.object({ configHome: z.string().trim().min(1).max(500).refine(isAbsolute, 'must be absolute'), session: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/) }).strict().optional(),

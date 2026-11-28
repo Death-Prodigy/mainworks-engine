@@ -9,9 +9,10 @@ import { HumanSignIn, signInSessionTtlMs } from '../src/server/auth.js';
 import { signInDatabase } from './helpers/sign-in-database.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { listen } from './helpers/http-server.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-2171: `mainworks login` with no options and no GRAPHYARD_TOKEN_FILE finds the operator credential
-// the install recorded under the config home, and the human session its link opens lasts until 90 days unused.
+// the install recorded under the config home, and the human session its link opens lasts until 180 days unused.
 
 // Mints a link with no credential named, against a stub server, and returns the credential it sent and what it printed.
 async function loginWithNoOptions(root: string, configHome: string, command = loginCommand, env: Record<string, string> = {}) {
@@ -21,16 +22,13 @@ async function loginWithNoOptions(root: string, configHome: string, command = lo
     response.setHeader('Content-Type', 'application/json');
     response.end(request.url === '/api/sign-in-links' ? JSON.stringify({ code: 'one-time-code-0123456789', principal: 'acme-widget-operator', expiresAt: '2026-10-19T00:10:00Z' }) : '{}');
   });
-  const names = ['GRAPHYARD_URL', 'GRAPHYARD_CONFIG_HOME', 'GRAPHYARD_REPOSITORY_ROOT', 'GRAPHYARD_TOKEN', 'GRAPHYARD_TOKEN_FILE', 'PATH'] as const;
-  const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
+  const restoreEnv = patchEnv({ GRAPHYARD_TOKEN: undefined, GRAPHYARD_TOKEN_FILE: undefined, ...env, GRAPHYARD_URL: serverUrl, GRAPHYARD_CONFIG_HOME: configHome, GRAPHYARD_REPOSITORY_ROOT: root });
   try {
-    for (const name of names) if (name !== 'PATH') delete process.env[name];
-    Object.assign(process.env, env, { GRAPHYARD_URL: serverUrl, GRAPHYARD_CONFIG_HOME: configHome, GRAPHYARD_REPOSITORY_ROOT: root });
     const printed: any[] = [];
     const context = await createContext('login', undefined, [], false);
     await command.run({ ...context, print: value => printed.push(value) }, undefined);
     return { seen, printed: printed[0], base: process.env.GRAPHYARD_URL! };
-  } finally { for (const name of names) if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; await close(); } }
+  } finally { restoreEnv(); await close(); } }
 
 async function checkout(upJson?: object) {
   const root = await temporaryDirectory('login-repo');
@@ -70,20 +68,20 @@ for (const [layout, configHomeOf] of [['GRAPHYARD_CONFIG_HOME at <install>', (ho
   });
 }
 
-test('unit:signin-session-renews-on-use — a session used within 90 days stays valid, and one left unused for 90 days is refused', async () => {
+test('unit:signin-session-renews-on-use — a session used within 180 days stays valid, and one left unused for 180 days is refused', async () => {
   let now = Date.parse('2026-10-19T00:00:00Z');
   const database = await signInDatabase();
   try {
     const table = new HumanSignIn(database.store, () => now);
     const { code } = table.issue({ id: 'operator', role: 'admin', sessionKind: 'human' }, true);
     const session = await table.redeem(code);
-    assert.equal(signInSessionTtlMs, 90 * 86_400_000);
-    assert.equal(session.expiresAt, '2027-01-17T00:00:00.000Z');
+    assert.equal(signInSessionTtlMs, 180 * 86_400_000);
+    assert.equal(session.expiresAt, '2027-04-17T00:00:00.000Z');
     const expiry = async () => (await database.store.pool.query('SELECT expires_at FROM human_sign_in_sessions')).rows[0].expires_at.toISOString();
-    // Used every 80 days, the session outlives its first 90.
-    for (let use = 0; use < 3; use++) { now += 80 * 86_400_000; assert.equal((await table.authenticate(session.token))?.id, 'operator'); }
+    // Used every 80 days, the session outlives its first 180.
+    for (let use = 0; use < 5; use++) { now += 80 * 86_400_000; assert.equal((await table.authenticate(session.token))?.id, 'operator'); }
     assert.equal(await expiry(), new Date(now + signInSessionTtlMs).toISOString());
-    // Even a use within the hour preserves a full 90-day inactivity window.
+    // Even a use within the hour preserves a full 180-day inactivity window.
     now += 30 * 60_000;
     assert.equal((await table.authenticate(session.token))?.id, 'operator');
     assert.equal(await expiry(), new Date(now + signInSessionTtlMs).toISOString());

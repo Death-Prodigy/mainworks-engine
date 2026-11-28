@@ -1,9 +1,8 @@
+import { listen } from './helpers/http-server.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import * as install from '../src/install/index.js';
@@ -13,6 +12,7 @@ import * as setup from '../src/setup-from-zero.js';
 import { setupFromZeroChecks, setupSteps } from '../src/setup-from-zero.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { withEnv } from './helpers/env.js';
 
 /**
  * GY-1412 AC-2 (pilot gaps G6, G7, G10, G11): install preflight checks the gh scopes each provider
@@ -47,9 +47,7 @@ test('unit:setup-checks-consistent — install preflight needs only the repo sco
 test('unit:setup-checks-consistent — onboarding proposes credential paths under GRAPHYARD_CONFIG_HOME and leaves credentials to install', async () => {
   const root = await repository({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) });
   const configHome = await temporaryDirectory('setup-checks-config');
-  const previous = process.env.GRAPHYARD_CONFIG_HOME;
-  process.env.GRAPHYARD_CONFIG_HOME = configHome;
-  try {
+  await withEnv({ GRAPHYARD_CONFIG_HOME: configHome }, async () => {
     const proposal = buildProposal(await collectScanInput(root), { repository: 'owner/scratch', runtimes: ['codex'] });
     const file = proposal.profiles.workers[0].credentialFile;
     assert.equal(file, join(configHome, 'workers', 'codex-primary.token'));
@@ -57,7 +55,7 @@ test('unit:setup-checks-consistent — onboarding proposes credential paths unde
     await applyProposal(root, proposal, { url: 'http://127.0.0.1:4310' });
     await assert.rejects(stat(file), { code: 'ENOENT' }, 'init never mints credentials');
     await assert.rejects(stat(join(root, '.graphyard/principals.json')), { code: 'ENOENT' });
-  } finally { if (previous === undefined) delete process.env.GRAPHYARD_CONFIG_HOME; else process.env.GRAPHYARD_CONFIG_HOME = previous; }
+  });
 });
 
 test('unit:setup-checks-consistent — a reachable plane with no credential is reported as reachable, credential missing', async () => {
@@ -80,25 +78,22 @@ test('unit:setup-checks-consistent — a reachable plane with no credential is r
   assert.equal(setupNext(readiness('repository'), checks), 'Set GRAPHYARD_URL and GRAPHYARD_TOKEN …', 'an earlier step keeps its own recovery');
 });
 
-test('unit:setup-checks-consistent — mainworks doctor against a live plane without a credential says reachable and names step 3', async () => {
+test('unit:setup-checks-consistent — mainworks doctor against a live plane without a credential says reachable and names step 3', async (t) => {
   const root = await repository({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) });
-  const server = createServer((request, response) => {
+  const { url } = await listen((request, response) => {
     response.writeHead(request.url === '/healthz' ? 200 : 401, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify(request.url === '/healthz' ? { ok: true } : { error: 'unauthenticated' }));
-  });
-  await new Promise<void>(accept => server.listen(0, '127.0.0.1', accept));
-  try {
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const key of Object.keys(env)) if (key.startsWith('GRAPHYARD_')) delete env[key];
-    env.GRAPHYARD_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    env.GRAPHYARD_AGENT_ENVIRONMENTS = await temporaryDirectory('setup-checks-agents');
-    const { stdout } = await promisify(execFile)(process.execPath, [launcher, 'doctor'], { cwd: root, env });
-    const doctor = JSON.parse(stdout);
-    const line = doctor.setupFromZero.lines.find((entry: string) => entry.includes(' control-plane: '));
-    assert.match(line, /^FAIL control-plane: reachable, credential missing/);
-    assert.equal(doctor.next, line, 'next names the step that connects the plane, not init --url SERVER --token-stdin');
-    assert.deepEqual(doctor.discovered.frameworks, ['node:test'], 'doctor reports the framework init --scan detects');
-  } finally { await new Promise(accept => server.close(accept)); }
+  }, t);
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith('GRAPHYARD_')) delete env[key];
+  env.GRAPHYARD_URL = url;
+  env.GRAPHYARD_AGENT_ENVIRONMENTS = await temporaryDirectory('setup-checks-agents');
+  const { stdout } = await promisify(execFile)(process.execPath, [launcher, 'doctor'], { cwd: root, env });
+  const doctor = JSON.parse(stdout);
+  const line = doctor.setupFromZero.lines.find((entry: string) => entry.includes(' control-plane: '));
+  assert.match(line, /^FAIL control-plane: reachable, credential missing/);
+  assert.equal(doctor.next, line, 'next names the step that connects the plane, not init --url SERVER --token-stdin');
+  assert.deepEqual(doctor.discovered.frameworks, ['node:test'], 'doctor reports the framework init --scan detects');
 });
 
 test('unit:setup-checks-consistent — doctor and init --scan share one framework detector', async () => {

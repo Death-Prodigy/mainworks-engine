@@ -10,7 +10,7 @@ import { FlowLine } from '../web/pages/work.js';
 import { adminToken, pipelineWorld, worldLoop } from './helpers/pipeline-world.js';
 
 // GY-3867 / GY-3870: the flow numbers list the five test files that most often failed a merge trial
-// without passing on its rerun, with the latest occurrence's first failing assertion line.
+// without passing on its rerun, with the latest occurrence's first failing assertion line and when it last failed (GY-4069).
 const now = Date.parse('2026-11-25T12:00:00Z');
 const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
 let seq = 0;
@@ -33,14 +33,14 @@ test('integration:trial-failures-grouped — test files that failed trials witho
   const items = flowItems([{ id: 'a', key: 'GY-1', title: 'Change', stage: 'test', stageEnteredAt: at(100) } as any], ledger, new Map(), new Map(), now);
   const flow = flowNumbers(items, 6, now);
   assert.deepEqual(flow.trialFailures, [
-    { check: 'tests/f4.test.ts', count: 3, assertion: 'four' },
-    { check: 'tests/f1.test.ts', count: 2, assertion: 'newest line' },
-    { check: 'tests/f2.test.ts', count: 2, assertion: 'two again' },
-    { check: 'tests/f3.test.ts', count: 2, assertion: null },
-    { check: 'tests/f5.test.ts', count: 2, assertion: 'five' },
+    { check: 'tests/f4.test.ts', count: 3, assertion: 'four', lastFailedAt: at(50), newest: { key: 'GY-1', head: 'h50', base: null } },
+    { check: 'tests/f1.test.ts', count: 2, assertion: 'newest line', lastFailedAt: at(80), newest: { key: 'GY-1', head: 'h80', base: null } },
+    { check: 'tests/f2.test.ts', count: 2, assertion: 'two again', lastFailedAt: at(60), newest: { key: 'GY-1', head: 'h60', base: null } },
+    { check: 'tests/f3.test.ts', count: 2, assertion: null, lastFailedAt: at(60), newest: { key: 'GY-1', head: 'h60', base: null } },
+    { check: 'tests/f5.test.ts', count: 2, assertion: 'five', lastFailedAt: at(40), newest: { key: 'GY-1', head: 'h40', base: null } },
   ]);
-  assert.deepEqual(flow.flakyChecks, [{ check: 'tests/flaky.test.ts', count: 2, assertion: null }]);
-  const html = renderToStaticMarkup(createElement(FlowLine, { flow: { '6h': flow, '24h': flow, '7d': flow, attention: null, asOf: at(0), ageSeconds: 0 } }));
+  assert.deepEqual(flow.flakyChecks, [{ check: 'tests/flaky.test.ts', count: 2, assertion: null, lastFailedAt: at(50) }]);
+  const html = renderToStaticMarkup(createElement(FlowLine, { flow: { '6h': flow, '24h': flow, '7d': flow, attention: null, onboarding: [], asOf: at(0), ageSeconds: 0 } }));
   assert.match(html, /data-trial-failures[^>]*>Failing checks: tests\/f4\.test\.ts 3 · tests\/f1\.test\.ts 2/);
 });
 
@@ -66,6 +66,7 @@ test('e2e:trial-failures-grouped — with one failed trial, master status lists 
       return response.json();
     }, async () => { throw new Error('no git in the fixture'); });
     assert.ok(status.flow, `flow is shown (${status.flowError})`);
-    assert.deepEqual(status.flow['6h'].trialFailures, [{ check: 'tests/broken.test.cjs', count: 1, assertion: 'the change is broken' }]);
+    assert.deepEqual(status.flow['6h'].trialFailures.map(({ lastFailedAt, ...failing }) => failing), [{ check: 'tests/broken.test.cjs', count: 1, assertion: 'the change is broken', newest: { key: change.key, head: change.candidate!.sha, base: change.candidate!.baseSha } }]);
+    assert.ok(status.flow['6h'].trialFailures.every(failing => Math.abs(Date.now() - Date.parse(failing.lastFailedAt)) < 280_000), `each names when it last failed: ${status.flow['6h'].trialFailures.map(failing => failing.lastFailedAt)}`);
   } finally { await where.close(); }
 });

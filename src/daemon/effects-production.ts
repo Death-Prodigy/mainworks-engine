@@ -33,10 +33,11 @@ import { recordObservedExhaustion } from '../master/environments.js';
 import { type DaemonState, writeDaemonState } from './state.js';
 import { writeProjectMemory, recordedMasterMemory } from '../project-memory.js';
 import { mergeCandidateHold, mergeOpeningHold, openFlakyItem } from '../merge-writer/executor.js';
-import { mergeRecordKey, mergeWriterReads } from './cycle-merge-writer.js';
+import { mergeRecordKey, mergeWriterReads, type GithubCallsOptions } from './cycle-merge-writer.js';
 import { runServedPreviewCases } from '../merge-writer/served-previews.js';
 import { runOnboardingTime } from '../onboarding-time.js';
 import { postAlert } from './delivery-alerts.js';
+import { postSlackText, slackAlertsOn } from '../master/slack.js';
 import { readServeRecord, serveRecordPath } from '../serve-app.js';
 import type { RelandInput } from '../merge-writer/serve-revert.js';
 import { worktreeRoot } from '../install/worktree-root.js';
@@ -78,13 +79,24 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
   fetcher?: typeof fetch;
   /** GY-3345: the messages to this install's Master. */
   messages?: DaemonEffects['masterMessages'];
+  /** GY-4000: the control plane's flow read carrying not-moving open items. */
+  flow?: DaemonEffects['flow'];
+  /** GY-4070: the loop's cursor, on which the merge writer's reads count the GitHub API calls they make. */
+  github?: GithubCallsOptions;
 }): DaemonEffects {
   const current = typeof source === 'function' ? source : () => source;
+  const slackDirectory = () => installDirectory(installIdFor(current().repository));
   const run = deps.run ?? childRunner({ timeoutMs: 90_000 });
   let leftoversSweptAt = 0, releasesSweptAt = 0;
   let hostsReading: Promise<void> | null = null, hostsLatest: HostReading[] | null = null;
   const fetcher = deps.fetcher ?? fetch;
   const mutate = deps.mutate;
+  // GY-3101: one plain-text message POSTed to the operator's alert webhook (run.alertUrl) — any receiver that takes a body, such as an ntfy topic; GY-3529: a Slack incoming webhook gets {"text": ...}.
+  // GY-4073: and each alert also posts to the factory's Slack channel once its app is connected. GY-4121: dispatch's host causes alert through it too.
+  const alert = async (text: string) => {
+    const url = current().run.alertUrl, slack = slackDirectory();
+    await Promise.all([url ? postAlert(fetcher, url, text) : null, slackAlertsOn(slack) ? postSlackText(slack, text) : null]);
+  };
   /** One call as the master's own operator-agent identity — the identity that applies its decisions. */
   const asOperatorAgent = async (path: string, body: unknown, idempotencyKey: string = randomUUID()) => {
     const config = current();
@@ -245,7 +257,7 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
     },
     stopOrphanTrials: () => stopOrphanTrialContainers(run, trialContainerMaxAgeMs(current().run)),
     // GY-3188: hourly, so the builder and Docker are not asked every cycle.
-    reclaimJobLeftovers: async () => { if (Date.now() - leftoversSweptAt < 3_600_000) return []; leftoversSweptAt = Date.now(); return reclaimJobLeftovers(run); },
+    reclaimJobLeftovers: async () => { if (Date.now() - leftoversSweptAt < 3_600_000) return null; leftoversSweptAt = Date.now(); return reclaimJobLeftovers(run); },
     usage: master => collectUsage(root, current(), master),
     // GY-3334: hourly, like the job leftovers: the walk reads /proc and every release copy.
     sweepCliReleases: async () => {
@@ -285,7 +297,7 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
     // the tick would make while the host's CPU is saturated.
     dispatchTick: (snapshot, held) => ticking ??= (async () => {
       cursor ??= await readDispatchCursor(root, current());
-      return runDispatchTick(current(), cursor, dispatchEffects(root, current, { snapshot: async () => snapshot, mutate, run, headless: deps.headless, coordinatorRoot: deps.coordinatorRoot }), Date.now, dispatchReadTimeoutMs, launchBoundMs(current()), held);
+      return runDispatchTick(current(), cursor, { ...dispatchEffects(root, current, { snapshot: async () => snapshot, mutate, run, headless: deps.headless, coordinatorRoot: deps.coordinatorRoot }), alert }, Date.now, dispatchReadTimeoutMs, launchBoundMs(current()), held);
     })().finally(() => { ticking = null; }),
     personalMasterSession: config => ({
       ...masterSessionEffects(root, () => config, run),
@@ -294,6 +306,8 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
       exhaust: (account, notice) => recordObservedExhaustion(config, account, { at: new Date().toISOString(), reason: notice.reason, resetsAt: notice.resetsAt, role: 'master', profile: masterProfile, work: null }),
     }),
     masterMessages: deps.messages,
+    flow: deps.flow,
+    reportCapacity: (work, event) => mutate(`work/${work.id}/capacity`, event, randomUUID()),
     masterSession: {
       ...masterSessionEffects(root, current, run),
       // GY-2949: the master pane's limit notice holds its account exactly as a worker's holds theirs,
@@ -310,7 +324,7 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
     // files a reverted item's re-land as the master's operator-agent identity — only while the
     // live configuration names that identity, like the rework beside it.
     get mergeWriter() { const config = current();
-      const reads = mergeWriterReads(config, root, run, { base: worktreeRoot(root, config), hold: async work => { const snapshot = await deps.snapshot(); return mergeCandidateHold(snapshot.work.find(item => item.id === work.id), work, snapshot.work); }, holdOpening: async work => mergeOpeningHold((await deps.snapshot()).work.find(item => item.id === work.id), work), record: (work, event) => mutate(`work/${work.id}/merge-record`, event, mergeRecordKey(work, event)) });
+      const reads = mergeWriterReads(config, root, run, { base: worktreeRoot(root, config), hold: async work => { const snapshot = await deps.snapshot(); return mergeCandidateHold(snapshot.work.find(item => item.id === work.id), work, snapshot.work); }, holdOpening: async work => mergeOpeningHold((await deps.snapshot()).work.find(item => item.id === work.id), work), record: (work, event) => mutate(`work/${work.id}/merge-record`, event, mergeRecordKey(work, event)), github: deps.github });
       const createWork = current().operatorAgent ? (input: RelandInput, idempotencyKey: string) => asOperatorAgent('work', input, idempotencyKey) : undefined;
       const note = (item: Pick<Work, 'id' | 'key'>, text: string, key: string) => mutate(`work/${item.id}/request`, { type: 'note', reason: text }, key);
       return { ...reads,
@@ -338,8 +352,8 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
     notify: async state => { await run('systemd-notify', state === 'ready' ? ['--ready'] : ['WATCHDOG=1']); },
     // GY-3233: control-plane faults go to the upstream install while the live configuration names one.
     get fileUpstream() { const upstream = current().upstream; return upstream ? upstreamFiler(upstream, fetcher) : undefined; },
-    // GY-3101: one plain-text message POSTed to the operator's alert webhook (run.alertUrl) — any receiver that takes a body, such as an ntfy topic; GY-3529: a Slack incoming webhook gets {"text": ...}.
-    alertWebhook: text => postAlert(fetcher, current().run.alertUrl!, text),
+    alertWebhook: alert,
+    slackConnected: () => slackAlertsOn(slackDirectory()),
     persist,
   } satisfies DaemonEffects, {});
 }

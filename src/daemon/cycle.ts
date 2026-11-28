@@ -18,7 +18,7 @@ import { detectRuntimeExhaustion } from '../master/runtime-prompt.js';
 import { dispatchSort, inPipeline, resourceConflicts, sharedPlannedTestFiles, sharedResources } from '../coordination.js';
 import { capacityRefusal } from '../fleet.js';
 import type { CoordinationRounds } from '../server/work-view.js';
-import { masterCauses, masterCausePrompt, messageCauses } from './master-stalled-delivery.js';
+import { masterCauses, masterCausePrompt, messageCauses, notMovingWakeRepeatMs, unclaimedAttention } from './master-stalled-delivery.js';
 import { accountNames, advanceFailureRuns, diagnosisSection, failureHeld, normalizeFailureReason, repeatingItems } from './repeated-failure.js';
 import { reworkCapHeld, reworkCapLabel } from '../model/rework-ground.js';
 import { captureConversation } from '../master/conversation.js';
@@ -33,7 +33,7 @@ import { neededRework, reworkKey } from './rework.js';
 import { dueHumanProofs } from '../model/human-proof.js';
 import { hotspots } from './hotspots.js';
 import { settledPurpose } from '../model/session-state.js';
-import { loopOwnedRefusal, ownerHoldRefusal } from '../model/loop-owned.js';
+import { hostCauseRefusal, loopOwnedRefusal, ownerHoldRefusal } from '../model/loop-owned.js';
 import { attemptClaimedAt, attemptProgressFresh, attemptProgressWindowMs } from '../model/attempt-bound.js';
 import { attemptBoundMs, attemptCeilingMs, boundMinutes } from '../master/attempt-bound.js';
 import { backedOffAccounts, canaryOffer, canaryVerdict, profileHealth, recordLaunchFailure } from './sessions.js';
@@ -42,7 +42,7 @@ import { type DaemonEffects, record } from './effects.js';
 import { mergeWriterStep, snapshotLedger } from './cycle-merge-writer.js';
 import type { MergeWriterState } from './merge-writer-state.js';
 import { awaitsMerge } from '../model/merge-queue.js';
-import { heavyJobLimit, heavyJobsDirectory } from '../master/verification-slots.js';
+import { heavyJobLimit, heavyJobsDirectory, readHeavyDrain } from '../master/verification-slots.js';
 import { batchGateStep } from './cycle-batch-gate.js';
 import { benchStep } from '../bench.js';
 import { lessonsToCode } from './lessons-to-code.js';
@@ -50,7 +50,7 @@ import { workerLaunchHealth, earlyExitKey } from './worker-launch-health.js';
 import { actionStallDelay, actionStallThreshold } from '../model/action-progress.js';
 import { syncProjectMemory } from '../project-memory.js';
 import { reconcileMasterMemory } from '../model/project-memory.js';
-import { diskHeadroomStep } from './disk-headroom.js';
+import { diskHeadroomStep, noteReclaimSkip, type Reclaimed } from './disk-headroom.js';
 import { cpuPressureStep, cpuWaiting, heatClear, sessionUsageStep } from './cpu-pressure.js';
 import { causeCleared, environmentCause } from './environment-blockers.js';
 import { leftoversStep, tallyLeftovers } from './leftovers.js';
@@ -160,6 +160,7 @@ export interface Cycle {
    * pane for them; absent when it refused none.
    */
   checkoutTrustRefused?: ReadonlySet<string>;
+  buildersPaused?: boolean;
   /** The loop's journal line writer: steps that settle beside the cycle log through it (GY-3141). */
   log: (line: string) => void;
 }
@@ -547,11 +548,12 @@ async function closeStep(cycle: Cycle) {
   const trials = await effects.stopOrphanTrials?.() ?? [];
   tallyLeftovers(state, 'trialContainers', trials.length);
   if (trials.length) await note(cycle, `trial-orphans:${state.cycle}`, 'reclaim', null, 'done', `Stopped ${trials.join(', ')}: a trial container whose checkout is gone or that outlived twice the trial deadline`);
-  const leftovers = await effects.reclaimJobLeftovers?.() ?? [];
+  const swept = await effects.reclaimJobLeftovers?.() ?? null, leftovers: Reclaimed = swept ?? [];
   const networks = leftovers.filter(entry => entry.startsWith('network ')).length;
   tallyLeftovers(state, 'reclaimed', leftovers.length - networks);
   tallyLeftovers(state, 'networks', networks);
   if (leftovers.length) await note(cycle, `job-leftovers:${state.cycle}`, 'reclaim', null, 'done', `Removed ${leftovers.join(', ')}: left behind by jobs that have ended`);
+  if (swept) { const skip = await noteReclaimSkip(state, 'job-leftovers:skipped', swept, cycle.now(), effects.persist); if (skip) cycle.performed.push(skip); }
   const releases = await effects.sweepCliReleases?.().catch(error => { cycle.log(`[mainworks-master] the CLI release sweep failed: ${message(error)}`); return null; });
   if (releases?.removed.length) {
     tallyLeftovers(state, 'cliReleases', releases.removed.length);
@@ -688,6 +690,7 @@ async function dispatchStep(cycle: Cycle) {
   // the worker profiles, each under an identity the control plane mints, the first cycle it is short.
   const registry = effects.registry ? await effects.registry().catch(() => null) : null;
   const allowed = workersAllowed(config, registry);
+  cycle.buildersPaused = registry?.roles.find(role => role.name === 'worker')?.concurrency === 0;
   if (registry && effects.growWorkers) try {
     const added = await effects.growWorkers(config, allowed);
     if (added.length) await note(cycle, `workers:${allowed}`, 'config', null, 'done', `Added worker profile${added.length === 1 ? '' : 's'} ${added.map(profile => profile.name).join(', ')}: the registry worker role allows ${allowed} workers`);
@@ -828,8 +831,7 @@ async function dispatchStep(cycle: Cycle) {
     const identity = config.operatorAgent ? { id: config.operatorAgent.id, role: 'operator-agent' as const } : undefined;
     const releasable = releasableBacklog(snapshot.work, identity).filter(item => (item.owner ?? null) === null);
     const alarm = stallAlarm({ now: clock, open: open.filter(unheld), ready: claimable.filter(unheld), releasable,
-      released: open.filter(item => item.ready && item.stage !== 'done').length, freeSlots: allowed - running, holds, gates,
-      state, registry, serving: await Promise.resolve(effects.servingCommit?.()).catch(() => null) ?? null });
+      released: open.filter(item => item.ready && item.stage !== 'done').length, freeSlots: allowed - running, state });
     if (recordStallAlarm(state, alarm, clock)) { cycle.log(`[mainworks-master] cycle ${state.cycle}: ${alarm ?? 'the stall alarm cleared'}`); await effects.persist(state); }
     // GY-3835, GY-3865: when ready work is at or below the low-water mark with free builder slots
     // (or after 30 minutes of empty-board alarm), launch one headless planner session to draft up to three unreleased items.
@@ -908,7 +910,7 @@ function anythingInTestOrMerge(work: readonly Work[], mergeWriter: Pick<MergeWri
  */
 function releasableBacklog(work: readonly Work[], identity?: { id: string; role: 'operator-agent' }): Work[] {
   return work
-    .filter(item => item.criteria.length > 0 && item.stage !== 'done' && !item.ready && !item.hold && !item.blocker && !loopOwnedRefusal(item) && !ownerHoldRefusal(item, identity)
+    .filter(item => item.criteria.length > 0 && item.stage !== 'done' && !item.ready && !item.hold && !item.blocker && !loopOwnedRefusal(item) && !ownerHoldRefusal(item, identity) && !hostCauseRefusal(item)
       && item.dependencies.every(dep => work.find(entry => entry.id === dep)?.stage === 'done'))
     .sort((a, b) => Number(!!b.yardRepair) - Number(!!a.yardRepair) || a.priority - b.priority || Date.parse(a.createdAt) - Date.parse(b.createdAt));
 }
@@ -1093,7 +1095,8 @@ async function masterSession(cycle: Cycle, open: Work[]) {
   // GY-3345: and each unanswered message another install's Master sent this one. An unreadable list
   // keeps the messages already delivered, so none is delivered twice.
   const messages = config.forPerson ? [] : await Promise.resolve(effects.masterMessages?.() ?? []).catch(() => null);
-  const causes = [...masterCauses(open, state.actions, state.failureRuns, cycle.now()), ...(await sessions.pendingCauses?.(open) ?? []), ...messageCauses(messages ?? [], config.cliPath, config.peers?.map(peer => peer.name) ?? [])];
+  const notMoving = config.forPerson ? [] : (await Promise.resolve(effects.flow?.() ?? null).catch(() => null))?.notMoving ?? [];
+  const causes = [...masterCauses(open, state.actions, state.failureRuns, cycle.now(), notMoving, { heavy: !!readHeavyDrain(heavyJobsDirectory()), builders: cycle.buildersPaused, checks: cycle.snapshot.workerVerifications?.filter(job => job.state === 'queued' && job.host === config.hostId).map(job => job.key) }), ...(await sessions.pendingCauses?.(open) ?? []), ...messageCauses(messages ?? [], config.cliPath, config.peers?.map(peer => peer.name) ?? [])];
   const current = new Set(causes.map(cause => cause.key));
   if (!messages) for (const key of Object.keys(state.master.subjects)) if (key.startsWith('message:')) current.add(key);
   // A retrial temporarily replaces its refusal with an intent. Keep the same base's wake
@@ -1101,7 +1104,12 @@ async function masterSession(cycle: Cycle, open: Work[]) {
   for (const item of open) if (item.mergeLedger?.state === 'intent' && item.mergeLedger.head === item.candidate?.sha && item.mergeLedger.baseTip)
     current.add(`base:${item.mergeLedger.baseTip}`);
   for (const key of Object.keys(state.master.subjects)) if (!current.has(key)) delete state.master.subjects[key];
-  for (const key of Object.keys(state.master.subjectWakes)) if (!current.has(key)) delete state.master.subjectWakes[key];
+  for (const key of Object.keys(state.master.subjectWakes)) {
+    if (current.has(key)) continue;
+    // GY-4046: retain per-item not-moving last-sent times for the full hourly window so a transient flow miss or top-5 shift cannot re-alarm early.
+    if (key.startsWith('not-moving:') && cycle.now() - Date.parse(state.master.subjectWakes[key]!) < notMovingWakeRepeatMs) continue;
+    delete state.master.subjectWakes[key];
+  }
   const master = state.master;
   const handle = herdr.agents.find(agent => agent.name === (master.agentName ?? config.masterAgentName));
   const recoveryKey = config.forPerson ? `master:continuity:${config.forPerson}` : 'master:continuity';
@@ -1130,12 +1138,24 @@ async function masterSession(cycle: Cycle, open: Work[]) {
   if (handle.pane_id) state.master.pane = handle.pane_id;
   if (!state.master.startedAt) state.master.startedAt = cycle.snapshot.now;
   if (!recoveryFailed && await masterPaneFailover(cycle, handle, open)) return;
+  // GY-4029: an attention action unclaimed past 30 minutes while the registry holds no live master
+  // session: the pane is not a working master, so it is closed and the master launches bound to the action.
+  if (unclaimedAttention(open, cycle.now()).length && sessions.live && !(await sessions.live()).length) {
+    if (handle.pane_id) await Promise.resolve(effects.closeSession(handle.pane_id)).catch(error => { if (!paneAlreadyGone(error)) throw error; });
+    submitMasterLaunch(cycle, open, undefined, handle.pane_id ?? null);
+    return;
+  }
   const repeatDue = (cause: { key: string; repeatMs?: number }) => {
     if (!cause.repeatMs) return false;
     const last = Date.parse(state.master.subjectWakes[cause.key] ?? '');
     return !Number.isFinite(last) || cycle.now() - last >= cause.repeatMs;
   };
-  const changed = causes.filter(cause => !cause.quiet && (state.master.subjects[cause.key] !== cause.digest || repeatDue(cause)));
+  const changed = causes.filter(cause => {
+    if (cause.quiet) return false;
+    // GY-4046: a not-moving item repeats at most hourly regardless of stage/owner digest changes.
+    if (cause.key.startsWith('not-moving:') && cause.repeatMs) return repeatDue(cause);
+    return state.master.subjects[cause.key] !== cause.digest || repeatDue(cause);
+  });
   const target = handle.pane_id ?? state.master.pane ?? handle.name;
   const since = Date.parse(state.master.lastWake?.at ?? state.master.startedAt ?? cycle.snapshot.now);
   const heartbeat = !changed.length && open.length > 0 && cycle.now() - since >= (config.run.masterHeartbeatMinutes ?? 30) * 60_000;
@@ -1230,7 +1250,8 @@ function submitMasterLaunch(cycle: Cycle, open: Work[], recoveryError?: string, 
       const exclude = Object.keys(unusable);
       try {
         await endPreviousMasterSessions(cycle, closedPane);
-        const causes = [...masterCauses(open, state.actions, state.failureRuns, cycle.now()), ...(await sessions.pendingCauses?.(open) ?? [])];
+        const notMoving = config.forPerson ? [] : (await Promise.resolve(effects.flow?.() ?? null).catch(() => null))?.notMoving ?? [];
+        const causes = [...masterCauses(open, state.actions, state.failureRuns, cycle.now(), notMoving, { heavy: !!readHeavyDrain(heavyJobsDirectory()), builders: cycle.buildersPaused, checks: cycle.snapshot.workerVerifications?.filter(job => job.state === 'queued' && job.host === config.hostId).map(job => job.key) }), ...(await sessions.pendingCauses?.(open) ?? [])];
         const { recoveryFailures, ...oldMaster } = state.master;
         const failures = recoveryError ? [...recoveryFailures, { at: new Date(cycle.now()).toISOString(), error: recoveryError, master: oldMaster }] : recoveryFailures;
         const previous = recoveryError ? null : state.master.continuity;
@@ -1240,7 +1261,10 @@ function submitMasterLaunch(cycle: Cycle, open: Work[], recoveryError?: string, 
         state.master = { ...emptyMasterSession(), ...launched, continuity: launched.continuity ?? previous, recoveryFailures: failures, startedAt: at,
           unusableAccounts: activeUnusableAccounts(state.master, cycle.now()),
           subjects: Object.fromEntries(causes.map(cause => [cause.key, cause.digest])),
-          subjectWakes: Object.fromEntries(causes.filter(cause => cause.repeatMs).map(cause => [cause.key, at])),
+          subjectWakes: {
+            ...Object.fromEntries(Object.entries(state.master.subjectWakes).filter(([key, sentAt]) => key.startsWith('not-moving:') && cycle.now() - Date.parse(sentAt) < notMovingWakeRepeatMs)),
+            ...Object.fromEntries(causes.filter(cause => cause.repeatMs).map(cause => [cause.key, at])),
+          },
           lastWake: causes.length ? { at, causes: causes.map(cause => cause.key).slice(0, 20), heartbeat: false } : null };
         if (pendingFailover) {
           sink.push(await record(state, failoverKey, { kind: 'failover', work: null, principal: null, state: 'done', detail: pendingFailover.detail, attempts: pendingFailover.count, cycle: state.cycle }, cycle.now(), effects.persist));
@@ -1296,10 +1320,24 @@ function submitMasterLaunch(cycle: Cycle, open: Work[], recoveryError?: string, 
           ? `The master session's launch failed the same way ${attempts} times, so the loop backs off and retries it at ${retried} instead of opening a pane each cycle: ${message(reportError)}`
           : `The master session could not be launched; the next cycle tries again: ${message(reportError)}`;
         sink.push(await record(state, launchKey, { kind: 'session', work: null, principal: null, state: 'failed', detail: detail.slice(0, actionDetailMax), attempts, cycle: state.cycle }, cycle.now(), effects.persist));
+        if ((reportError as { accountsExhausted?: unknown })?.accountsExhausted === true && !capacityRefusal(reportError)) await reportUnservedAttention(cycle, open, reportError);
         return;
       }
     }
   });
+}
+
+/**
+ * GY-4029: no account can run the master, so an attention action only it answers waits on the owner:
+ * each such item records the master role as spent, which lists it under humanOnly with the action's detail.
+ */
+async function reportUnservedAttention(cycle: Cycle, open: Work[], error: unknown) {
+  const skipped = ((error as { skipped?: { environment: string; profile: string; reason: string }[] })?.skipped ?? []).slice(0, 40);
+  const accounts = skipped.length ? skipped.map(skip => ({ account: skip.environment.slice(0, 80), profile: skip.profile.slice(0, 80), resetsAt: null, reason: skip.reason.slice(0, 500) }))
+    : [{ account: 'none', profile: 'master', resetsAt: null, reason: message(error).slice(0, 500) || 'no account can run the master' }];
+  const items = new Map(unclaimedAttention(open, cycle.now()).map(({ item }) => [item.id, item]));
+  for (const item of items.values()) await Promise.resolve(cycle.effects.reportCapacity?.(item, { event: 'spent', role: 'master', accounts }))
+    .catch(failure => cycle.log(`[mainworks-master] could not list ${item.key} for the owner: ${message(failure)}`));
 }
 
 /**

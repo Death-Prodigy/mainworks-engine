@@ -5,7 +5,8 @@ import { appOnboarding, type AppOnboarding } from './model/onboarding-work.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, mkdir, rename, rm, writeFile } from 'node:fs/promises';
-import { takeLock } from './host-lock.js';
+import { imageLock, takeLock, withHostLock } from './host-lock.js';
+import { withHeavyJob } from './master/verification-slots.js';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { GitRunner } from './merge-writer/local-observation.js';
@@ -111,6 +112,8 @@ export interface ControlPlaneRecord {
   failedAt: string | null;
   /** GY-3746: the newer build an install following Mainworks waits to take, why, and since when; null once it updates. */
   waiting?: { tip: string; reason: string; since: string } | null;
+  /** GY-4030: the retry the last successful update needed, named; null when it needed none. */
+  retried?: string | null;
   at: string;
 }
 export const controlPlaneRecordPath = (root: string) => join(stateDirectory(root), 'control-plane.json');
@@ -155,7 +158,7 @@ export function controlPlaneSummary(record: ControlPlaneRecord | null, now: numb
   return { commit: short(record.commit), checkedAt: record.checkedAt, updatedAt: record.updatedAt,
     verified: short(record.verified), verifiedSeenAt: record.verifiedSeenAt,
     failedStep: record.failedStep, failedReason: record.failedReason,
-    waiting: record.waiting?.reason ?? null,
+    waiting: record.waiting?.reason ?? null, retried: record.retried ?? null,
     stale: controlPlaneStaleLines(record, now) };
 }
 
@@ -220,7 +223,7 @@ export interface DeployWatchPorts {
   /** Builds the commit in the deploy's own build checkout; the watched checkout does not move for this. */
   build(commit: string): Promise<void>;
   /** Restarts the container or unit the control plane runs in. */
-  restart(commit: string): Promise<void>;
+  restart(commit: string, options?: { noCache?: boolean }): Promise<void>;
   /** /healthz answers healthy at the commit. */
   health(commit: string): Promise<void>;
   /** GY-3700: one quick /healthz probe: the commit already serves healthy. */
@@ -242,6 +245,8 @@ export interface DeployWatchPorts {
   stoppedPlane?: StoppedPlanePorts;
   /** GY-3676: the lock file one deploy at a time holds on this control plane; absent, one beside the deploy record. */
   lockFile?: string;
+  /** GY-4030: the install this watch deploys, as another install waiting on its image build reads it; absent, the served repository. */
+  install?: string;
   /** GY-3703: the retry backoff; absent, deployRetryBackoffMs. */
   retryBackoffMs?: readonly number[];
 }
@@ -370,16 +375,42 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
     const current = readControlPlaneRecord(controlFile) ?? { commit: previous, checkedAt: null, updatedAt: null, verified: null, verifiedSeenAt: null, failedStep: null, failedReason: null, failedAt: null };
     await writeControlPlaneRecord(controlFile, { ...current, commit: current.commit ?? previous, ...entry });
   };
-  const run = async (commit: string) => {
+  // GY-4030: installs on one machine take turns building and exporting their image under the host's image lock.
+  let retried: string | null = null;
+  const restartInTurn = (commit: string, noCache = false) => withHostLock(imageLock, async () => {
+    await noteControl({ waiting: null });
+    return ports.restart(commit, { noCache });
+  }, {
+    // GY-4053: the holder names its work, since an image send to a test machine takes this lock too.
+    holder: `${ports.install ?? owner ?? 'another install'}'s image build`,
+    onWait: holder => {
+      log(`[mainworks-deploy] waits for ${holder} to finish`);
+      return noteControl({ waiting: { tip: commit, reason: `Waits for ${holder} to finish`, since: new Date().toISOString() } });
+    },
+  }).finally(() => noteControl({ waiting: null }));
+  // GY-4047: a BuildKit lease or ingest error, on any blob, retries this build once without its build cache.
+  const restartStep = async (commit: string) => {
+    try { await restartInTurn(commit); } catch (error) {
+      if (!/lease does not exist|failed to ingest/i.test(message(error))) throw error;
+      const failure = /lease does not exist/i.test(message(error)) ? 'lease' : 'ingest';
+      const blob = message(error).match(/sha256:[a-f0-9]{64}/i)?.[0];
+      retried = `The image build of ${commit.slice(0, 12)} was retried once without build cache after a BuildKit ${failure} error${blob ? ` on blob ${blob}` : ''}`;
+      log(`[mainworks-deploy] ${retried}; retrying: ${message(error)}`);
+      await noteControl({ retried });
+      await restartInTurn(commit, true);
+    }
+  };
+  // GY-4047: the deploy holds its heavy-job slot from the build until the pin, so no reclaim pass runs between its attempts.
+  const run = (commit: string) => withHeavyJob(`deploy ${commit.slice(0, 12)}`, async () => {
     for (const step of steps) {
       log(`[mainworks-deploy] ${step} ${commit.slice(0, 12)}`);
-      try { await ports[step](commit); } catch (error) {
+      try { await (step === 'restart' ? restartStep(commit) : ports[step](commit)); } catch (error) {
         // GY-3676: a restart that failed while the commit already serves healthy (another deploy restarted it) is no failure.
         if (step === 'restart' && await ports.health(commit).then(() => true, () => false)) { log(`[mainworks-deploy] restart failed but ${commit.slice(0, 12)} already serves healthy: ${message(error)}`); continue; }
         throw Object.assign(new Error(`${step} failed: ${message(error)}`), { step });
       }
     }
-  };
+  }, { reserved: true });
   const restore = async (previous: string, failed: string, reason: string, attempts: number) => {
     try { await run(previous); } catch (error) {
       log(`[mainworks-deploy] the rollback to ${previous.slice(0, 12)} failed (attempt ${attempts}): ${message(error)}`);
@@ -433,16 +464,17 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
   if (await ports.serves?.(tip).catch(() => false)) {
     await ports.checkout(tip);
     await ports.pin(tip);
-    await write({ tip, failed: null, reason: null, verified: gated === tip });
     await noteControl({ commit: tip, failedStep: null, failedReason: null, failedAt: null });
+    await write({ tip, failed: null, reason: null, verified: gated === tip });
     log(`[mainworks-deploy] ${tip.slice(0, 12)} already serves healthy; recorded as serving`);
     return 'unchanged';
   }
   const before = await ports.database().catch(() => null);
   try {
     await run(tip);
+    // GY-4049: update control-plane.json before deploy.json so readers waking on deploy.json.tip never see stale commit/failedStep.
+    await noteControl({ commit: tip, updatedAt: new Date().toISOString(), failedStep: null, failedReason: null, failedAt: null, retried });
     await write({ tip, failed: null, reason: null, verified: gated === tip });
-    await noteControl({ commit: tip, updatedAt: new Date().toISOString(), failedStep: null, failedReason: null, failedAt: null });
     log(`[mainworks-deploy] serving ${tip.slice(0, 12)}`);
   } catch (error) {
     const reason = message(error), step = (error as { step?: string }).step;
@@ -465,8 +497,8 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
         await ports.pin(tip).catch(failed => log(`[mainworks-deploy] the pin of ${tip.slice(0, 12)} failed: ${message(failed)}`));
         // The server serves the kept tip, so the CLI checkout follows it too, best-effort like the pin.
         await ports.checkout(tip).catch(failed => log(`[mainworks-deploy] the checkout of ${tip.slice(0, 12)} failed: ${message(failed)}`));
-        await write({ tip, failed: null, reason: `${reason}; kept because ${why}` });
         await noteControl({ commit: tip, updatedAt: new Date().toISOString(), failedStep: step ?? null, failedReason: `${reason}; kept because ${why}`.slice(0, 2000), failedAt: new Date().toISOString() });
+        await write({ tip, failed: null, reason: `${reason}; kept because ${why}` });
         return 'kept';
       }
     }

@@ -441,6 +441,195 @@ function firstFailingLine(output: string): string | null {
   return slice.find(line => line && !failureMarker(line)) ?? null;
 }
 
+const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const commandCallPattern = /(?:mainworks|\$?\{[^}]*(?:COMMAND_NAME|cli|cliPath)[^}]*\})\s+([a-z][a-z0-9-]{2,})(?=[:\s'"`/<]|$)/g;
+const siblingSweepScope = /^(?:src|web|docs)\//;
+
+/**
+ * GY-4054: incomplete sweeps leaving untouched sibling callers/surfaces behind was the top shared
+ * review and product-review rework cause in the 6 h before filing. Detects CLI command renames
+ * (`mainworks OLD` -> `mainworks NEW`, `${cli} OLD` -> `${cli} NEW`, etc.) in non-test hunks.
+ */
+export function detectCommandRenames(diff: string): { from: string; to: string }[] {
+  const renames = new Map<string, { from: string; to: string }>();
+  let inScope = false;
+  let removed = new Set<string>();
+  let added = new Set<string>();
+  const flush = () => {
+    if (inScope) {
+      const removedOnly = [...removed].filter(cmd => !added.has(cmd));
+      const addedOnly = [...added].filter(cmd => !removed.has(cmd));
+      if (removedOnly.length === 1 && addedOnly.length === 1) {
+        const from = removedOnly[0]!, to = addedOnly[0]!;
+        renames.set(`${from}->${to}`, { from, to });
+      }
+    }
+    removed = new Set<string>();
+    added = new Set<string>();
+  };
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('diff --git ')) { flush(); inScope = false; continue; }
+    if (line.startsWith('+++ b/')) { inScope = siblingSweepScope.test(line.slice(6)); continue; }
+    if (line.startsWith('@@ ')) { flush(); continue; }
+    if (!inScope) continue;
+    const isRemoved = line.startsWith('-') && !line.startsWith('---');
+    const isAdded = line.startsWith('+') && !line.startsWith('+++');
+    if (!isRemoved && !isAdded) continue;
+    const target = isRemoved ? removed : added;
+    for (const match of line.slice(1).matchAll(commandCallPattern)) target.add(match[1]!);
+  }
+  flush();
+  return [...renames.values()];
+}
+
+const commandFor = (name: string) => new RegExp(`(?:mainworks|\\$?\\{[^}]*(?:COMMAND_NAME|cli|cliPath)[^}]*\\})\\s+${escapeRegex(name)}(?=[:\\s'"\`/<]|$)`);
+
+/**
+ * GY-4054: when a head renames a CLI command, refuses untouched sibling callers and user-facing
+ * surfaces under `src/`, `web/`, and `docs/` that still reference only the old command, unless
+ * updated to include the new command or ruled out of scope (`PATH — out of scope: WHY`).
+ */
+export async function validateSiblingCommandSweep(
+  git: (args: string[]) => Promise<string>,
+  head: string,
+  diff: string,
+  commitMessages: string,
+): Promise<string | null> {
+  const renames = detectCommandRenames(diff);
+  if (!renames.length) return null;
+  for (const { from, to } of renames) {
+    let grepOut = '';
+    try { grepOut = await git(['grep', '-n', '-I', '-F', from, head, '--', 'src', 'web', 'docs']); }
+    catch { continue; }
+    const oldPattern = commandFor(from), newPattern = commandFor(to);
+    const firstByFile = new Map<string, string>();
+    const prefix = `${head}:`;
+    for (const raw of grepOut.split('\n')) {
+      if (!raw.startsWith(prefix)) continue;
+      const rest = raw.slice(prefix.length);
+      const firstColon = rest.indexOf(':');
+      if (firstColon < 0) continue;
+      const path = rest.slice(0, firstColon);
+      if (firstByFile.has(path)) continue;
+      const afterPath = rest.slice(firstColon + 1);
+      const secondColon = afterPath.indexOf(':');
+      if (secondColon < 0) continue;
+      const lineNo = afterPath.slice(0, secondColon);
+      const text = afterPath.slice(secondColon + 1);
+      if (oldPattern.test(text)) firstByFile.set(path, `${path}:${lineNo}: ${text.trim()}`);
+    }
+    const missed: string[] = [];
+    for (const [path, detail] of firstByFile) {
+      if (new RegExp(`(?:^|[^\\w./-])${escapeRegex(path)}\\s*(?:[-–—:]\\s*)?(?:out\\s+of\\s+scope|kept\\s+old\\s+command)\\b`, 'i').test(commitMessages)) continue;
+      const content = await git(['show', `${head}:${path}`]).catch(() => '');
+      if (newPattern.test(content)) continue;
+      missed.push(detail);
+    }
+    if (missed.length) {
+      return `complete refused: this head renames command \`${from}\` to \`${to}\`, but untouched sibling files still reference \`${from}\`:\n`
+        + missed.join('\n')
+        + `\nUpdate each sibling caller/surface (or keep the alias alongside \`${to}\`), or add a line "PATH — out of scope: WHY" for each intentionally untouched file to a commit message, then complete again.`;
+    }
+  }
+  return null;
+}
+
+const trialAbsentBinaryCall = /\blocalTransport\s*\(|\b(?:spawn|spawnSync|execFile|execFileSync|exec|execSync)\s*\(\s*['"`](?:docker|mise)\b|['"`]mise['"`]\s*,\s*\[/;
+
+/**
+ * GY-4119: flawed or trial-incompatible proof / regression tests were the largest review rework
+ * cause in the 6 h after GY-4054 went live (6 of 13 review reworks). Extends step 2's bound-proof
+ * check with two fast git-only checks on bound proof files:
+ * 1. Added/modified bound proofs must not invoke host-only binaries absent from the private
+ *    merge-trial container (`docker` via `localTransport()`, `docker`/`mise` via child_process)
+ *    unless ruled `PATH — trial-safe: WHY`.
+ * 2. A head that only modifies existing bound proof file(s) in place cannot fail on the base tip
+ *    because the trial overlays those files onto base; move flake pins to a new `*-pinned.test.ts`.
+ */
+export async function validateBoundProofFiles(
+  git: (args: string[]) => Promise<string>,
+  head: string,
+  baseFrom: string,
+  boundFiles: readonly string[],
+  commitMessages: string,
+): Promise<string | null> {
+  if (!boundFiles.length) return null;
+  const boundSet = new Set(boundFiles);
+  const diffOut = await git(['diff', '--name-status', '--no-renames', baseFrom, head]);
+  const changed = diffOut.split('\n').filter(line => line.trim())
+    .map(line => line.trim().split('\t') as [string, string])
+    .filter(([, path]) => Boolean(path));
+  if (!changed.length) return null;
+
+  const modifiedExistingBound = changed.filter(([status, path]) => status === 'M' && boundSet.has(path)).map(([, path]) => path);
+  if (modifiedExistingBound.length && changed.every(([, path]) => boundSet.has(path))) {
+    return `complete refused: this head only edits existing bound proof file(s) in place (${modifiedExistingBound.join(', ')}), so the merge trial's base-tip check overlays the fix onto base and the proof will pass before the change.\n`
+      + 'Move the regression pin into a new <name>-pinned.test.ts file separate from the fixed test so it fails on the base tip, then complete again.';
+  }
+
+  const hostOnlyCalls: string[] = [];
+  for (const [status, path] of changed) {
+    if ((status !== 'A' && status !== 'M') || !boundSet.has(path)) continue;
+    if (new RegExp(`(?:^|[^\\w./-])${escapeRegex(path)}\\s*(?:[-–—:]\\s*)?trial-safe\\b`, 'i').test(commitMessages)) continue;
+    const content = await git(['show', `${head}:${path}`]).catch(() => '');
+    const lines = content.split('\n');
+    for (let index = 0; index < lines.length; index++) {
+      const trimmed = lines[index]!.trim();
+      if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) continue;
+      if (trialAbsentBinaryCall.test(trimmed)) {
+        hostOnlyCalls.push(`${path}:${index + 1}: ${trimmed}`);
+        break;
+      }
+    }
+  }
+  if (hostOnlyCalls.length) {
+    return 'complete refused: bound proof invokes a host-only binary (`docker` or `mise`) that is absent from the private merge-trial container:\n'
+      + hostOnlyCalls.join('\n')
+      + '\nStub or inject the transport/binary so the proof runs in the trial container, or add a line "PATH — trial-safe: WHY" to a commit message if it is stubbed/gated, then complete again.';
+  }
+  return null;
+}
+
+/**
+ * GY-4038: unmet acceptance criteria was code review's largest rework cause after GY-3939.
+ * Requires a commit-message ruling "AC-N — met: HOW" for each non-bootstrap criterion, and refuses
+ * any criterion left unruled or whose latest ruling is unmet/not met. Expects commitMessages in
+ * chronological order (`git log --reverse --format=%B`) so a later commit or line supersedes an
+ * earlier mention.
+ */
+export function validateCriteriaRulings(
+  commitMessages: string,
+  criteria: readonly { id: string; text?: string; bootstrap?: unknown }[],
+): string | null {
+  const required = criteria.filter(criterion => !criterion.bootstrap && criterion.id);
+  if (!required.length) return null;
+  const lines = commitMessages.split('\n');
+  const unmet: typeof required = [];
+  const unruled: typeof required = [];
+  for (const criterion of required) {
+    const id = escapeRegex(criterion.id);
+    const rulingPattern = new RegExp(`(?:^|[^\\w-])${id}\\s*(?:[-–—:]\\s*)?(met|unmet|not\\s+met)\\b`, 'i');
+    let latest: 'met' | 'unmet' | null = null;
+    for (const line of lines) {
+      const match = rulingPattern.exec(line);
+      if (match) latest = /^met$/i.test(match[1]!) ? 'met' : 'unmet';
+    }
+    if (latest === 'unmet') unmet.push(criterion);
+    else if (latest !== 'met') unruled.push(criterion);
+  }
+  if (!unmet.length && !unruled.length) return null;
+  const format = (list: typeof required) => list.map(criterion => `[${criterion.id}]${criterion.text ? ` ${criterion.text}` : ''}`).join('\n');
+  if (unmet.length) {
+    return `complete refused: criterion ruling marks ${unmet.map(criterion => criterion.id).join(', ')} unmet:\n`
+      + format(unmet)
+      + '\nFix each unmet criterion before submitting, then add a line "AC-N — met: HOW" to a commit message and complete again.';
+  }
+  return `complete refused: review judges every acceptance criterion on this head and sends back any that is unmet:\n`
+    + format(unruled)
+    + '\nVerify each criterion above against your diff (code, callers, edge cases and proofs) and add a line "AC-N — met: HOW" for each to a commit message, then complete again.';
+}
+
 /**
  * GY-3638: fast local preflight before `complete` submits a head. Refuses in seconds what the
  * merge writer would refuse after review, the queue and trial start-up — reusing the executor's
@@ -450,11 +639,12 @@ function firstFailingLine(output: string): string | null {
  * 3. `featureCaseFailure` over the files added or modified by the head;
  * 4. `workerFastGates` when the repository carries them (`workerFastGatesPresent`);
  * 5. Changed source/test relative imports resolve in the head, then `staticRuleTests` when present;
- * 6. GY-3939: each changed assertion in an existing test is ruled "kept meaning" in a commit message.
+ * 6. GY-3939: each changed assertion in an existing test is ruled "kept meaning" in a commit message;
+ * 7. GY-4038: each non-bootstrap acceptance criterion is ruled "AC-N — met: HOW" in a commit message.
  */
 export async function completePreflight(
   root: string,
-  work: { key: string; type?: string; criteria?: { id: string; proofs: string[]; bootstrap?: unknown }[] },
+  work: { key: string; type?: string; criteria?: { id: string; text?: string; proofs: string[]; bootstrap?: unknown }[] },
   head: string,
   options: CompletePreflightOptions = {},
 ): Promise<void> {
@@ -490,10 +680,13 @@ export async function completePreflight(
   }
 
   // GY-3939: a weakened assertion was review's largest rework cause; the worker rules on each changed one first, as the reviewer will.
+  let baseFrom: string | null = null;
+  let baseDiff: string | null = null;
   if (baseTip) {
-    const from = (await git(['merge-base', baseTip, head])).trim();
-    const changed = extractChangedAssertions(await git(['diff', '--no-color', '--no-ext-diff', from, head]));
-    if (validateAssertionRulings(await git(['log', '--format=%B', `${from}..${head}`]), changed)) {
+    baseFrom = (await git(['merge-base', baseTip, head])).trim();
+    baseDiff = await git(['diff', '--no-color', '--no-ext-diff', baseFrom, head]);
+    const changed = extractChangedAssertions(baseDiff);
+    if (validateAssertionRulings(await git(['log', '--format=%B', `${baseFrom}..${head}`]), changed)) {
       throw new Error(`complete refused: this head removes or changes ${changed.length} assertion line${changed.length === 1 ? '' : 's'} in existing tests or cases, and review sends back any that is weakened:\n`
         + changed.map(item => `${item.path}:${item.line}: ${item.before}${item.after ? ` -> ${item.after}` : ' (removed)'}`).join('\n')
         + '\nKeep each check, or add a line "PATH:LINE — kept meaning: WHY" for it to a commit message, then complete again.');
@@ -513,11 +706,18 @@ export async function completePreflight(
       }
       const unitProofs = criterionProofs({ criteria: criteria.filter(entry => !entry.bootstrap) as any });
       const found = await Promise.all(unitProofs.map(async proof => [proof, await proofTestFiles(run, root, head, [proof])] as const));
+      const boundProofFiles = new Set<string>();
       for (const [proof, files] of found) {
         if (files.length) counts[proof] = { executed: 1, failed: 0, skipped: 0 };
+        for (const file of files) boundProofFiles.add(file);
       }
       const proofFailure = requiredProofFailure({ criteria: criteria as any }, { proofs: counts });
       if (proofFailure) throw new Error(proofFailure);
+      if (baseTip && baseFrom && boundProofFiles.size) {
+        const commitMessages = await git(['log', '--reverse', '--format=%B', `${baseFrom}..${head}`]);
+        const boundProofFailure = await validateBoundProofFiles(git, head, baseFrom, [...boundProofFiles], commitMessages);
+        if (boundProofFailure) throw new Error(boundProofFailure);
+      }
     }
 
     // 3. Feature E2E case check via featureCaseFailure.
@@ -576,6 +776,20 @@ export async function completePreflight(
       });
       throw new Error(reason ?? `${trialFailurePrefix}: tests ${failingFiles.join(', ')}${firstLine ? `: ${firstLine}` : ''}`);
     }
+  }
+
+  // 6. GY-4038: unmet acceptance criteria was code review's largest rework cause after GY-3939;
+  // the worker checks and rules each criterion met in a commit message first, as the reviewer will.
+  // 7. GY-4054: incomplete sweeps leaving untouched sibling callers/surfaces behind was the top
+  // shared review and product-review rework cause in the 6 h before filing.
+  if (baseTip && baseFrom) {
+    const commitMessages = await git(['log', '--reverse', '--format=%B', `${baseFrom}..${head}`]);
+    if (criteria.length) {
+      const criteriaFailure = validateCriteriaRulings(commitMessages, criteria);
+      if (criteriaFailure) throw new Error(criteriaFailure);
+    }
+    const siblingFailure = await validateSiblingCommandSweep(git, head, baseDiff ?? '', commitMessages);
+    if (siblingFailure) throw new Error(siblingFailure);
   }
 }
 

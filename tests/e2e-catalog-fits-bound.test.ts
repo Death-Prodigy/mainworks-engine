@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,11 +27,17 @@ const text = (file: string) => readFileSync(join(root, file), 'utf8');
 const catalog = readdirSync(join(root, 'e2e/cases')).filter(name => name.endsWith('.json')).map(name => name.slice(0, -5));
 const delivery = JSON.parse(text('graphyard.json')).delivery ?? {};
 const compose = new Set((delivery.applications ?? []).filter((application: { kind: string }) => application.kind === 'compose').map((application: { id: string }) => application.id));
-/** The cases only this machine can run: one bound to a Compose application, or one whose text or tests name what a test machine lacks. */
-const named = (caseText: string) => (caseText.match(/tests\/[\w./-]+\.[cm]?[jt]s/g) ?? []).map(file => { try { return text(file); } catch { return ''; } });
+/** The cases only this machine can run: one bound to a Compose application, one whose text or tests name what a test machine lacks,
+ * or one tagged `sandbox` while no host's probe says the sandbox works there (GY-4111), as here. */
+const read = (file: string) => { try { return text(file); } catch { return ''; } };
+// GY-4099: a named test is read with the tests/helpers modules it imports, as placement reads it.
+const named = (caseText: string) => (caseText.match(/tests\/[\w./-]+\.[cm]?[jt]s/g) ?? []).flatMap(file => {
+  const source = read(file);
+  return [source, ...[...source.matchAll(/from '\.\/(helpers\/[\w.-]+)\.js'/g)].map(match => read(`tests/${match[1]}.ts`))];
+});
 const pinned = new Set(catalog.filter(id => {
   const caseText = text(`e2e/cases/${id}.json`);
-  return compose.has(delivery.cases?.[id]) || localOnlyTestPattern.test([caseText, ...named(caseText)].join('\n'));
+  return compose.has(delivery.cases?.[id]) || localOnlyTestPattern.test([caseText, ...named(caseText)].join('\n')) || JSON.parse(caseText).tags?.includes('sandbox');
 }).map(id => `e2e:${id}`));
 const seconds = (cases: readonly string[]) => cases.reduce((sum, proof) => sum + 5 + (pinned.has(proof) ? 14.7 : 3.6), 0);
 
@@ -206,8 +212,9 @@ test('integration:e2e-catalog-fits-bound — a shard that cannot make its worktr
     'e2e/cases/first.json': caseFile('first'), 'e2e/cases/second.json': caseFile('second'),
   } });
   writeFileSync(join(root, 'list'), 'e2e/cases/first.json\ne2e/cases/second.json\n');
-  // A clone whose git directory takes no new worktree.
-  writeFileSync(join(root, '.git', 'worktrees'), 'not a directory\n');
+  // A clone whose commit names a tree it lacks, so no checkout of it can be made.
+  const tree = git(root, 'rev-parse', 'HEAD^{tree}');
+  rmSync(join(root, '.git', 'objects', tree.slice(0, 2), tree.slice(2)));
   const script = fileURLToPath(new URL('../scripts/e2e-shard.mjs', import.meta.url));
   const ended = await promisify(execFile)(process.execPath, ['--import', import.meta.resolve('tsx'), script, 'list', 'records', '60000'], { cwd: root })
     .then(() => null, (error: Error & { code?: number; stderr?: string }) => error);
@@ -215,5 +222,5 @@ test('integration:e2e-catalog-fits-bound — a shard that cannot make its worktr
   assert.doesNotMatch(String(ended?.stderr), /\bReferenceError\b/, 'and cleanly, not on an uncaught error of its own');
   const entries = (await readFile(join(root, 'records'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(entries.map(entry => [entry.proof, entry.executed, entry.failed]), [['e2e:first', 0, 1], ['e2e:second', 0, 1]], `every case fails, none as a pass: ${JSON.stringify(entries)}`);
-  for (const entry of entries) assert.match(entry.failingStep, /^the shard's worktree of [0-9a-f]{12} failed: .*fatal: could not create leading directories of '\.git\/worktrees\/checkout': Not a directory$/);
+  for (const entry of entries) assert.match(entry.failingStep, new RegExp(`^the shard's worktree of [0-9a-f]{12} failed: .*Could not read ${tree}`));
 });

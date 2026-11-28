@@ -1,7 +1,7 @@
 {
   "id": "verification-uses-remote-hosts",
   "title": "A worker verification's test shards run on ready hosts while a merge trial starts",
-  "description": "A worker's host-run test check over many tests, with two ready compute hosts under a strict heavy-job cap of one, runs shards on both hosts while a merge trial takes the one local slot; master status remoteShards shows all shards remote. A script check beside a declared Postgres Compose service runs whole on a ready host (removing the project after) or locally when away, with the reason in master status and on Workers. host add YOU@HOST prepares a host over SSH and adds it once under any name; a second coordinator joins by host share and runs shards; one host serves two installs with separate helpers and removing one key leaves the other working; a shares file on a host gives each install key a fixed share of shard slots, containers and builder sessions, lending unused share out and yielding borrowed work to its owner. The loop updates a helper only for a missing verb when its digest matches; an older ready helper stays ready with an update hint in master status. A host without Docker reads away naming its unit state. The warm image, keyed to main's commit and lockfile, is sent once its database starts, stays while named within the hour, reaches ready hosts first, starts the CLI under 0.6 CPU-seconds and rebuilds changed source. A leftover limit file is shown in master status and lifted by hostHeavyJobs=auto. A host takes shards while busy cores plus placed shards stay under cores less two, shown in master status. A trial started in a merge's cycle survives a restart, run once.",
+  "description": "A worker's host-run test check over many tests, two ready hosts reached through graphyard-host-shim under a heavy-job cap of one. Its shards run on both hosts as a trial's do, holding no heavy-job slot, so a merge trial takes the one slot at once. Master status's remoteShards shows it, all remote. A one-script check beside a declared Postgres Compose service runs whole on a ready host, which starts the service, runs the script on its network and removes it, else here when no host is ready or drops it; the reason shows by the host's load line in master status and on Workers. host add YOU@HOST prepares a host over SSH and adds it once under any name; a second coordinator joins by host share; one host serves two installs, each key its own release's helper; a shares file on a host gives each install key a fixed share of shard slots, containers and builder sessions, lending unused share out and yielding borrowed work to its owner. The loop sends its helper only to a host lacking a verb it speaks, taken when its digest matches; one whose update fails reads away with the reason. A ready host on a helper from before the update verb stays ready; master status says: HOST runs an older helper: run mainworks host add YOU@HOST in a terminal to update it. A host without Docker reads away naming its unit state. The warm image, keyed to main's commit and lockfile, is sent once its database starts, stays on a host a run named within the hour, is re-sent when a host lacks it, reaches ready hosts first, starts the CLI in 0.6 CPU-seconds, rebuilds a head's changed source. While a leftover limit file fixes the budget and a host is ready, master status names it and hostHeavyJobs=auto removes it. A host takes shards while its busy cores plus shards placed there stay under its cores less two; master status shows each host's shards. A trial started in a merge's cycle survives a restart, run once. Builders of every runtime go first to a ready, cool host with room; an older helper's host is skipped, stays ready, status says why; a session that fails before it writes starts here. A trial's e2e cases run on ready hosts on each live helper, a host fault's here.",
   "tags": [
     "trial",
     "verification"
@@ -20,6 +20,24 @@
       "name": "Run a worker verification on two fake hosts and start a merge trial beside it",
       "run": "node --import tsx tests/helpers/run-tests.ts tests/verification-uses-remote-hosts.test.ts",
       "timeoutSeconds": 900
+    },
+    {
+      "kind": "command",
+      "name": "Run a Claude, Codex, OpenCode and Cursor builder on a fake host with its login in memory only, skip a host on an older helper while it stays ready, and run one here only when no host has room",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/every-worker-runtime-runs-on-a-host.test.ts tests/host-without-run-session-is-skipped-not-dropped.test.ts",
+      "timeoutSeconds": 600
+    },
+    {
+      "kind": "command",
+      "name": "Fail builder preparation on a test machine, start the same attempt here, and pause host sessions for 30 minutes with the reason in status and Workers",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/session-prep-failure-falls-back.test.ts",
+      "timeoutSeconds": 300
+    },
+    {
+      "kind": "command",
+      "name": "Skip a test machine whose helper lacks run-session with its reason in status, and start here a builder session that fails before it writes anything",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/session-old-helper-skipped.test.ts",
+      "timeoutSeconds": 300
     },
     {
       "kind": "command",
@@ -110,6 +128,12 @@
       "name": "Run two install keys against one helper with a shares file, showing idle borrowing, owner share enforcement for shards, containers and builder sessions, and shipped shares files",
       "run": "node --import tsx tests/helpers/run-tests.ts tests/host-shares-per-install.test.ts",
       "timeoutSeconds": 300
+    },
+    {
+      "kind": "command",
+      "name": "Run a merge trial's own e2e cases on two fake test machines, its secret's and environment's cases here, a dropped host's case here once, and on each live helper version",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/trial-e2e-cases-run-on-a-test-machine.test.ts tests/trial-e2e-on-each-installed-helper-version.test.ts",
+      "timeoutSeconds": 900
     },
     {
       "kind": "command",
