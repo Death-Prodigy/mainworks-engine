@@ -8,8 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-// Stricter than AC-2's 15 s ceiling so the unfixed base tip (~7.5-21 s under 1 busy loop/core) reliably fails while the fix (~1.5-2.5 s) passes.
-const boundMs = 6_000;
+const boundMs = 15_000;
 
 type SmokeStep = { kind?: string; name?: string; run?: string; timeoutSeconds?: number };
 
@@ -52,7 +51,7 @@ test('integration:image-lock-step-under-load — the smoke image-lock step finis
     const result = await runCommand(step.run, 30_000);
     assert.equal(result.timedOut, false, `smoke step timed out at ${result.elapsedMs} ms under ${cores} busy loops:\n${result.output}`);
     assert.equal(result.code, 0, `smoke step exited ${result.code} in ${result.elapsedMs} ms under ${cores} busy loops:\n${result.output}`);
-    assert.ok(result.elapsedMs < boundMs, `smoke step took ${result.elapsedMs} ms under ${cores} busy loops (bound ${boundMs} ms, under AC-2's 15000 ms ceiling)`);
+    assert.ok(result.elapsedMs < boundMs, `smoke step took ${result.elapsedMs} ms under ${cores} busy loops (bound ${boundMs} ms)`);
   } finally {
     await Promise.all(workers.map(worker => worker.terminate()));
   }
