@@ -46,15 +46,14 @@ test('integration:paths-prints-real-install-paths — prints every real path for
   const freshConfig = join(home, '.config', 'mainworks', freshInstall);
   const freshCheckout = join(home, 'code', 'fresh');
   const freshCred = join(freshConfig, 'tokens', `${freshInstall}-master.token`);
-  const freshDeployEnv = join(freshConfig, 'compose', 'server.env');
+  const freshDeployEnv = join(freshConfig, 'deploy.env');
   const freshRelease = cliReleasePath(freshConfig, '1111111111111111111111111111111111111111');
   await mkdir(join(freshConfig, 'tokens'), { recursive: true, mode: 0o700 });
-  await mkdir(join(freshConfig, 'compose'), { recursive: true, mode: 0o700 });
   await mkdir(join(freshRelease, 'bin'), { recursive: true });
   await writeFile(join(freshRelease, 'bin', 'graphyard.mjs'), '#!/usr/bin/env node\n', { mode: 0o755 });
   await symlink(freshRelease, currentCliPath(freshConfig));
   await writeFile(freshCred, `${'a'.repeat(43)}\n`, { mode: 0o600 });
-  await writeFile(freshDeployEnv, 'DATABASE_URL=postgres://graphyard:secret@db:5432/graphyard\n', { mode: 0o600 });
+  await writeFile(freshDeployEnv, '# Deploy variables for this install\n', { mode: 0o600 });
   await writeFile(join(freshConfig, 'install.json'), JSON.stringify({
     version: 1, installId: freshInstall, repository: freshRepo, provider: 'compose', baseBranch: 'main',
     principals: [{ id: `${freshInstall}-master`, role: 'coordinator', sessionKind: 'ai', fingerprint: '1234567890ab' }],
@@ -76,14 +75,14 @@ test('integration:paths-prints-real-install-paths — prints every real path for
   const legacyConfig = join(home, '.config', 'graphyard', legacyInstall);
   const legacyCheckout = join(home, 'code', 'legacy');
   const legacyCred = join(legacyConfig, 'tokens', `${legacyInstall}-master.token`);
-  const legacyDeployEnv = join(legacyConfig, 'local-server.json');
+  const legacyDeployEnv = join(legacyConfig, 'deploy.env');
   const legacyRelease = cliReleasePath(legacyConfig, '2222222222222222222222222222222222222222');
   await mkdir(join(legacyConfig, 'tokens'), { recursive: true, mode: 0o700 });
   await mkdir(join(legacyRelease, 'bin'), { recursive: true });
   await writeFile(join(legacyRelease, 'bin', 'graphyard.mjs'), '#!/usr/bin/env node\n', { mode: 0o755 });
   await symlink(legacyRelease, currentCliPath(legacyConfig));
   await writeFile(legacyCred, `${'b'.repeat(43)}\n`, { mode: 0o600 });
-  await writeFile(legacyDeployEnv, JSON.stringify({ PORT: '4311' }), { mode: 0o600 });
+  await writeFile(legacyDeployEnv, '# Deploy variables for this install\n', { mode: 0o600 });
   await writeFile(join(legacyConfig, 'install.json'), JSON.stringify({
     version: 1, installId: legacyInstall, repository: legacyRepo, provider: 'local', baseBranch: 'main',
     principals: [{ id: `${legacyInstall}-master`, role: 'coordinator', sessionKind: 'ai', fingerprint: 'abcdef123456' }],

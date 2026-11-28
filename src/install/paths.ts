@@ -8,7 +8,6 @@ import { setting } from '../setting.js';
 import { masterInboxDirectory } from '../master/inbox.js';
 import { currentCliPath, installLauncherPath, resolvedLauncher } from './cli-release.js';
 import { stateDirectory } from './layout.js';
-import { localPaths } from './local-runtime.js';
 import { readInstallRecord, tokenFile, type InstallRecord } from './secrets.js';
 import { installIdFor } from './types.js';
 import { deployUnitOf, installSlug, installUnitsPath, legacyLoopUnit, readInstallUnits, unitCheckout, userUnitDirectory } from './units.js';
@@ -60,8 +59,7 @@ function discoverInstalls(homes: string[]): { name: string; dir: string }[] {
       const dir = join(base, entry.name);
       const looksLikeInstall = existsSync(join(dir, 'install.json'))
         || existsSync(join(dir, 'tokens'))
-        || existsSync(join(dir, 'compose', 'server.env'))
-        || existsSync(localPaths(dir).environment);
+        || existsSync(join(dir, 'deploy.env'));
       if (!looksLikeInstall || seen.has(dir)) continue;
       seen.add(dir);
       found.push({ name: entry.name, dir });
@@ -187,15 +185,11 @@ function resolveCredentialsFile(configDir: string | null, install: string, recor
   return null;
 }
 
-function resolveDeployEnvFile(configDir: string | null, record: InstallRecord | null): string | null {
+// GY-4123: up keeps the install's deploy variables in <installDir>/deploy.env.
+function resolveDeployEnvFile(configDir: string | null): string | null {
   if (!configDir) return null;
-  const localEnv = localPaths(configDir).environment;
-  const composeEnv = join(configDir, 'compose', 'server.env');
-  if (record?.provider === 'local') return localEnv;
-  if (record?.provider === 'compose') return composeEnv;
-  if (existsSync(composeEnv)) return composeEnv;
-  if (existsSync(localEnv)) return localEnv;
-  return null;
+  const deployEnv = join(configDir, 'deploy.env');
+  return existsSync(deployEnv) ? deployEnv : null;
 }
 
 function targetFromCheckout(cwdCheckout: string, installFilter?: string): { install: string; configDir: string | null } | null {
@@ -331,7 +325,7 @@ export async function resolveInstallPaths(options: ResolveInstallPathsOptions = 
     install: target.install,
     configDir: target.configDir,
     credentialsFile: resolveCredentialsFile(target.configDir, target.install, record, checkout, master),
-    deployEnvFile: resolveDeployEnvFile(target.configDir, record),
+    deployEnvFile: resolveDeployEnvFile(target.configDir),
     loopUnit,
     deployUnit,
     cliRelease: resolveCliRelease(target.configDir, checkout, master),
