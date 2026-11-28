@@ -12,23 +12,23 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync, type Stats } from 'node:fs';
-import { chmod, cp, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { atomicPrivateWrite, readCredentialFile } from '../private-file.js';
 import { registryCommand } from '../cli/master-registry.js';
 import { readDaemonState } from '../daemon/state.js';
 import { masterConfigSchema } from '../master/profiles.js';
 import type { AgentRegistry } from '../model/registry.js';
 import { publishedSourceImages } from './adapters.js';
-import { installDirectory } from './secrets.js';
+import { installDirectory, installRecordSchema, readInstallRecord } from './secrets.js';
 import { installIdFor } from './types.js';
 import { deployUnitOf, readInstallUnits, userUnitDirectory } from './units.js';
 import { localUnit } from './local.js';
 import { provisionTrialImage, trialImagePlan, trialImageStartCommand } from './trial-image.js';
 import { commandFailure, shellQuote, type CommandResult, type RunOptions, type Transport } from './transport.js';
 import { persistLoopStateScope } from '../loop-state.js';
-import { stateDirectory } from './layout.js';
+import { standardConfigPair, stateDirectory } from './layout.js';
 
 export interface MoveApi { read(path: string): Promise<any>; write(path: string, data: unknown): Promise<any> }
 export interface MoveDependencies {
@@ -152,6 +152,15 @@ function targetTransport(to: string, exec: (program: string, args: string[]) => 
   };
 }
 
+/** The control-plane image a compose install's `server` service runs, read from compose.yaml; null when absent. */
+function composeServerImage(composeFile: string): string | null {
+  try {
+    const text = readFileSync(composeFile, 'utf8');
+    const match = /^\s*server:\s*\n(?:[ \t]+[^\n]*\n)*?[ \t]+image:\s*["']?([^"'\s]+)["']?/m.exec(text);
+    return match?.[1] ?? null;
+  } catch { return null; }
+}
+
 /** The move of the install whose checkout is ROOT to host TO; `into` writes the target's files under that directory instead of `TO:` over SSH. */
 export async function moveInstall(root: string, options: { to: string; into?: string; plan?: boolean }, dependencies: MoveDependencies = {}) {
   root = resolve(root);
@@ -162,7 +171,42 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   if (!to) throw new Error('Use install move --to HOST [--into DIR] [--plan]');
   if (to === from) throw new Error(`This install is already on ${to}`);
   const installId = installIdFor(config.repository), directory = installDirectory(installId, dependencies.configHome);
+  // GY-4135: write the install under whichever config home (~/.config/mainworks or ~/.config/graphyard)
+  // the target's CLI looks in, and leave a symlink under the other name.
+  const pair = standardConfigPair(dirname(directory));
+  let targetConfigHome = dirname(directory);
+  if (pair) {
+    if (options.into) {
+      if (existsSync(join(resolve(options.into), pair.mainworks))) targetConfigHome = pair.mainworks;
+      else if (existsSync(join(resolve(options.into), pair.legacy))) targetConfigHome = pair.legacy;
+    } else {
+      const probe = dependencies.transport
+        ? await dependencies.transport.exec('test', ['-d', pair.mainworks], { allowFailure: true })
+        : await capture('ssh', [to, `test -d ${shellQuote(pair.mainworks)}`]);
+      targetConfigHome = probe.code === 0 ? pair.mainworks : pair.legacy;
+    }
+  }
+  const targetDirectory = join(targetConfigHome, installId);
+  const otherConfigHome = pair ? (targetConfigHome === pair.mainworks ? pair.legacy : pair.mainworks) : null;
+  const otherDirectory = otherConfigHome ? join(otherConfigHome, installId) : null;
+  const mapPath = (path: string) =>
+    path === directory ? targetDirectory
+      : path.startsWith(`${directory}/`) ? join(targetDirectory, relative(directory, path))
+      : path;
   const postgres = join(directory, 'postgres'), local = existsSync(postgres);
+  const existingRecord = await readInstallRecord(directory).catch(() => null);
+  const serverImage = local ? null : (composeServerImage(join(directory, 'compose', 'compose.yaml')) ?? existingRecord?.deployment?.image ?? `mainworks-local:${installId}`);
+  const serverImageSource = (() => {
+    for (const candidate of [
+      join(directory, 'deploy', 'build', '.graphyard', 'cli-published'),
+      join(directory, 'deploy', 'build'),
+      root,
+      dirname(dirname(config.cliPath)),
+    ]) {
+      if (existsSync(join(candidate, 'Dockerfile'))) return mapPath(candidate);
+    }
+    return root;
+  })();
   const volume = `graphyard-${installId}_graphyard-data`, volumeArchive = join(directory, 'graphyard-data.tar');
   const database = local ? { kind: 'directory' as const, path: postgres } : { kind: 'volume' as const, volume, archive: volumeArchive };
   // The coordinator token's directory also holds the operator tokens beside it and the loop's
@@ -202,7 +246,12 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const skipped = specials.length ? `Left behind ${specials.length} socket, FIFO or device file${specials.length === 1 ? '' : 's'}, which nothing can copy: ${specials.join(', ')}` : null;
   const start = [
     ...(options.into ? [trialImageStartCommand(root)] : []),
-    ...(local ? [] : [`docker volume create ${volume}`, `docker run --rm -v ${volume}:/data -v ${directory}:/in postgres:17-alpine tar -C /data -xf /in/graphyard-data.tar`, `docker compose --project-directory ${join(directory, 'compose')} up -d`]),
+    ...(local ? [] : [
+      `docker volume create ${volume}`,
+      `docker run --rm -v ${volume}:/data -v ${shellQuote(targetDirectory)}:/in postgres:17-alpine tar -C /data -xf /in/graphyard-data.tar`,
+      `docker image inspect ${shellQuote(serverImage!)} >/dev/null 2>&1 || docker build --tag ${shellQuote(serverImage!)} ${shellQuote(serverImageSource)}`,
+      `docker compose --project-directory ${shellQuote(join(targetDirectory, 'compose'))} up -d`,
+    ]),
     ...(unitNames.length ? ['systemctl --user daemon-reload', `systemctl --user enable --now ${unitNames.join(' ')}`] : []),
     `cd ${root} && mainworks master status`,
   ];
@@ -218,15 +267,30 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const each = (commands: string[][]) => (async () => { for (const [program, ...args] of commands) await exec(program!, args).catch(() => {}); })();
   const stopping = dependencies.stop ?? each, starting = dependencies.start ?? each;
   /** Copies one path to the target: rsync over SSH for a real move, in process for a stand-in directory — no rsync to spawn, so the move runs anywhere (the trial image ships none). */
-  const copy = (path: string, extra: { exclude?: string[]; mode?: number; contents?: boolean } = {}) => {
-    const exclude = extra.exclude ?? [];
-    if (!options.into) return exec('rsync', ['-a', '--no-D', '--mkpath', ...exclude.flatMap(entry => ['--exclude', `/${entry}`]), ...(extra.mode !== undefined ? [`--chmod=F${extra.mode.toString(8)}`] : []), extra.contents ? `${path}/` : path, `${to}:${path}`]);
-    const targetPath = join(resolve(options.into), path);
+  const copy = (path: string, extra: { dest?: string; exclude?: string[]; mode?: number; contents?: boolean } = {}) => {
+    const exclude = extra.exclude ?? [], dest = extra.dest ?? path;
+    if (!options.into) return exec('rsync', ['-a', '--no-D', '--mkpath', ...exclude.flatMap(entry => ['--exclude', `/${entry}`]), ...(extra.mode !== undefined ? [`--chmod=F${extra.mode.toString(8)}`] : []), extra.contents ? `${path}/` : path, `${to}:${dest}`]);
+    const targetPath = join(resolve(options.into), dest);
     return (async () => {
       await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 });
       await cp(path, targetPath, { recursive: true, verbatimSymlinks: true, filter: async (candidate: string) => !exclude.some(entry => candidate === join(path, entry)) && !special(await lstat(candidate)) });
       if (extra.mode !== undefined) await chmod(targetPath, extra.mode);
     })();
+  };
+  const writeTargetText = async (destPath: string, content: string, mode = 0o600) => {
+    if (options.into) {
+      const full = destination(destPath);
+      await mkdir(dirname(full), { recursive: true, mode: 0o700 });
+      await writeFile(full, content, { mode });
+      await chmod(full, mode);
+    } else {
+      const scratch = await mkdtemp(join(tmpdir(), 'mainworks-move-'));
+      try {
+        const staged = join(scratch, basename(destPath));
+        await writeFile(staged, content, { mode });
+        await exec('rsync', ['-a', '--mkpath', `--chmod=F${mode.toString(8)}`, staged, `${to}:${destPath}`]);
+      } finally { await rm(scratch, { recursive: true, force: true }); }
+    }
   };
   // The loop stops first and the control plane last: the accounts are re-pointed through the
   // control plane once every file is on the target, and only then is the database stopped and copied.
@@ -234,9 +298,41 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const stopNow = async (commands: string[][]) => { if (!commands.length) return; stopped.add(commands); await stopping(commands); };
   try {
     await stopNow(loopStop);
-    for (const path of directories) await copy(path, { contents: true, exclude: path === root ? rootSkipped : path === directory ? databaseFiles : [] });
-    for (const file of unitFiles) await copy(file);
-    for (const file of credentials) await copy(file, { mode: 0o600 });
+    for (const path of directories) await copy(path, { dest: mapPath(path), contents: true, exclude: path === root ? rootSkipped : path === directory ? databaseFiles : [] });
+    for (const file of unitFiles) {
+      if (targetDirectory !== directory) await writeTargetText(file, (await readFile(file, 'utf8')).replaceAll(directory, targetDirectory), 0o644);
+      else await copy(file);
+    }
+    for (const file of credentials) await copy(file, { dest: mapPath(file), mode: 0o600 });
+    // Leave a relative symlink under the alternate config folder name so paths under either name resolve.
+    if (otherDirectory) {
+      const linkTarget = join('..', basename(targetConfigHome), installId);
+      if (options.into) {
+        const linkPath = destination(otherDirectory);
+        await mkdir(dirname(linkPath), { recursive: true, mode: 0o700 });
+        await rm(linkPath, { recursive: true, force: true });
+        await symlink(linkTarget, linkPath);
+      } else {
+        await exec('ssh', [to, `mkdir -p ${shellQuote(dirname(otherDirectory))} && ln -sfn ${shellQuote(linkTarget)} ${shellQuote(otherDirectory)}`]);
+      }
+    }
+    // Register the install on the target when no install.json existed on the source, so the deploy unit finds its record.
+    if (!existingRecord) {
+      const now = new Date().toISOString();
+      const port = (() => { try { return Number(new URL(config.url).port) || null; } catch { return null; } })();
+      const record = installRecordSchema.parse({
+        version: 1,
+        installId,
+        repository: config.repository,
+        provider: local ? 'local' : 'compose',
+        baseBranch: config.baseBranch,
+        url: config.url,
+        deployment: { local, port, image: serverImage },
+        createdAt: now,
+        updatedAt: now,
+      });
+      await writeTargetText(join(targetDirectory, 'install.json'), `${JSON.stringify(record, null, 2)}\n`, 0o600);
+    }
     // hostId names the target in both files the target's CLI and loop read.
     for (const file of [masterFile, connectionFile].filter(existsSync)) {
       const rewritten = { ...JSON.parse(await readFile(file, 'utf8')), hostId: to };
@@ -254,10 +350,10 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     if (!options.into) await provisionTrialImage({ transport: dependencies.transport ?? targetTransport(to, exec), sourceRoot: root }, published);
     for (const name of accounts) { await registryCommand(config, ['account', 'set', name, '--host', to, '--reason', reason], api); repointed.push(name); }
     await stopNow(planeStop);
-    if (local) await copy(postgres, { contents: true });
+    if (local) await copy(postgres, { dest: join(targetDirectory, 'postgres'), contents: true });
     else {
       await exec('docker', ['run', '--rm', '-v', `${volume}:/data`, '-v', `${directory}:/out`, 'postgres:17-alpine', 'tar', '-C', '/data', '-cf', '/out/graphyard-data.tar', '.']);
-      await copy(volumeArchive);
+      await copy(volumeArchive, { dest: join(targetDirectory, basename(volumeArchive)) });
     }
     if (options.into) await writeFile(join(resolve(options.into), 'start.sh'), `#!/bin/sh\nset -e\n${start.join('\n')}\n`, { mode: 0o700 });
   } catch (error) {
