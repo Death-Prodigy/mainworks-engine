@@ -107,8 +107,8 @@
     },
     {
       "kind": "command",
-      "name": "Build the commit- and lockfile-keyed warm image, verify warm CLI startup under 0.6 CPU-seconds and head source rebuild on a remote host",
-      "run": "node --import tsx tests/helpers/run-tests.ts tests/warm-image-serves-the-head.test.ts",
+      "name": "Build the commit- and lockfile-keyed warm image as uid 1000, verify warm CLI startup under 0.6 CPU-seconds and head source rebuild on a remote host",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/warm-image-builds-as-trial-user.test.ts tests/warm-image-serves-the-head.test.ts",
       "timeoutSeconds": 300
     },
     {

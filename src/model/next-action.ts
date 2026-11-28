@@ -64,6 +64,16 @@ const dispatchInputs = (work: Work): NextActionInputs => ({ kind: 'dispatch', ta
 const resyncInputs = (work: Work): NextActionInputs => ({ kind: 'resync', pr: work.candidate?.pr ?? work.submission?.pr ?? null, sha: work.candidate?.sha ?? null, baseSha: work.candidate?.baseSha ?? null, baseTip: work.observation?.baseTip ?? null, observedAt: work.observation?.at ?? null });
 type Computed = Pick<ActionAccount, 'gate' | 'refusal' | 'action' | 'wait' | 'defect'>;
 
+/**
+ * GY-4134: one line stating that a held item stays held, with its hold reason and the exact
+ * command that releases it, so unblock output, status and next action never read as lost.
+ */
+export function holdNotice(work: Pick<Work, 'key' | 'hold' | 'holdReason' | 'heldBy'> | null | undefined): string | null {
+  if (!work?.hold) return null;
+  const reason = (work.holdReason ?? 'held').replace(/\s+/g, ' ').trim() || 'held';
+  return `${work.key} stays held${work.heldBy ? ` by ${work.heldBy}` : ''}: ${reason} — release it with: mainworks master release ${work.key} REASON`;
+}
+
 export function computeAccount(work: Work, all: Work[], now: Date): Computed {
   const key = work.key, id = work.id;
   const make = (kind: NextActionKind, reason: string, inputs: NextActionInputs, binding: string, gate: string | null = null, refusal: string | null = null): Computed =>
@@ -90,8 +100,8 @@ export function computeAccount(work: Work, all: Work[], now: Date): Computed {
   // Done = merged (GY-1981): a delivery owes nothing more, whatever its smoke policy or deployment record.
   if (work.stage === 'done') return waits({ kind: 'settled', on: null, detail: `${key} is delivered; its gates are history and no gate refuses it` });
 
-  // GY-3298: a held item is out of dispatch and retries; a live worker keeps its lease, and release resumes it.
-  if (work.hold) return waits({ kind: 'human', on: work.heldBy ?? 'operator', detail: `${key} is held by ${work.heldBy ?? 'the operator'}: ${work.holdReason ?? 'held'}; release resumes dispatch` }, 'ready', 'Held');
+  // GY-3298 / GY-4134: a held item is out of dispatch and retries; a live worker keeps its lease, and release resumes it.
+  if (work.hold) return waits({ kind: 'human', on: work.heldBy ?? 'operator', detail: holdNotice(work)! }, 'ready', 'Held');
 
   const liveLease = !!work.lease && Date.parse(work.lease.expiresAt) > now.getTime();
   // An assignment whose lease has lapsed without a submission is held by a session that cannot

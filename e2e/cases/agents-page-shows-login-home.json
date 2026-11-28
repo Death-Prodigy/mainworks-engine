@@ -1,0 +1,22 @@
+{
+  "id": "agents-page-shows-login-home",
+  "title": "Settings → Agents shows each account once with its login home, factories, runtime placement and Connect at login home",
+  "description": "At 1280 px and 390 px, Settings → Agents shows the login home and its linked factories once, shows each account once (naming a differing login host only when it differs), lists pi, muse and agy with where they can run (not on build machines today), directs Connect account to the login home, and shows an unreachable login home with one plain next step and no false not logged in.",
+  "tags": ["ui", "api", "fleet"],
+  "target": "any",
+  "required": false,
+  "steps": [
+    {
+      "kind": "command",
+      "name": "agents page shows login home, derived factories, runtime placement, and connect at login home (API + SSR)",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/agents-page-shows-login-home.test.ts",
+      "timeoutSeconds": 120
+    },
+    {
+      "kind": "command",
+      "name": "agents page shows login home, derived factories, runtime placement, and connect at login home in browser at 1280 and 390 px",
+      "run": "npm run test:browser -- browser-tests/agents-page-shows-login-home.spec.ts",
+      "timeoutSeconds": 180
+    }
+  ]
+}

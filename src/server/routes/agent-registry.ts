@@ -85,7 +85,7 @@ const sealedSchema = z.object({
   ciphertext: z.string().regex(base64, 'The ciphertext is base64').min(16).max(4096),
 }).strict();
 const connectSubmitSchema = z.object({
-  host: z.string().trim().min(1).max(200).refine(value => !/[\u0000-\u001f\u007f]/.test(value), 'A host id cannot contain control characters'),
+  host: z.string().trim().min(1).max(200).refine(value => !/[\u0000-\u001f\u007f]/.test(value), 'A host id cannot contain control characters').optional(),
   provider: z.string().trim().min(1).max(100),
   sealed: sealedSchema.optional(),
   reason: z.string().trim().min(1).max(500).refine(value => !/[\u0000-\u001f\u007f]/.test(value), 'Control characters are not allowed'),
@@ -234,15 +234,17 @@ function connectAccountRoutes(): import('../routes.js').Route[] {
       // in the clear is refused before it is stored.
       demand(provider.kind !== 'api-key' || !!data.sealed, `${provider.label} takes a pasted key, sealed to the host's public key in the browser`, 400);
       demand(provider.kind !== 'subscription' || !data.sealed, `${provider.label} logs in through ${provider.login ? provider.login.command : 'its own login'}; it takes no key`, 400);
-      demand(!looksLikeSecret(data.reason) && !looksLikeSecret(data.host), 'That looks like a credential. Paste it into the connect form so the browser seals it to the host.', 400);
+      demand(!looksLikeSecret(data.reason) && (!data.host || !looksLikeSecret(data.host)), 'That looks like a credential. Paste it into the connect form so the browser seals it to the host.', 400);
       const id = randomUUID();
       return connectWrite(services, async (db, now) => {
+        const targetHost = data.host ?? (await readRegistry(db)).loginHome?.host ?? null;
+        demand(targetHost, 'Name the agent host (or set a login home first)', 400);
         const open = foldConnectEvents((await readConnectEvents(db)).rows).filter(entry => openState(entry.state));
         demand(open.length < 20, 'There are already 20 connect requests under way; cancel one or wait for it to finish', 409);
-        demand(open.every(entry => entry.provider !== provider.id || entry.host !== data.host), `A ${provider.label} connect on ${data.host} is already under way`, 409);
+        demand(open.every(entry => entry.provider !== provider.id || entry.host !== targetHost), `A ${provider.label} connect on ${targetHost} is already under way`, 409);
         const at = now.toISOString();
-        await db.query('INSERT INTO events(work_id,actor,kind,payload) VALUES(NULL,$1,$2,$3)', [actor.id, `${connectEventPrefix}request`, JSON.stringify({ connect: { id, at, host: data.host, provider: provider.id, reason: data.reason, ...(data.sealed ? { sealed: data.sealed } : {}) } })]);
-        return { id, at, host: data.host, provider: provider.id, state: 'pending' as const };
+        await db.query('INSERT INTO events(work_id,actor,kind,payload) VALUES(NULL,$1,$2,$3)', [actor.id, `${connectEventPrefix}request`, JSON.stringify({ connect: { id, at, host: targetHost, provider: provider.id, reason: data.reason, ...(data.sealed ? { sealed: data.sealed } : {}) } })]);
+        return { id, at, host: targetHost, provider: provider.id, state: 'pending' as const };
       });
     } },
   { method: 'POST', path: /^\/api\/agent-registry\/connect\/([0-9a-f-]{36})\/(claim|progress|result|cancel|answer)$/, async handle(context, [id, action]) {

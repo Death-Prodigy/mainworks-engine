@@ -9,6 +9,7 @@ import { humanRequestBlocker } from './human-request.js';
 // beside the blocker's own plain sentences — the one blocker concern readers import.
 ;
 import { deliveryOutcome, shortShas } from './format.js';
+import { holdNotice } from './next-action.js';
 import { isFilingRefusal } from './user-facing.js';
 
 /**
@@ -212,6 +213,7 @@ export function plainStatus(work: Work, now: number): PlainStatus {
   const ready = work.gates.find(g => g.name === 'ready');
   const blocker = work.blocker ?? null;
   if (blocker) { const summary = blockerSummary(blocker, now, work).sentence; return make(`Stuck: ${summary}`, 'stuck', summary, who.active ? who.name : null); }
+  if (work.hold) { const notice = holdNotice(work)!; return make(notice, 'waiting', notice, who.active ? who.name : null); }
   // A step that keeps failing for the same reason is a stall, not a retry, and it outranks the
   // gate it was going to clear: the gate's own sentence would say the item is waiting for a
   // review or a builder, when in truth something is asking for one every minute and being
