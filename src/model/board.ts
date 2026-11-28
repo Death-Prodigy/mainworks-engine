@@ -193,6 +193,7 @@ export function nextCommand(work: Work, group: Group | null, actor: ActorRole, h
   if (actor === 'reviewer') return `mainworks master review ${key}`;
   if (group === 'backlog') return actor === 'master' ? `mainworks master release ${key}` : null;
   if (work.blocker) return `mainworks master unblock ${key} REASON`;
+  if (work.hold) return `mainworks master release ${key} REASON`;
   return null;
 }
 

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { demand } from '../../model.js';
-import { once } from '../../store/mutations.js';
+import { workIdByRef } from '../../store/locked-read.js';
+import { once, record } from '../../store/mutations.js';
 import { mintCaretakerIdentity } from '../auth.js';
 import { Next, defineRoutes, parseJson } from '../routes.js';
 
@@ -35,8 +36,20 @@ export async function newestCaretakerReport(db: { query: (text: string, values?:
 
 // Each line says what kind it is: checked, fixed, filed or needs the owner.
 const report = z.object({ lines: z.array(z.string().trim().max(300).regex(/^(checked|fixed|filed|needs the owner):\s*\S/i, 'Start each line with checked:, fixed:, filed: or needs the owner:')).min(1).max(12) }).strict();
+const dispatchRefusal = z.object({ work: z.string().trim().min(1).max(200), profile: z.string().trim().min(1).max(200), reason: z.string().trim().min(1).max(1000) }).strict();
 export const caretakerRoutes = defineRoutes('caretaker', [
   { method: 'POST', path: '/api/caretaker-identity', handle: async ({ services, actor }) => mintCaretakerIdentity(services, actor) },
+  { method: 'POST', path: '/api/caretaker/dispatch-refusal', async handle(context) {
+    const { actor, services } = context;
+    demand(actor.role === 'coordinator' || actor.role === 'admin', 'Only the coordinator records a caretaker dispatch refusal', 403);
+    const { work: target, profile, reason } = dispatchRefusal.parse(await parseJson(context, 4096));
+    return services.engine.store.transaction(db => once(db, actor, context.idempotencyKey(), { command: 'caretaker.dispatch.refused', target, profile, reason }, async () => {
+      const row = (await db.query(`SELECT id, key FROM work_index WHERE id = ${workIdByRef('$1')}`, [target])).rows[0] as { id: string; key: string } | undefined;
+      demand(row, `Unknown work item ${target}`, 404);
+      await record(db, { id: row.id }, actor.id, 'caretaker.dispatch.refused', { details: { profile, reason } });
+      return { recorded: true, work: row.id, key: row.key, profile, reason };
+    }));
+  } },
   { method: 'POST', path: '/api/caretaker/reports', async handle(context) {
     const { actor, services } = context;
     demand(actor.role === 'caretaker' || actor.role === 'admin', 'Only the caretaker saves a caretaker report', 403);

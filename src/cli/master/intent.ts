@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { agentToken, intentInput, autonomySubcommands, runAutonomyCommand } from '../../master/autonomy.js';
 import { remainingBlockerNotice } from '../../master/unblock.js';
+import { holdNotice } from '../../model/next-action.js';
 import { listHerdrAgents } from '../../master/herdr.js';
 import { promoteToAutonomy, assertPromotionRoute } from '../../master/promotion.js';
 import { readDaemonState } from '../../daemon/state.js';
@@ -57,6 +58,10 @@ export async function intentCommand(session: MasterSession): Promise<unknown> {
     if (id === 'release') {
       const notice = remainingBlockerNotice(result as Work);
       if (notice) console.log(notice);
+    }
+    if (id === 'unblock') {
+      const notice = holdNotice(result as Work);
+      if (notice) console.log(`Note: ${notice}`);
     }
     return;
   }

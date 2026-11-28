@@ -24,22 +24,63 @@ const bearerMatches = (header: string | undefined, expected: string) => {
   return actual.length === want.length && timingSafeEqual(actual, want);
 };
 
+export type CaretakerDispatchResult =
+  | { dispatched: true; key: string; profile: string; detail: string }
+  | { dispatched: false; key: string; profile: string; refused: string; recorded: boolean };
+
 /**
- * GY-3783: loopback probe server for one caretaker run. The confined caretaker calls
- * `caretaker registry account probe NAME`; the loop runs the registry's live probe outside the
- * sandbox with the account's own login and returns only the outcome and provider sentence.
+ * GY-4134: run one caretaker dispatch request under the loop's own identity. Either starts an
+ * attempt or records the refusal on the item (when the item exists) and returns the reason.
+ */
+export async function executeCaretakerDispatch(
+  root: string,
+  config: MasterConfig,
+  request: { key: string; profile: string },
+  dispatch: typeof dispatchWork = dispatchWork,
+): Promise<CaretakerDispatchResult> {
+  let workId: string | null = null;
+  let key = request.key;
+  try {
+    const snapshot = await fleetRequest(config, 'work-snapshot');
+    const work = snapshot.work.find((item: any) => item.id === request.key || item.key === request.key);
+    if (!work) throw new Error(`unknown item ${request.key}`);
+    workId = work.id;
+    key = work.key;
+    const profile = config.workers.find(item => item.name === request.profile);
+    if (!profile) {
+      const available = config.workers.map(item => item.name).join(', ');
+      throw new Error(`unknown worker profile ${request.profile}${available ? ` (available: ${available})` : ' (no worker profiles configured)'}`);
+    }
+    await dispatch(root, work, profile, { allWork: snapshot.work, observedAt: snapshot.now });
+    return { dispatched: true, key, profile: profile.name, detail: `Dispatched ${key} to ${profile.name}` };
+  } catch (error) {
+    const refused = failureText(error);
+    let recorded = false;
+    if (workId) {
+      recorded = await fleetRequest(config, 'caretaker/dispatch-refusal', { body: { work: workId, profile: request.profile, reason: refused } })
+        .then(() => true, () => false);
+    }
+    return { dispatched: false, key, profile: request.profile, refused, recorded };
+  }
+}
+
+/**
+ * GY-3783 / GY-4134: loopback server for one caretaker run. The confined caretaker calls
+ * `caretaker registry account probe NAME` or `caretaker dispatch GY-N PROFILE`; the loop runs the
+ * host-side action outside the sandbox and returns the outcome or refusal immediately.
  */
 async function startCaretakerProbeServer(
-  config: Pick<MasterConfig, 'url' | 'credentialFile' | 'hostId'>,
+  root: string,
+  config: MasterConfig,
   token: string,
-  deps: { smoke?: (account: FleetLaunchAccount) => Promise<SmokeResult> } = {},
+  deps: { smoke?: (account: FleetLaunchAccount) => Promise<SmokeResult>; dispatch?: typeof dispatchWork } = {},
 ): Promise<{ url: string; close: () => Promise<void> }> {
   const srv = createServer(async (req, res) => {
     const send = (status: number, body: unknown) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    if (req.method !== 'POST' || req.url !== '/probe') return send(404, { error: 'Not found' });
+    if (req.method !== 'POST' || (req.url !== '/probe' && req.url !== '/dispatch')) return send(404, { error: 'Not found' });
     if (!bearerMatches(req.headers.authorization, token)) return send(401, { error: 'Unauthorized' });
     try {
       const chunks: Buffer[] = [];
@@ -50,6 +91,15 @@ async function startCaretakerProbeServer(
         chunks.push(chunk as Buffer);
       }
       const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (req.url === '/dispatch') {
+        const key = typeof parsed?.key === 'string' ? parsed.key.trim() : '';
+        const profile = typeof parsed?.profile === 'string' ? parsed.profile.trim() : '';
+        if (!key || !profile) return send(400, { error: 'key and profile are required' });
+        const result = await executeCaretakerDispatch(root, config, { key, profile }, deps.dispatch);
+        return result.dispatched
+          ? send(200, result)
+          : send(409, { ...result, error: result.refused });
+      }
       const name = typeof parsed?.account === 'string' ? parsed.account.trim() : '';
       if (!name) return send(400, { error: 'account name is required' });
       const registry: AgentRegistry = await fleetRequest(config, 'agent-registry/document');
@@ -88,7 +138,7 @@ export function caretakerInboxDirectory(config: Pick<MasterConfig, 'credentialFi
 export async function runCaretaker(
   root: string,
   config: MasterConfig,
-  deps: { headless?: HeadlessExec; coordinatorRoot?: string; smoke?: (account: FleetLaunchAccount) => Promise<SmokeResult> } = {},
+  deps: { headless?: HeadlessExec; coordinatorRoot?: string; smoke?: (account: FleetLaunchAccount) => Promise<SmokeResult>; dispatch?: typeof dispatchWork } = {},
 ): Promise<CaretakerOutcome> {
   let selected: Awaited<ReturnType<typeof selectAccount>>;
   try { selected = await selectAccount(config, 'caretaker', { name: 'caretaker', principal: 'caretaker' }); }
@@ -102,7 +152,7 @@ export async function runCaretaker(
     await mkdir(inbox, { recursive: true, mode: 0o700 });
     await writeFile(tokenFile, `${token}\n`, { mode: 0o600 });
     await rm(requestsFile, { force: true });
-    const probeServer = await startCaretakerProbeServer(config, token, { smoke: deps.smoke });
+    const probeServer = await startCaretakerProbeServer(root, config, token, { smoke: deps.smoke, dispatch: deps.dispatch });
     try {
       const launch = accountLaunch({ kind: selected.account?.kind, approvals: 'auto', agentArgs: [], environment: {} }, selected.account, { headless: true, repositoryRoot: root });
       // Its directory is the one path it may write: its token, and the requests the loop serves after it.
@@ -121,7 +171,7 @@ export async function runCaretaker(
     }
   });
   await selected.release?.('the caretaker run ended').catch(() => false);
-  const served = await serveCaretakerRequests(root, config, requestsFile);
+  const served = await serveCaretakerRequests(root, config, requestsFile, deps.dispatch);
   const report = await fleetRequest(config, 'caretaker/reports').then(body => body.report as { at: string; lines: string[] } | null, () => null)
     .then(report => report && report.at >= startedAt ? report : null);
   return { result: served + (ended.ok && report ? `Reported ${report.lines.length} line${report.lines.length === 1 ? '' : 's'}: ${report.lines[0]}` : `Ended without a report${ended.ok ? '' : `: ${ended.output.trim().split('\n').at(-1) ?? 'the run failed'}`}`) };
@@ -143,11 +193,8 @@ export async function serveCaretakerRequests(root: string, config: MasterConfig,
         outcomes.push('Loop restart requested');
         continue;
       }
-      const snapshot = await fleetRequest(config, 'work-snapshot');
-      const work = snapshot.work.find((item: any) => item.id === request.key || item.key === request.key), profile = config.workers.find(item => item.name === request.profile);
-      if (!work || !profile) throw new Error(!work ? `unknown item ${request.key}` : `unknown worker profile ${request.profile}`);
-      await dispatch(root, work, profile, { allWork: snapshot.work, observedAt: snapshot.now });
-      outcomes.push(`Dispatched ${request.key}`);
+      const result = await executeCaretakerDispatch(root, config, request, dispatch);
+      outcomes.push(result.dispatched ? result.detail : `Dispatch ${result.key} refused: ${result.refused}`);
     } catch (error) { outcomes.push(`${request.command === 'restart' ? 'Restart' : `Dispatch ${request.key}`} failed: ${failureText(error)}`); }
   }
   return outcomes.map(line => `${line}. `).join('');
