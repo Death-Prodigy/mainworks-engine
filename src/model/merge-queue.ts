@@ -55,7 +55,12 @@ const createdAtOf = (item: Pick<Work, 'createdAt'>) => Date.parse(item.createdAt
 export const isHotfix = (item: Pick<Work, 'title'>) => /^hotfix:/i.test(item.title ?? '');
 /** A base-failure repair, titled `Base branch B fails CHECK test: T`: it unblocks every held head, so it goes first too. */
 export const isBaseRepair = (item: Pick<Work, 'title'>) => /^base branch \S+ fails .+ test: /i.test(item.title ?? '');
-const mergesFirst = (item: Pick<Work, 'title' | 'yardRepair'>) => isHotfix(item) || isBaseRepair(item) || !!item.yardRepair;
+/** GY-4159: an item whose criteria name `batch-gate-repaired` repairs the batch gate, so it trials ahead of ordinary work while the gate is red. */
+export const isGateRepair = (item: Pick<Work, 'criteria'>) =>
+  (item.criteria ?? []).some(criterion =>
+    criterion.proofs.some(proof => proof.includes('batch-gate-repaired'))
+    || /\bbatch-gate-repaired\b/i.test(criterion.text ?? ''));
+const mergesFirst = (item: Pick<Work, 'title' | 'yardRepair' | 'criteria'>) => isHotfix(item) || isBaseRepair(item) || isGateRepair(item) || !!item.yardRepair;
 /**
  * The trial-failure refusal the item's own record holds for its exact candidate head, or null: the
  * one fact that takes a head out of the queue (`mergeQueue`'s `trial failed` drop, GY-1524 AC-3)
