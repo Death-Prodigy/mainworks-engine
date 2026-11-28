@@ -248,6 +248,21 @@ test(`${proof} — host B dispatches local and build-machine sessions borrowing 
     assert.equal(remoteFlags.some(w => w.startsWith(hostBDir) || w.startsWith('/dev/shm/')), false, `AC-2: remote worker launch must not pass launching host disk or tmpfs paths: ${remoteFlags.join(' ')}`);
     assert.ok(remoteFlags.includes('--login-home-url'), 'remote worker launch passes --login-home-url');
     assert.ok(remoteFlags.includes('--login-home-dir'), 'remote worker launch passes --login-home-dir');
+    assert.ok(remoteFlags.includes('--conversation'), 'resumable build-machine sessions retain their conversation');
+
+    await ok('agent-registry/apply', operator, {
+      runtimes: [{ name: 'claude', launch: { kind: 'claude', args: [], headlessArgs: ['--print', '{request}'], environment: {}, homeVariable: 'CLAUDE_CONFIG_DIR', modelFlag: '--model', login: null, loginFile: '.credentials.json' } }],
+      reason: 'use a one-shot launch contract',
+    });
+    await dispatchWork(repo.root, work, workerProfile, {
+      probe: { cacheMs: 0 },
+      remoteHost: async () => 'gy-compute@builder-1',
+      prepare: async () => ({ epoch: 3, path: repo.root, branch: 'graphyard/gy-9901-3', base: baseHead }),
+      release: async () => {},
+      headless: async (_command, args) => { capturedRemoteArgs = args; return 'done'; },
+    });
+    assert.ok(capturedRemoteArgs.includes('--login-home-url'), 'one-shot build-machine sessions still borrow logins');
+    assert.equal(capturedRemoteArgs.includes('--conversation'), false, 'a remote contract with no continue form must not retain transcripts');
 
     // Exercise the login-home client handover (same protocol remote build sessions use) refreshing v2 -> v3.
     const lhClient = createLoginHomeClient({ url: loginHomeSrv.url, host: 'host-a', token: loginHomeToken });
