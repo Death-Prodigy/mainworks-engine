@@ -551,9 +551,12 @@ async function closeStep(cycle: Cycle) {
   // GY-4128: the hourly job-leftovers reclaim (trial tree removal, Docker container/network/image
   // cleanup and buildx prune) and CLI release sweep (git worktree remove with a 300s bound) can
   // outlast the close step's timeout; each runs beside the cycle, one at a time.
+  let reclaimDone: Promise<void> | undefined;
   if (effects.reclaimJobLeftovers) {
     const cycleNumber = state.cycle;
-    cycle.launcher.submit('leftovers:job-reclaim', [], async sink => {
+    let settled!: () => void;
+    const pending = new Promise<void>(resolve => { settled = resolve; });
+    if (cycle.launcher.submit('leftovers:job-reclaim', [], async sink => {
       try {
         const swept = await effects.reclaimJobLeftovers!() ?? null;
         if (!swept) return;
@@ -564,7 +567,8 @@ async function closeStep(cycle: Cycle) {
         const skip = await noteReclaimSkip(state, 'job-leftovers:skipped', swept, cycle.now(), effects.persist);
         if (skip) sink.push(skip);
       } catch (error) { cycle.log(`[mainworks-master] the job leftovers reclaim failed: ${message(error)}`); }
-    });
+      finally { settled(); }
+    })) reclaimDone = pending;
   }
   if (effects.sweepCliReleases) {
     const cycleNumber = state.cycle;
@@ -582,7 +586,7 @@ async function closeStep(cycle: Cycle) {
   const restamped = await cycle.effects.repairCliStamp?.().catch(error => { cycle.log(`[mainworks-master] the CLI release stamp check failed: ${message(error)}`); return null; });
   if (restamped) await note(cycle, `cli-stamp:${restamped.commit}`, 'reclaim', null, 'done', `Restored the CLI release commit stamp ${restamped.file} to ${restamped.commit.slice(0, 12)}, the commit checked out in it (was ${restamped.was?.slice(0, 12) ?? 'missing'})`);
   // GY-3122: with ended worktrees and settled checkouts gone, the volumes are measured against the floor.
-  await diskHeadroomStep(cycle);
+  await diskHeadroomStep(reclaimDone ? { ...cycle, afterReclaim: reclaimDone } : cycle);
   // GY-3348: and the host's CPU is read, so the dispatch and merge-writer steps below hold new
   // launches while it is saturated — before anything of this cycle starts one.
   await cpuPressureStep(cycle);
