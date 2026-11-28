@@ -24,7 +24,7 @@ const coordinator: Principal = { id: 'master', role: 'coordinator' };
 const tokens = new Map([['operator', 'operator-' + 'r'.repeat(40)], ['master', 'master-' + 'r'.repeat(40)]]);
 
 test('integration:login-home-every-role-borrows — caretaker and planner on host B borrow host A login in memory', async () => {
-  const dir = await temporaryDirectory('login-home-roles');
+  const dir = await temporaryDirectory('login-home-roles', process.cwd());
   const hostAHome = join(dir, 'host-a-claude'), hostBRoot = join(dir, 'host-b'), worktree = join(dir, 'worktree');
   const store = await withDatabase('login-home-roles');
   let closePlane: (() => Promise<void>) | undefined;
@@ -82,11 +82,17 @@ test('integration:login-home-every-role-borrows — caretaker and planner on hos
     const fakeBin = join(dir, 'bin'), seen = join(dir, 'homes.jsonl');
     await mkdir(fakeBin);
     await writeFile(join(fakeBin, 'claude'), `#!/usr/bin/env node
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 const home = process.env.CLAUDE_CONFIG_DIR;
 if (!home?.startsWith('/dev/shm/')) throw new Error('login was not borrowed in memory');
-if (JSON.parse(readFileSync(join(home, '.credentials.json'), 'utf8')).claudeAiOauth.accessToken !== 'access-v1') throw new Error('missing borrowed login');
+const credentials = JSON.parse(readFileSync(join(home, '.credentials.json'), 'utf8'));
+if (!credentials.claudeAiOauth.accessToken.startsWith('access-v1')) throw new Error('missing borrowed login');
+if (existsSync(join(home, 'projects'))) throw new Error('one-shot session restored prior transcripts');
+mkdirSync(join(home, 'projects', 'work'), { recursive: true });
+writeFileSync(join(home, 'projects', 'work', 'conversation.jsonl'), 'one-shot transcript');
+credentials.claudeAiOauth.accessToken += '-refreshed';
+writeFileSync(join(home, '.credentials.json'), JSON.stringify(credentials));
 appendFileSync(${JSON.stringify(seen)}, JSON.stringify(home) + '\\n');
 console.log('[]');
 `, { mode: 0o755 });
@@ -94,23 +100,32 @@ console.log('[]');
       credentialFile: masterTokenFile, cliPath: resolve('bin/graphyard.mjs'), repository: 'owner/project',
       baseBranch: 'main', masterAgentName: 'master-b', workers: [], loginHome: { tokenFile: loginHomeTokenFile } });
     let calls = 0;
+    let executionError: unknown;
     const headless: HeadlessExec = async (command, args, options) => {
-      assert.ok(args.includes('login-home'), 'every role carries the login-home wrapper');
-      const { stdout } = await promisify(execFile)(command, args, { cwd: options.cwd,
+      try {
+        assert.ok(args.includes('login-home'), 'every role carries the login-home wrapper');
+        assert.equal(args.includes('--conversation'), false, 'one-shot roles must not persist conversations');
+        const { stdout } = await promisify(execFile)(command, args.map(arg => arg === 'claude' ? join(fakeBin, 'claude') : arg), { cwd: options.cwd,
         env: { ...options.env, PATH: `${fakeBin}:${process.env.PATH}` } });
-      calls++;
-      return stdout;
+        calls++;
+        return stdout;
+      } catch (error) { executionError = error; throw error; }
     };
-    await runCaretaker(hostBRoot, config, { headless });
-    assert.equal(calls, 1, 'caretaker ran with the borrowed login');
-    await runPlanner(hostBRoot, config, { brief: 'Build useful things', openTitles: [] }, {
-      headless, flow: async () => null, workSnapshot: async () => ({ work: [] }), createWork: async () => null,
-    });
-    assert.equal(calls, 2, 'planner ran with the borrowed login');
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await runCaretaker(hostBRoot, config, { headless });
+      if (executionError) throw executionError;
+      assert.equal(calls, cycle * 2 + 1, 'caretaker ran with the borrowed login');
+      await runPlanner(hostBRoot, config, { brief: 'Build useful things', openTitles: [] }, {
+        headless, flow: async () => null, workSnapshot: async () => ({ work: [] }), createWork: async () => null,
+      });
+      if (executionError) throw executionError;
+      assert.equal(calls, cycle * 2 + 2, 'planner ran with the borrowed login');
+    }
     const homes: string[] = (await readFile(seen, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-    assert.equal(homes.length, 2);
+    assert.equal(homes.length, 4);
     for (const home of homes) assert.equal(existsSync(home), false, 'session removes its borrowed home');
-    assert.equal(await readFile(credPath, 'utf8'), v1Body);
+    assert.equal(JSON.parse(await readFile(credPath, 'utf8')).claudeAiOauth.accessToken, 'access-v1' + '-refreshed'.repeat(4));
+    assert.equal(existsSync(join(hostAHome, '.mainworks-conversations')), false, 'one-shot transcripts are not stored on the login home');
     assert.equal(existsSync(join(hostBRoot, '.credentials.json')), false);
   } finally {
     await closeLoginHome?.();
