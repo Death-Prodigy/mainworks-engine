@@ -49,7 +49,26 @@ export async function registryCommand(master: Pick<MasterConfig, 'hostId'> & Par
     if (action !== 'end' || !positionals[0] || !values.reason) throw new Error('Use master registry session end SESSION_ID --reason REASON');
     return api.write(`agent-registry/sessions/${encodeURIComponent(positionals[0])}/end`, { reason: values.reason });
   }
-  if (!['runtime', 'model', 'account', 'role'].includes(collection) || !action) throw new Error('Use master registry [propose|history|runtime|model|account|role|session …]; master guide lists every form');
+  // GY-4086: name or clear the one machine that holds agent logins for linked factories.
+  if (collection === 'login-home') {
+    if (!action) {
+      const current: AgentRegistry = await api.read('agent-registry/document');
+      return { loginHome: current.loginHome ?? null };
+    }
+    if (action === 'clear') {
+      const { values } = parseArgs({ args: rest, options: { reason: { type: 'string' } }, allowPositionals: false });
+      if (!values.reason) throw new Error('Use master registry login-home clear --reason REASON');
+      return api.write('agent-registry/login-home', { host: null, reason: values.reason });
+    }
+    if (action === 'set') {
+      const { values, positionals } = parseArgs({ args: rest, options: { target: { type: 'string' }, reason: { type: 'string' } }, allowPositionals: true });
+      const [host] = positionals;
+      if (!host || !values.reason) throw new Error('Use master registry login-home set HOST [--target URL] --reason REASON');
+      return api.write('agent-registry/login-home', { host, target: values.target ?? null, reason: values.reason });
+    }
+    throw new Error('Use master registry login-home [set HOST [--target URL] --reason REASON | clear --reason REASON]');
+  }
+  if (!['runtime', 'model', 'account', 'role'].includes(collection) || !action) throw new Error('Use master registry [propose|history|login-home|runtime|model|account|role|session …]; master guide lists every form');
   const plural = `${collection}s`;
   if (action === 'remove') {
     const { values, positionals } = parseArgs({ args: rest, options: { reason: { type: 'string' } }, allowPositionals: true });

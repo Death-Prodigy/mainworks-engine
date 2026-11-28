@@ -74,6 +74,33 @@ async function open(page: Page, width: number, options?: { request?: boolean }) 
 const noSideScroll = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 const rowKeys = (page: Page, scope = page.locator('main')) => scope.locator('[data-row]').evaluateAll(rows => rows.map(row => row.getAttribute('data-row')));
 
+test('e2e:work-list — sign-in reads the board while the work snapshot is still arriving', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  const now = Date.now(), work = tasks(now);
+  let releaseSnapshot!: () => void;
+  const snapshotHeld = new Promise<void>(resolve => { releaseSnapshot = resolve; });
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, repository: 'fixture/repository', jobs: [] } });
+    if (path.endsWith('/work-snapshot')) {
+      await snapshotHeld;
+      return route.fulfill({ json: { work, now: new Date(now).toISOString() } });
+    }
+    if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus(work as never, now, null) });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/?sign-in#work');
+  await page.getByLabel('Access token').fill('fixture');
+  const snapshot = page.waitForRequest('**/api/work-snapshot');
+  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await snapshot;
+  try {
+    await expect.poll(() => page.requests().then(requests => requests.some(request => request.url().endsWith('/api/board')))).toBe(true);
+  } finally { releaseSnapshot(); }
+  await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible();
+  await expect(page.locator('[data-goal="Six merges an hour"] [data-row]')).toHaveCount(3);
+});
+
 for (const width of [1280, 390]) {
   test(`e2e:work-list — at ${width}px: header, Needs you, goal groups, columns, filters with counts and search by PR`, async ({ page }) => {
     await open(page, width);

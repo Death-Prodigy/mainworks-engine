@@ -14,8 +14,9 @@ import { record, type DaemonAction, type DaemonState, type DiskKind, type DiskSa
 import { workerVerificationPrefix, workerVerificationRoot, workerVerificationTimeoutMs } from '../merge-writer/worker-verification.js';
 import { trialBuilder } from '../install/trial-image.js';
 import { whileNoHeavyJob } from '../master/verification-slots.js';
+import { imageLock, withHostLock } from '../host-lock.js';
 import { warmImagesInUse, warmInUseDirectory } from '../merge-writer/remote-shards.js';
-import { composeProjectPrefix, sweepComposePreviews } from '../compose-preview.js';
+import { composeProjectPrefix, pruneComposePreviewImages, sweepComposePreviews } from '../compose-preview.js';
 import { trialShareAllowance } from './cycle-merge-writer.js';
 import { defaultMergeWriterParallel } from '../master/merge-writer-settings.js';
 
@@ -193,7 +194,10 @@ const trialNetworkPrefix = `${composeProjectPrefix}trial-`;
  */
 export async function reclaimJobLeftovers(run: ChildRun, roots: ReclaimRoots = {}): Promise<Reclaimed> {
   const removed = await leftoversBesideImages(run, roots);
-  return withImageReclaim(removed, roots.slots, async () => [...await pruneWarmImages(run, roots.warmInUse), ...await pruneTrialBuildCache(run)]);
+  return withImageReclaim(removed, roots.slots, async () => {
+    await pruneComposePreviewImages({ docker: async (args, options) => String(await run('docker', args, options)) });
+    return [...await pruneWarmImages(run, roots.warmInUse), ...await pruneTrialBuildCache(run)];
+  });
 }
 
 /** What a reclaim removed, by name; `skipped` says why its image and build-cache part did not run. */
@@ -201,11 +205,11 @@ export type Reclaimed = string[] & { skipped?: string };
 export interface ReclaimRoots { temporary?: string[]; checkouts?: string[]; verification?: string[]; warmInUse?: string; /** The host heavy-job slots; absent, the joined budget's. */ slots?: string }
 
 /**
- * GY-4026: images and build cache are removed only while no heavy job (deploy build, merge trial,
- * batch gate, worker verification) holds a slot on this host, the reclaim holding one itself; else skipped.
+ * GY-4026/GY-4151: images and build cache are removed only while no heavy job (deploy build, merge trial,
+ * batch gate, worker verification) holds a slot on this host and under the host image lock, else skipped.
  */
 async function withImageReclaim(removed: string[], slots: string | undefined, images: () => Promise<string[]>): Promise<Reclaimed> {
-  const pass = await whileNoHeavyJob('image and build-cache reclaim', images, slots);
+  const pass = await whileNoHeavyJob('image and build-cache reclaim', () => withHostLock(imageLock, images, { holder: 'image and build-cache reclaim' }), slots);
   if ('ran' in pass) return [...removed, ...pass.ran];
   return Object.assign(removed, { skipped: `The image and build-cache reclaim skipped: ${pass.heldBy.join(', ')} ${pass.heldBy.length > 1 ? 'hold heavy-job slots' : 'holds a heavy-job slot'}; it runs when none is held` });
 }
@@ -230,7 +234,7 @@ async function leftoversBesideImages(run: ChildRun, roots: ReclaimRoots): Promis
       try { await docker(['rm', '--volumes', name]); removed.push(`container ${name}`); } catch { /* the next */ }
     }
   } catch { /* no Docker on this host: nothing of Mainworks's there to reclaim */ }
-  try { removed.push(...(await sweepComposePreviews({ docker: async (args, options) => String(await run('docker', args, options)) })).map(project => `compose project ${project}`)); } catch { /* the next sweep */ }
+  try { removed.push(...(await sweepComposePreviews({ docker: async (args, options) => String(await run('docker', args, options)), pruneImages: false })).map(project => `compose project ${project}`)); } catch { /* the next sweep */ }
   // GY-3316: a trial network no container uses any more — its trial ended without removing it — is removed, so leaks never spend Docker's address pools.
   try {
     const names = (await docker(['network', 'ls', '--filter', `name=${trialNetworkPrefix}`, '--format', '{{.Name}}'])).filter(name => name.startsWith(trialNetworkPrefix));
@@ -249,20 +253,22 @@ async function leftoversBesideImages(run: ChildRun, roots: ReclaimRoots): Promis
  * (never forced: Docker also keeps one a container uses). What was removed, by name.
  */
 export async function pruneWarmImages(run: ChildRun, inUseDirectory = warmInUseDirectory()): Promise<string[]> {
-  const inUse = await warmImagesInUse(inUseDirectory);
-  const docker = async (args: string[]) => String(await run('docker', args, { timeoutMs: 60_000 })).split('\n').map(line => line.trim()).filter(Boolean);
-  const removed: string[] = [];
-  try {
-    const digest = (await docker(['image', 'inspect', '--format', '{{.Id}}', trialImage()]).catch(() => []))[0]?.replace(/^sha256:/, '').slice(0, 12);
-    const images = (await docker(['images', 'graphyard-warm', '--format', '{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}']))
-      .map(line => line.split('\t')).filter(([, image]) => image?.startsWith('graphyard-warm:') && !image.endsWith(':<none>'))
-      .sort(([a = ''], [b = '']) => b.localeCompare(a)).map(([, image]) => image!);
-    for (const image of images.slice(2)) {
-      if ((digest && image.startsWith(`graphyard-warm:${digest}-`)) || inUse.has(image)) continue;
-      try { await docker(['image', 'rm', image]); removed.push(`image ${image}`); } catch { /* in use, or already gone */ }
-    }
-  } catch { /* no Docker on this host */ }
-  return removed;
+  return withHostLock(imageLock, async () => {
+    const inUse = await warmImagesInUse(inUseDirectory);
+    const docker = async (args: string[]) => String(await run('docker', args, { timeoutMs: 60_000 })).split('\n').map(line => line.trim()).filter(Boolean);
+    const removed: string[] = [];
+    try {
+      const digest = (await docker(['image', 'inspect', '--format', '{{.Id}}', trialImage()]).catch(() => []))[0]?.replace(/^sha256:/, '').slice(0, 12);
+      const images = (await docker(['images', 'graphyard-warm', '--format', '{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}']))
+        .map(line => line.split('\t')).filter(([, image]) => image?.startsWith('graphyard-warm:') && !image.endsWith(':<none>'))
+        .sort(([a = ''], [b = '']) => b.localeCompare(a)).map(([, image]) => image!);
+      for (const image of images.slice(2)) {
+        if ((digest && image.startsWith(`graphyard-warm:${digest}-`)) || inUse.has(image)) continue;
+        try { await docker(['image', 'rm', image]); removed.push(`image ${image}`); } catch { /* in use, or already gone */ }
+      }
+    } catch { /* no Docker on this host */ }
+    return removed;
+  }, { holder: 'warm image cleanup' });
 }
 
 /**
@@ -272,7 +278,10 @@ export async function pruneWarmImages(run: ChildRun, inUseDirectory = warmInUseD
  */
 export async function reclaimMainworksLeftovers(run: ChildRun, roots: ReclaimRoots = {}): Promise<Reclaimed> {
   const removed = await leftoversBesideImages(run, roots);
-  return withImageReclaim(removed, roots.slots, async () => [...await pruneTrialBuildCache(run), ...await unusedImages(run, roots.warmInUse)]);
+  return withImageReclaim(removed, roots.slots, async () => {
+    await pruneComposePreviewImages({ docker: async (args, options) => String(await run('docker', args, options)) });
+    return [...await pruneTrialBuildCache(run), ...await unusedImages(run, roots.warmInUse)];
+  });
 }
 
 async function unusedImages(run: ChildRun, warmInUse?: string): Promise<string[]> {
