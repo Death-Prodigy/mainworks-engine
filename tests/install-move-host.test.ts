@@ -111,7 +111,7 @@ async function moveHost(startTarget: boolean) {
     assert.deepEqual(docker.commands, [], '--into never invokes Docker on the source');
     const script = await readFile(join(target, 'start.sh'), 'utf8');
     assert.equal(script, `#!/bin/sh\nset -e\n${moved.start.join('\n')}\n`, 'saved and printed start commands agree');
-    assert.match(moved.start[0]!, /docker.*image inspect/);
+    assert.match(moved.start[0]!, /docker 'run' '--rm' '--network' 'none' '--entrypoint' 'true'/);
     assert.match(moved.start[0]!, /buildx.*build/);
     assert.ok(moved.next.includes(moved.start.join(' && ')));
 
@@ -136,6 +136,13 @@ const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 const built = ${JSON.stringify(built)}, builder = built + '-builder';
 switch (args.slice(0, 2).join(' ')) {
+  case 'run --rm':
+    assert.deepEqual(args, ['run', '--rm', '--network', 'none', '--entrypoint', 'true', 'mainworks-trial:local']);
+    process.exit(fs.existsSync(built) ? 0 : 1);
+  case 'image rm':
+    assert.deepEqual(args, ['image', 'rm', '-f', 'mainworks-trial:local']);
+    fs.rmSync(built, { force: true });
+    break;
   case 'image inspect':
     assert.deepEqual(args, ['image', 'inspect', 'mainworks-trial:local']);
     process.exit(fs.existsSync(built) ? 0 : 1);
