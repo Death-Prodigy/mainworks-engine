@@ -1,6 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { existsSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -10,7 +11,7 @@ import { withDatabase } from './helpers/postgres.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
-import { connectDefaultRoles, connectProviders, parseLoginOutput, redactKey } from '../src/fleet.js';
+import { connectDefaultRoles, connectProvider, connectProviders, parseLoginOutput, redactKey, relaySubscriptionLogin } from '../src/fleet.js';
 import { checkAgentEnvironment } from '../src/master/environments.js';
 import { hostKeyPair, processConnectAccounts, unsealToHost, writeProviderAuthFile } from '../src/master/connect-accounts.js';
 import { type FleetView } from '../src/model/registry.js';
@@ -416,4 +417,55 @@ test('connect upkeep — a pending connect can be cancelled, and each host re-re
     await ok('agent-registry/connect/host-key', coordinator, { host: 'connect-host-2', publicKey: second });
   }
   assert.equal(await count(), registered, 'no host-key event is appended for an unchanged key');
+});
+
+// GY-4141: tests/connect-account.test.ts failed in GY-4086's merge trial with
+// "Unexpected end of JSON input" when relaySubscriptionLogin's 10 ms poll saw
+// .credentials.json right after the login shell created/truncated it (0 bytes) and
+// killed the child with SIGTERM before printf wrote the JSON payload.
+test('unit:connect-account-pinned — subscription login relay waits for a complete JSON login file instead of killing the login child on a 0-byte file', async () => {
+  const home = await temporaryDirectory('connect-account-pinned');
+  const cred = join(home, '.credentials.json');
+  const gate = join(home, 'release-write.gate');
+  const stub = join(home, 'stub-claude-login.mjs');
+  await writeFile(stub, [
+    "import { existsSync, writeFileSync } from 'node:fs';",
+    "import { join } from 'node:path';",
+    "import { createInterface } from 'node:readline';",
+    `const gate = ${JSON.stringify(gate)};`,
+    'console.log("If the browser didn\'t open, visit: https://claude.example/oauth/authorize?code=true&client_id=fixture&state=fixture-state");',
+    'const rl = createInterface({ input: process.stdin });',
+    'rl.once("line", () => {',
+    '  rl.close();',
+    '  const file = join(process.env.CLAUDE_CONFIG_DIR, ".credentials.json");',
+    '  // Open/create the login file empty, as `printf ... > .credentials.json` does before writing.',
+    '  writeFileSync(file, "");',
+    '  const finish = () => {',
+    '    writeFileSync(file, JSON.stringify({ claudeAiOauth: { accessToken: "fake-token" } }) + "\\n");',
+    '    process.exit(0);',
+    '  };',
+    '  if (existsSync(gate)) finish();',
+    '  setInterval(() => { if (existsSync(gate)) finish(); }, 10);',
+    '});',
+    '',
+  ].join('\n'));
+
+  let pollsWithEmptyFile = 0;
+  const login = await relaySubscriptionLogin(connectProvider('claude')!, home, {
+    login: { command: process.execPath, args: [stub] },
+    pollMs: 10,
+    loginTimeoutMs: 5_000,
+    answer: async () => 'fixture-code#fixture-state',
+    isCancelled: async () => {
+      if (existsSync(cred)) {
+        pollsWithEmptyFile += 1;
+        if (pollsWithEmptyFile >= 2 && !existsSync(gate)) writeFileSync(gate, 'go\n');
+      }
+      return false;
+    },
+  });
+
+  assert.equal(login.loggedIn, true, `claude login completed: ${login.error}`);
+  assert.ok(pollsWithEmptyFile >= 2, `poll fired while .credentials.json was still empty (polls=${pollsWithEmptyFile})`);
+  assert.equal(JSON.parse(await readFile(cred, 'utf8')).claudeAiOauth.accessToken, 'fake-token', 'the login child was not killed before finishing its JSON write');
 });
