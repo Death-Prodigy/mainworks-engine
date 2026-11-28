@@ -3,8 +3,7 @@ import { existsSync } from 'node:fs';
 import { availableParallelism, homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { configHome } from '../install/secrets.js';
-import { defaultConfigHome } from '../install/layout.js';
+import { resolveInstallDirectory } from '../install/layout.js';
 
 /** How long one merge-writer trial (build plus the affected tests) may run before it is killed; a timeout is no verdict. */
 export const trialTimeoutMinutes = 20;
@@ -16,10 +15,10 @@ export const maxMergeWriterParallel = 6;
 /** GY-3625: the most heads one merge trial validates together; each takes its own trial slot's batch. */
 export const batchLimit = 4;
 export const defaultMergeWriterParallel = Math.min(maxMergeWriterParallel, Math.max(1, Math.floor(availableParallelism() / 2)));
-/** The install's deploy key by default: `<config home>/<install>/deploy-key` (`~/.config/graphyard`, or GRAPHYARD_CONFIG_HOME), the one credential the push child sees. */
-export const defaultDeployKeyFile = (installId: string, home?: string) => join(home === undefined ? configHome() : defaultConfigHome(home), installId, 'deploy-key');
-/** The install's fine-grained token by default, for organizations that disable deploy keys: `<config home>/<install>/merge-writer.token` (GY-3220). */
-export const defaultMergeTokenFile = (installId: string, home?: string) => join(home === undefined ? configHome() : defaultConfigHome(home), installId, 'merge-writer.token');
+/** The install's deploy key by default: `<install directory>/deploy-key`, the one credential the push child sees. */
+export const defaultDeployKeyFile = (installId: string, home?: string) => join(resolveInstallDirectory(installId, { home }), 'deploy-key');
+/** The install's fine-grained token by default, for organizations that disable deploy keys: `<install directory>/merge-writer.token` (GY-3220). */
+export const defaultMergeTokenFile = (installId: string, home?: string) => join(resolveInstallDirectory(installId, { home }), 'merge-writer.token');
 
 /**
  * `run.mergeWriter` in .graphyard/master.json: the control-plane merge executor's credential — the
