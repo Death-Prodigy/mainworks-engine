@@ -178,16 +178,16 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   if (pair) {
     if (options.into) {
       if (existsSync(join(resolve(options.into), pair.mainworks))) targetConfigHome = pair.mainworks;
-      else if (existsSync(join(resolve(options.into), pair.graphyard))) targetConfigHome = pair.graphyard;
+      else if (existsSync(join(resolve(options.into), pair.legacy))) targetConfigHome = pair.legacy;
     } else {
       const probe = dependencies.transport
         ? await dependencies.transport.exec('test', ['-d', pair.mainworks], { allowFailure: true })
         : await capture('ssh', [to, `test -d ${shellQuote(pair.mainworks)}`]);
-      targetConfigHome = probe.code === 0 ? pair.mainworks : pair.graphyard;
+      targetConfigHome = probe.code === 0 ? pair.mainworks : pair.legacy;
     }
   }
   const targetDirectory = join(targetConfigHome, installId);
-  const otherConfigHome = pair ? (targetConfigHome === pair.mainworks ? pair.graphyard : pair.mainworks) : null;
+  const otherConfigHome = pair ? (targetConfigHome === pair.mainworks ? pair.legacy : pair.mainworks) : null;
   const otherDirectory = otherConfigHome ? join(otherConfigHome, installId) : null;
   const mapPath = (path: string) =>
     path === directory ? targetDirectory

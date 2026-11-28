@@ -11,6 +11,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
+import { withEnv } from './helpers/env.js';
 import { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
 import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
@@ -129,12 +130,12 @@ test('integration:moved-install-pushes-updates-and-deploys-on-target — a moved
   });
   assert.equal(moved.applied, true);
 
-  // 1. Written where the target's CLI looks (~/.config/mainworks/<id>), with a symlink under ~/.config/graphyard/<id>.
+  // 1. Written where the target's CLI looks (~/.config/mainworks/<id>), with a symlink under the legacy config folder.
   const targetMainworksDir = join(targetHome, '.config', 'mainworks', installId);
-  const targetGraphyardDir = join(targetHome, '.config', 'graphyard', installId);
+  const targetLegacyDir = join(targetHome, '.config', 'graphyard', installId);
   assert.ok(existsSync(join(targetMainworksDir, 'deploy-key')), 'install written under ~/.config/mainworks/<id>');
-  assert.ok(lstatSync(targetGraphyardDir).isSymbolicLink(), '~/.config/graphyard/<id> is a symlink');
-  assert.equal(realpathSync(targetGraphyardDir), realpathSync(targetMainworksDir), 'the symlink resolves to the moved install');
+  assert.ok(lstatSync(targetLegacyDir).isSymbolicLink(), 'legacy config path is a symlink');
+  assert.equal(realpathSync(targetLegacyDir), realpathSync(targetMainworksDir), 'the symlink resolves to the moved install');
 
   // 2. Registered on the target so the deploy unit finds install.json.
   const targetRecord = await readInstallRecord(targetMainworksDir);
@@ -217,11 +218,7 @@ exec sh -c "$*"
   assert.equal(execFileSync('git', ['--git-dir', bareRemote, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).trim(), pushedHead, 'push with the moved deploy key updates the remote');
 
   // 5. Deploy unit finds the install record on the target and runs.
-  const savedEnv = { HOME: process.env.HOME, MAINWORKS_CONFIG_HOME: process.env.MAINWORKS_CONFIG_HOME, GRAPHYARD_CONFIG_HOME: process.env.GRAPHYARD_CONFIG_HOME };
-  process.env.HOME = targetHome;
-  delete process.env.MAINWORKS_CONFIG_HOME;
-  delete process.env.GRAPHYARD_CONFIG_HOME;
-  try {
+  await withEnv({ HOME: targetHome, MAINWORKS_CONFIG_HOME: undefined, GRAPHYARD_CONFIG_HOME: undefined }, async () => {
     const ports = await watchPorts({
       cliRoot: join(targetMainworksDir, 'deploy', 'build'),
       repoRoot: targetCheckout,
@@ -230,14 +227,10 @@ exec sh -c "$*"
       run: defaultChildRun,
     });
     assert.notEqual(typeof ports, 'string', typeof ports === 'string' ? `deploy unit refused to start: ${ports}` : 'deploy unit initialized');
-  } finally {
-    process.env.HOME = savedEnv.HOME;
-    if (savedEnv.MAINWORKS_CONFIG_HOME !== undefined) process.env.MAINWORKS_CONFIG_HOME = savedEnv.MAINWORKS_CONFIG_HOME;
-    if (savedEnv.GRAPHYARD_CONFIG_HOME !== undefined) process.env.GRAPHYARD_CONFIG_HOME = savedEnv.GRAPHYARD_CONFIG_HOME;
-  }
+  });
 
-  // 6. Update build succeeds even when invoked through the symlinked ~/.config/graphyard/<id> path (no npm ci lockfile package-name error).
-  const builtRelease = await prepareCliRelease(targetGraphyardDir, join(targetGraphyardDir, 'deploy', 'build'), updateCommit, defaultChildRun);
+  // 6. Update build succeeds even when invoked through the symlinked legacy config path (no npm ci lockfile package-name error).
+  const builtRelease = await prepareCliRelease(targetLegacyDir, join(targetLegacyDir, 'deploy', 'build'), updateCommit, defaultChildRun);
   assert.equal((await readFile(join(builtRelease, '.graphyard', 'cli-ready'), 'utf8')).trim(), updateCommit, 'update release built cleanly with the real package name');
 
   // 7. Even without a symlink, the unified lookup finds an install under ~/.config/graphyard/<id> on a ~/.config/mainworks/ host.

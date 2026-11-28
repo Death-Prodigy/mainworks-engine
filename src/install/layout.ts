@@ -20,10 +20,10 @@ export function defaultConfigHome(home = homedir()) {
  * If `configDir` is `<home>/.config/mainworks` or `<home>/.config/graphyard`, returns both
  * standard config homes under that `.config`; null for a custom config home outside that pair.
  */
-export function standardConfigPair(configDir: string): { mainworks: string; graphyard: string } | null {
+export function standardConfigPair(configDir: string): { mainworks: string; legacy: string } | null {
   const resolved = resolve(configDir), name = basename(resolved), dotConfig = dirname(resolved);
   if ((name !== 'mainworks' && name !== 'graphyard') || basename(dotConfig) !== '.config') return null;
-  return { mainworks: join(dotConfig, 'mainworks'), graphyard: join(dotConfig, 'graphyard') };
+  return { mainworks: join(dotConfig, 'mainworks'), legacy: join(dotConfig, 'graphyard') };
 }
 /**
  * The one install-directory lookup (GY-4135): under an explicit config home when given (or
