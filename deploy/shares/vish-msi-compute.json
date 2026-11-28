@@ -1,0 +1,8 @@
+{
+  "host": "vish-msi-compute",
+  "hostname": "vish-msi",
+  "totals": { "shards": 22, "containers": 12, "sessions": 4 },
+  "owner": { "shards": 12, "containers": 6, "sessions": 2 },
+  "default": { "shards": 10, "containers": 6, "sessions": 2 },
+  "installs": {}
+}
