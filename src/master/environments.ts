@@ -272,12 +272,12 @@ export type LaunchAccount = AgentEnvironment | FleetLaunchAccount;
 export const registrySessionOf = (selected: Pick<LaunchSelection, 'account'> | null | undefined) => selected?.account && 'fleet' in selected.account ? selected.account.fleet.session : undefined;
 export interface LaunchSelection { account: LaunchAccount | null; health: EnvironmentHealth | null; skipped: AccountSkip[]; /** Gives a registry session back when the launch it was chosen for failed; false when the registry could not be told. */ release?: (reason: string) => Promise<boolean> }
 /** The registry's reservation, also recorded locally for launch attribution. */
-export async function selectRegistryAccount(config: Pick<MasterConfig, 'credentialFile' | 'run'> & Partial<Pick<MasterConfig, 'url' | 'hostId'>>, role: LaunchRole, profile: { name: string; principal?: string }, probe: FleetProbe = {}) {
+export async function selectRegistryAccount(config: Pick<MasterConfig, 'credentialFile' | 'run'> & Partial<Pick<MasterConfig, 'url' | 'hostId' | 'loginHome'>>, role: LaunchRole, profile: { name: string; principal?: string }, probe: FleetProbe = {}) {
   const fleet = await selectFleetSession(config, role, profile, probe);
   if (fleet) await recordEnvironmentLog(config, fleet.health ? [fleet.health] : [], fleet.skipped, fleet.account ? { key: selectionKey(role, profile.name), environment: fleet.account.name, kind: fleet.account.kind, at: new Date(probe.now?.() ?? Date.now()).toISOString(), work: probe.work ?? null, group: probe.group } : undefined).catch(() => {}); // the registry's choice is the selection too (GY-1582)
   return fleet;
 }
-export async function selectAccount(config: Pick<MasterConfig, 'environments' | 'credentialFile' | 'run'> & Partial<Pick<MasterConfig, 'url' | 'hostId'>>, role: LaunchRole, profile: { name: string; accounts?: string[]; principal?: string; kind?: string; environment?: Record<string, string> }, probe: FleetProbe = {}): Promise<LaunchSelection> {
+export async function selectAccount(config: Pick<MasterConfig, 'environments' | 'credentialFile' | 'run'> & Partial<Pick<MasterConfig, 'url' | 'hostId' | 'loginHome'>>, role: LaunchRole, profile: { name: string; accounts?: string[]; principal?: string; kind?: string; environment?: Record<string, string> }, probe: FleetProbe = {}): Promise<LaunchSelection> {
   return selectRegistryAccount(config, role, profile, probe);
 }
 
@@ -394,7 +394,8 @@ export function accountLaunch(profile: { kind?: string; approvals: 'auto' | 'pro
   const extra = kind === 'codex' && plan.applied ? ['-c', 'sandbox_workspace_write.network_access=true', ...(reach.writable ?? []).flatMap(path => ['--add-dir', path])] : [];
   // `home` names the login home the launch runs on, so a limit notice it stops on (GY-3333) is
   // recorded beside that home for every install on the host to read.
-  return { kind, args: [...plan.args, ...extra], environment, plan, account: account?.name ?? null, home: account?.home ?? null, contract };
+  const loginHome = account && 'fleet' in account ? account.loginHome : undefined;
+  return { kind, args: [...plan.args, ...extra], environment, plan, account: account?.name ?? null, home: account?.home ?? null, contract, ...(loginHome ? { loginHome } : {}) };
 }
 
 /** The Git directory every worktree of the repository commits into. */

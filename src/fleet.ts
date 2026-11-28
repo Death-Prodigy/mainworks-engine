@@ -2,6 +2,7 @@ import { detectLoggedOut, runtimeResetTime } from './master/runtime-prompt.js';
 import { foldObservations } from './model/registry-sessions.js';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { access, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { launchRecipe } from './harness.js';
 import { isMiseShim, onSearchPath, realRuntimeBinary } from './runtime-binary.js';
@@ -19,6 +20,7 @@ import { fleetOrder, roleUnsupported } from './model/worker-preference.js';
 import type { SmokeResult } from './runner/pi.js';
 import { accountIneligibility, lastGoodUsage, windowHold, deriveAccountPlan, pinnedInstall, fleetRoles, liveSessions, roleLimit, proposedConcurrency, proposedRuntimeRoles, proposedRuntimes, rolePolicy, roleRuntimeKinds, roleRuntimeRefusal, smokeFailureDue, smokeTestedKinds, type AccountKey, type AgentRegistry, type RolePolicy, type FleetAccount, type FleetAccountInput, type FleetModel, type FleetRole, type FleetRoleName, type FleetRuntime, type FleetSession, type LaunchContract, type QuotaObservation, type RunOutcome, type SessionSkip, type SmokeObservation } from './model/registry.js';
 import { hostAccountCheck, hostAccountUsage, recordHostAccountCheck, recordHostAccountUsage, withHostAccountUsageLock, clearEndedHostAccountSessions, clearHostAccountSession, hostAccountSessions, registerHostAccountSession } from './host-accounts.js';
+import { defaultLoginHomeTokenFile, probeLoginHome, type LoginHomeReachability } from './login-home.js';
 import { setting } from './setting.js';
 ;
 
@@ -31,34 +33,52 @@ import { setting } from './setting.js';
  * actions beyond the probe's own short cache, so a registry change takes effect on the next
  * action with no restart and no file edit. Every role must be defined before it can launch.
  */
-export type FleetConfig = Pick<MasterConfig, 'credentialFile'> & Partial<Pick<MasterConfig, 'url' | 'hostId' | 'run' | 'repository'>>;
+export type FleetConfig = Pick<MasterConfig, 'credentialFile'> & Partial<Pick<MasterConfig, 'url' | 'hostId' | 'run' | 'repository' | 'loginHome'>>;
 export interface FleetProbe extends EnvironmentProbe { work?: string; /** Which runtimes a worker is tried on first (GY-1746). */ prefer?: 'fast' | 'strong'; /** Accounts this dispatch already failed to start a session on. */ exclude?: string[]; /** GY-3632: the one account to choose, when a rework goes back to its Builder's. */ only?: string; principal?: string; /** The proof group a producer launch answers, or a reviewer launch's review kind; one live session per group, not per item. */ group?: string; /** Replaces the HTTP client, for executors embedded beside the control plane and for tests. */ registry?: FleetClient;
   /** The runtime sessions Herdr lists on this host right now: a registry session whose runtime session is gone does not count toward its role (GY-190). */
   runtime?: RuntimeInventory;
   /** Runs the one-prompt smoke test of an account (GY-446); replaced by tests. */
   smoke?: (account: FleetLaunchAccount) => Promise<SmokeResult>;
-  smokeTimeoutMs?: number }
+  smokeTimeoutMs?: number;
+  /** GY-4086: probes whether a remote login home is reachable; replaced by tests. */
+  loginHomeProbe?: (target: string, host: string) => Promise<LoginHomeReachability> }
 /** What Herdr listed on the executor's own host, and whether it could be read at all. */
 interface RuntimeInventory { agents: { name?: string | null }[]; available: boolean }
 /** The three calls an executor makes. */
 export interface FleetClient {
   document(): Promise<AgentRegistry>;
-  select(request: { role: FleetRoleName; host: string; work: string | null; group: string | null; principal: string | null; prefer?: 'fast' | 'strong'; exclude?: string[]; observations: { account: string; quota: QuotaObservation; smoke?: SmokeObservation }[]; /** Live sessions other installs on this host hold on its accounts (GY-3333). */ hostSessions?: { account: string; install: string; at: string }[] }): Promise<FleetSelection>;
+  select(request: { role: FleetRoleName; host: string; work: string | null; group: string | null; principal: string | null; prefer?: 'fast' | 'strong'; exclude?: string[]; observations: { account: string; quota: QuotaObservation; smoke?: SmokeObservation }[]; /** GY-4086: whether the login home answered over the tailnet. */ loginHomeReachable?: { host: string; reachable: boolean; error?: string | null; factory?: string; factories?: string[] }; /** GY-4086: the install/factory requesting a session. */ factory?: string; /** Live sessions other installs on this host hold on its accounts (GY-3333). */ hostSessions?: { account: string; install: string; at: string }[] }): Promise<FleetSelection>;
   /** `outcome` is how a headless run on the session ended: with a result or without one (GY-446). */
   end(session: string, reason: string, outcome?: RunOutcome): Promise<void>;
   /** Report what the executor observed of its own host's accounts without asking for a session, as a hold is seen (GY-1573). */
-  observe?(request: { host: string; observations: { account: string; quota: QuotaObservation }[] }): Promise<unknown>;
+  observe?(request: { host: string; observations: { account: string; quota: QuotaObservation }[]; loginHomeReachable?: { host: string; reachable: boolean; error?: string | null; factory?: string; factories?: string[] }; factory?: string }): Promise<unknown>;
 }
 export interface FleetSelection { selected: boolean; reason: string; skipped: SessionSkip[]; session: FleetSession | null; account: FleetAccount | null; runtime: FleetRuntime | null; model: FleetModel | null;
   /** The role's launch policy the choice was made under (GY-170); a server that predates it sends none, and the document's is used. */
   policy?: RolePolicy | null; revision: number }
+/** GY-4086: session-owned handover details for an account whose login lives on a remote login home. */
+export interface LoginHomeHandover {
+  conversation?: string;
+  url: string;
+  host: string;
+  account: string;
+  home: string;
+  tokenFile: string;
+  sessionId: string;
+  holder: string;
+  factory?: string;
+  homeVariable?: string | null;
+}
 /**
  * The account a launch runs on, as `accountLaunch` reads it: the login home, the registry's launch
  * contract, the model, and the role's launch policy, all from the registry revision it was chosen in.
  */
 export interface FleetLaunchAccount { name: string; kind: string; home: string | null;
   /** Where the account's provider key is read from at launch, by reference (GY-446). */
-  key?: AccountKey | null; fleet: { runtime: string; contract: LaunchContract; model: string; modelId: string | null; session: string; reason: string;
+  key?: AccountKey | null;
+  /** GY-4086: present when this account's login is borrowed in memory from a remote login home by the session itself. */
+  loginHome?: LoginHomeHandover;
+  fleet: { runtime: string; contract: LaunchContract; model: string; modelId: string | null; session: string; reason: string;
   role?: FleetRoleName; policy?: RolePolicy; revision?: number } }
 
 class FleetUnreachableError extends Error {
@@ -340,21 +360,55 @@ export async function selectFleetSession(config: FleetConfig, role: FleetRoleNam
       for (const session of await hostAccountSessions(home)) if (session.install !== install) hostSessions.push({ account: observation.account, install: session.install, at: session.at });
     } catch { /* an unreadable record holds nothing */ }
   }
-  const chosen = await client.select({ role, host, work: probe.work ?? null, group: probe.group ?? null, principal: probe.principal ?? profile.principal ?? null, ...probe.prefer ? { prefer: probe.prefer } : {}, ...probe.exclude?.length || probe.only ? { exclude: [...probe.exclude ?? [], ...probe.only ? local.map(account => account.name).filter(name => name !== probe.only) : []] } : {}, hostSessions, observations: observations.map(({ account, quota, smoke }) => ({ account, quota, ...(quota.since && quota.state === 'available' && local.find(entry => entry.name === account)?.smoke?.result !== 'pass' ? { smoke: { result: 'pass' as const, reason: null } } : smoke ? { smoke } : {}) })) });
+  const probedLoginHome = registry.loginHome && registry.loginHome.host !== host && (config.loginHome?.url ?? registry.loginHome.target)
+    ? await (probe.loginHomeProbe ?? ((target, lhHost) => probeLoginHome(target, lhHost, { fetch: probe.fetch, factory: install })))(config.loginHome?.url ?? registry.loginHome.target!, registry.loginHome.host)
+    : undefined;
+  const loginHomeReachable = probedLoginHome ? { ...probedLoginHome, factory: install } : undefined;
+  const chosen = await client.select({ role, host, work: probe.work ?? null, group: probe.group ?? null, principal: probe.principal ?? profile.principal ?? null, ...probe.prefer ? { prefer: probe.prefer } : {}, ...probe.exclude?.length || probe.only ? { exclude: [...probe.exclude ?? [], ...probe.only ? registry.accounts.filter(account => account.enabled && (account.credential.host === host || registry.loginHome?.host === account.credential.host)).map(account => account.name).filter(name => name !== probe.only) : []] } : {}, ...(loginHomeReachable ? { loginHomeReachable } : {}), ...(registry.loginHome ? { factory: install } : {}), hostSessions, observations: observations.map(({ account, quota, smoke }) => ({ account, quota, ...(quota.since && quota.state === 'available' && local.find(entry => entry.name === account)?.smoke?.result !== 'pass' ? { smoke: { result: 'pass' as const, reason: null } } : smoke ? { smoke } : {}) })) });
   const at = new Date(now).toISOString();
   const skipped: AccountSkip[] = chosen.skipped.map(entry => ({ at, role: role as AccountSkip['role'], profile: profile.name, environment: entry.account, reason: entry.reason, work: probe.work ?? null, cause: skipCause(entry.reason) }));
   if (!chosen.selected || !chosen.account || !chosen.runtime || !chosen.model || !chosen.session)
     throw Object.assign(new NoHealthyAccountError(`No healthy agent account for ${role} profile ${profile.name}: ${chosen.reason}`, skipped), roleAtCapacity(chosen.reason) ? { roleAtCapacity: chosen.reason } : {});
+  // GY-4086: when the chosen account lives on a remote login home, hand the session its
+  // login-home coordinates so the session itself borrows in memory, renews the lease, writes back
+  // refreshed tokens, and releases the lease — surviving a planned Lead stop or restart.
+  const isRemoteLoginHome = !!registry.loginHome && chosen.account.credential.host === registry.loginHome.host && chosen.account.credential.host !== host;
+  let loginHomeInfo: LoginHomeHandover | undefined;
+  if (isRemoteLoginHome && chosen.account.credential.home) {
+    const lhUrl = config.loginHome?.url ?? registry.loginHome!.target;
+    const lhTokenFile = config.loginHome?.tokenFile ?? setting('LOGIN_HOME_TOKEN_FILE') ?? defaultLoginHomeTokenFile();
+    if (!lhUrl) {
+      await client.end(chosen.session.id, `login home ${registry.loginHome!.host} has no target URL configured`).catch(() => {});
+      throw new Error(`login home ${registry.loginHome!.host} has no target URL configured`);
+    }
+    if (!existsSync(lhTokenFile)) {
+      await client.end(chosen.session.id, `login home token file ${lhTokenFile} is missing`).catch(() => {});
+      throw new Error(`login home token file ${lhTokenFile} is missing; copy ~/.config/mainworks/login-home.token (mode 0600) from ${registry.loginHome!.host}`);
+    }
+    loginHomeInfo = {
+      url: lhUrl,
+      host: registry.loginHome!.host,
+      account: chosen.account.name,
+      home: chosen.account.credential.home,
+      tokenFile: lhTokenFile,
+      sessionId: chosen.session.id,
+      holder: host,
+      factory: install,
+      homeVariable: chosen.runtime.launch.homeVariable ?? null,
+    };
+  }
   // GY-3333: this install's session on the account is registered beside the login home for as long
   // as it lives — every other install on the host counts it — and cleared when the session ends.
   // The kernel drops it if this process dies first, so a killed launcher leaks nothing.
-  const record = chosen.account.credential.home
+  // For a remote login-home account, credential.home lives on the login home, not this host's disk.
+  const record = !isRemoteLoginHome && chosen.account.credential.home
     ? await registerHostAccountSession(chosen.session.id, chosen.account.credential.home, { install, at, role, work: probe.work ?? null, account: chosen.account.name })
     : null;
   // `release` ends the selected session and says whether the registry was told: a caller that
   // cannot end it keeps its id, the only way to free the role's slot later.
   const policy = chosen.policy ?? rolePolicy(registry.roles.find(entry => entry.name === role));
   const account: FleetLaunchAccount = { name: chosen.account.name, kind: chosen.runtime.launch.kind, home: chosen.account.credential.home, key: chosen.account.credential.key ?? null,
+    ...(loginHomeInfo ? { loginHome: loginHomeInfo } : {}),
     fleet: { runtime: chosen.runtime.name, contract: chosen.runtime.launch, model: chosen.model.name, modelId: chosen.model.id, session: chosen.session.id, reason: chosen.reason, role, policy, revision: chosen.revision } };
   return { account, health: observations.find(entry => entry.account === chosen.account!.name)?.health ?? null, skipped, selection: chosen, release: (reason: string, outcome?: RunOutcome) => { record?.clear(); return client.end(chosen.session!.id, reason, outcome).then(() => true, () => false); } };
 }
@@ -371,9 +425,16 @@ export async function fleetRoleHealth(config: FleetConfig, role: FleetRoleName, 
     if (!runtime || !needsSmoke(account, runtime, now) && !(account.credential.home && hostAccountCheck(account.credential.home))) return [];
     return [(async () => ({ account: account.name, ...await observeAccount(account, runtime, probe, fleet.registry.accounts, fleet.registry.models.find(model => model.name === account.model)?.id ?? undefined) }))()];
   }));
-  if (observations.length && fleet.client.observe && host) {
-    await fleet.client.observe({ host, observations: observations.map(({ account, quota }) => ({ account, quota })) });
-    foldObservations(fleet.registry, { host, observations }, { actor: host, at: new Date(now).toISOString() });
+  const install = config.repository ?? config.url ?? host ?? undefined;
+  const lhTarget = config.loginHome?.url ?? fleet.registry.loginHome?.target;
+  const probedLoginHome = fleet.registry.loginHome && host && fleet.registry.loginHome.host !== host && lhTarget
+    ? await (probe.loginHomeProbe ?? ((target, lhHost) => probeLoginHome(target, lhHost, { fetch: probe.fetch, factory: install })))(lhTarget, fleet.registry.loginHome.host)
+    : undefined;
+  const loginHomeReachable = probedLoginHome ? { ...probedLoginHome, ...(install ? { factory: install } : {}) } : undefined;
+  const factory = fleet.registry.loginHome && install ? install : undefined;
+  if ((observations.length || loginHomeReachable || (factory && fleet.registry.loginHome?.host === host)) && fleet.client.observe && host) {
+    await fleet.client.observe({ host, observations: observations.map(({ account, quota }) => ({ account, quota })), ...(loginHomeReachable ? { loginHomeReachable } : {}), ...(factory ? { factory } : {}) });
+    foldObservations(fleet.registry, { host, observations, ...(loginHomeReachable ? { loginHomeReachable } : {}), ...(factory ? { factory } : {}) }, { actor: host, at: new Date(now).toISOString() });
   }
 
   const accounts = definition.accounts.map(name => {
