@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { spawn } from 'node:child_process';
+import { spawn, type SpawnOptions } from 'node:child_process';
 import { withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -95,7 +95,6 @@ test('unit:trial-run-detached — a run whose process is gone without a verdict 
   await assert.rejects(handle.trial(), /The trial was cancelled/, 'the watcher of a stopped run settles cancelled at once');
 });
 
-
 test('unit:trial-run-detached — the detached trial keeps the selected image while dropping the Lead identity', { timeout: 120_000 }, async () => {
   const fixture = await repository('trial-run-image');
   for (const name of ['MAINWORKS_TRIAL_IMAGE', 'GRAPHYARD_TRIAL_IMAGE']) {
@@ -103,10 +102,10 @@ test('unit:trial-run-detached — the detached trial keeps the selected image wh
       [name]: 'mainworks-trial:installed-release', MAINWORKS_TOKEN: 'lead-only' }, async () => {
       let environment: NodeJS.ProcessEnv | undefined;
       const handle = launchTrialRun({ runsRoot: trialRunsDirectory(fixture.root), spec: specOf(fixture), pollMs: 100,
-        spawn: ((command, args, options) => {
+        spawn: ((command: string, args: string[], options: SpawnOptions) => {
           environment = options.env;
           return spawn(command, args, options);
-        }) as typeof spawn });
+        }) as unknown as typeof spawn });
       assert.equal((await handle.trial()).build, 'pass');
       assert.equal(environment?.MAINWORKS_TRIAL_IMAGE, 'mainworks-trial:installed-release',
         'the child must use the image selected before launch, not the absent local fallback');
