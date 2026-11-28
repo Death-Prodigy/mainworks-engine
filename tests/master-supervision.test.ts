@@ -97,99 +97,95 @@ test('integration:setup-installs-supervisor — setup writes, enables and starts
   const root = await repository();
   const credentialDirectory = await temporaryDirectory('supervision-credentials');
   const home = await temporaryDirectory('supervision-home');
-  try {
-    const first = hostStub();
-    const setup = await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory, run: { intervalSeconds: 20 }, installSupervisor: true },
-      coordinatorStatus as typeof fetch, { supervisorHost: { ...first.host, home } });
+  const first = hostStub();
+  const setup = await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory, run: { intervalSeconds: 20 }, installSupervisor: true },
+    coordinatorStatus as typeof fetch, { supervisorHost: { ...first.host, home } });
 
-    // The unit is written from this installation, not copied from an example.
-    const unitPath = join(home, '.config/systemd/user', loopUnit);
-    const unit = await readFile(unitPath, 'utf8');
-    assert.equal(setup.supervisor!.unitPath, unitPath);
-    assert.equal(setup.supervisor!.state, 'created');
-    assert.match(unit, new RegExp(`^WorkingDirectory=${root}$`, 'm'));
-    assert.match(unit, new RegExp(`^ExecStart=\\S+ ${launcher} master run$`, 'm'));
+  // The unit is written from this installation, not copied from an example.
+  const unitPath = join(home, '.config/systemd/user', loopUnit);
+  const unit = await readFile(unitPath, 'utf8');
+  assert.equal(setup.supervisor!.unitPath, unitPath);
+  assert.equal(setup.supervisor!.state, 'created');
+  assert.match(unit, new RegExp(`^WorkingDirectory=${root}$`, 'm'));
+  assert.match(unit, new RegExp(`^ExecStart=\\S+ ${launcher} master run$`, 'm'));
 
-    // The restart policy: back after a crash, however often, and back after a reboot.
-    assert.match(unit, /^Restart=always$/m);
-    assert.match(unit, /^RestartSec=\d+$/m);
-    const sections = Object.fromEntries(unit.split(/^\[(\w+)\]$/m).slice(1).reduce<[string, string][]>((pairs, part, index, parts) => index % 2 ? [...pairs, [parts[index - 1], part]] : pairs, []));
-    // In [Unit]: in [Service] systemd ignores it, and a crash loop would be left dead.
-    assert.match(sections.Unit, /^StartLimitIntervalSec=0$/m);
-    assert.match(sections.Install, /^WantedBy=default\.target$/m);
-    // The keep-alive that turns a hung cycle into a restart, and the room the loop needs to stop.
-    assert.match(sections.Service, /^NotifyAccess=all$/m);
-    assert.equal(/^WatchdogSec=(\d+)$/m.exec(sections.Service)![1], String(loopWatchdogSeconds(20)));
-    assert.equal(/^TimeoutStopSec=(\d+)$/m.exec(sections.Service)![1], String(loopStopTimeoutSeconds));
-    assert.ok(loopStopTimeoutSeconds * 1000 > defaultChildTimeoutMs, 'the unit gives the loop longer to stop than its longest bounded external call takes');
-    assert.ok(loopWatchdogSeconds(20) * 1000 > 2 * 20_000, 'the packaged window never restarts a healthy loop mid-cycle');
+  // The restart policy: back after a crash, however often, and back after a reboot.
+  assert.match(unit, /^Restart=always$/m);
+  assert.match(unit, /^RestartSec=\d+$/m);
+  const sections = Object.fromEntries(unit.split(/^\[(\w+)\]$/m).slice(1).reduce<[string, string][]>((pairs, part, index, parts) => index % 2 ? [...pairs, [parts[index - 1], part]] : pairs, []));
+  // In [Unit]: in [Service] systemd ignores it, and a crash loop would be left dead.
+  assert.match(sections.Unit, /^StartLimitIntervalSec=0$/m);
+  assert.match(sections.Install, /^WantedBy=default\.target$/m);
+  // The keep-alive that turns a hung cycle into a restart, and the room the loop needs to stop.
+  assert.match(sections.Service, /^NotifyAccess=all$/m);
+  assert.equal(/^WatchdogSec=(\d+)$/m.exec(sections.Service)![1], String(loopWatchdogSeconds(20)));
+  assert.equal(/^TimeoutStopSec=(\d+)$/m.exec(sections.Service)![1], String(loopStopTimeoutSeconds));
+  assert.ok(loopStopTimeoutSeconds * 1000 > defaultChildTimeoutMs, 'the unit gives the loop longer to stop than its longest bounded external call takes');
+  assert.ok(loopWatchdogSeconds(20) * 1000 > 2 * 20_000, 'the packaged window never restarts a healthy loop mid-cycle');
 
-    // It is enabled (so it returns after a reboot), started now, and this user lingers.
-    assert.deepEqual(changes(first.calls),
-      [['systemctl', '--user', 'daemon-reload'], ['systemctl', '--user', 'enable', '--now', loopUnit], ['systemctl', '--user', 'daemon-reload'], ['systemctl', '--user', 'enable', '--now', deployUnit], ['loginctl', 'enable-linger']]);
-    assert.deepEqual({ installed: setup.supervisor!.installed, enabled: setup.supervisor!.enabled, active: setup.supervisor!.active, linger: setup.supervisor!.linger },
-      { installed: true, enabled: true, active: true, linger: true });
-    // It reports what it installed, in the words of the commands it ran.
-    assert.ok(setup.supervisor!.performed.some(step => step.includes(unitPath)));
-    assert.ok(setup.supervisor!.performed.includes(`systemctl --user enable --now ${loopUnit}`));
-    assert.equal(setup.supervisor!.refused, null);
-    assert.deepEqual(setup.attention, [], 'a supervised installation raises nothing');
+  // It is enabled (so it returns after a reboot), started now, and this user lingers.
+  assert.deepEqual(changes(first.calls),
+    [['systemctl', '--user', 'daemon-reload'], ['systemctl', '--user', 'enable', '--now', loopUnit], ['systemctl', '--user', 'daemon-reload'], ['systemctl', '--user', 'enable', '--now', deployUnit], ['loginctl', 'enable-linger']]);
+  assert.deepEqual({ installed: setup.supervisor!.installed, enabled: setup.supervisor!.enabled, active: setup.supervisor!.active, linger: setup.supervisor!.linger },
+    { installed: true, enabled: true, active: true, linger: true });
+  // It reports what it installed, in the words of the commands it ran.
+  assert.ok(setup.supervisor!.performed.some(step => step.includes(unitPath)));
+  assert.ok(setup.supervisor!.performed.includes(`systemctl --user enable --now ${loopUnit}`));
+  assert.equal(setup.supervisor!.refused, null);
+  assert.deepEqual(setup.attention, [], 'a supervised installation raises nothing');
 
-    // Re-running setup is idempotent: the same unit content is left alone and nothing is reloaded.
-    const again = hostStub();
-    const repeated = await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory, run: { intervalSeconds: 20 }, installSupervisor: true },
-      coordinatorStatus as typeof fetch, { supervisorHost: { ...again.host, home } });
-    assert.equal(repeated.supervisor!.state, 'unchanged');
-    assert.equal(await readFile(unitPath, 'utf8'), unit, 'the unit on disk is byte-for-byte what the first run wrote');
-    assert.equal(again.calls.some(call => call[2] === 'daemon-reload'), false, 'an unchanged unit is not reloaded');
-    assert.equal(again.calls.some(call => call[2] === 'restart'), false, 'and the running loop is left alone');
-    assert.ok(again.calls.some(call => call[2] === 'enable'), 'enabling stays idempotent rather than conditional');
-    assert.deepEqual({ enabled: repeated.supervisor!.enabled, active: repeated.supervisor!.active }, { enabled: true, active: true });
+  // Re-running setup is idempotent: the same unit content is left alone and nothing is reloaded.
+  const again = hostStub();
+  const repeated = await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory, run: { intervalSeconds: 20 }, installSupervisor: true },
+    coordinatorStatus as typeof fetch, { supervisorHost: { ...again.host, home } });
+  assert.equal(repeated.supervisor!.state, 'unchanged');
+  assert.equal(await readFile(unitPath, 'utf8'), unit, 'the unit on disk is byte-for-byte what the first run wrote');
+  assert.equal(again.calls.some(call => call[2] === 'daemon-reload'), false, 'an unchanged unit is not reloaded');
+  assert.equal(again.calls.some(call => call[2] === 'restart'), false, 'and the running loop is left alone');
+  assert.ok(again.calls.some(call => call[2] === 'enable'), 'enabling stays idempotent rather than conditional');
+  assert.deepEqual({ enabled: repeated.supervisor!.enabled, active: repeated.supervisor!.active }, { enabled: true, active: true });
 
-    // A changed interval rewrites the unit, reloads it, and restarts the loop so the new window
-    // takes effect now rather than at the next crash; no replace flag is needed for the same loop.
-    const retuned = hostStub();
-    const rewritten = await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory, run: { intervalSeconds: 120 }, installSupervisor: true },
-      coordinatorStatus as typeof fetch, { supervisorHost: { ...retuned.host, home } });
-    assert.equal(rewritten.supervisor!.state, 'updated');
-    assert.match(await readFile(unitPath, 'utf8'), new RegExp(`^WatchdogSec=${loopWatchdogSeconds(120)}$`, 'm'));
-    assert.deepEqual(changes(retuned.calls).map(call => call.slice(0, 3)),
-      [['systemctl', '--user', 'daemon-reload'], ['systemctl', '--user', 'enable'], ['systemctl', '--user', 'enable'], ['systemctl', '--user', 'restart'], ['loginctl', 'enable-linger']], 'a rewritten unit is reloaded, enabled (beside the deploy unit) and restarted, in that order');
-    assert.ok(rewritten.supervisor!.performed.includes(`systemctl --user restart ${loopUnit}`), 'and setup says the loop was restarted');
-  } finally { await rm(root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); await rm(home, { recursive: true, force: true }); }
+  // A changed interval rewrites the unit, reloads it, and restarts the loop so the new window
+  // takes effect now rather than at the next crash; no replace flag is needed for the same loop.
+  const retuned = hostStub();
+  const rewritten = await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory, run: { intervalSeconds: 120 }, installSupervisor: true },
+    coordinatorStatus as typeof fetch, { supervisorHost: { ...retuned.host, home } });
+  assert.equal(rewritten.supervisor!.state, 'updated');
+  assert.match(await readFile(unitPath, 'utf8'), new RegExp(`^WatchdogSec=${loopWatchdogSeconds(120)}$`, 'm'));
+  assert.deepEqual(changes(retuned.calls).map(call => call.slice(0, 3)),
+    [['systemctl', '--user', 'daemon-reload'], ['systemctl', '--user', 'enable'], ['systemctl', '--user', 'enable'], ['systemctl', '--user', 'restart'], ['loginctl', 'enable-linger']], 'a rewritten unit is reloaded, enabled (beside the deploy unit) and restarted, in that order');
+  assert.ok(rewritten.supervisor!.performed.includes(`systemctl --user restart ${loopUnit}`), 'and setup says the loop was restarted');
 });
 
 test('unit:unsupervised-host-stated — a host that can have no supervisor is told so at setup, with what to run instead', async () => {
   const root = await repository();
   const credentialDirectory = await temporaryDirectory('supervision-unsupported');
-  try {
-    // Two ways a host has no supervisor to install: another platform, and no systemd user manager.
-    assert.match(supervisorSupport({ platform: 'darwin' }).reason!, /this host reports darwin/);
-    assert.match(supervisorSupport({ platform: 'linux', run: () => { throw new Error('Failed to connect to bus'); } }).reason!, /no reachable systemd user manager/);
+  // Two ways a host has no supervisor to install: another platform, and no systemd user manager.
+  assert.match(supervisorSupport({ platform: 'darwin' }).reason!, /this host reports darwin/);
+  assert.match(supervisorSupport({ platform: 'linux', run: () => { throw new Error('Failed to connect to bus'); } }).reason!, /no reachable systemd user manager/);
 
-    for (const host of [{ platform: 'darwin' as NodeJS.Platform }, { platform: 'linux' as NodeJS.Platform, run: () => { throw new Error('Failed to connect to bus'); } }]) {
-      const setup = await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory, installSupervisor: true },
-        coordinatorStatus as typeof fetch, { supervisorHost: host });
-      assert.deepEqual({ supported: setup.supervisor!.supported, installed: setup.supervisor!.installed, state: setup.supervisor!.state }, { supported: false, installed: false, state: 'none' });
-      // The limitation is stated, not implied: what does not happen, and what the operator must run.
-      const instruction = setup.supervisor!.instruction!;
-      assert.match(instruction, /self-healing does not apply here/);
-      assert.match(instruction, /stays down until a person starts it/);
-      assert.ok(instruction.includes(`${launcher} master run`), 'it names the command that keeps the loop alive');
-      assert.ok(instruction.includes(root), 'and where to run it');
-      assert.match(instruction, /start at boot/);
-      // Setup says it on its own attention list and in what to do next, rather than only in a field.
-      assert.equal(setup.attention.length, 1);
-      assert.ok(setup.attention[0].includes(instruction));
-      assert.ok(setup.next.startsWith(`${setup.attention[0]}.`), `next states the limitation first: ${setup.next}`);
-      // Nothing was installed, so setup never reports a supervisor it does not have.
-      assert.equal(setup.supervisor!.unitPath, null);
-      assert.deepEqual(setup.supervisor!.performed, []);
-    }
+  for (const host of [{ platform: 'darwin' as NodeJS.Platform }, { platform: 'linux' as NodeJS.Platform, run: () => { throw new Error('Failed to connect to bus'); } }]) {
+    const setup = await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory, installSupervisor: true },
+      coordinatorStatus as typeof fetch, { supervisorHost: host });
+    assert.deepEqual({ supported: setup.supervisor!.supported, installed: setup.supervisor!.installed, state: setup.supervisor!.state }, { supported: false, installed: false, state: 'none' });
+    // The limitation is stated, not implied: what does not happen, and what the operator must run.
+    const instruction = setup.supervisor!.instruction!;
+    assert.match(instruction, /self-healing does not apply here/);
+    assert.match(instruction, /stays down until a person starts it/);
+    assert.ok(instruction.includes(`${launcher} master run`), 'it names the command that keeps the loop alive');
+    assert.ok(instruction.includes(root), 'and where to run it');
+    assert.match(instruction, /start at boot/);
+    // Setup says it on its own attention list and in what to do next, rather than only in a field.
+    assert.equal(setup.attention.length, 1);
+    assert.ok(setup.attention[0].includes(instruction));
+    assert.ok(setup.next.startsWith(`${setup.attention[0]}.`), `next states the limitation first: ${setup.next}`);
+    // Nothing was installed, so setup never reports a supervisor it does not have.
+    assert.equal(setup.supervisor!.unitPath, null);
+    assert.deepEqual(setup.supervisor!.performed, []);
+  }
 
-    // And setup still completes: the configuration it wrote is the whole point of running it.
-    assert.match(await readFile(join(root, '.graphyard/master.json'), 'utf8'), /"repository": "owner\/project"/);
-  } finally { await rm(root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); }
+  // And setup still completes: the configuration it wrote is the whole point of running it.
+  assert.match(await readFile(join(root, '.graphyard/master.json'), 'utf8'), /"repository": "owner\/project"/);
 });
 
 test('integration:runtime-calls-bounded — a hung agent runtime fails its step, the cycle keeps going, and the loop still answers its stop signal', async () => {
@@ -247,7 +243,7 @@ test('integration:runtime-calls-bounded — a hung agent runtime fails its step,
     }
   } finally {
     restoreEnv();
-    await rm(stubs, { recursive: true, force: true }); await rm(directory, { recursive: true, force: true }); await rm(root, { recursive: true, force: true });
+
   }
 });
 
@@ -420,34 +416,32 @@ test('integration:supervisor-install-explicit-only — the unit is written only 
     assert.equal((await readdir(join(home, '.config/systemd/user'))).filter(name => name.endsWith('.tmp')).length, 0, 'no temporary unit file is left behind');
   } finally {
     restoreEnv();
-    await rm(root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); await rm(scratch, { recursive: true, force: true });
+
   }
 });
 
 test('unit:alignment-installs-missing-deploy-unit — the loop\'s alignment writes and enables a missing deploy unit beside a matching loop unit, then does nothing', async () => {
   const home = await temporaryDirectory('supervision-home');
   const root = join(home, 'coordinator');
-  try {
-    await mkdir(join(root, '.graphyard'), { recursive: true });
-    await writeFile(join(root, '.graphyard/master.json'), '{}\n');
-    const input = { root, cliPath: launcher, repository: 'owner/project', intervalSeconds: 20 };
-    const stub = () => { const host = hostStub(); return { calls: host.calls, host: { ...host.host, home } }; };
-    // An install from before GY-2877: the loop unit as the running configuration wants it, no deploy unit.
-    await installLoopSupervisor(input, stub().host);
-    const unitDirectory = join(home, '.config/systemd/user'), deployPath = join(unitDirectory, deployUnit);
-    await rm(deployPath);
-    assert.equal(await readFile(join(unitDirectory, loopUnit), 'utf8'), loopUnitText(input));
+  await mkdir(join(root, '.graphyard'), { recursive: true });
+  await writeFile(join(root, '.graphyard/master.json'), '{}\n');
+  const input = { root, cliPath: launcher, repository: 'owner/project', intervalSeconds: 20 };
+  const stub = () => { const host = hostStub(); return { calls: host.calls, host: { ...host.host, home } }; };
+  // An install from before GY-2877: the loop unit as the running configuration wants it, no deploy unit.
+  await installLoopSupervisor(input, stub().host);
+  const unitDirectory = join(home, '.config/systemd/user'), deployPath = join(unitDirectory, deployUnit);
+  await rm(deployPath);
+  assert.equal(await readFile(join(unitDirectory, loopUnit), 'utf8'), loopUnitText(input));
 
-    const first = stub();
-    const aligned = await alignLoopUnit(input, first.host);
-    assert.equal(aligned.wrote, 'created');
-    assert.match(aligned.reason!, new RegExp(deployPath));
-    assert.ok(await fileState(deployPath), 'the deploy unit is written beside the loop unit');
-    assert.ok(first.calls.some(call => call.join(' ') === `systemctl --user enable --now ${deployUnit}`), 'and enabled and started through the host');
-    assert.equal(first.calls.some(call => call[2] === 'restart'), false, 'the running loop is not restarted');
+  const first = stub();
+  const aligned = await alignLoopUnit(input, first.host);
+  assert.equal(aligned.wrote, 'created');
+  assert.match(aligned.reason!, new RegExp(deployPath));
+  assert.ok(await fileState(deployPath), 'the deploy unit is written beside the loop unit');
+  assert.ok(first.calls.some(call => call.join(' ') === `systemctl --user enable --now ${deployUnit}`), 'and enabled and started through the host');
+  assert.equal(first.calls.some(call => call[2] === 'restart'), false, 'the running loop is not restarted');
 
-    const second = stub();
-    assert.deepEqual(await alignLoopUnit(input, second.host), { wrote: 'unchanged', reason: null, unitPath: join(unitDirectory, loopUnit) });
-    assert.deepEqual(second.calls, [], 'with both units present nothing is performed');
-  } finally { await rm(home, { recursive: true, force: true }); }
+  const second = stub();
+  assert.deepEqual(await alignLoopUnit(input, second.host), { wrote: 'unchanged', reason: null, unitPath: join(unitDirectory, loopUnit) });
+  assert.deepEqual(second.calls, [], 'with both units present nothing is performed');
 });
