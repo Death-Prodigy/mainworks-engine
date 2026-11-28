@@ -1,13 +1,10 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { explainAnalyzeBuffers } from './helpers/query-plan.js';
-import { listen } from './helpers/http-server.js';
 import { workFixture } from './helpers/work-fixture.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import type { Store } from '../src/store.js';
 import { openHumanOnly } from '../src/model/human-request.js';
 import type { CostSummary } from '../src/model/token-costs.js';
@@ -22,7 +19,7 @@ const DONE_ITEMS = 2000;
 const OLD_USAGE_ROWS = 20_000;
 const DAY_MS = 24 * 60 * 60_000;
 
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 let allFixtureWork: Work[] = [];
 
 interface CapturedQuery { text: string; values: unknown[] }
@@ -62,13 +59,9 @@ const get = async (path: string) => {
   return { status: response.status, body: JSON.parse(text) as any };
 };
 
-before(async () => {
-  store = await withDatabase('three-read-routes-are-bounded');
-  await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ ...admin, token: adminToken }])));
-
+useTestStore('three-read-routes-are-bounded', { credentials: [{ ...admin, token: adminToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   const now = Date.now();
   const iso = (offsetMs = 0) => new Date(now - offsetMs).toISOString();
   const template = workFixture({
@@ -85,7 +78,6 @@ before(async () => {
      FROM (SELECT gen_random_uuid() AS id, n FROM generate_series(1, ${DONE_ITEMS}) n) g`,
     [template],
   );
-
   // Seed 5 open items (2 with parked human-only requests) and 1 done item with a parked blocker.
   const openPlain = Array.from({ length: 3 }, (_, i) => workFixture({
     id: randomUUID(), key: `GY-${DONE_ITEMS + i + 1}`, title: `Open plain ${i + 1}`, stage: 'build',
@@ -128,7 +120,6 @@ before(async () => {
     [JSON.stringify(extras)],
   );
   allFixtureWork = (await store.pool.query('SELECT document FROM work_items ORDER BY number')).rows.map(r => r.document as Work);
-
   // Seed session_usage: 20,000 old rows (40..365 days ago) + recent rows in today / 2-6d / 10-25d windows.
   await store.pool.query(
     `INSERT INTO session_usage(id, work, role, account, runtime, model, reported, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, at)
@@ -157,14 +148,9 @@ before(async () => {
             4000, 1000, 0, 0, now() - interval '15 days' - n * interval '1 minute'
      FROM generate_series(1, 10) n`,
   );
-
   await store.pool.query('ANALYZE');
 });
 
-after(async () => {
-  await close?.();
-  await store?.close();
-});
 
 test('integration:three-read-routes-are-bounded — /api/human-requests reads open work, work-snapshot?view=full requires paging, and /api/costs applies days in SQL without whole-table sequential scans', async () => {
   // 1. /api/human-requests: reads only open work, returns the same rows as openHumanOnly over all items, no seq scan.

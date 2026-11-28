@@ -1,14 +1,13 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
-import { Engine } from '../src/engine.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
@@ -19,9 +18,7 @@ import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { spawnHeadless } from '../src/headless-session.js';
 import { liveRuns } from '../src/runner/registry.js';
 import type { Principal, Work } from '../src/model.js';
-import { server } from '../src/server.js';
 import { Store } from '../src/store.js';
-import { listen } from './helpers/http-server.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { apiOk } from './helpers/api.js';
 
@@ -33,20 +30,19 @@ const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const worker: Principal = { id: 'worker-a', role: 'worker' };
 const token = (principal: Principal) => `${principal.id}-token-${'x'.repeat(32)}`;
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-let store: Store, close: (() => Promise<void>) | undefined, registry: AgentRegistry;
+let store: Store, registry: AgentRegistry;
 let root: string, url: string, runtimeHome: string;
 // The loop's clock runs `skew` ahead of the control plane's, so a back-off expires without the test waiting it out.
 let skew = 0, celsius: number | null = null, pressure: string | null = null;
 const saturated = 'some avg10=90.00 avg60=90.00 avg300=90.00 total=1\n';
 
-before(async () => {
-  store = await withDatabase('dispatch-worktree-failure-isolated'); await store.init();
+useTestStore('dispatch-worktree-failure-isolated', { leaseSeconds: 3600, credentials: [coordinator, worker].map(principal => ({ ...principal, token: token(principal) })) }, async ctx => {
+  ({ store, url } = ctx);
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
   const scratch = await temporaryDirectory('dispatch-worktree-failure-isolated', join(process.cwd(), '.graphyard'));
   root = await temporaryDirectory('coordinator', scratch);
   const bin = await temporaryDirectory('bin', scratch), home = await temporaryDirectory('home', scratch);
-  const engine = new Engine(store, 3600, 'owner/project'); engine.gitRunner = gitRunnerFor(root);
-  ({ url, close } = await listen(server(engine, [coordinator, worker].map(principal => ({ ...principal, token: token(principal) })))));
+  ctx.engine.gitRunner = gitRunnerFor(root);
   const { git } = await gitRepo({ root, files: { 'README.md': 'Fixture.\n' } });
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
@@ -78,7 +74,6 @@ const [, key, epoch] = /complete (GY-\\d+) (\\d+) --head/.exec(process.argv.slic
     accounts: [{ enabled: true, maxSessions: null, name: 'claude', runtime: 'claude', model: 'fixture', credential: { host: hostId, home } }], models: [{ name: 'fixture', id: 'fixture-model' }], roles: [{ name: 'worker', accounts: ['claude'], concurrency: 2 }], reason: 'one account at concurrency 2' }, randomUUID());
   await registry.observe(coordinator, { host: hostId, observations: [{ account: 'claude', quota: { loggedIn: true, state: 'available' }, smoke: { result: 'pass', reason: null } }] }, randomUUID());
 });
-after(async () => { await close?.(); if (store) await store.close(); });
 
 const api = (method: 'GET' | 'POST', path: string, body?: unknown) => apiOk(url, token(coordinator), path, { method, body });
 const snapshot = async () => { const read = await api('GET', 'work-snapshot') as { work: Work[]; now: string }; return { ...read, now: new Date(Date.parse(read.now) + skew).toISOString() }; };

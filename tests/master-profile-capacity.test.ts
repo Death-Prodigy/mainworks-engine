@@ -1,14 +1,13 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
-import { Engine } from '../src/engine.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
@@ -17,9 +16,7 @@ import { emptyDaemonState } from '../src/daemon/state.js';
 import { loadMasterConfig, saveWorkerProfile, setupMaster } from '../src/master/config.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import type { Principal, Work } from '../src/model.js';
-import { server } from '../src/server.js';
 import { Store } from '../src/store.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 // GY-3292: the loop's worker-pool growth (growWorkerPool, through saveWorkerProfile) wrote a 101st
@@ -29,18 +26,17 @@ const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const worker: Principal = { id: 'worker-a', role: 'worker' };
 const token = (principal: Principal) => `${principal.id}-token-${'x'.repeat(32)}`;
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-let store: Store, close: (() => Promise<void>) | undefined, root: string, url: string;
+let store: Store, root: string, url: string;
 const file = () => join(root, '.graphyard/master.json');
 const stored = async () => JSON.parse(await readFile(file(), 'utf8')) as { workers: { name: string; mode: string }[] };
 const minted = async () => Number((await store.pool.query('SELECT count(*) FROM worker_identities')).rows[0].count);
 
-before(async () => {
-  store = await withDatabase('master-profile-capacity'); await store.init();
+useTestStore('master-profile-capacity', { credentials: [coordinator, worker].map(principal => ({ ...principal, token: token(principal) })) }, async ctx => {
+  ({ store, url } = ctx);
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
   const scratch = await temporaryDirectory('master-profile-capacity', join(process.cwd(), '.graphyard'));
   root = await temporaryDirectory('coordinator', scratch);
-  const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = gitRunnerFor(root);
-  ({ url, close } = await listen(server(engine, [coordinator, worker].map(principal => ({ ...principal, token: token(principal) })))));
+  ctx.engine.gitRunner = gitRunnerFor(root);
   const { git } = await gitRepo({ root, files: { 'README.md': 'Fixture.\n' } });
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const credentials = await temporaryDirectory('credentials', scratch);
@@ -59,7 +55,6 @@ before(async () => {
     models: [{ name: 'fixture', id: 'fixture-model' }], roles: [{ name: 'worker', accounts, concurrency: 60 }], reason: 'more workers than master.json holds',
   }, randomUUID());
 });
-after(async () => { await close?.(); if (store) await store.close(); });
 
 const api = (method: 'GET' | 'POST', path: string, body?: unknown) => apiOk(url, token(coordinator), path, { method, body });
 const snapshot = () => api('GET', 'work-snapshot') as Promise<{ work: Work[]; now: string }>;
