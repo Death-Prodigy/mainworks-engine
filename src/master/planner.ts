@@ -83,6 +83,7 @@ export async function runPlanner(
         epoch: 1,
         principal: 'planner',
         account: launch.account,
+        ...(launch.loginHome ? { loginHome: { ...launch.loginHome, cliPath: config.cliPath } } : {}),
         kind: launch.kind!,
         args: launch.args,
         contract: launch.contract,

@@ -147,6 +147,18 @@ export const roleSchema = z.object({
 }).strict();
 
 const reason = text(2000);
+/** GY-4086: naming (or clearing) the machine that holds agent logins for every linked factory. */
+export const loginHomeSchema = z.object({
+  host: hostName,
+  target: text(300).refine(notSecret, 'A login home target is a host or URL, never a credential').nullable().default(null),
+}).strict();
+export const loginHomeReachableSchema = z.object({
+  host: hostName,
+  reachable: z.boolean(),
+  error: text(500).nullable().optional(),
+  factory: text(120).optional(),
+  factories: z.array(text(120)).max(50).optional(),
+}).strict();
 export const registryMutationSchemas = {
   'runtime.set': z.object({ runtime: runtimeSchema, reason }).strict(),
   'runtime.remove': z.object({ name: entryName, reason }).strict(),
@@ -157,6 +169,8 @@ export const registryMutationSchemas = {
   'account.quota': z.object({ name: entryName, quota: quotaObservationSchema, reason }).strict(),
   'role.set': z.object({ role: roleSchema, reason }).strict(),
   'role.remove': z.object({ name: z.enum(fleetRoles), reason }).strict(),
+  'login-home.set': z.object({ loginHome: loginHomeSchema, reason }).strict(),
+  'login-home.clear': z.object({ reason }).strict(),
   /** A whole proposal at once, in dependency order: what setup discovers and an operator accepts. */
   apply: z.object({ runtimes: z.array(runtimeSchema).max(50).default([]), models: z.array(modelSchema).max(100).default([]), accounts: z.array(accountSchema).max(200).default([]), roles: z.array(roleSchema).max(fleetRoles.length).default([]), reason }).strict(),
 } as const;
@@ -173,6 +187,10 @@ export const selectionRequestSchema = z.object({
   exclude: z.array(entryName).max(50).default([]),
   /** What the executor just observed about the accounts that live on its host. */
   observations: z.array(z.object({ account: entryName, quota: quotaObservationSchema, smoke: smokeObservationSchema.optional() }).strict()).max(200).default([]),
+  /** GY-4086: whether the configured login home answered this executor over the tailnet. */
+  loginHomeReachable: loginHomeReachableSchema.optional(),
+  /** GY-4086: the install/factory name reporting observations or requesting a session. */
+  factory: text(120).optional(),
   /**
    * GY-3333: the live sessions other Mainworks installs on this host hold on accounts that live
    * there, read from the host-level records beside each login home. Every install counts them
@@ -182,7 +200,7 @@ export const selectionRequestSchema = z.object({
   hostSessions: z.array(z.object({ account: entryName, install: text(200), at: z.string().datetime() }).strict()).max(100).default([]),
 }).strict();
 /** What an executor reports of its own host's accounts between selections (GY-1573): a hold a session just saw. */
-export const observationRequestSchema = selectionRequestSchema.pick({ host: true, observations: true }).strict();
+export const observationRequestSchema = selectionRequestSchema.pick({ host: true, observations: true, loginHomeReachable: true, factory: true }).strict();
 
 /**
  * Apply one configuration change to a copy of the registry, keeping every reference whole. An
@@ -269,6 +287,22 @@ export function applyRegistryMutation(current: AgentRegistry, kind: RegistryMuta
     const data = registryMutationSchemas[kind].parse(input); reasonText = data.reason;
     demandRegistry(next.roles.some(role => role.name === data.name), `Role ${data.name} is not configured`);
     next.roles = next.roles.filter(role => role.name !== data.name);
+  }
+  else if (kind === 'login-home.set') {
+    const data = registryMutationSchemas[kind].parse(input); reasonText = data.reason;
+    const prev = next.loginHome && next.loginHome.host === data.loginHome.host ? next.loginHome : null;
+    next.loginHome = {
+      host: data.loginHome.host,
+      target: data.loginHome.target,
+      ...(prev?.factories?.length ? { factories: prev.factories } : {}),
+      reachable: prev?.reachable ?? true,
+      checkedAt: prev?.checkedAt ?? null,
+      error: prev?.error ?? null,
+    };
+  }
+  else if (kind === 'login-home.clear') {
+    const data = registryMutationSchemas[kind].parse(input); reasonText = data.reason;
+    next.loginHome = null;
   }
   else {
     const data = registryMutationSchemas.apply.parse(input); reasonText = data.reason;
