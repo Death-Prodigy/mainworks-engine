@@ -310,8 +310,15 @@ elif verb == 'prepare-run':
     os.makedirs(runs, exist_ok=True)
     # Run directories a killed trial left behind over a day ago go first.
     for name in os.listdir(runs):
-        if re.fullmatch(RUN, name) and time.time() - os.path.getmtime(os.path.join(runs, name)) > 86400:
-            shutil.rmtree(os.path.join(runs, name), ignore_errors=True)
+        if not re.fullmatch(RUN, name):
+            continue
+        path = os.path.join(runs, name)
+        try:
+            age = time.time() - os.path.getmtime(path)
+        except FileNotFoundError:
+            continue
+        if age > 86400:
+            shutil.rmtree(path, ignore_errors=True)
     run = tempfile.mkdtemp(prefix='trial-', dir=runs)
     checkout = os.path.join(run, 'repo')
     # Keep history, but copy objects: per-run permissions must never change the mirror.
