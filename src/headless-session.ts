@@ -268,9 +268,9 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
           promptFile = writePromptFile(launch.kind, prompt, runDirectory, launch.contract);
         }
       }
-      const localArgv = [...launch.wrapper, ...await headlessArgv({ ...launch, promptFile }, prompt, env)];
+      const localArgv = !host || !input.remote?.onLocalFallback ? [...launch.wrapper, ...await headlessArgv({ ...launch, promptFile }, prompt, env)] : null;
       const remotePrefix = input.remote?.prefix ?? [];
-      const argv = host ? [...remoteSessionWords(host, input.remote!.cli, launch, input.remote!.onLocalFallback ? null : localArgv, join(runDirectory, sessionFile)), ...remotePrefix, ...await headlessArgv({ ...launch, remote: true }, prompt, env)] : localArgv;
+      const argv = host ? [...remoteSessionWords(host, input.remote!.cli, launch, input.remote!.onLocalFallback ? null : localArgv, join(runDirectory, sessionFile)), ...remotePrefix, ...await headlessArgv({ ...launch, remote: true }, prompt, env)] : localArgv!;
       const active = liveRun(input.name);
       if (active) active.agent = launch.kind;
       await input.onRun?.({ id, kind: launch.kind, ...(refused ? { reason: refused } : {}) });

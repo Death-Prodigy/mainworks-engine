@@ -1228,8 +1228,8 @@ export async function launchReview(root: string, work: Work, profileName: string
       // accepted answer settles as a session that finished without one, and the request relaunches.
       if (answered) void answered.finally(() => on.current.release?.(`the headless review of ${work.key} finished`)).then(posted => settleHeadlessReview(root, headlessContext!, posted, { run: dependencies.run, now }), failure => settleHeadlessReview(root, headlessContext!, failure instanceof Error ? failure.message : String(failure), { run: dependencies.run, now }))
         .catch(() => { /* reconciliation settles a record this could not write */ });
-      // The head this review walks stays served until its session ends (GY-3331).
-      if (serving) void answered?.then(() => serving!.close(), () => serving!.close());
+      // The head this review walks stays served until its session ends (GY-3331), including after an async local fallback (GY-4131).
+      void answered?.then(() => serving?.close(), () => serving?.close());
       return { review: record.id, requestId: record.requestId ?? null, work: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, profile: profile.name, agentName,
         pane: record.pane, checkout: checkout.directory, reviewer: reviewerIdentity, tokenExpiresAt: minted.expiresAt, approvals: launch.plan.approvals, delivery, mode: 'control-plane' as const, launch: registered?.launch ?? null,
         account: on.current.account ? { environment: on.current.account.name, kind: on.current.account.kind, quota: on.current.health?.quota ?? null, skipped: on.current.skipped } : null,
