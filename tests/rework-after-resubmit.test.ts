@@ -58,7 +58,7 @@ test(`${proof} — the rework of a resubmitted head reserves the candidate's bra
   work = await run(loop, 'resubmit', work.id, { head });
   assert.equal(work.submission?.epoch, 2, 'the resubmission is the item\'s next attempt');
   assert.equal(work.candidate?.branch, branch, 'the candidate keeps the blocked attempt\'s branch');
-  assert.equal(work.workspaces.some(entry => entry.epoch === 2), false, 'and registers no workspace at the submission\'s epoch');
+  assert.equal(work.workspaces.some(entry => entry.epoch === 2 && entry.branch === branch), true, 'and records the workspace at the submission\'s epoch');
 
   // The merge trial refuses the head; the loop applies the rework its refusal grounds.
   const grounded = trialFailureRework(work, head, 'trial failed: the merge conflicts in src/store/finished.ts');

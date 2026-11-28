@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { dependencyMap, listTestFiles, selectAffected, shardFiles } from '../scripts/ci-tests.mjs';
 import { nestedFirst, nestedPortGap, nodeTestArgs, runTests, trialFileTimeoutMs } from './helpers/run-tests.js';
@@ -56,37 +56,35 @@ test('unit:affected-tests-selected — a pull request runs only the tests that r
     'tests/other.test.ts': "import { other } from '../src/other.js';\nimport type { Shape } from '../src/types.js';\nvoid other;\n",
     'tests/guide.test.ts': "import { readFile } from 'node:fs/promises';\nawait readFile(new URL('../docs/guide.md', import.meta.url));\n",
   });
-  try {
-    const tests = listTestFiles(root), map = dependencyMap(root, tests);
-    assert.deepEqual(tests, ['tests/guide.test.ts', 'tests/middle.test.ts', 'tests/other.test.ts']);
-    // A change to one module selects exactly the tests that import it, transitively.
-    assert.deepEqual(selectAffected(['src/leaf.ts'], map, tests), { mode: 'affected', reason: '1 of 3 test files are affected by 1 changed file(s)', files: ['tests/middle.test.ts'] });
-    assert.deepEqual(selectAffected(['src/other.ts', 'tests/middle.test.ts'], map, tests).files, ['tests/middle.test.ts', 'tests/other.test.ts']);
-    // Documentation selects nothing, even a file a test reads by path: no test executes prose.
-    assert.deepEqual(selectAffected(['docs/guide.md'], map, tests), { mode: 'affected', reason: '1 changed file(s) are documentation only', files: [] });
-    assert.deepEqual(selectAffected(['docs/guide.md', 'docs/orphan.md'], map, tests).files, []);
-    // GY-3192: a file the map does not hold selects the tests that import or name it, not everything.
-    assert.deepEqual(selectAffected(['src/unused.ts'], map, tests).files, []);
-    assert.deepEqual(selectAffected(['src/types.ts'], map, tests).files, ['tests/other.test.ts'], 'a type-only import is no runtime dependency; the test still names the file');
-    // The full suite, with the reason, for the install, the compiler configuration and the runner.
-    const full = (changed: string[]) => { const selection = selectAffected(changed, map, tests); assert.equal(selection.mode, 'full', changed.join(', ')); assert.deepEqual(selection.files, tests); return selection.reason; };
-    for (const changed of ['package.json', 'package-lock.json', 'tsconfig.json', 'tests/helpers/run-tests.ts', 'scripts/ci-tests.mjs'])
-      assert.match(full(['src/leaf.ts', changed]), /changes the install, the test runner or configuration$/, changed);
-    for (const changed of ['tests/helpers/shared.ts', 'vite.config.ts', '.github/workflows/ci.yml']) assert.equal(selectAffected([changed], map, tests).mode, 'affected', changed);
-    assert.equal(selectAffected(null, map, tests).mode, 'full');
-  } finally { await rm(root, { recursive: true, force: true }); }
+  const tests = listTestFiles(root), map = dependencyMap(root, tests);
+  assert.deepEqual(tests, ['tests/guide.test.ts', 'tests/middle.test.ts', 'tests/other.test.ts']);
+  // A change to one module selects exactly the tests that import it, transitively.
+  assert.deepEqual(selectAffected(['src/leaf.ts'], map, tests), { mode: 'affected', reason: '1 of 3 test files are affected by 1 changed file(s)', files: ['tests/middle.test.ts'] });
+  assert.deepEqual(selectAffected(['src/other.ts', 'tests/middle.test.ts'], map, tests).files, ['tests/middle.test.ts', 'tests/other.test.ts']);
+  // Documentation selects nothing, even a file a test reads by path: no test executes prose.
+  assert.deepEqual(selectAffected(['docs/guide.md'], map, tests), { mode: 'affected', reason: '1 changed file(s) are documentation only', files: [] });
+  assert.deepEqual(selectAffected(['docs/guide.md', 'docs/orphan.md'], map, tests).files, []);
+  // GY-3192: a file the map does not hold selects the tests that import or name it, not everything.
+  assert.deepEqual(selectAffected(['src/unused.ts'], map, tests).files, []);
+  assert.deepEqual(selectAffected(['src/types.ts'], map, tests).files, ['tests/other.test.ts'], 'a type-only import is no runtime dependency; the test still names the file');
+  // The full suite, with the reason, for the install, the compiler configuration and the runner.
+  const full = (changed: string[]) => { const selection = selectAffected(changed, map, tests); assert.equal(selection.mode, 'full', changed.join(', ')); assert.deepEqual(selection.files, tests); return selection.reason; };
+  for (const changed of ['package.json', 'package-lock.json', 'tsconfig.json', 'tests/helpers/run-tests.ts', 'scripts/ci-tests.mjs'])
+    assert.match(full(['src/leaf.ts', changed]), /changes the install, the test runner or configuration$/, changed);
+  for (const changed of ['tests/helpers/shared.ts', 'vite.config.ts', '.github/workflows/ci.yml']) assert.equal(selectAffected([changed], map, tests).mode, 'affected', changed);
+  assert.equal(selectAffected(null, map, tests).mode, 'full');
 
   // On this repository: a test that imports a module is selected by a change to it, a module
   // imported only through another is followed, and a change reaching no test runs everything.
-  const tests = listTestFiles(), map = dependencyMap(undefined, tests);
-  const direct = selectAffected(['src/tmp-reclaim.ts'], map, tests);
+  const repoTests = listTestFiles(), repoMap = dependencyMap(undefined, repoTests);
+  const direct = selectAffected(['src/tmp-reclaim.ts'], repoMap, repoTests);
   assert.equal(direct.mode, 'affected');
   assert.ok(direct.files.includes('tests/ci-shards.test.ts'), 'imported through tests/helpers/run-tests.ts');
-  assert.ok(direct.files.length < tests.length, `${direct.files.length} of ${tests.length}`);
-  const own = selectAffected(['tests/ci-shards.test.ts'], map, tests);
+  assert.ok(direct.files.length < repoTests.length, `${direct.files.length} of ${repoTests.length}`);
+  const own = selectAffected(['tests/ci-shards.test.ts'], repoMap, repoTests);
   assert.equal(own.mode, 'affected'); assert.ok(own.files.includes('tests/ci-shards.test.ts'), 'a changed test file selects itself');
-  assert.equal(selectAffected(['scripts/missing.mjs'], map, tests).mode, 'affected', 'a file outside the map selects the tests naming it');
-  assert.deepEqual(selectAffected(['README.missing.md'], map, tests).files, [], 'documentation selects nothing, mapped or not');
+  assert.equal(selectAffected(['scripts/missing.mjs'], repoMap, repoTests).mode, 'affected', 'a file outside the map selects the tests naming it');
+  assert.deepEqual(selectAffected(['README.missing.md'], repoMap, repoTests).files, [], 'documentation selects nothing, mapped or not');
 });
 
 test('unit:ci-shards — a changed src file maps to its affected tests and a docs-only change to none', () => {

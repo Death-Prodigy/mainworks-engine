@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, rm, writeFile } from 'node:fs/promises';
+import { chmod, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createWorktree } from '../src/cli/workspace-worktree.js';
 import type { CliContext } from '../src/cli/context.js';
@@ -103,126 +103,112 @@ const fetchedWorkerRef = (workRoot: string) => spawnSync('git', ['-C', workRoot,
 test('integration:control-plane-rework-workspace — the rework workspace starts from the registered submission head with no worker-ref fetch or push, the remote branch absent or stale', async () => {
   for (const stale of [false, true]) {
     const { origin, work: root, pushes, head, stale: baseTip } = await repository();
-    try {
-      if (stale) git(origin, 'update-ref', `refs/heads/${branch}`, baseTip); // the legacy flow's leftover: origin still holds the branch at an old commit
-      const state = await runWorktree(root, item(root, { sha: head }, head));
-      assert.equal(state.failure, undefined, `the workspace was created: ${state.failure}`);
-      const printed = state.printed[0] as { path: string; branch: string; epoch: number };
-      assert.deepEqual({ branch: printed.branch, epoch: printed.epoch }, { branch, epoch: 2 }, 'the new leased workspace is registered on the submitting branch');
-      assert.equal(printed.path, join(root, '.graphyard/worktrees/GY-1-1'), 'GY-3632: the rework works in its Builder\u2019s worktree, so that session can continue there');
-      assert.equal(git(printed.path, 'rev-parse', 'HEAD'), head, 'the workspace starts from the registered submission head');
-      assert.equal(git(printed.path, 'rev-parse', '--abbrev-ref', 'HEAD'), branch, 'the workspace holds the registered branch');
-      const reservation = reserved(state)!.body;
-      assert.deepEqual({ epoch: reservation.epoch, host: reservation.host, path: reservation.path, branch: reservation.branch }, { epoch: 2, host: 'test-host', path: printed.path, branch });
-      assert.equal(reservation.preserved.path, join(root, '.graphyard/worktrees/GY-1-1'), 'the hold of the submitting attempt\u2019s worktree is registered before anything moves');
-      assert.deepEqual(ran(state, 'fetch'), [], 'no worker-ref fetch ran');
-      assert.deepEqual(ran(state, 'push'), [], 'no worker-ref push ran');
-      assert.equal(existsSync(pushes), false, 'no push reached the fake remote');
-      assert.equal(fetchedWorkerRef(root), false, 'no worker ref was fetched into the checkout');
-      assert.deepEqual(git(origin, 'branch', '--list', 'graphyard/*'), stale ? branch : '', stale ? 'the stale remote branch is left exactly as it stood' : 'the remote holds no worker branch');
-      assert.deepEqual(released(state), [], 'no workspace failure: the claim was never released');
-      assert.equal(existsSync(join(root, '.graphyard/worktrees/GY-1-2')), false, 'no second worktree is made for the rework');
-    } finally { await rm(root, { recursive: true, force: true }); }
+    if (stale) git(origin, 'update-ref', `refs/heads/${branch}`, baseTip); // the legacy flow's leftover: origin still holds the branch at an old commit
+    const state = await runWorktree(root, item(root, { sha: head }, head));
+    assert.equal(state.failure, undefined, `the workspace was created: ${state.failure}`);
+    const printed = state.printed[0] as { path: string; branch: string; epoch: number };
+    assert.deepEqual({ branch: printed.branch, epoch: printed.epoch }, { branch, epoch: 2 }, 'the new leased workspace is registered on the submitting branch');
+    assert.equal(printed.path, join(root, '.graphyard/worktrees/GY-1-1'), 'GY-3632: the rework works in its Builder\u2019s worktree, so that session can continue there');
+    assert.equal(git(printed.path, 'rev-parse', 'HEAD'), head, 'the workspace starts from the registered submission head');
+    assert.equal(git(printed.path, 'rev-parse', '--abbrev-ref', 'HEAD'), branch, 'the workspace holds the registered branch');
+    const reservation = reserved(state)!.body;
+    assert.deepEqual({ epoch: reservation.epoch, host: reservation.host, path: reservation.path, branch: reservation.branch }, { epoch: 2, host: 'test-host', path: printed.path, branch });
+    assert.equal(reservation.preserved.path, join(root, '.graphyard/worktrees/GY-1-1'), 'the hold of the submitting attempt\u2019s worktree is registered before anything moves');
+    assert.deepEqual(ran(state, 'fetch'), [], 'no worker-ref fetch ran');
+    assert.deepEqual(ran(state, 'push'), [], 'no worker-ref push ran');
+    assert.equal(existsSync(pushes), false, 'no push reached the fake remote');
+    assert.equal(fetchedWorkerRef(root), false, 'no worker ref was fetched into the checkout');
+    assert.deepEqual(git(origin, 'branch', '--list', 'graphyard/*'), stale ? branch : '', stale ? 'the stale remote branch is left exactly as it stood' : 'the remote holds no worker branch');
+    assert.deepEqual(released(state), [], 'no workspace failure: the claim was never released');
+    assert.equal(existsSync(join(root, '.graphyard/worktrees/GY-1-2')), false, 'no second worktree is made for the rework');
   }
 });
 
 test('integration:control-plane-rework-workspace — a stale PR branch origin still serves is neither fetched nor observed', async () => {
   const { origin, work: root, head } = await repository();
-  try {
-    // The worker branch is visible on origin again, at a stale head: the case that refused every rework dispatch before GY-2017.
-    git(origin, 'update-ref', `refs/heads/${branch}`, git(root, 'rev-parse', base));
-    git(origin, 'config', '--unset-all', 'uploadpack.hideRefs');
-    const state = await runWorktree(root, item(root, { sha: head }, head));
-    assert.equal(state.failure, undefined, `the workspace was created: ${state.failure}`);
-    const printed = state.printed[0] as { path: string };
-    assert.equal(git(printed.path, 'rev-parse', 'HEAD'), head, 'the workspace starts from the registered head, not the stale branch');
-    assert.equal(fetchedWorkerRef(root), false, 'the PR branch was not fetched: no remote-tracking ref exists');
-    assert.deepEqual(released(state), [], 'no observation, no refusal, no release');
-  } finally { await rm(root, { recursive: true, force: true }); }
+  // The worker branch is visible on origin again, at a stale head: the case that refused every rework dispatch before GY-2017.
+  git(origin, 'update-ref', `refs/heads/${branch}`, git(root, 'rev-parse', base));
+  git(origin, 'config', '--unset-all', 'uploadpack.hideRefs');
+  const state = await runWorktree(root, item(root, { sha: head }, head));
+  assert.equal(state.failure, undefined, `the workspace was created: ${state.failure}`);
+  const printed = state.printed[0] as { path: string };
+  assert.equal(git(printed.path, 'rev-parse', 'HEAD'), head, 'the workspace starts from the registered head, not the stale branch');
+  assert.equal(fetchedWorkerRef(root), false, 'the PR branch was not fetched: no remote-tracking ref exists');
+  assert.deepEqual(released(state), [], 'no observation, no refusal, no release');
 });
 
 test('integration:control-plane-rework-workspace — after a requirements revision has cleared the candidate the workspace still starts from the registered head', async () => {
   const { work: root, pushes, head } = await repository();
-  try {
-    const state = await runWorktree(root, item(root, null, head));
-    assert.equal(state.failure, undefined, `the workspace was created: ${state.failure}`);
-    const printed = state.printed[0] as { path: string };
-    assert.equal(git(printed.path, 'rev-parse', 'HEAD'), head, 'the registered branch holds the head, and the workspace starts from it');
-    assert.deepEqual(ran(state, 'fetch'), [], 'no observation of any pull request, no worker-ref fetch');
-    assert.deepEqual(ran(state, 'push'), [], 'no worker-ref push');
-    assert.equal(existsSync(pushes), false, 'nothing was pushed');
-    assert.deepEqual(released(state), [], 'the claim was never released');
-  } finally { await rm(root, { recursive: true, force: true }); }
+  const state = await runWorktree(root, item(root, null, head));
+  assert.equal(state.failure, undefined, `the workspace was created: ${state.failure}`);
+  const printed = state.printed[0] as { path: string };
+  assert.equal(git(printed.path, 'rev-parse', 'HEAD'), head, 'the registered branch holds the head, and the workspace starts from it');
+  assert.deepEqual(ran(state, 'fetch'), [], 'no observation of any pull request, no worker-ref fetch');
+  assert.deepEqual(ran(state, 'push'), [], 'no worker-ref push');
+  assert.equal(existsSync(pushes), false, 'nothing was pushed');
+  assert.deepEqual(released(state), [], 'the claim was never released');
 });
 
 test('integration:control-plane-rework-ownership — the rework path preserves the partial-work handoff and registers the preserved hold', async () => {
   const { work: root, head } = await repository();
-  try {
-    await writeFile(join(root, '.graphyard/worktrees/GY-1-1', 'wip.txt'), 'the stopped attempt\u2019s uncommitted work\n');
-    const state = await runWorktree(root, item(root, { sha: head }, head));
-    assert.equal(state.failure, undefined, `the workspace was created: ${state.failure}`);
-    const preserved = reserved(state)!.body.preserved as { path: string; head: string; branchTip: string; diff: string; op: string | null };
-    assert.equal(preserved.path, join(root, '.graphyard/worktrees/GY-1-1'), 'the hold is registered on the ledger');
-    assert.equal(preserved.head, head, 'the preserved record names where the holder stood');
-    assert.match(preserved.diff, /wip\.txt/, 'the uncommitted partial work is kept on the record');
-    const printed = state.printed[0] as { path: string };
-    assert.equal(git(printed.path, 'rev-parse', 'HEAD'), head, 'the new workspace starts from the registered head, never from the partial work');
-    assert.equal(printed.path, join(root, '.graphyard/worktrees/GY-1-1'), 'GY-3632: the rework reuses its Builder\u2019s worktree; the partial work lives on in the preserved record');
-  } finally { await rm(root, { recursive: true, force: true }); }
+  await writeFile(join(root, '.graphyard/worktrees/GY-1-1', 'wip.txt'), 'the stopped attempt\u2019s uncommitted work\n');
+  const state = await runWorktree(root, item(root, { sha: head }, head));
+  assert.equal(state.failure, undefined, `the workspace was created: ${state.failure}`);
+  const preserved = reserved(state)!.body.preserved as { path: string; head: string; branchTip: string; diff: string; op: string | null };
+  assert.equal(preserved.path, join(root, '.graphyard/worktrees/GY-1-1'), 'the hold is registered on the ledger');
+  assert.equal(preserved.head, head, 'the preserved record names where the holder stood');
+  assert.match(preserved.diff, /wip\.txt/, 'the uncommitted partial work is kept on the record');
+  const printed = state.printed[0] as { path: string };
+  assert.equal(git(printed.path, 'rev-parse', 'HEAD'), head, 'the new workspace starts from the registered head, never from the partial work');
+  assert.equal(printed.path, join(root, '.graphyard/worktrees/GY-1-1'), 'GY-3632: the rework reuses its Builder\u2019s worktree; the partial work lives on in the preserved record');
 });
 
 test('integration:control-plane-rework-ownership — a missing or unregistered start object refuses and costs no attempt, leaving every reservation as it stands', async () => {
   for (const candidate of [{ sha: 'b'.repeat(40) }, null]) {
     const { work: root, head } = await repository();
-    try {
-      if (candidate === null) { // nothing registered: the branch is gone and no head is bound
-        git(root, 'worktree', 'remove', join(root, '.graphyard/worktrees/GY-1-1'));
-        git(root, 'branch', '-D', branch);
-      }
-      const state = await runWorktree(root, item(root, candidate, head));
-      assert.match(state.failure ?? '', /registered start head of graphyard\/gy-1-1: /, 'the refusal names the branch');
-      assert.match(state.failure ?? '', /released as a workspace failure/, 'the claim was released, so the attempt costs nothing');
-      assert.deepEqual(reserved(state), undefined, 'nothing was reserved');
-      assert.deepEqual(released(state).length, 1, 'the claim alone was released');
-      assert.equal(existsSync(join(root, '.graphyard/worktrees/GY-1-2')), false, 'no workspace was built');
-      assert.equal(fetchedWorkerRef(root), false, 'and no worker-ref fetch replaced the missing object');
-    } finally { await rm(root, { recursive: true, force: true }); }
+    if (candidate === null) { // nothing registered: the branch is gone and no head is bound
+      git(root, 'worktree', 'remove', join(root, '.graphyard/worktrees/GY-1-1'));
+      git(root, 'branch', '-D', branch);
+    }
+    const state = await runWorktree(root, item(root, candidate, head));
+    assert.match(state.failure ?? '', /registered start head of graphyard\/gy-1-1: /, 'the refusal names the branch');
+    assert.match(state.failure ?? '', /released as a workspace failure/, 'the claim was released, so the attempt costs nothing');
+    assert.deepEqual(reserved(state), undefined, 'nothing was reserved');
+    assert.deepEqual(released(state).length, 1, 'the claim alone was released');
+    assert.equal(existsSync(join(root, '.graphyard/worktrees/GY-1-2')), false, 'no workspace was built');
+    assert.equal(fetchedWorkerRef(root), false, 'and no worker-ref fetch replaced the missing object');
   }
   // The productive shape, named where the calls are readable: the earlier attempt's worktree stands untouched.
   const { work: root, head } = await repository();
-  try {
-    const state = await runWorktree(root, item(root, { sha: 'b'.repeat(40) }, head));
-    assert.match(state.failure ?? '', /missing from the shared object store/);
-    assert.equal(git(root, '-C', join(root, '.graphyard/worktrees/GY-1-1'), 'rev-parse', '--abbrev-ref', 'HEAD'), branch, 'the earlier attempt\u2019s workspace is untouched');
-  } finally { await rm(root, { recursive: true, force: true }); }
+  const state = await runWorktree(root, item(root, { sha: 'b'.repeat(40) }, head));
+  assert.match(state.failure ?? '', /missing from the shared object store/);
+  assert.equal(git(root, '-C', join(root, '.graphyard/worktrees/GY-1-1'), 'rev-parse', '--abbrev-ref', 'HEAD'), branch, 'the earlier attempt\u2019s workspace is untouched');
 });
 
 test('integration:control-plane-rework-ownership — the server\u2019s reservation and lease-epoch enforcement is relayed: a refused epoch never builds, a made reservation is left alone', async () => {
   const { work: root, head } = await repository();
+  // An epoch that is not the live lease is refused by the control plane; the CLI builds nothing and names the spent epoch.
+  const wrong = await runWorktree(root, item(root, { sha: head }, head), 3);
+  assert.match(wrong.failure ?? '', /epoch 3 is spent/);
+  assert.equal(existsSync(join(root, '.graphyard/worktrees/GY-1-3')), false, 'no workspace was built for the refused epoch');
+  assert.equal(existsSync(join(root, '.graphyard/worktrees/GY-1-2')), false, 'no workspace was built at all');
+  // A reservation another worktree run already made leaves that run's reservation and the claim alone (GY-1059).
+  const first = await runWorktree(root, item(root, { sha: head }, head));
+  assert.equal(first.failure, undefined, `the first workspace was created: ${first.failure}`);
+  const built = (first.printed[0] as { path: string }).path;
+  git(root, 'worktree', 'remove', built); // the other run's tree is gone; its reservation stands
+  const state: Run = { calls: [], printed: [] };
+  const previous = process.cwd();
+  process.chdir(root);
   try {
-    // An epoch that is not the live lease is refused by the control plane; the CLI builds nothing and names the spent epoch.
-    const wrong = await runWorktree(root, item(root, { sha: head }, head), 3);
-    assert.match(wrong.failure ?? '', /epoch 3 is spent/);
-    assert.equal(existsSync(join(root, '.graphyard/worktrees/GY-1-3')), false, 'no workspace was built for the refused epoch');
-    assert.equal(existsSync(join(root, '.graphyard/worktrees/GY-1-2')), false, 'no workspace was built at all');
-    // A reservation another worktree run already made leaves that run's reservation and the claim alone (GY-1059).
-    const first = await runWorktree(root, item(root, { sha: head }, head));
-    assert.equal(first.failure, undefined, `the first workspace was created: ${first.failure}`);
-    const built = (first.printed[0] as { path: string }).path;
-    git(root, 'worktree', 'remove', built); // the other run's tree is gone; its reservation stands
-    const state: Run = { calls: [], printed: [] };
-    const previous = process.cwd();
-    process.chdir(root);
-    try {
-      const subject = item(root, { sha: head }, head);
-      const refusing = context(root, subject, state);
-      (refusing as any).api = async (path: string) => {
-        if (path === 'status') return { repository: null, now: new Date().toISOString() };
-        if (path === 'work/id-1/workspace') throw new Error('This assignment already has a workspace');
-        throw new Error('the claim must be left alone');
-      };
-      await assert.rejects(createWorktree(refusing, subject), /Another worktree run for GY-1 epoch 2 reserved it first, so this run leaves that reservation and the claim alone/);
-    } finally { process.chdir(previous); }
-    assert.deepEqual(state.calls, [], 'the claim was never released');
-  } finally { await rm(root, { recursive: true, force: true }); }
+    const subject = item(root, { sha: head }, head);
+    const refusing = context(root, subject, state);
+    (refusing as any).api = async (path: string) => {
+      if (path === 'status') return { repository: null, now: new Date().toISOString() };
+      if (path === 'work/id-1/workspace') throw new Error('This assignment already has a workspace');
+      throw new Error('the claim must be left alone');
+    };
+    await assert.rejects(createWorktree(refusing, subject), /Another worktree run for GY-1 epoch 2 reserved it first, so this run leaves that reservation and the claim alone/);
+  } finally { process.chdir(previous); }
+  assert.deepEqual(state.calls, [], 'the claim was never released');
 });

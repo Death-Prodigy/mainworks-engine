@@ -33,6 +33,16 @@ export const agentRegistryRoutes = defineRoutes('agent-registry', [
   { method: 'POST', path: '/api/agent-registry/select', handle: async context => context.services.agentRegistry.select(context.actor, await parseJson(context), context.idempotencyKey()) },
   { method: 'POST', path: '/api/agent-registry/observe', handle: async context => context.services.agentRegistry.observe(context.actor, await parseJson(context), context.idempotencyKey()) },
   {
+    // GY-4086: set or clear the machine that holds agent logins for linked factories.
+    method: 'POST', path: '/api/agent-registry/login-home',
+    async handle(context) {
+      const data = await parseJson(context) as Record<string, unknown>;
+      if (data && data.host === null) return context.services.agentRegistry.mutate(context.actor, 'login-home.clear', { reason: data.reason }, context.idempotencyKey());
+      const { reason, ...loginHome } = data ?? {};
+      return context.services.agentRegistry.mutate(context.actor, 'login-home.set', { loginHome, reason }, context.idempotencyKey());
+    },
+  },
+  {
     method: 'POST', path: /^\/api\/agent-registry\/sessions\/([0-9a-f-]{36})\/end$/,
     handle: async (context, [id]) => context.services.agentRegistry.endSession(context.actor, id, await parseJson(context), context.idempotencyKey()),
   },

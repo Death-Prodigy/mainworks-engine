@@ -66,9 +66,12 @@ const stopping = exitWhenStopped(process, { graceMs: 10, boundMs: 1000 });
 let stopped = false;
 process.once('SIGTERM', () => { stopped = true; void writing.then(() => stopping.stopped()); });
 
+// GY-4130: only the loop that hangs its merge step on purpose runs under the shortened stuck bound; a loop
+// that must keep running (the one that adopts the trial) keeps the production bound, so a step slowed by a busy host never exits it.
+const stuckBoundMs = where.hangMergeAfterTrialStart ? where.stuckBoundMs : undefined;
 while (!stopped) {
   await (runCycle as (...args: unknown[]) => Promise<unknown>)(
-    config, state, effects, Date.now, undefined, (line: string) => console.error(line), undefined, where.stuckBoundMs,
+    config, state, effects, Date.now, undefined, (line: string) => console.error(line), undefined, stuckBoundMs,
   );
   await delay(100);
 }

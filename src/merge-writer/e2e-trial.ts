@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { declaredEnvironments, localEnvironment, type AppEnvironment } from '../app-environments.js';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { parseCase, type CaseFile } from '../e2e/case.js';
+import { loadCase, parseCase, type CaseFile } from '../e2e/case.js';
 import { projectCaseSuite } from '../release-project.js';
 import type { CaseOutcome, E2eReport } from '../e2e/runner.js';
 import { confinedSession } from '../e2e/steps.js';
@@ -198,7 +198,7 @@ export async function runTrialE2eGroup(target: ServedApplication, proofs: readon
     const loaded: { proof: string; caseFile: CaseFile }[] = [];
     for (const proof of proofs) {
       const name = proof.slice(4), file = `e2e/cases/${name}.json`;
-      try { loaded.push({ proof, caseFile: name === featureMapCaseId ? featureMapCase(input.worktree) : { file, definition: parseCase(file, await readFile(join(input.worktree, file), 'utf8')) } }); }
+      try { loaded.push({ proof, caseFile: name === featureMapCaseId ? featureMapCase(input.worktree) : await loadCase(input.worktree, file) }); }
       catch (error) { cases.push({ proof, case: name, executed: 0, failed: 1, failingStep: error instanceof Error ? error.message : String(error) }); }
     }
     if (loaded.length) {

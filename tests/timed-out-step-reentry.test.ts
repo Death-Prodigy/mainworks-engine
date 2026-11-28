@@ -166,6 +166,32 @@ const waitFor = async <T>(read: () => Promise<T>, ready: (value: T) => boolean, 
   }
 };
 
+test('unit:timed-out-step-reentry-pinned — a loop that does not hang its merge step keeps running when its steps outlast the shortened stuck bound given to the hanging loop', { timeout: 60_000 }, async () => {
+  const world = await pipelineWorld('stuck-step-bound-scope');
+  const cursor = join(world.root, 'cursor.json');
+  await mkdir(world.trials, { recursive: true });
+  // The race, injected: a stuck bound of 0 ms means every step of this loop outlasts it, as a busy host makes a 1.5 s bound do.
+  const proc = spawn(process.execPath, [
+    '--import', 'tsx',
+    fileURLToPath(new URL('./helpers/stuck-step-process.ts', import.meta.url)),
+    JSON.stringify({ checkout: world.checkout, trials: world.trials, url: world.url, config: world.config, database: world.database, cursor, hangMergeAfterTrialStart: false, stuckBoundMs: 0 }),
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let logs = '';
+  proc.stderr!.on('data', data => { logs += String(data); });
+  const exited = once(proc, 'exit').then(([code]) => { throw new Error(`the adopting loop exited ${code} on a slow step; stderr: ${logs}`); });
+  const readCursor = async () => { try { return JSON.parse(await readFile(cursor, 'utf8')); } catch { return null; } };
+  let done = false;
+  try {
+    await Promise.race([exited, waitFor(readCursor, value => done || (value?.cycle ?? 0) >= 3, 'adopting loop runs three cycles')]);
+    assert.equal(proc.exitCode, null, logs);
+  } finally {
+    done = true;
+    exited.catch(() => {});
+    if (proc.exitCode === null && proc.signalCode === null) { const gone = once(proc, 'exit'); proc.kill('SIGKILL'); await gone; }
+    await world.close();
+  }
+});
+
 test('integration:stuck-step-exits-and-trial-is-adopted-once — a first loop whose merge step never settles exits non-zero after the bound while a trial runs, a second loop adopts it, and the trial reaches one verdict', { timeout: 120_000 }, async () => {
   const world = await pipelineWorld('stuck-step-adopt');
   const cursor = join(world.root, 'cursor.json');
