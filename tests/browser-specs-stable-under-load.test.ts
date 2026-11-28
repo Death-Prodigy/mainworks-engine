@@ -26,7 +26,8 @@ test('integration:browser-specs-stable-under-load — dashboard.spec.ts and work
   const connectionBody = dashboardSpec.split("test('connection loss labels stale data, recovers, and revoked sessions clear the dashboard'")[1]?.split('\n});')[0] ?? '';
   assert.match(connectionBody, /waitForPollSettled|initialPoll/, 'connection-loss test waits for the initial poll to settle before advancing the clock');
   // 3. work-list.spec.ts waits on the page's settled data/poll state instead of racing a 5 s default timeout against sign-in and background 5 s polls.
-  assert.match(workListSpec, /page\.clock\.install\(\)/, 'work-list.spec.ts freezes background 5 s polls once initial data settles');
+  assert.match(workListSpec, /page\.clock\.install\(/, 'work-list.spec.ts installs page.clock to control background 5 s polls');
+  assert.match(workListSpec, /page\.clock\.pauseAt\(/, 'work-list.spec.ts pauses page.clock so background 5 s polls cannot fire mid-test');
   assert.match(workListSpec, /waitForPollSettled|initialPoll/, 'work-list.spec.ts waits for sign-in and the initial poll to settle before asserting');
 
   // Run both specs under one busy loop per core with Playwright's default trial parallelism.
