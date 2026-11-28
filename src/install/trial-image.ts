@@ -7,6 +7,7 @@ import { appArmorEnabled, trialAppArmorLoadCommand, trialAppArmorProfile, trialA
 import { setting } from '../setting.js';
 import { timedPull } from './image-pulls.js';
 import { retryImagePipe } from './image-build.js';
+import { imageLock, withHostLock } from '../host-lock.js';
 
 /** GY-3188: trial images build on Mainworks's own builder, so its cache is pruned without touching another project's. */
 export const trialBuilder = 'mainworks-trial';
@@ -31,7 +32,7 @@ export const trialImageStartCommand = (root: string): string =>
 export const trialImageUsable = async (transport: Transport, image: string) =>
   (await transport.exec('docker', trialImageProbeArgs(image), { allowFailure: true, timeout: 60_000 })).code === 0;
 /** Pulls the published trial image and names it for the release tree's trials (trial-container.ts `trialImage`); builds it here otherwise. The marker is removed through the transport, so it goes where the image is provisioned — the target of a move, not the machine that ran it. */
-export const provisionTrialImage = async (ctx: Pick<AdapterContext, 'transport' | 'sourceRoot'>, published: string | null) => {
+export const provisionTrialImage = async (ctx: Pick<AdapterContext, 'transport' | 'sourceRoot'>, published: string | null) => withHostLock(imageLock, async () => {
   const marker = pulledTrialImageFile(ctx.sourceRoot);
   if (published && await timedPull(ctx.transport, published)) return ctx.transport.putFile(marker, `${published}\n`, 0o644);
   await ctx.transport.exec('rm', ['-f', marker], { allowFailure: true });
@@ -55,7 +56,7 @@ export const provisionTrialImage = async (ctx: Pick<AdapterContext, 'transport' 
   } finally {
     await ctx.transport.exec('rm', ['-rf', directory], { allowFailure: true });
   }
-};
+}, { holder: 'a trial image build' });
 /** GY-3339: on an AppArmor host, the profile trial containers run under (merge-writer/trial-apparmor.ts); none elsewhere. */
 export const trialAppArmorPlan = (enabled = appArmorEnabled()): PlanAction[] => enabled ? [{
   id: 'provider.trial-apparmor', target: 'provider', state: 'update', command: trialAppArmorLoadCommand,
@@ -87,13 +88,16 @@ export function ensureTrialImage(root = fileURLToPath(new URL('../..', import.me
   return provisioning ??= (async () => {
     const image = trialImage(root);
     if (await trialImageUsable(transport, image)) return;
-    // GY-4160: a tag that inspects but cannot start a container is untagged, so it is provisioned again.
-    await transport.exec('docker', ['image', 'rm', '-f', image], { allowFailure: true });
-    // GY-3594: a host from before the rename holds the same image under its old name.
-    if (image === trialContainerImage
-      && await trialImageUsable(transport, legacyTrialContainerImage)
-      && (await transport.exec('docker', ['tag', legacyTrialContainerImage, image], { allowFailure: true })).code === 0) return;
-    try { await provisionTrialImage({ sourceRoot: root, transport }, publishedSourceImages(root)?.trial ?? null); }
-    catch (error) { throw new Error(`${trialImageMissingPrefix}${image} is missing on this host and could not be provisioned: ${error instanceof Error ? error.message : String(error)}`); }
+    await withHostLock(imageLock, async () => {
+      if (await trialImageUsable(transport, image)) return;
+      // GY-4160: a tag that inspects but cannot start a container is untagged, so it is provisioned again.
+      await transport.exec('docker', ['image', 'rm', '-f', image], { allowFailure: true });
+      // GY-3594: a host from before the rename holds the same image under its old name.
+      if (image === trialContainerImage
+        && await trialImageUsable(transport, legacyTrialContainerImage)
+        && (await transport.exec('docker', ['tag', legacyTrialContainerImage, image], { allowFailure: true })).code === 0) return;
+      try { await provisionTrialImage({ sourceRoot: root, transport }, publishedSourceImages(root)?.trial ?? null); }
+      catch (error) { throw new Error(`${trialImageMissingPrefix}${image} is missing on this host and could not be provisioned: ${error instanceof Error ? error.message : String(error)}`); }
+    }, { holder: 'a trial image build' });
   })().finally(() => { provisioning = null; });
 }
