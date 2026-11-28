@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readServeRecord } from '../src/serve-app.js';
 import { mergeWriterIdle, mergeWriterStep, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
@@ -118,9 +118,8 @@ function ports(coordinator: string, origin: string, trial: MergeTrialRun | null,
   };
 }
 
-test('unit:revert-only-the-failing-item — the served commit fails the case one item names: only its merge is reverted, the other stays, and the re-land carries its criteria and the case', async t => {
-  const { base, origin, coordinator, verified, mergeA, served, work } = await fixture('serve-revert-culprit');
-  t.after(() => rm(base, { recursive: true, force: true }));
+test('unit:revert-only-the-failing-item — the served commit fails the case one item names: only its merge is reverted, the other stays, and the re-land carries its criteria and the case', async () => {
+  const { origin, coordinator, verified, mergeA, served, work } = await fixture('serve-revert-culprit');
   const failing = await servedFixture(coordinator, served, 'case-beta');
 
   // The range holds both merges, oldest first; the culprit is the item whose e2e: proof names the failing case.
@@ -158,9 +157,8 @@ test('unit:revert-only-the-failing-item — the served commit fails the case one
   assert.deepEqual(relandItemFor(work[1]!, { ...failing, mergeSha: served, baseBranch: 'main' }).title, reland.title);
 });
 
-test('unit:revert-only-the-failing-item — the failing case names the older item, and an unnamed case falls back to the newest merge', async t => {
-  const { base, origin, coordinator, verified, mergeA, served, work } = await fixture('serve-revert-selection');
-  t.after(() => rm(base, { recursive: true, force: true }));
+test('unit:revert-only-the-failing-item — the failing case names the older item, and an unnamed case falls back to the newest merge', async () => {
+  const { origin, coordinator, verified, mergeA, served, work } = await fixture('serve-revert-selection');
   const range = await serveRangeCommits(async args => git(coordinator, ...args), verified, served);
 
   // The older item's proof names the failing case: the older merge is the culprit, not the newest.
@@ -176,9 +174,8 @@ test('unit:revert-only-the-failing-item — the failing case names the older ite
   assert.equal(filed[0]!.title, 'Re-land GY-3001: alpha page');
 });
 
-test('unit:revert-only-the-failing-item — an item main fast-forwarded to behind an earlier merge commit is the culprit its case names, and only its commits come back out', async t => {
+test('unit:revert-only-the-failing-item — an item main fast-forwarded to behind an earlier merge commit is the culprit its case names, and only its commits come back out', async () => {
   const { base, origin, coordinator, verified, work } = await fixture('serve-revert-fast-forward');
-  t.after(() => rm(base, { recursive: true, force: true }));
   // GY-3004's head holds main's tip on its first-parent chain, so the writer lands it by fast-forward: two commits, no merge commit.
   const pusher = join(base, 'pusher');
   git(pusher, 'reset', '-q', '--hard', 'origin/main');
@@ -213,9 +210,8 @@ test('unit:revert-only-the-failing-item — an item main fast-forwarded to behin
   assert.equal(filed[0]!.title, 'Re-land GY-3004: gamma page');
 });
 
-test('unit:revert-only-the-failing-item — a merge already reverted is never reverted twice: the serve still failing re-applies nothing', async t => {
-  const { base, origin, coordinator, verified, served, work } = await fixture('serve-revert-once');
-  t.after(() => rm(base, { recursive: true, force: true }));
+test('unit:revert-only-the-failing-item — a merge already reverted is never reverted twice: the serve still failing re-applies nothing', async () => {
+  const { origin, coordinator, verified, served, work } = await fixture('serve-revert-once');
   const failing = await servedFixture(coordinator, served, 'case-beta');
   const filed: RelandInput[] = [];
   const first = await runServeRevert(ports(coordinator, origin, passTrial, filed),
@@ -234,9 +230,8 @@ test('unit:revert-only-the-failing-item — a merge already reverted is never re
   assert.equal(filed.length, 1);
 });
 
-test('unit:revert-only-the-failing-item — a failing case no item names reverts the newest merge, and a failing trial holds the revert', async t => {
-  const { base, origin, coordinator, verified, served, work } = await fixture('serve-revert-fallback');
-  t.after(() => rm(base, { recursive: true, force: true }));
+test('unit:revert-only-the-failing-item — a failing case no item names reverts the newest merge, and a failing trial holds the revert', async () => {
+  const { origin, coordinator, verified, served, work } = await fixture('serve-revert-fallback');
   const range = await serveRangeCommits(async args => git(coordinator, ...args), verified, served);
   assert.equal(selectServeCulprit(range, work, 'case-gamma')?.mergeSha, served);
 
@@ -261,9 +256,8 @@ test('unit:revert-only-the-failing-item — a failing case no item names reverts
   }
 });
 
-test('unit:serve-revert — the loop step drives the production path: the served commit fails the case one item names, the writer pushes the revert and files one re-land', async t => {
-  const { base, origin, coordinator, verified, served, work } = await fixture('serve-revert-loop');
-  t.after(() => rm(base, { recursive: true, force: true }));
+test('unit:serve-revert — the loop step drives the production path: the served commit fails the case one item names, the writer pushes the revert and files one re-land', async () => {
+  const { origin, coordinator, verified, served, work } = await fixture('serve-revert-loop');
   const start = Date.parse('2030-06-01T00:00:00Z');
   const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
     repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
@@ -359,9 +353,8 @@ function loopState(config: ReturnType<typeof masterConfigSchema.parse>, clock: {
   return { state, cycle };
 }
 
-test('unit:revert-only-the-failing-item — a revert whose trial fails only where the base fails backs off: the next cycle starts no trial and leaves the queue free', async t => {
-  const { base, origin, coordinator, verified, served, work } = await fixture('serve-revert-backoff');
-  t.after(() => rm(base, { recursive: true, force: true }));
+test('unit:revert-only-the-failing-item — a revert whose trial fails only where the base fails backs off: the next cycle starts no trial and leaves the queue free', async () => {
+  const { origin, coordinator, verified, served, work } = await fixture('serve-revert-backoff');
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
   const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
     repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
@@ -412,9 +405,8 @@ test('unit:revert-only-the-failing-item — a revert whose trial fails only wher
   assert.ok(state.mergeWriter.serveRevert?.retry);
 });
 
-test('unit:revert-only-the-failing-item — a revert trial that throws settles as a retry, not as the culprit’s merge failure', async t => {
-  const { base, origin, coordinator, verified, served, work } = await fixture('serve-revert-throw');
-  t.after(() => rm(base, { recursive: true, force: true }));
+test('unit:revert-only-the-failing-item — a revert trial that throws settles as a retry, not as the culprit’s merge failure', async () => {
+  const { origin, coordinator, verified, served, work } = await fixture('serve-revert-throw');
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
   const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
     repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
@@ -443,9 +435,8 @@ test('unit:revert-only-the-failing-item — a revert trial that throws settles a
   assert.equal(tried.length, 1);
 });
 
-test('unit:revert-only-the-failing-item — a serve still failing on its answered revert reads nothing: the guard hit once names it', async t => {
-  const { base, origin, coordinator, verified, served, work } = await fixture('serve-revert-answered');
-  t.after(() => rm(base, { recursive: true, force: true }));
+test('unit:revert-only-the-failing-item — a serve still failing on its answered revert reads nothing: the guard hit once names it', async () => {
+  const { origin, coordinator, verified, served, work } = await fixture('serve-revert-answered');
   const failing = await servedFixture(coordinator, served, 'case-beta');
   const filed: RelandInput[] = [];
   const first = await runServeRevert(ports(coordinator, origin, passTrial, filed),
@@ -479,9 +470,8 @@ test('unit:revert-only-the-failing-item — a serve still failing on its answere
   assert.equal(tipOf(origin), revertSha);
 });
 
-test('unit:revert-only-the-failing-item — a re-land whose filing failed is filed once the pushed revert serves and passes', async t => {
-  const { base, origin, coordinator, verified, served, work } = await fixture('serve-revert-owed-reland');
-  t.after(() => rm(base, { recursive: true, force: true }));
+test('unit:revert-only-the-failing-item — a re-land whose filing failed is filed once the pushed revert serves and passes', async () => {
+  const { origin, coordinator, verified, served, work } = await fixture('serve-revert-owed-reland');
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
   const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
     repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
@@ -518,9 +508,8 @@ test('unit:revert-only-the-failing-item — a re-land whose filing failed is fil
   assert.deepEqual(filed[0]!.criteria.at(-1)!.proofs, ['e2e:case-beta']);
 });
 
-test('unit:revert-only-the-failing-item — a re-land filing whose reply is lost files one item: every retry carries the same idempotency key', async t => {
-  const { base, origin, coordinator, verified, served, work } = await fixture('serve-revert-lost-reply');
-  t.after(() => rm(base, { recursive: true, force: true }));
+test('unit:revert-only-the-failing-item — a re-land filing whose reply is lost files one item: every retry carries the same idempotency key', async () => {
+  const { origin, coordinator, verified, served, work } = await fixture('serve-revert-lost-reply');
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
   const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
     repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
@@ -562,9 +551,8 @@ function restartReads(coordinator: string, origin: string, clock: { nowMs: numbe
 /** The state a restarted loop reads back: what was persisted, with nothing of the old process's flight. */
 const restarted = (state: DaemonState) => ({ ...state, mergeWriter: mergeWriterStateSchema.parse(JSON.parse(JSON.stringify(state.mergeWriter))) });
 
-test('unit:revert-only-the-failing-item — a restart after the push settles the revert from its persisted entry: one re-land, and no second revert, even once the revert serves and passes', async t => {
-  const { base, origin, coordinator, verified, served, work } = await fixture('serve-revert-restart-pushed');
-  t.after(() => rm(base, { recursive: true, force: true }));
+test('unit:revert-only-the-failing-item — a restart after the push settles the revert from its persisted entry: one re-land, and no second revert, even once the revert serves and passes', async () => {
+  const { origin, coordinator, verified, served, work } = await fixture('serve-revert-restart-pushed');
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
   const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
     repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
@@ -596,9 +584,8 @@ test('unit:revert-only-the-failing-item — a restart after the push settles the
   assert.equal(tipOf(origin), revertSha);
 });
 
-test('unit:revert-only-the-failing-item — a restart before the push starts the revert afresh, and an unreadable base starts nothing until it reads', async t => {
-  const { base, origin, coordinator, verified, served, work } = await fixture('serve-revert-restart-unpushed');
-  t.after(() => rm(base, { recursive: true, force: true }));
+test('unit:revert-only-the-failing-item — a restart before the push starts the revert afresh, and an unreadable base starts nothing until it reads', async () => {
+  const { origin, coordinator, verified, served, work } = await fixture('serve-revert-restart-unpushed');
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
   const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
     repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
@@ -637,9 +624,8 @@ test('unit:revert-only-the-failing-item — a restart before the push starts the
   assert.equal(filed.length, 1);
 });
 
-test('unit:revert-only-the-failing-item — the production filing route sends the idempotency key it is given', async t => {
+test('unit:revert-only-the-failing-item — the production filing route sends the idempotency key it is given', async () => {
   const root = await temporaryDirectory('serve-revert-filing-root'), outside = await temporaryDirectory('serve-revert-filing-token');
-  t.after(() => Promise.all([rm(root, { recursive: true, force: true }), rm(outside, { recursive: true, force: true })]));
   git(root, 'init', '-q');
   const credentialFile = join(outside, 'operator.token');
   await writeFile(credentialFile, `${'o'.repeat(40)}\n`, { mode: 0o600 });
@@ -688,9 +674,8 @@ test('unit:revert-only-the-failing-item — an original at the 50-criterion limi
   assert.deepEqual(createSchema.parse(atLimit).criteria[0]!.proofs, ['unit:proof-1', 'e2e:production-exact-verification']);
 });
 
-test('unit:revert-only-the-failing-item — revert history is retained beyond the old cursor bound and owed re-lands do not stop another revert', async t => {
-  const { base, origin, coordinator, verified, served, work } = await fixture('serve-revert-owed-kept');
-  t.after(() => rm(base, { recursive: true, force: true }));
+test('unit:revert-only-the-failing-item — revert history is retained beyond the old cursor bound and owed re-lands do not stop another revert', async () => {
+  const { origin, coordinator, verified, served, work } = await fixture('serve-revert-owed-kept');
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
   const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
     repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
@@ -735,9 +720,8 @@ test('unit:revert-only-the-failing-item — revert history is retained beyond th
 });
 
 for (const upgrade of ['current', 'legacy-owed', 'legacy-filed'] as const)
-for (const outcome of ['reverted', 'refused'] as const) test(`unit:revert-survives-reinstall — a ${outcome} revert survives archiving the daemon cursor (${upgrade})`, async t => {
+for (const outcome of ['reverted', 'refused'] as const) test(`unit:revert-survives-reinstall — a ${outcome} revert survives archiving the daemon cursor (${upgrade})`, async () => {
   const { base, origin, coordinator, verified, served, work } = await fixture('revert-survives-reinstall');
-  t.after(() => rm(base, { recursive: true, force: true }));
   const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: join(base, 'coordinator.token'), cliPath: '/bin/graphyard',
     repository: 'owner/project', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };

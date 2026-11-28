@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -37,9 +37,7 @@ function item(key: string, overrides: Partial<Work> = {}): Work {
 const delivered = () => item('GY-87', { title: "GY-87's throughput claim", delivery: { mergedAt: iso(-2 * hour), mergeSha: sha('m'), authorizationRevision: 1,
   deployment: { sha: serving, mergeSha: sha('m'), source: 'endpoint', observedAt: iso(-hour), covers: 'exact', at: iso(-hour), observer: 'coordinator-1' } } } as Partial<Work>);
 
-test('unit:loop-files-no-items — a cycle with a flaked rerun and saturated docs headroom files nothing and raises no escalation', async t => {
-  const root = await temporaryDirectory('loop-files-no-items');
-  t.after(() => rm(root, { recursive: true, force: true }));
+test('unit:loop-files-no-items — a cycle with a flaked rerun and saturated docs headroom files nothing and raises no escalation', async () => {
   const master = config(), state = emptyDaemonState(master);
   const work: Work[] = [delivered()];
 
@@ -71,12 +69,10 @@ test('unit:loop-files-no-items — a cycle with a flaked rerun and saturated doc
   assert.deepEqual(Object.keys(state.actions).filter(key => key.includes('throughput:owner')), [], 'no throughput owner record');
 });
 
-test('unit:no-flake-items — a test that fails then passes on rerun files no work item, and the refusal that grounds it is at most one line', async t => {
+test('unit:no-flake-items — a test that fails then passes on rerun files no work item, and the refusal that grounds it is at most one line', async () => {
   // The flake: GY-101's merge ledger holds the trial's flake (failed once, passed on its rerun, none
   // of them the item's proofs). The writer holds the head on the ledger; the loop files nothing for
   // it, and the trial record is at most the one attention line the writer's own refusal names.
-  const root = await temporaryDirectory('no-flake-items');
-  t.after(() => rm(root, { recursive: true, force: true }));
   const master = config(), state = emptyDaemonState(master);
   const flaky = item('GY-101', { stage: 'review', candidate: { sha: sha('flakehead'), baseSha: sha('basetip') } } as Partial<Work>);
   flaky.mergeLedger = { key: 'GY-101', state: 'refused', head: sha('flakehead'), baseTip: sha('basetip'), mergeSha: null, risk: null, intentAt: iso(-2 * minute), pushedAt: null, observedTip: null,
@@ -94,10 +90,9 @@ test('unit:no-flake-items — a test that fails then passes on rerun files no wo
   assert.deepEqual(Object.keys(state.actions).filter(key => key.startsWith('fault:')), [], 'no fault-class action row at all');
 });
 
-test('unit:loop-files-no-items — the loop exposes no filing effect at all', async t => {
+test('unit:loop-files-no-items — the loop exposes no filing effect at all', async () => {
   const { daemonEffects } = await import('../src/daemon/effects.js');
   const root = await temporaryDirectory('loop-files-no-effects');
-  t.after(() => rm(root, { recursive: true, force: true }));
   const deps = { snapshot: async () => ({ work: [], now: iso(0) }), mutate: async () => ({}), executor: { principal: 'coordinator', instance: 'test' } };
   const bare = daemonEffects(root, config(), deps) as unknown as Record<string, unknown>;
   const provisioned = daemonEffects(root, { ...config(), operatorAgent: { id: 'graphyard-master-operator', credentialFile: '/outside/operator.token' } } as MasterConfig, deps) as unknown as Record<string, unknown>;
@@ -110,11 +105,10 @@ test('unit:loop-files-no-items — the loop exposes no filing effect at all', as
   }
 });
 
-test('unit:diagnostician-removed-cursor-loads — a cursor preserves passive diagnoses and base-failure keys while dropping the advisory ledger', async t => {
+test('unit:diagnostician-removed-cursor-loads — a cursor preserves passive diagnoses and base-failure keys while dropping the advisory ledger', async () => {
   const root = await temporaryDirectory('diagnostician-cursor');
   execFileSync('git', ['init', '-q'], { cwd: root });
   const directory = await temporaryDirectory('diagnostician-cursor-credentials');
-  t.after(() => { rm(root, { recursive: true, force: true }); rm(directory, { recursive: true, force: true }); });
   const credentialFile = join(directory, 'coordinator.token');
   await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
   const master = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher,
