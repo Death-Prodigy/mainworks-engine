@@ -6,6 +6,7 @@
   "target": "any",
   "required": false,
   "steps": [
+    { "kind": "command", "name": "login home lends agent logins in memory across Lead machines with write-back, one refresh lease per account, and survival across planned Lead stop (GY-4086)", "run": "node --import tsx tests/helpers/run-tests.ts tests/login-home-lends-accounts-across-lead-machines.test.ts tests/login-home-writeback-survives-planned-stop.test.ts", "timeoutSeconds": 120 },
     { "kind": "command", "name": "warm builds and commits take turns with deploy exports; a second install reuses the tag (GY-4077)", "run": "node --import tsx tests/helpers/run-tests.ts tests/warm-commit-takes-image-lock.test.ts", "timeoutSeconds": 30 },
     { "kind": "command", "name": "a deploy holds its heavy-job slot across a lease-error retry, which runs without build cache (GY-4047)", "run": "node --import tsx tests/helpers/run-tests.ts tests/deploy-retry-holds-slot.test.ts", "timeoutSeconds": 120 },
     { "kind": "command", "name": "a stand-in install move builds its trial image only when the target starts (GY-4048)", "run": "node --import tsx tests/helpers/run-tests.ts tests/install-move-host.test.ts", "timeoutSeconds": 120 },

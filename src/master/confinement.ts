@@ -159,7 +159,7 @@ export interface CredentialMask {
 export const hostCredentialPaths = (home = homedir()): string[] =>
   ['.ssh', '.config/gh', '.config/cursor', '.cursor', '.git-credentials', '.netrc', '.docker/config.json', '.aws', '.config/gcloud', '.azure', '.kube', '.railway', '.config/railway',
     '.npmrc', '.yarnrc', '.yarnrc.yml', '.pypirc', '.gem/credentials', '.cargo/credentials', '.cargo/credentials.toml'].map(path => join(home, path));
-type MaskConfig = { cliPath?: string; credentialFile?: string; confinement?: { maskPaths?: readonly string[] }; environments?: readonly { home: string }[]; run?: { mergeWriter?: { deployKeyFile?: string; tokenFile?: string } }; upstream?: { url?: string; credentialFile?: string } };
+type MaskConfig = { cliPath?: string; credentialFile?: string; confinement?: { maskPaths?: readonly string[] }; environments?: readonly { home: string }[]; run?: { mergeWriter?: { deployKeyFile?: string; tokenFile?: string } }; upstream?: { url?: string; credentialFile?: string }; loginHome?: { tokenFile?: string } };
 /** The personal credentials, the install's declared extras, and every configured agent account home that is not the session's own. */
 const hostPathsFor = (config: MaskConfig, runtimeHomes: readonly string[] = []) => {
   const own = runtimeHomes.map(home => canonicalPath(home));
@@ -183,7 +183,7 @@ export function credentialMaskFor(
   const operatorHome = configHome(home);
   return {
     configHome: operatorHome,
-    extraPaths: [...recorded(config.credentialFile), ...recorded(config.run?.mergeWriter?.deployKeyFile), ...recorded(config.run?.mergeWriter?.tokenFile), ...recorded(config.upstream?.credentialFile), ...(config.confinement?.maskPaths ?? []).flatMap(path => recorded(path))],
+    extraPaths: [...recorded(config.credentialFile), ...recorded(config.run?.mergeWriter?.deployKeyFile), ...recorded(config.run?.mergeWriter?.tokenFile), ...recorded(config.upstream?.credentialFile), ...recorded(config.loginHome?.tokenFile), ...(config.confinement?.maskPaths ?? []).flatMap(path => recorded(path))],
     own: [own.credentialFile ?? null, ...(own.runtimeHomes ?? [])].filter((path): path is string => !!path && isAbsolute(path)),
     cli: keptCli(config, operatorHome),
     hostPaths: hostPathsFor(config, own.runtimeHomes),

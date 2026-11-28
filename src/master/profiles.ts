@@ -376,6 +376,13 @@ export const masterConfigSchema = forwardTolerant(z.object({
     tokenFile: z.string().min(1).max(1000).refine(isAbsolute, 'peers[].tokenFile must be absolute'),
     configDirectory: z.string().min(1).max(1000).refine(isAbsolute, 'peers[].configDirectory must be absolute').optional(),
   }).strict()).max(50).optional(),
+  // GY-4086: when this Lead machine borrows agent logins from a remote login home over the tailnet,
+  // where the login-home service answers (defaults to the registry's loginHome.target) and the
+  // local 0600 bearer token file that authenticates to it.
+  loginHome: z.object({
+    url: z.string().url().max(500).optional(),
+    tokenFile: z.string().min(1).max(1000).refine(isAbsolute, 'loginHome.tokenFile must be absolute'),
+  }).strict().optional(),
 // GY-1960: master.json is forward-tolerant — fields a newer version wrote that this one does not
 // declare parse and are written back unchanged, so a rollback or a held-CLI snapshot opens the file.
 }).passthrough()).transform(({ autoMerge, reviewRoundCap, reviewer, approver, invariants, browser, mergeQueue, ...kept }) => kept);

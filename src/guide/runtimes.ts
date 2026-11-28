@@ -4,4 +4,6 @@ export default `${PRODUCT_NAME} runs workers and reviews headlessly, under the a
 
 \`\`\`json
 {"name":"custom","launch":{"kind":"kilo","headlessArgs":["ONE_TASK_SUBCOMMAND","--prompt","{request}"]}}
-\`\`\``;
+\`\`\`
+
+Shared login home: pick one machine to hold agent logins with \`${COMMAND_NAME} host login-home serve --bind TAILNET_IP --install\` (creates \`~/.config/graphyard/login-home.token\` mode 0600 and a persistent systemd user unit), copy that token file (mode 0600) to each linked Lead machine, and record the login home with \`${COMMAND_NAME} lead registry login-home set HOST --target http://TAILNET_IP:4395 --reason REASON\`. Linked Lead machines borrow logins in memory per session over the tailnet; only the single refresh-lease holder per account receives refresh tokens and writes refreshed tokens back to the login home.`;

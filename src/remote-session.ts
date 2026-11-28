@@ -24,11 +24,12 @@ import { coolSessionHost, sessionCooldown, probeHost, readHosts, type HostRecord
 import { remoteShardSession, shardSshSession } from './merge-writer/remote-shards.js';
 import { trialImage } from './merge-writer/trial-container.js';
 import { trialHotCelsius } from './merge-writer/trial-load.js';
+import { injectMemoryHomeIntoBwrap, withBorrowedLogin, type LoginHomeClient } from './login-home.js';
 
 /** Runtimes the worker image holds (the Dockerfile's trial stage): only their sessions run on a host. */
 export const remoteRuntimes: readonly string[] = ['claude', 'codex', 'opencode', 'cursor'];
 /** The files of a login home that hold its sign-in and settings: what is handed over, and handed back when changed. */
-const loginFiles = ['.credentials.json', '.claude.json', 'settings.json', 'auth.json', 'config.toml', 'opencode/auth.json', 'cursor/auth.json', 'cli-config.json'];
+export const loginFiles = ['.credentials.json', '.claude.json', 'settings.json', 'auth.json', 'config.toml', 'opencode/auth.json', 'cursor/auth.json', 'cli-config.json'];
 const sessionDirectory = '/tmp/mainworks-session';
 const marker = '\u001emainworks-';
 /** How often the session's checkout state is sent here while it runs. */
@@ -193,6 +194,8 @@ export interface RemoteSession {
   onLocal?: () => void;
   /** Login homes whose sign-in files are handed over: each becomes an in-memory home at the same path there. */
   homes: string[];
+  /** GY-4086: when borrowing an account's login from a remote login home over the tailnet, files are lent in memory and refreshed tokens go back only to the login home under its refresh lease. */
+  loginHome?: { client: LoginHomeClient; account: string; home: string; sessionId: string; holder: string; factory?: string; homeVariable?: string | null };
   /** This machine's CLI, which the relayed calls run; the session's `mainworks` at the same path is the relay. */
   cli: string;
   argv: string[]; env: Record<string, string>;
@@ -233,13 +236,22 @@ export async function runRemoteSession(input: RemoteSession): Promise<number> {
     (input.errors ?? process.stderr).write(`Sessions paused on ${input.target}: ${error.message}. Starting this attempt on this machine.\n`);
     input.onLocal?.();
     const [command, ...args] = input.localArgv ?? [...input.confine ?? [], ...input.argv];
-    return new Promise<number>((resolve, reject) => {
-      const child = spawn(command!, args, { cwd: input.worktree, env: { ...process.env, ...input.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const spawnLocal = (localCommand: string, localArgs: string[], env: Record<string, string>) => new Promise<number>((resolve, reject) => {
+      const child = spawn(localCommand, localArgs, { cwd: input.worktree, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
       child.stdout.on('data', chunk => (input.output ?? process.stdout).write(chunk));
       child.stderr.on('data', chunk => (input.errors ?? process.stderr).write(chunk));
       child.on('error', reject);
       child.on('close', code => resolve(code ?? droppedExit));
     });
+    if (input.loginHome) {
+      return withBorrowedLogin(input.loginHome.client, { account: input.loginHome.account, home: input.loginHome.home, sessionId: input.loginHome.sessionId, holder: input.loginHome.holder, ...(input.loginHome.factory ? { factory: input.loginHome.factory } : {}) }, ({ memoryHome }) => {
+        const localEnv = Object.fromEntries(Object.entries(input.env).map(([k, v]) => [k, v === input.loginHome!.home ? memoryHome : v]));
+        if (input.loginHome!.homeVariable) localEnv[input.loginHome!.homeVariable] = memoryHome;
+        const localArgs = injectMemoryHomeIntoBwrap(command!, args, memoryHome, input.loginHome!.homeVariable ?? undefined);
+        return spawnLocal(command!, localArgs, localEnv);
+      });
+    }
+    return spawnLocal(command!, args, input.env);
   }
 }
 
@@ -252,14 +264,41 @@ async function runOnHost(input: RemoteSession): Promise<number> {
   const transport = shardSshSession(run);
   const shards = remoteShardSession({ root, sha, image: input.image ?? trialImage(), run, deadline: Date.now() + 24 * 3600_000, transport });
   const scratch = await mkdtemp(join(tmpdir(), 'mainworks-session-'));
+  let borrowed: Awaited<ReturnType<LoginHomeClient['lend']>> | null = null;
+  let borrowedReturned = false;
+  let leaseRenewTimer: ReturnType<typeof setInterval> | null = null;
   try {
     let runName: string;
     try { runName = await shards.ready(input.target); }
     catch (error) { throw new SessionPreparationError(error instanceof Error ? error.message : String(error)); }
-    const login = input.homes.flatMap(home => loginFiles.map(name => join(home, name)).filter(path => existsSync(path)));
+    let login: string[];
+    let loginEntries: [string, string][];
+    let containerHomes: string[];
+    if (input.loginHome) {
+      borrowed = await input.loginHome.client.lend({
+        account: input.loginHome.account,
+        home: input.loginHome.home,
+        sessionId: input.loginHome.sessionId,
+        holder: input.loginHome.holder,
+        ...(input.loginHome.factory ? { factory: input.loginHome.factory } : {}),
+      });
+      if (borrowed.canRefresh && borrowed.leaseId) {
+        const { client, account } = input.loginHome;
+        const leaseId = borrowed.leaseId;
+        leaseRenewTimer = setInterval(() => { void client.renew({ account, leaseId }).catch(() => {}); }, 20_000);
+        leaseRenewTimer.unref();
+      }
+      loginEntries = Object.entries(borrowed.files);
+      login = loginEntries.map(([path]) => path);
+      containerHomes = [input.loginHome.home];
+    } else {
+      login = input.homes.flatMap(home => loginFiles.map(name => join(home, name)).filter(path => existsSync(path)));
+      loginEntries = login.map(path => [path, readFileSync(path).toString('base64')]);
+      containerHomes = input.homes;
+    }
     const harness = remoteSettingsFiles(input.argv, input.worktree);
     const files = Object.fromEntries([
-      ...login.map(path => [path, readFileSync(path).toString('base64')]),
+      ...loginEntries,
       ...harness.map(path => [path, readFileSync(path).toString('base64')]),
       [input.cli, Buffer.from(sessionRelay).toString('base64')],
     ]);
@@ -270,7 +309,7 @@ async function runOnHost(input: RemoteSession): Promise<number> {
     const request = {
       argv: ['python3', '-I', '-c', sessionBoot, basename(input.argv[0]!), ...input.argv.slice(1)],
       env: { ...identity, ...input.env, HOME: '/tmp/mainworks-home', GRAPHYARD_CLI: input.cli, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '*' },
-      cwd: input.worktree, homes: [...new Set([...input.homes, ...harness.map(path => dirname(path)), dirname(input.cli)])],
+      cwd: input.worktree, homes: [...new Set([...containerHomes, ...harness.map(path => dirname(path)), dirname(input.cli)])],
     };
     /** Make the worktree what the session's checkout is: its HEAD, with the snapshot's changes uncommitted on top, as a local session's would be. */
     const mirror = async (body: string) => {
@@ -330,7 +369,17 @@ async function runOnHost(input: RemoteSession): Promise<number> {
           if (kind === 'started') agentStarted = true;
           else if (kind === 'call') await call(body);
           else if (kind === 'work') await mirror(body);
-          else if (kind === 'login') for (const [path, text] of Object.entries(JSON.parse(body) as Record<string, string>)) if (login.includes(path)) writeFileSync(path, Buffer.from(text, 'base64'), { mode: 0o600 });
+          else if (kind === 'login') {
+            const back = JSON.parse(body) as Record<string, string>;
+            if (input.loginHome && borrowed) {
+              if (borrowed.canRefresh && borrowed.leaseId && Object.keys(back).length) {
+                await input.loginHome.client.returnFiles({ account: input.loginHome.account, home: input.loginHome.home, leaseId: borrowed.leaseId, files: back });
+                borrowedReturned = true;
+              }
+            } else {
+              for (const [path, text] of Object.entries(back)) if (login.includes(path)) writeFileSync(path, Buffer.from(text, 'base64'), { mode: 0o600 });
+            }
+          }
         }).catch(error => { errors.write(`mainworks relay: ${error instanceof Error ? error.message : String(error)}\n`); });
       });
       child.on('error', error => { preparationError = error.message; resolve(droppedExit); });
@@ -343,6 +392,10 @@ async function runOnHost(input: RemoteSession): Promise<number> {
     if (code === droppedExit) errors.write(`The session on ${input.target} ended: the host dropped, so the attempt ends and the item returns to the queue\n`);
     return code;
   } finally {
+    if (leaseRenewTimer) clearInterval(leaseRenewTimer);
+    if (input.loginHome && borrowed?.canRefresh && borrowed.leaseId && !borrowedReturned) {
+      await input.loginHome.client.release({ account: input.loginHome.account, leaseId: borrowed.leaseId }).catch(() => {});
+    }
     await shards.close().catch(() => {});
     await rm(scratch, { recursive: true, force: true });
   }
