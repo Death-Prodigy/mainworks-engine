@@ -210,13 +210,17 @@ async function shardedCatalog(reads: MergeWriterReads & { git: NonNullable<Merge
     try { durations = JSON.parse(await reads.git(['show', `${commit}:tests/helpers/timing-baseline.json`])).files ?? {}; } catch { /* no baseline: every case weighs its start */ }
     const recorded = Object.values(durations).sort((a, b) => a - b), median = recorded[recorded.length >> 1] ?? 0;
     for (const proof of cases) {
-      const text = await reads.git(['show', `${commit}:e2e/cases/${proof.slice(4)}.json`]).catch(() => '');
+      const name = proof.slice(4);
+      const base = await reads.git(['show', `${commit}:e2e/cases/${name}.json`]).catch(() => '');
+      const extraFiles = lines(await reads.git(['ls-tree', '--name-only', commit, '--', `e2e/cases/${name}.d/`]).catch(() => '')).filter(file => file.endsWith('.json')).sort();
+      const extra = await Promise.all(extraFiles.map(file => reads.git(['show', `${commit}:${file}`]).catch(() => '')));
+      const text = [base, ...extra].join('\n');
       const named = [...new Set(text.match(/tests\/[\w./-]+\.[cm]?[jt]s/g) ?? [])];
       weighs[proof] = 5_000 + named.reduce((sum, file) => sum + (durations[file] ?? median), 0);
-      const environment = /"environment"/.test(text);
+      const environment = /"environment"/.test(base);
       if (compose.has(proof) || environment || localOnlyTestPattern.test(text) || !await caseTestsRemoteable(named, file => reads.git(['show', `${commit}:${file}`]))) here.push(proof);
       // GY-4111: a case tagged `sandbox` needs the confined runtime sandbox, so only a host whose probe says it works there takes it.
-      else if (/"tags"\s*:\s*\[[^\]]*"sandbox"/.test(text)) sandboxed.push(proof);
+      else if (/"tags"\s*:\s*\[[^\]]*"sandbox"/.test(base)) sandboxed.push(proof);
       else roaming.push(proof);
       // GY-3296: a named environment is provisioned around one trial, so its cases share a lane.
       if (environment) provisioned.add(proof);
