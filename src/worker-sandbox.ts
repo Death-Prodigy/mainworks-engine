@@ -177,14 +177,9 @@ export function verifyWorkerSandbox(launch: { kind?: string; args: string[]; env
   const probe = wrapper.length ? { command: wrapper[0], args: [...wrapper.slice(1), inner.command, ...inner.args] } : inner;
   const where = wrapper.length ? ` inside the coordinator confinement (${wrapper[0]})` : '';
   const probeEnv = { ...process.env, ...launch.environment };
-  const probeStep = (errorText: string) => ({
-    step: (role === 'reviewer' ? 'review' : role === 'producer' ? 'proof' : 'worker') as 'review' | 'proof' | 'worker',
-    label: `${kind}-sandbox-probe`,
-    argv: [probe.command, ...probe.args],
-    cwd,
-    env: probeEnv,
-    error: errorText,
-  });
+  const withProbe = (error: WorkerSandboxError, errorText: string) => role === 'reviewer'
+    ? attachContainedStep(error, { step: 'review', label: `${kind}-sandbox-probe`, argv: [probe.command, ...probe.args], cwd, env: probeEnv, error: errorText })
+    : error;
   let output: string;
   try { output = run(probe.command, probe.args, { cwd, env: probeEnv }); }
   catch (error: any) {
@@ -194,17 +189,17 @@ export function verifyWorkerSandbox(launch: { kind?: string; args: string[]; env
       // <path>: Read-only file system`): that path, not the list, is what the launch failed on.
       const stderr = `${error?.stderr ?? ''}`.trim(), refused = environmentFailure({ message: stderr }, cwd);
       const detail = `the sandbox probe \`${inner.command} ${inner.args.slice(0, 1).join(' ')}\`${where} did not run: ${stderr || (error instanceof Error ? error.message : String(error))}`.slice(0, 400);
-      throw attachContainedStep(new WorkerSandboxError(kind, refused && stderr ? refused.path : paths.join(', '), detail, role), probeStep(detail));
+      throw withProbe(new WorkerSandboxError(kind, refused && stderr ? refused.path : paths.join(', '), detail, role), detail);
     }
   }
   const denied = /^unwritable\t([^\t]*)\t(.*)$/m.exec(output);
   if (denied) {
     const detail = denied[2].trim() || 'write refused';
-    throw attachContainedStep(new WorkerSandboxError(kind, denied[1], detail, role), probeStep(detail));
+    throw withProbe(new WorkerSandboxError(kind, denied[1], detail, role), detail);
   }
   if (!/^writable$/m.test(output)) {
     const detail = `the sandbox probe reported nothing: ${output.trim().slice(0, 200) || 'no output'}`;
-    throw attachContainedStep(new WorkerSandboxError(kind, paths.join(', '), detail, role), probeStep(detail));
+    throw withProbe(new WorkerSandboxError(kind, paths.join(', '), detail, role), detail);
   }
   return { runtime: kind, sandbox: sandbox?.mode(launch.args) ?? null, verified: paths };
 }

@@ -20,11 +20,9 @@ import { main as runCli } from '../src/cli/index.js';
 import { hostname } from 'node:os';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { withEnv } from './helpers/env.js';
-import { spawnHeadless, startHeadlessWorker } from '../src/headless-session.js';
+import { spawnHeadless } from '../src/headless-session.js';
 import { startReviewServe } from '../src/review-serve.js';
-import { piRunner } from '../src/runner/pi.js';
-import { clearRuns } from '../src/runner/registry.js';
-import { activeContainedFailures, attachContainedStep, containedStepOf, stripSystemdUnit, unwrappedLaunchArgv } from '../src/model/contained-step.js';
+import { activeContainedFailures, containedStepOf, stripSystemdUnit, unwrappedLaunchArgv } from '../src/model/contained-step.js';
 
 const repository = 'owner/project';
 const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
@@ -221,7 +219,7 @@ exit 1
   assert.equal(activeContainedFailures(cleared).length, 0, 'Expected passing product review to clear review contained failure');
 });
 
-test('integration:contained-step-repro — enforces coordinator/admin auth, restores host secrets on repro, records real worker launch argv, and surfaces attention', async () => {
+test('integration:contained-step-repro — enforces coordinator/admin auth, rejects non-review steps, restores host secrets on repro, and records unwrapped headless review and review-serve commands', async () => {
   const binDir = await temporaryDirectory('repro-other-steps');
   const root = await temporaryDirectory('repro-other-root');
   const credsDir = await temporaryDirectory('repro-other-creds');
@@ -234,10 +232,10 @@ test('integration:contained-step-repro — enforces coordinator/admin auth, rest
     id: randomUUID(),
     key: 'GY-4121',
     type: 'feature',
-    title: 'Other contained steps',
+    title: 'Product review contained failure repro',
     priority: 1,
     criteria: [{ id: 'AC-1', text: 'Works', proofs: ['integration:contained-step-repro'] }],
-    stage: 'test',
+    stage: 'review',
     revision: 1,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -254,37 +252,44 @@ test('integration:contained-step-repro — enforces coordinator/admin auth, rest
   for (const denied of [worker, reader, producer, operatorAgent]) {
     const attempt = await api(url, tokenOf(denied), `work/${work.key}/contained-failure`, {
       method: 'POST',
-      body: { step: 'trial', argv: [fakeCmd], cwd: binDir, env: {}, error: 'boom' },
+      body: { step: 'review', argv: [fakeCmd], cwd: binDir, env: {}, error: 'boom' },
     });
     assert.equal(attempt.status, 403, `Expected 403 for role ${denied.role}, got ${attempt.status}`);
   }
 
-  // Record proof, trial, and worker contained failures with secrets in argv (--setenv) and env.
-  const restoredTokenValue = `restored-env-token-${'z'.repeat(12)}`;
-  for (const step of ['proof', 'trial', 'worker'] as const) {
-    const res = await api(url, tokenOf(coordinator), `work/${work.key}/contained-failure`, {
+  // Proof, trial, and worker steps are out of scope for GY-4120 and rejected.
+  for (const outOfScope of ['proof', 'trial', 'worker']) {
+    const refused = await api(url, tokenOf(coordinator), `work/${work.key}/contained-failure`, {
       method: 'POST',
-      body: {
-        step,
-        label: `${step}-step`,
-        argv: [fakeCmd, '--user', '--scope', '--', 'bwrap', '--setenv', 'API_SECRET', 'raw-argv-secret', '--', 'echo', step],
-        cwd: binDir,
-        env: { PATH: process.env.PATH ?? '', DATABASE_URL: 'postgres://user:pass123@localhost/db', MY_TOKEN: 'raw-env-token', MISSING_API_SECRET: 'never-in-host', KEEP_ME: 'ok' },
-        error: `${step} exited with code 2`,
-      },
+      body: { step: outOfScope, argv: [fakeCmd], cwd: binDir, env: {}, error: 'boom' },
     });
-    assert.equal(res.status, 200, `Expected 200 for ${step}, got ${res.status}: ${JSON.stringify(res.body)}`);
+    assert.equal(refused.status, 400, `Expected 400 for out-of-scope step ${outOfScope}, got ${refused.status}`);
   }
 
+  // Record a product review contained failure with secrets in argv (--setenv) and env.
+  const restoredTokenValue = `restored-env-token-${'z'.repeat(12)}`;
+  const res = await api(url, tokenOf(coordinator), `work/${work.key}/contained-failure`, {
+    method: 'POST',
+    body: {
+      step: 'review',
+      label: 'review-step',
+      argv: [fakeCmd, '--user', '--scope', '--', 'bwrap', '--setenv', 'API_SECRET', 'raw-argv-secret', '--', 'echo', 'review'],
+      cwd: binDir,
+      env: { PATH: process.env.PATH ?? '', DATABASE_URL: 'postgres://user:pass123@localhost/db', MY_TOKEN: 'raw-env-token', MISSING_API_SECRET: 'never-in-host', KEEP_ME: 'ok' },
+      error: 'review exited with code 2',
+    },
+  });
+  assert.equal(res.status, 200, `Expected 200 for review, got ${res.status}: ${JSON.stringify(res.body)}`);
+
   const fetched = (await api(url, tokenOf(coordinator), `work/${work.key}`)).body as Work;
-  assert.equal(fetched.containedFailures?.length, 3);
-  assert.ok(fetched.containedFailures?.every(entry => entry.sha === work.candidate!.sha), 'Expected candidate sha recorded on each failure');
+  assert.equal(fetched.containedFailures?.length, 1);
+  assert.equal(fetched.containedFailures?.[0]?.sha, work.candidate!.sha, 'Expected candidate sha recorded on failure');
   const json = JSON.stringify(fetched);
   assert.ok(!json.includes('raw-argv-secret'), 'Secret in bwrap --setenv must be masked');
   assert.ok(!json.includes('raw-env-token'), 'Secret in env must be masked');
   assert.ok(!json.includes('pass123'), 'Password in URL must be masked');
 
-  // Verify master status surfaces attention lines with repro commands for proof, trial, and worker failures.
+  // Verify master status surfaces an attention line with the repro command for the review failure.
   execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main']);
   execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/owner/project.git']);
   const statusFetch = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository, baseBranch: 'main', githubAppId: 1234 }));
@@ -292,25 +297,21 @@ test('integration:contained-step-repro — enforces coordinator/admin auth, rest
   const config = await loadMasterConfig(root);
   const masterApi = async (path: string) => (await api(url, tokenOf(coordinator), path)).body;
   const status = await masterStatusReport(root, config, masterApi);
-  for (const step of ['proof', 'trial', 'worker'] as const) {
-    assert.ok(status.attention.some(entry => entry.subject === work.key && entry.next === `Reproduce with: mainworks repro ${step} ${work.key}`),
-      `Expected master status attention for ${step} failure`);
-  }
+  assert.ok(status.attention.some(entry => entry.subject === work.key && entry.next === `Reproduce with: mainworks repro review ${work.key}`),
+    'Expected master status attention for review failure');
 
   // Verify repro restores MY_TOKEN from host env, omits MISSING_API_SECRET and reports it in one line, and never leaks restored secrets to stdout/log.
-  for (const step of ['proof', 'trial'] as const) {
-    const out = await withEnv({ MAINWORKS_URL: url, MAINWORKS_TOKEN: tokenOf(coordinator), GRAPHYARD_URL: url, GRAPHYARD_TOKEN: tokenOf(coordinator), GRAPHYARD_TOKEN_FILE: undefined, MAINWORKS_TOKEN_FILE: undefined, MY_TOKEN: restoredTokenValue, MISSING_API_SECRET: undefined }, () =>
-      captureStdout(() => runCli(['repro', step, work.key])),
-    );
-    assert.ok(!out.includes(restoredTokenValue), 'Restored secret must not be printed to stdout');
-    assert.match(out, /Unrestored secrets.*MISSING_API_SECRET/, `Expected unrestored secret notice, got:\n${out}`);
-    const match = /Output:\s*(\S+)/.exec(out);
-    assert.ok(match, `Expected Output: <path> for repro ${step}, got:\n${out}`);
-    const content = await readFile(match[1]!, 'utf8');
-    assert.ok(!content.includes(restoredTokenValue), 'Restored secret must not be written into output header');
-    assert.match(content, new RegExp(`reran:.*${step}`));
-    assert.match(content, new RegExp(`token_len:${restoredTokenValue.length}:missing:unset`));
-  }
+  const out = await withEnv({ MAINWORKS_URL: url, MAINWORKS_TOKEN: tokenOf(coordinator), GRAPHYARD_URL: url, GRAPHYARD_TOKEN: tokenOf(coordinator), GRAPHYARD_TOKEN_FILE: undefined, MAINWORKS_TOKEN_FILE: undefined, MY_TOKEN: restoredTokenValue, MISSING_API_SECRET: undefined }, () =>
+    captureStdout(() => runCli(['repro', 'review', work.key])),
+  );
+  assert.ok(!out.includes(restoredTokenValue), 'Restored secret must not be printed to stdout');
+  assert.match(out, /Unrestored secrets.*MISSING_API_SECRET/, `Expected unrestored secret notice, got:\n${out}`);
+  const match = /Output:\s*(\S+)/.exec(out);
+  assert.ok(match, `Expected Output: <path> for repro review, got:\n${out}`);
+  const content = await readFile(match[1]!, 'utf8');
+  assert.ok(!content.includes(restoredTokenValue), 'Restored secret must not be written into output header');
+  assert.match(content, /reran:.*review/);
+  assert.match(content, new RegExp(`token_len:${restoredTokenValue.length}:missing:unset`));
 
   // Verify stale failures on an old head are filtered out by activeContainedFailures.
   assert.equal(activeContainedFailures({ ...fetched, candidate: { ...work.candidate!, sha: 'c'.repeat(40) } }).length, 0);
@@ -376,32 +377,6 @@ test('integration:contained-step-repro — enforces coordinator/admin auth, rest
   assert.ok(serveOutMatch, `Expected Output: <path> for review-serve repro, got:\n${serveReproOut}`);
   const serveLog = await readFile(serveOutMatch[1]!, 'utf8');
   assert.match(serveLog, /review-serve boom on stderr/);
-});
-
-test('integration:contained-step-repro — a failed worker launch, proof run and review serve each carry the command they were spawned with', async () => {
-  // A worker run that fails at once hands its contained launch to the dispatcher, which records it on the item.
-  const root = await temporaryDirectory('repro-worker-root');
-  const bin = await temporaryDirectory('repro-worker-bin');
-  directories.push(root, bin);
-  await writeFile(join(bin, 'pi'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  const step = { step: 'worker' as const, argv: ['systemd-run', '--user', '--scope', '--', '/bin/sh', '-c', 'pi'], cwd: root, env: {}, error: 'pi exited 1' };
-  const started = await startHeadlessWorker({ name: 'eng-pi-repro', work: 'GY-4120', subject: 'GY-4120: repro', epoch: 1, principal: 'worker-a', account: null, kind: 'pi', args: [],
-    environment: { PATH: `${bin}:/usr/bin:/bin`, MISE_NO_CONFIG: '1' }, directory: root, supervisor: [], prompt: 'Implement it.', root, timeoutMs: 60_000, startupMs: 30_000,
-    exec: async () => { throw attachContainedStep(new Error('pi exited 1'), step); } });
-  clearRuns();
-  assert.equal(started.ended?.ok, false);
-  assert.deepEqual(started.ended?.containedStep, step, 'the failed worker run carries its contained launch');
-
-  // A proof run's runner keeps the unwrapped confined command line, without the /bin/sh redirect wrapper or --unit.
-  const cwd = await temporaryDirectory('repro-proof-cwd');
-  directories.push(cwd);
-  const proof = piRunner({ command: '/nonexistent/pi-binary', containment: 'setsid', confine: () => ['bwrap', '--ro-bind', '/', '/'] }).start('Prove it', { cwd, env: { GRAPHYARD_PRODUCER: 'GY-4120@abc' }, timeoutMs: 5_000, parse: () => null } as never);
-  await proof.result();
-  assert.ok(proof.launch, 'the proof run keeps its launch');
-  assert.ok(!proof.launch.argv.includes('/bin/sh'), `Expected unwrapped command without /bin/sh wrapper, got: ${proof.launch.argv.join(' ')}`);
-  assert.ok(proof.launch.argv.includes('bwrap') && proof.launch.argv.includes('/nonexistent/pi-binary'), `Expected confined runtime in the recorded argv, got: ${proof.launch.argv.join(' ')}`);
-  assert.equal(proof.launch.cwd, cwd);
-  assert.ok(!proof.launch.argv.some(word => word.startsWith('--unit')));
 
   // A review serve records its command under its scope, without the redirects into the run directory it removes.
   assert.deepEqual(unwrappedLaunchArgv(['systemd-run', '--user', '--scope', '--unit=graphyard-run-x.scope', '--', 'taskset', '-c', '2', '/bin/sh', '-c', 'trap : TERM; "$0" "$@" >/gone/stdout', 'sh', '-c', 'npm run serve'], 'sh', ['-c', 'npm run serve']),

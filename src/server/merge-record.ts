@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { z } from 'zod';
 import { demand, type Evidence, type Principal, type Work } from '../model.js';
-import { clearContainedFailures } from '../model/contained-step.js';
 import { endImplementationSessions } from '../model/sessions.js';
 import { evaluate } from '../model-boundary/gates.js';
 import { foldMergeLedger, previewVerdictSchema, trialCountsSchema, trialFlakedSchema } from '../model-boundary/merge-ledger.js';
@@ -258,12 +257,8 @@ export async function recordMergeEvent(services: Services, actor: Principal, id:
     if (data.kind === 'trial' && data.outcome === 'verdict') {
       const cases = await keepTrialScreenshots(db, work!.id, data.screenshots ?? []);
       work!.trialScreenshots = cases.length ? { mergeSha: data.mergeSha, baseTip: data.baseTip, at: now.toISOString(), cases } : null;
-      if (data.build === 'pass' && data.tests.failed.length === 0 && !(data.e2e ?? []).some(entry => entry.failed > 0)) {
-        work!.containedFailures = clearContainedFailures(work!.containedFailures, 'trial');
-      }
     }
     if (kind === 'reconciled') {
-      work!.containedFailures = clearContainedFailures(work!.containedFailures);
       const mergedAt = work!.mergeLedger?.pushedAt ?? now.toISOString();
       const observation = work!.observation;
       if (observation) work!.observation = { ...observation, merged: true, mergeSha: data.mergeSha, mergedAt };

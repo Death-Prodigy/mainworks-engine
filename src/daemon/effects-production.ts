@@ -8,8 +8,6 @@ import { workerVerificationPump, moveBranchToHead } from './worker-verification.
 import { basename, dirname, join } from 'node:path';
 import { type ChildRun, childRunner } from '../child-runner.js';
 import type { Work } from '../model.js';
-import { preparedContainedStepPayload } from '../contained-failure-client.js';
-import type { ContainedStepInput } from '../model/contained-step.js';
 import { RefusedResponse } from '../model/refusal.js';
 import { sweepManagedCheckouts } from '../producer.js';
 import { fleetRequest } from '../fleet.js';
@@ -154,7 +152,6 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
     credentials: profiles => inspectWorkerCredentials(root, profiles),
     closeSession: pane => closeHerdrPane(pane, run),
     recordSession: (work, handle) => mutate(`work/${work.id}/session`, handle),
-    recordContainedFailure: (work, step) => mutate(`work/${work.id}/contained-failure`, preparedContainedStepPayload(step)),
     // A headless worker's screen is the tail of its run log (GY-3259).
     sessionScreen: session => transcriptRun(session.transcript) ? runLogTail(root, transcriptRun(session.transcript)!) : session.pane || session.agentName ? readSessionScreen(session.pane ?? session.agentName!, run) : null,
     // GY-2953: a lease a supervisor's time bound or a worker's silence ended without a submission
@@ -327,7 +324,7 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
     // files a reverted item's re-land as the master's operator-agent identity — only while the
     // live configuration names that identity, like the rework beside it.
     get mergeWriter() { const config = current();
-      const reads = mergeWriterReads(config, root, run, { base: worktreeRoot(root, config), hold: async work => { const snapshot = await deps.snapshot(); return mergeCandidateHold(snapshot.work.find(item => item.id === work.id), work, snapshot.work); }, holdOpening: async work => mergeOpeningHold((await deps.snapshot()).work.find(item => item.id === work.id), work), record: (work, event) => mutate(`work/${work.id}/merge-record`, event, mergeRecordKey(work, event)), recordContainedFailure: (work, step: ContainedStepInput) => mutate(`work/${work.id}/contained-failure`, preparedContainedStepPayload(step)), github: deps.github });
+      const reads = mergeWriterReads(config, root, run, { base: worktreeRoot(root, config), hold: async work => { const snapshot = await deps.snapshot(); return mergeCandidateHold(snapshot.work.find(item => item.id === work.id), work, snapshot.work); }, holdOpening: async work => mergeOpeningHold((await deps.snapshot()).work.find(item => item.id === work.id), work), record: (work, event) => mutate(`work/${work.id}/merge-record`, event, mergeRecordKey(work, event)), github: deps.github });
       const createWork = current().operatorAgent ? (input: RelandInput, idempotencyKey: string) => asOperatorAgent('work', input, idempotencyKey) : undefined;
       const note = (item: Pick<Work, 'id' | 'key'>, text: string, key: string) => mutate(`work/${item.id}/request`, { type: 'note', reason: text }, key);
       return { ...reads,

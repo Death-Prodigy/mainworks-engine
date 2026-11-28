@@ -3,7 +3,7 @@ import { COMMAND_NAME } from './product.js';
 const secretValuePattern = /((?:authorization\s*:\s*)?bearer\s+|(?:token|password|passwd|secret|api[_-]?key|authorization)\s*[=:]\s*)\S+|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|([a-z][a-z0-9+.-]*:\/\/)[^/\s:@]+:[^@\s]+@/gi;
 const maskSecrets = (value: string) => value.replace(secretValuePattern, (_match, label?: string, scheme?: string) => label ? `${label}[redacted]` : scheme ? `${scheme}[redacted]@` : '[redacted]');
 
-export const containedStepKinds = ['review', 'proof', 'trial', 'worker'] as const;
+export const containedStepKinds = ['review'] as const;
 export type ContainedStepKind = typeof containedStepKinds[number];
 
 export interface ContainedStepFailure {
@@ -96,12 +96,13 @@ export function clearContainedFailures(existing: readonly ContainedStepFailure[]
   return remaining.length ? remaining : undefined;
 }
 
-/** Failures that still apply to this item's current head (none once done or closed). */
+/** Product-review failures that still apply to this item's current head (none once done or closed). */
 export function activeContainedFailures(work: { stage?: string; candidate?: { sha: string } | null; containedFailures?: readonly ContainedStepFailure[] }): ContainedStepFailure[] {
   if (!work.containedFailures?.length || work.stage === 'done' || work.stage === 'closed') return [];
   const head = work.candidate?.sha ?? null;
-  if (!head) return [...work.containedFailures];
-  return work.containedFailures.filter(entry => !entry.sha || entry.sha === head);
+  const reviews = work.containedFailures.filter(entry => entry.step === 'review');
+  if (!head) return reviews;
+  return reviews.filter(entry => !entry.sha || entry.sha === head);
 }
 
 /** Removes unique `--unit` arguments from a `systemd-run` launch so a rerun gets a fresh transient scope. */
@@ -127,9 +128,6 @@ export function unwrappedLaunchArgv(argv: readonly string[], command: string, ar
 
 export const containedStepLabel: Record<ContainedStepKind, string> = {
   review: 'Product review',
-  proof: 'Proof check',
-  trial: 'Merge trial',
-  worker: 'Builder launch',
 };
 
 export function formatShellArgv(argv: readonly string[]): string {

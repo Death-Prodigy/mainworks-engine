@@ -1,7 +1,6 @@
 import { trialOverloadFault } from '../merge-writer/trial-cpu.js';
 import { timedMergePorts, trialStepMedians } from './trial-timings.js';
 import type { TrialStepReport } from '../merge-writer/trial.js';
-import { containedStepOf } from '../model/contained-step.js';
 import { mergeWriterKeptQueue, mergeWriterKeptRefusals, mergeWriterKeptReworks, mergeWriterKeptTimeouts, mergeWriterTrialTimeoutRefusals, mergeWriterKeptUnconfirmed, mergeWriterUnconfirmedReplays, type PendingRework, type UnconfirmedRecord, type MergeWriterState, type RevertFlight } from './merge-writer-state.js';
 export { type MergeWriterState, type RevertFlight } from './merge-writer-state.js';
 // Concern: the control-plane merge executor's cycle step (GY-1524) — reconcile open intents, pick the next head, run one merge beside the cycle and record what it did.
@@ -32,8 +31,9 @@ import { slotsDirectoryVariable, testMergeLabel, waitStep, withHeavyJob } from '
 import { adoptTrialRun, finishedTrialRun, launchTrialRun, stopTrialRun, trialRunsDirectory, type TrialRunHandle, type TrialRunRequest } from '../merge-writer/trial-run.js';
 import { loadProjectDelivery } from '../model-boundary/project-applications.js';
 import { standingBaseFailure } from '../merge-writer/base-failure-hold.js';
+import { gateFailedNamingNoTest, gateRecordPath, readGateRecord } from '../batch-gate.js';
 import { afterGateRevert, gatePushHold, notePushHeld } from './gate-revert-hold.js';
-import { baseFailureHoldMs, baseFailurePrefix, isBaseRepair, isHotfix, checkProofsOf, criterionProofs, pushPassedTrial, mergeHeads, mergeBatches, type HeadResult, e2eProofsOf, firstParentHolds, keyReusedRefusal, mergeRecordStatus, mergeQueue, previewRecordEvent, proofTestFiles, pushArgs, pushEnvironment, mergeWriterRemote, pushFailureWithStderr, reconcileIntents, runMergeTrial, staleLeaseRejection, trialAheadOfReviewPrefix, trialRefusalHeld, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../merge-writer/executor.js';
+import { baseFailureHoldMs, baseFailurePrefix, isBaseRepair, isGateRepair, isHotfix, checkProofsOf, criterionProofs, pushPassedTrial, mergeHeads, mergeBatches, type HeadResult, e2eProofsOf, firstParentHolds, keyReusedRefusal, mergeRecordStatus, mergeQueue, previewRecordEvent, proofTestFiles, pushArgs, pushEnvironment, mergeWriterRemote, pushFailureWithStderr, reconcileIntents, runMergeTrial, staleLeaseRejection, trialAheadOfReviewPrefix, trialRefusalHeld, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../merge-writer/executor.js';
 import { mainworksVerifiedRef, publishedVersion } from '../release.js';
 import { message, storeAction, type DaemonState } from './state.js';
 import { cpuPressureHeld, trialCapNow } from './cpu-pressure.js';
@@ -133,7 +133,7 @@ export interface GithubCallsOptions { state: Pick<DaemonState, 'github'>; sleep?
  * count their GitHub API calls on that cursor (GY-4070), and `githubApi` is the API the limit is read from.
  */
 export function mergeWriterReads(config: Pick<MasterConfig, 'baseBranch' | 'run' | 'repository'>, root: string, run: ChildRun,
-  options: { base: string; record: MergePorts['record']; hold?: MergePorts['hold']; holdOpening?: MergePorts['holdOpening']; recordContainedFailure?: (work: Pick<Work, 'id' | 'key'>, step: import('../model/contained-step.js').ContainedStepInput) => Promise<unknown>; trial?: typeof runMergeTrial; environment?: NodeJS.ProcessEnv; now?: () => number;
+  options: { base: string; record: MergePorts['record']; hold?: MergePorts['hold']; holdOpening?: MergePorts['holdOpening']; trial?: typeof runMergeTrial; environment?: NodeJS.ProcessEnv; now?: () => number;
     itemPreviews?: Partial<ItemPreviewPorts>; github?: GithubCallsOptions; githubApi?: string }): MergeWriterReads {
   const git = async (...args: string[]) => String(await run('git', ['-C', root, ...args]));
   const gitAs = async (args: string[], env?: Record<string, string>) => String(await run('git', ['-C', root, ...args], env ? { env: { ...(options.environment ?? process.env), ...env } } : undefined));
@@ -183,22 +183,8 @@ export function mergeWriterReads(config: Pick<MasterConfig, 'baseBranch' | 'run'
       // Discovered inside each retried attempt (GY-1832), so a git grep that fails or times out is timed and retried like the trial's other reads.
       const discoverProofFiles = (runOptions: { timeoutMs?: number }) => proofTestFiles(run, root, mergeSha, proofs, runOptions);
       const selectorApproved = 'observation' in item && (!!exactApproval(item as Work) || !!carriedApproval(item as Work));
-      const recordStep = (step: import('../model/contained-step.js').ContainedStepInput | null | undefined) => {
-        const target = item as Partial<Work> & { key: string };
-        if (!step || typeof target.id !== 'string') return;
-        void options.recordContainedFailure?.({ id: target.id, key: target.key }, { ...step, step: 'trial', sha: target.candidate?.sha ?? mergeSha }).catch(() => undefined);
-      };
-      return heavyTrial(item.key, onStep, signal, async () => {
-        try {
-          const result = await (options.trial ?? runMergeTrial)({ root, base: options.base, caches: true, mergeSha, changedFiles: files, proofs, e2eProofs: e2eProofsOf(item), checkProofs: checkProofsOf(item), proofFiles: [], discoverProofFiles, ...(item.environments ? { e2eOrigins: item.environments } : {}), key: item.key, reproduce: item.type !== 'chore', run, environment: options.environment, hidden, ...(baseTip ? { baseTip } : {}), ...(selectorApproved ? { selectorApproved: true } : {}), ...(onStep ? { onStep } : {}), ...(onTiming ? { onTiming } : {}), ...(signal ? { signal } : {}),
-            ...trialShareAllowance(share, timeoutMs) });
-          recordStep(result.containedStep);
-          return result;
-        } catch (error) {
-          recordStep(containedStepOf(error));
-          throw error;
-        }
-      });
+      return heavyTrial(item.key, onStep, signal, () => (options.trial ?? runMergeTrial)({ root, base: options.base, caches: true, mergeSha, changedFiles: files, proofs, e2eProofs: e2eProofsOf(item), checkProofs: checkProofsOf(item), proofFiles: [], discoverProofFiles, ...(item.environments ? { e2eOrigins: item.environments } : {}), key: item.key, reproduce: item.type !== 'chore', run, environment: options.environment, hidden, ...(baseTip ? { baseTip } : {}), ...(selectorApproved ? { selectorApproved: true } : {}), ...(onStep ? { onStep } : {}), ...(onTiming ? { onTiming } : {}), ...(signal ? { signal } : {}),
+        ...trialShareAllowance(share, timeoutMs) }));
     },
     // GY-1902: an item citing a case bound to a declared static application is previewed from the coordinator checkout, its record written through the merge-record route.
     itemPreviews: { root, base: options.base, timeoutMs: trialTimeoutMinutes * 60_000, run, hostEnvironment: options.environment, now: options.now,
@@ -254,6 +240,27 @@ async function baseFailureHolds(reads: MergeWriterReads, ledger: Readonly<Record
     const git = reads.git, tip = (await reads.fetch()).toLowerCase(), failure = await standingBaseFailure(args => git(args), ledger, tip);
     if (!failure) return none;
     return { held: new Set(due.filter(work => !isHotfix(work) && !isBaseRepair(work)).map(work => work.id)), reason: failure.reason };
+  } catch { return none; }
+}
+
+/**
+ * GY-4159: while the batch gate on main's current tip failed naming no failing test, only hotfixes,
+ * items whose criteria name `batch-gate-repaired`, and base repairs are trialled; ordinary items
+ * wait for the gate without recording a ledger refusal.
+ */
+async function gateFailureHolds(reads: MergeWriterReads, due: readonly Work[]): Promise<{ red: boolean; held: Set<string>; reason: string }> {
+  const none = { red: false, held: new Set<string>(), reason: '' };
+  if (!reads.gate || !due.length) return none;
+  const record = readGateRecord(gateRecordPath(reads.gate.root));
+  if (!record?.lastOutcome || record.lastOutcome.outcome !== 'error' || !/naming no failing test/i.test(record.lastOutcome.reason ?? '')) return none;
+  try {
+    const tip = (await reads.fetch()).toLowerCase();
+    if (!gateFailedNamingNoTest(record, tip)) return none;
+    return {
+      red: true,
+      held: new Set(due.filter(work => !isHotfix(work) && !isGateRepair(work) && !isBaseRepair(work)).map(work => work.id)),
+      reason: record.lastOutcome.reason ?? 'the batch gate failed naming no failing test',
+    };
   } catch { return none; }
 }
 
@@ -1201,6 +1208,14 @@ export async function mergeWriterStep(cycle: Cycle) {
   const fullCap = Math.min(hostCap, standingLimit(cycle.config?.run.trialCap, cycle.now()) ?? Infinity);
   if (state.cpuPressure) state.cpuPressure.trialCap = { now: trialCapNow(state, fullCap), full: fullCap };
   const parallel = Math.min(trialCapNow(state, fullCap), trialCapNow(state, hostCap) - batchGateBusySlots(state));
+  // GY-4159: when the batch gate failed naming no failing test, keep one slot open for hotfixes and
+  // batch-gate-repaired items so a busy gate/diagnostics slot cannot starve the repair.
+  const gateRedRecord = reads.gate ? readGateRecord(gateRecordPath(reads.gate.root)) : null;
+  const gateRedBypass = gateRedRecord?.lastOutcome?.outcome === 'error'
+    && /naming no failing test/i.test(gateRedRecord.lastOutcome.reason ?? '')
+    && trialCapNow(state, fullCap) >= 1
+    && snapshot.work.some(item => isHotfix(item) || isGateRepair(item));
+  const admitSlots = gateRedBypass ? Math.max(parallel, 1) : parallel;
   const busy = new Set([...live].flatMap(flight => flight.keys ?? [flight.key])), busySlots = flightSlots(state);
   // Pushing a completed trial takes no trial slot, even while every slot is occupied.
   if (![...live].some(flight => flight.revert) && !revertWaiting.has(state) && !writer.inFlight?.revert) {
@@ -1225,7 +1240,7 @@ export async function mergeWriterStep(cycle: Cycle) {
   // GY-3437, GY-3501: pressure above the ceiling alone stops new trials; heat never does — the cap
   // still reads half, so status shows what returns once it cools, and the trial container guard
   // waits on its own limit once the flight launches.
-  if (busySlots < parallel && !cpuPressureHeld(state) && ![...live].some(flight => flight.revert) && !revertWaiting.has(state)
+  if (busySlots < admitSlots && !cpuPressureHeld(state) && ![...live].some(flight => flight.revert) && !revertWaiting.has(state)
     && !writer.inFlight?.revert) {
     const free = snapshot.work.filter(item => !busy.has(item.key) && !settledNow.has(item.key) && !heldByUnconfirmed(item.key));
     const ledger = snapshotLedger(free);
@@ -1268,7 +1283,11 @@ export async function mergeWriterStep(cycle: Cycle) {
       const ordered = queue.queue;
       // GY-3140, GY-3451, GY-3563: while a base failure stands on main, a head that is neither a hotfix nor a base repair starts no trial: it is refused with the base failure at once and stays queued, shown waiting for a green base, and is trialled once main changes what fails.
       const holding = await baseFailureHolds(reads, ledger, queue.due);
-      const summary = ordered.slice(0, mergeWriterKeptQueue).map(entry => holding.held.has(entry.id) ? { ...entry, waiting: `a green ${reads.baseBranch}: ${holding.reason}`.slice(0, 500) } : entry);
+      const gateHolding = await gateFailureHolds(reads, queue.due);
+      const summary = ordered.slice(0, mergeWriterKeptQueue).map(entry =>
+        holding.held.has(entry.id) ? { ...entry, waiting: `a green ${reads.baseBranch}: ${holding.reason}`.slice(0, 500) }
+          : gateHolding.held.has(entry.id) ? { ...entry, waiting: `the batch gate on ${reads.baseBranch}: ${gateHolding.reason}`.slice(0, 500) }
+          : entry);
       if (JSON.stringify(summary) !== JSON.stringify(writer.queue)) { writer.queue = summary; changed = true; }
       // GY-2079: a timeout record whose head the queue no longer holds goes with it.
       const kept = writer.timeouts.filter(entry => busy.has(entry.key) || heldByUnconfirmed(entry.key) || ordered.some(queued => queued.key === entry.key && queued.head === entry.head));
@@ -1281,7 +1300,7 @@ export async function mergeWriterStep(cycle: Cycle) {
           detail: `Held ${work.key} head ${head} without a trial: ${reads.baseBranch} fails and the trial slots go to its hotfixes and base repairs (${holding.reason.slice(0, 500)}); it waits for a green ${reads.baseBranch} and is trialled once ${reads.baseBranch} changes what fails` }));
         changed = true;
       }
-      const runnable = ordered.filter(entry => !holding.held.has(entry.id));
+      const runnable = ordered.filter(entry => !holding.held.has(entry.id) && !gateHolding.held.has(entry.id));
       // At the cap of unconfirmed reworks nothing new starts: the plane is not taking the writer's decisions.
       const owed = queue.blockedBy ? null : snapshot.work.find(entry => entry.id === runnable[0]?.id) ?? null;
       const next = writer.reworks.length >= mergeWriterKeptReworks ? null : owed;
@@ -1291,7 +1310,8 @@ export async function mergeWriterStep(cycle: Cycle) {
       const due = next?.candidate && !state.diskHeadroom && !reads.drain?.() && (reads.admit?.() ?? true) ? next : null;
       // GY-3120, GY-3625: the first `parallel` batches in queue order are trialled at once, each batch one trial on the current tip; the flight is named by the first head.
       // GY-3182: a new flight fills only the slots the running flights leave free.
-      const heads = mergeBatches(runnable.map(entry => queue.due.find(work => work.id === entry.id)).filter((work): work is Work => !!work)).slice(0, parallel - busySlots).flat();
+      const freeSlots = Math.max(0, (gateHolding.red ? admitSlots : parallel) - busySlots);
+      const heads = mergeBatches(runnable.map(entry => queue.due.find(work => work.id === entry.id)).filter((work): work is Work => !!work)).slice(0, freeSlots).flat();
       if (due?.candidate && heads.length) await startMergeFlight(cycle, reads, heads);
     }
   }

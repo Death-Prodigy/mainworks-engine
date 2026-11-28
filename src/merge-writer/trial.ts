@@ -24,7 +24,6 @@ import { configHome } from '../install/secrets.js';
 import { mergeGateSchema } from '../model-boundary/delivery-policy.js';
 import type { GateCheck } from '../model/delivery-policy.js';
 import { containerTrialE2e, trialContainerBoundary, trialContainerDependencies, trialImage } from './trial-container.js';
-import { attachContainedStep, containedStepOf, type ContainedStepInput } from '../model/contained-step.js';
 import { cachedPasses, commitDependencies, dependencyKey, recordPasses, testResultKeys, warmDependencies } from './trial-caches.js';
 import { shellQuote } from '../shell-quote.js';
 import { recordTestSelection, selectionCounts } from './test-selection.js';
@@ -445,8 +444,6 @@ export interface TrialRun {
   checks?: Record<string, 'pass' | 'fail'>;
   /** GY-3639: of the selected test files, how many an earlier trial's pass served and how many ran; present when any was selected under the cache. */
   testCache?: { cached: number; ran: number };
-  /** GY-4120: the last failed contained command in this trial, for recording on the item. */
-  containedStep?: ContainedStepInput;
 }
 /** A trial's phases, in order (GY-1832): the checkout and its install, the build, the test selection, the test run. */
 export const trialPhases = ['install', 'build', 'selection', 'tests'] as const;
@@ -1115,15 +1112,6 @@ export async function runTrial(input: RunTrialInput): Promise<TrialRun> {
  * Selected files run in bounded shards; cleanup runs for both verdicts and host failures.
  */
 export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
-  // GY-4120: whatever ends the attempt — a verdict's error, a host fault, a timeout — carries the last contained command that failed.
-  const failed: { step?: ContainedStepInput } = {};
-  try { return await trialAttempt(input, failed); }
-  catch (error) {
-    if (failed.step && error && typeof error === 'object' && !containedStepOf(error)) attachContainedStep(error, failed.step);
-    throw error;
-  }
-}
-async function trialAttempt(input: RunTrialInput, failed: { step?: ContainedStepInput }): Promise<TrialRun> {
   const run = input.run ?? defaultChildRun, now = input.now ?? Date.now, startedAt = now(), deadline = startedAt + input.timeoutMs;
   const phases: TrialPhaseDurations = { install: 0, build: 0, selection: 0, tests: 0 };
   let phase: TrialPhase = 'install', phaseAt = startedAt;
@@ -1376,16 +1364,12 @@ async function trialAttempt(input: RunTrialInput, failed: { step?: ContainedStep
     const entries = options.entries ?? log;
     let out: string;
     const cpuBefore = cpu.sample();
-    const effectiveWrapper = options.wrapper ?? wrapper;
-    const effectiveEnv = (options.env ?? env) as Record<string, string>;
-    const fullArgv = effectiveWrapper?.length ? [...effectiveWrapper, command, ...args] : [command, ...args];
     if (input.signal?.aborted) throw input.signal.reason;
-    try { out = String(await run(command, args, { cwd: worktree, env: effectiveEnv, timeoutMs: remaining(), ...(effectiveWrapper ? { wrapper: effectiveWrapper } : {}), ...(input.signal ? { signal: input.signal } : {}) })); }
+    try { out = String(await run(command, args, { cwd: worktree, env: (options.env ?? env) as Record<string, string>, timeoutMs: remaining(), ...(options.wrapper ?? wrapper ? { wrapper: options.wrapper ?? wrapper } : {}), ...(input.signal ? { signal: input.signal } : {}) })); }
     catch (error) {
       const out = output(error);
       const ended = endedOf(error, out);
       const timedOut = !!(error as { timedOut?: boolean }).timedOut || now() >= deadline || repositoryCheckFailure(out).timedOut || /Timed out waiting \d+ms from config\.webServer|file timed out|file timeout/i.test(out);
-      failed.step = { step: 'trial', label: stepLabel, argv: fullArgv, cwd: worktree, env: effectiveEnv, error: ending({ status: ended.status, signal: ended.signal, cause: ended.cause }), sha: input.mergeSha };
       cpu.finish(stepLabel, cpuBefore, timedOut, line => entries.push(line));
       // GY-3535: a step that timed out while its containers waited over a minute for the CPU to cool measures the heat, not the head.
       if (timedOut && heatWaitSeconds(out) > 60) { entries.push(`$ ${command} ${args.join(' ')}\n${out}`); throw new TrialHeatError(stepLabel, heatWaitSeconds(out)); }
@@ -1449,8 +1433,7 @@ async function trialAttempt(input: RunTrialInput, failed: { step?: ContainedStep
       ...(detail?.failingCase ? { failingCase: detail.failingCase } : {}),
       ...(detail?.timedOut ? { timedOut: true } : {}),
       ...(testCache.cached + testCache.ran ? { testCache } : {}),
-      ...(e2e.length ? { e2e } : {}),
-      ...((build === 'fail' || tests.failed.length > 0 || failedE2e) && failed.step ? { containedStep: failed.step } : {}) };
+      ...(e2e.length ? { e2e } : {}) };
   };
   const holds = async (path: string) => {
     try { await run('git', ['-C', input.root, 'cat-file', '-e', `${input.mergeSha}:${path}`], { timeoutMs: remaining() }); return true; }
@@ -1668,18 +1651,11 @@ async function trialAttempt(input: RunTrialInput, failed: { step?: ContainedStep
       const overlay = kept ? e2eOverlay : (input.e2eFrom ? String(await run('git', ['-C', worktree, 'diff', '--name-only', '-z', input.mergeSha, input.e2eFrom, '--', 'e2e/', 'tests/'], { timeoutMs: remaining() })).split('\0').filter(Boolean) : []);
       if (overlay.length) await run('git', ['-C', worktree, 'restore', '--source', input.e2eFrom!, '--staged', '--worktree', '--', ...overlay], { timeoutMs: remaining() });
       const cpuBefore = cpu.sample();
-      let e2eStep: Pick<ContainedStepInput, 'argv' | 'cwd' | 'env'> | undefined;
       const here = (proofs: readonly string[]) => proofs.length ? containerTrialE2e({
         worktree, mergeSha: input.mergeSha, proofs, env, wrapper, origins: input.e2eOrigins,
         networkWrapper: boundary, runDirectory: input.runDirectory,
-        scratch: temporary ?? checkout.directory, budgetMs: remaining(), log: line => log.push(line),
-        // GY-4120: the e2e group's own command is the trial's contained step when a case fails.
-        run: (command, args, options) => { e2eStep = { argv: [...options?.wrapper ?? [], command, ...args], cwd: options?.cwd ?? worktree, env: (options?.env ?? env) as Record<string, string> }; return run(command, args, options); },
-      }).then(cases => {
-        const bad = cases.find(entry => entry.failed > 0 || entry.executed === 0);
-        if (bad && e2eStep) failed.step = { step: 'trial', label: 'tests: e2e', ...e2eStep, error: `${bad.proof}: ${bad.failingStep ?? 'failed'}`.slice(0, 2000), sha: input.mergeSha };
-        return cases;
-      }, async error => { throw await networkPoolFault(error, env) ?? error; }) : Promise.resolve([]);
+        scratch: temporary ?? checkout.directory, budgetMs: remaining(), run, log: line => log.push(line),
+      }).catch(async error => { throw await networkPoolFault(error, env) ?? error; }) : Promise.resolve([]);
       const ran = await (async () => {
         // GY-4002: the head's cases that may run on a test machine run there as the daily catalog's do, the rest here at
         // the same time; a case a host faulted on, or no host took, runs here once after them, its fault in the log. Base proof runs (an overlay) stay here.

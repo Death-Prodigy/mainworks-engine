@@ -85,16 +85,16 @@ function runOnHost(argv: readonly string[], displayArgv: readonly string[], cwd:
   });
 }
 
-/** GY-4120: `mainworks repro review|proof|trial|worker GY-N` — reruns the recorded contained step command on this host and prints where its output went. */
+/** GY-4120: `mainworks repro review GY-N` — reruns the recorded contained product review command on this host and prints where its output went. */
 export const reproCommands: readonly CliCommand[] = [
   {
     name: 'repro',
-    help: [`  ${COMMAND_NAME} repro review|proof|trial|worker GY-N   Rerun a failed contained step on this host and print where its output went`],
+    help: [`  ${COMMAND_NAME} repro review GY-N                     Rerun a failed contained product review on this host and print where its output went`],
     async run(context) {
       const step = context.id;
       const target = context.args[0];
       if (!step || !validSteps.has(step) || !target) {
-        throw new Error(`Usage: ${COMMAND_NAME} repro review|proof|trial|worker GY-N`);
+        throw new Error(`Usage: ${COMMAND_NAME} repro review GY-N`);
       }
       const { resolveWork } = await import('./context.js');
       const work = await resolveWork(context.api, target);

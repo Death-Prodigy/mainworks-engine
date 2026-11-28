@@ -251,7 +251,7 @@ export interface Work extends Create {
   // Durable state for a blocking lead ruling. History records the ruling; this
   // field is what the gate evaluator and the merge broker read independently.
   leadHold?: { action: BlockingRulingAction; rulingId: string; leadId: string; slice: SliceId; ruleId: string; reason: string; at: string } | null;
-  /** GY-4120: the latest failed or could-not-run contained step per kind (review, proof, trial, worker), with exact argv and masked env. */
+  /** GY-4120: the latest failed or could-not-run contained product review, with exact argv and masked env. */
   containedFailures?: ContainedStepFailure[];
   gates: Gate[]; violations: string[];
 }

@@ -1,7 +1,5 @@
 // Concern: dispatching a worker — dispatchability, the worker launch, its prompt and environment.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { attachContainedStep, type ContainedStepInput } from '../model/contained-step.js';
-import { postContainedStepFailure } from '../contained-failure-client.js';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
 import { ChildProcessError, defaultChildRun } from '../child-runner.js';
@@ -400,11 +398,7 @@ async function launchWorker(root: string, config: MasterConfig, work: Work, prof
         kind: launch.kind!, args: [...args, ...sessionHarness.args], contract: launch.contract, credentialMask, role: sessionHarness.role, directory: prepared.path, prompt: session ? continuedPrompt(config, work, prepared.epoch, rework!) : prompt, session, freshPrompt: prompt, root, exec: headless, coordinatorRoot,
         environment,
         supervisor: [process.execPath, config.cliPath, 'watch', work.key, String(prepared.epoch), '--'], timeoutMs: attemptCeilingMs(config.run), startupMs,
-        settle: async ({ output, ok, containedStep }) => {
-          // GY-4120: a worker run that failed after its startup records its contained launch on the item.
-          if (!ok && containedStep) await postContainedStepFailure(config, work, { ...containedStep, step: 'worker', sha: work.candidate?.sha ?? null }).catch(() => {});
-          await stoppedOnLimit(output, ok).catch(() => null); await settleReservation?.(`the ${launch.kind} worker run ended`);
-        } });
+        settle: async ({ output, ok }) => { await stoppedOnLimit(output, ok).catch(() => null); await settleReservation?.(`the ${launch.kind} worker run ended`); } });
       let started = await start(resume?.session ?? null);
       // A continue launch that fails at once, not on its limit or login, starts fresh in the same worktree.
       if (resume && started.ended && !started.ended.ok && !detectHeadlessExhaustion(started.ended.output, launch.kind!, Date.now(), false) && !detectLoggedOut(started.ended.output)) {
@@ -455,11 +449,7 @@ async function launchWorker(root: string, config: MasterConfig, work: Work, prof
    * is not logged in, refuses this account so the same dispatch starts the next one. One that exited
    * 0 simply finished early; any other early exit fails the launch.
    */
-  async function settleEarlyExit(ended: { output: string; ok: boolean; containedStep?: ContainedStepInput }) {
-    try { await earlyExit(ended); }
-    catch (error) { throw ended.containedStep && error instanceof Error ? attachContainedStep(error, ended.containedStep) : error; }
-  }
-  async function earlyExit({ output, ok }: { output: string; ok: boolean }) {
+  async function settleEarlyExit({ output, ok }: { output: string; ok: boolean }) {
     const notice = await stoppedOnLimit(output, ok);
     if (notice) throw new HeadlessWorkerExit(`the ${launch.kind} worker stopped at once on its provider's limit notice: ${notice.reason}`, true, prepared.epoch);
     if (ok) return;

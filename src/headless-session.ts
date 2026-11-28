@@ -78,7 +78,7 @@ export const spawnHeadless: HeadlessExec = async (command, args, options) => {
   const reproArgv = unwrappedLaunchArgv([launch.file, ...launch.args], command, args);
   return awaitHeadlessRun(options.run, { signal: options.signal, detached: options.detached, failure: () => failure }).catch(error => {
     throw attachContainedStep(error instanceof Error ? error : new Error(String(error)), {
-      step: 'worker',
+      step: 'review',
       label: command,
       argv: reproArgv,
       cwd: options.cwd,
@@ -387,7 +387,7 @@ export interface HeadlessWorker extends HeadlessAccountLaunch {
   /** GY-3405: the added host the session runs on, and the `mainworks host session … --` words that run it there in place of this machine's confinement. */
   remote?: { host: string; words: string[] };
   /** Hears a run that outlived its startup observation end, with what it printed, once its process has ended. */
-  settle?: (ended: { output: string; ok: boolean; containedStep?: ContainedStepInput }) => Promise<unknown>;
+  settle?: (ended: { output: string; ok: boolean }) => Promise<unknown>;
 }
 
 /**
@@ -398,7 +398,7 @@ export interface HeadlessWorker extends HeadlessAccountLaunch {
  * printed and whether it exited 0, so the launcher can move a spent account on before it returns. Otherwise it is listed as
  * a live session until it ends, and its log and record stay on disk after.
  */
-export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: string; ended: { output: string; ok: boolean; containedStep?: ContainedStepInput } | null }> {
+export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: string; ended: { output: string; ok: boolean } | null }> {
   const launch = await prepareHeadlessRun(input, input.prompt, input.directory, input.coordinatorRoot, false, input.cores);
   const id = randomUUID(), directory = resolve(workerRunsDirectory(input.root), id);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -424,12 +424,10 @@ export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: 
   }
   const stop = new AbortController(), detached = new AbortController();
   const running = input.exec(argv[0]!, argv.slice(1), { cwd: input.directory, env, timeoutMs: input.timeoutMs, signal: stop.signal, run: directory, detached: detached.signal, ...(stdin !== undefined ? { stdin } : {}) });
-  // GY-4120: a failed run carries its contained launch, which the launcher records on the item.
-  const outcome = running.then(() => ({ ok: true }), (error: unknown) => { const containedStep = containedStepOf(error); return { ok: false, ...(containedStep ? { containedStep } : {}) }; });
-  const ended = await Promise.race([outcome, new Promise<null>(done => setTimeout(() => done(null), input.startupMs ?? workerStartupMs).unref())]);
+  const ended = await Promise.race([running.then(() => ({ ok: true }), () => ({ ok: false })), new Promise<null>(done => setTimeout(() => done(null), input.startupMs ?? workerStartupMs).unref())]);
   const printed = () => runLogTail(input.root, id) ?? '';
   if (ended) return { id, ended: { ...ended, output: printed() } };
-  void watchWorker(record, directory, running, stop, detached).then(async () => detached.signal.aborted ? undefined : input.settle?.({ output: printed(), ...await outcome })).catch(() => {});
+  void watchWorker(record, directory, running, stop, detached).then(async () => detached.signal.aborted ? undefined : input.settle?.({ output: printed(), ok: await running.then(() => true, () => false) })).catch(() => {});
   return { id, ended: null };
 }
 
