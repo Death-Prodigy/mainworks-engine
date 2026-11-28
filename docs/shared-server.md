@@ -15,7 +15,7 @@ sudo swapon /swapfile
 
 ## Several installs on one server
 
-Each repository gets its own install: run `mainworks up --repo OWNER/NAME` once per repository. An install owns its server container and Postgres (`graphyard-OWNER-NAME-server-1`, `graphyard-OWNER-NAME-db-1`), its loop and deploy units (`graphyard-master-OWNER-NAME.service`, `graphyard-deploy-OWNER-NAME.service`), its port and its sign-in. `mainworks guide infra` lists every part.
+Each repository gets its own install: run `mainworks up --repo OWNER/NAME` once per repository. An install owns its server container and Postgres (`graphyard-OWNER-NAME-server-1`, `graphyard-OWNER-NAME-db-1`), its loop and deploy units (`graphyard-master-OWNER-NAME.service`, `graphyard-deploy-OWNER-NAME.service`, or `mainworks-*` on a fresh install), its port and its sign-in. Run `mainworks paths [--install NAME]` for an install's exact paths and unit names; `mainworks guide infra` lists every part.
 
 To keep Mainworks off the cores another project on the server depends on, set `MAINWORKS_RESERVED_CPUS` where its work starts: the loop's unit, and any shell that runs `mainworks watch`. Sessions, merge trials and checks then run on the other cores only, with no limit on how many run. With no setting, placement is unchanged. A drop-in survives `master init` rewriting the unit:
 
@@ -56,11 +56,11 @@ A server has no desktop keyring, and nothing needs one: `gh` keeps its login in 
 
 ## Data kept outside Git
 
-No credential is ever committed. The install record, sign-in credentials (mode 0600), the deploy checkout and the CLI releases live under `~/.config/graphyard/<install>/`; each Master's coordinator credential under `~/.config/graphyard/masters/`; the tailnet facts every install shares under `~/.config/graphyard/machine/`; and the checkout's ignored `.graphyard/` holds its connection and worktrees.
+No credential is ever committed. Run `mainworks paths [--install NAME]` to print an install's real config directory, credentials file, deploy env file, units, pinned CLI release, checkout and inbox (fresh installs use `~/.config/mainworks/<install>/` and `.mainworks/`, legacy installs keep `~/.config/graphyard/<install>/` and `.graphyard/`); each Master's coordinator credential lives under its config home's `masters/`, and shared tailnet facts under `machine/`.
 
 ## Moving an install by hand
 
-Run `mainworks install move --to HOST --plan`, or move per install:
+Run `mainworks install move --to HOST --plan`, or move per install (run `mainworks paths [--install NAME]` first for the install's exact unit names and directories):
 
 1. On the old host, stop the loop and deploy units (`systemctl --user stop graphyard-master-OWNER-NAME.service graphyard-deploy-OWNER-NAME.service`) and the containers (`docker stop graphyard-OWNER-NAME-server-1 graphyard-OWNER-NAME-db-1`).
 2. Copy the repository checkout, `~/.config/graphyard/<install>/` and `~/.config/graphyard/masters/` to the new host (`rsync -a` keeps modes).
