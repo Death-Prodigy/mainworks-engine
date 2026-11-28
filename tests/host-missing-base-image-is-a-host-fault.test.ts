@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { readHostReadings, hostBench } from '../src/hosts.js';
 import { benchedHostAttention, readShardHosts, remoteShardSession, runShardsOnHosts, shardSshSession, type PlacedHost } from '../src/merge-writer/remote-shards.js';
-import { trialContainerFault } from '../src/merge-writer/trial-load.js';
+import { missingImageFault, trialContainerFault, trialFaultLine } from '../src/merge-writer/trial-load.js';
 import { runTrial, runTrialAttempt, TrialHostFaultError, TrialRunnerError } from '../src/merge-writer/trial.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
 import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
@@ -107,7 +107,7 @@ test(`${proof} — two host fixtures, one without the base image: trial passes v
   assert.doesNotMatch(attention[0]!.text, /\n/, 'status attention text is one line');
 
   // 5. Missing-image error on a local build/test step is classified as a TrialHostFaultError, never a build/merge failure.
-  const missingOut = `Unable to find image '${baseImage}' locally\ndocker: Error response from daemon: pull access denied for mainworks-trial, repository does not exist or may require 'docker login'\n`;
+  const missingOut = `Unable to find image '${baseImage}' locally\ndocker: Error response from daemon: pull access denied for mainworks-trial, repository does not exist or may require 'docker login'\n${trialFaultLine}missing image ${baseImage} (pull access denied)\n`;
   const fault = trialContainerFault(missingOut);
   assert.ok(fault, 'trialContainerFault recognizes missing-image / pull-denied');
   assert.match(fault, new RegExp(baseImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
@@ -220,7 +220,7 @@ test(`${proof} — a base image tag whose content is gone is untagged and rebuil
     { match: 'docker buildx build', result: () => { builds++; return ''; } },
     { match: 'docker load', result: () => { usable = untagged; return ''; } },
   ] });
-  const missing = `Unable to find image '${trialContainerImage}' locally\nError response from daemon: pull access denied for mainworks-trial, repository does not exist or may require 'docker login'\n`;
+  const missing = `Unable to find image '${trialContainerImage}' locally\nError response from daemon: pull access denied for mainworks-trial, repository does not exist or may require 'docker login'\n${trialFaultLine}missing image ${trialContainerImage} (pull access denied)\n`;
   let buildSteps = 0;
   const { root: repo, sha } = await shardRepository('gy-4160-broken-tag-repo', ['tests/a.test.ts']);
   const run: ChildRun = async (command, args, options) => {
@@ -270,4 +270,22 @@ test(`${proof} — a batch gate whose every test machine drops its shard for a m
   const result = await batchGatePorts({ ...reads, git: reads.git! }, []).diagnose('b'.repeat(40));
   assert.deepEqual(result.failed, [], `the gate's verdict is unchanged by the host fault: ${JSON.stringify(result.details)}`);
   assert.deepEqual([...local].sort(), ['e2e:four', 'e2e:one', 'e2e:three', 'e2e:two'], 'every dropped shard reruns on this machine');
+});
+
+test(`${proof} — failing test output containing missing-image or pull-denied strings is never classified as a host fault`, async () => {
+  const failingTestOutputs = [
+    `▶ warm image test\n  ✖ fails\n    AssertionError: Unable to find image 'mainworks-trial:local' locally\nℹ tests 1\nℹ fail 1\n`,
+    `Error: No such image: mainworks-trial:local\n`,
+    `Error response from daemon: pull access denied for mainworks-trial, repository does not exist\n`,
+  ];
+  for (const out of failingTestOutputs) {
+    assert.equal(trialContainerFault(out), null, `test output must not trigger trialContainerFault: ${out}`);
+    assert.equal(missingImageFault(out), null, `test output must not trigger missingImageFault: ${out}`);
+  }
+  const launcherFault = `Unable to find image 'mainworks-trial:local' locally\n${trialFaultLine}missing image mainworks-trial:local (pull access denied)\n`;
+  assert.equal(trialContainerFault(launcherFault), 'Trial-host fault: missing image mainworks-trial:local (pull access denied)');
+  assert.deepEqual(missingImageFault(launcherFault), {
+    image: 'mainworks-trial:local',
+    reason: 'missing image mainworks-trial:local (pull access denied)',
+  });
 });

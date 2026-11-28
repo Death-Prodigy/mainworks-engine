@@ -33,7 +33,7 @@
 import { createHash } from 'node:crypto';
 import { trialLauncher } from './merge-writer/trial-container.js';
 import { trialAppArmorProfile } from './merge-writer/trial-apparmor.js';
-import { cpuSensorNames, defaultDiskFloorGb, minimumTrialContainers, trialHotCelsius, trialPressureBoundSeconds, trialStartOrder } from './merge-writer/trial-load.js';
+import { cpuSensorNames, defaultDiskFloorGb, minimumTrialContainers, trialFaultLine, trialHotCelsius, trialPressureBoundSeconds, trialStartOrder } from './merge-writer/trial-load.js';
 
 /** GY-4008: the CPU's sysfs directory; the fixture points it elsewhere. */
 export const cpuSysfs = '${GRAPHYARD_CPU_SYSFS:-/sys/devices/system/cpu}';
@@ -624,7 +624,7 @@ elif verb == 'run-session':
         create += ['--env', key + '=' + value]
     run_image = open(os.path.join(run, 'image')).read().strip()
     if not has_image(run_image):
-        sys.exit("Unable to find image '" + run_image + "' locally")
+        sys.exit('${trialFaultLine}missing image ' + run_image)
     # The session stops at its deadline on its own, even when no shim or guardian is left to remove it.
     create += ['--entrypoint', '/usr/bin/timeout', run_image, '--kill-after=10', '${sessionHours}h'] + argv
     # A container of this name already live (a retried session) is left alone: no guardian is started for a container this call did not create.
@@ -690,7 +690,7 @@ else:
     def launch(network, command, variables={}, held_share=None, **options):
         run_image = open(os.path.join(run, 'image')).read().strip()
         if not has_image(run_image):
-            sys.exit("Unable to find image '" + run_image + "' locally")
+            sys.exit('${trialFaultLine}missing image ' + run_image)
         # The CPUs this process may use, as the probe's nproc counts them: a shim kept off some of the host's CPUs (GY-4006) clamps a shard to the rest.
         cores = len(os.sched_getaffinity(0))
         cap = held_share['totals']['containers'] if held_share else max(2, max(${minimumTrialContainers}, cores // 2))

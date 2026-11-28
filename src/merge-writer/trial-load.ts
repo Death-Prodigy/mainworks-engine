@@ -94,7 +94,8 @@ export class TrialHeatError extends Error {
 }
 export const trialHeatFault = (error: unknown) => error instanceof Error && error.message.startsWith(`${trialOverloadPrefix} trial slowed by heat`);
 /** The words a launcher that gave up waiting ends with: `Trial-host fault: …`, the trial's own host-fault prefix. */
-const faultLine = `${launcherLine}Trial-host fault: `;
+export const trialFaultLine = `${launcherLine}Trial-host fault: `;
+const faultLine = trialFaultLine;
 /** The launcher's Python: `admit()` returns once a container may start, holding its slot in the fd it returns. */
 export const trialAdmission = String.raw`
 load = spec.get('load')
@@ -248,24 +249,17 @@ export function launcherLines(line: (text: string) => void): (chunk: string) => 
     for (const text of lines) { const words = launcherPattern.exec(text); if (words) line(text.slice(words[0].length)); }
   };
 }
-/** GY-4160: detect a missing-image or pull-denied Docker error in step output, naming the image in one line. */
-export function missingImageFault(output: string): { image: string | null; reason: string } | null {
-  const unable = /Unable to find image ['"]?([^\s'"]+)['"]? locally/i.exec(output);
-  if (unable) return { image: unable[1]!, reason: `missing image ${unable[1]!}` };
-  const noSuch = /Error(?: response from daemon)?:\s*No such image:\s*([^\s'"]+)/i.exec(output);
-  if (noSuch) return { image: noSuch[1]!, reason: `missing image ${noSuch[1]!}` };
-  const denied = /pull access denied for ([^\s,'"]+)/i.exec(output);
-  if (denied) return { image: denied[1]!, reason: `missing image ${denied[1]!} (pull access denied)` };
-  return null;
-}
+/** The trial-host fault a launcher or shim reported before starting the container, from its output; null when it never did. */
+export const trialContainerFault = (output: string): string | null =>
+  [...output.matchAll(new RegExp(`^${launcherWords}(Trial-host fault: [^\\n]*)`, 'gm'))].at(-1)?.[1] ?? null;
 
-/** The trial-host fault a launcher gave up waiting with (or a missing-image / pull-denied Docker fault), from its output; null when it never did. */
-export const trialContainerFault = (output: string): string | null => {
-  const fault = [...output.matchAll(new RegExp(`${launcherWords}(Trial-host fault: [^\\n]*)`, 'g'))].at(-1);
-  if (fault) return fault[1]!;
-  const missing = missingImageFault(output);
-  return missing ? `Trial-host fault: ${missing.reason}` : null;
-};
+/** GY-4160: detect a launcher- or shim-reported missing-image / pull-denied container fault, naming the image in one line. */
+export function missingImageFault(output: string): { image: string | null; reason: string } | null {
+  const fault = trialContainerFault(output);
+  if (!fault) return null;
+  const match = /^Trial-host fault: (missing image ([^\s]+)(?: \(pull access denied\))?)$/.exec(fault);
+  return match ? { image: match[2]!, reason: match[1]! } : null;
+}
 /** GY-3332: the disk-floor readings live launchers on this machine wait on now, one per start. */
 function trialFloorWaits(slots = trialSlots()): string[] {
   let names: string[];
