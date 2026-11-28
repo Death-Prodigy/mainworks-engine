@@ -32,7 +32,6 @@ import { HostBusyError, HostDroppedError, readShardHosts, recordHeatFallback, re
 import { repositoryTrialImage, trialDockerfile, TrialRepositoryImageError } from './repository-trial-image.js';
 import { addressPoolsSpent, checkServiceVariables, dockerEnvironment, previewNetworkCount, startCheckServices, tcpAcceptProbe, type CheckServices } from '../compose-preview.js';
 import { diskFloorBytes, gateTrialKey, trialFileTimeoutMs, heatWaitSeconds, TrialHeatError, trialContainerFault, missingImageFault, trialLoad, trialShardLanes, trialStartOwner } from './trial-load.js';
-import { ensureTrialImage } from '../install/trial-image.js';
 import { nestedSandboxDenied, trialAppArmorFix } from './trial-apparmor.js';
 import { maskSecrets } from '../redaction.js';
 import { setting } from '../setting.js';
@@ -791,7 +790,7 @@ export interface TrialRunMetrics {
   fileDurations: { file: string; durationMs: number }[];
 }
 export interface RunTrialInput {
-  /** GY-4160: provisions the trial image on this host when a step finds it missing; absent, install/trial-image.ts's. */
+  /** GY-4160: provisions the trial image on this host when a step finds it missing (install/trial-image.ts `ensureTrialImage`); absent, the step only reruns. */
   ensureTrialImage?: () => Promise<void>;
   /** The coordinator checkout whose object store holds the merge commit. */
   root: string;
@@ -1383,7 +1382,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       const missing = missingImageFault(out);
       if (missing && !options.imageResent) {
         entries.push(`[rerun] the ${phase} step found ${missing.reason}; provisioning it and running the step once more`);
-        await (input.ensureTrialImage ?? ensureTrialImage)().catch(() => {});
+        await input.ensureTrialImage?.().catch(() => {});
         return child(phase, command, args, { ...options, imageResent: true });
       }
       const fault = trialContainerFault(out);

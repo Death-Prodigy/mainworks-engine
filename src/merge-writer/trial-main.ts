@@ -9,6 +9,7 @@ import { defaultChildRun } from '../child-runner.js';
 import { proofTestFiles, runMergeTrial } from './executor.js';
 import { serializeTrialError, trialRunFiles, type TrialRunSpec } from './trial-run.js';
 import { TrialCancelledError } from './trial.js';
+import { ensureTrialImage } from '../install/trial-image.js';
 
 const directory = process.argv[2];
 if (!directory) throw new Error('the detached trial run names no directory');
@@ -32,6 +33,7 @@ try {
     onTiming: (step, durationMs) => void record({ timing: step, durationMs }),
     onHostCheck: entry => void record({ ...entry, at: new Date().toISOString() }),
     environment: process.env, signal: stop.signal, runDirectory: directory, caches: true,
+    ensureTrialImage: () => ensureTrialImage(),
   });
   await writeFile(`${files.result}.tmp`, `${JSON.stringify({ ok: true, run } as const)}\n`);
 } catch (error) {
