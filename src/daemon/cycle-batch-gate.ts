@@ -680,7 +680,9 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
     const commit = record.verified, deploy = gate.deploy, base = record;
     deploys.set(cycle.state, (async () => {
       const attempt = await deploy(commit).catch(error => ({ commit, runs: [], problem: `The deploy commands could not run: ${message(error)}` }));
-      await mergeGateRecord(file, latest => ({ ...(latest ?? base), deploy: attempt }));
+      // Every merge the record holds when its commit verified is in that commit: the changes this deploy carries.
+      const items = base.merges.filter(merge => !merge.reverted).map(merge => merge.item);
+      await mergeGateRecord(file, latest => ({ ...(latest ?? base), deploy: { ...attempt, items } }));
       const failed = attempt.runs.some(run => run.exitCode !== 0) || (!!attempt.problem && !!attempt.runs.length);
       if (attempt.runs.length || attempt.problem) note(`deploy:${commit}`, failed ? 'failed' : 'done', deployLines(attempt).join('; '));
     })().finally(() => deploys.delete(cycle.state)));

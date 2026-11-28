@@ -8,7 +8,7 @@ import { projectCaseSuite } from './release-project.js';
 
 export interface DeployRun { stage: 'uat' | 'production'; commit: string; startedAt: string; endedAt: string; exitCode: number | null; tail: string[] }
 /** What the loop recorded for one verified commit: each command it ran, or the one line naming what to add. */
-export interface DeployAttempt { commit: string; runs: DeployRun[]; problem: string | null }
+export interface DeployAttempt { commit: string; runs: DeployRun[]; problem: string | null; /** The changes the commit carries, by item key, as the loop recorded them. */ items?: string[] }
 
 /** `~/.config/graphyard/<install>/deploy.env`, mode 0600: the variables both deploy commands run with. */
 export const deployEnvFile = (installDirectory: string) => join(installDirectory, 'deploy.env');
