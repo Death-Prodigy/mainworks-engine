@@ -3,7 +3,7 @@
 // names. Every reader asks these helpers, which only look at what the install created.
 import { existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setting } from '../setting.js';
 
 /** A checkout's own state directory: `.mainworks` once a fresh install chose it, else `.graphyard`. */
@@ -15,6 +15,31 @@ export function stateDirectory(root: string) {
 export function defaultConfigHome(home = homedir()) {
   const fresh = resolve(home, '.config', 'mainworks');
   return existsSync(fresh) ? fresh : resolve(home, '.config', 'graphyard');
+}
+/**
+ * If `configDir` is `<home>/.config/mainworks` or `<home>/.config/graphyard`, returns both
+ * standard config homes under that `.config`; null for a custom config home outside that pair.
+ */
+export function standardConfigPair(configDir: string): { mainworks: string; graphyard: string } | null {
+  const resolved = resolve(configDir), name = basename(resolved), dotConfig = dirname(resolved);
+  if ((name !== 'mainworks' && name !== 'graphyard') || basename(dotConfig) !== '.config') return null;
+  return { mainworks: join(dotConfig, 'mainworks'), graphyard: join(dotConfig, 'graphyard') };
+}
+/**
+ * The one install-directory lookup (GY-4135): under an explicit config home when given (or
+ * `MAINWORKS_CONFIG_HOME` / `GRAPHYARD_CONFIG_HOME`), else under `~/.config/mainworks/<installId>`
+ * or `~/.config/graphyard/<installId>`, whichever holds the install — preferring the host's
+ * `defaultConfigHome(home)` when both or neither exist.
+ */
+export function resolveInstallDirectory(installId: string, options: { configHome?: string; home?: string } = {}): string {
+  const explicit = options.configHome ?? (options.home === undefined ? setting('CONFIG_HOME') : undefined);
+  if (explicit) return resolve(explicit, installId);
+  const home = options.home ?? homedir();
+  const preferred = defaultConfigHome(home);
+  const other = basename(preferred) === 'mainworks' ? resolve(home, '.config', 'graphyard') : resolve(home, '.config', 'mainworks');
+  if (existsSync(resolve(preferred, installId))) return resolve(preferred, installId);
+  if (existsSync(resolve(other, installId))) return resolve(other, installId);
+  return resolve(preferred, installId);
 }
 export type UnitPrefix = 'mainworks' | 'graphyard';
 /** The prefix of the units the install at ROOT names: `mainworks-*` for a fresh install, `graphyard-*` otherwise. */
