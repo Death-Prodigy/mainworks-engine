@@ -1,0 +1,120 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { withDatabase } from './helpers/postgres.js';
+import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { Engine } from '../src/engine.js';
+import { server } from '../src/server.js';
+import { listen } from './helpers/http-server.js';
+import { apiOk } from './helpers/api.js';
+import { runCaretaker } from '../src/master/caretaker.js';
+import { runPlanner } from '../src/master/planner.js';
+import { masterConfigSchema } from '../src/master/profiles.js';
+import { startLoginHomeServer, ensureLoginHomeTokenFile } from '../src/login-home.js';
+import type { HeadlessExec } from '../src/headless-session.js';
+import type { Principal } from '../src/model.js';
+const operator: Principal = { id: 'operator', role: 'admin' };
+const coordinator: Principal = { id: 'master', role: 'coordinator' };
+const tokens = new Map([['operator', 'operator-' + 'r'.repeat(40)], ['master', 'master-' + 'r'.repeat(40)]]);
+
+test('integration:login-home-every-role-borrows — caretaker and planner on host B borrow host A login in memory', async () => {
+  const dir = await temporaryDirectory('login-home-roles');
+  const hostAHome = join(dir, 'host-a-claude'), hostBRoot = join(dir, 'host-b'), worktree = join(dir, 'worktree');
+  const store = await withDatabase('login-home-roles');
+  let closePlane: (() => Promise<void>) | undefined;
+  let closeLoginHome: (() => Promise<void>) | undefined;
+  try {
+    await mkdir(hostAHome, { recursive: true, mode: 0o700 });
+    await mkdir(hostBRoot, { recursive: true, mode: 0o700 });
+    await mkdir(worktree, { recursive: true, mode: 0o700 });
+    const v1Body = JSON.stringify({ claudeAiOauth: { accessToken: 'access-v1', refreshToken: 'refresh-v1' } });
+    const v2Body = JSON.stringify({ claudeAiOauth: { accessToken: 'access-v2', refreshToken: 'refresh-v2' } });
+    const credPath = join(hostAHome, '.credentials.json');
+    await writeFile(credPath, v1Body, { mode: 0o600 });
+
+    await store.init();
+    const engine = new Engine(store, 120, 'owner/project');
+    const plane = await listen(server(engine, [
+      { ...operator, token: tokens.get('operator')! },
+      { ...coordinator, token: tokens.get('master')! },
+    ]));
+    closePlane = plane.close;
+
+    const ok = (path: string, actor: Principal, body?: unknown) =>
+      apiOk(plane.url, tokens.get(actor.id)!, path, { body });
+
+    const loginHomeTokenFile = join(dir, 'login-home.token');
+    const { token: loginHomeToken } = ensureLoginHomeTokenFile(loginHomeTokenFile);
+    const loginHomeSrv = await startLoginHomeServer({
+      host: 'host-a',
+      token: loginHomeToken,
+      allowedHomes: [hostAHome],
+      leaseTtlMs: 30_000,
+    });
+    closeLoginHome = loginHomeSrv.close;
+
+    await ok('agent-registry/apply', operator, {
+      runtimes: [{ name: 'claude', launch: { kind: 'claude', args: ['--permission-mode', 'bypassPermissions'], environment: { PATH: `${join(dir, 'bin')}:${process.env.PATH}` }, homeVariable: 'CLAUDE_CONFIG_DIR', modelFlag: '--model', login: null, loginFile: '.credentials.json' } }],
+      models: [{ name: 'opus', id: 'claude-opus-4-6', cost: { inputPerMTok: 15, outputPerMTok: 75 }, capability: { tier: 'frontier', contextTokens: 200000 } }],
+      accounts: [{ name: 'claude-a', runtime: 'claude', model: 'opus', credential: { host: 'host-a', home: hostAHome } }],
+      roles: [{ name: 'worker', accounts: ['claude-a'], concurrency: 2 }, { name: 'caretaker', accounts: ['claude-a'], concurrency: 1 }],
+      reason: 'seed claude-a on host-a',
+    });
+    await ok('agent-registry/observe', coordinator, {
+      host: 'host-a',
+      observations: [{ account: 'claude-a', quota: { state: 'available', loggedIn: true, reason: null, resetsAt: null } }],
+    });
+    await ok('agent-registry/login-home', operator, {
+      host: 'host-a',
+      target: loginHomeSrv.url,
+      reason: 'host-a is the login home',
+    });
+
+    const masterTokenFile = join(dir, 'master.token');
+    await writeFile(masterTokenFile, `${tokens.get('master')}\n`, { mode: 0o600 });
+
+
+    const fakeBin = join(dir, 'bin'), seen = join(dir, 'homes.jsonl');
+    await mkdir(fakeBin);
+    await writeFile(join(fakeBin, 'claude'), `#!/usr/bin/env node
+import { appendFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+const home = process.env.CLAUDE_CONFIG_DIR;
+if (!home?.startsWith('/dev/shm/')) throw new Error('login was not borrowed in memory');
+if (JSON.parse(readFileSync(join(home, '.credentials.json'), 'utf8')).claudeAiOauth.accessToken !== 'access-v1') throw new Error('missing borrowed login');
+appendFileSync(${JSON.stringify(seen)}, JSON.stringify(home) + '\\n');
+console.log('[]');
+`, { mode: 0o755 });
+    const config = masterConfigSchema.parse({ version: 1, url: plane.url, hostId: 'host-b',
+      credentialFile: masterTokenFile, cliPath: resolve('bin/graphyard.mjs'), repository: 'owner/project',
+      baseBranch: 'main', masterAgentName: 'master-b', workers: [], loginHome: { tokenFile: loginHomeTokenFile } });
+    let calls = 0;
+    const headless: HeadlessExec = async (command, args, options) => {
+      assert.ok(args.includes('login-home'), 'every role carries the login-home wrapper');
+      const { stdout } = await promisify(execFile)(command, args, { cwd: options.cwd,
+        env: { ...options.env, PATH: `${fakeBin}:${process.env.PATH}` } });
+      calls++;
+      return stdout;
+    };
+    await runCaretaker(hostBRoot, config, { headless });
+    assert.equal(calls, 1, 'caretaker ran with the borrowed login');
+    await runPlanner(hostBRoot, config, { brief: 'Build useful things', openTitles: [] }, {
+      headless, flow: async () => null, workSnapshot: async () => ({ work: [] }), createWork: async () => null,
+    });
+    assert.equal(calls, 2, 'planner ran with the borrowed login');
+    const homes: string[] = (await readFile(seen, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(homes.length, 2);
+    for (const home of homes) assert.equal(existsSync(home), false, 'session removes its borrowed home');
+    assert.equal(await readFile(credPath, 'utf8'), v1Body);
+    assert.equal(existsSync(join(hostBRoot, '.credentials.json')), false);
+  } finally {
+    await closeLoginHome?.();
+    await closePlane?.();
+    await store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -193,6 +193,7 @@ function loginHomeRunPrefix(loginHome: LoginHomeHandover & { cliPath: string }):
     '--home', loginHome.home, '--token-file', loginHome.tokenFile,
     '--session-id', loginHome.sessionId, '--holder', loginHome.holder,
     ...(loginHome.factory ? ['--factory', loginHome.factory] : []),
+    ...(loginHome.conversation ? ['--conversation', loginHome.conversation] : []),
     ...(loginHome.homeVariable ? ['--home-var', loginHome.homeVariable] : []),
     '--',
   ];
@@ -403,7 +404,7 @@ export interface HeadlessWorker extends HeadlessAccountLaunch {
  * a live session until it ends, and its log and record stay on disk after.
  */
 export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: string; ended: { output: string; ok: boolean } | null }> {
-  const launch = await prepareHeadlessRun(input, input.prompt, input.directory, input.coordinatorRoot, false, input.cores);
+  const launch = await prepareHeadlessRun({ ...input, ...(input.loginHome ? { loginHome: { ...input.loginHome, conversation: `${input.loginHome.factory ?? input.loginHome.holder}:${input.work}` } } : {}) }, input.prompt, input.directory, input.coordinatorRoot, false, input.cores);
   const id = randomUUID(), directory = resolve(workerRunsDirectory(input.root), id);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   // GY-3584: the session's e2e serve (scripts/e2e-serve.mjs) takes a free port of its own, so reviews and trials keep the declared 4391.

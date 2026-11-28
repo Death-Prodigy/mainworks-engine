@@ -24,7 +24,7 @@ import { coolSessionHost, sessionCooldown, probeHost, readHosts, type HostRecord
 import { remoteShardSession, shardSshSession } from './merge-writer/remote-shards.js';
 import { trialImage } from './merge-writer/trial-container.js';
 import { trialHotCelsius } from './merge-writer/trial-load.js';
-import { injectMemoryHomeIntoBwrap, withBorrowedLogin, type LoginHomeClient } from './login-home.js';
+import { conversationPaths, injectMemoryHomeIntoBwrap, withBorrowedLogin, type LoginHomeClient } from './login-home.js';
 
 /** Runtimes the worker image holds (the Dockerfile's trial stage): only their sessions run on a host. */
 export const remoteRuntimes: readonly string[] = ['claude', 'codex', 'opencode', 'cursor'];
@@ -164,12 +164,20 @@ code = runtime.wait()
 errors.join(5)
 sync()
 back = {}
-for path in handover['back']:
+paths = list(handover['back'])
+for root in handover.get('conversation', []):
+    if os.path.isfile(root) and not os.path.islink(root):
+        paths.append(root)
+    elif os.path.isdir(root) and not os.path.islink(root):
+        for directory, dirs, names in os.walk(root):
+            dirs[:] = [name for name in dirs if not os.path.islink(os.path.join(directory, name))]
+            paths.extend(os.path.join(directory, name) for name in names if not os.path.islink(os.path.join(directory, name)))
+for path in paths:
     try:
         now = open(path, 'rb').read()
     except OSError:
         continue
-    if now != files.get(path):
+    if path not in handover['back'] or now != files.get(path):
         back[path] = base64.b64encode(now).decode()
 say('login', json.dumps(back))
 sys.exit(code)
@@ -195,7 +203,7 @@ export interface RemoteSession {
   /** Login homes whose sign-in files are handed over: each becomes an in-memory home at the same path there. */
   homes: string[];
   /** GY-4086: when borrowing an account's login from a remote login home over the tailnet, files are lent in memory and refreshed tokens go back only to the login home under its refresh lease. */
-  loginHome?: { client: LoginHomeClient; account: string; home: string; sessionId: string; holder: string; factory?: string; homeVariable?: string | null };
+  loginHome?: { client: LoginHomeClient; account: string; home: string; sessionId: string; holder: string; factory?: string; homeVariable?: string | null; conversation?: string };
   /** This machine's CLI, which the relayed calls run; the session's `mainworks` at the same path is the relay. */
   cli: string;
   argv: string[]; env: Record<string, string>;
@@ -244,7 +252,7 @@ export async function runRemoteSession(input: RemoteSession): Promise<number> {
       child.on('close', code => resolve(code ?? droppedExit));
     });
     if (input.loginHome) {
-      return withBorrowedLogin(input.loginHome.client, { account: input.loginHome.account, home: input.loginHome.home, sessionId: input.loginHome.sessionId, holder: input.loginHome.holder, ...(input.loginHome.factory ? { factory: input.loginHome.factory } : {}) }, ({ memoryHome }) => {
+      return withBorrowedLogin(input.loginHome.client, { account: input.loginHome.account, home: input.loginHome.home, sessionId: input.loginHome.sessionId, holder: input.loginHome.holder, conversation: input.loginHome.conversation, ...(input.loginHome.factory ? { factory: input.loginHome.factory } : {}) }, ({ memoryHome }) => {
         const localEnv = Object.fromEntries(Object.entries(input.env).map(([k, v]) => [k, v === input.loginHome!.home ? memoryHome : v]));
         if (input.loginHome!.homeVariable) localEnv[input.loginHome!.homeVariable] = memoryHome;
         const localArgs = injectMemoryHomeIntoBwrap(command!, args, memoryHome, input.loginHome!.homeVariable ?? undefined);
@@ -280,6 +288,7 @@ async function runOnHost(input: RemoteSession): Promise<number> {
         home: input.loginHome.home,
         sessionId: input.loginHome.sessionId,
         holder: input.loginHome.holder,
+        conversation: input.loginHome.conversation,
         ...(input.loginHome.factory ? { factory: input.loginHome.factory } : {}),
       });
       if (borrowed.canRefresh && borrowed.leaseId) {
@@ -290,6 +299,7 @@ async function runOnHost(input: RemoteSession): Promise<number> {
       }
       loginEntries = Object.entries(borrowed.files);
       login = loginEntries.map(([path]) => path);
+      loginEntries.push(...Object.entries(borrowed.conversationFiles ?? {}).map(([name, data]): [string, string] => [join(input.loginHome!.home, name), data]));
       containerHomes = [input.loginHome.home];
     } else {
       login = input.homes.flatMap(home => loginFiles.map(name => join(home, name)).filter(path => existsSync(path)));
@@ -343,7 +353,7 @@ async function runOnHost(input: RemoteSession): Promise<number> {
       process.on('SIGINT', forward);
       const cleanupSignals = () => { process.off('SIGTERM', forward); process.off('SIGINT', forward); };
       child.stdin.on('error', () => {});
-      child.stdin.write(`${JSON.stringify(request)}\n${JSON.stringify({ files, back: login })}\n`);
+      child.stdin.write(`${JSON.stringify(request)}\n${JSON.stringify({ files, back: login, conversation: input.loginHome?.conversation ? conversationPaths.map(name => join(input.loginHome!.home, name)) : [] })}\n`);
       child.stdout.on('data', chunk => { printed = true; output.write(chunk); });
       let queue = Promise.resolve();
       const call = async (text: string) => {
@@ -376,9 +386,10 @@ async function runOnHost(input: RemoteSession): Promise<number> {
           else if (kind === 'login') {
             const back = JSON.parse(body) as Record<string, string>;
             if (input.loginHome && borrowed) {
-              if (borrowed.canRefresh && borrowed.leaseId && Object.keys(back).length) {
-                await input.loginHome.client.returnFiles({ account: input.loginHome.account, home: input.loginHome.home, leaseId: borrowed.leaseId, files: back });
-                borrowedReturned = true;
+              if (Object.keys(back).length || input.loginHome.conversation) {
+                const conversationFiles = input.loginHome.conversation ? Object.fromEntries(Object.entries(back).filter(([path]) => !login.includes(path) && path.startsWith(`${input.loginHome!.home}/`)).map(([path, data]) => [path.slice(input.loginHome!.home.length + 1), data])) : undefined;
+                const result = await input.loginHome.client.returnFiles({ account: input.loginHome.account, home: input.loginHome.home, leaseId: borrowed.leaseId ?? '', files: borrowed.canRefresh ? Object.fromEntries(Object.entries(back).filter(([path]) => login.includes(path))) : {}, conversation: input.loginHome.conversation, conversationFiles });
+                borrowedReturned = result.accepted;
               }
             } else {
               for (const [path, text] of Object.entries(back)) if (login.includes(path)) writeFileSync(path, Buffer.from(text, 'base64'), { mode: 0o600 });

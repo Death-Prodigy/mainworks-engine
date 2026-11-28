@@ -58,6 +58,7 @@ export interface FleetSelection { selected: boolean; reason: string; skipped: Se
   policy?: RolePolicy | null; revision: number }
 /** GY-4086: session-owned handover details for an account whose login lives on a remote login home. */
 export interface LoginHomeHandover {
+  conversation?: string;
   url: string;
   host: string;
   account: string;

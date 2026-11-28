@@ -63,7 +63,7 @@ export const hostCommands = defineCommands([{
       const lhHomeVar = values('--login-home-var')[0];
       const lhFactory = values('--factory')[0];
       const loginHome = lhUrl && lhHost && lhAccount && lhTokenFile && lhDir
-        ? { client: createLoginHomeClient({ url: lhUrl, host: lhHost, token: readFileSync(lhTokenFile, 'utf8').trim() }), account: lhAccount, home: lhDir, sessionId: values('--session-id')[0] ?? `session-${process.pid}`, holder: values('--holder')[0] ?? 'lead', ...(lhFactory ? { factory: lhFactory } : {}), ...(lhHomeVar ? { homeVariable: lhHomeVar } : {}) }
+        ? { client: createLoginHomeClient({ url: lhUrl, host: lhHost, token: readFileSync(lhTokenFile, 'utf8').trim() }), account: lhAccount, home: lhDir, sessionId: values('--session-id')[0] ?? `session-${process.pid}`, holder: values('--holder')[0] ?? 'lead', conversation: values('--conversation')[0], ...(lhFactory ? { factory: lhFactory } : {}), ...(lhHomeVar ? { homeVariable: lhHomeVar } : {}) }
         : undefined;
       process.exitCode = await runRemoteSession({ target, worktree: process.cwd(), homes: loginHome ? [] : homes, ...(loginHome ? { loginHome } : {}), cli, argv: context.args.slice(separator + 1), env, confine: confine ? JSON.parse(confine) as string[] : [], ...(local ? { localArgv: JSON.parse(local) as string[] } : {}), onLocal: () => {
         if (record) {
@@ -111,7 +111,7 @@ export const hostCommands = defineCommands([{
       const command = context.args[separator + 1], args = context.args.slice(separator + 2);
       if (separator < 0 || !url || !host || !account || !home || !command) throw new Error('Usage: mainworks host login-home run --url URL --host HOST --account NAME --home DIR [--token-file FILE] [--home-var VAR] -- COMMAND ARGS');
       const client = createLoginHomeClient({ url, host, token: readFileSync(tokenFile, 'utf8').trim() });
-      process.exitCode = await withBorrowedLogin(client, { account, home, sessionId: val('--session-id') ?? `session-${process.pid}`, holder: val('--holder') ?? 'lead', ...(factory ? { factory } : {}) }, ({ memoryHome }) => new Promise<number>((resolve, reject) => {
+      process.exitCode = await withBorrowedLogin(client, { account, home, sessionId: val('--session-id') ?? `session-${process.pid}`, holder: val('--holder') ?? 'lead', conversation: val('--conversation'), ...(factory ? { factory } : {}) }, ({ memoryHome }) => new Promise<number>((resolve, reject) => {
         const env: NodeJS.ProcessEnv = { ...process.env };
         for (const [k, v] of Object.entries(env)) if (v === home) env[k] = memoryHome;
         if (homeVar) env[homeVar] = memoryHome;

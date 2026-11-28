@@ -2,12 +2,36 @@
 // the tailnet for an account's login for one session, through the same file handover remote sessions
 // use; refreshed tokens go back only to the login home, under one refresh lease per account.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { loginFiles } from './remote-session.js';
+
+// Only resumable runtime state travels with a work item; login files stay under the account lease.
+export const conversationPaths = ['projects', 'sessions', 'archived_sessions', 'session_index.jsonl', 'opencode/storage', 'opencode/opencode.db', 'opencode/opencode.db-wal', 'opencode/opencode.db-shm'];
+const conversationPath = (name: string) => !name.split('/').some(part => part === '..' || part === '.' || !part)
+  && conversationPaths.some(root => name === root || name.startsWith(`${root}/`));
+const conversationHome = (home: string, conversation: string) => join(home, '.mainworks-conversations', createHash('sha256').update(conversation).digest('hex'));
+
+export function readConversationFiles(home: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  const visit = (name: string) => {
+    const path = join(home, name), stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat?.isDirectory()) for (const child of readdirSync(path)) visit(`${name}/${child}`);
+    else if (stat?.isFile()) files[name] = readFileSync(path).toString('base64');
+  };
+  for (const name of conversationPaths) visit(name);
+  return files;
+}
+
+function writePrivateFile(path: string, base64: string) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const staged = `${path}.mainworks-${randomUUID()}`;
+  writeFileSync(staged, Buffer.from(base64, 'base64'), { mode: 0o600 });
+  renameSync(staged, path);
+}
 
 export class LoginHomeUnreachableError extends Error {
   constructor(readonly host: string, detail?: string) {
@@ -102,6 +126,7 @@ export function stripRefreshTokens(data: Buffer, fileName: string): Buffer {
 }
 
 export interface LendRequest {
+  conversation?: string;
   account: string;
   home: string;
   sessionId: string;
@@ -111,6 +136,7 @@ export interface LendRequest {
 }
 
 export interface LendResponse {
+  conversationFiles?: Record<string, string>;
   ok: true;
   account: string;
   home: string;
@@ -121,6 +147,8 @@ export interface LendResponse {
 }
 
 export interface ReturnRequest {
+  conversation?: string;
+  conversationFiles?: Record<string, string>;
   account: string;
   home: string;
   leaseId: string;
@@ -174,7 +202,7 @@ function bearerMatches(header: string | undefined, expected: string): boolean {
   return given.length === target.length && timingSafeEqual(given, target);
 }
 
-async function readJsonBody(req: IncomingMessage, limit = 4 * 1024 * 1024): Promise<any> {
+async function readJsonBody(req: IncomingMessage, limit = 64 * 1024 * 1024): Promise<any> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
@@ -264,7 +292,8 @@ export async function startLoginHomeServer(options: LoginHomeServerOptions) {
           const raw = readFileSync(path);
           files[path] = (canRefresh ? raw : stripRefreshTokens(raw, name)).toString('base64');
         }
-        return sendJson(res, 200, { ok: true, account, home, files, canRefresh, leaseId, expiresAt } satisfies LendResponse);
+        const conversationFiles = typeof body.conversation === 'string' ? readConversationFiles(conversationHome(home, body.conversation)) : undefined;
+        return sendJson(res, 200, { ok: true, account, home, files, conversationFiles, canRefresh, leaseId, expiresAt } satisfies LendResponse);
       }
 
       if (req.method === 'POST' && req.url === '/renew') {
@@ -285,6 +314,16 @@ export async function startLoginHomeServer(options: LoginHomeServerOptions) {
         if (!account || !home) return sendJson(res, 400, { error: 'account and home are required' });
         if (!isAllowedHome(home, allowedRoots)) return sendJson(res, 403, { error: `home ${home} is outside allowed login homes` });
 
+        // Conversations are per work item, independent of which session can rotate the account login.
+        if (typeof body.conversation === 'string' && body.conversationFiles && typeof body.conversationFiles === 'object') {
+          const stateHome = conversationHome(home, body.conversation);
+          for (const name of Object.keys(readConversationFiles(stateHome))) {
+            if (!(name in body.conversationFiles)) rmSync(join(stateHome, name));
+          }
+          for (const [name, data] of Object.entries(body.conversationFiles)) {
+            if (conversationPath(name) && typeof data === 'string') writePrivateFile(join(stateHome, name), data);
+          }
+        }
         const existing = activeLease(account, now);
         if (!existing || existing.leaseId !== leaseId) {
           return sendJson(res, 200, { ok: true, accepted: false, written: [], reason: 'another session holds the refresh lease' } satisfies ReturnResponse);
@@ -294,11 +333,7 @@ export async function startLoginHomeServer(options: LoginHomeServerOptions) {
         const written: string[] = [];
         for (const [path, base64] of Object.entries(files)) {
           if (!allowedPaths.has(path) || typeof base64 !== 'string') continue;
-          const data = Buffer.from(base64, 'base64');
-          mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-          const staged = `${path}.mainworks-${randomUUID()}`;
-          writeFileSync(staged, data, { mode: 0o600 });
-          renameSync(staged, path);
+          writePrivateFile(path, base64);
           written.push(path);
         }
         leases.delete(account);
@@ -434,6 +469,9 @@ export async function borrowLogin(
   timer?.unref();
 
   try {
+    for (const [name, data] of Object.entries(lent.conversationFiles ?? {})) {
+      if (conversationPath(name)) writePrivateFile(join(memoryHome, name), data);
+    }
     for (const name of loginFiles) {
       const originPath = join(request.home, name);
       const encoded = lent.files[originPath];
@@ -461,18 +499,19 @@ export async function borrowLogin(
       closed = true;
       if (timer) clearInterval(timer);
       try {
-        if (writeBack && lent.canRefresh && lent.leaseId) {
+        if (writeBack) {
           const changed: Record<string, string> = {};
-          for (const name of loginFiles) {
+          for (const name of lent.canRefresh ? loginFiles : []) {
             const target = join(memoryHome, name);
             if (!existsSync(target)) continue;
             const nowData = (await readFile(target)).toString('base64');
             const originPath = join(request.home, name);
             if (nowData !== lent.files[originPath]) changed[originPath] = nowData;
           }
-          if (Object.keys(changed).length) {
-            await client.returnFiles({ account: request.account, home: request.home, leaseId: lent.leaseId, files: changed });
-            returned = true;
+          const conversationFiles = request.conversation ? readConversationFiles(memoryHome) : undefined;
+          if (Object.keys(changed).length || conversationFiles) {
+            const result = await client.returnFiles({ account: request.account, home: request.home, leaseId: lent.leaseId ?? '', files: changed, conversation: request.conversation, conversationFiles });
+            returned = result.accepted;
           }
         }
       } finally {
