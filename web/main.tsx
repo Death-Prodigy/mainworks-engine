@@ -173,6 +173,7 @@ function App() {
         if (target === 'work') setFilter(route(location.hash, location.search).filter ?? (redirects[page] ?? null));
       }
     };
+    follow();
     addEventListener('hashchange', follow); return () => removeEventListener('hashchange', follow);
   }, []);
   // GY-3415: #GY-N is an item's address, so the link the master hands an owner opens that item with its Answer.
