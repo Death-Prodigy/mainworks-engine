@@ -1,0 +1,16 @@
+{
+  "id": "host-shim-run-cleanup-race",
+  "title": "Two trials starting together on one build machine both run without benching the host",
+  "description": "With a listed trial run directory removed between listing and reading its age in graphyard-host-shim, two concurrent trials started together on one build machine both prepare and run their shards, no host cooldown is recorded, and the host list shows the machine ready with no cooldown line.",
+  "tags": ["hosts", "trial"],
+  "target": "any",
+  "required": false,
+  "steps": [
+    {
+      "kind": "command",
+      "name": "two trials started together on one build machine survive the old-run cleanup race and leave the host ready with no cooldown",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/host-shim-run-cleanup-race.test.ts",
+      "timeoutSeconds": 180
+    }
+  ]
+}
