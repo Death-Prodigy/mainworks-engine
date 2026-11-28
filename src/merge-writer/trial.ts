@@ -1151,8 +1151,10 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
   let home: string | null = null, temporary: string | null = null, place: string | null = null, worktree = '', guarded: string | null = null;
   let env: Record<string, string>, wrapper: string[], unqueued: string[] | undefined, boundary: ReturnType<typeof trialContainerBoundary>, runImage: string | undefined;
   let dependencies: string | null = null, warm: string | null = null, caches = '';
-  let localPrepared = false, localBuilt = false;
+  let localPrepared = false, localDepsReady = false, localBuilt = false;
   let localFallbackSlot: HeldSlot | null = null;
+  let localFallbackSlotDepth = 0;
+  let localFallbackSlotWait: Promise<void> | null = null;
   // GY-4176: step indices start at 9001 (within the shim's 1..9999 INDEX range) so step record
   // files (`tests-9001.jsonl`..) never collide with test shard files (`tests-1.jsonl`..).
   const firstRemoteStepIndex = 9001;
@@ -1264,25 +1266,45 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     try { await removeTree(directory); } finally { await rm(tempOwnerMarker(directory), { force: true }).catch(() => {}); }
   };
   // GY-4176: a trial placed on a build machine holds that host's slot, not a Lead machine slot.
-  // If it ever falls back to local checkout/install/build on the Lead machine, acquire a Lead
-  // heavy-job slot first so the Lead machine never runs unslotted work past its limits.
-  const acquireLocalFallbackSlot = async () => {
-    if (!input.trialHost || localFallbackSlot) return;
-    const slots = await import('../master/verification-slots.js');
-    const directory = setting(slots.slotsDirectoryVariable);
-    if (!directory) return;
-    localFallbackSlot = await slots.acquireVerificationSlot({
-      directory,
-      label: slots.testMergeLabel(input.key ?? input.mergeSha.slice(0, 12)),
-      project: setting(slots.projectVariable),
-      onWait: () => enterStep(slots.waitStep(directory)),
-      signal: input.signal,
-      drainable: true,
-    });
+  // When a local-only part (or a full host-drop fallback) must run on the Lead machine, acquire a
+  // Lead heavy-job slot only for the duration of that local part and release it immediately after.
+  const withLocalFallbackSlot = async <T>(part: () => Promise<T>): Promise<T> => {
+    if (!input.trialHost) return part();
+    while (localFallbackSlotWait) await localFallbackSlotWait;
+    if (localFallbackSlotDepth === 0) {
+      const slots = await import('../master/verification-slots.js');
+      const directory = setting(slots.slotsDirectoryVariable);
+      if (directory) {
+        let done!: () => void;
+        localFallbackSlotWait = new Promise<void>(resolve => { done = resolve; });
+        try {
+          localFallbackSlot = await slots.acquireVerificationSlot({
+            directory,
+            label: slots.testMergeLabel(input.key ?? input.mergeSha.slice(0, 12)),
+            project: setting(slots.projectVariable),
+            onWait: () => enterStep(slots.waitStep(directory)),
+            signal: input.signal,
+            drainable: true,
+          });
+        } finally {
+          localFallbackSlotWait = null;
+          done();
+        }
+      }
+    }
+    localFallbackSlotDepth++;
+    try {
+      return await part();
+    } finally {
+      localFallbackSlotDepth--;
+      if (localFallbackSlotDepth === 0 && localFallbackSlot) {
+        localFallbackSlot.release();
+        localFallbackSlot = null;
+      }
+    }
   };
   const prepare = async () => {
     if (localPrepared) return;
-    await acquireLocalFallbackSlot();
     checkout ??= await allocateSessionCheckout(input.base, 'trial', input.key ?? 'trial', input.mergeSha, randomUUID());
     worktree = checkout.worktree;
     // GY-2954: the short durable fallback may not exist yet on a host that has not run the suite;
@@ -1523,8 +1545,10 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         return false;
       }
       if (input.changedFiles.includes(trialDockerfile) || await holds(trialDockerfile)) {
-        await prepare();
-        const imaged = await image();
+        const imaged = await withLocalFallbackSlot(async () => {
+          await prepare();
+          return image();
+        });
         if (imaged) { if (!input.remote?.transport) await transport.close().catch(() => {}); return imaged; }
       } else if (input.caches) {
         const lockfile = await gitShow('package-lock.json').catch(() => gitShow('pnpm-lock.yaml')).catch(() => null);
@@ -1556,8 +1580,9 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       if (remoteTrial && scanFn === runSecretScan) {
         const ignore = await holds(gitleaksIgnorePath);
         const args = secretScanArgv('.', 'gitleaks', ignore, input.baseTip);
-        // Scan runs in the install phase (matching local scan's phase); a findings exit (1) fails the build verdict.
-        const remote = await remoteStep('install', ['/bin/sh', '-c', 'command -v gitleaks >/dev/null 2>&1 || exit 127; exec "$@"', 'sh', ...args], undefined, { network: true });
+        // Scan runs in the install phase on the build host (pinned gitleaks is in the trial image);
+        // a findings exit (1) fails the build verdict.
+        const remote = await remoteStep('install', ['/bin/sh', '-c', 'command -v gitleaks >/dev/null 2>&1 || exit 127; exec "$@"', 'sh', ...args]);
         if (remote.ok) return;
         if (remote.status === 1) { enter('build'); return finish('fail', { passed: 0, failed: ['secret-scan'], files: 0 }); }
         if (remote.status !== 127) throw runnerFailure('install', { ...remote, cause: remote.cause ?? `gitleaks exited with status ${remote.status ?? 'unknown'}, not its findings status` });
@@ -1585,8 +1610,90 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
   let manager: PackageManager = { name: 'npm' };
   // GY-3250: the pnpm workspace packages the candidate's own changes affect; null builds and tests all.
   let affected: string[] | null = null;
-  const build = async (forceLocal = false): Promise<TrialRun | undefined> => {
-    if (remoteTrial && !forceLocal) {
+  const installLocal = async (): Promise<TrialRun | undefined> => {
+    if (localDepsReady) return;
+    enterStep('install');
+    nodePackage = await holds('package.json');
+    if (nodePackage) {
+      manager = packageManager(worktree);
+      if (manager.name === 'pnpm' && manager.workspace) {
+        const selected = affectedPackages(worktree, input.changedFiles);
+        log.push(`affected packages: ${selected.summary}`);
+        affected = selected.packages;
+      }
+      // GY-3207: every child from here on (install, build, selection, tests) runs under the Node
+      // major the checkout declares, fetched into the trial's own npm cache inside the install step.
+      env = { ...env, PATH: (await pinnedNodePath(worktree, env.PATH, async (command, args) => {
+        const ran = await child('install', command, args, { env: npmCiEnvironment(env) });
+        if (!ran.ok) throw runnerFailure('install', ran);
+        return ran.out;
+      }))! };
+      if (reused) {
+        // GY-3589: the commit's kept built tree answered ready, so this pass installs and builds nothing.
+        log.push(`build of ${input.mergeSha.slice(0, 12)} reused: an earlier pass already built this commit`);
+        enter('build');
+        enterStep('build: reused');
+        localBuilt = true;
+      } else {
+        const lockfile = (dir: string) => readFile(join(dir, 'package-lock.json'), 'utf8').catch(() => null);
+        const [own, merged] = await Promise.all([lockfile(input.root), lockfile(worktree)]);
+        // GY-3200: a pnpm checkout always installs afresh, never through the root's node_modules.
+        // GY-3589: a kept tree never links the coordinator root's node_modules — that tree outlives
+        // this pass while the root's install may change under it — so it takes the immutable
+        // dependency image, or a real install, instead.
+        if (manager.name === 'npm' && !kept && existsSync(join(input.root, 'node_modules')) && own !== null && own === merged) await symlink(join(input.root, 'node_modules'), join(worktree, 'node_modules'));
+        else if (manager.name === 'npm' && warm) {
+          // A kept tree outlives this pass while the image may be evicted, so it takes its own copy.
+          if (kept) await cp(warm, join(worktree, 'node_modules'), { recursive: true, verbatimSymlinks: true });
+          else await symlink(warm, join(worktree, 'node_modules'));
+          log.push(`dependency image ${dependencies!.slice(0, 12)} reused: the same trial image and lockfile installed before, so nothing is installed`);
+        } else if (manager.name === 'pnpm' || await holds('package-lock.json')) {
+          const [command, ...args] = installArgv(manager);
+          const installed = await fetching('install', () => child('install', command!, args, { env: npmCiEnvironment(env) }));
+          if (hostEnded(installed) || toolchainStartFailed(installed)) throw runnerFailure('install', installed);
+          readOnly('install', installed);
+          if (!installed.ok) return finish('fail', { passed: 0, failed: [], files: 0 });
+          if (manager.name === 'npm' && dependencies) {
+            await commitDependencies(caches, dependencies, join(worktree, 'node_modules'))
+              .then(() => log.push(`dependency image ${dependencies!.slice(0, 12)} committed for later trials with the same trial image and lockfile`),
+                error => log.push(`the dependency image was not committed (the next trial installs again): ${error instanceof Error ? error.message : String(error)}`));
+          }
+        }
+      }
+      const manifest = await readFile(join(worktree, 'package.json'), 'utf8').catch(() => undefined);
+      // An unreadable package.json builds as before; one the merge broke is its failed build, never the host's (PRRT_kwDOUZby-s6tZsNG); only one that declares no build script skips it.
+      try { packageScripts = manifest === undefined ? undefined : JSON.parse(manifest)?.scripts; } catch { enter('build'); return finish('fail', { passed: 0, failed: [], files: 0 }); }
+    }
+    localDepsReady = true;
+  };
+  const buildLocal = async (): Promise<TrialRun | undefined> => {
+    if (localBuilt) return;
+    if (nodePackage && !reused) {
+      // GY-3589: populating a kept base tree in a pnpm workspace must build the whole workspace,
+      // not only the packages affected by this first pass's changedFiles, so later base passes
+      // for other packages reuse a fully built tree.
+      const argv = buildArgv(manager, kept ? null : affected);
+      if (argv && (packageScripts === undefined || packageScripts?.build || (manager.name === 'pnpm' && manager.workspace))) {
+        enter('build');
+        enterStep('build');
+        const [command, ...args] = argv;
+        const built = await fetching('build', () => child('build', command!, args));
+        if (hostEnded(built) || toolchainStartFailed(built)) throw runnerFailure('build', built);
+        readOnly('build', built);
+        if (!built.ok) return finish('fail', { passed: 0, failed: [], files: 0 });
+      }
+    }
+    // GY-3589: this pass reached the end of the commit's install and build, so the tree it leaves is
+    // the built tree later passes on the same commit reuse (a failed step returned above), and a
+    // pass waiting on the build lock goes on (unless this pass still holds the lock for an e2eFrom overlay).
+    if (kept && !reused) {
+      await writeFile(keptBaseBuildMarker(keptEntry!), `${new Date().toISOString()}\n`).catch(() => {});
+      if (!needsExclusive) await releaseKeptLock();
+    }
+    localBuilt = true;
+  };
+  const build = async (): Promise<TrialRun | undefined> => {
+    if (remoteTrial) {
       enterStep(`install on ${remoteTrial.shortHost}`);
       nodePackage = await holds('package.json');
       if (nodePackage) {
@@ -1619,86 +1726,25 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       }
       return;
     }
-    enterStep('install');
-    nodePackage = await holds('package.json');
-    if (nodePackage) {
-      manager = packageManager(worktree);
-      if (manager.name === 'pnpm' && manager.workspace) {
-        const selected = affectedPackages(worktree, input.changedFiles);
-        log.push(`affected packages: ${selected.summary}`);
-        affected = selected.packages;
-      }
-      // GY-3207: every child from here on (install, build, selection, tests) runs under the Node
-      // major the checkout declares, fetched into the trial's own npm cache inside the install step.
-      env = { ...env, PATH: (await pinnedNodePath(worktree, env.PATH, async (command, args) => {
-        const ran = await child('install', command, args, { env: npmCiEnvironment(env) });
-        if (!ran.ok) throw runnerFailure('install', ran);
-        return ran.out;
-      }))! };
-      if (reused) {
-        // GY-3589: the commit's kept built tree answered ready, so this pass installs and builds nothing.
-        log.push(`build of ${input.mergeSha.slice(0, 12)} reused: an earlier pass already built this commit`);
-        enter('build');
-        enterStep('build: reused');
-      } else {
-        const lockfile = (dir: string) => readFile(join(dir, 'package-lock.json'), 'utf8').catch(() => null);
-        const [own, merged] = await Promise.all([lockfile(input.root), lockfile(worktree)]);
-        // GY-3200: a pnpm checkout always installs afresh, never through the root's node_modules.
-        // GY-3589: a kept tree never links the coordinator root's node_modules — that tree outlives
-        // this pass while the root's install may change under it — so it takes the immutable
-        // dependency image, or a real install, instead.
-        if (manager.name === 'npm' && !kept && existsSync(join(input.root, 'node_modules')) && own !== null && own === merged) await symlink(join(input.root, 'node_modules'), join(worktree, 'node_modules'));
-        else if (manager.name === 'npm' && warm) {
-          // A kept tree outlives this pass while the image may be evicted, so it takes its own copy.
-          if (kept) await cp(warm, join(worktree, 'node_modules'), { recursive: true, verbatimSymlinks: true });
-          else await symlink(warm, join(worktree, 'node_modules'));
-          log.push(`dependency image ${dependencies!.slice(0, 12)} reused: the same trial image and lockfile installed before, so nothing is installed`);
-        } else if (manager.name === 'pnpm' || await holds('package-lock.json')) {
-          const [command, ...args] = installArgv(manager);
-          const installed = await fetching('install', () => child('install', command!, args, { env: npmCiEnvironment(env) }));
-          if (hostEnded(installed) || toolchainStartFailed(installed)) throw runnerFailure('install', installed);
-          readOnly('install', installed);
-          if (!installed.ok) return finish('fail', { passed: 0, failed: [], files: 0 });
-          if (manager.name === 'npm' && dependencies) {
-            await commitDependencies(caches, dependencies, join(worktree, 'node_modules'))
-              .then(() => log.push(`dependency image ${dependencies!.slice(0, 12)} committed for later trials with the same trial image and lockfile`),
-                error => log.push(`the dependency image was not committed (the next trial installs again): ${error instanceof Error ? error.message : String(error)}`));
-          }
-        }
-      }
-      const manifest = await readFile(join(worktree, 'package.json'), 'utf8').catch(() => undefined);
-      // An unreadable package.json builds as before; one the merge broke is its failed build, never the host's (PRRT_kwDOUZby-s6tZsNG); only one that declares no build script skips it.
-      try { packageScripts = manifest === undefined ? undefined : JSON.parse(manifest)?.scripts; } catch { enter('build'); return finish('fail', { passed: 0, failed: [], files: 0 }); }
-      if (!reused) {
-        // GY-3589: populating a kept base tree in a pnpm workspace must build the whole workspace,
-        // not only the packages affected by this first pass's changedFiles, so later base passes
-        // for other packages reuse a fully built tree.
-        const argv = buildArgv(manager, kept ? null : affected);
-        if (argv && (packageScripts === undefined || packageScripts?.build || (manager.name === 'pnpm' && manager.workspace))) {
-          enter('build');
-          enterStep('build');
-          const [command, ...args] = argv;
-          const built = await fetching('build', () => child('build', command!, args));
-          if (hostEnded(built) || toolchainStartFailed(built)) throw runnerFailure('build', built);
-          readOnly('build', built);
-          if (!built.ok) return finish('fail', { passed: 0, failed: [], files: 0 });
-        }
-      }
-    }
-    // GY-3589: this pass reached the end of the commit's install and build, so the tree it leaves is
-    // the built tree later passes on the same commit reuse (a failed step returned above), and a
-    // pass waiting on the build lock goes on (unless this pass still holds the lock for an e2eFrom overlay).
-    if (kept && !reused) {
-      await writeFile(keptBaseBuildMarker(keptEntry!), `${new Date().toISOString()}\n`).catch(() => {});
-      if (!needsExclusive) await releaseKeptLock();
-    }
-    localBuilt = true;
+    return await installLocal() ?? await buildLocal();
   };
-  const ensureLocalBuilt = async () => {
-    if (localBuilt) return;
-    await prepare();
-    if (!boundary) await image();
-    await build(true);
+  let localReadyWait: Promise<void> | null = null;
+  const ensureLocalReady = async (options?: { build?: boolean }) => {
+    const wantBuild = options?.build !== false;
+    if (localDepsReady && (!wantBuild || localBuilt)) return;
+    while (localReadyWait) await localReadyWait;
+    if (localDepsReady && (!wantBuild || localBuilt)) return;
+    let done!: () => void;
+    localReadyWait = new Promise<void>(resolve => { done = resolve; });
+    try {
+      await prepare();
+      if (!boundary) await image();
+      await installLocal();
+      if (wantBuild) await buildLocal();
+    } finally {
+      localReadyWait = null;
+      done();
+    }
   };
   const finishTests = async (...verdict: Parameters<typeof finish>) => {
     await input.countProofs?.({
@@ -1815,43 +1861,48 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       enterStep(remoteTrial ? `tests: e2e on ${remoteTrial.shortHost}` : 'tests: e2e');
       // Run the candidate's proof against the base application, including edited cases and assertion scripts.
       const overlay = kept ? e2eOverlay : (input.e2eFrom ? String(await run('git', ['-C', localPrepared ? worktree : input.root, 'diff', '--name-only', '-z', input.mergeSha, input.e2eFrom, '--', 'e2e/', 'tests/'], { timeoutMs: remaining() })).split('\0').filter(Boolean) : []);
-      if (overlay.length) {
-        await ensureLocalBuilt();
-        await run('git', ['-C', worktree, 'restore', '--source', input.e2eFrom!, '--staged', '--worktree', '--', ...overlay], { timeoutMs: remaining() });
-      }
       const cpuBefore = cpu.sample();
       const here = async (proofs: readonly string[]) => {
         if (!proofs.length) return [];
-        await ensureLocalBuilt();
-        return containerTrialE2e({
-          worktree, mergeSha: input.mergeSha, proofs, env, wrapper, origins: input.e2eOrigins,
-          networkWrapper: boundary, runDirectory: input.runDirectory,
-          scratch: temporary ?? checkout!.directory, budgetMs: remaining(), run, log: line => log.push(line),
-        }).catch(async error => { throw await networkPoolFault(error, env) ?? error; });
+        return withLocalFallbackSlot(async () => {
+          await ensureLocalReady({ build: true });
+          return containerTrialE2e({
+            worktree, mergeSha: input.mergeSha, proofs, env, wrapper, origins: input.e2eOrigins,
+            networkWrapper: boundary, runDirectory: input.runDirectory,
+            scratch: temporary ?? checkout!.directory, budgetMs: remaining(), run, log: line => log.push(line),
+          }).catch(async error => { throw await networkPoolFault(error, env) ?? error; });
+        });
       };
-      const ran = await (async () => {
-        // GY-4002: the head's cases that may run on a test machine run there as the daily catalog's do, the rest here at
-        // the same time; a case a host faulted on, or no host took, runs here once after them, its fault in the log. Base proof runs (an overlay) stay here.
-        const hosts = overlay.length ? [] : remoteTrial ? [remoteTrial.host] : (input.remote?.hosts ?? await shardHosts());
-        const hostable: string[] = [], stay: string[] = [];
-        for (const proof of hosts.length ? input.e2eProofs! : []) (await hostableTrialCase(worktree, proof.slice(4), localPrepared ? undefined : gitShow) ? hostable : stay).push(proof);
-        if (!hostable.length) return here(input.e2eProofs!);
-        const [remote, local] = await Promise.all([
-          trialE2eOnHosts({ root: input.root, commit: input.mergeSha, baseTip: input.baseTip, proofs: hostable, run, deadline, image: runImage, hosts, read: input.remote?.read, heatRereadMs: input.remote?.heatRereadMs, heatSleep: input.remote?.heatSleep, signal: input.signal })
-            .catch(error => { log.push(`[remote] e2e cases run on this machine: ${error instanceof Error ? error.message : String(error)}`); return { cases: [], here: hostable, faults: [] }; }),
-          here(stay),
-        ]);
-        e2eShare = { cases: input.e2eProofs!.length, remote: remote.cases.length };
-        for (const entry of remote.cases) log.push(`[remote] ${entry.proof} ran on ${entry.host}`);
-        for (const fault of remote.faults) log.push(`[remote] host fault: ${fault}; it runs on this machine`);
-        local.push(...await here(remote.here));
-        const order = new Map(input.e2eProofs!.map((proof, index) => [proof, index]));
-        return [...remote.cases, ...local].sort((a, b) => (order.get(a.proof) ?? 0) - (order.get(b.proof) ?? 0));
-      })().finally(async () => {
-        // Restore both edited and added proof files before any later base checks or concurrent passes.
-        try { if (overlay.length) await run('git', ['-C', worktree, 'restore', '--source', input.mergeSha, '--staged', '--worktree', '--', ...overlay], { timeoutMs: remaining() }); }
-        finally { if (needsExclusive && !proofOverlay.length) await releaseKeptLock(); }
-      });
+      const runE2e = async () => {
+        if (overlay.length) {
+          await ensureLocalReady({ build: true });
+          await run('git', ['-C', worktree, 'restore', '--source', input.e2eFrom!, '--staged', '--worktree', '--', ...overlay], { timeoutMs: remaining() });
+        }
+        try {
+          // GY-4002: the head's cases that may run on a test machine run there as the daily catalog's do, the rest here at
+          // the same time; a case a host faulted on, or no host took, runs here once after them, its fault in the log. Base proof runs (an overlay) stay here.
+          const hosts = overlay.length ? [] : remoteTrial ? [remoteTrial.host] : (input.remote?.hosts ?? await shardHosts());
+          const hostable: string[] = [], stay: string[] = [];
+          for (const proof of hosts.length ? input.e2eProofs! : []) (await hostableTrialCase(worktree, proof.slice(4), localPrepared ? undefined : gitShow) ? hostable : stay).push(proof);
+          if (!hostable.length) return await here(input.e2eProofs!);
+          const [remote, local] = await Promise.all([
+            trialE2eOnHosts({ root: input.root, commit: input.mergeSha, baseTip: input.baseTip, proofs: hostable, run, deadline, image: runImage, hosts, read: input.remote?.read, heatRereadMs: input.remote?.heatRereadMs, heatSleep: input.remote?.heatSleep, signal: input.signal })
+              .catch(error => { log.push(`[remote] e2e cases run on this machine: ${error instanceof Error ? error.message : String(error)}`); return { cases: [], here: hostable, faults: [] }; }),
+            here(stay),
+          ]);
+          e2eShare = { cases: input.e2eProofs!.length, remote: remote.cases.length };
+          for (const entry of remote.cases) log.push(`[remote] ${entry.proof} ran on ${entry.host}`);
+          for (const fault of remote.faults) log.push(`[remote] host fault: ${fault}; it runs on this machine`);
+          local.push(...await here(remote.here));
+          const order = new Map(input.e2eProofs!.map((proof, index) => [proof, index]));
+          return [...remote.cases, ...local].sort((a, b) => (order.get(a.proof) ?? 0) - (order.get(b.proof) ?? 0));
+        } finally {
+          // Restore both edited and added proof files before any later base checks or concurrent passes.
+          try { if (overlay.length) await run('git', ['-C', worktree, 'restore', '--source', input.mergeSha, '--staged', '--worktree', '--', ...overlay], { timeoutMs: remaining() }); }
+          finally { if (needsExclusive && !proofOverlay.length) await releaseKeptLock(); }
+        }
+      };
+      const ran = overlay.length ? await withLocalFallbackSlot(runE2e) : await runE2e();
       const failures = ran.filter(entry => entry.failed);
       cpu.finish(stepLabel, cpuBefore, failures.length > 0 && failures.every(entry => /timed?\s*out|did not answer .* within \d+s|timeout/i.test(entry.failingStep ?? '')), line => log.push(line));
       // GY-3180: a browser or runner that could not start judged nothing, so unless a case failed a step the trial ends with no verdict, as any host failure does.
@@ -1862,13 +1913,15 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     }
     const edited = kept ? proofOverlay : await editedProofFiles(localPrepared ? worktree : input.root);
     if (!edited.length) return testChecks(checks);
-    await ensureLocalBuilt();
-    await run('git', ['-C', worktree, 'restore', '--source', input.e2eFrom!, '--staged', '--worktree', '--', ...edited], { timeoutMs: remaining() });
-    try { return await testChecks(checks, true); }
-    finally {
-      try { await run('git', ['-C', worktree, 'restore', '--source', input.mergeSha, '--staged', '--worktree', '--', ...edited], { timeoutMs: remaining() }); }
-      finally { if (needsExclusive) await releaseKeptLock(); }
-    }
+    return withLocalFallbackSlot(async () => {
+      await ensureLocalReady({ build: true });
+      await run('git', ['-C', worktree, 'restore', '--source', input.e2eFrom!, '--staged', '--worktree', '--', ...edited], { timeoutMs: remaining() });
+      try { return await testChecks(checks, true); }
+      finally {
+        try { await run('git', ['-C', worktree, 'restore', '--source', input.mergeSha, '--staged', '--worktree', '--', ...edited], { timeoutMs: remaining() }); }
+        finally { if (needsExclusive) await releaseKeptLock(); }
+      }
+    });
   };
   const testChecks = async (checks: RepositoryTrialCheck[], localOnly = false): Promise<TrialRun> => {
     if (!checks.length) {
@@ -1915,7 +1968,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       enterStep(remoteTrial && !localOnly ? `tests: ${check.check} on ${remoteTrial.shortHost}` : `tests: ${check.check}`);
       const ran = (!localOnly && remoteTrial && !check.services?.length)
         ? await remoteStep('tests', check.argv, undefined, { network: true })
-        : (!localOnly && check.services?.length ? await onHost(check) : null) ?? await (async () => { await ensureLocalBuilt(); return withServices(check, () => onThisMachine(() => child('tests', check.argv[0]!, check.argv.slice(1)))); })();
+        : (!localOnly && check.services?.length ? await onHost(check) : null) ?? await withLocalFallbackSlot(async () => { await ensureLocalReady({ build: true }); return withServices(check, () => onThisMachine(() => child('tests', check.argv[0]!, check.argv.slice(1)))); });
       if ('services' in ran) { checkResults[check.check] = 'fail'; failed.push(check.check); detail = { failingCase: ran.services }; runnerExit = null; break; }
       if (hostEnded(ran)) throw runnerFailure('tests', ran);
       if (!ran.ok) {
@@ -1959,42 +2012,44 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         return headSelector !== baseSelector;
       })());
       if (runSelectorRemotely) {
-        selection = await remoteStep('selection', [selector[0]!, ...selectorArgs, ...input.changedFiles], input.baseTip ? { GRAPHYARD_SELECTION_BASE: input.baseTip, ...(narrow ? { GRAPHYARD_SELECTION_IMPORTERS: '1' } : {}) } : undefined);
+        selection = await remoteStep('selection', [selector[0]!, ...selectorArgs, ...input.changedFiles], input.baseTip ? { GRAPHYARD_SELECTION_BASE: input.baseTip, ...(narrow ? { GRAPHYARD_SELECTION_IMPORTERS: '1' } : {}) } : undefined, { network: true });
       } else {
-        await ensureLocalBuilt();
-        if (selectorScript) {
-          const baseSelector = await Promise.resolve(run('git', ['-C', input.root, 'show', `${input.baseTip}:${selectorScript}`], { timeoutMs: remaining() })).then(String, () => null);
-          if (baseSelector !== null) {
-            const segments = selectorScript.split('/').filter(part => part && part !== '.');
-            let safeInTree = segments.length > 0;
-            for (let depth = 1; safeInTree && depth <= segments.length; depth++) {
-              const info = await lstat(join(worktree, ...segments.slice(0, depth))).catch(() => null);
-              safeInTree = !!info && !info.isSymbolicLink() && (depth < segments.length ? info.isDirectory() : info.isFile());
-            }
-            const matchesBase = safeInTree && await readFile(join(worktree, ...segments), 'utf8').catch(() => null) === baseSelector;
-            if (!matchesBase) {
-              selectorDirectory = await mkdtemp(join(temporary!, 'selector-'));
-              for (let depth = 0; depth < segments.length; depth++) {
-                const sourceDirectory = join(worktree, ...segments.slice(0, depth));
-                const targetDirectory = join(selectorDirectory, ...segments.slice(0, depth));
-                await mkdir(targetDirectory, { recursive: true });
-                const info = await lstat(sourceDirectory).catch(() => null);
-                if (!info?.isDirectory()) continue;
-                for (const entry of await readdir(sourceDirectory).catch(() => [] as string[])) {
-                  if (entry !== segments[depth]) await symlink(join(sourceDirectory, entry), join(targetDirectory, entry));
-                }
+        selection = await withLocalFallbackSlot(async () => {
+          await ensureLocalReady({ build: false });
+          if (selectorScript) {
+            const baseSelector = await Promise.resolve(run('git', ['-C', input.root, 'show', `${input.baseTip}:${selectorScript}`], { timeoutMs: remaining() })).then(String, () => null);
+            if (baseSelector !== null) {
+              const segments = selectorScript.split('/').filter(part => part && part !== '.');
+              let safeInTree = segments.length > 0;
+              for (let depth = 1; safeInTree && depth <= segments.length; depth++) {
+                const info = await lstat(join(worktree, ...segments.slice(0, depth))).catch(() => null);
+                safeInTree = !!info && !info.isSymbolicLink() && (depth < segments.length ? info.isDirectory() : info.isFile());
               }
-              const copiedSelector = join(selectorDirectory, ...segments);
-              await writeFile(copiedSelector, baseSelector, 'utf8');
-              selectorArgs[selectorIndex] = copiedSelector;
+              const matchesBase = safeInTree && await readFile(join(worktree, ...segments), 'utf8').catch(() => null) === baseSelector;
+              if (!matchesBase) {
+                selectorDirectory = await mkdtemp(join(temporary!, 'selector-'));
+                for (let depth = 0; depth < segments.length; depth++) {
+                  const sourceDirectory = join(worktree, ...segments.slice(0, depth));
+                  const targetDirectory = join(selectorDirectory, ...segments.slice(0, depth));
+                  await mkdir(targetDirectory, { recursive: true });
+                  const info = await lstat(sourceDirectory).catch(() => null);
+                  if (!info?.isDirectory()) continue;
+                  for (const entry of await readdir(sourceDirectory).catch(() => [] as string[])) {
+                    if (entry !== segments[depth]) await symlink(join(sourceDirectory, entry), join(targetDirectory, entry));
+                  }
+                }
+                const copiedSelector = join(selectorDirectory, ...segments);
+                await writeFile(copiedSelector, baseSelector, 'utf8');
+                selectorArgs[selectorIndex] = copiedSelector;
+              }
             }
           }
-        }
-        try {
-          selection = await child('selection', selector[0]!, [...selectorArgs, ...input.changedFiles], input.baseTip ? { wrapper: unqueued, env: { ...env, GRAPHYARD_SELECTION_BASE: input.baseTip, ...(narrow ? { GRAPHYARD_SELECTION_IMPORTERS: '1' } : {}) } } : { wrapper: unqueued });
-        } finally {
-          if (selectorDirectory) await rm(selectorDirectory, { recursive: true, force: true }).catch(() => {});
-        }
+          try {
+            return await child('selection', selector[0]!, [...selectorArgs, ...input.changedFiles], input.baseTip ? { wrapper: unqueued, env: { ...env, GRAPHYARD_SELECTION_BASE: input.baseTip, ...(narrow ? { GRAPHYARD_SELECTION_IMPORTERS: '1' } : {}) } } : { wrapper: unqueued });
+          } finally {
+            if (selectorDirectory) await rm(selectorDirectory, { recursive: true, force: true }).catch(() => {});
+          }
+        });
       }
       if (hostEnded(selection)) throw runnerFailure('selection', selection);
       if (!selection.ok) return null;
@@ -2073,7 +2128,6 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     const split = await splitLocalOnlyTests(files, readTestSource,
       hosts.length ? { remoteBrowser: () => trialImageHasBrowser(runImage ?? trialImage(), run) } : {});
     if (split.browserLocalOnly) log.push('browser tests stay on this machine: the trial image lacks a browser');
-    if (split.localOnly.length > 0 && !localBuilt) await ensureLocalBuilt();
     const durations = localPrepared
       ? await checkoutDurations(worktree, input.root, strategy.durations, { baseTip: input.baseTip, selectorApproved: input.selectorApproved, run })
       : strategy.durations
@@ -2083,7 +2137,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         ]))
         : {};
     const shards: string[][] = [], pinned: boolean[] = [];
-    for (const pool of [{ files: split.remoteable, lanes: trialShardLanes(cores) + remoteLanes, local: false }, { files: split.localOnly, lanes: trialShardLanes(cores), local: true }])
+    for (const pool of [{ files: split.remoteable, lanes: wholeRemote ? Math.max(1, remoteLanes) : trialShardLanes(cores) + remoteLanes, local: false }, { files: split.localOnly, lanes: trialShardLanes(cores), local: true }])
       for (const group of input.groupSize === undefined ? shardTestFiles(pool.files, pool.lanes, durations) : groupTestFiles(pool.files, input.groupSize)) { shards.push(group); pinned.push(pool.local); }
     const slots = await import('../master/verification-slots.js');
     const slotsDirectory = setting(slots.slotsDirectoryVariable);
@@ -2117,7 +2171,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
             recordText = ended.records;
             verdictError = ended.verdictError;
           } else {
-            await ensureLocalBuilt();
+            await ensureLocalReady({ build: !wholeRemote });
             const list = join(checkout!.directory, `tests-${index + 1}.txt`), records = join(checkout!.directory, `tests-${index + 1}.jsonl`);
             await writeFile(list, `${group.join('\n')}\n`);
             tests = await onThisMachine(() => child('tests', check.argv[0]!, argv(list, records), { entries }));
@@ -2161,8 +2215,67 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         const byShare = reading.share ? Math.min(reading.share.shardsTotal, Math.max(reading.share.shards, Math.min(Math.max(0, reading.share.shardsTotal - reading.share.shardsOthers), byCores))) : byCores;
         return { name: host, remote: host, reading, room: Math.min(byShare, hostShare(host)) };
       })];
-      const placement = await runShardsOnHosts({ count: shards.length, hosts: placed, breadth, pinned, stopped: () => stopped !== null,
-        run: (host, index) => shard(index, host.remote) });
+      const placement = await (async () => {
+        if (!wholeRemote) {
+          return runShardsOnHosts({ count: shards.length, hosts: placed, breadth, pinned, stopped: () => stopped !== null,
+            run: (host, index) => shard(index, host.remote) });
+        }
+        // GY-4176: keep remoteable shards on the build host (never spilling onto the Lead while the
+        // host is up), and run local-only shards concurrently under a scoped Lead slot that releases
+        // immediately once the local-only shards finish — without running a second build on the Lead.
+        const remoteIndices = shards.map((_, index) => index).filter(index => !pinned[index]);
+        const localIndices = shards.map((_, index) => index).filter(index => pinned[index]);
+        const ran: string[] = [];
+        const droppedHosts = new Set<string>();
+        let queuedWhileIdle = 0;
+        const runRemotePool = async () => {
+          if (!remoteIndices.length) return;
+          const remoteOnly = [{ ...local, room: 0 }, ...placed.slice(1)];
+          const res = await runShardsOnHosts({
+            count: remoteIndices.length,
+            hosts: remoteOnly,
+            breadth,
+            stopped: () => stopped !== null,
+            run: (host, pos) => shard(remoteIndices[pos]!, host.remote),
+          });
+          queuedWhileIdle += res.queuedWhileIdle;
+          for (const host of res.dropped) droppedHosts.add(host);
+          const unfinished: number[] = [];
+          remoteIndices.forEach((shardIndex, pos) => {
+            if (settledShards[shardIndex]) ran[shardIndex] = res.ran[pos] ?? wholeRemote.host;
+            else if (stopped === null) unfinished.push(shardIndex);
+          });
+          if (unfinished.length) {
+            await withLocalFallbackSlot(async () => {
+              await ensureLocalReady({ build: true });
+              const fallback = await runShardsOnHosts({
+                count: unfinished.length,
+                hosts: [local],
+                breadth,
+                stopped: () => stopped !== null,
+                run: (_host, pos) => shard(unfinished[pos]!),
+              });
+              unfinished.forEach((shardIndex, pos) => { if (fallback.ran[pos]) ran[shardIndex] = fallback.ran[pos]!; });
+            });
+          }
+        };
+        const runLocalPool = async () => {
+          if (!localIndices.length) return;
+          await withLocalFallbackSlot(async () => {
+            await ensureLocalReady({ build: false });
+            const localOnlyRes = await runShardsOnHosts({
+              count: localIndices.length,
+              hosts: [local],
+              breadth,
+              stopped: () => stopped !== null,
+              run: (_host, pos) => shard(localIndices[pos]!),
+            });
+            localIndices.forEach((shardIndex, pos) => { if (localOnlyRes.ran[pos]) ran[shardIndex] = localOnlyRes.ran[pos]!; });
+          });
+        };
+        await Promise.all([runRemotePool(), runLocalPool()]);
+        return { ran: ran.filter(Boolean), queuedWhileIdle, dropped: [...droppedHosts] };
+      })();
       const fileDurations: { file: string; durationMs: number }[] = [];
       for (const settled of settledShards) {
         if (!settled) continue;
@@ -2263,10 +2376,12 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
           }
         }
       }
-      await prepare();
-      const imaged = await image();
-      if (imaged) return imaged;
-      return await runBody();
+      return await withLocalFallbackSlot(async () => {
+        await prepare();
+        const imaged = await image();
+        if (imaged) return imaged;
+        return await runBody();
+      });
     } catch (error) {
       if (error instanceof TrialTimeoutError || error instanceof TrialRunnerError || trialOverloadFault(error)) throw error;
       log.push(`trial checkout failed: ${error instanceof Error ? error.message : String(error)}`);

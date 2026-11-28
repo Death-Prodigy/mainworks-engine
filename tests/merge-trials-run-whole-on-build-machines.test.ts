@@ -1,9 +1,10 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
+import { gitleaksSha256, gitleaksVersion, runSecretScan, secretScanCacheDirectory } from '../src/merge-writer/secret-scan.js';
 import {
   gateSlot,
   heavyJobLimit,
@@ -43,12 +44,31 @@ let eventsFile: string;
 let gateFile: string;
 const previous = { image: process.env.GRAPHYARD_TRIAL_IMAGE, slots: process.env[slotsDirectoryVariable] };
 
+const fakeGitleaksScript = (where: string) => `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ step: 'scan', where: ${JSON.stringify(where)}, args: process.argv.slice(2) }) + '\\n');
+process.exit(0);
+`;
+
+async function seedLocalGitleaks(base: string) {
+  const dir = secretScanCacheDirectory(base);
+  await mkdir(dir, { recursive: true });
+  const bin = join(dir, 'gitleaks');
+  await writeFile(bin, fakeGitleaksScript('here'), { mode: 0o700 });
+  await chmod(bin, 0o700);
+}
+
 before(async () => {
   hosts = await shardHosts('whole-trial-remote', ['host-a', 'host-b'], { [image]: `sha256:${'4176'.repeat(16)}` });
   slots = join(hosts.root, 'heavy-jobs');
   eventsFile = join(hosts.root, 'events.jsonl');
   gateFile = join(hosts.root, 'release-trials');
   mkdirSync(slots, { recursive: true });
+  for (const name of ['host-a', 'host-b']) {
+    const bin = join(hosts.root, 'hosts', name, 'bin', 'gitleaks');
+    await writeFile(bin, fakeGitleaksScript(name), { mode: 0o755 });
+    await chmod(bin, 0o755);
+  }
   process.env[slotsDirectoryVariable] = slots;
   process.env.GRAPHYARD_TRIAL_IMAGE = image;
 });
@@ -131,6 +151,7 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
     temporaryDirectory('whole-base-2'),
     temporaryDirectory('whole-base-3'),
   ]);
+  await Promise.all([seedLocalGitleaks(base1), seedLocalGitleaks(base2), seedLocalGitleaks(base3)]);
 
   const files = ['tests/a.test.ts', 'tests/b.test.ts'];
   const run = makeRun(files);
@@ -159,6 +180,7 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
         key,
         run,
         cores: 6,
+        secretScan: runSecretScan,
         ...(trialHost ? { trialHost } : {}),
         remote: { hosts: ['gy-compute@host-a', 'gy-compute@host-b'], read },
       });
@@ -181,7 +203,7 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
         ? (await readFile(eventsFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { key: string; step: string; where: string; built?: string })
         : [];
       const inFlight = lines.filter(entry => entry.step === 'in-flight');
-      if (inFlight.length === 3) break;
+      if (new Set(inFlight.map(entry => entry.key)).size === 3) break;
       await new Promise(done => setTimeout(done, 100));
     }
 
@@ -231,7 +253,7 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
   assert.equal(placedLocally.length, 1, 'one of the three trials fell back to the Lead machine');
   assert.deepEqual(new Set(placedOnHosts.map(entry => entry.trialHost)), new Set(['gy-compute@host-a', 'gy-compute@host-b']));
 
-  const events = (await readFile(eventsFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { key: string; step: string; where: string; built?: string });
+  const events = (await readFile(eventsFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { key?: string; step: string; where: string; built?: string });
   for (const entry of placedOnHosts) {
     const shortHost = entry.trialHost!.replace(/^.*@/, '');
     const builds = events.filter(ev => ev.key === entry.key && ev.step === 'build');
@@ -241,6 +263,12 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
     assert.equal(tests.length, 2, `${entry.key} ran both tests`);
     assert.ok(tests.every(ev => ev.where === shortHost && ev.built === `built-on-${shortHost}`), `${entry.key} tests ran on ${shortHost} against the build produced there`);
   }
+  const scans = events.filter(ev => ev.step === 'scan');
+  assert.equal(scans.filter(ev => ev.where === 'host-a').length, 1, `host-a ran its trial's secret scan: ${JSON.stringify(scans)}`);
+  assert.equal(scans.filter(ev => ev.where === 'host-b').length, 1, `host-b ran its trial's secret scan: ${JSON.stringify(scans)}`);
+  assert.equal(scans.filter(ev => ev.where === 'here').length, 1, `only the Lead trial ran its secret scan locally: ${JSON.stringify(scans)}`);
+  const trialStage = readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8').split(/^FROM /m).find(stage => / AS trial\n/.test(stage)) ?? '';
+  assert.ok(trialStage.includes(`gitleaks_${gitleaksVersion}_linux_x64.tar.gz`) && trialStage.includes(gitleaksSha256), 'Dockerfile trial stage installs the pinned gitleaks binary');
   assert.deepEqual(slotHolders(slots), [], 'all slots are released after trials finish');
 
   // Case with no free host runs locally: mark both hosts away, then run a trial.
@@ -251,6 +279,7 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
 
   const localRepo = await makeTrialRepo('whole-trial-local', 'GY-4');
   const localBase = await temporaryDirectory('whole-base-local');
+  await seedLocalGitleaks(localBase);
   const localResult = await withTrialHeavyJob(testMergeLabel('GY-4'), async trialHost => {
     assert.equal(trialHost, undefined, 'with no free host, acquires Lead slot');
     return runTrial({
@@ -262,17 +291,19 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
       key: 'GY-4',
       run,
       cores: 6,
+      secretScan: runSecretScan,
       remote: { hosts: [] },
     });
   });
   assert.equal(localResult.build, 'pass', localResult.logTail);
   assert.equal(localResult.tests.passed, 2);
-  const localEvents = (await readFile(eventsFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { key: string; step: string; where: string });
+  const localEvents = (await readFile(eventsFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { key?: string; step: string; where: string });
   assert.ok(localEvents.some(ev => ev.key === 'GY-4' && ev.step === 'build' && ev.where === 'here'), 'with no free host, build runs locally');
+  assert.ok(localEvents.some(ev => ev.step === 'scan' && ev.where === 'here'), 'with no free host, scan runs locally');
   assert.ok(localEvents.some(ev => ev.key === 'GY-4' && ev.step === 'test' && ev.where === 'here'), 'with no free host, tests run locally');
   assert.deepEqual(slotHolders(slots), [], 'local slot released after trial');
 
-  // Verify build steps on hosts ran with bridge network (same as local trial) while test shards ran with --network=none.
+  // Verify build and selection steps on hosts ran with bridge network (same as local trial) while test shards ran with --network=none.
   const hostCreates = ['host-a', 'host-b'].flatMap(name => {
     const file = join(hosts.root, 'hosts', name, 'docker', 'creates.jsonl');
     return existsSync(file)
@@ -280,11 +311,105 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
       : [];
   });
   const buildCreates = hostCreates.filter(argv => argv.some(word => word === 'build' || word.includes('scripts/build.mjs')));
+  const selectCreates = hostCreates.filter(argv => argv.some(word => word.includes('scripts/select.mjs')));
   const testCreates = hostCreates.filter(argv => argv.some(word => word.includes('scripts/tests.mjs')));
   assert.ok(buildCreates.length >= 2, `host build steps recorded: ${buildCreates.length}`);
   assert.ok(buildCreates.every(argv => argv.includes('--network=bridge')), 'remote build steps use --network=bridge, matching local trials');
+  assert.ok(selectCreates.length >= 2, `host selection steps recorded: ${selectCreates.length}`);
+  assert.ok(selectCreates.every(argv => argv.includes('--network=bridge')), 'remote selection steps use --network=bridge, matching local trials');
   assert.ok(testCreates.length >= 2, `host test shards recorded: ${testCreates.length}`);
   assert.ok(testCreates.every(argv => argv.includes('--network=none')), 'remote test shards keep --network=none');
+
+  // A host-placed trial whose selection includes a local-only test file runs the remoteable tests on
+  // the host, runs only the local-only test on the Lead without a second build, and releases the Lead
+  // slot as soon as the local-only test finishes while the host's shards are still in-flight.
+  writeMachines(slots, machinesTwoHosts(false));
+  const mixedFiles = ['tests/a.test.ts', 'tests/b.test.ts', 'tests/local-docker.test.ts'];
+  const mixedGate = join(hosts.root, 'release-mixed-remote');
+  const mixedRepo = await shardRepository('whole-trial-mixed', [], {
+    'package.json': JSON.stringify({
+      name: 'whole-trial-mixed',
+      type: 'module',
+      scripts: { build: 'node scripts/build.mjs', test: 'node scripts/tests.mjs' },
+    }),
+    'scripts/select.mjs': `console.log(${JSON.stringify(mixedFiles.join('\n'))});\n`,
+    'scripts/build.mjs': buildScript('GY-MIXED'),
+    'scripts/tests.mjs': `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+const at = name => process.argv[process.argv.indexOf(name) + 1];
+${whereScript}
+if (where !== 'here' && existsSync(${JSON.stringify(`${mixedGate}.wait`)})) {
+  appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ key: 'GY-MIXED', step: 'remote-in-flight', where }) + '\\n');
+  while (!existsSync(${JSON.stringify(mixedGate)})) await new Promise(done => setTimeout(done, 40));
+}
+for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(Boolean)) {
+  appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ key: 'GY-MIXED', step: 'test', file, where }) + '\\n');
+  appendFileSync(at('--durations'), JSON.stringify({ file, passed: true, durationMs: 1 }) + '\\n');
+}
+`,
+    'tests/a.test.ts': 'test("mixed a", () => equal(1 + 1, 2));\n',
+    'tests/b.test.ts': 'test("mixed b", () => equal(2 + 2, 4));\n',
+    'tests/local-docker.test.ts': '// docker: matches localOnlyTestPattern\ntest("mixed local", () => equal(3 + 3, 6));\n',
+  });
+  const mixedBase = await temporaryDirectory('whole-base-mixed');
+  await seedLocalGitleaks(mixedBase);
+  await rm(eventsFile, { force: true });
+  await writeFile(`${mixedGate}.wait`, '');
+  await rm(mixedGate, { force: true });
+  const mixedRun = makeRun(mixedFiles);
+  const mixedPromise = withTrialHeavyJob(testMergeLabel('GY-MIXED'), async trialHost => {
+    assert.ok(trialHost, 'mixed trial is placed on a build host');
+    return {
+      trialHost,
+      verdict: await runTrial({
+        root: mixedRepo.root,
+        base: mixedBase,
+        mergeSha: mixedRepo.sha,
+        changedFiles: ['src/index.ts'],
+        timeoutMs: 240_000,
+        key: 'GY-MIXED',
+        run: mixedRun,
+        cores: 6,
+        secretScan: runSecretScan,
+        trialHost,
+        remote: { hosts: ['gy-compute@host-a', 'gy-compute@host-b'], read },
+      }),
+    };
+  });
+  try {
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+      const lines = existsSync(eventsFile)
+        ? (await readFile(eventsFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { key?: string; step: string; file?: string; where: string })
+        : [];
+      const remoteInFlight = lines.some(ev => ev.key === 'GY-MIXED' && ev.step === 'remote-in-flight');
+      const localDone = lines.some(ev => ev.key === 'GY-MIXED' && ev.step === 'test' && ev.file === 'tests/local-docker.test.ts' && ev.where === 'here');
+      if (remoteInFlight && localDone && slotHolders(slots).every(holder => holder.host && holder.host !== 'this machine')) break;
+      await new Promise(done => setTimeout(done, 100));
+    }
+    const holdersMidTrial = slotHolders(slots);
+    assert.equal(holdersMidTrial.filter(holder => !holder.host || holder.host === 'this machine').length, 0,
+      `Lead slot is released once the local-only test finishes even while remote shards are still in-flight: ${JSON.stringify(holdersMidTrial)}`);
+    assert.equal(holdersMidTrial.filter(holder => holder.host && holder.host !== 'this machine').length, 1,
+      `host slot stays held while remote shards are in-flight: ${JSON.stringify(holdersMidTrial)}`);
+  } finally {
+    await writeFile(mixedGate, '');
+    await rm(`${mixedGate}.wait`, { force: true });
+    await mixedPromise.catch(() => {});
+  }
+  const mixed = await mixedPromise;
+  assert.equal(mixed.verdict.build, 'pass', mixed.verdict.logTail);
+  assert.equal(mixed.verdict.tests.failed.length, 0, mixed.verdict.logTail);
+  assert.equal(mixed.verdict.tests.passed, 3, 'all three tests (two remoteable + one local-only) passed');
+  const mixedEvents = (await readFile(eventsFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { key?: string; step: string; file?: string; where: string });
+  const mixedHost = mixed.trialHost.replace(/^.*@/, '');
+  const mixedBuilds = mixedEvents.filter(ev => ev.key === 'GY-MIXED' && ev.step === 'build');
+  assert.equal(mixedBuilds.length, 1, `mixed trial ran build once (no second build on Lead): ${JSON.stringify(mixedBuilds)}`);
+  assert.equal(mixedBuilds[0]!.where, mixedHost, 'mixed trial build ran only on the build host');
+  assert.ok(mixedEvents.some(ev => ev.step === 'scan' && ev.where === mixedHost), 'mixed trial scan ran on the build host');
+  assert.ok(mixedEvents.some(ev => ev.key === 'GY-MIXED' && ev.step === 'test' && ev.file === 'tests/local-docker.test.ts' && ev.where === 'here'), 'local-only test ran on Lead');
+  assert.ok(mixedEvents.some(ev => ev.key === 'GY-MIXED' && ev.step === 'test' && ev.file === 'tests/a.test.ts' && ev.where === mixedHost), 'remoteable test a ran on host');
+  assert.ok(mixedEvents.some(ev => ev.key === 'GY-MIXED' && ev.step === 'test' && ev.file === 'tests/b.test.ts' && ev.where === mixedHost), 'remoteable test b ran on host');
+  assert.deepEqual(slotHolders(slots), [], 'all slots released after mixed trial');
 });
 
 test('GY-4176: batch gate keeps reserved local slot and host slot accounting includes shards', async () => {
