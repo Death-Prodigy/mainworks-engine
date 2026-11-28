@@ -1,4 +1,4 @@
-import { headlessArgs, headlessArgv, headlessPromptInput, headlessPromptNeedsFile, HeadlessConfigurationError } from './headless-argv.js';
+import { continuable, headlessArgs, headlessArgv, headlessPromptInput, headlessPromptNeedsFile, HeadlessConfigurationError } from './headless-argv.js';
 export { continuable, HeadlessConfigurationError } from './headless-argv.js';
 // Concern: headless sessions — reviews, and since GY-3259 workers (at the end of this file). A reviewer no longer needs a Herdr pane,
 // a TUI start wait or a CLI call to post: its runtime runs once, non-interactively, as one child
@@ -30,6 +30,7 @@ import { freePort } from './serve-app.js';
 import { runtimeReport, runtimeSessionId } from './model/token-costs.js';
 import { noteRunUsage } from './usage-capture.js';
 import { stateDirectory } from './install/layout.js';
+import type { LoginHomeHandover } from './fleet.js';
 
 /**
  * One child run: the confined command line, its directory and environment in; its standard output
@@ -180,7 +181,23 @@ export interface HeadlessSession<T> {
   onRun?: (run: { id: string; kind: string; reason?: string }) => Promise<void>;
 }
 /** What the account a headless run is on decides of its launch. */
-export type HeadlessAccountLaunch = Pick<HeadlessSession<unknown>, 'kind' | 'account' | 'args' | 'environment' | 'contract' | 'credentialMask' | 'role'>;
+export type HeadlessAccountLaunch = Pick<HeadlessSession<unknown>, 'kind' | 'account' | 'args' | 'environment' | 'contract' | 'credentialMask' | 'role'> & {
+  /** GY-4086: when borrowing from a remote login home, the session itself wraps its runtime with `host login-home run` so write-back and lease release survive a planned Lead stop or restart. */
+  loginHome?: LoginHomeHandover & { cliPath: string };
+};
+
+function loginHomeRunPrefix(loginHome: LoginHomeHandover & { cliPath: string }): string[] {
+  return [
+    process.execPath, loginHome.cliPath, 'host', 'login-home', 'run',
+    '--url', loginHome.url, '--host', loginHome.host, '--account', loginHome.account,
+    '--home', loginHome.home, '--token-file', loginHome.tokenFile,
+    '--session-id', loginHome.sessionId, '--holder', loginHome.holder,
+    ...(loginHome.factory ? ['--factory', loginHome.factory] : []),
+    ...(loginHome.conversation ? ['--conversation', loginHome.conversation] : []),
+    ...(loginHome.homeVariable ? ['--home-var', loginHome.homeVariable] : []),
+    '--',
+  ];
+}
 
 /**
  * The run's confined launch on one account: refused when its runtime has no one-task contract, its
@@ -193,12 +210,14 @@ async function prepareHeadlessRun(on: HeadlessAccountLaunch, prompt: string, dir
   on = { ...on, environment: { ...on.environment, VITEST_MAX_WORKERS: budget, PLAYWRIGHT_WORKERS: budget } };
   headlessArgs(on.kind, on.args, prompt, on.contract);
   assertLaunchable(on.kind, on.contract ? { ...on.contract, args: on.contract.headlessArgs ?? on.contract.args } : null);
-  const trust = await launchRecipe(on.kind)?.trust?.(directory, on.environment, on.args);
+  // GY-4086: when borrowing an account's login from a remote login home, never touch the login
+  // home path on this machine's disk (trust records belong on the login home, not host B).
+  const trust = on.loginHome ? undefined : await launchRecipe(on.kind)?.trust?.(directory, on.environment, on.args);
   const confinement = await sessionConfinement(on.kind, on.args, { directory, cwd: directory, environment: on.environment, ...(ownGitHubCredential ? { ownGitHubCredential: true } : { secretsBus: null }), credentialMask: on.credentialMask }, coordinatorRoot);
   if (trust) await launchRecipe(on.kind)?.verify?.(trust);
   const wrapper = confinement?.wrapper ?? [], args = wrapper.length ? confinedRuntimeArgs(on.kind, on.args) : on.args;
   // Every session carries the autonomy contract (GY-184), as a pane session's first request does.
-  return { kind: on.kind, account: on.account ?? null, contract: on.contract, environment: on.environment, wrapper, args, request: carriedRequest(prompt, on.role) };
+  return { kind: on.kind, account: on.account ?? null, contract: on.contract, environment: on.environment, wrapper, args, request: carriedRequest(prompt, on.role), ...(on.loginHome ? { loginHome: on.loginHome } : {}) };
 }
 const carriedRequest = (prompt: string, role: HeadlessAccountLaunch['role']) => {
   const carried = withAutonomyContract(false, { request: prompt, role });
@@ -249,7 +268,7 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
       const env = runEnvironment(process.env, launch.environment);
       const stdin = headlessPromptInput(launch.kind, prompt, launch.contract);
       const promptFile = writePromptFile(launch.kind, prompt, runDirectory, launch.contract);
-      const argv = [...launch.wrapper, ...await headlessArgv({ ...launch, promptFile }, prompt, env)];
+      const argv = [...(launch.loginHome ? loginHomeRunPrefix(launch.loginHome) : []), ...launch.wrapper, ...await headlessArgv({ ...launch, promptFile }, prompt, env)];
       const active = liveRun(input.name);
       if (active) active.agent = launch.kind;
       await input.onRun?.({ id, kind: launch.kind, ...(refused ? { reason: refused } : {}) });
@@ -385,7 +404,9 @@ export interface HeadlessWorker extends HeadlessAccountLaunch {
  * a live session until it ends, and its log and record stay on disk after.
  */
 export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: string; ended: { output: string; ok: boolean } | null }> {
-  const launch = await prepareHeadlessRun(input, input.prompt, input.directory, input.coordinatorRoot, false, input.cores);
+  // One-shot roles never resume; retaining their transcripts would grow on every cycle.
+  const persistConversation = input.work !== 'caretaker' && input.work !== 'planner' && continuable(input.kind, input.contract);
+  const launch = await prepareHeadlessRun({ ...input, ...(input.loginHome && persistConversation ? { loginHome: { ...input.loginHome, conversation: `${input.loginHome.factory ?? input.loginHome.holder}:${input.work}` } } : {}) }, input.prompt, input.directory, input.coordinatorRoot, false, input.cores);
   const id = randomUUID(), directory = resolve(workerRunsDirectory(input.root), id);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   // GY-3584: the session's e2e serve (scripts/e2e-serve.mjs) takes a free port of its own, so reviews and trials keep the declared 4391.
@@ -398,15 +419,15 @@ export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: 
   let remote = input.remote && stdin === undefined && !promptFile ? (launch.wrapper.length ? [...input.remote.words.slice(0, -1), '--confine', JSON.stringify(launch.wrapper), '--'] : input.remote.words) : undefined;
   const record: HeadlessWorkerRecord = { id, name: input.name, work: input.work, epoch: input.epoch, principal: input.principal, account: input.account, kind: launch.kind, subject: input.subject.slice(0, 300), startedAt: new Date().toISOString(), ...(remote && input.remote ? { host: input.remote.host } : {}) };
   writeFileSync(join(directory, sessionFile), JSON.stringify(record), { mode: 0o600 });
-  const localArgv = [...launch.wrapper, ...await headlessArgv({ ...launch, session: input.session, promptFile }, request, env)];
+  const localArgv = [...(!remote && launch.loginHome ? loginHomeRunPrefix(launch.loginHome) : []), ...launch.wrapper, ...await headlessArgv({ ...launch, session: input.session, promptFile }, request, env)];
   if (remote) remote = [...remote.slice(0, -1), '--local', JSON.stringify(localArgv), '--record', join(directory, sessionFile), '--'];
   const argv = [...input.supervisor, ...(remote ? [...remote, ...await headlessArgv({ ...launch, session: input.session, remote: true }, request, env)] : localArgv)];
   // GY-4018: the supervisor starts this fresh command line, under the same lease, when the resume cannot find its conversation.
   const fresh = input.session && input.freshPrompt ? carriedRequest(input.freshPrompt, input.role) : null;
   if (fresh && headlessPromptInput(launch.kind, fresh, launch.contract) === undefined && !headlessPromptNeedsFile(launch.kind, fresh, launch.contract)) {
-    const freshLocal = [...launch.wrapper, ...await headlessArgv(launch, fresh, env)];
+    const freshLocal = [...(!remote && launch.loginHome ? loginHomeRunPrefix(launch.loginHome) : []), ...launch.wrapper, ...await headlessArgv(launch, fresh, env)];
     const freshRemote = remote ? remote.map((word, index) => remote![index - 1] === '--local' ? JSON.stringify(freshLocal) : word) : undefined;
-    writeFileSync(join(directory, 'fresh.json'), JSON.stringify([...freshRemote ?? launch.wrapper, ...await headlessArgv({ ...launch, ...(remote ? { remote: true } : {}) }, fresh, env)]), { mode: 0o600 });
+    writeFileSync(join(directory, 'fresh.json'), JSON.stringify(freshRemote ? [...freshRemote, ...await headlessArgv({ ...launch, remote: true }, fresh, env)] : freshLocal), { mode: 0o600 });
   }
   const stop = new AbortController(), detached = new AbortController();
   const running = input.exec(argv[0]!, argv.slice(1), { cwd: input.directory, env, timeoutMs: input.timeoutMs, signal: stop.signal, run: directory, detached: detached.signal, ...(stdin !== undefined ? { stdin } : {}) });

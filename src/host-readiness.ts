@@ -12,6 +12,7 @@ import type { SetupCheck } from './setup-from-zero.js';
 
 /** The part of the agent registry these lines read. */
 export interface HostRegistry {
+  loginHome?: { host: string } | null;
   runtimes: readonly { name: string; launch: { kind: string; environment?: Record<string, string> } }[];
   accounts: readonly { name: string; runtime: string; enabled?: boolean; credential: { host: string } }[];
 }
@@ -19,11 +20,12 @@ export interface HostRegistry {
 /** A missing directory under mise's installs (`…/mise/installs/<tool>/<version>/bin`) is put back by installing its tool. */
 const miseTool = (path: string) => /(?:^|\/)mise\/installs\/([^/]+)\//.exec(`${path}${sep}`)?.[1] ?? null;
 
-/** One line per missing PATH entry and per unresolved executable of every enabled account on HOST; one PASS per account otherwise. */
+/** One line per missing PATH entry and per unresolved executable of every enabled account on HOST (or the login home); one PASS per account otherwise. */
 export function accountRuntimeChecks(registry: HostRegistry, host: string, hostPath: string): SetupCheck[] {
   const lines: SetupCheck[] = [];
   for (const account of registry.accounts) {
-    if (account.credential.host !== host || account.enabled === false) continue;
+    const usableHere = account.credential.host === host || (!!registry.loginHome && account.credential.host === registry.loginHome.host);
+    if (!usableHere || account.enabled === false) continue;
     const runtime = registry.runtimes.find(entry => entry.name === account.runtime);
     const fail = (detail: string, step: string) => lines.push({ id: 'account-runtime', status: 'fail', detail, step });
     if (!runtime) { fail(`account ${account.name} names runtime ${account.runtime}, which the registry does not hold`, `mainworks master registry runtime set ${account.runtime} --kind KIND --reason "account ${account.name} runs it"`); continue; }
