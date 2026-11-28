@@ -73,7 +73,7 @@ test('integration:image-lock-covers-provision — a deploy whose image exists pr
   const old = randomBytes(20).toString('hex'), from = randomBytes(20).toString('hex'), to = randomBytes(20).toString('hex'), other = randomBytes(20).toString('hex');
   // GY-4040: the test's own lock directory, so it never waits on or holds the host's image lock that real deploys take.
   const locks = await temporaryDirectory('image-lock-locks');
-  patchEnv({ GRAPHYARD_VERSION: '2026.11.23', GRAPHYARD_BUILD_REVISION: to, MAINWORKS_LOCK_ROOT: locks, MAINWORKS_HELD_LOCKS: undefined }, t);
+  patchEnv({ GRAPHYARD_VERSION: '2026.11.23', GRAPHYARD_BUILD_REVISION: to, MAINWORKS_LOCK_ROOT: locks, MAINWORKS_HELD_LOCKS: undefined, GRAPHYARD_VERIFICATION_SLOTS_DIR: undefined, MAINWORKS_VERIFICATION_SLOTS_DIR: undefined }, t);
   const host = dockerHost([local(old), local(from)]);
 
     // Huck's watch deploys the verified commit first: one build of its image.
