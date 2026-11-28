@@ -13,7 +13,7 @@ import type { ChildRun } from '../child-runner.js';
 import { shellQuote } from '../shell-quote.js';
 import { allowedCpus } from '../reserved-cpus.js';
 import { probeShimVerbs, supportsCheckImages, supportsRunShardNonce, supportsWarmImageV2 } from '../host-shim.js';
-import { hostAddCommand, hostKnownHostsFile, hostLoginTarget, probeHost, readHosts, sshTarget, type HostReading as HostProbe } from '../hosts.js';
+import { hostAddCommand, hostKnownHostsFile, hostLoginTarget, probeHost, readHosts, sshTarget, type HostReading as HostProbe, type HostShareProbe } from '../hosts.js';
 import { generateTrialVerdictNonce, harnessModules, parseTrialVerdict, trialImage, trialVerdictMissingNonce } from './trial-container.js';
 import { fileURLToPath } from 'node:url';
 import { trialContainerFault, trialHotCelsius } from './trial-load.js';
@@ -24,7 +24,7 @@ import { localEnvironment } from '../app-environments.js';
 import { featureMapCaseId } from '../app-feature-check.js';
 
 /** One host's reading: cores, cores busy (1-minute load), the share of CPU stolen, and its hottest CPU sensor against the heat limit. */
-export interface HostReading { name: string; cores: number; busy: number; steal: number; celsius: number | null; limit: number; away: boolean; reason?: string; /** GY-3645: its shim runs a check's Compose services. */ compose?: boolean; /** GY-4111: its probe says the confined runtime sandbox works there. */ sandbox?: boolean; /** GY-3804: the verbs this host's shim probe listed, so trials choose v1 or v2 calls per host. */ verbs?: readonly string[] }
+export interface HostReading { name: string; cores: number; busy: number; steal: number; celsius: number | null; limit: number; away: boolean; reason?: string; /** GY-3645: its shim runs a check's Compose services. */ compose?: boolean; /** GY-4111: its probe says the confined runtime sandbox works there. */ sandbox?: boolean; /** GY-3804: the verbs this host's shim probe listed, so trials choose v1 or v2 calls per host. */ verbs?: readonly string[]; /** GY-4010: per-install share on the host when shares.json exists. */ share?: HostShareProbe | null }
 
 /** The targets of the hosts `mainworks host add` recorded; none when it recorded none. */
 export const shardHosts = async () => (await readHosts().catch(() => [])).map(host => host.target);
@@ -154,7 +154,7 @@ export async function readShardHosts(targets: readonly string[], run: ChildRun, 
     // This machine always takes shards: an unreadable reading here means only that its Docker or sensors did not answer.
     if (!probe.ok) return { name, cores: target ? 0 : cores, busy: 0, steal: 0, celsius: null, limit: trialHotCelsius, away: target !== null, ...(target ? { reason: probe.reason } : {}) };
     const verbs = target ? probeShimVerbs(probe) : undefined;
-    return { name, cores: probe.cores ?? cores, busy: probe.load ?? 0, steal: probe.stat?.total ? probe.stat.steal / probe.stat.total : 0, celsius: probe.celsius, limit: trialHotCelsius, away: false, ...(target && probe.compose ? { compose: true } : {}), ...(target && probe.sandbox ? { sandbox: true } : {}), ...(verbs && (!supportsWarmImageV2(verbs) || !supportsCheckImages(verbs) || !supportsRunShardNonce(verbs)) ? { verbs } : {}) };
+    return { name, cores: probe.cores ?? cores, busy: probe.load ?? 0, steal: probe.stat?.total ? probe.stat.steal / probe.stat.total : 0, celsius: probe.celsius, limit: trialHotCelsius, away: false, ...(target && probe.compose ? { compose: true } : {}), ...(target && probe.sandbox ? { sandbox: true } : {}), ...(verbs && (!supportsWarmImageV2(verbs) || !supportsCheckImages(verbs) || !supportsRunShardNonce(verbs)) ? { verbs } : {}), ...(target && probe.share ? { share: probe.share } : {}) };
   })); } finally { if (!transport) await ssh.close(); }
 }
 
@@ -639,6 +639,8 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
         if (failed.timedOut) throw error;
         end = { ok: false, out: `${String(failed.stdout ?? '')}${String(failed.stderr ?? '')}`, status: failed.status ?? null };
       }
+      // GY-4010: a shard running on a borrowed share that yielded to the share's owner is capacity, never a fault or a dropped host.
+      if (!end.ok && /graphyard-host-shim: yielded borrowed share/i.test(end.out)) throw new HostBusyError(target);
       // SSH's own failure (255), a launcher that gave up on the host's heat or disk, or a shard that died
       // without a verdict (no records): the shard runs on another host, its output's tail kept in the trial log
       // (less the launcher's own waiting lines, which on a hot host would fill it).

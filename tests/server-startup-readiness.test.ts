@@ -1,13 +1,10 @@
-import { after, before, test } from 'node:test';
+import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rm } from 'node:fs/promises';
 import { databaseUrl as createDatabaseUrl } from './helpers/postgres.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { main, refusedBeforeReady } from '../src/server/main.js';
 import { Delivery } from '../src/delivery.js';
 import { ProductionWatch } from '../src/production-watch.js';
 
-let scratch: string;
 let databaseUrl: string;
 
 const credentials = [
@@ -16,8 +13,6 @@ const credentials = [
 ];
 
 before(async () => {
-  scratch = await temporaryDirectory('startup-readiness');
-
   databaseUrl = await createDatabaseUrl('server-startup-readiness');
   process.env.DATABASE_URL = databaseUrl;
   process.env.GRAPHYARD_PRINCIPALS = JSON.stringify(credentials);
@@ -26,9 +21,6 @@ before(async () => {
   process.env.GITHUB_CI_APP_IDS = '15368';
 });
 
-after(async () => {
-  if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => {});
-});
 
 test('server serves liveness during initialization and gates mutations until production state loads', async () => {
   const original = ProductionWatch.prototype.load;

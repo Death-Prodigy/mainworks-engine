@@ -233,7 +233,12 @@ elif command == 'commit':
 elif command == 'rm':
     for name in args[1:]:
         gone = s['containers'].pop(name, None) or {}
-        if gone.get('env', {}).get('TMPDIR', '').startswith('/dev/shm/standin-tmp-'):
+        if isinstance(gone, dict) and gone.get('pid'):
+            try:
+                os.kill(gone['pid'], 15)
+            except OSError:
+                pass
+        if isinstance(gone, dict) and gone.get('env', {}).get('TMPDIR', '').startswith('/dev/shm/standin-tmp-'):
             shutil.rmtree(gone['env']['TMPDIR'], ignore_errors=True)
     save()
 elif command == 'create':
@@ -289,8 +294,11 @@ elif command == 'start':
     if nm and os.path.isdir(nm) and os.path.islink(nm_link) and os.readlink(nm_link) == '/deps/node_modules':
         os.unlink(nm_link)
         os.symlink(nm, nm_link)
+    proc = subprocess.Popen(container['command'], cwd=container['workdir'], env=container['env'])
+    container['pid'] = proc.pid
+    save()
     fcntl.flock(lock, fcntl.LOCK_UN)
-    sys.exit(subprocess.call(container['command'], cwd=container['workdir'], env=container['env']))
+    sys.exit(proc.wait())
 `;
 
 /** GY-3879: a shim as these hosts install it: the signers prepare records root-owned live in the fixture root, holding this machine's signing key. */

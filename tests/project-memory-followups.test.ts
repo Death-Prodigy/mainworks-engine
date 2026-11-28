@@ -238,19 +238,15 @@ test('unit:review-followups-triaged — syncProjectMemory caps retention and cha
     run: async () => '',
   });
   const state = { ...emptyDaemonState(master), projectMemory: fromDisk };
-  try {
-    await effects.persist(state);
-    assert.deepEqual(await readProjectMemory(root), fromDisk);
-    await rm(projectMemoryPath(root));
-    for (let c = 0; c < 10; c++) await effects.persist(state);
-    await assert.rejects(stat(projectMemoryPath(root)), 'File must not be rewritten when project memory is unchanged');
-    // A changed memory is written on the next cycle.
-    recordChangeInMemory(fromDisk, { key: 'GY-M-new', sha: 'f'.repeat(40), files: ['new.ts'], mergedAt: new Date(Date.now() + 60_000).toISOString() });
-    await effects.persist(state);
-    assert.equal((await readProjectMemory(root)).changes[0]?.key, 'GY-M-new');
-  } finally {
-    await rm(secrets, { recursive: true, force: true });
-  }
+  await effects.persist(state);
+  assert.deepEqual(await readProjectMemory(root), fromDisk);
+  await rm(projectMemoryPath(root));
+  for (let c = 0; c < 10; c++) await effects.persist(state);
+  await assert.rejects(stat(projectMemoryPath(root)), 'File must not be rewritten when project memory is unchanged');
+  // A changed memory is written on the next cycle.
+  recordChangeInMemory(fromDisk, { key: 'GY-M-new', sha: 'f'.repeat(40), files: ['new.ts'], mergedAt: new Date(Date.now() + 60_000).toISOString() });
+  await effects.persist(state);
+  assert.equal((await readProjectMemory(root)).changes[0]?.key, 'GY-M-new');
 });
 
 test('unit:review-followups-triaged — settled summary items preserve existing project memory notes without backfill (Finding 1 & 4)', () => {
@@ -293,20 +289,16 @@ test('unit:review-followups-triaged — settled summary items preserve existing 
 
 test('unit:review-followups-triaged — accounts on one shared provider plan read its quota endpoint once, not once per account (GY-1180)', async () => {
   const homes = await temporaryDirectory('shared-plan-accounts');
-  try {
-    let calls = 0;
-    const fetcher = (async () => { calls++; return new Response(JSON.stringify({ windows: [{ window: '5h', percent: 12, resetsAt: null }] }), { status: 200 }); }) as typeof fetch;
-    const accounts = ['opencode-a', 'opencode-b', 'opencode-c'].map(name => ({ name, kind: 'opencode' as const, home: join(homes, name), plan: 'zai-shared' }));
-    for (const account of accounts) { await mkdir(account.home, { recursive: true }); await writeFile(join(account.home, 'zai.key'), `key-${account.name}`); }
-    const now = Date.parse('2026-10-03T00:00:00.000Z');
-    const health = [];
-    for (const account of accounts) health.push(await checkAgentEnvironment(account as AgentEnvironment, { fetch: fetcher, now: () => now }));
-    assert.equal(calls, 1, 'the second and third accounts reuse the plan reading');
-    assert.deepEqual(health.map(entry => [entry.quota, entry.usage[0]?.percent]), [['available', 12], ['available', 12], ['available', 12]]);
-    // A reading from the cache does not re-stamp it: once the window passes, the endpoint is read again.
-    await checkAgentEnvironment({ ...accounts[0], name: 'opencode-d' } as AgentEnvironment, { fetch: fetcher, now: () => now + 31_000 });
-    assert.equal(calls, 2);
-  } finally {
-    await rm(homes, { recursive: true, force: true });
-  }
+  let calls = 0;
+  const fetcher = (async () => { calls++; return new Response(JSON.stringify({ windows: [{ window: '5h', percent: 12, resetsAt: null }] }), { status: 200 }); }) as typeof fetch;
+  const accounts = ['opencode-a', 'opencode-b', 'opencode-c'].map(name => ({ name, kind: 'opencode' as const, home: join(homes, name), plan: 'zai-shared' }));
+  for (const account of accounts) { await mkdir(account.home, { recursive: true }); await writeFile(join(account.home, 'zai.key'), `key-${account.name}`); }
+  const now = Date.parse('2026-10-03T00:00:00.000Z');
+  const health = [];
+  for (const account of accounts) health.push(await checkAgentEnvironment(account as AgentEnvironment, { fetch: fetcher, now: () => now }));
+  assert.equal(calls, 1, 'the second and third accounts reuse the plan reading');
+  assert.deepEqual(health.map(entry => [entry.quota, entry.usage[0]?.percent]), [['available', 12], ['available', 12], ['available', 12]]);
+  // A reading from the cache does not re-stamp it: once the window passes, the endpoint is read again.
+  await checkAgentEnvironment({ ...accounts[0], name: 'opencode-d' } as AgentEnvironment, { fetch: fetcher, now: () => now + 31_000 });
+  assert.equal(calls, 2);
 });

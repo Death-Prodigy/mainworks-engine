@@ -1,5 +1,4 @@
 import { test } from 'node:test';
-import { rm } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -206,11 +205,9 @@ test('unit:post-merge-review-owed — owed reviews are the merge writer\'s deliv
   const named = `Follow-up finding: ${'n'.repeat(2_400)}`;
   assert.deepEqual(wholeFindings(`${named}\nFollow-up finding: short`, [named.slice(19, 19 + 2_000), 'short']), [named.slice(19), 'short'], 'a cut named line is read to its end');
   const memoryRoot = await temporaryDirectory('post-merge-memory');
-  try {
-    await dispatchEffects(memoryRoot, config, { snapshot: async () => ({ work: [], now: at }), mutate: async () => ({}) }).recordFindings!(wordy, memoryFail, kept[0]!);
-    const entry = (await readProjectMemory(memoryRoot)).notes.find(note => note.kind === 'post-merge-review')!;
-    for (const finding of kept[0]!) assert.ok(entry.text.includes(finding), 'project memory keeps every finding whole');
-  } finally { await rm(memoryRoot, { recursive: true, force: true }); }
+  await dispatchEffects(memoryRoot, config, { snapshot: async () => ({ work: [], now: at }), mutate: async () => ({}) }).recordFindings!(wordy, memoryFail, kept[0]!);
+  const entry = (await readProjectMemory(memoryRoot)).notes.find(note => note.kind === 'post-merge-review')!;
+  for (const finding of kept[0]!) assert.ok(entry.text.includes(finding), 'project memory keeps every finding whole');
   assert.equal(launched.stage, 'done');
   assert.equal(await filePostMergeFollowUps(launched, record(launched), {}, new Date(clock)), null, 'no verdict, nothing to file');
 });
