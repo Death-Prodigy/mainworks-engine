@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { previewSiteByteLimit, previewSiteFileLimit, previewSitePathSchema, type PreviewSiteFile } from './project-previews.js';
 import { allowedCpus } from './reserved-cpus.js';
 import { processPidNamespace, processStartTicks, tempOwnerGone, tempOwnerJudgeable, tmpReclaimMinAgeMs, type TempOwner } from './tmp-reclaim.js';
+import { imageLock, withHostLock } from './host-lock.js';
 import { setting } from './setting.js';
 
 // ---------------------------------------------------------------------------
@@ -413,6 +414,12 @@ export async function composeLeftovers(project: string, options: { docker?: Dock
   return { containers: lines(containers), volumes: lines(volumes), networks: lines(networks) };
 }
 
+/** GY-4151: prune old preview images under the host image lock so Docker GC never removes content during a deploy or image build. */
+export async function pruneComposePreviewImages(options: { docker?: Docker; env?: Record<string, string> } = {}): Promise<void> {
+  const docker = options.docker ?? defaultDocker, env = options.env ?? dockerEnvironment({ PATH: process.env.PATH ?? '' });
+  await withHostLock(imageLock, () => docker(['image', 'prune', '--all', '--force', '--filter', `label=${composeImageLabel}`, '--filter', `until=${composeImageKeepHours}h`], { env, timeoutMs: 120_000 }), { holder: 'preview image cleanup' }).catch(() => '');
+}
+
 /**
  * The restart recovery (GY-1903): every preview Compose project on the daemon whose owner process is
  * gone — or one this reader cannot judge and older than `tmpReclaimMinAgeMs` — removed with its
@@ -420,10 +427,10 @@ export async function composeLeftovers(project: string, options: { docker?: Dock
  * not known to be Mainworks's, so it is left alone (GY-3291). Answers the removed projects.
  * GY-3679: it also removes the images previews built more than `composeImageKeepHours` ago that no container uses.
  */
-export async function sweepComposePreviews(options: { docker?: Docker; env?: Record<string, string>; procRoot?: string; now?: () => number } = {}): Promise<string[]> {
+export async function sweepComposePreviews(options: { docker?: Docker; env?: Record<string, string>; procRoot?: string; now?: () => number; pruneImages?: boolean } = {}): Promise<string[]> {
   const docker = options.docker ?? defaultDocker, env = options.env ?? dockerEnvironment({ PATH: process.env.PATH ?? '' }), procRoot = options.procRoot ?? '/proc';
   const format = `{{.Label "com.docker.compose.project"}}\t{{.Label "${composeOwnerLabel}"}}`;
-  await docker(['image', 'prune', '--all', '--force', '--filter', `label=${composeImageLabel}`, '--filter', `until=${composeImageKeepHours}h`], { env, timeoutMs: 120_000 }).catch(() => '');
+  if (options.pruneImages !== false) await pruneComposePreviewImages({ docker, env });
   const [containers, networks, volumes] = await Promise.all([
     docker(['ps', '--all', '--filter', 'label=com.docker.compose.project', '--format', format], { env, timeoutMs: 30_000 }),
     docker(['network', 'ls', '--filter', 'label=com.docker.compose.project', '--format', format], { env, timeoutMs: 30_000 }),

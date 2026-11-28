@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { runServeRevert, type ServeRevertPorts } from '../src/merge-writer/serve-revert.js';
@@ -52,9 +52,8 @@ async function repository(label: string) {
   return { base, repo, write, land, revert, tree, has };
 }
 
-test('integration:serve-revert-keeps-earlier-reverts — reverting GY-3 after a plain revert of GY-2 removes only GY-3: main equals the tree after the plain revert', async t => {
+test('integration:serve-revert-keeps-earlier-reverts — reverting GY-3 after a plain revert of GY-2 removes only GY-3: main equals the tree after the plain revert', async () => {
   const r = await repository('serve-revert-keeps-reverts');
-  t.after(() => rm(r.base, { recursive: true, force: true }));
   const one = await r.land('GY-1', { 'one.txt': '1\n' });
   const two = await r.land('GY-2', { 'two.txt': '2\n' });
   git(r.repo, 'revert', '--no-edit', '-m', '1', two);
@@ -69,9 +68,8 @@ test('integration:serve-revert-keeps-earlier-reverts — reverting GY-3 after a 
   assert.equal(r.has(tip, 'one.txt'), true);
 });
 
-test('integration:serve-revert-keeps-earlier-reverts — a direct landing ahead of a merge stays when the merge is reverted', async t => {
+test('integration:serve-revert-keeps-earlier-reverts — a direct landing ahead of a merge stays when the merge is reverted', async () => {
   const r = await repository('serve-revert-keeps-direct');
-  t.after(() => rm(r.base, { recursive: true, force: true }));
   const one = await r.land('GY-1', { 'one.txt': '1\n' });
   const direct = await r.write({ 'direct.txt': 'direct\n' }, 'a direct landing');
   const three = await r.land('GY-3', { 'three.txt': '3\n' });
@@ -82,9 +80,8 @@ test('integration:serve-revert-keeps-earlier-reverts — a direct landing ahead 
   assert.equal(r.has(tip, 'direct.txt'), true);
 });
 
-test('integration:serve-revert-keeps-earlier-reverts — a conflicted revert reports the conflicting paths', async t => {
+test('integration:serve-revert-keeps-earlier-reverts — a conflicted revert reports the conflicting paths', async () => {
   const r = await repository('serve-revert-conflict');
-  t.after(() => rm(r.base, { recursive: true, force: true }));
   const one = await r.land('GY-1', { 'one.txt': '1\n' });
   await r.write({ 'one.txt': '1 changed later\n' }, 'a direct edit of one.txt');
   const before = git(r.repo, 'rev-parse', 'main');

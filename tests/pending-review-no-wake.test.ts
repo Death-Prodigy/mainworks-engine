@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { ReviewSessionPending } from '../src/reviewer.js';
 import { dispatchCauses } from '../src/daemon/master-stalled-delivery.js';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Evidence, Observation, Work } from '../src/model.js';
@@ -63,21 +63,19 @@ function effects(item: Work, log: string[], live: boolean): DispatchEffects {
 test('integration:pending-review-no-wake — a refused review launch waits while its pending reviewer lives in Herdr and wakes the master once that session is gone', async () => {
   const root = await temporaryDirectory('pending-review'), secrets = await temporaryDirectory('pending-review-secrets');
   execFileSync('git', ['init', '-q', root]);
-  try {
-    const credentialFile = join(secrets, 'coordinator.token');
-    await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-    const config = masterConfig(credentialFile);
-    // (a) The pending reviewer is alive: the tick waits on it and no wake cause is raised.
-    const item = reviewRequested(), log: string[] = [], cursor = emptyDispatchCursor(config);
-    const tick = await runDispatchTick(config, cursor, effects(item, log, true), () => clock);
-    assert.equal(log.length, 1);
-    assert.match(tick.waiting.find(entry => entry.work === 'GY-64')?.reason ?? '', /review-codex-e417da64 is already pending/);
-    assert.deepEqual(dispatchCauses([item], cursor), [], 'a live pending reviewer never wakes the master');
-    // (b) The session is gone from Herdr: the refusal is counted and wakes the master as before.
-    const gone = reviewRequested(), goneCursor = emptyDispatchCursor(config);
-    await runDispatchTick(config, goneCursor, effects(gone, [], false), () => clock);
-    const causes = dispatchCauses([gone], goneCursor);
-    assert.equal(causes.length, 1);
-    assert.match(causes[0].detail, /already pending on/);
-  } finally { await rm(root, { recursive: true, force: true }); await rm(secrets, { recursive: true, force: true }); }
+  const credentialFile = join(secrets, 'coordinator.token');
+  await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
+  const config = masterConfig(credentialFile);
+  // (a) The pending reviewer is alive: the tick waits on it and no wake cause is raised.
+  const item = reviewRequested(), log: string[] = [], cursor = emptyDispatchCursor(config);
+  const tick = await runDispatchTick(config, cursor, effects(item, log, true), () => clock);
+  assert.equal(log.length, 1);
+  assert.match(tick.waiting.find(entry => entry.work === 'GY-64')?.reason ?? '', /review-codex-e417da64 is already pending/);
+  assert.deepEqual(dispatchCauses([item], cursor), [], 'a live pending reviewer never wakes the master');
+  // (b) The session is gone from Herdr: the refusal is counted and wakes the master as before.
+  const gone = reviewRequested(), goneCursor = emptyDispatchCursor(config);
+  await runDispatchTick(config, goneCursor, effects(gone, [], false), () => clock);
+  const causes = dispatchCauses([gone], goneCursor);
+  assert.equal(causes.length, 1);
+  assert.match(causes[0].detail, /already pending on/);
 });
