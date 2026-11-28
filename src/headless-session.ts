@@ -23,6 +23,7 @@ import type { ExhaustionSignal } from './model/capacity.js';
 import type { CredentialMask } from './master/confinement.js';
 import { endRun, liveRun, registerRun, sessionTestBudget, type AdoptedRun } from './runner/registry.js';
 import { sessionLaunch, processIdentity, readRunMeta, runAlive, runContainment, runEnvironment, runFiles, signalRun, type RunMeta } from './runner/pi.js';
+import { attachContainedStep, containedStepOf, unwrappedLaunchArgv, type ContainedStepInput } from './model/contained-step.js';
 import { runRecord } from './runner/types.js';
 import { underTestRunner } from './runtime-environment.js';
 import { confinedRuntimeArgs } from './worker-sandbox.js';
@@ -75,7 +76,17 @@ export const spawnHeadless: HeadlessExec = async (command, args, options) => {
   const meta: RunMeta = { version: 1, id, command: command.slice(0, 4000), pid: child.pid ?? null, identity: child.pid ? processIdentity(child.pid) : null, containment, unit: launch.unit,
     startedAt: new Date().toISOString(), timeoutMs: options.timeoutMs, exitGraceMs: 0 };
   writeFileSync(runFiles(options.run).meta, JSON.stringify(meta), { mode: 0o600 });
-  return awaitHeadlessRun(options.run, { signal: options.signal, detached: options.detached, failure: () => failure });
+  const reproArgv = unwrappedLaunchArgv([launch.file, ...launch.args], command, args);
+  return awaitHeadlessRun(options.run, { signal: options.signal, detached: options.detached, failure: () => failure }).catch(error => {
+    throw attachContainedStep(error instanceof Error ? error : new Error(String(error)), {
+      step: 'review',
+      label: command,
+      argv: reproArgv,
+      cwd: options.cwd,
+      env: options.env,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 };
 
 /**
@@ -256,7 +267,9 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
   let ready!: () => void;
   const started = new Promise<void>(resolve => { ready = resolve; });
   settled = (async () => {
-    let refused = '', runs = 0;
+    let refused = '', runs = 0, containedStep: ContainedStepInput | null = null;
+    // GY-4120: the session's last failed contained launch travels on its rejection, for the launcher to record on the item.
+    const withContained = (error: Error) => containedStep ? attachContainedStep(error, containedStep) : error;
     // What each run's runtime reported of its tokens is noted for the loop's usage report (GY-3289), whatever became of its answer.
     const noteUsage = () => {
       const printed = readText(runFiles(runDirectory).stdout);
@@ -286,6 +299,7 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
         clearTimeout(startup);
         if (output === null && !detached.signal.aborted) noteUsage();
         refused = (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 400);
+        containedStep = containedStepOf(error) ?? containedStep;
         // The provider's limit notice, read as a pane's is: the account is spent, so it is held and not run again.
         const raw = output ?? (error as { output?: string })?.output ?? String((error as Error)?.message ?? error), printed = runtimeReport(raw).reply ?? raw;
         const notice = detectHeadlessExhaustion(raw, launch.kind, Date.now(), output !== null);
@@ -294,13 +308,13 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
           if (!hold?.until || Date.parse(hold.until) > Date.now()) {
             const reason = hold?.reason ?? notice.reason, resetsAt = hold?.until ?? notice.resetsAt;
             if (input.moveAccount && !controller.signal.aborted) { launch = await prepareAccount(await input.moveAccount(`the headless run stopped on its provider's limit notice: ${reason}`, 'limit')); attempt = 0; continue; }
-            throw new Error(`the headless run stopped on its provider's limit notice: ${reason}; its account is held until ${resetsAt ?? 'its reset'}`);
+            throw withContained(new Error(`the headless run stopped on its provider's limit notice: ${reason}; its account is held until ${resetsAt ?? 'its reset'}`));
           }
         }
         // A failed run whose agent said it is not logged in (GY-3218): its account is held and the request runs on the next.
         const loggedOut = output === null && input.moveAccount && !controller.signal.aborted ? detectLoggedOut(printed) : null;
         if (loggedOut) { launch = await prepareAccount(await input.moveAccount!(loggedOut, 'login')); attempt = 0; continue; }
-        if (controller.signal.aborted || attempt >= headlessAttempts) throw new Error(`no answer accepted after ${attempt} run${attempt === 1 ? '' : 's'}: ${refused}`);
+        if (controller.signal.aborted || attempt >= headlessAttempts) throw withContained(new Error(`no answer accepted after ${attempt} run${attempt === 1 ? '' : 's'}: ${refused}`));
       }
     }
   })().finally(ready);
