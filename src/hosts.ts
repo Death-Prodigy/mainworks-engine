@@ -582,7 +582,7 @@ export async function readHostReadings(previous: HostReading[], options: { file?
     const perInstallPool = Boolean(target && !hasSharedTrialSlots(probe));
     const migrated = Boolean(target && probe.migrated);
     const e2eLocal = Boolean(target && !supportsNetworkedE2e(probeShimVerbs(probe)));
-    if (target && (older || perInstallPool || e2eLocal || migrated) && !login) login = await resolveLoginTarget(target, { run: options.run });
+    if (target && (older || perInstallPool || migrated) && !login) login = await resolveLoginTarget(target, { run: options.run });
     // GY-4062: a host opened to sessions whose helper lacks run-session takes none, and status says why; it keeps taking test shards.
     const takesNone = record?.sessions && target ? sessionHelperReason(target, probe, login) : null;
     return { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), at, away: false, ...(older ? { older: true } : {}), ...(perInstallPool ? { perInstallPool: true } : {}), ...(e2eLocal ? { e2eLocal: true } : {}), ...failure, ...(migrated ? { migrated: true } : {}), ...(takesNone ? { takesNone } : {}), cores: probe.cores, celsius: probe.celsius, steal: stealPercent(before, probe.stat), runs: probe.runs, busy: probe.load, ...(probe.turboOff === null ? {} : { turboOff: probe.turboOff }), stat: probe.stat, ...(probe.share ? { share: probe.share } : {}) };
