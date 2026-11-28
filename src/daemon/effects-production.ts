@@ -65,6 +65,7 @@ import { durableTemporaryRoot, trialCheckoutRoots } from '../merge-writer/trial.
 import { catalogHosts, warmCommitOnHosts } from '../merge-writer/remote-shards.js';
 import { installDirectory, readInstallRecord } from '../install/secrets.js';
 import { installIdFor } from '../install/types.js';
+import { deployProject } from '../deploy-commands.js';
 
 /** Effects bound to the real coordinator process; `config` may be a live source the loop reloads. */
 export function daemonEffects(root: string, source: MasterConfig | (() => MasterConfig), deps: {
@@ -337,7 +338,7 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
         serveRecord: async () => { const record = readServeRecord(serveRecordPath(root)); return record?.commit ? { commit: record.commit, check: record.check ?? null } : null; },
         ...(createWork ? { createWork,
           attest: (work: Work, proof: string, reason: string, idempotencyKey: string) => asOperatorAgent(`work/${work.id}/evidence`, intentInput('attest', work, { proof, reason }), idempotencyKey) } : {}),
-        gate: { root, repository: config.repository, previews: (commit: string) => runServedPreviewCases({ root, commit }), onboarding: (commit: string) => runOnboardingTime({ root, commit }), warmImage: (commit: string) => warmCommitOnHosts({ root, commit, run }), catalogHosts: (commit: string, deadline: number) => catalogHosts({ root, commit, run, deadline }) },
+        gate: { root, repository: config.repository, previews: (commit: string) => runServedPreviewCases({ root, commit }), onboarding: (commit: string) => runOnboardingTime({ root, commit }), warmImage: (commit: string) => warmCommitOnHosts({ root, commit, run }), deploy: (commit: string) => deployProject(root, installDirectory(installIdFor(config.repository)), commit), catalogHosts: (commit: string, deadline: number) => catalogHosts({ root, commit, run, deadline }) },
       };
     },
     adoptRuns: loopRunAdoption(root, current, deps.fetcher),

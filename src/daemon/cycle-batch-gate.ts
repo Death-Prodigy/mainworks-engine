@@ -6,6 +6,7 @@ import { bootstrapGate, clearGateNote, gateFailedNamingNoTest, gateLimitMs, type
 import { mainworksRepository } from '../scenarios.js';
 import { releaseNotesPath, releaseNote, appendReleaseNote } from '../release-notes.js';
 import { deployRecordPath, readDeployRecord } from '../deploy-watch.js';
+import { deployLines } from '../deploy-commands.js';
 import { notCovered, servedPreviewCases } from '../merge-writer/served-previews.js';
 import { onboardingCase } from '../onboarding-time.js';
 import { baseStillFails, relandItemFor, revertMergeCommit, serveLandings, serveRangeCommits, trialAndPushRevert, type ServeRevertPorts } from '../merge-writer/serve-revert.js';
@@ -461,7 +462,7 @@ export function batchGatePorts(reads: MergeWriterReads & { git: NonNullable<Merg
   };
 }
 
-const stopped = new WeakSet<object>(), gateRuns = new WeakMap<object, AbortController>(), tagPushes = new WeakMap<object, Promise<void>>();
+const stopped = new WeakSet<object>(), gateRuns = new WeakMap<object, AbortController>(), tagPushes = new WeakMap<object, Promise<void>>(), deploys = new WeakMap<object, Promise<void>>();
 /** GY-3450: when the gate flight began and whether one of its checks has started (holds its host heavy-job slot). */
 const gateStarts = new WeakMap<object, { since: number; started: boolean }>();
 /** GY-3450: a gate in flight this long with no check started raises the stall alarm, naming the slot holders. */
@@ -511,7 +512,7 @@ const diagnosticFields = (latest: GateRecord | null, current: GateRecord) => {
   const merged = mergeFilings(latest, current, 'gate');
   const published = current.published ?? (latest?.verified === current.verified ? latest?.published : undefined);
   if (published && published === current.verified) clearGateNote(merged, 'verified-ref');
-  return { releaseTagged: latest?.releaseTagged ?? current.releaseTagged, catalogMs: latest?.catalogMs ?? current.catalogMs, diagnosticsAt: latest?.diagnosticsAt ?? current.diagnosticsAt, diagnosticsRun: latest?.diagnosticsRun ?? current.diagnosticsRun, diagnosticsTrials: latest?.diagnosticsTrials, diagnosticFailures: latest?.diagnosticFailures ?? current.diagnosticFailures, previewCases: latest?.previewCases ?? current.previewCases, onboarding: latest?.onboarding ?? current.onboarding, ...(published !== undefined ? { published } : {}), ...merged };
+  return { releaseTagged: latest?.releaseTagged ?? current.releaseTagged, catalogMs: latest?.catalogMs ?? current.catalogMs, diagnosticsAt: latest?.diagnosticsAt ?? current.diagnosticsAt, diagnosticsRun: latest?.diagnosticsRun ?? current.diagnosticsRun, diagnosticsTrials: latest?.diagnosticsTrials, diagnosticFailures: latest?.diagnosticFailures ?? current.diagnosticFailures, previewCases: latest?.previewCases ?? current.previewCases, onboarding: latest?.onboarding ?? current.onboarding, deploy: latest?.deploy ?? current.deploy, ...(published !== undefined ? { published } : {}), ...merged };
 };
 
 /** The commit served at rollout, which becomes the first verified commit: the deploy record's when it names this repository, else main's tip. */
@@ -684,6 +685,18 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
       finally { tagPushes.delete(cycle.state); }
     })());
   }
+  // GY-4116: each verified commit runs the project's deploy commands once, beside the cycle.
+  if (gate.deploy && record.verified && record.deploy?.commit !== record.verified && !deploys.has(cycle.state)) {
+    const commit = record.verified, deploy = gate.deploy, base = record;
+    deploys.set(cycle.state, (async () => {
+      const attempt = await deploy(commit).catch(error => ({ commit, runs: [], problem: `The deploy commands could not run: ${message(error)}` }));
+      // Every merge the record holds when its commit verified is in that commit: the changes this deploy carries.
+      const items = base.merges.filter(merge => !merge.reverted).map(merge => merge.item);
+      await mergeGateRecord(file, latest => ({ ...(latest ?? base), deploy: { ...attempt, items } }));
+      const failed = attempt.runs.some(run => run.exitCode !== 0) || (!!attempt.problem && !!attempt.runs.length);
+      if (attempt.runs.length || attempt.problem) note(`deploy:${commit}`, failed ? 'failed' : 'done', deployLines(attempt).join('; '));
+    })().finally(() => deploys.delete(cycle.state)));
+  }
   // GY-3444: the gate has first claim on trial slots — it starts without waiting for a free merge
   // slot, and its trial containers start before queued merge trials (trialStartOrder).
   if (!live.gate) {
@@ -758,5 +771,5 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
       finally { live.diagnostics = null; }
     })();
   }
-  return { gate: live.gate, diagnostics: live.diagnostics, tag: tagPushes.get(cycle.state) ?? null };
+  return { gate: live.gate, diagnostics: live.diagnostics, tag: tagPushes.get(cycle.state) ?? null, deploy: deploys.get(cycle.state) ?? null };
 }
