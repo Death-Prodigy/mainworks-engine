@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rm } from 'node:fs/promises';
 import { docsWords } from '../src/model/documentation.js';
 import {
   emptyProjectMemory,
@@ -302,29 +301,21 @@ test('unit:session-request-carries-project-memory — an unanswered human reques
 
 test('unit:session-request-carries-project-memory — file persistence round-trips to .graphyard/project-memory.json', async () => {
   const dir = await temporaryDirectory('persistence');
-  try {
-    const memory = createSampleMemory();
-    await writeProjectMemory(dir, memory);
+  const memory = createSampleMemory();
+  await writeProjectMemory(dir, memory);
 
-    const loaded = await readProjectMemory(dir);
-    assert.equal(loaded.version, 1);
-    assert.equal(loaded.notes.length, memory.notes.length);
-    assert.equal(loaded.changes.length, memory.changes.length);
+  const loaded = await readProjectMemory(dir);
+  assert.equal(loaded.version, 1);
+  assert.equal(loaded.notes.length, memory.notes.length);
+  assert.equal(loaded.changes.length, memory.changes.length);
 
-    assert.deepEqual(loaded.notes[0], memory.notes[0]);
-    assert.deepEqual(loaded.changes[0], memory.changes[0]);
+  assert.deepEqual(loaded.notes[0], memory.notes[0]);
+  assert.deepEqual(loaded.changes[0], memory.changes[0]);
 
-    // ENOENT falls back to emptyProjectMemory
-    const emptyDir = await temporaryDirectory('persistence-empty');
-    try {
-      const empty = await readProjectMemory(emptyDir);
-      assert.equal(empty.version, 1);
-      assert.deepEqual(empty.notes, []);
-      assert.deepEqual(empty.changes, []);
-    } finally {
-      await rm(emptyDir, { recursive: true, force: true }).catch(() => {});
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
-  }
+  // ENOENT falls back to emptyProjectMemory
+  const emptyDir = await temporaryDirectory('persistence-empty');
+  const empty = await readProjectMemory(emptyDir);
+  assert.equal(empty.version, 1);
+  assert.deepEqual(empty.notes, []);
+  assert.deepEqual(empty.changes, []);
 });

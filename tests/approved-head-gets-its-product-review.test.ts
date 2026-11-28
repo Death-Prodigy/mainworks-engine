@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { rm } from 'node:fs/promises';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
@@ -43,54 +42,49 @@ function codeApprovedFeature(key: string): Work {
 test('unit:approved-head-gets-its-product-review — a code-approved head owing a product review asks for the product review and the next dispatch tick launches it', async () => {
   const host = await temporaryDirectory('approved-head-product-review');
   const credentialDirectory = await temporaryDirectory('approved-head-product-credentials');
-  try {
-    execFileSync('git', ['init', '-q', host]);
-    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: host });
-    const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-    await setupMaster(host, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'wP' }, status as typeof fetch);
-    await saveReviewerProfile(host, { name: 'product-reviewer', agentName: 'product-reviewer', kind: 'claude' });
-    const config = await loadMasterConfig(host);
+  execFileSync('git', ['init', '-q', host]);
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: host });
+  const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
+  await setupMaster(host, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'wP' }, status as typeof fetch);
+  await saveReviewerProfile(host, { name: 'product-reviewer', agentName: 'product-reviewer', kind: 'claude' });
+  const config = await loadMasterConfig(host);
 
-    const item = codeApprovedFeature('GY-3528');
-    const now = new Date('2026-11-21T22:25:00.000Z');
-    item.gates = evaluate(item, [item], now).gates;
-    reconcileAutoDispatch(item, [item], now);
+  const item = codeApprovedFeature('GY-3528');
+  const now = new Date('2026-11-21T22:25:00.000Z');
+  item.gates = evaluate(item, [item], now).gates;
+  reconcileAutoDispatch(item, [item], now);
 
-    assert.deepEqual(item.gates.find(gate => gate.name === 'review')?.reasons, ['Product review of the current commit is required']);
-    assert.equal(item.autoDispatch?.review, null, 'code review is already satisfied');
-    assert.equal(item.autoDispatch?.product?.state, 'requested', 'product review request is open');
+  assert.deepEqual(item.gates.find(gate => gate.name === 'review')?.reasons, ['Product review of the current commit is required']);
+  assert.equal(item.autoDispatch?.review, null, 'code review is already satisfied');
+  assert.equal(item.autoDispatch?.product?.state, 'requested', 'product review request is open');
 
-    const action = nextAction(item, [item], now);
-    assert.ok(action, 'item has a next action');
-    assert.notEqual(action.kind, 'attention', 'must not stall on attention');
-    assert.doesNotMatch(action.reason, /cannot be reviewed and no executor step answers it/);
-    assert.equal(action.kind, 'request-review');
-    assert.equal(action.inputs.kind, 'request-review');
-    assert.equal(action.inputs.requestId, item.autoDispatch!.product!.id);
+  const action = nextAction(item, [item], now);
+  assert.ok(action, 'item has a next action');
+  assert.notEqual(action.kind, 'attention', 'must not stall on attention');
+  assert.doesNotMatch(action.reason, /cannot be reviewed and no executor step answers it/);
+  assert.equal(action.kind, 'request-review');
+  assert.equal(action.inputs.kind, 'request-review');
+  assert.equal(action.inputs.requestId, item.autoDispatch!.product!.id);
 
-    const launches: { work: string; sha: string }[] = [];
-    const fleet = registryFixture(config.hostId, ['claude'], ['reviewer']);
-    const effects = {
-      snapshot: async () => ({ work: [item], now: now.toISOString() }),
-      agents: () => [],
-      credentials: async () => ({}),
-      reconcileReviews: async () => ({ reviews: [] }),
-      reconcileProducers: async () => ({ producers: [] }),
-      launchReview: async () => { throw new Error('code review is already approved'); },
-      launchProducer: async () => { throw new Error('no producer is needed'); },
-      launchProductReview: async (work: Work, request: { sha: string }, profile: { name: string }) => {
-        await selectAccount(config, 'reviewer', profile, { ...fleet.probe, work: work.key });
-        launches.push({ work: work.key, sha: request.sha });
-        return { agentName: 'product-reviewer', pane: null };
-      },
-      persist: async () => {},
-    };
+  const launches: { work: string; sha: string }[] = [];
+  const fleet = registryFixture(config.hostId, ['claude'], ['reviewer']);
+  const effects = {
+    snapshot: async () => ({ work: [item], now: now.toISOString() }),
+    agents: () => [],
+    credentials: async () => ({}),
+    reconcileReviews: async () => ({ reviews: [] }),
+    reconcileProducers: async () => ({ producers: [] }),
+    launchReview: async () => { throw new Error('code review is already approved'); },
+    launchProducer: async () => { throw new Error('no producer is needed'); },
+    launchProductReview: async (work: Work, request: { sha: string }, profile: { name: string }) => {
+      await selectAccount(config, 'reviewer', profile, { ...fleet.probe, work: work.key });
+      launches.push({ work: work.key, sha: request.sha });
+      return { agentName: 'product-reviewer', pane: null };
+    },
+    persist: async () => {},
+  };
 
-    const tick = await runDispatchTick(config, emptyDispatchCursor(config), effects as never, () => now.getTime());
-    assert.deepEqual(tick.launched.map(entry => [entry.work, entry.reason]), [['GY-3528', 'product review']]);
-    assert.deepEqual(launches, [{ work: 'GY-3528', sha: H }]);
-  } finally {
-    await rm(host, { recursive: true, force: true });
-    await rm(credentialDirectory, { recursive: true, force: true }).catch(() => {});
-  }
+  const tick = await runDispatchTick(config, emptyDispatchCursor(config), effects as never, () => now.getTime());
+  assert.deepEqual(tick.launched.map(entry => [entry.work, entry.reason]), [['GY-3528', 'product review']]);
+  assert.deepEqual(launches, [{ work: 'GY-3528', sha: H }]);
 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -119,28 +119,24 @@ test(`${own} — a vitest repository's passing proof records executed >= 1 and t
       if (mode === 'failing') { assert.deepEqual(counts, { executed: 1, failed: 1 }); assert.match(recorded.mergeLedger!.refusal!.reason, /unit:declared.*the trial ran 1 and 1 failed/); }
       if (mode === 'unnamed') { assert.deepEqual(counts, { executed: 0, failed: 0, reason: 'no test file names it' }); assert.match(recorded.mergeLedger!.refusal!.reason, /unit:absent.*no test file names it/); }
     }
-  } finally { await close?.(); if (store) await store.close(); await rm(root, { recursive: true, force: true }); } });
+  } finally { await close?.(); if (store) await store.close(); } });
 
 test(`${own} — a failing check and a crashing runner each keep what the runner said: its count, or that it ended abnormally`, { timeout: 120_000 }, async () => {
   const root = await temporaryDirectory('proof-runner-abnormal');
-  try {
-    const failing = await repository(join(root, 'failing'), { 'package.json': vitestPackage(), 'src/proof.test.ts': vitestProof('fail') });
-    const failed = await trial(failing, join(root, 'failing'), ['unit:declared']);
-    assert.deepEqual(failed.proofs['unit:declared'], { executed: 1, failed: 1 });
-    assert.deepEqual(failed.tests.failed, ['test']);
-    const crashing = await repository(join(root, 'crashing'), { 'package.json': vitestPackage(), 'src/proof.test.ts': vitestProof('pass') });
-    const crashed = await trial(crashing, join(root, 'crashing'), ['unit:declared'], (command, args, options) => direct(command, command === 'npx' ? [...args, '--crash'] : args, options));
-    assert.deepEqual(crashed.proofs['unit:declared'], { executed: 0, failed: 0, reason: 'the runner ended abnormally' });
-  } finally { await rm(root, { recursive: true, force: true }); }
+  const failing = await repository(join(root, 'failing'), { 'package.json': vitestPackage(), 'src/proof.test.ts': vitestProof('fail') });
+  const failed = await trial(failing, join(root, 'failing'), ['unit:declared']);
+  assert.deepEqual(failed.proofs['unit:declared'], { executed: 1, failed: 1 });
+  assert.deepEqual(failed.tests.failed, ['test']);
+  const crashing = await repository(join(root, 'crashing'), { 'package.json': vitestPackage(), 'src/proof.test.ts': vitestProof('pass') });
+  const crashed = await trial(crashing, join(root, 'crashing'), ['unit:declared'], (command, args, options) => direct(command, command === 'npx' ? [...args, '--crash'] : args, options));
+  assert.deepEqual(crashed.proofs['unit:declared'], { executed: 0, failed: 0, reason: 'the runner ended abnormally' });
 });
 
 test(`${own} — the run on the base tip counts through the runner too: a vitest proof that also passes there is not reproduced`, { timeout: 120_000 }, async () => {
   const root = await temporaryDirectory('proof-runner-base');
-  try {
-    const fixture = await repository(root, { 'package.json': vitestPackage(), 'src/proof.test.ts': vitestProof('pass') });
-    const run = await trial(fixture, root, ['unit:declared'], direct, true);
-    assert.deepEqual(run.notReproduced, { proofs: ['unit:declared'], tip: fixture.baseTip, files: [] });
-  } finally { await rm(root, { recursive: true, force: true }); }
+  const fixture = await repository(root, { 'package.json': vitestPackage(), 'src/proof.test.ts': vitestProof('pass') });
+  const run = await trial(fixture, root, ['unit:declared'], direct, true);
+  assert.deepEqual(run.notReproduced, { proofs: ['unit:declared'], tip: fixture.baseTip, files: [] });
 });
 
 test(`${own} — pytest's JUnit report: proof unit:report counts test_unit_report and not test_unit_report_ready`, { timeout: 120_000 }, async () => {
@@ -150,43 +146,37 @@ test(`${own} — pytest's JUnit report: proof unit:report counts test_unit_repor
   assert.deepEqual(countJunitCases(junitCases(report), 'unit:other', 'pytest'), { executed: 0, failed: 0, skipped: 1 });
   // pytest itself is no dependency here: the trial's `python -m pytest` answers with that report.
   const root = await temporaryDirectory('proof-runner-pytest');
-  try {
-    const fixture = await repository(root, { 'tests/test_report.py': 'def test_unit_report(): pass\ndef test_unit_report_ready(): assert False\n', 'tests/test_other.py': 'def test_unit_other(): pass\n' });
-    const invoked: string[][] = [];
-    const run = await trial(fixture, root, ['unit:report'], async (command, args, options) => {
-      if (command !== 'python') return direct(command, args, options);
-      invoked.push(args);
-      await writeFile(args.find(arg => arg.startsWith('--junitxml='))!.slice(11), report);
-      return '';
-    });
-    assert.deepEqual(run.proofs['unit:report'], { executed: 1, failed: 0 });
-    assert.equal(invoked.length, 1);
-    assert.deepEqual([invoked[0]![0], invoked[0]![1], invoked[0]!.at(-1)], ['-m', 'pytest', 'tests/test_report.py'], 'only the file that names the proof runs');
-  } finally { await rm(root, { recursive: true, force: true }); }
+  const fixture = await repository(root, { 'tests/test_report.py': 'def test_unit_report(): pass\ndef test_unit_report_ready(): assert False\n', 'tests/test_other.py': 'def test_unit_other(): pass\n' });
+  const invoked: string[][] = [];
+  const run = await trial(fixture, root, ['unit:report'], async (command, args, options) => {
+    if (command !== 'python') return direct(command, args, options);
+    invoked.push(args);
+    await writeFile(args.find(arg => arg.startsWith('--junitxml='))!.slice(11), report);
+    return '';
+  });
+  assert.deepEqual(run.proofs['unit:report'], { executed: 1, failed: 0 });
+  assert.equal(invoked.length, 1);
+  assert.deepEqual([invoked[0]![0], invoked[0]![1], invoked[0]!.at(-1)], ['-m', 'pytest', 'tests/test_report.py'], 'only the file that names the proof runs');
 });
 
 test(`${own} — a repository whose checks print TAP gets identical counts and no second runner invocation, whatever else it declares`, { timeout: 120_000 }, async () => {
   const root = await temporaryDirectory('proof-runner-tap');
-  try {
-    const tap = "TAP version 13\nok 1 - unit:declared works\nnot ok 2 - unit:broken works\n";
-    const fixture = await repository(root, { 'package.json': vitestPackage('node tap.cjs'), 'tap.cjs': `console.log(${JSON.stringify(tap)});\n`, 'src/proof.test.ts': vitestProof('pass') });
-    const children: string[] = [];
-    const run = await trial(fixture, root, ['unit:declared', 'unit:broken'], (command, args, options) => { children.push(command); return direct(command, args, options); });
-    assert.deepEqual(run.proofs, { 'unit:declared': { executed: 1, failed: 0 }, 'unit:broken': { executed: 1, failed: 1 } });
-    assert.deepEqual(['unit:declared', 'unit:broken'].map(proof => countProofCases(tap, proof)), [{ executed: 1, failed: 0, skipped: 0 }, { executed: 1, failed: 1, skipped: 0 }]);
-    assert.ok(!children.includes('npx') && !children.includes('python'), children.join(' '));
-    assert.equal(children.filter(command => command === 'npm').length, 1, 'the check runs once');
-  } finally { await rm(root, { recursive: true, force: true }); }
+  const tap = "TAP version 13\nok 1 - unit:declared works\nnot ok 2 - unit:broken works\n";
+  const fixture = await repository(root, { 'package.json': vitestPackage('node tap.cjs'), 'tap.cjs': `console.log(${JSON.stringify(tap)});\n`, 'src/proof.test.ts': vitestProof('pass') });
+  const children: string[] = [];
+  const run = await trial(fixture, root, ['unit:declared', 'unit:broken'], (command, args, options) => { children.push(command); return direct(command, args, options); });
+  assert.deepEqual(run.proofs, { 'unit:declared': { executed: 1, failed: 0 }, 'unit:broken': { executed: 1, failed: 1 } });
+  assert.deepEqual(['unit:declared', 'unit:broken'].map(proof => countProofCases(tap, proof)), [{ executed: 1, failed: 0, skipped: 0 }, { executed: 1, failed: 1, skipped: 0 }]);
+  assert.ok(!children.includes('npx') && !children.includes('python'), children.join(' '));
+  assert.equal(children.filter(command => command === 'npm').length, 1, 'the check runs once');
 });
 
 test(`${own} — mainworks verify counts a vitest proof through the same function: a pass, a failure and a proof no test names`, { timeout: 120_000 }, async () => {
   const root = await temporaryDirectory('proof-runner-verify');
-  try {
-    const { checkout, write } = await repository(root, { 'package.json': vitestPackage(), 'src/proof.test.ts': vitestProof('pass') });
-    const passing = await runProof(checkout, 'unit:declared', ['src/proof.test.ts']);
-    assert.deepEqual(passing, { result: 'pass', executed: 1, failed: 0, skipped: 0, files: ['src/proof.test.ts'] });
-    assert.deepEqual(await runProof(checkout, 'unit:absent', []), { result: 'fail', executed: 0, failed: 0, skipped: 0, files: [], abnormal: 'no test file names it' });
-    await write('src/proof.test.ts', vitestProof('fail'));
-    assert.deepEqual(await runProof(checkout, 'unit:declared', ['src/proof.test.ts']), { result: 'fail', executed: 1, failed: 1, skipped: 0, files: ['src/proof.test.ts'] });
-  } finally { await rm(root, { recursive: true, force: true }); }
+  const { checkout, write } = await repository(root, { 'package.json': vitestPackage(), 'src/proof.test.ts': vitestProof('pass') });
+  const passing = await runProof(checkout, 'unit:declared', ['src/proof.test.ts']);
+  assert.deepEqual(passing, { result: 'pass', executed: 1, failed: 0, skipped: 0, files: ['src/proof.test.ts'] });
+  assert.deepEqual(await runProof(checkout, 'unit:absent', []), { result: 'fail', executed: 0, failed: 0, skipped: 0, files: [], abnormal: 'no test file names it' });
+  await write('src/proof.test.ts', vitestProof('fail'));
+  assert.deepEqual(await runProof(checkout, 'unit:declared', ['src/proof.test.ts']), { result: 'fail', executed: 1, failed: 1, skipped: 0, files: ['src/proof.test.ts'] });
 });

@@ -47,62 +47,56 @@ const launchedText = async (file: string) => {
 
 test('unit:loop-restart-execstart — a unit whose effective ExecStart names another CLI or a non-node executable is not restarted; the mismatch is reported and the detached restart taken', async () => {
   const { root, home, launched, cliPath, config, host } = await install();
-  try {
-    // A known-good pin (GY-1529) that was never promoted is not this install's CLI: a unit running it is passed over too.
-    const pinned = knownGoodCli(join(home, 'install'));
-    const cases = [
-      { path: '/usr/bin/node', argv: `/usr/bin/node ${pinned} master run`, reason: new RegExp(`runs the CLI ${pinned}, not this install's ${cliPath};`) },
-      { path: '/usr/bin/node', argv: `/usr/bin/node ${join(home, 'other-cli.mjs')} master run`, reason: new RegExp(`runs the CLI ${join(home, 'other-cli.mjs')}, not this install's ${cliPath}`) },
-      { path: '/usr/bin/bun', argv: `/usr/bin/bun ${cliPath} master run`, reason: /executable \/usr\/bin\/bun is not node/ },
-      { path: '/usr/bin/python3', argv: `/usr/bin/node ${cliPath} master run`, reason: /executable \/usr\/bin\/python3 is not node/ },
-      { path: '/bin/echo', argv: '/bin/echo master run', reason: /runs \/bin\/echo master run, not exactly NODE CLI master run/ },
-    ];
-    for (const { path, argv, reason } of cases) {
-      const manager = systemd(root, path, argv, { mainPid: 4242, next: 5151 });
-      assert.equal(await supervisingUnit(root, config, { systemctl: manager.systemctl, host, platform: 'linux' }), null, argv);
-      const restarted = await restartMasterLoop(root, config, null, { systemctl: manager.systemctl, host, platform: 'linux' });
-      assert.equal(restarted.supervisor, null, argv);
-      assert.ok(!manager.calls.some(args => args[0] === 'restart'), `no systemctl restart of ${argv}`);
-      assert.match(restarted.mismatch ?? '', new RegExp(`^${unit} was not restarted: `), argv);
-      assert.match(restarted.mismatch ?? '', reason, argv);
-      assert.match(restarted.mismatch ?? '', /restarted detached instead$/, argv);
-      assert.ok(restarted.log, 'the detached restart logs beside the config');
-      assert.equal(await launchedText(launched), 'master run', `${argv}: the documented fallback starts this install's master run detached`);
-      await rm(launched);
-    }
-  } finally { await rm(root, { recursive: true, force: true }); await rm(home, { recursive: true, force: true }); }
+  // A known-good pin (GY-1529) that was never promoted is not this install's CLI: a unit running it is passed over too.
+  const pinned = knownGoodCli(join(home, 'install'));
+  const cases = [
+    { path: '/usr/bin/node', argv: `/usr/bin/node ${pinned} master run`, reason: new RegExp(`runs the CLI ${pinned}, not this install's ${cliPath};`) },
+    { path: '/usr/bin/node', argv: `/usr/bin/node ${join(home, 'other-cli.mjs')} master run`, reason: new RegExp(`runs the CLI ${join(home, 'other-cli.mjs')}, not this install's ${cliPath}`) },
+    { path: '/usr/bin/bun', argv: `/usr/bin/bun ${cliPath} master run`, reason: /executable \/usr\/bin\/bun is not node/ },
+    { path: '/usr/bin/python3', argv: `/usr/bin/node ${cliPath} master run`, reason: /executable \/usr\/bin\/python3 is not node/ },
+    { path: '/bin/echo', argv: '/bin/echo master run', reason: /runs \/bin\/echo master run, not exactly NODE CLI master run/ },
+  ];
+  for (const { path, argv, reason } of cases) {
+    const manager = systemd(root, path, argv, { mainPid: 4242, next: 5151 });
+    assert.equal(await supervisingUnit(root, config, { systemctl: manager.systemctl, host, platform: 'linux' }), null, argv);
+    const restarted = await restartMasterLoop(root, config, null, { systemctl: manager.systemctl, host, platform: 'linux' });
+    assert.equal(restarted.supervisor, null, argv);
+    assert.ok(!manager.calls.some(args => args[0] === 'restart'), `no systemctl restart of ${argv}`);
+    assert.match(restarted.mismatch ?? '', new RegExp(`^${unit} was not restarted: `), argv);
+    assert.match(restarted.mismatch ?? '', reason, argv);
+    assert.match(restarted.mismatch ?? '', /restarted detached instead$/, argv);
+    assert.ok(restarted.log, 'the detached restart logs beside the config');
+    assert.equal(await launchedText(launched), 'master run', `${argv}: the documented fallback starts this install's master run detached`);
+    await rm(launched);
+  }
 });
 
 test('unit:loop-restart-execstart — a unit whose effective ExecStart is node running this install\'s CLI with master run restarts through systemd and reports its new MainPID', async () => {
-  const { root, home, launched, cliPath, config, host } = await install();
-  try {
-    for (const node of ['/usr/bin/node', '/home/operator/.nvm/versions/node/v22.4.0/bin/node']) {
-      const manager = systemd(root, node, `${node} ${cliPath} master run`, { mainPid: 4242, next: 5151 });
-      assert.deepEqual(await supervisingUnit(root, config, { systemctl: manager.systemctl, host, platform: 'linux' }), { unit, mainPid: 4242 });
-      const restarted = await restartMasterLoop(root, config, null, { systemctl: manager.systemctl, host, platform: 'linux' });
-      assert.deepEqual({ supervisor: restarted.supervisor, stopped: restarted.stopped, started: restarted.started, log: restarted.log, mismatch: restarted.mismatch }, { supervisor: unit, stopped: 4242, started: 5151, log: null, mismatch: null });
-      assert.ok(manager.calls.some(args => args.join(' ') === `restart ${unit}`), 'systemctl --user restart of the unit');
-    }
-    await new Promise(done => setTimeout(done, 300));
-    assert.equal(existsSync(launched), false, 'no detached master run beside a matching unit');
-  } finally { await rm(root, { recursive: true, force: true }); await rm(home, { recursive: true, force: true }); }
+  const { root, launched, cliPath, config, host } = await install();
+  for (const node of ['/usr/bin/node', '/home/operator/.nvm/versions/node/v22.4.0/bin/node']) {
+    const manager = systemd(root, node, `${node} ${cliPath} master run`, { mainPid: 4242, next: 5151 });
+    assert.deepEqual(await supervisingUnit(root, config, { systemctl: manager.systemctl, host, platform: 'linux' }), { unit, mainPid: 4242 });
+    const restarted = await restartMasterLoop(root, config, null, { systemctl: manager.systemctl, host, platform: 'linux' });
+    assert.deepEqual({ supervisor: restarted.supervisor, stopped: restarted.stopped, started: restarted.started, log: restarted.log, mismatch: restarted.mismatch }, { supervisor: unit, stopped: 4242, started: 5151, log: null, mismatch: null });
+    assert.ok(manager.calls.some(args => args.join(' ') === `restart ${unit}`), 'systemctl --user restart of the unit');
+  }
+  await new Promise(done => setTimeout(done, 300));
+  assert.equal(existsSync(launched), false, 'no detached master run beside a matching unit');
 });
 
 test('unit:loop-restart-execstart — once a known-good pin is promoted, a unit whose effective ExecStart is node running that pin (as master init writes it) restarts through systemd and reports its new MainPID', async () => {
   const { root, home, launched, installDir, config, host } = await install();
-  try {
-    const pinned = knownGoodCli(installDir);
-    await mkdir(join(installDir, 'coordinator'), { recursive: true });
-    await writeFile(join(installDir, 'coordinator', 'state.json'), JSON.stringify({ sha: 'a'.repeat(40), pinnedAt: '2026-10-09T00:00:00.000Z', previous: null }));
-    const manager = systemd(root, '/usr/bin/node', `/usr/bin/node ${pinned} master run`, { mainPid: 4242, next: 5151 });
-    assert.deepEqual(await supervisingUnit(root, config, { systemctl: manager.systemctl, host, platform: 'linux' }), { unit, mainPid: 4242 });
-    const restarted = await restartMasterLoop(root, config, null, { systemctl: manager.systemctl, host, platform: 'linux' });
-    assert.deepEqual({ supervisor: restarted.supervisor, stopped: restarted.stopped, started: restarted.started, log: restarted.log, mismatch: restarted.mismatch }, { supervisor: unit, stopped: 4242, started: 5151, log: null, mismatch: null });
-    assert.ok(manager.calls.some(args => args.join(' ') === `restart ${unit}`), 'systemctl --user restart of the pinned unit');
-    // Another CLI is still passed over while the pin stands.
-    const other = systemd(root, '/usr/bin/node', `/usr/bin/node ${join(home, 'other-cli.mjs')} master run`, { mainPid: 4242, next: 5151 });
-    assert.equal(await supervisingUnit(root, config, { systemctl: other.systemctl, host, platform: 'linux' }), null);
-    await new Promise(done => setTimeout(done, 300));
-    assert.equal(existsSync(launched), false, 'no detached master run beside the pinned unit');
-  } finally { await rm(root, { recursive: true, force: true }); await rm(home, { recursive: true, force: true }); }
+  const pinned = knownGoodCli(installDir);
+  await mkdir(join(installDir, 'coordinator'), { recursive: true });
+  await writeFile(join(installDir, 'coordinator', 'state.json'), JSON.stringify({ sha: 'a'.repeat(40), pinnedAt: '2026-10-09T00:00:00.000Z', previous: null }));
+  const manager = systemd(root, '/usr/bin/node', `/usr/bin/node ${pinned} master run`, { mainPid: 4242, next: 5151 });
+  assert.deepEqual(await supervisingUnit(root, config, { systemctl: manager.systemctl, host, platform: 'linux' }), { unit, mainPid: 4242 });
+  const restarted = await restartMasterLoop(root, config, null, { systemctl: manager.systemctl, host, platform: 'linux' });
+  assert.deepEqual({ supervisor: restarted.supervisor, stopped: restarted.stopped, started: restarted.started, log: restarted.log, mismatch: restarted.mismatch }, { supervisor: unit, stopped: 4242, started: 5151, log: null, mismatch: null });
+  assert.ok(manager.calls.some(args => args.join(' ') === `restart ${unit}`), 'systemctl --user restart of the pinned unit');
+  // Another CLI is still passed over while the pin stands.
+  const other = systemd(root, '/usr/bin/node', `/usr/bin/node ${join(home, 'other-cli.mjs')} master run`, { mainPid: 4242, next: 5151 });
+  assert.equal(await supervisingUnit(root, config, { systemctl: other.systemctl, host, platform: 'linux' }), null);
+  await new Promise(done => setTimeout(done, 300));
+  assert.equal(existsSync(launched), false, 'no detached master run beside the pinned unit');
 });
