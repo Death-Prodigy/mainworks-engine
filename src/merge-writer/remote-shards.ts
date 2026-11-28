@@ -12,7 +12,7 @@ import { availableParallelism, homedir, hostname, tmpdir } from 'node:os';
 import type { ChildRun } from '../child-runner.js';
 import { shellQuote } from '../shell-quote.js';
 import { allowedCpus } from '../reserved-cpus.js';
-import { probeShimVerbs, supportsCheckImages, supportsRunShardNonce, supportsWarmImageV2 } from '../host-shim.js';
+import { probeShimVerbs, supportsCheckImages, supportsNetworkedE2e, supportsRunShardNonce, supportsWarmImageV2 } from '../host-shim.js';
 import { hostAddCommand, hostKnownHostsFile, hostLoginTarget, probeHost, readHosts, sshTarget, type HostReading as HostProbe, type HostShareProbe } from '../hosts.js';
 import { generateTrialVerdictNonce, harnessModules, parseTrialVerdict, trialImage, trialVerdictMissingNonce } from './trial-container.js';
 import { fileURLToPath } from 'node:url';
@@ -154,7 +154,7 @@ export async function readShardHosts(targets: readonly string[], run: ChildRun, 
     // This machine always takes shards: an unreadable reading here means only that its Docker or sensors did not answer.
     if (!probe.ok) return { name, cores: target ? 0 : cores, busy: 0, steal: 0, celsius: null, limit: trialHotCelsius, away: target !== null, ...(target ? { reason: probe.reason } : {}) };
     const verbs = target ? probeShimVerbs(probe) : undefined;
-    return { name, cores: probe.cores ?? cores, busy: probe.load ?? 0, steal: probe.stat?.total ? probe.stat.steal / probe.stat.total : 0, celsius: probe.celsius, limit: trialHotCelsius, away: false, ...(target && probe.compose ? { compose: true } : {}), ...(target && probe.sandbox ? { sandbox: true } : {}), ...(verbs && (!supportsWarmImageV2(verbs) || !supportsCheckImages(verbs) || !supportsRunShardNonce(verbs)) ? { verbs } : {}), ...(target && probe.share ? { share: probe.share } : {}) };
+    return { name, cores: probe.cores ?? cores, busy: probe.load ?? 0, steal: probe.stat?.total ? probe.stat.steal / probe.stat.total : 0, celsius: probe.celsius, limit: trialHotCelsius, away: false, ...(target && probe.compose ? { compose: true } : {}), ...(target && probe.sandbox ? { sandbox: true } : {}), ...(verbs && (!supportsWarmImageV2(verbs) || !supportsCheckImages(verbs) || !supportsRunShardNonce(verbs) || !supportsNetworkedE2e(verbs)) ? { verbs } : {}), ...(target && probe.share ? { share: probe.share } : {}) };
   })); } finally { if (!transport) await ssh.close(); }
 }
 
@@ -624,7 +624,7 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
     ready(target: string) { if (!ready.has(target)) ready.set(target, prepare(target)); return ready.get(target)!; },
     shim,
     /** Run one shard on `target` through the shim: its files, `argv(list, records)` run by the trial launcher there with `cpus` CPUs, the output and records brought back. */
-    async run(target: string, index: number, files: readonly string[], argv: (list: string, records: string) => string[], cpus: number): Promise<RemoteShardEnd> {
+    async run(target: string, index: number, files: readonly string[], argv: (list: string, records: string) => string[], cpus: number, verb: 'run-shard' | 'run-e2e' = 'run-shard'): Promise<RemoteShardEnd> {
       if (!ready.has(target)) ready.set(target, prepare(target));
       const run = await ready.get(target)!, shard = index + 1;
       // GY-3928: only helpers advertising run-shard:3 accept a per-run nonce and emit a nonce-authenticated verdict; older helpers (run-shard:2) use the previous form with fetch-records.
@@ -633,7 +633,7 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
         ? { files, argv: argv('{list}', '{records}'), cpus, deadline: input.deadline, nonce }
         : { files, argv: argv('{list}', '{records}'), cpus, deadline: input.deadline });
       let end: Omit<RemoteShardEnd, 'records'>;
-      try { end = { ok: true, out: String(await transport.session(target, words => input.run('sh', ['-c', `printf '%s' ${shellQuote(request)} | ${['ssh', ...words, `run-shard ${run} ${shard}`].map(shellQuote).join(' ')}`], { timeoutMs: remaining(), ...(input.signal ? { signal: input.signal } : {}) }))), status: 0 }; }
+      try { end = { ok: true, out: String(await transport.session(target, words => input.run('sh', ['-c', `printf '%s' ${shellQuote(request)} | ${['ssh', ...words, `${verb} ${run} ${shard}`].map(shellQuote).join(' ')}`], { timeoutMs: remaining(), ...(input.signal ? { signal: input.signal } : {}) }))), status: 0 }; }
       catch (error) {
         const failed = error as { status?: number | null; stdout?: unknown; stderr?: unknown; timedOut?: boolean };
         if (failed.timedOut) throw error;
@@ -814,14 +814,12 @@ export function remoteShardSummary(runs: readonly RemoteShardRun[], probes?: rea
 }
 
 /** GY-3476, GY-3517: one attention line for each host the latest probe reads away because its shim lacks a verb trials use, or (GY-3744) reads ready on an older helper, or (GY-4150) still runs the old per-install slot pool, or (GY-3891) was migrated without sudo; it clears with the probe. */
-export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 'away' | 'update' | 'updateError' | 'older' | 'perInstallPool' | 'migrated' | 'login'>[]) => probes.flatMap(probe =>
+export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 'away' | 'update' | 'updateError' | 'older' | 'perInstallPool' | 'e2eLocal' | 'migrated' | 'login'>[]) => probes.flatMap(probe =>
   probe.away && probe.update ? [{ subject: `host ${probe.host}`, text: `${probe.host} takes no trial shards: its graphyard-host-shim is older than this release`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
   // GY-3896: a failed update never takes a ready host out; one line names it and the reason.
   : !probe.away && probe.updateError ? [{ subject: `host ${probe.host}`, text: `${probe.host} keeps taking shards${probe.perInstallPool ? ' with the old per-install trial-slots pool' : ''} but did not take this release's helper: ${probe.updateError}`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
-  // GY-4150: a ready host whose helper predates run-shard:4 still counts trial slots per install instead of machine-wide; one line says so.
-  : !probe.away && probe.perInstallPool ? [{ subject: `host ${probe.host}`, text: `${probe.host} runs an older helper (per-install trial-slots pool): run ${hostAddCommand(probe.host, probe.login)} to update it`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
-  // GY-3744: a ready host on another release's helper keeps taking shards; one line says how to update it.
-  : !probe.away && probe.older ? [{ subject: `host ${probe.host}`, text: `${probe.host} runs an older helper: run ${hostAddCommand(probe.host, probe.login)} to update it`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
+  // GY-3744: a ready host on another release's helper keeps taking shards; one line says how to update it. GY-4150: note per-install trial-slots pool; GY-4140: note when e2e cases run here.
+  : !probe.away && (probe.older || probe.perInstallPool || probe.e2eLocal) ? [{ subject: `host ${probe.host}`, text: `${probe.host} runs an older helper${probe.perInstallPool ? ' (per-install trial-slots pool)' : ''}${probe.e2eLocal ? ', so its e2e cases run on this machine' : ''}: run ${hostAddCommand(probe.host, probe.login)} to update it`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
   // GY-3891: a host migrated without sudo stays ready; one low-priority line says how to replace the root-installed helper when convenient.
   : !probe.away && probe.migrated ? [{ subject: `host ${probe.host}`, text: `${probe.host}: updated without sudo; run mainworks host add ${hostLoginTarget(probe.host, probe.login)} when convenient to replace the installed helper`, next: `Run mainworks host add ${hostLoginTarget(probe.host, probe.login)} when convenient to replace the installed helper` }] : []);
 
@@ -909,10 +907,11 @@ export async function catalogHosts(input: { root: string; commit: string; baseTi
     warm: version => catalogImage({ root: input.root, commit: input.commit, baseTip: input.baseTip, image, run: input.run, deadline: input.deadline, version }) });
   return {
     readings,
-    hosts: readings.filter(underHeatLimit),
+    // GY-4140: e2e cases go only to a helper that runs them on the bridge network, as a local trial does; the rest stay here.
+    hosts: readings.filter(reading => underHeatLimit(reading) && supportsNetworkedE2e(reading.verbs)),
     run: async (host: string, index: number, cases: readonly string[]): Promise<TrialE2eCase[]> => {
       const files = cases.map(proof => `e2e/cases/${proof.slice(4)}.json`), reading = readings.find(entry => entry.name === host);
-      const ended = await session.run(host, index, files, (list, records) => ['sh', '-c', `exec node --import "${catalogHarness}/node_modules/tsx/dist/loader.mjs" "${catalogHarness}/scripts/e2e-shard.mjs" "$@"`, 'sh', list, records, String(Math.max(1_000, input.deadline - Date.now())), ...(input.screenshots ? ['screenshots'] : [])], Math.max(1, Math.floor(reading?.cores ?? 1)));
+      const ended = await session.run(host, index, files, (list, records) => ['sh', '-c', `exec node --import "${catalogHarness}/node_modules/tsx/dist/loader.mjs" "${catalogHarness}/scripts/e2e-shard.mjs" "$@"`, 'sh', list, records, String(Math.max(1_000, input.deadline - Date.now())), ...(input.screenshots ? ['screenshots'] : [])], Math.max(1, Math.floor(reading?.cores ?? 1)), 'run-e2e');
       if (ended.verdictError) return cases.map(proof => ({ proof, case: proof.slice(4), executed: 0, failed: 1, failingStep: ended.verdictError! }));
       return ended.records.split('\n').filter(line => line.trim()).map(line => JSON.parse(line) as TrialE2eCase);
     },

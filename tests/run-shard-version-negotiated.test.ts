@@ -28,7 +28,7 @@ const olderShim = (root: string) => fixtureShim(hostShimScript, root)
   .replace("<= set(request) <= {'files', 'argv', 'cpus', 'deadline', 'nonce'}", "== set(request)");
 /** A helper that refuses every run-shard call. */
 const refusingShim = (root: string) => fixtureShim(hostShimScript, root)
-  .replace("if verb == 'run-shard':\n", "if verb == 'run-shard':\n            refuse()\n");
+  .replace("if verb in ('run-shard', 'run-e2e'):\n", "if verb == 'run-shard':\n            refuse()\n        if verb in ('run-shard', 'run-e2e'):\n");
 
 let hosts: ShardHostsFixture, repository: { root: string; sha: string }, executionsLog: string;
 const commands: string[] = [];
