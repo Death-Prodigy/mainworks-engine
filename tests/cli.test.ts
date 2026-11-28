@@ -32,12 +32,10 @@ test('HTTP 408 and 429 remain ambiguous while known coordination refusals are de
 
 test('master-only commands ignore an unrelated unavailable worker token file', async () => {
   const cwd = await temporaryDirectory('master-lazy-token');
-  try {
-    await exec('git', ['init', '-q'], { cwd });
-    await mkdir(join(cwd, '.graphyard')); await writeFile(join(cwd, '.graphyard/connection.json'), '{broken', { mode: 0o644 });
-    const result = await exec(process.execPath, [launcher, 'master', 'guide'], { cwd, env: { ...process.env, GRAPHYARD_TOKEN_FILE: join(cwd, 'removed-worker.token'), GRAPHYARD_HOST_ID: '   ' } });
-    assert.match(result.stdout, /Lead-agent operating mode/);
-  } finally { await rm(cwd, { recursive: true, force: true }); }
+  await exec('git', ['init', '-q'], { cwd });
+  await mkdir(join(cwd, '.graphyard')); await writeFile(join(cwd, '.graphyard/connection.json'), '{broken', { mode: 0o644 });
+  const result = await exec(process.execPath, [launcher, 'master', 'guide'], { cwd, env: { ...process.env, GRAPHYARD_TOKEN_FILE: join(cwd, 'removed-worker.token'), GRAPHYARD_HOST_ID: '   ' } });
+  assert.match(result.stdout, /Lead-agent operating mode/);
 });
 
 test('unit:cli — retired commands are absent from help; github-setup is gone: the CLI registers no GitHub App command, and its help names none (GY-2010)', async () => {
@@ -55,7 +53,7 @@ test('installed CLI resolves its runtime from another repository and includes su
     assert.match((await exec(process.execPath, [launcher, '--help'], { cwd })).stdout, /Mainworks 0.1/);
     const { stdout } = await exec(process.execPath, [launcher, 'next'], { cwd, env: { ...process.env, GRAPHYARD_TOKEN: 'test-only', GRAPHYARD_URL: url } });
     assert.deepEqual(JSON.parse(stdout).map((w:any)=>w.id), ['rework','expired','unrelated']);
-  } finally { await close(); await rm(cwd, { recursive: true, force: true }); }
+  } finally { await close(); }
 });
 
 test('CLI preserves admin ready and sends the current revision and audit reason for scoped mutations', async () => {
@@ -78,7 +76,7 @@ test('CLI preserves admin ready and sends the current revision and audit reason 
       { url: '/api/work/task-id/ready', body: { expectedRevision: 12, reason: 'Requirements approved' } },
       { url: '/api/work/task-id/unblock', body: { expectedRevision: 12, reason: 'Dependency resolved' } },
     ]);
-  } finally { await close(); await rm(cwd, { recursive: true, force: true }); }
+  } finally { await close(); }
 });
 
 test('watch refuses the wrong workspace and uses a fresh heartbeat key despite command retry configuration', async () => {
@@ -102,7 +100,7 @@ test('watch refuses the wrong workspace and uses a fresh heartbeat key despite c
     // The agent exited while its lease was live, so the heartbeat is followed by the release (GY-1506).
     assert.deepEqual(posts, ['/api/work/task/heartbeat', '/api/work/GY-1/release']);
     assert.ok(keys.every(key => key !== 'replayed-command')); assert.notEqual(keys[0], keys[1]);
-  } finally { await close(); await rm(cwd, { recursive: true, force: true }); }
+  } finally { await close(); }
 });
 
 test('implementation subprocesses do not inherit Mainworks server credentials', async t => {
@@ -161,26 +159,22 @@ test('supervisor kills surviving descendants even after their group leader exits
   const cwd = await temporaryDirectory('descendants'), output = join(cwd, 'ticks');
   const descendant = `const fs=require('node:fs'); process.on('SIGTERM',()=>{}); fs.appendFileSync(${JSON.stringify(output)},'.'); process.send('ready'); setInterval(()=>fs.appendFileSync(${JSON.stringify(output)},'.'),10)`;
   const leader = `const c=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendant)}],{stdio:['ignore','ignore','ignore','ipc']}); c.on('message',()=>process.exit(0))`;
-  try {
-    assert.equal(await supervise(process.execPath, ['-e', leader], 1, async () => renewal(), { intervalMs: 100, graceMs: 75 }), 0);
-    await delay(50); const stopped = await readFile(output, 'utf8'); await delay(75);
-    assert.equal(await readFile(output, 'utf8'), stopped);
-  } finally { await rm(cwd, { recursive: true, force: true }); }
+  assert.equal(await supervise(process.execPath, ['-e', leader], 1, async () => renewal(), { intervalMs: 100, graceMs: 75 }), 0);
+  await delay(50); const stopped = await readFile(output, 'utf8'); await delay(75);
+  assert.equal(await readFile(output, 'utf8'), stopped);
 });
 
 test('foreground Herdr containment kills a descendant forked after SIGTERM and reparented', { skip: !hasSystemdUserScope }, async () => {
   const cwd = await temporaryDirectory('foreground-descendants'), output = join(cwd, 'ticks');
   const descendant = `const fs=require('node:fs'); process.on('SIGTERM',()=>{}); fs.appendFileSync(${JSON.stringify(output)},'.'); setInterval(()=>fs.appendFileSync(${JSON.stringify(output)},'.'),10)`;
   const leader = `process.on('SIGTERM',()=>{require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendant)}],{stdio:'ignore'});process.exit(0)});setInterval(()=>{},20)`;
-  try {
-    let renewals = 0;
-    // The descendant is forked by the leader's SIGTERM handler and must finish its own node
-    // boot before writing its first tick; a tight grace can SIGKILL it first and would only
-    // prove the kill, not the ticks stopping. Give it ample time to demonstrably tick.
-    assert.equal(await supervise(process.execPath, ['-e', leader], 1, async () => ++renewals === 1 ? renewal(150) : new Promise(() => {}), { detached: false, intervalMs: 25, graceMs: 500 }), 1);
-    await delay(50); const stopped = await readFile(output, 'utf8'); await delay(75);
-    assert.equal(await readFile(output, 'utf8'), stopped);
-  } finally { await rm(cwd, { recursive: true, force: true }); }
+  let renewals = 0;
+  // The descendant is forked by the leader's SIGTERM handler and must finish its own node
+  // boot before writing its first tick; a tight grace can SIGKILL it first and would only
+  // prove the kill, not the ticks stopping. Give it ample time to demonstrably tick.
+  assert.equal(await supervise(process.execPath, ['-e', leader], 1, async () => ++renewals === 1 ? renewal(150) : new Promise(() => {}), { detached: false, intervalMs: 25, graceMs: 500 }), 1);
+  await delay(50); const stopped = await readFile(output, 'utf8'); await delay(75);
+  assert.equal(await readFile(output, 'utf8'), stopped);
 });
 
 test('foreground fallback does not signal a reused descendant PID', () => {
@@ -263,17 +257,15 @@ test('unloaded-scope fallback cannot signal a replacement for an uncached exited
 
 test('macOS foreground Herdr supervision refuses before launch without durable containment', async () => {
   const cwd = await temporaryDirectory('darwin-refusal'), marker = join(cwd, 'launched');
-  try {
-    await assert.rejects(supervise(process.execPath, ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)},'yes')`], 1, async () => renewal(), { detached: false, platform: 'darwin' }), /not supported on darwin/);
-    await assert.rejects(stat(marker), { code: 'ENOENT' });
-  } finally { await rm(cwd, { recursive: true, force: true }); }
+  await assert.rejects(supervise(process.execPath, ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)},'yes')`], 1, async () => renewal(), { detached: false, platform: 'darwin' }), /not supported on darwin/);
+  await assert.rejects(stat(marker), { code: 'ENOENT' });
 });
 
  test('handoff pairs ownership with its work observation rather than a later status clock', async () => {
   const cwd=await temporaryDirectory('handoff');const requests:string[]=[];
   const { url, close } = await listen((req,res)=>{requests.push(req.url!);res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/api/status'?{actor:{id:'worker-a',role:'worker'},now:'2026-01-01T00:02:00Z'}:{now:'2026-01-01T00:00:00Z',work:[{id:'task',key:'GY-1',lease:{owner:'worker-a',epoch:7,expiresAt:'2026-01-01T00:01:00Z'},workspaces:[{epoch:7,host:'machine-a',path:cwd}]}]}))});
   try{const result=await exec(process.execPath,[launcher,'handoff','GY-1'],{cwd,env:{...process.env,GRAPHYARD_TOKEN:'fixture',GRAPHYARD_HOST_ID:'machine-a',GRAPHYARD_URL:url}});assert.match(JSON.parse(result.stdout).commands.join(' '),/watch/);assert.deepEqual(requests.sort(),['/api/status','/api/work-snapshot','/healthz']);/* GY-1960: the invocation first reads the release /healthz serves; the stub names none, so it proceeds */}
-  finally{await close();await rm(cwd,{recursive:true,force:true});}
+  finally{await close();}
  });
 
  test('worktree verifies the checkout before reserving a workspace or creating a branch', async () => {
@@ -295,7 +287,7 @@ test('macOS foreground Herdr supervision refuses before launch without durable c
     const created=await exec(process.execPath,[launcher,'worktree','GY-1','1'],{cwd,env});
     assert.equal(JSON.parse(created.stdout).path,join(cwd,'.graphyard/worktrees/GY-1-1'),'worktree stdout remains machine-readable JSON');
     assert.equal(reservations,1);assert.ok((await stat(join(cwd,'.graphyard/worktrees/GY-1-1'))).isDirectory());
-  } finally {await close();await rm(cwd,{recursive:true,force:true});}
+  } finally {await close();}
  });
 
 test('rework worktree reopens the exact observed PR branch while preserving its prior checkout', async () => {
@@ -320,7 +312,7 @@ test('rework worktree reopens the exact observed PR branch while preserving its 
     assert.equal((await exec('git',['rev-parse','HEAD'],{cwd})).stdout.trim(),priorHead,'prior checkout stays at its historical commit');
     await assert.rejects(exec('git',['symbolic-ref','--short','HEAD'],{cwd}));
     assert.equal((await readFile(join(cwd,'feature.txt'),'utf8')).trim(),'submitted implementation','prior worktree remains intact');
-  } finally {await close();await rm(cwd,{recursive:true,force:true});}
+  } finally {await close();}
 });
 
  test('handoff uses the active CLI or explicit override instead of a stale saved launcher', async () => {
@@ -335,7 +327,7 @@ test('rework worktree reopens the exact observed PR branch while preserving its 
     const override=join(cwd,'active.mjs');await writeFile(override,'// fixture launcher');
     assert.ok((await commands({...env,GRAPHYARD_CLI:override})).includes(override));
     for(const invalid of ['',join(cwd,'missing.mjs')])await assert.rejects(commands({...env,GRAPHYARD_CLI:invalid}),/launcher/);
-  } finally {await close();await rm(cwd,{recursive:true,force:true});}
+  } finally {await close();}
  });
 
 test('master run executes the durable loop as a supervised process and master status reports its cycle', async () => {
@@ -387,7 +379,7 @@ test('master run executes the durable loop as a supervised process and master st
     skewed = true;
     await assert.rejects(exec(process.execPath, [launcher, 'master', 'run', '--once'], { cwd: root, env }), new RegExp(`server runs an unknown commit, CLI expects [0-9a-f]{40}: deploy main first \\(server merge protocol ${MERGE_PROTOCOL - 1}, CLI merge protocol ${MERGE_PROTOCOL}`));
     await assert.rejects(exec(process.execPath, [launcher, 'master', 'merge'], { cwd: root, env }), /There is no lead merge/);
-  } finally { await close(); await rm(root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); } });
+  } finally { await close(); } });
 
 test('sync merges origin/BASE without rebasing and judges only the merge: in-scope, new and outside files all pass, and a real conflict stops the merge', async () => {
   const cwd = await temporaryDirectory('sync');
@@ -433,7 +425,7 @@ test('sync merges origin/BASE without rebasing and judges only the merge: in-sco
     await git(clone, 'merge', '--abort');
     await git(clone, 'checkout', '-q', '-b', 'graphyard/gy-9-1');
     await assert.rejects(sync(), /not one/);
-  } finally { await close(); await rm(cwd, { recursive: true, force: true }); }
+  } finally { await close(); }
 });
 
 test(`unit:cli — sync runs from a directory inside the registered workspace (a subdirectory of the checkout) and heartbeats that checkout's own epoch, never a sibling attempt sharing the branch (GY-3355)`, async () => {
@@ -469,5 +461,5 @@ test(`unit:cli — sync runs from a directory inside the registered workspace (a
     // Outside every registered workspace — even on the shared branch — sync refuses rather than merge.
     await exec('git', ['clone', '-q', '--branch', 'graphyard/gy-4-1', live, join(cwd, 'elsewhere')]);
     await assert.rejects(exec(process.execPath, [launcher, 'sync', 'GY-4'], { cwd: join(cwd, 'elsewhere'), env }), /is not one/);
-  } finally { await close(); await rm(cwd, { recursive: true, force: true }); }
+  } finally { await close(); }
 });

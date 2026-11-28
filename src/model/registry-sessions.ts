@@ -1,8 +1,8 @@
 import { PRODUCT_NAME } from './product.js';
 import type { Work } from './work.js';
-import { fleetRoles, rolePolicy, roleRuntimeRefusal } from './registry.js';
+import { fleetRoles, remoteRuntimeKinds, rolePolicy, roleRuntimeRefusal } from './registry.js';
 import { allowanceHold, exhaustionEvidence, foldObservation, utcClock } from './account-quota.js';
-import type { AccountSmoke, AgentRegistry, FleetAccount, FleetModel, FleetRefusal, FleetRoleName, FleetRuntime, FleetSession, ObservedQuota, RolePolicy, RunOutcome, SelectionRequest, SessionSkip } from './registry.js';
+import type { AccountSmoke, AgentRegistry, FleetAccount, FleetModel, FleetRefusal, FleetRoleName, FleetRuntime, FleetSession, LoginHome, ObservedQuota, RolePolicy, RunOutcome, SelectionRequest, SessionSkip } from './registry.js';
 import { accountProvider, busyDifferentProvider, sameProviderFallback, sharedProviderSkip, type ReviewDiversity } from './review-diversity.js';
 import { workerOrder, planSpreadOrder, fleetOrder, roleUnsupported } from './worker-preference.js';
 import { deriveAccountPlan, groupAccountsByPlan, type FleetPlanView } from './provider-usage.js';
@@ -126,7 +126,10 @@ export function accountIneligibility(registry: AgentRegistry, account: FleetAcco
   if (!account.enabled) return `${account.name} is disabled`;
   if (!registry.runtimes.some(runtime => runtime.name === account.runtime)) return `${account.name} runs ${account.runtime}, which is not a registered runtime`;
   if (!registry.models.some(model => model.name === account.model)) return `${account.name} runs ${account.model}, which is not a registered model`;
-  if (host && account.credential.host !== host) return `${account.name} is placed on ${account.credential.host}; this executor is ${host}`;
+  const onLoginHome = !!registry.loginHome && account.credential.host === registry.loginHome.host;
+  if (onLoginHome && registry.loginHome!.reachable === false && (!host || host !== registry.loginHome!.host))
+    return `${account.name}: login home unreachable (${registry.loginHome!.host})`;
+  if (host && account.credential.host !== host && !onLoginHome) return `${account.name} is placed on ${account.credential.host}; this executor is ${host}`;
   if (account.quota.loggedIn === false && account.quota.reason?.startsWith(`${account.name} is not ready: `)) return account.quota.reason;
   if (account.quota.loggedIn === false) return `${account.name} is not logged in${account.quota.reason ? `: ${account.quota.reason}; checked again within 30 minutes` : ''}`;
   const pi = registry.runtimes.some(runtime => runtime.name === account.runtime && smokeTestedKinds.includes(runtime.launch.kind));
@@ -198,8 +201,40 @@ export function endRegistrySession(registry: AgentRegistry, session: FleetSessio
  * Fold what an executor observed about the accounts on its own host into the registry: each quota,
  * and each smoke test it ran. Returns whether anything an eligibility decision reads has changed.
  */
-export function foldObservations(registry: AgentRegistry, request: Pick<SelectionRequest, 'host' | 'observations'>, context: { actor: string; at: string }) {
+export function foldObservations(registry: AgentRegistry, request: Pick<SelectionRequest, 'host' | 'observations' | 'loginHomeReachable' | 'factory'>, context: { actor: string; at: string }) {
   let changed = false;
+  if (registry.loginHome) {
+    let nextReachable = registry.loginHome.reachable;
+    let nextError = registry.loginHome.error ?? null;
+    let checkedAt = registry.loginHome.checkedAt ?? null;
+    const reported = new Set<string>(registry.loginHome.factories ?? []);
+    if (request.loginHomeReachable && request.loginHomeReachable.host === registry.loginHome.host) {
+      nextReachable = request.loginHomeReachable.reachable;
+      nextError = nextReachable ? null : (request.loginHomeReachable.error ?? null);
+      checkedAt = context.at;
+      for (const name of request.loginHomeReachable.factories ?? []) reported.add(name);
+      if (nextReachable && request.loginHomeReachable.factory) reported.add(request.loginHomeReachable.factory);
+    }
+    if (request.host === registry.loginHome.host && request.factory) {
+      reported.add(request.factory);
+    }
+    const nextFactories = [...reported].sort();
+    const prevFactories = registry.loginHome.factories ?? [];
+    if (
+      registry.loginHome.reachable !== nextReachable ||
+      (registry.loginHome.error ?? null) !== nextError ||
+      JSON.stringify(prevFactories) !== JSON.stringify(nextFactories)
+    ) {
+      registry.loginHome = {
+        ...registry.loginHome,
+        reachable: nextReachable,
+        checkedAt,
+        error: nextError,
+        ...(nextFactories.length ? { factories: nextFactories } : {}),
+      };
+      changed = true;
+    }
+  }
   for (const observed of request.observations) {
     const account = registry.accounts.find(entry => entry.name === observed.account);
     // An executor only vouches for the logins on its own host.
@@ -334,6 +369,12 @@ export interface FleetAccountView {
   eligible: boolean;
   /** Why the account cannot take a session now; null when it can. */
   ineligible: string | null;
+  /** GY-4086: whether this account's login lives on the configured login home. */
+  loginHome?: boolean;
+  /** GY-4086: which factories use this account's login. */
+  factories?: string[];
+  /** GY-4086: where sessions using this account can run (e.g. build machines vs Lead machine only). */
+  runsOn?: string;
   /** Its last smoke test (GY-446); null until an executor has run one since the account last changed. */
   smoke: AccountSmoke | null;
   /** The roles it is held from after runs that ended without a result, and why. */
@@ -348,6 +389,8 @@ export const unspecifiedModel = (account: Pick<FleetAccountView, 'name' | 'runti
 export interface FleetRoleView { role: FleetRoleName; accounts: string[]; concurrency: number; /** Sessions the role runs at once (`roleLimit`). */ limit?: number; live: number; next: string | null; blocked: string | null; policy: RolePolicy }
 export interface FleetView {
   revision: number; updatedAt: string | null; configured: boolean; host: string | null;
+  /** GY-4086: the configured login home, when one is named. */
+  loginHome?: LoginHome | null;
   runtimes: FleetRuntime[]; models: FleetModel[]; accounts: FleetAccountView[]; roles: FleetRoleView[];
   plans?: FleetPlanView[];
   sessions: FleetSession[]; refusals: FleetRefusal[]; lastMutation: AgentRegistry['lastMutation'];
@@ -364,12 +407,20 @@ export function fleetView(registry: AgentRegistry, now: number, host: string | n
   const live = liveSessions(registry);
   const accounts: FleetAccountView[] = registry.accounts.map(account => {
     const model = registry.models.find(entry => entry.name === account.model);
+    const runtime = registry.runtimes.find(entry => entry.name === account.runtime);
+    const runtimeKind = runtime?.launch.kind ?? account.runtime;
+    const isLoginHome = !!registry.loginHome && account.credential.host === registry.loginHome.host;
+    const factories = isLoginHome && registry.loginHome?.factories?.length ? registry.loginHome.factories : undefined;
+    const runsOn = remoteRuntimeKinds.includes(runtimeKind) ? 'Lead and build machines' : isLoginHome ? 'Lead machines only (not build machines)' : `${account.credential.host} only (not build machines)`;
     const ineligible = accountIneligibility(registry, account, now, host);
     const planInfo = deriveAccountPlan(account, registry.accounts);
     // An account is reported exhausted only on evidence that still holds, and the report names it (GY-3094).
     const evidence = exhaustionEvidence(account.quota, now);
     return { name: account.name, runtime: account.runtime, model: account.model, modelId: model?.id ?? null, cost: model?.cost ?? null, capability: model?.capability ?? null,
       host: account.credential.host, home: account.credential.home, enabled: account.enabled, maxSessions: account.maxSessions, note: account.note ?? null,
+      ...(isLoginHome ? { loginHome: true } : {}),
+      ...(factories ? { factories } : {}),
+      runsOn,
       plan: account.plan ?? planInfo.planName,
       roles: registry.roles.filter(role => role.accounts.includes(account.name)).map(role => ({ role: role.name, preference: role.accounts.indexOf(account.name) + 1, of: role.accounts.length })),
       liveSessions: live.filter(session => session.account === account.name).map(session => ({ id: session.id, role: session.role, work: session.work, host: session.host, since: session.selectedAt })),
@@ -395,7 +446,7 @@ export function fleetView(registry: AgentRegistry, now: number, host: string | n
     : `role ${name} is not configured; its sessions launch from local profiles until it is`) : [];
   const checkFaults = accounts.filter(account => account.enabled && account.fault).map(account => `${account.name}: ${account.fault}`);
   const plans = groupAccountsByPlan({ accounts: registry.accounts }, now);
-  return { revision: registry.revision, updatedAt: registry.updatedAt, configured: registry.roles.length > 0, host, runtimes: registry.runtimes, models: registry.models, accounts, roles, plans,
+  return { revision: registry.revision, updatedAt: registry.updatedAt, configured: registry.roles.length > 0, host, ...(registry.loginHome ? { loginHome: registry.loginHome } : {}), runtimes: registry.runtimes, models: registry.models, accounts, roles, plans,
     sessions: registry.sessions.slice(-30), refusals: registry.refusals, lastMutation: registry.lastMutation,
     attention: [...roles.flatMap(role => roleAttention(role, live)), ...unassigned, ...missing, ...checkFaults] };
 }

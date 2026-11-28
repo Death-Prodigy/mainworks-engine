@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { intentCommand } from '../src/cli/master/intent.js';
@@ -33,54 +33,49 @@ const blockerRequest = (requestedBy: string) => ({
 async function runRelease(work: Work) {
   const root = await temporaryDirectory('release-blocker-root');
   const creds = await temporaryDirectory('release-blocker-creds');
+  execFileSync('git', ['init', '-q', root]);
+  await writeFile(join(root, '.gitignore'), '.graphyard/\n');
+  const coordToken = join(creds, 'coordinator.token');
+  const opToken = join(creds, 'operator.token');
+  await writeFile(coordToken, 'c'.repeat(40), { mode: 0o600 });
+  await writeFile(opToken, 'o'.repeat(40), { mode: 0o600 });
+  const master: MasterConfig = masterConfigSchema.parse({
+    version: 1, url: 'https://mainworks.example', repository: 'owner/repo',
+    credentialFile: coordToken, cliPath: '/bin/mainworks', hostId: 'test-host',
+    baseBranch: 'main', githubAppId: 1234, masterAgentName: 'master',
+    operatorAgent: { id: 'lead-operator', credentialFile: opToken },
+  });
+  const released: Work = { ...work, ready: true, hold: undefined, holdReason: undefined, heldBy: undefined, revision: work.revision + 1 };
+  const printed: unknown[] = [];
+  const extraLines: string[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    assert.ok(url.endsWith(`/api/work/${work.id}/ready`), `expected ready endpoint, got ${url}`);
+    return new Response(JSON.stringify(released), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+  const originalLog = console.log;
+  console.log = (...args: unknown[]) => { extraLines.push(args.map(String).join(' ')); };
   try {
-    execFileSync('git', ['init', '-q', root]);
-    await writeFile(join(root, '.gitignore'), '.graphyard/\n');
-    const coordToken = join(creds, 'coordinator.token');
-    const opToken = join(creds, 'operator.token');
-    await writeFile(coordToken, 'c'.repeat(40), { mode: 0o600 });
-    await writeFile(opToken, 'o'.repeat(40), { mode: 0o600 });
-    const master: MasterConfig = masterConfigSchema.parse({
-      version: 1, url: 'https://mainworks.example', repository: 'owner/repo',
-      credentialFile: coordToken, cliPath: '/bin/mainworks', hostId: 'test-host',
-      baseBranch: 'main', githubAppId: 1234, masterAgentName: 'master',
-      operatorAgent: { id: 'lead-operator', credentialFile: opToken },
-    });
-    const released: Work = { ...work, ready: true, hold: undefined, holdReason: undefined, heldBy: undefined, revision: work.revision + 1 };
-    const printed: unknown[] = [];
-    const extraLines: string[] = [];
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      assert.ok(url.endsWith(`/api/work/${work.id}/ready`), `expected ready endpoint, got ${url}`);
-      return new Response(JSON.stringify(released), { status: 200, headers: { 'Content-Type': 'application/json' } });
-    }) as typeof fetch;
-    const originalLog = console.log;
-    console.log = (...args: unknown[]) => { extraLines.push(args.map(String).join(' ')); };
-    try {
-      const session = {
-        id: 'release',
-        args: [work.key, 'Releasing for the next cycle'],
-        print: (value: unknown) => { printed.push(value); },
-        root,
-        master,
-        masterToken: 'c'.repeat(40),
-        masterApi: async (path: string) => {
-          assert.equal(path, 'work-snapshot');
-          return { work: [work], now: '2026-11-27T06:15:00.000Z' };
-        },
-        masterMutation: async () => { throw new Error('unexpected masterMutation'); },
-      } as unknown as MasterSession;
-      await intentCommand(session);
-    } finally {
-      console.log = originalLog;
-      globalThis.fetch = originalFetch;
-    }
-    return { printed, extraLines, released };
+    const session = {
+      id: 'release',
+      args: [work.key, 'Releasing for the next cycle'],
+      print: (value: unknown) => { printed.push(value); },
+      root,
+      master,
+      masterToken: 'c'.repeat(40),
+      masterApi: async (path: string) => {
+        assert.equal(path, 'work-snapshot');
+        return { work: [work], now: '2026-11-27T06:15:00.000Z' };
+      },
+      masterMutation: async () => { throw new Error('unexpected masterMutation'); },
+    } as unknown as MasterSession;
+    await intentCommand(session);
   } finally {
-    await rm(root, { recursive: true, force: true });
-    await rm(creds, { recursive: true, force: true });
+    console.log = originalLog;
+    globalThis.fetch = originalFetch;
   }
+  return { printed, extraLines, released };
 }
 
 /** The release succeeded and printed its one result; the extra lines are returned for the case to read. */

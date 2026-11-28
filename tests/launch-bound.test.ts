@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Observation, Work } from '../src/model.js';
@@ -60,36 +60,34 @@ test('unit:launch-bound — a launch its runtime never acknowledges fails on its
 
 test('unit:launch-bound — GY-1373: one reviewer launch on a dead runtime fails its own request and the tick launches the next and completes', async () => {
   const directory = await temporaryDirectory('launch-bound');
-  try {
-    const token = join(directory, 'coordinator.token'); await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-    const settings = config(token);
-    const dead = requested('GY-1363', sha40('a1')), live = requested('GY-1364', sha40('a2'));
-    const launched: string[] = [], records: SessionHandleInput[] = [];
-    const effects: DispatchEffects = {
-      snapshot: async () => ({ work: [dead, live], now: at }),
-      agents: () => [],
-      credentials: async () => ({}),
-      reconcileReviews: async () => ({ reviews: [] }),
-      reconcileProducers: async () => ({ producers: [] }),
-      // The claude runtime takes GY-1363's session and never reports it again.
-      launchReview: async item => { if (item.key === 'GY-1363') return new Promise(() => {}); launched.push(item.key); },
-      launchProducer: async () => {},
-      recordSession: async (_item, handle) => { records.push(handle); },
-      persist: async () => {},
-    };
-    const cursor = emptyDispatchCursor(settings);
-    const started = Date.now();
-    const tick = await runDispatchTick(settings, cursor, effects, () => clock, undefined, 150);
-    assert.ok(Date.now() - started < 5_000, 'the tick ends once the bound fails the hung launch');
-    assert.deepEqual(launched, ['GY-1364'], 'the next request launched in the same tick');
-    assert.deepEqual(tick.launched.map(entry => entry.work), ['GY-1364']);
-    assert.equal(tick.refused.length, 1);
-    assert.equal(tick.refused[0].work, 'GY-1363');
-    assert.match(tick.refused[0].reason, /^the claude runtime on vishrog did not acknowledge the launch of GY-1363: review a1f+ \(PR #64\) within its 150 ms launch bound, so that runtime is taken as dead for this launch, which failed on its own while the tick went on$/);
-    assert.equal(cursor.consecutiveFailures, 0, 'the tick itself succeeded: no "failed N ticks in a row"');
-    assert.ok(cursor.lastSuccessAt);
-    // The registered session is closed with the runtime named, rather than left running for the session report to lose.
-    const closed = records.find(handle => handle.state === 'finished' && handle.subject?.startsWith('GY-1363'));
-    assert.match(closed?.outcome ?? '', /the launch failed before the session started: the claude runtime on vishrog did not acknowledge/);
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  const token = join(directory, 'coordinator.token'); await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
+  const settings = config(token);
+  const dead = requested('GY-1363', sha40('a1')), live = requested('GY-1364', sha40('a2'));
+  const launched: string[] = [], records: SessionHandleInput[] = [];
+  const effects: DispatchEffects = {
+    snapshot: async () => ({ work: [dead, live], now: at }),
+    agents: () => [],
+    credentials: async () => ({}),
+    reconcileReviews: async () => ({ reviews: [] }),
+    reconcileProducers: async () => ({ producers: [] }),
+    // The claude runtime takes GY-1363's session and never reports it again.
+    launchReview: async item => { if (item.key === 'GY-1363') return new Promise(() => {}); launched.push(item.key); },
+    launchProducer: async () => {},
+    recordSession: async (_item, handle) => { records.push(handle); },
+    persist: async () => {},
+  };
+  const cursor = emptyDispatchCursor(settings);
+  const started = Date.now();
+  const tick = await runDispatchTick(settings, cursor, effects, () => clock, undefined, 150);
+  assert.ok(Date.now() - started < 5_000, 'the tick ends once the bound fails the hung launch');
+  assert.deepEqual(launched, ['GY-1364'], 'the next request launched in the same tick');
+  assert.deepEqual(tick.launched.map(entry => entry.work), ['GY-1364']);
+  assert.equal(tick.refused.length, 1);
+  assert.equal(tick.refused[0].work, 'GY-1363');
+  assert.match(tick.refused[0].reason, /^the claude runtime on vishrog did not acknowledge the launch of GY-1363: review a1f+ \(PR #64\) within its 150 ms launch bound, so that runtime is taken as dead for this launch, which failed on its own while the tick went on$/);
+  assert.equal(cursor.consecutiveFailures, 0, 'the tick itself succeeded: no "failed N ticks in a row"');
+  assert.ok(cursor.lastSuccessAt);
+  // The registered session is closed with the runtime named, rather than left running for the session report to lose.
+  const closed = records.find(handle => handle.state === 'finished' && handle.subject?.startsWith('GY-1363'));
+  assert.match(closed?.outcome ?? '', /the launch failed before the session started: the claude runtime on vishrog did not acknowledge/);
 });

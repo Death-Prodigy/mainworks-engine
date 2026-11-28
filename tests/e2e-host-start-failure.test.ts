@@ -1,7 +1,6 @@
-import { after, before, test } from 'node:test';
+import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -50,7 +49,6 @@ before(async () => {
   assert.ok('mergeSha' in merged);
   mergeSha = merged.mergeSha;
 });
-after(async () => { if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true }); });
 
 /** The trial's children outside its container, the E2E runner against this checkout's harness with no browser installed, so the launch that fails is the real one wherever this runs. */
 const uncontained: ChildRun = async (command, args, options) => {

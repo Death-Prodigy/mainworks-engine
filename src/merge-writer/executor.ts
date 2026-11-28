@@ -23,7 +23,7 @@ export { countProofCases };
 // ---- The queue (model/merge-queue.ts) ------------------------------------------------------------
 import { baseFailurePrefix, gate, keptTrialAheadOfReview, open, trialAheadOfReviewReason } from '../model/merge-queue.js';
 import { setting } from '../setting.js';
-export { baseFailureHoldMs, baseFailurePrefix, isBaseRepair, isHotfix, mergeQueue, nextToMerge, trialAheadOfReviewPrefix, trialRefusalHeld } from '../model/merge-queue.js';
+export { baseFailureHoldMs, baseFailurePrefix, isBaseRepair, isGateRepair, isHotfix, mergeQueue, nextToMerge, trialAheadOfReviewPrefix, trialRefusalHeld } from '../model/merge-queue.js';
 
 /** Whether trial results still belong to this implementation and policy. */
 export function mergeCandidateObsolete(current: Work | undefined, selected: Work = current!): string | null {
@@ -533,7 +533,7 @@ export const checkProofsOf = (work: Pick<Work, 'criteria'>) => [...new Set(work.
 /** GY-3168: every feature grows the catalog — its head adds or changes a case its criteria name. Bugs, chores and legacy features naming no e2e proof pass. */
 export function featureCaseFailure(work: Pick<Work, 'type' | 'criteria'>, addedOrModified: readonly string[]): string | null {
   const proofs = e2eProofsOf(work);
-  if (work.type !== 'feature' || !proofs.length || proofs.some(proof => addedOrModified.includes(`e2e/cases/${proof.slice(4)}.json`))) return null;
+  if (work.type !== 'feature' || !proofs.length || proofs.some(proof => addedOrModified.includes(`e2e/cases/${proof.slice(4)}.json`) || addedOrModified.some(path => path.startsWith(`e2e/cases/${proof.slice(4)}.d/`) && path.endsWith('.json')))) return null;
   return `${trialFailurePrefix}: ${proofs.join(', ')}: a feature's head must add or change one of their cases under e2e/cases/`;
 }
 
