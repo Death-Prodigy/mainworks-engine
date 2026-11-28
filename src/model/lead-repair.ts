@@ -1,4 +1,5 @@
 // Concern: GY-4152 — typed host repairs the Lead may queue for the loop (fixed list of kinds, no arbitrary shell arguments).
+import { createHash } from 'node:crypto';
 
 /** The fixed list of repair kinds the Lead may request. */
 export const repairKinds = ['docker-builder-prune'] as const;
@@ -52,11 +53,12 @@ export function outputTail(text: string, maxChars = 1500): string {
   return trimmed.length <= maxChars ? trimmed : trimmed.slice(-maxChars);
 }
 
-/** Normalize a fault's text into a stable fingerprint string so unchanged faults are detected across retries. */
+/** Normalize a fault's full text into a stable fingerprint so unchanged faults match across CLI and loop regardless of length. */
 export function faultFingerprintFor(step: RepairStep, detail: string | null | undefined, subject?: string | null): string | null {
-  const normalized = (detail ?? '').trim().replace(/\s+/g, ' ').slice(0, 500);
+  const normalized = (detail ?? '').trim().replace(/\s+/g, ' ');
   if (!normalized) return null;
-  return `${step}:${subject ?? ''}:${normalized}`;
+  const digest = createHash('sha256').update(normalized).digest('hex').slice(0, 32);
+  return `${step}:${subject ?? ''}:${digest}`;
 }
 
 export interface QueuedLeadRepair {

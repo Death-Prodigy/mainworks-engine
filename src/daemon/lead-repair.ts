@@ -57,30 +57,11 @@ async function clearDeployFault(root: string) {
 
 type RepairCycle = Pick<Cycle, 'config' | 'state' | 'effects' | 'clock' | 'log'> & Partial<Pick<Cycle, 'snapshot'>>;
 
-/**
- * Runs every queued Lead host repair in order:
- * 1. Executes the kind's fixed command on the Lead machine under `imageLock`.
- * 2. Reruns the failed step (`deploy-restart` or `trial-image`).
- * 3. On pass, clears that step's fault; on fail, keeps the fault and escalates the GY-4121 way with before/after output.
- * 4. Records one `lead.repair` event on the control plane.
- */
-export async function leadRepairStep(cycle: RepairCycle): Promise<void> {
-  // Lift any standing repair escalations cleared by `mainworks lead host-causes clear`.
-  const clearedAt = cycle.config.credentialFile ? hostCausesClearedAt(hostCausesClearPath(cycle.config)) : null;
-  if (clearedAt !== null) {
-    for (const [key, action] of Object.entries(cycle.state.actions)) {
-      if (key.startsWith(escalationPrefix) && clearedAt >= Date.parse(action.at)) delete cycle.state.actions[key];
-    }
-  }
-  const repairs = cycle.effects.leadRepairs;
-  if (!repairs) return;
-  let pending: QueuedLeadRepair[];
-  try {
-    pending = await repairs.pending();
-  } catch (error) {
-    cycle.log(`[mainworks-master] could not read pending lead repairs: ${message(error)}`);
-    return;
-  }
+/** Active background repair runner per daemon state so a slow prune or deploy rerun never blocks the cycle or double-runs. */
+const inFlightRepairs = new WeakMap<DaemonState, Promise<void>>();
+
+async function executeRepairs(cycle: RepairCycle, pending: QueuedLeadRepair[]): Promise<void> {
+  const repairs = cycle.effects.leadRepairs!;
   const root = cycle.effects.mergeWriter?.gate?.root ?? null;
 
   for (const req of pending) {
@@ -90,17 +71,19 @@ export async function leadRepairStep(cycle: RepairCycle): Promise<void> {
     }
 
     // Capture the standing fault ("before" output) prior to pruning and rerunning.
-    let beforeOutput = '';
+    // Fingerprint the raw fault text identically to the CLI so long faults (>1000 chars) match.
+    let beforeDetail = '';
     let commit: string | null = null;
     if (req.step === 'deploy-restart' && root) {
       const control = readControlPlaneRecord(controlPlaneRecordPath(root));
       const deploy = readDeployRecord(deployRecordPath(root));
-      beforeOutput = outputTail(control?.failedReason ?? deploy?.reason ?? '', 1000);
+      beforeDetail = control?.failedReason ?? deploy?.reason ?? '';
       commit = control?.verified ?? deploy?.failed ?? null;
     } else if (req.step === 'trial-image') {
-      beforeOutput = outputTail(cycle.state.actions[trialImageKey]?.detail ?? '', 1000);
+      beforeDetail = cycle.state.actions[trialImageKey]?.detail ?? '';
     }
-    const beforeFingerprint = faultFingerprintFor(req.step, beforeOutput, commit) ?? req.faultFingerprint ?? null;
+    const beforeOutput = outputTail(beforeDetail, 1000);
+    const beforeFingerprint = faultFingerprintFor(req.step, beforeDetail, commit) ?? req.faultFingerprint ?? null;
 
     // 1. Run the fixed repair command under the host image lock.
     const spec = repairCommand(req.kind);
@@ -117,9 +100,11 @@ export async function leadRepairStep(cycle: RepairCycle): Promise<void> {
 
     // 2. Rerun the failed step.
     let verdict: 'passed' | 'failed' = 'passed';
+    let afterDetail: string | null = null;
     let afterOutput: string | null = null;
     if (pruneError) {
       verdict = 'failed';
+      afterDetail = pruneError;
       afterOutput = outputTail(pruneError, 1000);
     } else {
       try {
@@ -127,7 +112,8 @@ export async function leadRepairStep(cycle: RepairCycle): Promise<void> {
         else await repairs.rerunTrialImage();
       } catch (error) {
         verdict = 'failed';
-        afterOutput = outputTail(message(error), 1000);
+        afterDetail = message(error);
+        afterOutput = outputTail(afterDetail, 1000);
       }
     }
 
@@ -147,7 +133,7 @@ export async function leadRepairStep(cycle: RepairCycle): Promise<void> {
         `Before (${req.step}): ${beforeOutput || '(no prior output recorded)'}`,
         `After (${spec.text} + rerun): ${afterOutput || '(no rerun output recorded)'}`,
       ].join('\n');
-      afterFingerprint = faultFingerprintFor(req.step, afterOutput, commit);
+      afterFingerprint = faultFingerprintFor(req.step, afterDetail, commit);
 
       const row = cycle.state.actions[escKey];
       const entry = storeAction(cycle.state, escKey, {
@@ -180,6 +166,8 @@ export async function leadRepairStep(cycle: RepairCycle): Promise<void> {
       }
     }
 
+    await cycle.effects.persist?.(cycle.state).catch(() => {});
+
     // 4. Append the one repair event on the control plane.
     try {
       await repairs.complete(req.id, {
@@ -197,4 +185,37 @@ export async function leadRepairStep(cycle: RepairCycle): Promise<void> {
       cycle.log(`[mainworks-master] could not record lead repair ${req.id}: ${message(error)}`);
     }
   }
+}
+
+/**
+ * Runs every queued Lead host repair in order:
+ * 1. Executes the kind's fixed command on the Lead machine under `imageLock`.
+ * 2. Reruns the failed step (`deploy-restart` or `trial-image`).
+ * 3. On pass, clears that step's fault; on fail, keeps the fault and escalates the GY-4121 way with before/after output.
+ * 4. Records one `lead.repair` event on the control plane.
+ * When `background` is true (used by the loop cycle), runs beside the cycle so a long prune or deploy rerun never stalls the loop or trips its watchdog.
+ */
+export async function leadRepairStep(cycle: RepairCycle, options: { background?: boolean } = {}): Promise<void> {
+  // Lift any standing repair escalations cleared by `mainworks lead host-causes clear`.
+  const clearedAt = cycle.config.credentialFile ? hostCausesClearedAt(hostCausesClearPath(cycle.config)) : null;
+  if (clearedAt !== null) {
+    for (const [key, action] of Object.entries(cycle.state.actions)) {
+      if (key.startsWith(escalationPrefix) && clearedAt >= Date.parse(action.at)) delete cycle.state.actions[key];
+    }
+  }
+  const repairs = cycle.effects.leadRepairs;
+  if (!repairs || inFlightRepairs.has(cycle.state)) return;
+  let pending: QueuedLeadRepair[];
+  try {
+    pending = await repairs.pending();
+  } catch (error) {
+    cycle.log(`[mainworks-master] could not read pending lead repairs: ${message(error)}`);
+    return;
+  }
+  if (!pending.length) return;
+  const work = executeRepairs(cycle, pending)
+    .catch(error => { cycle.log(`[mainworks-master] lead repair execution failed: ${message(error)}`); })
+    .finally(() => { if (inFlightRepairs.get(cycle.state) === work) inFlightRepairs.delete(cycle.state); });
+  inFlightRepairs.set(cycle.state, work);
+  if (!options.background) await work;
 }

@@ -245,6 +245,8 @@ export interface DeployWatchPorts {
   stoppedPlane?: StoppedPlanePorts;
   /** GY-3676: the lock file one deploy at a time holds on this control plane; absent, one beside the deploy record. */
   lockFile?: string;
+  /** GY-4152: wait for `lockFile` instead of skipping with `'unchanged'` when another deploy holds it. */
+  waitForLock?: boolean;
   /** GY-4030: the install this watch deploys, as another install waiting on its image build reads it; absent, the served repository. */
   install?: string;
   /** GY-3703: the retry backoff; absent, deployRetryBackoffMs. */
@@ -345,7 +347,8 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 export async function deployOnce(file: string, ports: DeployWatchPorts, log: (line: string) => void = line => console.error(line), owner: string | null = null): Promise<'unchanged' | 'deployed' | 'rolled-back' | 'kept' | 'restoring'> {
   // GY-3676: one deploy at a time per control plane; a watcher that finds the lock held does nothing this round.
   const lock = ports.lockFile ?? join(dirname(file), 'deploy.lock');
-  if (!await takeLock(lock)) { log(`[mainworks-deploy] another deploy holds ${lock}; skipping this round`); return 'unchanged'; }
+  if (ports.waitForLock) { while (!await takeLock(lock)) await delay(1000); }
+  else if (!await takeLock(lock)) { log(`[mainworks-deploy] another deploy holds ${lock}; skipping this round`); return 'unchanged'; }
   try { return await deployPass(file, ports, log, owner); } finally { await rm(lock, { force: true }); }
 }
 

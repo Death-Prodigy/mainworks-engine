@@ -370,7 +370,7 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
           const nowFile = updateNowPath(root);
           await mkdir(dirname(nowFile), { recursive: true });
           await writeFile(nowFile, `${new Date().toISOString()}\n`);
-          const outcome = await deployOnce(deployRecordPath(root), { ...ports, retryBackoffMs: [0] }, line => console.error(line), config.repository);
+          const outcome = await deployOnce(deployRecordPath(root), { ...ports, retryBackoffMs: [0], waitForLock: true }, line => console.error(line), config.repository);
           if (outcome === 'rolled-back' || outcome === 'kept' || outcome === 'restoring') {
             throw new Error(readControlPlaneRecord(controlPlaneRecordPath(root))?.failedReason ?? readDeployRecord(deployRecordPath(root))?.reason ?? `deploy restart ended in ${outcome}`);
           }

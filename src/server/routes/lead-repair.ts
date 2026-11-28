@@ -33,7 +33,7 @@ async function readRepairHistory(query: (sql: string, params?: unknown[]) => Pro
   const { rows } = await query(
     `SELECT seq, actor, kind, created_at, payload->'details' AS details
      FROM events
-     WHERE work_id IS NULL AND kind IN ($1, $2)
+     WHERE work_id IS NULL AND split_part(kind, '.', 1) = 'lead' AND kind IN ($1, $2)
      ORDER BY seq DESC
      LIMIT 500`,
     [leadRepairRequestEvent, leadRepairEvent],

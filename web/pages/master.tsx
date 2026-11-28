@@ -306,8 +306,8 @@ export default function MasterPage({ work, observedAt, token, api, setSelected, 
                 {entry.kind === 'repair' && <article className="lead-card repair" data-repair-verdict={entry.verdict}>
                   <div className="lead-kind">Host repair · {entry.verdict === 'passed' ? 'Passed' : 'Failed'}</div>
                   <p className="lead-what">{entry.repairKind} on {entry.step} — {entry.verdict === 'passed' ? 'rerun passed, fault cleared' : 'rerun failed, escalated to operator'}</p>
-                  <p className="muted">Requested by {entry.requestedBy}</p>
                   <MoreDetails className="lead-why" summary="Details">
+                    <p className="muted">Requested by {entry.requestedBy}</p>
                     <p><code>{entry.command}</code></p>
                     {entry.reason && <p>{entry.reason}</p>}
                     {entry.outputTail && <pre className="repair-output">{entry.outputTail}</pre>}

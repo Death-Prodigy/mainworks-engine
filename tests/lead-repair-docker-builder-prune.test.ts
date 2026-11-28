@@ -16,7 +16,7 @@ import { emptyDaemonState } from '../src/daemon/state.js';
 import { assertDispatchable } from '../src/master/dispatch.js';
 import { workFixture } from './helpers/work-fixture.js';
 import type { Work } from '../src/model.js';
-import { repairKinds, repairCommand, parseRepairArgs } from '../src/model/lead-repair.js';
+import { repairKinds, repairCommand, parseRepairArgs, faultFingerprintFor } from '../src/model/lead-repair.js';
 import { leadRepairStep, leadRepairAttention } from '../src/daemon/lead-repair.js';
 import { leadFeed, ledgerKinds, type LedgerRow } from '../web/lead-feed.js';
 
@@ -173,8 +173,10 @@ test('e2e:lead-repair-docker-builder-prune — AC-1 & AC-2: operator-agent only,
       assert.equal(state.actions[trialImageKey], undefined, 'passing trial-image rerun clears trialImageKey fault');
 
       // 5. Failing rerun: keeps the fault, escalates the GY-4121 way with before & after output, and refuses a second request for the same unchanged fault naming the first.
-      const beforeFault = 'restart failed: failed to solve: lease does not exist (before)';
-      const afterFault = 'restart failed: containerd snapshotter corrupt (after)';
+      // Use a long (>1200 char) fault like a real Docker build failure so CLI and loop fingerprinting must agree on long faults.
+      const longPrefix = 'restart failed: #1 [internal] load build definition from Dockerfile\n' + 'x'.repeat(1100) + '\n';
+      const beforeFault = `${longPrefix}failed to solve: lease does not exist (before)`;
+      const afterFault = `${longPrefix}containerd snapshotter corrupt (after)`;
       await writeControlPlaneRecord(cpPath, {
         commit: 'b'.repeat(40), checkedAt: new Date().toISOString(), updatedAt: null,
         verified: commit, verifiedSeenAt: new Date().toISOString(),
@@ -182,8 +184,13 @@ test('e2e:lead-repair-docker-builder-prune — AC-1 & AC-2: operator-agent only,
       });
       await writeFile(dpPath, JSON.stringify({ tip: 'b'.repeat(40), failed: commit, reason: beforeFault, at: new Date().toISOString() }));
 
+      const beforeCliFingerprint = faultFingerprintFor('deploy-restart', beforeFault, commit);
+      const afterCliFingerprint = faultFingerprintFor('deploy-restart', afterFault, commit);
+      assert.ok(beforeCliFingerprint && afterCliFingerprint && beforeCliFingerprint !== afterCliFingerprint, 'distinct long faults must produce distinct fingerprints');
+
       const queuedFail = await api(baseUrl, 'lead/repair', leadOpToken, {
         kind: 'docker-builder-prune', step: 'deploy-restart', reason: 'Try pruning build cache for deploy restart',
+        faultFingerprint: beforeCliFingerprint,
       });
       assert.equal(queuedFail.status, 200);
       const firstFailId = queuedFail.body.id as string;
@@ -200,14 +207,14 @@ test('e2e:lead-repair-docker-builder-prune — AC-1 & AC-2: operator-agent only,
       // Escalated the GY-4121 way: next: operator, before & after output, operator alert, host-cause work item never dispatched to worker, attention line.
       assert.equal(alerts.length, 1, 'alerts operator once');
       assert.match(alerts[0]!, /next: operator/i);
-      assert.ok(alerts[0]!.includes(beforeFault), 'escalation alert includes before output');
-      assert.ok(alerts[0]!.includes(afterFault), 'escalation alert includes after output');
+      assert.ok(alerts[0]!.includes('lease does not exist (before)'), 'escalation alert includes before output');
+      assert.ok(alerts[0]!.includes('containerd snapshotter corrupt (after)'), 'escalation alert includes after output');
 
       assert.equal(createdWork.length, 1, 'files one host-cause escalation item');
       assert.match(createdWork[0]!.faultKey, /^host-cause:/);
       assert.match(createdWork[0]!.description, /^next: operator\b/m);
-      assert.ok(createdWork[0]!.description.includes(beforeFault), 'filed item includes before output');
-      assert.ok(createdWork[0]!.description.includes(afterFault), 'filed item includes after output');
+      assert.ok(createdWork[0]!.description.includes('lease does not exist (before)'), 'filed item includes before output');
+      assert.ok(createdWork[0]!.description.includes('containerd snapshotter corrupt (after)'), 'filed item includes after output');
       const escalatedWork = workFixture({
         id: 'work-esc-1', key: createdWork[0]!.key, title: createdWork[0]!.title, description: createdWork[0]!.description,
         faultKey: createdWork[0]!.faultKey, criteria: createdWork[0]!.criteria, stage: 'backlog', ready: true, revision: 1, epoch: 0,
@@ -219,21 +226,62 @@ test('e2e:lead-repair-docker-builder-prune — AC-1 & AC-2: operator-agent only,
       assert.equal(attention.length, 1);
       assert.match(attention[0]!.next, /host-causes clear|operator/i);
 
-      // Second request for the same unchanged fault is refused naming the first!
-      const dup = await api(baseUrl, 'lead/repair', leadOpToken, {
-        kind: 'docker-builder-prune', step: 'deploy-restart', reason: 'Second try on unchanged fault',
+      // Second request for the same unchanged long fault (matching either before or after CLI fingerprint) is refused naming the first!
+      const dupBefore = await api(baseUrl, 'lead/repair', leadOpToken, {
+        kind: 'docker-builder-prune', step: 'deploy-restart', reason: 'Second try on unchanged long before-fault',
+        faultFingerprint: beforeCliFingerprint,
       });
-      assert.equal(dup.status, 409, 'second request for same unchanged fault must be refused with 409');
-      assert.ok(String(dup.body.error).includes(firstFailId), `refusal must name the first repair (${firstFailId}), got: ${dup.body.error}`);
+      assert.equal(dupBefore.status, 409, 'second request with unchanged long before-fault fingerprint must be refused with 409');
+      assert.ok(String(dupBefore.body.error).includes(firstFailId), `refusal must name the first repair (${firstFailId}), got: ${dupBefore.body.error}`);
+
+      const dupAfter = await api(baseUrl, 'lead/repair', leadOpToken, {
+        kind: 'docker-builder-prune', step: 'deploy-restart', reason: 'Second try on unchanged long after-fault',
+        faultFingerprint: afterCliFingerprint,
+      });
+      assert.equal(dupAfter.status, 409, 'second request with unchanged long after-fault fingerprint must be refused with 409');
+      assert.ok(String(dupAfter.body.error).includes(firstFailId), `refusal must name the first repair (${firstFailId}), got: ${dupAfter.body.error}`);
 
       // A request with a genuinely new/changed fault fingerprint is accepted.
       const changed = await api(baseUrl, 'lead/repair', leadOpToken, {
         kind: 'docker-builder-prune', step: 'deploy-restart', reason: 'New distinct fault after host change',
-        faultFingerprint: 'deploy-restart:cccccccc:different error altogether',
+        faultFingerprint: faultFingerprintFor('deploy-restart', `${longPrefix}different error altogether`, commit),
       });
       assert.equal(changed.status, 200, 'a genuinely changed fault is allowed');
-      // Complete it so pending queue is clean.
-      await runStep({});
+      // Verify background mode does not block the cycle while a slow deploy rerun is in flight, and a second tick does not double-run it.
+      let releaseSlowRerun!: () => void;
+      const slowGate = new Promise<void>(resolve => { releaseSlowRerun = resolve; });
+      let slowRuns = 0;
+      const slowCycle: Parameters<typeof leadRepairStep>[0] = {
+        config: { repository: 'owner/repo', baseBranch: 'main' } as any,
+        state,
+        clock: Date.now(),
+        log: () => {},
+        snapshot: { work: [], now: new Date().toISOString() },
+        effects: {
+          alertWebhook: async (text: string) => { alerts.push(text); },
+          mergeWriter: { gate: { root: dir } } as any,
+          leadRepairs: {
+            pending: async () => (await api(baseUrl, 'lead/repairs?state=pending', 'loop-coord-token')).body.repairs,
+            complete: async (id: string, payload: any) => (await api(baseUrl, `lead/repairs/${id}/complete`, 'loop-coord-token', payload)).body,
+            runCommand: async () => 'Total reclaimed space: 1.2GB\n',
+            rerunDeployRestart: async () => { slowRuns++; await slowGate; },
+            rerunTrialImage: async () => {},
+          },
+        } as any,
+      };
+      await leadRepairStep(slowCycle, { background: true });
+      // Returned immediately before slowGate resolved!
+      assert.equal(slowRuns, 0, 'background mode returns before slow rerun finishes');
+      // Calling again on the next cycle while still in flight must not double-run it.
+      await leadRepairStep(slowCycle, { background: true });
+      releaseSlowRerun();
+      // Wait for the background repair to post complete().
+      for (let i = 0; i < 50; i++) {
+        const p = (await api(baseUrl, 'lead/repairs?state=pending', 'loop-coord-token')).body.repairs;
+        if (p.length === 0) break;
+        await new Promise(r => setTimeout(r, 20));
+      }
+      assert.equal(slowRuns, 1, 'slow background repair ran exactly once and completed');
 
       // 6. AC-2: Each repair appends one event naming who requested it, the kind, exact command, output tail and rerun verdict; Lead page lists it.
       const eventsRes = await api(baseUrl, `events?kind=${ledgerKinds.join(',')}&payload=details&order=desc&limit=60&view=rows`, 'admin-1-token');

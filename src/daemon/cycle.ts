@@ -288,8 +288,8 @@ export async function runCycle(config: MasterConfig, state: DaemonState, effects
     if (!config.forPerson) await yardAlertStep(cycle);
     // GY-3529: newly served items and a failed release candidate, each announced once.
     if (!config.forPerson) await deliveryAlertStep(cycle);
-    // GY-4152: queued typed Lead host repairs (prune under host image lock, rerun step, clear or escalate).
-    if (!config.forPerson) await leadRepairStep(cycle);
+    // GY-4152: queued typed Lead host repairs run beside the cycle so a long prune or deploy rerun never stalls the loop or trips its watchdog.
+    if (!config.forPerson) await leadRepairStep(cycle, { background: true });
     // GY-3199, GY-3233: the control plane's own faults — a stuck upgrade, a stalled step — reported upstream once, and the daily staleness line.
     if (!config.forPerson) await controlPlaneStep(cycle, stalled);
     if (!config.forPerson) await leftoversStep(state, clock, effects.leftoverDisk, log);
