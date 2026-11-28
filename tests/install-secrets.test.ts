@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { assertOutsideRepository, ensureTokens, fingerprint, generateToken, installDirectory, plannedPrincipals, prepareInstallDirectory, principalsVariable, readInstallRecord, tokenFile, workerPrincipals, writeInstallRecord, Vault } from '../src/install/secrets.js';
 import { principalSchema } from '../src/server.js';
@@ -50,40 +50,36 @@ test('unit:install-declares-operator-human — the install declares the operator
 
 test('tokens are written once under the installation directory with mode 0600 and never rotate on re-apply', async () => {
   const home = await scratch();
-  try {
-    const directory = installDirectory('owner-project', home);
-    await prepareInstallDirectory(directory, null);
-    const principals = plannedPrincipals('owner-project', { workers: 2 });
-    const vault = new Vault();
-    const first = await ensureTokens(directory, principals, vault);
-    assert.equal(first.size, principals.length);
-    assert.equal((await stat(directory)).mode & 0o777, 0o700);
-    for (const principal of principals) assert.equal((await stat(tokenFile(directory, principal.id))).mode & 0o777, 0o600);
-    const second = await ensureTokens(directory, principals, new Vault());
-    for (const principal of principals) assert.equal(second.get(principal.id), first.get(principal.id));
-    // One credential per principal: no two roles ever share a value.
-    assert.equal(new Set(first.values()).size, principals.length);
-    assert.deepEqual((await readdir(join(directory, 'tokens'))).sort(), principals.map(principal => `${principal.id}.token`).sort());
-  } finally { await rm(home, { recursive: true, force: true }); }
+  const directory = installDirectory('owner-project', home);
+  await prepareInstallDirectory(directory, null);
+  const principals = plannedPrincipals('owner-project', { workers: 2 });
+  const vault = new Vault();
+  const first = await ensureTokens(directory, principals, vault);
+  assert.equal(first.size, principals.length);
+  assert.equal((await stat(directory)).mode & 0o777, 0o700);
+  for (const principal of principals) assert.equal((await stat(tokenFile(directory, principal.id))).mode & 0o777, 0o600);
+  const second = await ensureTokens(directory, principals, new Vault());
+  for (const principal of principals) assert.equal(second.get(principal.id), first.get(principal.id));
+  // One credential per principal: no two roles ever share a value.
+  assert.equal(new Set(first.values()).size, principals.length);
+  assert.deepEqual((await readdir(join(directory, 'tokens'))).sort(), principals.map(principal => `${principal.id}.token`).sort());
 });
 
 test('GRAPHYARD_PRINCIPALS matches the server principal schema and carries each lane once, the operator and the e2e identity its two admins', async () => {
   const home = await scratch();
-  try {
-    const directory = installDirectory('owner-project', home);
-    await prepareInstallDirectory(directory, null);
-    const principals = plannedPrincipals('owner-project', { workers: 2, producerProofs: ['integration:install-apply-adapters'] });
-    const tokens = await ensureTokens(directory, principals, new Vault());
-    const parsed = principalSchema.parse(JSON.parse(principalsVariable(principals, tokens)));
-    assert.equal(parsed.length, principals.length);
-    assert.deepEqual(parsed.filter(principal => principal.role === 'admin').map(principal => principal.id), ['owner-project-operator', 'owner-project-e2e'], 'the operator and the e2e identity (GY-2167) are the two admins');
-    assert.equal(parsed.filter(principal => principal.role === 'coordinator').length, 1);
-    assert.deepEqual(parsed.find(principal => principal.role === 'producer')!.proofs, ['integration:install-apply-adapters']);
-    // Worker credentials are never any other role's credential.
-    const workerTokens = parsed.filter(principal => principal.role === 'worker').map(principal => principal.token);
-    const privileged = parsed.filter(principal => ['admin', 'coordinator', 'producer'].includes(principal.role)).map(principal => principal.token);
-    for (const token of workerTokens) assert.ok(!privileged.includes(token));
-  } finally { await rm(home, { recursive: true, force: true }); }
+  const directory = installDirectory('owner-project', home);
+  await prepareInstallDirectory(directory, null);
+  const principals = plannedPrincipals('owner-project', { workers: 2, producerProofs: ['integration:install-apply-adapters'] });
+  const tokens = await ensureTokens(directory, principals, new Vault());
+  const parsed = principalSchema.parse(JSON.parse(principalsVariable(principals, tokens)));
+  assert.equal(parsed.length, principals.length);
+  assert.deepEqual(parsed.filter(principal => principal.role === 'admin').map(principal => principal.id), ['owner-project-operator', 'owner-project-e2e'], 'the operator and the e2e identity (GY-2167) are the two admins');
+  assert.equal(parsed.filter(principal => principal.role === 'coordinator').length, 1);
+  assert.deepEqual(parsed.find(principal => principal.role === 'producer')!.proofs, ['integration:install-apply-adapters']);
+  // Worker credentials are never any other role's credential.
+  const workerTokens = parsed.filter(principal => principal.role === 'worker').map(principal => principal.token);
+  const privileged = parsed.filter(principal => ['admin', 'coordinator', 'producer'].includes(principal.role)).map(principal => principal.token);
+  for (const token of workerTokens) assert.ok(!privileged.includes(token));
 });
 
 test('the vault redacts every generated secret and refuses to emit one', () => {
@@ -104,30 +100,28 @@ test('the vault redacts every generated secret and refuses to emit one', () => {
 test('the installation record round-trips without credentials and refuses a directory inside the repository', async () => {
   const home = await scratch();
   const root = await scratch();
-  try {
-    execFileSync('git', ['init', '-q', root]);
-    await writeFile(join(root, 'package.json'), '{}');
-    assert.throws(() => assertOutsideRepository(resolve(root, '.graphyard/install'), root), /inside the managed repository/);
-    assert.throws(() => assertOutsideRepository(resolve(root), root), /inside the managed repository/);
-    assertOutsideRepository(installDirectory('owner-project', home), root);
+  execFileSync('git', ['init', '-q', root]);
+  await writeFile(join(root, 'package.json'), '{}');
+  assert.throws(() => assertOutsideRepository(resolve(root, '.graphyard/install'), root), /inside the managed repository/);
+  assert.throws(() => assertOutsideRepository(resolve(root), root), /inside the managed repository/);
+  assertOutsideRepository(installDirectory('owner-project', home), root);
 
-    const directory = installDirectory('owner-project', home);
-    await prepareInstallDirectory(directory, root);
-    const vault = new Vault();
-    const principals = plannedPrincipals('owner-project');
-    const tokens = await ensureTokens(directory, principals, vault);
-    const now = new Date().toISOString();
-    await writeInstallRecord(directory, {
-      version: 1, installId: 'owner-project', repository: 'owner/project', provider: 'compose', baseBranch: 'main',
-      reviewPolicy: 'github', domain: null, url: 'https://example.test',
-      principals: principals.map(principal => ({ id: principal.id, role: principal.role, fingerprint: fingerprint(tokens.get(principal.id)!) })),
-      github: null, reviewers: [], profiles: [], createdAt: now, updatedAt: now,
-    }, vault);
-    const record = await readInstallRecord(directory);
-    assert.equal(record?.repository, 'owner/project');
-    const raw = await readFile(join(directory, 'install.json'), 'utf8');
-    for (const token of tokens.values()) assert.ok(!raw.includes(token));
-    assert.equal((await stat(join(directory, 'install.json'))).mode & 0o777, 0o600);
-    assert.equal(await readInstallRecord(join(directory, 'missing')), null);
-  } finally { await rm(home, { recursive: true, force: true }); await rm(root, { recursive: true, force: true }); }
+  const directory = installDirectory('owner-project', home);
+  await prepareInstallDirectory(directory, root);
+  const vault = new Vault();
+  const principals = plannedPrincipals('owner-project');
+  const tokens = await ensureTokens(directory, principals, vault);
+  const now = new Date().toISOString();
+  await writeInstallRecord(directory, {
+    version: 1, installId: 'owner-project', repository: 'owner/project', provider: 'compose', baseBranch: 'main',
+    reviewPolicy: 'github', domain: null, url: 'https://example.test',
+    principals: principals.map(principal => ({ id: principal.id, role: principal.role, fingerprint: fingerprint(tokens.get(principal.id)!) })),
+    github: null, reviewers: [], profiles: [], createdAt: now, updatedAt: now,
+  }, vault);
+  const record = await readInstallRecord(directory);
+  assert.equal(record?.repository, 'owner/project');
+  const raw = await readFile(join(directory, 'install.json'), 'utf8');
+  for (const token of tokens.values()) assert.ok(!raw.includes(token));
+  assert.equal((await stat(join(directory, 'install.json'))).mode & 0o777, 0o600);
+  assert.equal(await readInstallRecord(join(directory, 'missing')), null);
 });

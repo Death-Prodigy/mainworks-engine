@@ -1,0 +1,13 @@
+{
+  "id": "compose-deploy-survives-concurrent-image-work",
+  "title": "Compose deploy survives concurrent trial, warm-image, and preview-prune Docker work",
+  "description": "A compose deploy of a new tip runs beside preview image pruning, warm-image/leftover reclaim, trial-image provisioning, and repository trial-image builds on one stand-in Docker host: every mutating image operation takes the host image lock, nothing overlaps the deploy build or load, the new tip is served without content-digest or lease errors, and any other Docker error still fails the deploy with Docker's own sentence.",
+  "target": "any",
+  "required": false,
+  "steps": [{
+    "kind": "command",
+    "name": "compose deploy serialized against concurrent image operations",
+    "run": "node --import tsx tests/helpers/run-tests.ts tests/compose-deploy-survives-concurrent-image-work.test.ts",
+    "timeoutSeconds": 600
+  }]
+}
