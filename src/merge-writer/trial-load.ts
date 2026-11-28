@@ -147,12 +147,12 @@ def locked(name, flags):
     except BlockingIOError:
         os.close(fd)
         return None
+def gate_cap(allowed):
+    # GY-4166: while a release check runs, merge trials keep at least half of the trial slots.
+    # A cap of 1 leaves the one slot to the gate; any cap >= 2 caps the gate at floor(cap / 2),
+    # leaving ceil(cap / 2) >= half for merge trials without raising the total cap.
+    return min(allowed, max(1, load['cap'] // 2))
 def take_slot():
-    for earlier in range(load['order']):
-        probe = locked('waiting-' + str(earlier), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if probe is None:
-            return None
-        os.close(probe)
     # A lower cap must count containers already holding higher-numbered slots. Serialize
     # counting and claiming, so simultaneous starts cannot both spend the same free capacity.
     admission = locked('admission', fcntl.LOCK_EX)
@@ -162,15 +162,37 @@ def take_slot():
         allowed = cap()
         names.update('slot-' + str(slot) for slot in range(allowed))
         occupied = 0
+        gate_occupied = 0
         for name in sorted(names):
             fd = locked(name, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if fd is None:
                 occupied += 1
+                if read(os.path.join(load['slots'], name)) == '0':
+                    gate_occupied += 1
             elif spare is None:
                 spare = fd
             else:
                 os.close(fd)
-        if occupied < allowed:
+        gate_limit = gate_cap(allowed)
+        if load['order'] == 0 and gate_occupied >= gate_limit:
+            if spare is not None:
+                os.close(spare)
+            return None
+        for earlier in range(load['order']):
+            # GY-4166: a waiting gate already at its half-cap cannot claim merge's half,
+            # so merge trials start in their reserved half instead of waiting behind it.
+            if earlier == 0 and load['order'] == 1 and gate_occupied >= gate_limit:
+                continue
+            probe = locked('waiting-' + str(earlier), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if probe is None:
+                if spare is not None:
+                    os.close(spare)
+                return None
+            os.close(probe)
+        if occupied < allowed and spare is not None:
+            os.ftruncate(spare, 0)
+            os.lseek(spare, 0, os.SEEK_SET)
+            os.write(spare, str(load['order']).encode())
             return spare
         if spare is not None:
             os.close(spare)
