@@ -47,7 +47,7 @@ useTestStore('long-install-worker-pool', { credentials: [coordinator, admin, wor
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
   const scratch = await temporaryDirectory('long-install-worker-pool', join(process.cwd(), '.graphyard'));
   root = await temporaryDirectory('coordinator', scratch);
-  engine.gitRunner = gitRunnerFor(root); engine.principals = [admin];
+  engine.gitRunner = gitRunnerFor(root);
   const { git } = await gitRepo({ root, files: { 'README.md': 'Fixture.\n' } });
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const credentials = await temporaryDirectory('credentials', scratch);
