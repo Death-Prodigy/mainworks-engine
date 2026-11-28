@@ -780,7 +780,14 @@ export async function relaySubscriptionLogin(provider: ConnectProvider, home: st
   const file = resolve(home, provider.loginFile ?? '');
   // GY-3831: a logged-out Cursor home can already hold a profile-only cli-config.json ({});
   // wait for a real sign-in instead of treating that pre-existing file as login completion.
-  const seen = () => provider.runtime === 'cursor' ? cursorLoggedIn(home) : access(file).then(() => true, () => false);
+  // GY-4141: wait for a non-empty (and, for JSON login files, parseable) login file so the poll
+  // never kills the login child with SIGTERM between file creation/truncation and write completion.
+  const loginFileReady = () => readFile(file, 'utf8').then(text => {
+    if (!text.trim()) return false;
+    if (file.endsWith('.json')) JSON.parse(text);
+    return true;
+  }).catch(() => false);
+  const seen = () => provider.runtime === 'cursor' ? cursorLoggedIn(home) : loginFileReady();
   return await new Promise(done => {
     let child: ReturnType<typeof spawn>;
     const pasteCode = !!provider.login!.pasteCode;
