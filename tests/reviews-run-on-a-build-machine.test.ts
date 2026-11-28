@@ -2,7 +2,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withDatabase } from './helpers/postgres.js';
@@ -23,6 +23,7 @@ import type { Principal, Work } from '../src/model.js';
 import { launchReview, readReviewLedger, saveReviewerProfile } from '../src/reviewer.js';
 import { liveSessionHosts, runningReviewPlaces, spawnHeadless } from '../src/headless-session.js';
 import { remoteSessionHost } from '../src/remote-session.js';
+import { trialImage } from '../src/merge-writer/trial-container.js';
 import { clearRuns, liveRun } from '../src/runner/registry.js';
 
 // GY-4131 AC-1: reviews run on the build machines too. A fixture host (the real graphyard-host-shim, Docker's
@@ -35,7 +36,8 @@ import { clearRuns, liveRun } from '../src/runner/registry.js';
 // root, so this file names a local-only word and the trial keeps it on this machine.
 
 const proof = 'integration:reviews-run-on-a-build-machine';
-const image = 'graphyard-trial:reviews-on-host';
+/** The session's image is the CLI's own trial image, as the loop's `host session` child reads it. */
+const image = trialImage();
 const target = 'gy-compute@reviewhost';
 const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
@@ -43,18 +45,18 @@ const now = () => new Date().toISOString();
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 let store: Store, close: (() => Promise<void>) | undefined, url: string;
 let hosts: ShardHostsFixture, hostsFile: string, root: string, base: string, head: string, gate: string;
-const previous = { PATH: process.env.PATH, GRAPHYARD_TRIAL_IMAGE: process.env.GRAPHYARD_TRIAL_IMAGE };
+const previous = { PATH: process.env.PATH, HOME: process.env.HOME };
 
 /** The stand-in reviewer: it waits for the test's go, walks the served head when its request names one, and answers with one verdict. */
 const reviewer = (gateDirectory: string) => `#!/usr/bin/env node
-const { existsSync } = require('node:fs');
+import { existsSync } from 'node:fs';
 const request = process.argv[process.argv.length - 1];
 const served = /served for this review at (http:\\/\\/[^\\s]+?) /.exec(request)?.[1];
 const key = /GY-\\d+/.exec(request)[0];
 (async () => {
   while (!existsSync(${JSON.stringify(gateDirectory)} + '/' + key)) await new Promise(done => setTimeout(done, 100));
   const page = served ? await fetch(served).then(response => response.text(), error => 'unreachable: ' + error.message) : 'no app';
-  console.log(JSON.stringify({ verdict: 'APPROVE', body: 'Reviewed in ' + process.cwd() + ': ' + page, findings: [] }));
+  console.log(JSON.stringify({ verdict: 'APPROVE', body: 'Reviewed in ' + process.cwd() + ': ' + page + '\\nAC-1 met — the head does what it says.', findings: [] }));
 })();
 `;
 /** The fixture host's probe reads this machine's own cores, load and sensors; placement here is judged by session room, so it reads an idle, cool host. */
@@ -90,8 +92,13 @@ createServer((request, response) => { response.writeHead(200, { 'content-type': 
   gate = await temporaryDirectory('reviews-on-host-gate');
   await writeFile(join(tools, 'claude'), reviewer(gate), { mode: 0o755 });
   await writeFile(join(tools, 'agent-browser'), '#!/bin/sh\necho browser\n', { mode: 0o755 });
+  // The worker image holds the runtime and Node on the build machine: the host's own programs, as its container sees them.
+  const hostBin = join(hosts.root, 'hosts', 'reviewhost', 'bin');
+  await writeFile(join(hostBin, 'claude'), reviewer(gate), { mode: 0o755 });
+  for (const program of ['node', 'npm']) await symlink(join(process.execPath, '..', program), join(hostBin, program)).catch(() => {});
   process.env.PATH = `${hosts.bin}:${tools}:${join(process.execPath, '..')}:${previous.PATH}`;
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
+  // The loop's `host session` child keeps its session pauses under its own home: this one, never the user's.
+  process.env.HOME = await temporaryDirectory('reviews-on-host-home');
   await setupMaster(root, { url, token: coordinatorToken, cliPath: launcher, credentialDirectory: await temporaryDirectory('reviews-on-host-credentials'), herdrWorkspace: 'w',
     run: { worktreeRoot: await temporaryDirectory('reviews-on-host-checkouts'), reviewerProfile: 'review-claude' } });
   const config = await loadMasterConfig(root);
@@ -121,10 +128,8 @@ async function item(key: string): Promise<Work> {
 }
 /** The body of the verdict the control plane recorded for `key`. */
 const postedBody = async (key: string) => String((await store.pool.query<{ payload: { body: string } }>("SELECT payload FROM events WHERE payload->>'key' = $1 AND payload ? 'body' ORDER BY seq DESC LIMIT 1", [key])).rows[0]?.payload.body);
-const run: ChildRun = async (command, args, options) => {
-  if (command === 'git' || command === 'node') return execFileSync(command, args, { encoding: 'utf8', cwd: options?.cwd });
-  throw new Error(`no ${command} here`);
-};
+/** Commands run as the loop runs them; the contained dependency install is the shared fixture's, so it installs nothing. */
+const run: ChildRun = async (command, args, options) => command.endsWith('bwrap') ? '' : execFileSync(command, args, { encoding: 'utf8', cwd: options?.cwd, env: options?.env });
 
 /** Launch a code review and a product review, see where status says each runs, let them answer, and return both recorded verdicts. */
 async function reviewBoth(codeKey: string, productKey: string) {
