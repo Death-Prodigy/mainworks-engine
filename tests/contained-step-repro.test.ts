@@ -2,6 +2,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { useTestStore } from './helpers/test-store.js';
@@ -20,6 +21,7 @@ import { hostname } from 'node:os';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { withEnv } from './helpers/env.js';
 import { spawnHeadless, startHeadlessWorker } from '../src/headless-session.js';
+import { startReviewServe } from '../src/review-serve.js';
 import { piRunner } from '../src/runner/pi.js';
 import { clearRuns } from '../src/runner/registry.js';
 import { activeContainedFailures, attachContainedStep, containedStepOf, stripSystemdUnit, unwrappedLaunchArgv } from '../src/model/contained-step.js';
@@ -285,18 +287,67 @@ test('integration:contained-step-repro — enforces coordinator/admin auth, rest
   // Verify stale failures on an old head are filtered out by activeContainedFailures.
   assert.equal(activeContainedFailures({ ...fetched, candidate: { ...work.candidate!, sha: 'c'.repeat(40) } }).length, 0);
 
-  // Verify spawnHeadless records the real spawned /bin/sh launch with stdin prompt file and stripSystemdUnit strips --unit.
+  // Verify spawnHeadless records the unwrapped confined command (not the detached /bin/sh wrapper) and survives runDir cleanup through repro.
   const runDir = await temporaryDirectory('repro-headless-run');
   directories.push(runDir);
+  const fakeConfined = join(binDir, 'fake-bwrap-review');
+  await writeFile(fakeConfined, '#!/bin/sh\necho "headless confined diagnostic: $*" >&2\nexit 1\n', 'utf8');
+  await chmod(fakeConfined, 0o755);
   let headlessErr: unknown;
   try {
-    await spawnHeadless('false', [], { cwd: binDir, env: { PATH: process.env.PATH ?? '' }, timeoutMs: 5_000, signal: new AbortController().signal, detached: new AbortController().signal, run: runDir, stdin: 'worker prompt payload' });
+    await spawnHeadless(fakeConfined, ['--ro-bind', '/', '/', '--', 'claude', '-p', 'review'], { cwd: binDir, env: { PATH: process.env.PATH ?? '' }, timeoutMs: 5_000, signal: new AbortController().signal, detached: new AbortController().signal, run: runDir, stdin: 'review prompt payload' });
   } catch (error) { headlessErr = error; }
   const attached = containedStepOf(headlessErr);
   assert.ok(attached, 'Expected spawnHeadless failure to attach contained step');
-  assert.ok(attached.argv.includes('/bin/sh') && attached.argv.includes('-c'), `Expected real /bin/sh -c launch in argv, got: ${attached.argv.join(' ')}`);
-  assert.ok(attached.argv.some(word => word.includes('stdin.txt')), 'Expected stdin prompt redirection preserved in recorded launch');
+  assert.ok(!attached.argv.includes('/bin/sh'), `Expected unwrapped command without /bin/sh wrapper, got: ${attached.argv.join(' ')}`);
+  assert.ok(!attached.argv.some(word => word.includes(runDir)), `Expected no deleted runDir reference in argv, got: ${attached.argv.join(' ')}`);
+  assert.ok(attached.argv.includes(fakeConfined) && attached.argv.includes('--ro-bind'), `Expected exact confined command in argv, got: ${attached.argv.join(' ')}`);
   assert.deepEqual(stripSystemdUnit(['systemd-run', '--user', '--scope', '--unit=graphyard-run-123.scope', '--', '/bin/sh', '-c', 'true']), ['systemd-run', '--user', '--scope', '--', '/bin/sh', '-c', 'true']);
+  // Remove runDir as session settlement does, record on the item, and rerun via `mainworks repro review`.
+  await rm(runDir, { recursive: true, force: true });
+  const recHeadless = await api(url, tokenOf(coordinator), `work/${work.key}/contained-failure`, {
+    method: 'POST',
+    body: { step: 'review', label: 'headless-review', argv: attached.argv, cwd: attached.cwd, env: attached.env, error: attached.error },
+  });
+  assert.equal(recHeadless.status, 200);
+  const headlessReproOut = await withEnv({ MAINWORKS_URL: url, MAINWORKS_TOKEN: tokenOf(coordinator), GRAPHYARD_URL: url, GRAPHYARD_TOKEN: tokenOf(coordinator), GRAPHYARD_TOKEN_FILE: undefined, MAINWORKS_TOKEN_FILE: undefined }, () =>
+    captureStdout(() => runCli(['repro', 'review', work.key])),
+  );
+  const headlessOutMatch = /Output:\s*(\S+)/.exec(headlessReproOut);
+  assert.ok(headlessOutMatch, `Expected Output: <path> for headless review repro, got:\n${headlessReproOut}`);
+  const headlessLog = await readFile(headlessOutMatch[1]!, 'utf8');
+  assert.match(headlessLog, /headless confined diagnostic:.*--ro-bind/);
+
+  // Verify a real failing startReviewServe cleans up its serve directory, records the unwrapped command, and reruns cleanly through repro.
+  const serveId = randomUUID();
+  let serveErr: unknown;
+  try {
+    await startReviewServe({
+      root,
+      id: serveId,
+      worktree: binDir,
+      serve: { command: 'echo "review-serve boom on stderr" >&2; exit 3', url: 'http://127.0.0.1:49998/healthz', readySeconds: 2 },
+      env: { PATH: process.env.PATH ?? '' },
+      containment: 'setsid',
+    });
+  } catch (error) { serveErr = error; }
+  const serveAttached = containedStepOf(serveErr);
+  assert.ok(serveAttached, 'Expected startReviewServe failure to attach contained step');
+  assert.ok(!existsSync(join(root, '.graphyard', 'review-serves', serveId)), 'Expected review-serve directory to be cleaned up on failure');
+  assert.ok(!serveAttached.argv.includes('/bin/sh'), `Expected unwrapped serve command without /bin/sh launch wrapper, got: ${serveAttached.argv.join(' ')}`);
+  assert.ok(!serveAttached.argv.some(word => word.includes(serveId)), `Expected no deleted serve directory reference in argv, got: ${serveAttached.argv.join(' ')}`);
+  const recServe = await api(url, tokenOf(coordinator), `work/${work.key}/contained-failure`, {
+    method: 'POST',
+    body: { step: 'review', label: 'review-serve', argv: serveAttached.argv, cwd: serveAttached.cwd, env: serveAttached.env, error: serveAttached.error },
+  });
+  assert.equal(recServe.status, 200);
+  const serveReproOut = await withEnv({ MAINWORKS_URL: url, MAINWORKS_TOKEN: tokenOf(coordinator), GRAPHYARD_URL: url, GRAPHYARD_TOKEN: tokenOf(coordinator), GRAPHYARD_TOKEN_FILE: undefined, MAINWORKS_TOKEN_FILE: undefined }, () =>
+    captureStdout(() => runCli(['repro', 'review', work.key])),
+  );
+  const serveOutMatch = /Output:\s*(\S+)/.exec(serveReproOut);
+  assert.ok(serveOutMatch, `Expected Output: <path> for review-serve repro, got:\n${serveReproOut}`);
+  const serveLog = await readFile(serveOutMatch[1]!, 'utf8');
+  assert.match(serveLog, /review-serve boom on stderr/);
 });
 
 test('integration:contained-step-repro — a failed worker launch, proof run and review serve each carry the command they were spawned with', async () => {
@@ -313,13 +364,14 @@ test('integration:contained-step-repro — a failed worker launch, proof run and
   assert.equal(started.ended?.ok, false);
   assert.deepEqual(started.ended?.containedStep, step, 'the failed worker run carries its contained launch');
 
-  // A proof run's runner keeps the command line it spawned, the scope's unique name dropped.
+  // A proof run's runner keeps the unwrapped confined command line, without the /bin/sh redirect wrapper or --unit.
   const cwd = await temporaryDirectory('repro-proof-cwd');
   directories.push(cwd);
-  const proof = piRunner({ command: '/nonexistent/pi-binary', containment: 'setsid' }).start('Prove it', { cwd, env: { GRAPHYARD_PRODUCER: 'GY-4120@abc' }, timeoutMs: 5_000, parse: () => null } as never);
+  const proof = piRunner({ command: '/nonexistent/pi-binary', containment: 'setsid', confine: () => ['bwrap', '--ro-bind', '/', '/'] }).start('Prove it', { cwd, env: { GRAPHYARD_PRODUCER: 'GY-4120@abc' }, timeoutMs: 5_000, parse: () => null } as never);
   await proof.result();
   assert.ok(proof.launch, 'the proof run keeps its launch');
-  assert.ok(proof.launch.argv.includes('/nonexistent/pi-binary'), `Expected the runtime in the recorded argv, got: ${proof.launch.argv.join(' ')}`);
+  assert.ok(!proof.launch.argv.includes('/bin/sh'), `Expected unwrapped command without /bin/sh wrapper, got: ${proof.launch.argv.join(' ')}`);
+  assert.ok(proof.launch.argv.includes('bwrap') && proof.launch.argv.includes('/nonexistent/pi-binary'), `Expected confined runtime in the recorded argv, got: ${proof.launch.argv.join(' ')}`);
   assert.equal(proof.launch.cwd, cwd);
   assert.ok(!proof.launch.argv.some(word => word.startsWith('--unit')));
 

@@ -1,5 +1,5 @@
 import { reservedCpuPrefix, reservedCpuProperties } from '../reserved-cpus.js';
-import { stripSystemdUnit } from '../model/contained-step.js';
+import { unwrappedLaunchArgv } from '../model/contained-step.js';
 import { sessionScopeProperties } from '../session-share.js';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { confinedRuntimeArgs } from '../worker-sandbox.js';
@@ -258,7 +258,10 @@ export function piRunner(configured: PiRunnerOptions = {}): Runner {
           : sessionLaunch(directory, id, command, argv, containment, confinement);
         // Detached: the run leads its own session and process group, holds no pipe to this process
         // (stdin is closed, so nothing can wait on a person), and is not waited on by it.
-        launched = { argv: stripSystemdUnit([launch.file, ...launch.args]), cwd: options.cwd, env: environment as Record<string, string> };
+        const [reproCommand, reproArgs] = confinement.length
+          ? [confinement[0]!, [...confinement.slice(1), command, ...confinedRuntimeArgs(command, argv)]]
+          : [command, argv];
+        launched = { argv: unwrappedLaunchArgv([launch.file, ...launch.args], reproCommand, reproArgs), cwd: options.cwd, env: environment as Record<string, string> };
         child = (configured.spawn ?? spawn)(launch.file, launch.args, { cwd: options.cwd, env: environment, stdio: ['ignore', 'ignore', 'ignore'], detached: true });
         child.on('error', error => { failure = `${command} could not be started: ${error.message}`; });
         child.unref();
