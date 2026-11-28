@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import type { Principal, Work } from '../src/model.js';
@@ -182,6 +182,34 @@ exit 1
   assert.match(logged, /stand-in bwrap failure: npm ci exploded inside confinement/);
   const runs = (await readFile(markerFile, 'utf8')).trim().split('\n');
   assert.ok(runs.length >= 2, `Expected stand-in bwrap to have run initially and again via repro, got ${runs.length} runs`);
+
+  // 3b. A concurrent code-review verdict on the same head must NOT clear the product review's recorded contained failure.
+  const codeToken = randomBytes(32).toString('hex');
+  const codeLaunchRes = await api(url, tokenOf(coordinator), `work/${work.key}/review-launch`, {
+    method: 'POST',
+    body: {
+      reviewer: 'review-code-1',
+      head: headSha,
+      baseTip: baseSha,
+      tokenHash: createHash('sha256').update(codeToken, 'utf8').digest('hex'),
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+  });
+  assert.equal(codeLaunchRes.status, 200, `Expected 200 registering code review launch, got ${codeLaunchRes.status}: ${JSON.stringify(codeLaunchRes.body)}`);
+  const codeVerdictRes = await api(url, codeToken, `work/${work.key}/review-verdict`, {
+    method: 'POST',
+    body: {
+      event: 'APPROVE',
+      body: 'AC-1 met.\nResolved threads: none\nFollow-up threads: none\nOverridden threads: none',
+      sha: headSha,
+      token: codeToken,
+    },
+  });
+  assert.equal(codeVerdictRes.status, 200, `Expected 200 recording code review verdict, got ${codeVerdictRes.status}: ${JSON.stringify(codeVerdictRes.body)}`);
+  const afterCodeVerdict = (await api(url, tokenOf(coordinator), `work/${work.key}`)).body as Work;
+  assert.ok(activeContainedFailures(afterCodeVerdict).some(entry => entry.step === 'review' && entry.argv[0] === fakeBwrap), 'Code review verdict must not clear product review contained failure');
+  const statusAfterCodeVerdict = await masterStatusReport(root, config, masterApi);
+  assert.ok(statusAfterCodeVerdict.attention.some(entry => entry.subject === work.key && entry.next.includes(`mainworks repro review ${work.key}`)), 'Expected master status attention to keep repro command after code review verdict');
 
   // 4. Verify a passing product review clears the stale review failure on the item.
   const clearRes = await api(url, tokenOf(coordinator), `work/${work.key}/product-review`, {

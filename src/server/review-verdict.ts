@@ -284,7 +284,7 @@ export async function recordReviewVerdict(services: Services, actor: Principal, 
     }
     writeLaunch({ ...launch!, verdict });
     if (product) work!.productReview = { sha: launch!.head, baseSha, verdict: productVerdict!, reviewer: launch!.reviewer, findings: data.body, screenshots: await keepProductScreenshots(db, work!.id, data.screenshots ?? [], productScreenshots(data.body)), at: submittedAt };
-    if (!product || productVerdict !== 'could-not-run') work!.containedFailures = clearContainedFailures(work!.containedFailures, 'review');
+    if (product && productVerdict !== 'could-not-run') work!.containedFailures = clearContainedFailures(work!.containedFailures, 'review');
     if (launch!.postMerge) work!.postMergeReview = 'reviewed';
     if (work!.stage !== 'done') {
       engine.evaluate(work!, all, now);
