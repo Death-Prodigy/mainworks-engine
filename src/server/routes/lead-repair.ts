@@ -34,9 +34,11 @@ async function readRepairHistory(query: (sql: string, params?: unknown[]) => Pro
     `SELECT seq, actor, kind, created_at, payload->'details' AS details
      FROM events
      WHERE work_id IS NULL AND kind IN ($1, $2)
-     ORDER BY seq ASC`,
+     ORDER BY seq DESC
+     LIMIT 500`,
     [leadRepairRequestEvent, leadRepairEvent],
   );
+  rows.reverse();
   const completedById = new Map<string, LeadRepairEventDetails>();
   const requests: QueuedLeadRepair[] = [];
   const completed: LeadRepairEventDetails[] = [];
