@@ -176,22 +176,40 @@ test('integration:compose-deploy-survives-concurrent-image-work — concurrent p
     assert.equal(readControlPlaneRecord(controlPlaneRecordPath(root))?.commit, next);
     assert.equal(readControlPlaneRecord(controlPlaneRecordPath(root))?.retried ?? null, null, 'no retry needed once serialized');
 
-    // Any other Docker error still fails the deploy with Docker's own sentence.
+    // Any other Docker error still fails the deploy through composeAdapter.provision with Docker's own sentence.
     const next2 = 'c'.repeat(40);
     const otherRoot = await temporaryDirectory('gy4151-other-error');
     const dockerError = 'Dockerfile:18: failed to solve: process "/bin/sh -c npm run build" did not complete successfully: exit code 2';
     let otherServing = next;
+    let failingBuildCalls = 0;
+    const failingTransport: Transport = {
+      description: 'failing stand-in docker',
+      async exec(program, args) {
+        if (program === 'docker' && args[0] === 'image' && args[1] === 'inspect') {
+          return { stdout: '', stderr: '', code: 1 };
+        }
+        if (program === 'docker' && args[0] === 'build') {
+          failingBuildCalls += 1;
+          throw new Error(dockerError);
+        }
+        return { stdout: '', stderr: '', code: 0 };
+      },
+      async putFile() {},
+    };
     const failingPorts = deployPorts(next2, next, {
       install: 'core',
       lockFile: join(otherRoot, 'deploy.lock'),
       restart: async commit => {
-        if (commit === next2) throw new Error(dockerError);
+        if (commit === next2) {
+          await composeAdapter.provision({ sourceRoot: otherRoot, image: `mainworks-local:${commit.slice(0, 12)}`, transport: failingTransport } as AdapterContext, {} as never);
+        }
         otherServing = commit;
       },
       health: async commit => { assert.equal(otherServing, commit); },
     });
     const failedOutcome = await deployOnce(deployRecordPath(otherRoot), failingPorts, () => {}, null);
     assert.equal(failedOutcome, 'rolled-back');
+    assert.equal(failingBuildCalls, 1, 'non-pipe Docker build errors must not be retried');
     assert.equal(otherServing, next);
     assert.ok(readDeployRecord(deployRecordPath(otherRoot))?.reason?.includes(dockerError), 'non-lock Docker errors keep Docker\'s own sentence');
   });

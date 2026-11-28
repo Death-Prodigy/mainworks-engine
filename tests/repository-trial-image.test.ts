@@ -19,6 +19,8 @@ import { trialImageFaultItem } from '../src/daemon/control-plane.js';
 // its own copy first: a broken copy is that head's red verdict, and a head that fixes a broken base
 // copy runs in its own image, so the fix lands through an ordinary merge.
 
+process.env.MAINWORKS_LOCK_ROOT = await temporaryDirectory('repo-trial-image-locks');
+
 const nested = existsSync('/etc/graphyard-trial');
 const check = { check: 'gofake', command: 'gofake verify', source: 'script', reason: 'fixture' };
 const policy = () => JSON.stringify({ delivery: { mergeGate: { perCandidate: [], preMerge: [check] } } });
