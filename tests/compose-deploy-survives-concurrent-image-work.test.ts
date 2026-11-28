@@ -114,10 +114,11 @@ test('integration:compose-deploy-survives-concurrent-image-work — concurrent p
           return `sha256:${'f'.repeat(64)}`;
         }
         if (args[0] === 'images' && args[1] === 'graphyard-warm') {
+          const repo = args[1];
           return [
-            '2026-11-28 03:00:00 +0000 UTC\tgraphyard-warm:333333333333-ccc',
-            '2026-11-28 02:00:00 +0000 UTC\tgraphyard-warm:222222222222-bbb',
-            '2026-11-28 01:00:00 +0000 UTC\tgraphyard-warm:111111111111-aaa',
+            `2026-11-28 03:00:00 +0000 UTC\t${repo}:333333333333-ccc`,
+            `2026-11-28 02:00:00 +0000 UTC\t${repo}:222222222222-bbb`,
+            `2026-11-28 01:00:00 +0000 UTC\t${repo}:111111111111-aaa`,
           ].join('\n');
         }
         if (args[0] === 'image' && args[1] === 'rm') {
