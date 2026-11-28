@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mergeQueue } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model.js';
 
-// GY-4179: among heads at the same effective priority, order by how long the current head has waited (submittedAt), oldest first; drop the item-creation tiebreak.
+// GY-4186: among heads at the same effective priority, order by how long the current head has waited (submittedAt), oldest first, then by item creation time (createdAt), then key; hotfixes and gate repairs still go first.
 
 const start = Date.parse('2030-04-01T12:00:00Z');
 const hour = 60 * 60_000;
@@ -20,13 +20,21 @@ const head = (n: number, { priority = 1, createdAt, submittedAt, title = `Featur
   gates: [{ name: 'build', passed: true, reasons: [] }, { name: 'review', passed: true, reasons: [] }],
 }) as unknown as Work;
 
-test('integration:merge-queue-oldest-wait-first — among equal effective priorities the longest-waiting head merges first regardless of item creation time, while hotfixes and gate repairs still go first', () => {
+test('integration:merge-queue-oldest-wait-first — among equal effective priorities the longest-waiting head merges first, equal waits keep item-creation order, and hotfixes and gate repairs still go first', () => {
   const oldResubmitted = head(1, { priority: 1, createdAt: start - 10 * hour, submittedAt: start });
   const newerWaited = head(2, { priority: 1, createdAt: start - 3 * hour, submittedAt: start - 2 * hour });
 
   const result = mergeQueue([oldResubmitted, newerWaited], {}, start);
   assert.equal(result.next?.key, 'GY-2', 'the newer item whose head waited two hours goes before the old item submitted just now');
   assert.deepEqual(result.queue.map(entry => entry.key), ['GY-2', 'GY-1']);
+
+  const equalWaitOlderItem = head(2, { priority: 1, createdAt: start - 5 * hour, submittedAt: start - hour });
+  const equalWaitNewerItem = head(10, { priority: 1, createdAt: start - 4 * hour, submittedAt: start - hour });
+  assert.deepEqual(
+    mergeQueue([equalWaitNewerItem, equalWaitOlderItem], {}, start).queue.map(entry => entry.key),
+    ['GY-2', 'GY-10'],
+    'heads with equal waits keep item-creation order rather than lexicographic key order',
+  );
 
   const hotfix = head(3, { priority: 1, createdAt: start, submittedAt: start, title: 'Hotfix: urgent' });
   const gateRepair = head(4, {
