@@ -1,4 +1,5 @@
 import { reservedCpuPrefix, reservedCpuProperties } from '../reserved-cpus.js';
+import { stripSystemdUnit } from '../model/contained-step.js';
 import { sessionScopeProperties } from '../session-share.js';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { confinedRuntimeArgs } from '../worker-sandbox.js';
@@ -244,7 +245,7 @@ export function piRunner(configured: PiRunnerOptions = {}): Runner {
       const startedAt = new Date().toISOString();
       const meta: RunMeta = { version: 1, id, command, pid: null, identity: null, containment: 'setsid', unit: null, startedAt, timeoutMs: options.timeoutMs, exitGraceMs: grace,
         ...(scratch ? { launcher: { pid: process.pid, identity: processIdentity(process.pid) } } : {}) };
-      let failure: string | null = null, child: ChildProcess | null = null;
+      let failure: string | null = null, child: ChildProcess | null = null, launched: Run<T>['launch'];
       try {
         if (scratch) sweepScratchRuns(dirname(directory));
         mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -257,6 +258,7 @@ export function piRunner(configured: PiRunnerOptions = {}): Runner {
           : sessionLaunch(directory, id, command, argv, containment, confinement);
         // Detached: the run leads its own session and process group, holds no pipe to this process
         // (stdin is closed, so nothing can wait on a person), and is not waited on by it.
+        launched = { argv: stripSystemdUnit([launch.file, ...launch.args]), cwd: options.cwd, env: environment as Record<string, string> };
         child = (configured.spawn ?? spawn)(launch.file, launch.args, { cwd: options.cwd, env: environment, stdio: ['ignore', 'ignore', 'ignore'], detached: true });
         child.on('error', error => { failure = `${command} could not be started: ${error.message}`; });
         child.unref();
@@ -265,7 +267,8 @@ export function piRunner(configured: PiRunnerOptions = {}): Runner {
       } catch (error) {
         failure = `${command} could not be started: ${error instanceof Error ? error.message : String(error)}`;
       }
-      return watchRun<T>(directory, meta, options, { pollMs: configured.pollMs, scratch, failure: () => failure, child, secrets: visibleValues({ ...configured.environment, ...options.env }) });
+      const run = watchRun<T>(directory, meta, options, { pollMs: configured.pollMs, scratch, failure: () => failure, child, secrets: visibleValues({ ...configured.environment, ...options.env }) });
+      return launched ? Object.assign(run, { launch: launched }) : run;
     },
     adopt<T>(directory: string, options: Omit<RunOptions<T>, 'cwd' | 'env' | 'runs'>): Run<T> {
       const meta = readRunMeta(directory);

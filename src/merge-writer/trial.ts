@@ -24,7 +24,7 @@ import { configHome } from '../install/secrets.js';
 import { mergeGateSchema } from '../model-boundary/delivery-policy.js';
 import type { GateCheck } from '../model/delivery-policy.js';
 import { containerTrialE2e, trialContainerBoundary, trialContainerDependencies, trialImage } from './trial-container.js';
-import { attachContainedStep, type ContainedStepInput } from '../model/contained-step.js';
+import { attachContainedStep, containedStepOf, type ContainedStepInput } from '../model/contained-step.js';
 import { cachedPasses, commitDependencies, dependencyKey, recordPasses, testResultKeys, warmDependencies } from './trial-caches.js';
 import { shellQuote } from '../shell-quote.js';
 import { recordTestSelection, selectionCounts } from './test-selection.js';
@@ -1115,6 +1115,15 @@ export async function runTrial(input: RunTrialInput): Promise<TrialRun> {
  * Selected files run in bounded shards; cleanup runs for both verdicts and host failures.
  */
 export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
+  // GY-4120: whatever ends the attempt — a verdict's error, a host fault, a timeout — carries the last contained command that failed.
+  const failed: { step?: ContainedStepInput } = {};
+  try { return await trialAttempt(input, failed); }
+  catch (error) {
+    if (failed.step && error && typeof error === 'object' && !containedStepOf(error)) attachContainedStep(error, failed.step);
+    throw error;
+  }
+}
+async function trialAttempt(input: RunTrialInput, failed: { step?: ContainedStepInput }): Promise<TrialRun> {
   const run = input.run ?? defaultChildRun, now = input.now ?? Date.now, startedAt = now(), deadline = startedAt + input.timeoutMs;
   const phases: TrialPhaseDurations = { install: 0, build: 0, selection: 0, tests: 0 };
   let phase: TrialPhase = 'install', phaseAt = startedAt;
@@ -1362,7 +1371,6 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     }
     return { ok: false, out, status, signal, cause: failed.cause };
   };
-  let lastFailedContainedStep: ContainedStepInput | undefined;
   // A shard's output goes to its own `entries` while the shards run, so the log keeps shard order whichever finishes first.
   const child = async (phase: TrialTimeoutError['phase'], command: string, args: string[], options: { env?: NodeJS.ProcessEnv; entries?: string[]; wrapper?: string[] } = {}): Promise<Ended> => {
     const entries = options.entries ?? log;
@@ -1377,18 +1385,17 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       const out = output(error);
       const ended = endedOf(error, out);
       const timedOut = !!(error as { timedOut?: boolean }).timedOut || now() >= deadline || repositoryCheckFailure(out).timedOut || /Timed out waiting \d+ms from config\.webServer|file timed out|file timeout/i.test(out);
-      const failedStep: ContainedStepInput = { step: 'trial', label: stepLabel, argv: fullArgv, cwd: worktree, env: effectiveEnv, error: ending({ status: ended.status, signal: ended.signal, cause: ended.cause }), sha: input.mergeSha };
-      lastFailedContainedStep = failedStep;
+      failed.step = { step: 'trial', label: stepLabel, argv: fullArgv, cwd: worktree, env: effectiveEnv, error: ending({ status: ended.status, signal: ended.signal, cause: ended.cause }), sha: input.mergeSha };
       cpu.finish(stepLabel, cpuBefore, timedOut, line => entries.push(line));
       // GY-3535: a step that timed out while its containers waited over a minute for the CPU to cool measures the heat, not the head.
-      if (timedOut && heatWaitSeconds(out) > 60) { entries.push(`$ ${command} ${args.join(' ')}\n${out}`); throw attachContainedStep(new TrialHeatError(stepLabel, heatWaitSeconds(out)), failedStep); }
+      if (timedOut && heatWaitSeconds(out) > 60) { entries.push(`$ ${command} ${args.join(' ')}\n${out}`); throw new TrialHeatError(stepLabel, heatWaitSeconds(out)); }
       entries.push(`$ ${command} ${args.join(' ')}\n${out}\n${ending({ status: ended.status, signal: ended.signal, cause: ended.cause })}`);
-      if ((error as { timedOut?: boolean }).timedOut || now() >= deadline) throw attachContainedStep(new TrialTimeoutError(phase, Math.max(0, now() - startedAt), tail()), failedStep);
+      if ((error as { timedOut?: boolean }).timedOut || now() >= deadline) throw new TrialTimeoutError(phase, Math.max(0, now() - startedAt), tail());
       // GY-3332: a container start that gave up waiting on host pressure is no verdict on the head.
       const fault = trialContainerFault(out);
-      if (fault) throw attachContainedStep(new TrialHostFaultError(phase, null, fault.slice(fault.indexOf(': ') + 2)), failedStep);
+      if (fault) throw new TrialHostFaultError(phase, null, fault.slice(fault.indexOf(': ') + 2));
       const denied = nestedSandboxDenied.exec(out.replace(ansiEscape, ''));
-      if (denied) throw attachContainedStep(new TrialSandboxFaultError(phase, denied[0]), failedStep);
+      if (denied) throw new TrialSandboxFaultError(phase, denied[0]);
       return ended;
     }
     cpu.finish(stepLabel, cpuBefore, now() >= deadline, line => entries.push(line));
@@ -1443,7 +1450,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       ...(detail?.timedOut ? { timedOut: true } : {}),
       ...(testCache.cached + testCache.ran ? { testCache } : {}),
       ...(e2e.length ? { e2e } : {}),
-      ...((build === 'fail' || tests.failed.length > 0 || failedE2e) && lastFailedContainedStep ? { containedStep: lastFailedContainedStep } : {}) };
+      ...((build === 'fail' || tests.failed.length > 0 || failedE2e) && failed.step ? { containedStep: failed.step } : {}) };
   };
   const holds = async (path: string) => {
     try { await run('git', ['-C', input.root, 'cat-file', '-e', `${input.mergeSha}:${path}`], { timeoutMs: remaining() }); return true; }
@@ -1661,11 +1668,18 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       const overlay = kept ? e2eOverlay : (input.e2eFrom ? String(await run('git', ['-C', worktree, 'diff', '--name-only', '-z', input.mergeSha, input.e2eFrom, '--', 'e2e/', 'tests/'], { timeoutMs: remaining() })).split('\0').filter(Boolean) : []);
       if (overlay.length) await run('git', ['-C', worktree, 'restore', '--source', input.e2eFrom!, '--staged', '--worktree', '--', ...overlay], { timeoutMs: remaining() });
       const cpuBefore = cpu.sample();
+      let e2eStep: Pick<ContainedStepInput, 'argv' | 'cwd' | 'env'> | undefined;
       const here = (proofs: readonly string[]) => proofs.length ? containerTrialE2e({
         worktree, mergeSha: input.mergeSha, proofs, env, wrapper, origins: input.e2eOrigins,
         networkWrapper: boundary, runDirectory: input.runDirectory,
-        scratch: temporary ?? checkout.directory, budgetMs: remaining(), run, log: line => log.push(line),
-      }).catch(async error => { throw await networkPoolFault(error, env) ?? error; }) : Promise.resolve([]);
+        scratch: temporary ?? checkout.directory, budgetMs: remaining(), log: line => log.push(line),
+        // GY-4120: the e2e group's own command is the trial's contained step when a case fails.
+        run: (command, args, options) => { e2eStep = { argv: [...options?.wrapper ?? [], command, ...args], cwd: options?.cwd ?? worktree, env: (options?.env ?? env) as Record<string, string> }; return run(command, args, options); },
+      }).then(cases => {
+        const bad = cases.find(entry => entry.failed > 0 || entry.executed === 0);
+        if (bad && e2eStep) failed.step = { step: 'trial', label: 'tests: e2e', ...e2eStep, error: `${bad.proof}: ${bad.failingStep ?? 'failed'}`.slice(0, 2000), sha: input.mergeSha };
+        return cases;
+      }, async error => { throw await networkPoolFault(error, env) ?? error; }) : Promise.resolve([]);
       const ran = await (async () => {
         // GY-4002: the head's cases that may run on a test machine run there as the daily catalog's do, the rest here at
         // the same time; a case a host faulted on, or no host took, runs here once after them, its fault in the log. Base proof runs (an overlay) stay here.

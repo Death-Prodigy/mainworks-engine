@@ -10,7 +10,7 @@ import { join, resolve } from 'node:path';
 import { detachedLaunch, processIdentity, readRunMeta, runAlive, runContainment, runFiles, signalRun, type RunContainment, type RunMeta } from './runner/pi.js';
 import type { E2eServe } from './model/repository-policy.js';
 import { ServeCommandError, serveTailLines } from './merge-writer/serve-head.js';
-import { attachContainedStep, stripSystemdUnit } from './model/contained-step.js';
+import { attachContainedStep, unwrappedLaunchArgv } from './model/contained-step.js';
 import { stateDirectory } from './install/layout.js';
 import { freePort } from './serve-app.js';
 
@@ -80,7 +80,8 @@ export async function startReviewServe(input: {
     return text ? text.split('\n').slice(-serveTailLines) : [];
   };
   const readExit = () => { try { return readFileSync(runFiles(directory).exit, 'utf8').trim(); } catch { return null; } };
-  const reproArgv = stripSystemdUnit([launch.file, ...launch.args]);
+  // GY-4120: the serve command under its systemd scope, without the redirects into this directory, which fail() removes.
+  const reproArgv = unwrappedLaunchArgv([launch.file, ...launch.args], 'sh', ['-c', serve.command]);
   const fail = async (reason: string): Promise<never> => {
     const output = readOutput();
     await stopReviewServe(directory);

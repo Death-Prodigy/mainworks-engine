@@ -23,7 +23,7 @@ import type { ExhaustionSignal } from './model/capacity.js';
 import type { CredentialMask } from './master/confinement.js';
 import { endRun, liveRun, registerRun, sessionTestBudget, type AdoptedRun } from './runner/registry.js';
 import { sessionLaunch, processIdentity, readRunMeta, runAlive, runContainment, runEnvironment, runFiles, signalRun, type RunMeta } from './runner/pi.js';
-import { attachContainedStep, stripSystemdUnit } from './model/contained-step.js';
+import { attachContainedStep, containedStepOf, stripSystemdUnit, type ContainedStepInput } from './model/contained-step.js';
 import { runRecord } from './runner/types.js';
 import { underTestRunner } from './runtime-environment.js';
 import { confinedRuntimeArgs } from './worker-sandbox.js';
@@ -248,7 +248,9 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
   let ready!: () => void;
   const started = new Promise<void>(resolve => { ready = resolve; });
   settled = (async () => {
-    let refused = '', runs = 0;
+    let refused = '', runs = 0, containedStep: ContainedStepInput | null = null;
+    // GY-4120: the session's last failed contained launch travels on its rejection, for the launcher to record on the item.
+    const withContained = (error: Error) => containedStep ? attachContainedStep(error, containedStep) : error;
     // What each run's runtime reported of its tokens is noted for the loop's usage report (GY-3289), whatever became of its answer.
     const noteUsage = () => {
       const printed = readText(runFiles(runDirectory).stdout);
@@ -278,6 +280,7 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
         clearTimeout(startup);
         if (output === null && !detached.signal.aborted) noteUsage();
         refused = (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 400);
+        containedStep = containedStepOf(error) ?? containedStep;
         // The provider's limit notice, read as a pane's is: the account is spent, so it is held and not run again.
         const raw = output ?? (error as { output?: string })?.output ?? String((error as Error)?.message ?? error), printed = runtimeReport(raw).reply ?? raw;
         const notice = detectHeadlessExhaustion(raw, launch.kind, Date.now(), output !== null);
@@ -286,13 +289,13 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
           if (!hold?.until || Date.parse(hold.until) > Date.now()) {
             const reason = hold?.reason ?? notice.reason, resetsAt = hold?.until ?? notice.resetsAt;
             if (input.moveAccount && !controller.signal.aborted) { launch = await prepareAccount(await input.moveAccount(`the headless run stopped on its provider's limit notice: ${reason}`, 'limit')); attempt = 0; continue; }
-            throw new Error(`the headless run stopped on its provider's limit notice: ${reason}; its account is held until ${resetsAt ?? 'its reset'}`);
+            throw withContained(new Error(`the headless run stopped on its provider's limit notice: ${reason}; its account is held until ${resetsAt ?? 'its reset'}`));
           }
         }
         // A failed run whose agent said it is not logged in (GY-3218): its account is held and the request runs on the next.
         const loggedOut = output === null && input.moveAccount && !controller.signal.aborted ? detectLoggedOut(printed) : null;
         if (loggedOut) { launch = await prepareAccount(await input.moveAccount!(loggedOut, 'login')); attempt = 0; continue; }
-        if (controller.signal.aborted || attempt >= headlessAttempts) throw new Error(`no answer accepted after ${attempt} run${attempt === 1 ? '' : 's'}: ${refused}`);
+        if (controller.signal.aborted || attempt >= headlessAttempts) throw withContained(new Error(`no answer accepted after ${attempt} run${attempt === 1 ? '' : 's'}: ${refused}`));
       }
     }
   })().finally(ready);
@@ -384,7 +387,7 @@ export interface HeadlessWorker extends HeadlessAccountLaunch {
   /** GY-3405: the added host the session runs on, and the `mainworks host session … --` words that run it there in place of this machine's confinement. */
   remote?: { host: string; words: string[] };
   /** Hears a run that outlived its startup observation end, with what it printed, once its process has ended. */
-  settle?: (ended: { output: string; ok: boolean }) => Promise<unknown>;
+  settle?: (ended: { output: string; ok: boolean; containedStep?: ContainedStepInput }) => Promise<unknown>;
 }
 
 /**
@@ -395,7 +398,7 @@ export interface HeadlessWorker extends HeadlessAccountLaunch {
  * printed and whether it exited 0, so the launcher can move a spent account on before it returns. Otherwise it is listed as
  * a live session until it ends, and its log and record stay on disk after.
  */
-export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: string; ended: { output: string; ok: boolean } | null }> {
+export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: string; ended: { output: string; ok: boolean; containedStep?: ContainedStepInput } | null }> {
   const launch = await prepareHeadlessRun(input, input.prompt, input.directory, input.coordinatorRoot, false, input.cores);
   const id = randomUUID(), directory = resolve(workerRunsDirectory(input.root), id);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -421,10 +424,12 @@ export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: 
   }
   const stop = new AbortController(), detached = new AbortController();
   const running = input.exec(argv[0]!, argv.slice(1), { cwd: input.directory, env, timeoutMs: input.timeoutMs, signal: stop.signal, run: directory, detached: detached.signal, ...(stdin !== undefined ? { stdin } : {}) });
-  const ended = await Promise.race([running.then(() => ({ ok: true }), () => ({ ok: false })), new Promise<null>(done => setTimeout(() => done(null), input.startupMs ?? workerStartupMs).unref())]);
+  // GY-4120: a failed run carries its contained launch, which the launcher records on the item.
+  const outcome = running.then(() => ({ ok: true }), (error: unknown) => { const containedStep = containedStepOf(error); return { ok: false, ...(containedStep ? { containedStep } : {}) }; });
+  const ended = await Promise.race([outcome, new Promise<null>(done => setTimeout(() => done(null), input.startupMs ?? workerStartupMs).unref())]);
   const printed = () => runLogTail(input.root, id) ?? '';
   if (ended) return { id, ended: { ...ended, output: printed() } };
-  void watchWorker(record, directory, running, stop, detached).then(async () => detached.signal.aborted ? undefined : input.settle?.({ output: printed(), ok: await running.then(() => true, () => false) })).catch(() => {});
+  void watchWorker(record, directory, running, stop, detached).then(async () => detached.signal.aborted ? undefined : input.settle?.({ output: printed(), ...await outcome })).catch(() => {});
   return { id, ended: null };
 }
 

@@ -582,8 +582,10 @@ async function launchHeadlessProducer(root: string, config: MasterConfig, work: 
     throw error;
   }
   // A registry session is the run: its slot is given back the moment the run ends.
-  const settled = started.settled.then(async run => { await registry?.release(`the headless producer run for ${binding.key} ended`, runOutcome(run)); return run; },
-    async error => { await registry?.release(`the headless producer run for ${binding.key} ended`, 'no-result'); throw error; }).then(run => updateProducerRecord(root, session.id, entry => ({ ...entry, run })).then(() => run));
+  // GY-4120: a proof run that failed records the command it was spawned with on the item.
+  const recordFailed = (error: string) => started.run.launch ? postContainedStepFailure(config, work, { step: 'proof', label: `${binding.group} proofs`, ...started.run.launch, error, sha: binding.sha }).catch(() => {}) : undefined;
+  const settled = started.settled.then(async run => { if (run.result && !run.result.ok) await recordFailed(`${run.result.reason}: ${run.result.detail}`); await registry?.release(`the headless producer run for ${binding.key} ended`, runOutcome(run)); return run; },
+    async error => { await recordFailed(error instanceof Error ? error.message : String(error)); await registry?.release(`the headless producer run for ${binding.key} ended`, 'no-result'); throw error; }).then(run => updateProducerRecord(root, session.id, entry => ({ ...entry, run })).then(() => run));
   settled.catch(() => { /* reconciliation settles the record on its expiry */ });
   return { producer: record.id, requestId: request.id, attempt: record.attempt, work: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, group: binding.group, proofs: binding.proofs,
     profile: profile.name, principal: profile.principal, agentName: session.agentName, pane: null, checkout: checkout.directory, expiresAt: record.expiresAt, runtime: 'pi' as const, delivery: 'request' as const,

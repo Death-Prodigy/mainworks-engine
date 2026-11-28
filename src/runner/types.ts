@@ -73,6 +73,8 @@ export interface Run<T> {
    */
   detach?(): void;
   result(): Promise<RunResult<T>>;
+  /** GY-4120: the command line the run was spawned with (its unique scope name dropped), for recording a failed run on its item. */
+  readonly launch?: { argv: string[]; cwd: string; env: Record<string, string> };
 }
 
 export interface Runner {

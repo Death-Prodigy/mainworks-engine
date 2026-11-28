@@ -19,8 +19,10 @@ import { main as runCli } from '../src/cli/index.js';
 import { hostname } from 'node:os';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { withEnv } from './helpers/env.js';
-import { spawnHeadless } from '../src/headless-session.js';
-import { activeContainedFailures, containedStepOf, stripSystemdUnit } from '../src/model/contained-step.js';
+import { spawnHeadless, startHeadlessWorker } from '../src/headless-session.js';
+import { piRunner } from '../src/runner/pi.js';
+import { clearRuns } from '../src/runner/registry.js';
+import { activeContainedFailures, attachContainedStep, containedStepOf, stripSystemdUnit, unwrappedLaunchArgv } from '../src/model/contained-step.js';
 
 const repository = 'owner/project';
 const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
@@ -295,4 +297,33 @@ test('integration:contained-step-repro — enforces coordinator/admin auth, rest
   assert.ok(attached.argv.includes('/bin/sh') && attached.argv.includes('-c'), `Expected real /bin/sh -c launch in argv, got: ${attached.argv.join(' ')}`);
   assert.ok(attached.argv.some(word => word.includes('stdin.txt')), 'Expected stdin prompt redirection preserved in recorded launch');
   assert.deepEqual(stripSystemdUnit(['systemd-run', '--user', '--scope', '--unit=graphyard-run-123.scope', '--', '/bin/sh', '-c', 'true']), ['systemd-run', '--user', '--scope', '--', '/bin/sh', '-c', 'true']);
+});
+
+test('integration:contained-step-repro — a failed worker launch, proof run and review serve each carry the command they were spawned with', async () => {
+  // A worker run that fails at once hands its contained launch to the dispatcher, which records it on the item.
+  const root = await temporaryDirectory('repro-worker-root');
+  const bin = await temporaryDirectory('repro-worker-bin');
+  directories.push(root, bin);
+  await writeFile(join(bin, 'pi'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const step = { step: 'worker' as const, argv: ['systemd-run', '--user', '--scope', '--', '/bin/sh', '-c', 'pi'], cwd: root, env: {}, error: 'pi exited 1' };
+  const started = await startHeadlessWorker({ name: 'eng-pi-repro', work: 'GY-4120', subject: 'GY-4120: repro', epoch: 1, principal: 'worker-a', account: null, kind: 'pi', args: [],
+    environment: { PATH: `${bin}:/usr/bin:/bin`, MISE_NO_CONFIG: '1' }, directory: root, supervisor: [], prompt: 'Implement it.', root, timeoutMs: 60_000, startupMs: 30_000,
+    exec: async () => { throw attachContainedStep(new Error('pi exited 1'), step); } });
+  clearRuns();
+  assert.equal(started.ended?.ok, false);
+  assert.deepEqual(started.ended?.containedStep, step, 'the failed worker run carries its contained launch');
+
+  // A proof run's runner keeps the command line it spawned, the scope's unique name dropped.
+  const cwd = await temporaryDirectory('repro-proof-cwd');
+  directories.push(cwd);
+  const proof = piRunner({ command: '/nonexistent/pi-binary', containment: 'setsid' }).start('Prove it', { cwd, env: { GRAPHYARD_PRODUCER: 'GY-4120@abc' }, timeoutMs: 5_000, parse: () => null } as never);
+  await proof.result();
+  assert.ok(proof.launch, 'the proof run keeps its launch');
+  assert.ok(proof.launch.argv.includes('/nonexistent/pi-binary'), `Expected the runtime in the recorded argv, got: ${proof.launch.argv.join(' ')}`);
+  assert.equal(proof.launch.cwd, cwd);
+  assert.ok(!proof.launch.argv.some(word => word.startsWith('--unit')));
+
+  // A review serve records its command under its scope, without the redirects into the run directory it removes.
+  assert.deepEqual(unwrappedLaunchArgv(['systemd-run', '--user', '--scope', '--unit=graphyard-run-x.scope', '--', 'taskset', '-c', '2', '/bin/sh', '-c', 'trap : TERM; "$0" "$@" >/gone/stdout', 'sh', '-c', 'npm run serve'], 'sh', ['-c', 'npm run serve']),
+    ['systemd-run', '--user', '--scope', '--', 'taskset', '-c', '2', 'sh', '-c', 'npm run serve']);
 });

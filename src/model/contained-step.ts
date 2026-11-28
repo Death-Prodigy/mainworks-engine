@@ -116,6 +116,15 @@ export function stripSystemdUnit(argv: readonly string[]): string[] {
   return result;
 }
 
+/**
+ * A detached launch's argv (systemd-run scope, CPU prefix) with its `/bin/sh -c` redirect wrapper
+ * replaced by the command it wraps, so a rerun prints to the caller and needs no run directory.
+ */
+export function unwrappedLaunchArgv(argv: readonly string[], command: string, args: readonly string[]): string[] {
+  const shell = argv.findIndex((word, index) => word === '/bin/sh' && argv[index + 1] === '-c');
+  return stripSystemdUnit([...shell < 0 ? [] : argv.slice(0, shell), command, ...args]);
+}
+
 export const containedStepLabel: Record<ContainedStepKind, string> = {
   review: 'Product review',
   proof: 'Proof check',
