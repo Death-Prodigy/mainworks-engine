@@ -6,9 +6,11 @@ import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { readHostReadings, hostBench } from '../src/hosts.js';
 import { benchedHostAttention, readShardHosts, remoteShardSession, runShardsOnHosts, shardSshSession, type PlacedHost } from '../src/merge-writer/remote-shards.js';
 import { trialContainerFault } from '../src/merge-writer/trial-load.js';
-import { runTrial, TrialHostFaultError } from '../src/merge-writer/trial.js';
+import { runTrial, runTrialAttempt, TrialHostFaultError, TrialRunnerError } from '../src/merge-writer/trial.js';
 import { reclaimJobLeftovers, reclaimMainworksLeftovers } from '../src/daemon/disk-headroom.js';
 import { trialContainerImage, trialImage } from '../src/merge-writer/trial-container.js';
+import { ensureTrialImage } from '../src/install/trial-image.js';
+import { fakeTransport } from '../src/install/transport.js';
 import { shardHosts, shardRepository } from './helpers/shard-hosts.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
@@ -138,6 +140,11 @@ test(`${proof} — two host fixtures, one without the base image: trial passes v
     'local build step failing with missing-image throws TrialHostFaultError instead of failing the build/charging an attempt',
   );
   assert.equal(provisioned, 1, 'the missing image is provisioned once and the step rerun in the same trial before it is called a host fault');
+  // 7. The Lead machine is benched in status with one line naming it and the image.
+  const leadAttention = benchedHostAttention(await readHostReadings([], { file: hostsFile, run, local: 'coordinator' })).filter(line => line.subject === 'host coordinator');
+  assert.equal(leadAttention.length, 1, 'one attention line for the Lead machine');
+  assert.match(leadAttention[0]!.text, new RegExp(`missing image ${baseImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.doesNotMatch(leadAttention[0]!.text, /\n/);
 });
 
 test(`${proof} — image and build-cache reclaim never removes the current trial base image or warm images named by running or queued trials`, async () => {
@@ -189,4 +196,42 @@ test(`${proof} — image and build-cache reclaim never removes the current trial
   assert.ok(images.has(runningWarm), 'warm image named by a running trial remains after reclaim');
   assert.equal(images.has(staleWarm), false, 'stale warm image is still reclaimed');
   assert.equal(images.has(staleTrial), false, 'stale trial image is still reclaimed');
+});
+
+test(`${proof} — a base image tag whose content is gone is untagged and rebuilt by ensureTrialImage before the trial's build step reruns and passes`, async () => {
+  delete process.env.GRAPHYARD_TRIAL_IMAGE;
+  process.env.GRAPHYARD_CONFIG_HOME = await temporaryDirectory('gy-4160-broken-tag-config');
+  const root = await temporaryDirectory('gy-4160-broken-tag');
+  // Docker as on 2026-11-28: inspect passes for the tag, every create fails, until it is untagged and loaded again.
+  let usable = false, untagged = false, builds = 0;
+  const transport = fakeTransport({ responses: [
+    { match: 'mktemp', result: `${root}/image-export\n` },
+    { match: 'docker image inspect', result: '[{}]' },
+    { match: 'docker create', result: () => usable ? 'container1\n' : { code: 1, stdout: '', stderr: 'Error response from daemon: failed to read manifest sha256:f47775: NotFound' } },
+    { match: 'docker image rm -f', result: () => { untagged = true; return ''; } },
+    { match: 'docker buildx build', result: () => { builds++; return ''; } },
+    { match: 'docker load', result: () => { usable = untagged; return ''; } },
+  ] });
+  const missing = `Unable to find image '${trialContainerImage}' locally\nError response from daemon: pull access denied for mainworks-trial, repository does not exist or may require 'docker login'\n`;
+  let buildSteps = 0;
+  const { root: repo, sha } = await shardRepository('gy-4160-broken-tag-repo', ['tests/a.test.ts']);
+  const run: ChildRun = async (command, args, options) => {
+    if (command === 'npm' && args[0] === 'ci') return '';
+    if (command === 'npm' && args.includes('build')) {
+      buildSteps++;
+      if (!usable) throw Object.assign(new Error(missing), { status: 125, stdout: '', stderr: missing });
+      return '';
+    }
+    return defaultChildRun(command, args, options);
+  };
+  const trial = await runTrialAttempt({
+    root: repo, base: await temporaryDirectory('gy-4160-broken-tag-trial'), mergeSha: sha, changedFiles: ['tests/a.test.ts'], files: ['tests/a.test.ts'],
+    run, secretScan: false, timeoutMs: 60_000, ensureTrialImage: () => ensureTrialImage(root, transport),
+  }).catch(error => ({ error }));
+  assert.equal(untagged, true, `the broken tag is untagged (build steps ${buildSteps}; ${'error' in trial ? String(trial.error).slice(0, 600) : trial.build})`);
+  assert.equal(builds, 1, 'the image is rebuilt once');
+  assert.equal(buildSteps, 2, `the build step ran again after the image was rebuilt (${'error' in trial ? String(trial.error).slice(0, 600) : trial.build})`);
+  // The build step passes on the rebuilt image: the trial reaches its tests (the fixture's runner is not this proof's concern).
+  if ('error' in trial) assert.ok(trial.error instanceof TrialRunnerError && trial.error.phase === 'tests', `the trial stopped before its tests: ${String(trial.error)}`);
+  else assert.equal(trial.build, 'pass', 'the build step passes on the rebuilt image');
 });

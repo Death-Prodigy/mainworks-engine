@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statfsSync } from 'node:fs';
 import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { availableParallelism, constants, homedir, hostname, tmpdir } from 'node:os';
+import { benchHost, localBenchKey } from '../hosts.js';
 import { basename, delimiter, dirname, join, relative, isAbsolute, resolve } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../child-runner.js';
 import { allocateSessionCheckout, defaultWorktreeRootMinFreeGb, removeSessionCheckout, removeTree, verifyWorktreeRoot, volatileFilesystem, type FilesystemProbe } from '../install/worktree-root.js';
@@ -1384,6 +1385,11 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         entries.push(`[rerun] the ${phase} step found ${missing.reason}; provisioning it and running the step once more`);
         await input.ensureTrialImage?.().catch(() => {});
         return child(phase, command, args, { ...options, imageResent: true });
+      }
+      if (missing) {
+        const reason = `${missing.reason} on ${hostname()}`;
+        await benchHost(localBenchKey, reason, missing.image ? { image: missing.image } : {}).catch(() => {});
+        throw new TrialHostFaultError(phase, null, reason);
       }
       const fault = trialContainerFault(out);
       if (fault) throw new TrialHostFaultError(phase, null, fault.slice(fault.indexOf(': ') + 2));

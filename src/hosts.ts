@@ -51,6 +51,8 @@ export async function coolSessionHost(target: string, reason: string, file?: str
 /** GY-4160: a host benched after a missing-image or pull-denied fault, until its cooldown expires or is cleared. */
 export interface HostBench { reason: string; image?: string; until: string }
 export const hostBenchMs = 30 * 60_000;
+/** GY-4160: the bench key of the Lead machine itself. */
+export const localBenchKey = 'local';
 const hostBenchFile = (target: string, file = hostsFile()) => join(dirname(file), `host-bench-${createHash('sha256').update(target).digest('hex')}.json`);
 export async function hostBench(target: string, file?: string): Promise<HostBench | null> {
   const bench = JSON.parse(await readFile(hostBenchFile(target, file), 'utf8').catch(() => 'null')) as HostBench | null;
@@ -569,7 +571,8 @@ export async function readHostReadings(previous: HostReading[], options: { file?
         if (updateError) updateFailedAt = new Date().toISOString();
       }
     }
-    const [cooldown, bench] = target ? await Promise.all([sessionCooldown(target, options.file), hostBench(target, options.file)]) : [null, null];
+    // GY-4160: the Lead machine's bench (key `local`) only names its missing image in status; it keeps taking trials, which re-provision it.
+    const [cooldown, bench] = await Promise.all([target ? sessionCooldown(target, options.file) : null, hostBench(target ?? localBenchKey, options.file)]);
     const failure = { ...(updateError ? { updateError, updateFailedAt } : {}), ...(cooldown ? { sessionCooldown: cooldown } : {}), ...(bench ? { bench } : {}) };
     const at = new Date().toISOString();
     if (!probe.ok) {
@@ -582,7 +585,7 @@ export async function readHostReadings(previous: HostReading[], options: { file?
     if (target && (older || migrated) && !login) login = await resolveLoginTarget(target, { run: options.run });
     // GY-4062: a host opened to sessions whose helper lacks run-session takes none, and status says why; it keeps taking test shards.
     const takesNone = record?.sessions && target ? sessionHelperReason(target, probe, login) : null;
-    if (bench) return { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), at, away: true, since: was?.away ? was.since ?? was.at ?? at : at, ...(older ? { older: true } : {}), ...failure, ...(migrated ? { migrated: true } : {}), ...(takesNone ? { takesNone } : {}), reason: bench.reason, cores: probe.cores, celsius: probe.celsius, steal: stealPercent(before, probe.stat), runs: probe.runs, busy: probe.load, ...(probe.turboOff === null ? {} : { turboOff: probe.turboOff }), stat: probe.stat };
+    if (bench && target) return { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), at, away: true, since: was?.away ? was.since ?? was.at ?? at : at, ...(older ? { older: true } : {}), ...failure, ...(migrated ? { migrated: true } : {}), ...(takesNone ? { takesNone } : {}), reason: bench.reason, cores: probe.cores, celsius: probe.celsius, steal: stealPercent(before, probe.stat), runs: probe.runs, busy: probe.load, ...(probe.turboOff === null ? {} : { turboOff: probe.turboOff }), stat: probe.stat };
     return { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), at, away: false, ...(older ? { older: true } : {}), ...failure, ...(migrated ? { migrated: true } : {}), ...(takesNone ? { takesNone } : {}), cores: probe.cores, celsius: probe.celsius, steal: stealPercent(before, probe.stat), runs: probe.runs, busy: probe.load, ...(probe.turboOff === null ? {} : { turboOff: probe.turboOff }), stat: probe.stat };
   }));
 }
