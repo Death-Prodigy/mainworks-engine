@@ -19,20 +19,17 @@ export const trialImagePlan = (ctx: Pick<AdapterContext, 'sourceRoot'>, publishe
   command: (build => published ? `docker image pull ${published} || { ${build}; }` : build)(
     [`docker buildx inspect ${trialBuilder} >/dev/null 2>&1 || docker ${trialBuilderCreateArgs.join(' ')}`, `(archive=$(mktemp -d /tmp/mainworks-image-XXXXXX) && trap 'rm -rf "$archive"' EXIT && ${['docker', ...trialImageBuildArgs(ctx.sourceRoot, 'ARCHIVE/image.tar')].map(shellQuote).join(' ').replace("'type=docker,dest=ARCHIVE/image.tar'", '"type=docker,dest=$archive/image.tar"')} && docker load --input "$archive/image.tar")`].join('; ')),
 });
+const trialImageProbeArgs = (image: string) => ['run', '--rm', '--network', 'none', '--entrypoint', 'true', image];
 /** A stand-in move leaves image creation to the target's first start. Use the local image and
  * clear any copied published-image marker so subsequent trials use the image this command builds. */
 export const trialImageStartCommand = (root: string): string =>
-  `rm -f ${shellQuote(pulledTrialImageFile(root))} && { docker rm -f "$(docker create --entrypoint true ${shellQuote(trialContainerImage)} 2>/dev/null)" >/dev/null 2>&1 || { docker image rm -f ${shellQuote(trialContainerImage)} >/dev/null 2>&1; ${trialImagePlan({ sourceRoot: root }, null).command}; }; }`;
+  `rm -f ${shellQuote(pulledTrialImageFile(root))} && { docker ${trialImageProbeArgs(trialContainerImage).map(shellQuote).join(' ')} >/dev/null 2>&1 || { docker image rm -f ${shellQuote(trialContainerImage)} >/dev/null 2>&1; ${trialImagePlan({ sourceRoot: root }, null).command}; }; }`;
 /**
- * GY-4160: an image is usable only when a container can be created from it; `docker image inspect` alone passes
+ * GY-4160: an image is usable only when a container can be created (and removed) from it; `docker image inspect` alone passes
  * for a tag whose content is gone (0 B, platform unknown) while every create fails.
  */
-export async function trialImageUsable(transport: Transport, image: string): Promise<boolean> {
-  const created = await transport.exec('docker', ['create', '--entrypoint', 'true', image], { allowFailure: true });
-  if (created.code !== 0) return false;
-  await transport.exec('docker', ['rm', '-f', created.stdout.trim()], { allowFailure: true });
-  return true;
-}
+export const trialImageUsable = async (transport: Transport, image: string) =>
+  (await transport.exec('docker', trialImageProbeArgs(image), { allowFailure: true, timeout: 60_000 })).code === 0;
 /** Pulls the published trial image and names it for the release tree's trials (trial-container.ts `trialImage`); builds it here otherwise. The marker is removed through the transport, so it goes where the image is provisioned — the target of a move, not the machine that ran it. */
 export const provisionTrialImage = async (ctx: Pick<AdapterContext, 'transport' | 'sourceRoot'>, published: string | null) => {
   const marker = pulledTrialImageFile(ctx.sourceRoot);

@@ -207,7 +207,7 @@ test(`${proof} — a base image tag whose content is gone is untagged and rebuil
   const transport = fakeTransport({ responses: [
     { match: 'mktemp', result: `${root}/image-export\n` },
     { match: 'docker image inspect', result: '[{}]' },
-    { match: 'docker create', result: () => usable ? 'container1\n' : { code: 1, stdout: '', stderr: 'Error response from daemon: failed to read manifest sha256:f47775: NotFound' } },
+    { match: 'docker run --rm', result: () => usable ? '' : { code: 1, stdout: '', stderr: 'Error response from daemon: failed to read manifest sha256:f47775: NotFound' } },
     { match: 'docker image rm -f', result: () => { untagged = true; return ''; } },
     { match: 'docker buildx build', result: () => { builds++; return ''; } },
     { match: 'docker load', result: () => { usable = untagged; return ''; } },

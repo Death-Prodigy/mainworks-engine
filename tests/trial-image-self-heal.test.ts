@@ -38,7 +38,7 @@ async function dockerStub() {
 printf '%s\\n' "$*" >> '${log}'
 case "$1 $2" in
   "image inspect") [ -e '${built}' ] && exit 0; echo "Error: No such image: $3" >&2; exit 1 ;;
-  "create --entrypoint") [ -e '${built}' ] && { echo container1; exit 0; }; echo "Unable to find image '$4' locally" >&2; exit 1 ;;
+  "run --rm") [ -e '${built}' ] && exit 0; echo "Unable to find image locally" >&2; exit 1 ;;
   "image pull") sleep 0.3; echo "Error response from daemon: pull access denied for $3" >&2; exit 1 ;;
   "buildx inspect") exit 0 ;;
   "buildx build") sleep 0.3; if [ -e '${fail}' ]; then echo 'ERROR: failed to solve: no space left on device' >&2; exit 1; fi; touch '${built}'; exit 0 ;;

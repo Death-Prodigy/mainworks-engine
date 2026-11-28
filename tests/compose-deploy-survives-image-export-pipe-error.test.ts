@@ -81,8 +81,7 @@ if (args[0] === 'buildx' && args[1] === 'build') {
   const image = JSON.parse(fs.readFileSync(args[2], 'utf8'));
   if (image.tag !== 'mainworks-trial:local') throw Error('archive lost its tag');
   fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify(image));
-} else if (args[0] === 'create' && args.at(-1) === 'mainworks-trial:local' && fs.existsSync(${JSON.stringify(state)})) console.log('container1');
-else if (args[0] === 'rm' && args[1] === '-f') process.exit(0);
+} else if (args[0] === 'run' && args[1] === '--rm' && args.at(-1) === 'mainworks-trial:local' && fs.existsSync(${JSON.stringify(state)})) process.exit(0);
 else throw Error('unexpected Docker command: ' + args.join(' '));
 `, { mode: 0o755 });
   const transport = { ...real, exec: (program: string, args: string[], options?: Parameters<typeof real.exec>[2]) =>
@@ -94,8 +93,8 @@ else throw Error('unexpected Docker command: ' + args.join(' '));
   }
   const commands = (await readFile(calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as string[]);
   assert.deepEqual(commands.map(args => args.slice(0, 2)), [
-    ['buildx', 'inspect'], ['buildx', 'build'], ['load', '--input'], ['create', '--entrypoint'], ['rm', '-f'],
-    ['buildx', 'inspect'], ['buildx', 'build'], ['load', '--input'], ['create', '--entrypoint'], ['rm', '-f'],
+    ['buildx', 'inspect'], ['buildx', 'build'], ['load', '--input'], ['run', '--rm'],
+    ['buildx', 'inspect'], ['buildx', 'build'], ['load', '--input'], ['run', '--rm'],
   ]);
   for (const args of commands.filter(args => args[0] === 'load')) await assert.rejects(readFile(args[2]!), { code: 'ENOENT' }, 'export archives are removed after loading');
 });
