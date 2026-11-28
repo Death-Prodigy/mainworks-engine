@@ -2,7 +2,7 @@
   "host": "omarchypc-compute",
   "hostname": "omarchypc",
   "totals": { "shards": 30, "containers": 16, "sessions": 4 },
-  "owner": { "shards": 14, "containers": 8, "sessions": 2 },
-  "shared": { "shards": 16, "containers": 8, "sessions": 2 },
+  "owner": { "shards": 16, "containers": 8, "sessions": 2 },
+  "default": { "shards": 14, "containers": 8, "sessions": 2 },
   "installs": {}
 }

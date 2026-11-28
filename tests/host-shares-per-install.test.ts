@@ -199,10 +199,13 @@ test(`${proof} — builder sessions obey per-install shares, borrow when idle, a
     await waitForFile(join(syncDir, 'sess-a2'));
 
     // While A holds both sessions, remoteSessionHost for A sees no room, while B still sees its own share.
+    // Normalize host cores/load/temp as every-worker-runtime-runs-on-a-host does so this machine's load never hides share placement.
+    const idleAs = (key?: string): ChildRun => async (command, args, options) =>
+      String(await runAs(key)(command, args, options)).replace(/^cores \d+$/m, 'cores 8').replace(/^load \S+$/m, 'load 0.00').replace(/^temp.*$/gm, '');
     const hostsJson = join(hosts.root, 'session-hosts.json');
     await writeFile(hostsJson, JSON.stringify([{ target, addedAt: new Date().toISOString(), sessions: 4 }]));
-    assert.equal(await remoteSessionHost('codex', () => [target, target], runAs(), hostsJson), null, 'A sees no room above machine total');
-    assert.equal(await remoteSessionHost('codex', () => [], runAs(keyB), hostsJson), target, 'B still sees its own session share on the host');
+    assert.equal(await remoteSessionHost('codex', () => [target, target], idleAs(), hostsJson), null, 'A sees no room above machine total');
+    assert.equal(await remoteSessionHost('codex', () => [], idleAs(keyB), hostsJson), target, 'B still sees its own session share on the host');
 
     // Install B starts its session and gets its share while A's borrowed session yields.
     const sB = startSession(runB1, ['node', '-e', `console.log('b-session-ok')`], keyB);
@@ -219,14 +222,13 @@ test(`${proof} — builder sessions obey per-install shares, borrow when idle, a
   }
 });
 
-test(`${proof} — shipped shares files fit omarchypc-compute and vish-msi-compute and give Huck Engineer's unchanged key at least what its main gate uses today`, async () => {
+test(`${proof} — shipped shares files fit omarchypc-compute and vish-msi-compute and give owner and unnamed (default) keys at least a third and what Huck Engineer's main gate uses today`, async () => {
   const machines = [
     { file: 'deploy/shares/omarchypc-compute.json', host: 'omarchypc-compute', hostname: 'omarchypc', cores: 32 },
     { file: 'deploy/shares/vish-msi-compute.json', host: 'vish-msi-compute', hostname: 'vish-msi', cores: 24 },
   ];
-  // Huck's main gate reaches both machines with the coordinator's own key, the one `host add` recorded: the host's 'owner'.
-  // Real-style keys with user@host comments; two other installs joined by `host share`.
-  const huckKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM0n1o2p3q4r5s6t7u8v9w0x1y2z3A4B5C6D7E8F9G0H vish@vishrog';
+  // Real-style keys with user@host comments; two unnamed installs joined by `host share` each get the file's `default` share.
+  const ownerKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM0n1o2p3q4r5s6t7u8v9w0x1y2z3A4B5C6D7E8F9G0H vish@vishrog';
   const cortexKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN1o2p3q4r5s6t7u8v9w0x1y2z3A4B5C6D7E8F9G0H1I vish@omarchypc';
   const hwdKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP2q3r4s5t6u7v8w9x0y1z2A3B4C5D6E7F8G9H0I1J2K root@hwd-server';
   const shippedHosts = await shardHosts('host-shares-shipped', machines.map(m => m.host), { [image]: `sha256:${'4010'.repeat(16)}` });
@@ -245,7 +247,7 @@ test(`${proof} — shipped shares files fit omarchypc-compute and vish-msi-compu
     const gateShards = Math.max(4, machineSlots(cores));
 
     await mkdir(join(shippedHosts.home(host), '.ssh'), { recursive: true });
-    await writeFile(join(shippedHosts.home(host), '.ssh', 'authorized_keys'), `restrict,command="graphyard-host-shim" ${huckKey}\n`);
+    await writeFile(join(shippedHosts.home(host), '.ssh', 'authorized_keys'), `restrict,command="graphyard-host-shim" ${ownerKey}\n`);
     await shareHost(`gy-compute@${host}`, cortexKey, { run: runOnShipped() });
     await shareHost(`gy-compute@${host}`, hwdKey, { run: runOnShipped() });
     await mkdir(join(shippedHosts.home(host), '.graphyard'), { recursive: true });
@@ -253,16 +255,20 @@ test(`${proof} — shipped shares files fit omarchypc-compute and vish-msi-compu
 
     const probes = await Promise.all([undefined, cortexKey, hwdKey].map(key => probeHost(`gy-compute@${host}`, runOnShipped(key))));
     const shares = probes.map(probe => { assert.ok(probe.ok && probe.share, `${host}: probe reports a share`); return probe.share; });
-    const [huck] = shares;
-    assert.equal(huck!.install, 'owner', `${host}: Huck's unchanged key is the host's owner`);
-    assert.ok(huck!.shards >= gateShards, `${host}: Huck gets >= ${gateShards} shards (got ${huck!.shards})`);
-    assert.ok(huck!.containers >= minimumTrialContainers, `${host}: Huck gets >= ${minimumTrialContainers} containers (got ${huck!.containers})`);
-    assert.ok(huck!.sessions >= 1, `${host}: Huck gets a session`);
-    assert.deepEqual(shares.slice(1).map(share => share!.install), [keyHash(cortexKey), keyHash(hwdKey)]);
+    const [owner, ...unnamed] = shares;
+    assert.equal(owner!.install, 'owner', `${host}: host's own key resolves as owner`);
+    assert.deepEqual(unnamed.map(share => share!.install), [keyHash(cortexKey), keyHash(hwdKey)]);
+    for (const share of [owner!, ...unnamed]) {
+      assert.ok(share.shards >= gateShards, `${host}: ${share.install} gets >= ${gateShards} shards (got ${share.shards})`);
+      assert.ok(share.containers >= minimumTrialContainers, `${host}: ${share.install} gets >= ${minimumTrialContainers} containers (got ${share.containers})`);
+      assert.ok(share.sessions >= 1, `${host}: ${share.install} gets a session`);
+    }
     for (const kind of ['shards', 'containers', 'sessions'] as const) {
-      const sum = shares.reduce((total, share) => total + share![kind], 0);
-      assert.ok(sum <= huck![`${kind}Total`], `${host}: every install's ${kind} share together (${sum}) fits the machine (${huck![`${kind}Total`]})`);
-      assert.ok(shares.slice(1).every(share => share![kind] > 0), `${host}: each shared install gets some ${kind}`);
+      assert.ok(config.owner[kind] + config.default[kind] <= config.totals[kind], `${host}: owner + default ${kind} fits totals`);
+      assert.ok(config.default[kind] * 3 >= config.totals[kind], `${host}: default ${kind} (${config.default[kind]}) is at least a third of ${config.totals[kind]}`);
+      for (const share of unnamed) {
+        assert.equal(share![kind], config.default[kind], `${host}: unnamed install ${share!.install} gets default ${kind} share`);
+      }
     }
     assert.ok(config.totals.shards <= cores - 2 && config.totals.containers <= Math.floor(cores / 2), `${host}: totals fit the machine's cores`);
   }

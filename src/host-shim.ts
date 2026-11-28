@@ -139,8 +139,8 @@ shared = len(sys.argv) == 3
 base_home = os.path.expanduser('~')
 home = sys.argv[2] if shared else base_home
 # GY-4010: each install key's share of this machine: ~/.graphyard/shares.json, else the shipped file for this machine
-# (deploy/shares, when gy-compute runs it). The host's own key is 'owner'; a shared key is its state folder's name (its key's
-# hash) under 'installs', else an even split of 'shared' among the shared keys not named. Without either, nothing changes.
+# (deploy/shares, when gy-compute runs it). The host's own key is 'owner' (falling back to 'default'); a shared key is
+# its state folder's name (its key's hash) under 'installs', else 'default'. Without either file, nothing changes.
 SHARES_FILE = os.path.join(base_home, '.graphyard', 'shares.json')
 SHARES_STATE = os.path.join(base_home, '.graphyard', 'shares-state')
 SHIPPED_SHARES = json.loads(${JSON.stringify(JSON.stringify(shippedShares))})
@@ -154,14 +154,10 @@ def load_shares():
         return None
     totals = {kind: int(data['totals'].get(kind, 0)) for kind in ('shards', 'containers', 'sessions')}
     named = data.get('installs') or {}
-    keys_path = os.path.join(base_home, '.ssh', 'authorized_keys')
-    shared_ids = [os.path.basename(path) for path in re.findall(r'--home (\\S+?)"', open(keys_path).read())] if os.path.isfile(keys_path) else []
-    pooled = max(1, len([one for one in set(shared_ids) if one not in named]))
     me = os.path.basename(os.path.normpath(home)) if shared else 'owner'
     def share_of(inst, kind):
-        if inst == 'owner' or inst in named:
-            return max(0, int(((data.get('owner') if inst == 'owner' else named[inst]) or {}).get(kind, 0)))
-        return max(0, int((data.get('shared') or {}).get(kind, 0))) // pooled
+        entry = named.get(inst) if inst in named else (data.get('owner') if inst == 'owner' and isinstance(data.get('owner'), dict) else data.get('default'))
+        return max(0, int((entry or {}).get(kind, 0)))
     return me, totals, share_of
 def _read_locked_json(path):
     try:
@@ -771,7 +767,12 @@ else:
                 cur_id = image_id(img)
                 if cur_id and os.path.isfile(os.path.join(check_images, cur_id.replace(':', '_') + '.json')):
                     record_check_image(cur_id, img)
+        held_share = None
         def stop(number, frame):
+            if number == signal.SIGTERM and held_share and held_share['borrowed']:
+                sys.stderr.write('graphyard-host-shim: yielded borrowed share\\n')
+                sys.stderr.flush()
+                raise SystemExit(75)
             raise SystemExit(128 + number)
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGHUP, stop)
