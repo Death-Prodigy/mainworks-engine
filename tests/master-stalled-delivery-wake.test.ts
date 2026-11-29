@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { emptyDaemonState, daemonStateSchema, daemonStatePath } from '../src/daemon/state.js';
@@ -13,6 +12,7 @@ import { dispatchCauses, deploymentCauses } from '../src/daemon/master-stalled-d
 import { baseFailureReason } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 const at = '2026-11-01T18:00:00Z', head = 'a'.repeat(40), base = 'b'.repeat(40);
 const failure = (tip = base, assertion = 'expected 1, got 0') => baseFailureReason({ tip, files: ['tests/base.test.ts'], tests: ['base works'], assertion });
@@ -125,8 +125,7 @@ test('integration:master-stalled-delivery-wake — master status distinguishes l
   const f = await fixture();
   await f.cycle();
   await writeFile(daemonStatePath(f.config), JSON.stringify(f.state));
-  const root = await temporaryDirectory('master-stalled-status');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'master-stalled-status' });
   const report = (work: Work[]) => masterStatusReport(root, f.config, async () => ({ work, now: at }), async (command, args) => isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [{ name: 'master', pane_id: 'pM', agent_status: 'working' }] }) : 'Coordinating work.') : `${base}\n`);
   const stalled = await report([held()]);
   assert.equal(stalled.masterSession.state, 'working');

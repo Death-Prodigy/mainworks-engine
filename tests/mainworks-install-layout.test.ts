@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { chooseInstallLayout } from '../src/install/layout.js';
 import { ensureTokens, installDirectory, plannedPrincipals, prepareInstallDirectory, Vault } from '../src/install/secrets.js';
@@ -62,8 +63,7 @@ test('e2e:mainworks-install-layout — a fresh home gets only the Mainworks name
     // A fresh home and checkout: only the new names.
     const base = await temporaryDirectory('mainworks-layout');
     const freshHome = join(base, 'fresh-home'), freshRoot = join(base, 'fresh-home', 'code', 'project');
-    await mkdir(freshRoot, { recursive: true });
-    execFileSync('git', ['init', '-q', freshRoot]);
+    await gitRepo({ root: freshRoot });
     const directory = await install(freshRoot, freshHome);
     assert.equal(directory, join(freshHome, '.config', 'mainworks', INSTALL), 'the install directory is under ~/.config/mainworks');
     const files = await tree(freshHome);
@@ -82,8 +82,8 @@ test('e2e:mainworks-install-layout — a fresh home gets only the Mainworks name
     // A home seeded with the legacy layout: kept as it is, and status runs from it.
     const oldHome = join(base, 'old-home'), oldRoot = join(oldHome, 'code', 'project');
     await mkdir(join(oldHome, '.config', 'graphyard', INSTALL, 'tokens'), { recursive: true, mode: 0o700 });
+    await gitRepo({ root: oldRoot });
     await mkdir(join(oldRoot, '.graphyard'), { recursive: true });
-    execFileSync('git', ['init', '-q', oldRoot]);
     await writeFile(join(oldRoot, '.gitignore'), '.graphyard/\n');
     await writeFile(join(oldRoot, '.graphyard', 'connection.json'), connection('o'), { mode: 0o600 });
     await writeFile(join(oldRoot, '.graphyard', 'units.json'), `${JSON.stringify({ version: 1, slug: INSTALL, master: `graphyard-master-${INSTALL}.service`, executorTemplate: `graphyard-executor-${INSTALL}@.service`, alias: false }, null, 2)}\n`, { mode: 0o600 });

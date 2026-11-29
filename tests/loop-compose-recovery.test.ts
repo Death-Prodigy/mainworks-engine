@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +10,7 @@ import { type DaemonEffects } from '../src/daemon/effects.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { ChildRunOptions } from '../src/child-runner.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-2966: on 2026-10-27 both compose servers exited and stayed down 32 hours while the loops
@@ -23,8 +23,7 @@ const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url))
 test('unit:loop-restarts-stopped-compose-server — over 2 minutes unreachable, the loop runs one docker compose up -d in the compose directory, logs it, and master status names since when, the last exit and the free disk', async () => {
   // Imported in the test so the base commit, which has no such module, fails this case rather than the file.
   const { composeServer } = await import('../src/daemon/compose-recovery.js');
-  const root = await temporaryDirectory('compose-recovery-root');
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+  const { root } = await gitRepo({ label: 'compose-recovery-root' });
   const credentials = await temporaryDirectory('compose-recovery-credentials');
   const credentialFile = join(credentials, 'coordinator.token');
   await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });

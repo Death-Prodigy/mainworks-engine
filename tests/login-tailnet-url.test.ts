@@ -1,20 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createContext } from '../src/cli/context.js';
 import { loginCommand } from '../src/cli/session-commands.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { listen } from './helpers/http-server.js';
 import { patchEnv } from './helpers/env.js';
 
 // GY-3216: `mainworks login` prints the tailnet address `tailscale serve` maps to the install's loopback URL.
 
 async function login(upJson: object | undefined, stub: ((port: number) => string) | null) {
-  const root = await temporaryDirectory('login-tailnet-repo');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/acme/widget.git']);
+  const { root, git } = await gitRepo({ label: 'login-tailnet-repo' });
+  git('remote', 'add', 'origin', 'https://github.com/acme/widget.git');
   if (upJson) { await mkdir(join(root, '.graphyard')); await writeFile(join(root, '.graphyard/up.json'), JSON.stringify(upJson)); }
   const home = await temporaryDirectory('login-tailnet-config'), install = join(home, 'acme-widget');
   await mkdir(join(install, 'tokens'), { recursive: true });

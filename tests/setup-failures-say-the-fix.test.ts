@@ -1,14 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { setupFromZeroChecks, setupLine } from '../src/setup-from-zero.js';
 
 test('e2e:setup-failures-say-the-fix — doctor gives remedies on a host missing bubblewrap with an old kernel', async () => {
-  const root = await temporaryDirectory('setup-failures');
-  execFileSync('git', ['init', root], { stdio: 'ignore' });
+  const { root } = await gitRepo({ label: 'setup-failures' });
   const checks = await setupFromZeroChecks({
     root, env: {}, status: null, environments: join(root, 'agents'), loopCode: null,
     systemctl: () => '', platform: 'linux',

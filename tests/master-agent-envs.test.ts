@@ -2,7 +2,6 @@ import { launchReview, pendingHeadless } from './helpers/pending-review.js';
 import { after, before } from 'node:test';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +22,7 @@ import { atomicPrivateWrite } from '../src/master/config.js';
 import { launchAuthorization } from '../src/repository-setup.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { hostname } from 'node:os';
 import type { FleetClient, FleetProbe } from '../src/fleet.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
@@ -104,8 +104,7 @@ function usage(byToken: Record<string, { five: number; seven: number } | number>
 
 async function repository() {
   const root = await temporaryDirectory('agent-envs');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   return root;
 }
 async function master(options: { reviewer?: boolean } = {}) {

@@ -33,7 +33,7 @@ import { emptyDaemonState, readDaemonState } from '../src/daemon/state.js';
 import { noteConfigReload, runDaemon } from '../src/daemon/run.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
+import { git, gitRepo } from './helpers/git-repo.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { hostname } from 'node:os';
 import { workFixture } from './helpers/work-fixture.js';
@@ -295,7 +295,7 @@ test('integration:master-profile-management — producer profiles can be replace
 test('integration:loop-missing-worktree — the loop survives a registered worktree whose path is missing or hidden, and the example unit does not hide proof worktrees', async () => {
   const { root, credentials } = await installed();
   const outside = await temporaryDirectory('resilience-proof');
-  execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: root });
+  git(root, 'commit', '-q', '--allow-empty', '-m', 'init');
   const missing = join(outside, 'graphyard-proof-gy-69-missing'), hiddenParent = join(outside, 'private'), hidden = join(hiddenParent, 'graphyard-proof-gy-69-hidden');
   execFileSync('git', ['worktree', 'add', '-q', '--detach', missing], { cwd: root });
   await mkdir(hiddenParent);
@@ -473,8 +473,7 @@ test('unit:autonomous-session-prompts — reviewer, producer and worker sessions
 test('unit:master-restart-supervised — master restart goes through this install\'s active unit and reports its new MainPID, a stopped loop\'s process exits within its bound, and a holder outside the unit is named in status', async () => {
   const { restartMasterLoop, supervisingUnit, recordLockRefusal, readLockRefusal } = await import('../src/master/loop-restart.js');
   const { spawn } = await import('node:child_process');
-  const root = await temporaryDirectory('restart-supervised'), home = await temporaryDirectory('restart-home');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'restart-supervised' }), home = await temporaryDirectory('restart-home');
   const launched = join(root, 'launched.txt'), cliPath = join(root, 'cli.mjs');
   await writeFile(cliPath, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(launched)}, process.argv.slice(2).join(' '));\n`);
   const config = { hostId: 'this-host', cliPath, repository: 'owner/project', run: { intervalSeconds: 20 } } as unknown as MasterConfig;

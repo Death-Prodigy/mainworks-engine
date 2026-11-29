@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
@@ -15,6 +14,7 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { DaemonState } from '../src/daemon/state.js';
 import type { Work } from '../src/model.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { withEnv } from './helpers/env.js';
@@ -95,8 +95,7 @@ const cycle = (world: World, state: DaemonState, root: string) => mergeWriterSte
 const waitFor = async (what: () => boolean, ms = 10_000) => { for (let waited = 0; !what() && waited < ms; waited += 10) await new Promise(resolve => setTimeout(resolve, 10)); };
 
 test('e2e:trial-image-self-heal — with the trial image absent, two trials started together provision it once (pull, then build) and both run; a failing build gives neither head a verdict nor a rework and raises one attention line naming the image and the docker error', { timeout: 120_000 }, async () => {
-  const stub = await dockerStub(), root = await temporaryDirectory('trial-image-root');
-  execFileSync('git', ['init', '-q', '-b', 'main', root]);
+  const stub = await dockerStub(), { root } = await gitRepo({ label: 'trial-image-root' });
   const revision = sha('release');
   // This release names a published trial image, which the stub's registry denies: the provision pulls, then builds.
   await withEnv({ PATH: `${stub.directory}:${process.env.PATH}`, GRAPHYARD_VERSION: `unreleased ${revision.slice(0, 12)}`, GRAPHYARD_BUILD_REVISION: revision, GRAPHYARD_TRIAL_IMAGE: undefined }, async () => {

@@ -2,16 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { daemonEffects } from '../src/daemon/effects.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { RefusedResponse } from '../src/model/refusal.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 // GY-1751: a proxy's empty or HTML 502-504 on an operator-agent call keeps its status, so it is the plane's outage and not a SyntaxError.
 test('unit:operator-agent-502-status — an empty or HTML 502 answer to an operator-agent call keeps its 502 status as a refused response, not a SyntaxError', async () => {
   const root = await temporaryDirectory('gy1751-op-'), outside = await temporaryDirectory('gy1751-opcred-');
-  execFileSync('git', ['init', '-q', root]);
+  await gitRepo({ root });
   const credentialFile = join(outside, 'operator.token');
   await writeFile(credentialFile, 't'.repeat(40) + '\n', { mode: 0o600 });
   const config = masterConfigSchema.parse({ version: 1, url: 'https://plane.invalid', credentialFile: join(outside, 'coordinator.token'), cliPath: '/bin/graphyard', repository: 'o/r', baseBranch: 'main', githubAppId: 1,

@@ -1,5 +1,4 @@
 import { launchLegacyReview as launchReview } from './pending-review.js';
-import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -12,6 +11,7 @@ import { type MasterConfig } from '../../src/master/profiles.js';
 import { reconcileReviews, saveReviewerProfile } from '../../src/reviewer.js';
 import type { DispatchEffects } from '../../src/dispatch/effects.js';
 import { startedAtOnce } from './launch-shell.js';
+import { gitRepo } from './git-repo.js';
 import { temporaryDirectory } from './temp-dirs.js';
 import { observationFixture } from './observation-fixture.js';
 import { workFixture } from './work-fixture.js';
@@ -47,8 +47,8 @@ export function requested(n: number, head = 1): Work {
  * how many more closes Herdr refuses (Infinity: every one). `closes` lists every close asked for.
  */
 export async function fleet(reviewer: Record<string, unknown>, automatic: string | null) {
-  const root = await temporaryDirectory('auto-review'), credentialDirectory = await temporaryDirectory('auto-review-credentials');
-  execFileSync('git', ['init', '-q', root]); execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'auto-review' }), credentialDirectory = await temporaryDirectory('auto-review-credentials');
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
   // A fresh checkout of the head (the private verification trial) has no .graphyard directory yet.
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });

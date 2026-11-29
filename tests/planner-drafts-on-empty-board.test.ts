@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { emptyDaemonState, daemonStatePath, type DaemonState } from '../src/daemon/state.js';
@@ -13,6 +12,7 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import { runPlanner } from '../src/master/planner.js';
 import type { FlowReport } from '../src/server/flow.js';
 import type { Work } from '../src/model.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { recordTrialTimings } from '../src/merge-writer/trial-timings.js';
 
@@ -217,8 +217,7 @@ async function fixture(options: {
 
 async function status(config: MasterConfig, state: DaemonState, work: Work[]) {
   await writeFile(daemonStatePath(config), JSON.stringify(state));
-  const root = await temporaryDirectory('planner-drafts-status');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'planner-drafts-status' });
   const run = async (command: string, args: string[]) =>
     isHerdrCommand(command)
       ? herdrSubcommand(args)[1] === 'list'

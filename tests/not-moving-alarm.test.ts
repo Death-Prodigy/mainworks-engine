@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { createElement } from 'react';
@@ -17,6 +16,7 @@ import { notMovingLine } from '../web/lead-feed.js';
 import MasterPage from '../web/pages/master.js';
 import type { Work } from '../src/model.js';
 import type { FlowEvent } from '../src/flow-numbers.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -245,8 +245,7 @@ test('integration:not-moving-items-reach-status-wake-and-lead-page — oldest fi
 
   // master status includes notMoving when present, omits it when empty.
   await writeFile(daemonStatePath(config), JSON.stringify(state));
-  const root = await temporaryDirectory('not-moving-status');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'not-moving-status' });
   const run = async (command: string, args: string[]) => isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : '') : `${'c'.repeat(40)}\n`;
 
   const reportWith = await masterStatusReport(root, config, async (path: string) => path === 'work-snapshot' ? { work: openWork, now: new Date(clock).toISOString() } : path === 'not-moving' ? { notMoving: currentNotMoving } : { messages: [] }, run);
@@ -352,8 +351,7 @@ test('integration:held-item-not-alarmed — held item with reason is shown as he
 
   // 3. master status omits the held item from notMoving and shows it in held with its reason.
   await writeFile(daemonStatePath(config), JSON.stringify(state));
-  const root = await temporaryDirectory('held-item-not-alarmed-status');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'held-item-not-alarmed-status' });
   const run = async (command: string, args: string[]) => isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : '') : `${'c'.repeat(40)}\n`;
   const report = await masterStatusReport(root, config, async (path: string) =>
     path === 'work-snapshot' ? { work: openWork, now: new Date(clock).toISOString() }

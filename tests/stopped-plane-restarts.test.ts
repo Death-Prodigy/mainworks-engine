@@ -1,7 +1,7 @@
 import { listen } from './helpers/http-server.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import { MERGE_PROTOCOL } from '../src/protocol-version.js';
 import type { ChildRun } from '../src/child-runner.js';
 import { deployPorts } from './helpers/deploy-ports.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { until } from './helpers/until.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -128,8 +129,7 @@ test('integration:stopped-plane-restarts — a loop started against an unreachab
   const root = await temporaryDirectory('stopped-plane-loop');
   const credentials = await temporaryDirectory('stopped-plane-loop-credentials');
   const credentialFile = join(credentials, 'coordinator.token');
-  execFileSync('git', ['init', '-q'], { cwd: root });
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
   await mkdir(join(root, '.graphyard'), { recursive: true });
 

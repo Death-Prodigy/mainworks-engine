@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { createElement } from 'react';
@@ -15,6 +14,7 @@ import { encodeLoopSessions, loopSessions } from '../src/model/loop-presence.js'
 import type { SessionScope } from '../src/session-share.js';
 import { OverloadAlarms, SessionUsage } from '../web/pages/workers.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 // e2e:session-usage-shown — GY-3438: the loop reads every live agent session's scope from its
 // cgroup each cycle. Master status and the Workers page list each session with its CPU and memory
@@ -53,8 +53,7 @@ async function fixture() {
     now: () => now,
     status: async () => {
       await writeFile(daemonStatePath(config), JSON.stringify(state));
-      const root = await temporaryDirectory('session-usage-shown-status');
-      execFileSync('git', ['init', '-q', root]);
+      const { root } = await gitRepo({ label: 'session-usage-shown-status' });
       return masterStatusReport(root, config, async () => ({ work: [], now: iso(now) }), async (command, args) => isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [{ name: 'master', pane_id: 'pM', agent_status: 'working' }] }) : 'Coordinating work.') : `${'b'.repeat(40)}\n`);
     },
   };

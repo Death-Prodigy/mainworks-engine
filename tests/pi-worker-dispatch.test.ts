@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +16,7 @@ import { chooseSession, emptyRegistry, proposedRuntimes, type AgentRegistry, typ
 import { foldObservations } from '../src/model/registry-sessions.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 /**
  * GY-1746: Pi is a first-class worker runtime. Its launch is confined as any runtime without a
@@ -58,8 +58,7 @@ test('unit:pi-worker-confined — the pi runtime is known to the worker sandbox 
   assert.throws(() => verifyWorkerSandbox({ kind: 'pi', args: [], confinement }, '/worktree', ['/worktree'], () => 'unwritable\t/worktree\tRead-only file system\n'), (error: unknown) => error instanceof WorkerSandboxError && error.runtime === 'pi' && error.path === '/worktree');
 
   // A host without the means to confine a runtime that has no sandbox of its own never starts it.
-  const base = await temporaryDirectory('pi-confined');
-  execFileSync('git', ['init', '-q', '-b', 'main', base]);
+  const { root: base } = await gitRepo({ label: 'pi-confined' });
   const refusal = await coordinatorConfinementRefusal({ kind: 'pi', args: [], coordinatorRoot: base, sessionDirectory: join(base, 'worktree'), platform: 'linux', bwrap: null });
   assert.match(refusal ?? '', /A pi session cannot be launched .* never starts a session unconfined/s);
 });
@@ -120,9 +119,8 @@ function runs() {
 test('unit:pi-launch-failure-falls-back — a Pi run that stops at once on its limit records the failure on the account and the same real dispatch launches the next account', async () => {
   // One marked parent holds the repository and the credentials, so the loop's reclaim pass sees one directory, not an empty-looking sibling.
   const holder = await temporaryDirectory('pi-dispatch'), root = join(holder, 'repository'), credentials = join(holder, 'credentials');
-  await mkdir(root); await mkdir(credentials, { mode: 0o700 });
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  await mkdir(credentials, { mode: 0o700 });
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const coordinatorStatus = (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch;
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), credentialDirectory: credentials, herdrWorkspace: 'w1V' }, coordinatorStatus);
   const master = await loadMasterConfig(root), hostId = master.hostId ?? 'unknown-host';

@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -17,6 +16,7 @@ import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.j
 import { adminToken, coordinatorToken, pipelineWorld } from './helpers/pipeline-world.js';
 import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 // GY-3890: on a running test install with planner=off and an empty board for an hour,
 // no planner draft is filed and master status shows the planner as off with who set it.
@@ -55,8 +55,7 @@ test('e2e:planner-switch — running test install with planner=off and an empty 
     writeFileSync(coordinatorCredentialFile, coordinatorToken);
     chmodSync(coordinatorCredentialFile, 0o600);
 
-    const installRoot = await temporaryDirectory('planner-switch-install');
-    execFileSync('git', ['init', '-q', '-b', 'main', installRoot]);
+    const { root: installRoot } = await gitRepo({ label: 'planner-switch-install' });
     mkdirSync(join(installRoot, '.graphyard'), { recursive: true });
     const baseConfig = masterConfigSchema.parse({
       ...world.config,

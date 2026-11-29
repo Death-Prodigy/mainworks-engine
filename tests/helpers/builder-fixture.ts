@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
@@ -11,6 +10,7 @@ import { applyRegistryMutation } from '../../src/model-boundary/registry.js';
 import { chooseSession, emptyRegistry, proposedRuntimes, type AgentRegistry, type FleetSession } from '../../src/model/registry.js';
 import { foldObservations } from '../../src/model/registry-sessions.js';
 import { temporaryDirectory } from './temp-dirs.js';
+import { gitRepo } from './git-repo.js';
 
 /**
  * GY-3632: an installation with a registry of two Claude worker accounts and a stub runtime. Each
@@ -21,8 +21,7 @@ import { temporaryDirectory } from './temp-dirs.js';
 export async function builderFixture(label: string, launch: { modelFlag?: string | null; args?: string[] } = {}) {
   const holder = await temporaryDirectory(label), root = join(holder, 'repository'), credentials = join(holder, 'credentials');
   await mkdir(root); await mkdir(credentials, { mode: 0o700 });
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const coordinatorStatus = (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch;
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: fileURLToPath(new URL('../../bin/graphyard.mjs', import.meta.url)), credentialDirectory: credentials, herdrWorkspace: 'w1V' }, coordinatorStatus);
   const master = await loadMasterConfig(root), hostId = master.hostId ?? 'unknown-host';

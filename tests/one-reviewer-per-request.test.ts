@@ -5,7 +5,6 @@ import { launchReview } from './helpers/pending-review.js';
 
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
@@ -25,6 +24,7 @@ import { runDispatchTick, type DispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
 import { neededRework, standingVerdict } from '../src/daemon/rework.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { hostMemoryVariable } from '../src/master/host-memory.js';
@@ -81,8 +81,8 @@ function mirrored<T>(body: (ledger: Ledger) => Promise<T>, loaded = false) {
 
 /** A master with two reviewer profiles — the two runtimes the incident launched. */
 async function reviewerMaster(ledger: Ledger) {
-  const root = await temporaryDirectory('gy124'), credentials = await temporaryDirectory('gy124-cred');
-  execFileSync('git', ['init', '-q', root]); execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'gy124' }), credentials = await temporaryDirectory('gy124-cred');
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const coordinator = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'wE' }, coordinator as typeof fetch);
   await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' });

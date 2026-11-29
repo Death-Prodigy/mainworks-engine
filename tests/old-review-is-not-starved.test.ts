@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { evaluate } from '../src/model-boundary/gates.js';
@@ -13,6 +12,7 @@ import { selectAccount } from '../src/master/environments.js';
 import { saveReviewerProfile } from '../src/reviewer.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
@@ -72,8 +72,7 @@ function advanceMain(items: Work[], newBase: string, at: Date) {
 test('e2e:old-review-is-not-starved — old head owing a product review is launched first and merges without a second product review while main moves every cycle', async () => {
   const host = await temporaryDirectory('old-review-not-starved-host');
   const credentialDirectory = await temporaryDirectory('old-review-not-starved-creds');
-  execFileSync('git', ['init', '-q', host]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: host });
+  (await gitRepo({ root: host })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(host, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'wP' }, status as typeof fetch);
   await saveReviewerProfile(host, { name: 'product-reviewer', agentName: 'product-reviewer', kind: 'claude' });
