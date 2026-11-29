@@ -12,6 +12,7 @@ import { trialFailedGround } from '../src/model/rework-ground.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import type { Observation, Work } from '../src/model/work.js';
+import './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 const start = Date.parse('2030-06-01T00:00:00Z');
