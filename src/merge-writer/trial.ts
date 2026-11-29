@@ -40,7 +40,7 @@ import { maskSecrets } from '../redaction.js';
 import { setting } from '../setting.js';
 import { loopAuthorEnvironment } from '../check-in-author.js';
 import { stateDirectory } from '../install/layout.js';
-import { recordTrialTimings } from './trial-timings.js';
+import { recordTrialTimings, type LastShardTiming } from './trial-timings.js';
 
 /** One git call in the coordinator's object store: the arguments after `git -C <root>`, the child's stdout. */
 export type TrialGit = (args: string[], env?: Record<string, string>) => Promise<string>;
@@ -2215,7 +2215,8 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     const slotsDirectory = setting(slots.slotsDirectoryVariable);
     const { lanes, breadth } = trialShardBreadth(wholeRemote ? wholeRemote.reading.cores : cores, shards.length, wholeRemote ? null : await trialAffordableFiles(input.memory));
     input.onTiming?.(`tests: ${lanes} lanes, breadth ${breadth}`, 0);
-    const settledShards: ({ group: TrialGroup; entries: string[]; unattributed: TrialRunnerError | null; passed: string[]; records: string } | undefined)[] = [];
+    const settledShards: ({ group: TrialGroup; entries: string[]; unattributed: TrialRunnerError | null; passed: string[]; records: string; machine: string; durationMs: number; finishedAt: number } | undefined)[] = [];
+    const localMachine = machineName(readings[0]?.name ?? hostname());
     let stopped: unknown = null;
     // GY-3599: each shard's end sends the trial's counts so far with the running step, so the Task page shows them while the trial runs. What it printed so far goes with the first shard that ends and with each failing shard, so a report stays small.
     let outputShown = false;
@@ -2232,6 +2233,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         const argv = (list: string, records: string) => [...check.argv.slice(1), ...input.reporter?.args ?? [], '--files-from', list, '--durations', records, `--test-concurrency=${breadth}`, `--file-timeout=${trialFileTimeoutMs}`];
         const shardAt = now();
         let tests: Ended, recordText: string, verdictError: string | undefined;
+        let shardDurationMs = 0, shardFinishedAt = shardAt;
         try {
           if (remote) {
             // GY-3528: a shard placed on a host takes a slot on that host's share, never this machine's; a spent share tries another host until one frees.
@@ -2252,7 +2254,11 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
             tests = await onThisMachine(() => child('tests', check.argv[0]!, argv(list, records), { entries }));
             recordText = await readFile(records, 'utf8').catch(() => '');
           }
-        } finally { input.onTiming?.(`tests: shard ${index + 1}${remote ? ` on ${remote}` : ''}`, Math.max(0, now() - shardAt)); }
+        } finally {
+          shardFinishedAt = now();
+          shardDurationMs = Math.max(0, shardFinishedAt - shardAt);
+          input.onTiming?.(`tests: shard ${index + 1}${remote ? ` on ${remote}` : ''}`, shardDurationMs);
+        }
         input.reporter?.output(tests.out);
         const recorded = runnerRecords(recordText);
         // Only the shard's own files count: the records and the log may name a file a test ran or printed itself (GY-1645).
@@ -2263,6 +2269,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         // GY-3418: the files that passed — the whole shard when it exited 0 naming none, else those its records name passing (never when the verdict lacked a valid nonce or the shard failed without naming a file).
         const passed = verdictError || (!tests.ok && !failing.length) ? [] : tests.ok && !failing.length ? group : reportedPassing.filter(file => !failing.includes(file));
         settledShards[index] = { group: { files: group, status: tests.status, signal: tests.signal, failed: failing }, entries, passed, records: recordText,
+          machine: remote ? machineName(remote) : localMachine, durationMs: shardDurationMs, finishedAt: shardFinishedAt,
           unattributed: !tests.ok && !failing.length ? runnerFailure('tests', tests, group, recorded.filter(record => group.includes(record.file)).length) : null };
         const ended = settledShards.filter(shard => shard !== undefined), slowest = slowestFile(ended.map(shard => shard.records).join('\n'));
         const shown = !outputShown || !tests.ok;
@@ -2352,20 +2359,35 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         return { ran: ran.filter(Boolean), queuedWhileIdle, dropped: [...droppedHosts] };
       })();
       const fileDurations: { file: string; durationMs: number }[] = [];
-      for (const settled of settledShards) {
+      let lastShard: LastShardTiming | undefined;
+      let lastFinishedAt = -Infinity;
+      for (let index = 0; index < settledShards.length; index++) {
+        const settled = settledShards[index];
         if (!settled) continue;
+        const shardFiles: { file: string; durationMs: number }[] = [];
         for (const line of settled.records.split('\n')) {
           try {
             const record = JSON.parse(line) as { file?: unknown; durationMs?: unknown };
             if (typeof record.file === 'string' && typeof record.durationMs === 'number' && Number.isFinite(record.durationMs)) {
               fileDurations.push({ file: record.file, durationMs: record.durationMs });
+              if (settled.group.files.includes(record.file)) shardFiles.push({ file: record.file, durationMs: record.durationMs });
             }
           } catch { /* ignore non-JSON lines */ }
         }
+        if (settled.finishedAt > lastFinishedAt || (settled.finishedAt === lastFinishedAt && settled.durationMs > (lastShard?.durationMs ?? -1))) {
+          lastFinishedAt = settled.finishedAt;
+          shardFiles.sort((a, b) => b.durationMs - a.durationMs || a.file.localeCompare(b.file));
+          lastShard = {
+            shard: index + 1,
+            machine: settled.machine,
+            durationMs: Math.round(settled.durationMs),
+            files: Object.fromEntries(shardFiles.map(entry => [entry.file, Math.round(entry.durationMs)])),
+          };
+        }
       }
-      // GY-3838: a merge trial's or release check's per-file durations, for master status and the planner; a rerun or a worker's verification is neither.
+      // GY-3838, GY-4285: a merge trial's or release check's per-file durations and last-finishing shard, for lead status and the planner; a rerun or a worker's verification is neither.
       if (fileDurations.length && !input.rerun && !input.localSlot) await recordTrialTimings(input.root, { at: new Date().toISOString(), run: input.key === gateTrialKey ? 'release check' : 'merge trial', commit: input.mergeSha,
-        files: Object.fromEntries(fileDurations.map(entry => [entry.file, Math.round(entry.durationMs)])) }).catch(() => {});
+        files: Object.fromEntries(fileDurations.map(entry => [entry.file, Math.round(entry.durationMs)])), ...(lastShard ? { lastShard } : {}) }).catch(() => {});
       if (input.onMetrics) {
         const shardsPerHost: Record<string, number> = {};
         for (const host of placement.ran) {
