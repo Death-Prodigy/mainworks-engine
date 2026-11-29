@@ -1,15 +1,11 @@
-import { listen } from './helpers/http-server.js';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
 import { useTestStore } from './helpers/test-store.js';
 import { Store, storeConnectionTimeoutMs, storeStatementTimeoutMs } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { evidenceIndependenceRefusals, type Evidence, type Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { type DispatchRequest } from '../src/model/dispatch.js';
@@ -70,6 +66,7 @@ function ledgerItem(index: number, now: Date): Work {
   return work;
 }
 
+useTestStore('graphyard_hot_paths', { credentials: [{ id: 'coordinator', role: 'coordinator', token: coordinatorToken }] }, ctx => { ({ store: hotStore, url: hotOrigin } = ctx); });
 useTestStore('work-snapshot-latency', { credentials: [{ id: 'coordinator', role: 'coordinator', token: coordinatorToken }] }, async ctx => {
   ({ store, url: origin } = ctx);
   // The hot-path ledger is a database of its own: seeded beside this one, so the file waits for the longer seed, not both.
@@ -90,10 +87,6 @@ useTestStore('work-snapshot-latency', { credentials: [{ id: 'coordinator', role:
   const credentialFile = join(directory, 'coordinator.token'); await writeFile(credentialFile, coordinatorToken, { mode: 0o600 });
   config = masterConfigSchema.parse({ version: 1, url: origin, credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
   await hot;
-});
-after(async () => {
-  await closeHot?.();
-  if (hotStore) await hotStore.close();
 });
 
 async function read(path: string, headers: Record<string, string> = {}) {
@@ -262,7 +255,7 @@ test('integration:cycle-within-interval — a coordination cycle over the 100-it
 // item's whole document holds: the work index's summary of it drops those histories.
 const HOT_SETTLED = 1_000, HOT_OPEN = 10, SETTLED_HISTORY = 80;
 const settledMarker = /settled-history:(GY-S\d+)/g;
-let hotStore: Store; let closeHot: (() => Promise<void>) | undefined; let hotOrigin: string;
+let hotStore: Store; let hotOrigin: string;
 
 function settledItem(index: number, now: Date): Work {
   const work = ledgerItem(index, now) as any, key = `GY-S${index + 1}`, at = new Date(now.getTime() - 3_600_000).toISOString();
@@ -289,7 +282,6 @@ function openItem(index: number, now: Date): Work {
 let seeded: Promise<void> | null = null;
 const hotPaths = () => seeded ??= (async () => {
   watchResults((store.pool as any).Client);
-  hotStore = await withDatabase('graphyard_hot_paths'); await hotStore.init();
   const now = new Date();
   for (let index = 0; index < HOT_SETTLED; index++) { const item = settledItem(index, now); await hotStore.pool.query('INSERT INTO work_items(id,document) VALUES($1,$2)', [item.id, JSON.stringify(item)]); }
   for (let index = 0; index < HOT_OPEN; index++) {
@@ -297,7 +289,6 @@ const hotPaths = () => seeded ??= (async () => {
     await hotStore.pool.query('INSERT INTO work_items(id,document) VALUES($1,$2)', [item.id, JSON.stringify(item)]);
     await hotStore.pool.query('INSERT INTO jobs(work_id) VALUES($1)', [item.id]);
   }
-  ({ url: hotOrigin, close: closeHot } = await listen(server(new Engine(hotStore, 120, 'owner/project'), [{ id: 'coordinator', role: 'coordinator', token: coordinatorToken }])));
 })();
 
 async function hotRead(path: string) {

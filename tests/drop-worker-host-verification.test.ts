@@ -8,9 +8,9 @@ import { readFile } from 'node:fs/promises';
 import { freePort } from '../src/cli/test-isolation.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import { completeCommand } from '../src/cli/complete.js';
 import type { CliContext } from '../src/cli/context.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
@@ -22,12 +22,17 @@ import { mergeOne, runMergeTrial } from '../src/merge-writer/executor.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { verificationQueue } from '../src/server/worker-verification-queue.js';
-import { listen } from './helpers/http-server.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { apiOk } from './helpers/api.js';
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
+const operator = { id: 'operator', role: 'admin' as const };
+const worker = { id: 'worker', role: 'worker' as const, token: 'worker-fixture-token' };
+const coordinator = { id: 'host', role: 'coordinator' as const, token: 'host-fixture-token' };
+
 for (const proof of ['integration:drop-worker-host-verification', 'e2e:drop-worker-host-verification']) {
+  let store: Store, engine: Engine, url = '';
+  useTestStore('drop-worker-host-verification', { leaseSeconds: 600, principals: [operator, worker, coordinator], credentials: [worker, coordinator] }, ctx => { ({ store, engine, url } = ctx); });
   test(`${proof} — complete submits with every slot held; master status records no worker verification and the merge trial refuses the failing head`, { timeout: 120_000 }, async t => {
     const root = await temporaryDirectory('drop-worker-host-verification');
     const slots = join(root, 'slots');
@@ -49,17 +54,8 @@ for (const proof of ['integration:drop-worker-host-verification', 'e2e:drop-work
     git(worktree, 'add', '.'); git(worktree, 'commit', '-qm', 'failing head\n\nAC-1 — met: fixture head');
     const head = git(worktree, 'rev-parse', 'HEAD');
 
-    const store = await withDatabase('drop-worker-host-verification'); await store.init(); t.after(() => store.close());
-    const engine = new Engine(store, 600, 'owner/project');
     engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
-    const operator = { id: 'operator', role: 'admin' as const };
-    const worker = { id: 'worker', role: 'worker' as const, token: 'worker-fixture-token' };
-    const coordinator = { id: 'host', role: 'coordinator' as const, token: 'host-fixture-token' };
-    engine.principals = [operator, worker, coordinator];
     let work = await lifecycle(engine, operator, { type: 'chore', title: 'Submit without host verification', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:fixture', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'test', path: worktree, branch } });
-    const { url: serverUrl, close } = await listen(server(engine, [worker, coordinator]));
-    t.after(close);
-    const url = serverUrl;
     const api = (path: string, body?: unknown, token = coordinator.token, requestId: string = randomUUID()) => apiOk(url, token, path, { body, key: requestId });
     const config = masterConfigSchema.parse({ version: 1, repository: 'owner/project', baseBranch: 'main', url, credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'test', masterAgentName: 'fixture', workers: [], run: { mergeWriter: { deployKeyFile: join(root, 'unused-key') } } });
     const status = () => masterStatusReport(root, config, path => api(path), async () => { throw new Error('no runtime in fixture'); });

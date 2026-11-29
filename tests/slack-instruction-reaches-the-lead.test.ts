@@ -4,10 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import type { Principal } from '../src/model.js';
-import type { Store } from '../src/store.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -16,10 +13,9 @@ import { intentCommand } from '../src/cli/master/intent.js';
 import type { MasterSession } from '../src/cli/master/session.js';
 import { installDirectory } from '../src/install/secrets.js';
 import { runSlackBridge, slackSettingsFile } from '../src/master/slack.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 import { eventually, fakeSlack } from './helpers/fake-slack.js';
 import { messageThreads } from '../web/pages/master.js';
@@ -32,12 +28,11 @@ const appToken = `xapp-1-${'a'.repeat(40)}`, botToken = `xoxb-1-${'b'.repeat(40)
 const token = (principal: Principal) => `${principal.id}-token-${'x'.repeat(32)}`;
 const closers: (() => Promise<void>)[] = [];
 after(async () => { for (const close of closers.reverse()) await close(); });
+const loop: Principal = { id: 'factory-master', role: 'coordinator' };
+const plane = { url: '' };
+useTestStore('slack_instruction_e2e', { repository: 'owner/factory', credentials: [{ ...loop, token: token(loop) }] }, ctx => { plane.url = ctx.url; });
 
 test('e2e:slack-instruction-reaches-the-lead — lead slack connect binds a channel silently; a channel message wakes the Lead once and its reply posts in the Slack thread', async () => {
-  const loop: Principal = { id: 'factory-master', role: 'coordinator' };
-  const store: Store = await withDatabase('slack_instruction_e2e'); await store.init();
-  const plane = await listen(server(new Engine(store, 120, 'owner/factory'), [loop].map(principal => ({ ...principal, token: token(principal) }))));
-  closers.push(async () => { await plane.close(); await store.close(); });
   const api = (path: string, body?: unknown, key?: string) => apiOk(plane.url, token(loop), path, { body, key });
 
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });

@@ -4,9 +4,10 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import type { Principal } from '../src/model.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
@@ -18,13 +19,11 @@ import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { appliedReworkBrief, reworkBriefSection } from '../src/master/rework-brief.js';
 
 const proof = 'e2e:third-failure-goes-to-the-lead';
+let store: Store, engine: Engine;
+useTestStore('third-failure-goes-to-the-lead', { leaseSeconds: 7200 }, ctx => { ({ store, engine } = ctx); });
 
 test(`${proof} — three refusals of any cause (excluding base-moved conflicts) stop automatic launches, raise one Lead decision naming all three, and show in master status`, async () => {
   setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
-  const store = await withDatabase('third-failure-goes-to-the-lead');
-  await store.init();
-  try {
-  const engine = new Engine(store, 7200, 'owner/project');
   engine.operatorAuthorizer = async (_db, _now, actor) => actor;
 
   const master: Principal = { id: 'graphyard-master-project-operator', role: 'operator-agent', scope: { repositories: ['owner/project'], workItems: ['*'] } };
@@ -149,7 +148,4 @@ test(`${proof} — three refusals of any cause (excluding base-moved conflicts) 
   }, randomUUID());
   await cycle();
   assert.equal(launches.length, 5, 'revising requirements resumes automatic dispatch');
-  } finally {
-    await store.close();
-  }
 });

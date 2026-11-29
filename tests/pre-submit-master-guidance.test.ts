@@ -5,9 +5,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { Store } from '../src/store.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import type { Principal, Work } from '../src/model.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { dispatchWork } from '../src/master/dispatch.js';
@@ -67,47 +67,44 @@ async function fixture() {
   return { root, limited, dispatch };
 }
 
-for (const proof of ['integration:pre-submit-master-guidance', 'e2e:pre-submit-master-guidance']) test(`${proof} — applied guidance reaches a real never-submitted retry's headless run request on any account`, async () => {
-  let store: Store | undefined;
-  const policy = repositoryPolicy();
-  setRepositoryPolicy({ ...policy, e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
-  try {
-    store = await withDatabase('session-resume'); await store.init();
-    const engine = new Engine(store, 7200, 'owner/project');
-    engine.operatorAuthorizer = async (_db, _now, actor) => actor;
-    const master: Principal = { id: 'graphyard-master-project-operator', role: 'operator-agent', scope: { repositories: ['owner/project'], workItems: ['*'] } };
-    const worker: Principal = { id: 'graphyard-worker-1', role: 'worker' };
-    let work = await engine.execute(master, 'create', null, { reason: 'Exercise retry guidance', title: 'Verify preserved work', type: 'chore', criteria: [{ id: 'AC-1', text: 'Guidance reaches retries', proofs: ['integration:pre-submit-master-guidance', 'e2e:pre-submit-master-guidance'] }] }, randomUUID());
-    work = await engine.execute(master, 'ready', work.id, { reason: 'Ready for retry guidance regression', expectedRevision: work.revision }, randomUUID());
-    const { dispatch, limited } = await fixture();
-    const claim = () => engine.execute(worker, 'claim', work.id, {}, randomUUID());
-    const first = await dispatch(work, 1, claim);
-    assert.equal(first.claims, 1);
-    const guidance = 'Verify the preserved source head; operator handles private-container test placement. Do not repeat the scratch Git push.';
-    work = await engine.execute(master, 'rework', work.id, { reason: 'Superseded operational instruction', previousWorkerStopped: true }, randomUUID());
-    work = await engine.execute(master, 'rework', work.id, { reason: guidance, previousWorkerStopped: true }, randomUUID());
-    work = (await store.list()).find(item => item.id === work.id)!;
-    assert.equal(work.submission, null, 'guidance is recorded before any submission');
-    const appliedAt = work.lastRework!.at;
-    const retry = await dispatch(work, 2, claim);
-    const assertGuidance = (request: string, epoch: number) => {
-      assert.equal(request.split(guidance).length - 1, 1, 'the actual runtime request includes the latest applied instruction exactly once');
-      assert.ok(request.includes(appliedAt), 'the guidance names its applied time');
-      assert.ok(request.includes(`Applied master guidance for ${work.key} before its first submission`));
-      assert.ok(request.includes(`complete ${work.key} ${epoch} --head`), 'the request names its own attempt');
-      assert.ok(request.includes('a new source commit is not required'));
-      assert.ok(!request.includes('Superseded operational instruction'));
-      assert.doesNotMatch(request, /rework round of change #|resubmitting the same head answers nothing|Answer every point it names with a new commit/);
-    };
-    assertGuidance(retry.request, 2);
-    // Another account carries the same applied guidance.
-    work = await engine.execute(worker, 'release', work.id, { epoch: 2 }, randomUUID());
-    limited.add('claude-a');
-    const next = await dispatch(work, 3, claim);
-    assert.equal(next.dispatched.account?.environment, 'claude-b');
-    assertGuidance(next.request, 3);
-  } finally {
-    setRepositoryPolicy(policy);
-    await store?.close();
-  }
-});
+for (const proof of ['integration:pre-submit-master-guidance', 'e2e:pre-submit-master-guidance']) {
+  let store: Store, engine: Engine;
+  useTestStore('session-resume', { leaseSeconds: 7200 }, ctx => { ({ store, engine } = ctx); engine.operatorAuthorizer = async (_db, _now, actor) => actor; });
+  test(`${proof} — applied guidance reaches a real never-submitted retry's headless run request on any account`, async () => {
+    const policy = repositoryPolicy();
+    setRepositoryPolicy({ ...policy, e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
+    try {
+      const master: Principal = { id: 'graphyard-master-project-operator', role: 'operator-agent', scope: { repositories: ['owner/project'], workItems: ['*'] } };
+      const worker: Principal = { id: 'graphyard-worker-1', role: 'worker' };
+      let work = await engine.execute(master, 'create', null, { reason: 'Exercise retry guidance', title: 'Verify preserved work', type: 'chore', criteria: [{ id: 'AC-1', text: 'Guidance reaches retries', proofs: ['integration:pre-submit-master-guidance', 'e2e:pre-submit-master-guidance'] }] }, randomUUID());
+      work = await engine.execute(master, 'ready', work.id, { reason: 'Ready for retry guidance regression', expectedRevision: work.revision }, randomUUID());
+      const { dispatch, limited } = await fixture();
+      const claim = () => engine.execute(worker, 'claim', work.id, {}, randomUUID());
+      const first = await dispatch(work, 1, claim);
+      assert.equal(first.claims, 1);
+      const guidance = 'Verify the preserved source head; operator handles private-container test placement. Do not repeat the scratch Git push.';
+      work = await engine.execute(master, 'rework', work.id, { reason: 'Superseded operational instruction', previousWorkerStopped: true }, randomUUID());
+      work = await engine.execute(master, 'rework', work.id, { reason: guidance, previousWorkerStopped: true }, randomUUID());
+      work = (await store.list()).find(item => item.id === work.id)!;
+      assert.equal(work.submission, null, 'guidance is recorded before any submission');
+      const appliedAt = work.lastRework!.at;
+      const retry = await dispatch(work, 2, claim);
+      const assertGuidance = (request: string, epoch: number) => {
+        assert.equal(request.split(guidance).length - 1, 1, 'the actual runtime request includes the latest applied instruction exactly once');
+        assert.ok(request.includes(appliedAt), 'the guidance names its applied time');
+        assert.ok(request.includes(`Applied master guidance for ${work.key} before its first submission`));
+        assert.ok(request.includes(`complete ${work.key} ${epoch} --head`), 'the request names its own attempt');
+        assert.ok(request.includes('a new source commit is not required'));
+        assert.ok(!request.includes('Superseded operational instruction'));
+        assert.doesNotMatch(request, /rework round of change #|resubmitting the same head answers nothing|Answer every point it names with a new commit/);
+      };
+      assertGuidance(retry.request, 2);
+      // Another account carries the same applied guidance.
+      work = await engine.execute(worker, 'release', work.id, { epoch: 2 }, randomUUID());
+      limited.add('claude-a');
+      const next = await dispatch(work, 3, claim);
+      assert.equal(next.dispatched.account?.environment, 'claude-b');
+      assertGuidance(next.request, 3);
+    } finally { setRepositoryPolicy(policy); }
+  });
+}

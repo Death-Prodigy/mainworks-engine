@@ -14,14 +14,12 @@ import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { apiOk } from './helpers/api.js';
 
@@ -56,6 +54,9 @@ async function repository(root: string) {
 const operator: Principal = { id: 'operator', role: 'admin' };
 const worker: Principal = { id: 'worker', role: 'worker' };
 const coordinator: Principal = { id: 'coordinator', role: 'coordinator' };
+const token = 'fixture-coordinator-' + 'x'.repeat(32);
+let store: Store, engine: Engine, url = '';
+useTestStore('trial-network-fault', { repository: 'owner/proofs', credentials: [{ ...coordinator, token }] }, ctx => { ({ store, engine, url } = ctx); });
 
 test('e2e:trial-network-fault-not-red — a build failing on a network fetch reruns once, then records a trial-host fault naming the host; the head is neither refused nor reworked', { timeout: 300_000 }, async () => {
   const root = await temporaryDirectory('trial-network-fault', tmpdir());
@@ -67,46 +68,40 @@ test('e2e:trial-network-fault-not-red — a build failing on a network fetch rer
     if (args.includes('build')) builds++;
     return defaultChildRun(command, args, options);
   };
-  let store: Store | undefined, close: (() => Promise<void>) | undefined;
-  try {
-    store = await withDatabase('trial-network-fault'); await store.init();
-    const engine = new Engine(store, 120, 'owner/proofs');
-    engine.gitRunner = gitRunnerFor(root); engine.baseBranch = 'main';
-    const token = 'fixture-coordinator-' + 'x'.repeat(32);
-    const { url, close: stop } = await listen(server(engine, [{ ...coordinator, token }])); close = stop;
-    let work = await lifecycle(engine, operator, { type: 'chore', title: 'fonts', criteria: [{ id: 'AC-1', text: 'Builds', proofs: ['unit:builds', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'fixture', path: root, branch: 'graphyard/gy-1-1' }, submit: { head } });
-    const ports: MergePorts = {
-      baseBranch: 'main', now: Date.now,
-      fetch: async () => base,
-      merge: async headSha => {
-        const merged = await trialMerge(async args => git(root, ...args), { head: headSha, baseTip: base });
-        assert.ok('mergeSha' in merged);
-        return { mergeSha: merged.mergeSha, files: ['build.mjs'] };
-      },
-      trial: async mergeSha => runTrial({ root, base: await temporaryDirectory('trial-network-fault-root', tmpdir()), mergeSha, baseTip: base, changedFiles: ['build.mjs'],
-        timeoutMs: 120_000, environment: { PATH: process.env.PATH! }, run, onAttempt: () => { attempts++; } }) as never,
-      push: async () => { throw new Error('a trial-host fault never pushes'); },
-      holds: async () => false,
-      record: async (item, event) => {
-        if (event.kind === 'trial') trials.push(event);
-        await apiOk(url, token, `work/${item.id}/merge-record`, { body: event });
-      },
-    };
-    const failed = await mergeOne(ports, work).then(() => null, (error: unknown) => error);
-    assert.ok(failed instanceof TrialHostFaultError, `a trial-host fault, not a red verdict: ${String(failed)}`);
-    assert.equal(trialHostFaultHost(failed), host, 'the fault names the host');
-    assert.equal(trialHostFaultHost(new Error(failed.message)), host, 'the host survives the detached run\'s process boundary as its message');
-    assert.equal(builds, 2, 'the build step reran once');
-    const recorded = trials.at(-1) as { outcome?: string; reason?: string } | undefined;
-    assert.equal(recorded?.outcome, 'host-failure', 'the trial records no verdict on the head');
-    assert.match(recorded?.reason ?? '', new RegExp(`^Trial-host fault: .*${host.replace(/\./g, '\\.')}`), 'the trial record names the host');
-    assert.equal(attempts, 1, 'the whole trial is not retried on top of the step rerun');
-    const current: Work = (await store.workDocument(work.id))!;
-    assert.equal(current.reworkRequested, false, 'no new head is asked for');
-    assert.equal(trialRefusalHeld(current.candidate, current.mergeLedger), null, 'the head is not refused as a failed trial');
-    assert.notEqual(current.mergeLedger?.state, 'refused');
-    assert.equal(current.blocker, null, 'nothing parks the item');
-  } finally { await close?.(); if (store) await store.close(); } });
+  engine.gitRunner = gitRunnerFor(root); engine.baseBranch = 'main';
+  let work = await lifecycle(engine, operator, { type: 'chore', title: 'fonts', criteria: [{ id: 'AC-1', text: 'Builds', proofs: ['unit:builds', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'fixture', path: root, branch: 'graphyard/gy-1-1' }, submit: { head } });
+  const ports: MergePorts = {
+    baseBranch: 'main', now: Date.now,
+    fetch: async () => base,
+    merge: async headSha => {
+      const merged = await trialMerge(async args => git(root, ...args), { head: headSha, baseTip: base });
+      assert.ok('mergeSha' in merged);
+      return { mergeSha: merged.mergeSha, files: ['build.mjs'] };
+    },
+    trial: async mergeSha => runTrial({ root, base: await temporaryDirectory('trial-network-fault-root', tmpdir()), mergeSha, baseTip: base, changedFiles: ['build.mjs'],
+      timeoutMs: 120_000, environment: { PATH: process.env.PATH! }, run, onAttempt: () => { attempts++; } }) as never,
+    push: async () => { throw new Error('a trial-host fault never pushes'); },
+    holds: async () => false,
+    record: async (item, event) => {
+      if (event.kind === 'trial') trials.push(event);
+      await apiOk(url, token, `work/${item.id}/merge-record`, { body: event });
+    },
+  };
+  const failed = await mergeOne(ports, work).then(() => null, (error: unknown) => error);
+  assert.ok(failed instanceof TrialHostFaultError, `a trial-host fault, not a red verdict: ${String(failed)}`);
+  assert.equal(trialHostFaultHost(failed), host, 'the fault names the host');
+  assert.equal(trialHostFaultHost(new Error(failed.message)), host, 'the host survives the detached run\'s process boundary as its message');
+  assert.equal(builds, 2, 'the build step reran once');
+  const recorded = trials.at(-1) as { outcome?: string; reason?: string } | undefined;
+  assert.equal(recorded?.outcome, 'host-failure', 'the trial records no verdict on the head');
+  assert.match(recorded?.reason ?? '', new RegExp(`^Trial-host fault: .*${host.replace(/\./g, '\\.')}`), 'the trial record names the host');
+  assert.equal(attempts, 1, 'the whole trial is not retried on top of the step rerun');
+  const current: Work = (await store.workDocument(work.id))!;
+  assert.equal(current.reworkRequested, false, 'no new head is asked for');
+  assert.equal(trialRefusalHeld(current.candidate, current.mergeLedger), null, 'the head is not refused as a failed trial');
+  assert.notEqual(current.mergeLedger?.state, 'refused');
+  assert.equal(current.blocker, null, 'nothing parks the item');
+});
 
 test('e2e:trial-network-fault-not-red — the external host is read from resolver, socket and next/font failures; loopback and plain build errors are the head\'s', () => {
   assert.equal(networkFaultHost('TypeError: fetch failed\n  [cause]: Error: getaddrinfo ENOTFOUND fonts.googleapis.com'), 'fonts.googleapis.com');

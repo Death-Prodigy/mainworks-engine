@@ -56,8 +56,9 @@ test('e2e:merge-proof-review-admission binds proof and review to head, diff base
 });
 
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import type { Services } from '../src/server/routes.js';
 import { recordMergeEvent } from '../src/server/merge-record.js';
 import { mergeOne, mergeRecordKinds, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
@@ -90,40 +91,38 @@ test('e2e:merge-proof-review-admission actual writer never pushes missing proofs
   }
 });
 
+let admissionStore: Store, admissionEngine: Engine;
+useTestStore('merge-proof-review-admission', { repository: 'fixture/admission' }, ctx => { ({ store: admissionStore, engine: admissionEngine } = ctx); admissionEngine.gitRunner = async () => ({ status: 0, stdout: '', stderr: '' }); });
 test('e2e:merge-proof-review-admission transactional push refuses missing evidence even with passed cached gates', async () => {
-  const store = await withDatabase('merge-proof-review-admission'); await store.init();
-  try {
-    const engine = new Engine(store, 120, 'fixture/admission');
-    engine.gitRunner = async () => ({ status: 0, stdout: '', stderr: '' });
-    let index = 0;
-    for (const missing of ['proof', 'review', 'none', 'proof-sha', 'proof-policyRevision', 'review-sha', 'review-baseSha', 'review-policyRevision']) {
-      const work = admissionFixture(); work.id = randomUUID(); work.key = `GY-${++index}`;
-      Object.assign(work, { revision: 1, createdAt: at, updatedAt: at, stageEnteredAt: at, priority: 1 });
-      if (missing !== 'proof') attest(work);
-      if (missing !== 'review') approve(work);
-      if (missing.includes('-')) {
-        const [kind, field] = missing.split('-');
-        Object.assign(kind === 'proof' ? work.evidence[0] : work.observation!.reviews[0], { [field]: field === 'policyRevision' ? 99 : 'd'.repeat(40) });
-      }
-      await store.pool.query('INSERT INTO work_items(id, document) VALUES ($1,$2)', [work.id, JSON.stringify(work)]);
-      const record = (body: unknown) => recordMergeEvent({ engine } as Services, { id: 'writer', role: 'coordinator' }, work.id, body, randomUUID());
-      await record({ kind: 'intent', head: H, baseTip: B, mergeSha: 'c'.repeat(40), risk: 'sensitive', at });
-      await record({ kind: 'trial', head: H, baseTip: B, mergeSha: 'c'.repeat(40), outcome: 'verdict', build: 'pass', tests: { passed: 1, failed: [], files: 1 }, files: [], proofs: { 'e2e:fixture': { executed: 1, failed: 0 } }, durationMs: 1, attempts: [] });
-      const push = () => record({ kind: 'pushed', mergeSha: 'c'.repeat(40), pushedAt: at });
-      const reconcile = () => record({ kind: 'reconciled', mergeSha: 'c'.repeat(40), observedTip: 'c'.repeat(40) });
-      if (missing === 'none') {
-        await push(); await reconcile();
-        const delivered = (await store.workDocument(work.id))!;
-        assert.equal(delivered.stage, 'done');
-        assert.deepEqual(delivered.criteria[1].proofs, ['manual:post-deploy/audit']);
-      } else {
-        await assert.rejects(push, /merge admission refused/);
-        await assert.rejects(reconcile, /merge admission refused/);
-        const rows = await store.pool.query("SELECT seq FROM events WHERE work_id=$1 AND kind='merge.pushed'", [work.id]);
-        assert.equal(rows.rowCount, 0, 'refusal rolls back the history mutation');
-      }
+  const store = admissionStore, engine = admissionEngine;
+  let index = 0;
+  for (const missing of ['proof', 'review', 'none', 'proof-sha', 'proof-policyRevision', 'review-sha', 'review-baseSha', 'review-policyRevision']) {
+    const work = admissionFixture(); work.id = randomUUID(); work.key = `GY-${++index}`;
+    Object.assign(work, { revision: 1, createdAt: at, updatedAt: at, stageEnteredAt: at, priority: 1 });
+    if (missing !== 'proof') attest(work);
+    if (missing !== 'review') approve(work);
+    if (missing.includes('-')) {
+      const [kind, field] = missing.split('-');
+      Object.assign(kind === 'proof' ? work.evidence[0] : work.observation!.reviews[0], { [field]: field === 'policyRevision' ? 99 : 'd'.repeat(40) });
     }
-  } finally { await store.close(); }
+    await store.pool.query('INSERT INTO work_items(id, document) VALUES ($1,$2)', [work.id, JSON.stringify(work)]);
+    const record = (body: unknown) => recordMergeEvent({ engine } as Services, { id: 'writer', role: 'coordinator' }, work.id, body, randomUUID());
+    await record({ kind: 'intent', head: H, baseTip: B, mergeSha: 'c'.repeat(40), risk: 'sensitive', at });
+    await record({ kind: 'trial', head: H, baseTip: B, mergeSha: 'c'.repeat(40), outcome: 'verdict', build: 'pass', tests: { passed: 1, failed: [], files: 1 }, files: [], proofs: { 'e2e:fixture': { executed: 1, failed: 0 } }, durationMs: 1, attempts: [] });
+    const push = () => record({ kind: 'pushed', mergeSha: 'c'.repeat(40), pushedAt: at });
+    const reconcile = () => record({ kind: 'reconciled', mergeSha: 'c'.repeat(40), observedTip: 'c'.repeat(40) });
+    if (missing === 'none') {
+      await push(); await reconcile();
+      const delivered = (await store.workDocument(work.id))!;
+      assert.equal(delivered.stage, 'done');
+      assert.deepEqual(delivered.criteria[1].proofs, ['manual:post-deploy/audit']);
+    } else {
+      await assert.rejects(push, /merge admission refused/);
+      await assert.rejects(reconcile, /merge admission refused/);
+      const rows = await store.pool.query("SELECT seq FROM events WHERE work_id=$1 AND kind='merge.pushed'", [work.id]);
+      assert.equal(rows.rowCount, 0, 'refusal rolls back the history mutation');
+    }
+  }
 });
 
 test('e2e:merge-proof-review-admission carried approval records its original identity, head and policy', () => {
@@ -173,36 +172,34 @@ test('e2e:merge-proof-review-admission missing attestation stays actionable with
 });
 
 import { recordReviewLaunch, recordReviewVerdict, tokenHashOf } from '../src/server/review-verdict.js';
+let bindingStore: Store, bindingEngine: Engine;
+useTestStore('admission-review-binding', { repository: 'fixture/review' }, ctx => { ({ store: bindingStore, engine: bindingEngine } = ctx); });
 test('e2e:merge-proof-review-admission launched verdict persists its policy and refuses a changed binding', async () => {
-  const store = await withDatabase('admission-review-binding'); await store.init();
-  try {
-    const engine = new Engine(store, 120, 'fixture/review');
-    const services = { engine } as Services;
-    let index = 20;
-    for (const change of ['none', 'head', 'base', 'policy']) {
-      const work = admissionFixture(); work.id = randomUUID(); work.key = `GY-${++index}`;
-      Object.assign(work, { revision: 1, createdAt: at, updatedAt: at, stageEnteredAt: at, priority: 1 });
-      await store.pool.query('INSERT INTO work_items(id, document) VALUES ($1,$2)', [work.id, JSON.stringify(work)]);
-      const token = 'f'.repeat(64);
-      await recordReviewLaunch(services, { id: 'launcher', role: 'coordinator' }, work.id,
-        { reviewer: 'independent', head: H, baseTip: B, tokenHash: tokenHashOf(token), expiresAt: new Date(Date.now() + 60_000).toISOString() }, randomUUID());
-      if (change !== 'none') {
-        const current = (await store.workDocument(work.id))!;
-        if (change === 'policy') current.policyRevision++;
-        if (change === 'head') current.candidate!.sha = 'd'.repeat(40);
-        if (change === 'base') current.observation!.mergeBase = 'd'.repeat(40);
-        await store.pool.query('UPDATE work_items SET document=$2 WHERE id=$1', [work.id, JSON.stringify(current)]);
-      }
-      const post = () => recordReviewVerdict(services, { id: 'independent', role: 'reader' }, work.id,
-        { sha: H, event: 'APPROVE', body: 'AC-1 met. AC-2 met.', token }, randomUUID());
-      if (change !== 'none') await assert.rejects(post, /changed since launch/);
-      else {
-        await post();
-        const recorded = (await store.workDocument(work.id))!;
-        assert.equal(recorded.observation!.reviews[0].policyRevision, 1);
-        assert.equal(recorded.reviewVerdicts!.verdicts[0].reviewer, 'independent');
-        assert.equal(recorded.reviewLaunch!.verdict!.policyRevision, 1);
-      }
+  const store = bindingStore, services = { engine: bindingEngine } as Services;
+  let index = 20;
+  for (const change of ['none', 'head', 'base', 'policy']) {
+    const work = admissionFixture(); work.id = randomUUID(); work.key = `GY-${++index}`;
+    Object.assign(work, { revision: 1, createdAt: at, updatedAt: at, stageEnteredAt: at, priority: 1 });
+    await store.pool.query('INSERT INTO work_items(id, document) VALUES ($1,$2)', [work.id, JSON.stringify(work)]);
+    const token = 'f'.repeat(64);
+    await recordReviewLaunch(services, { id: 'launcher', role: 'coordinator' }, work.id,
+      { reviewer: 'independent', head: H, baseTip: B, tokenHash: tokenHashOf(token), expiresAt: new Date(Date.now() + 60_000).toISOString() }, randomUUID());
+    if (change !== 'none') {
+      const current = (await store.workDocument(work.id))!;
+      if (change === 'policy') current.policyRevision++;
+      if (change === 'head') current.candidate!.sha = 'd'.repeat(40);
+      if (change === 'base') current.observation!.mergeBase = 'd'.repeat(40);
+      await store.pool.query('UPDATE work_items SET document=$2 WHERE id=$1', [work.id, JSON.stringify(current)]);
     }
-  } finally { await store.close(); }
+    const post = () => recordReviewVerdict(services, { id: 'independent', role: 'reader' }, work.id,
+      { sha: H, event: 'APPROVE', body: 'AC-1 met. AC-2 met.', token }, randomUUID());
+    if (change !== 'none') await assert.rejects(post, /changed since launch/);
+    else {
+      await post();
+      const recorded = (await store.workDocument(work.id))!;
+      assert.equal(recorded.observation!.reviews[0].policyRevision, 1);
+      assert.equal(recorded.reviewVerdicts!.verdicts[0].reviewer, 'independent');
+      assert.equal(recorded.reviewLaunch!.verdict!.policyRevision, 1);
+    }
+  }
 });
