@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withDatabase } from './helpers/postgres.js';
@@ -207,26 +207,25 @@ test('integration:account-check-writable-home — agy and Pi live checks return 
   assert.ok(await sessionMountNamespaceWorks(), 'mount namespaces work on this host');
   mkdirSync(join(repoRoot, '.graphyard'), { recursive: true });
   const holder = await temporaryDirectory('ac-confined-core', join(repoRoot, '.graphyard'));
-  try {
-    const root = join(holder, 'checkout');
-    const agyHome = join(holder, 'coding_agents', 'agy');
-    const piHome = join(holder, 'coding_agents', 'pi-a');
-    const masterHome = join(holder, 'coding_agents', 'claude-master');
-    const bin = join(holder, 'bin');
-    const configHome = join(holder, 'config');
-    const masterToken = join(configHome, 'install', 'tokens', 'coordinator.token');
-    for (const dir of [root, agyHome, piHome, masterHome, bin, dirname(masterToken)]) mkdirSync(dir, { recursive: true });
-    await gitRepo({ root, files: { '.gitignore': '.graphyard/\n' }, message: 'seed' });
-    writeFileSync(masterToken, 'coord-token\n', { mode: 0o600 });
-    writeFileSync(join(agyHome, 'antigravity-oauth-token'), 'oauth-token-fixture');
-    writeFileSync(join(agyHome, 'settings.json'), JSON.stringify({ theme: 'dark' }));
-    writeFileSync(join(piHome, 'auth.json'), JSON.stringify({ zai: { type: 'api_key', key: 'fixture-key' } }));
-    writeFileSync(join(piHome, 'settings.json'), JSON.stringify({ defaultProvider: 'zai', defaultModel: 'glm-5.4' }));
+  const root = join(holder, 'checkout');
+  const agyHome = join(holder, 'coding_agents', 'agy');
+  const piHome = join(holder, 'coding_agents', 'pi-a');
+  const masterHome = join(holder, 'coding_agents', 'claude-master');
+  const bin = join(holder, 'bin');
+  const configHome = join(holder, 'config');
+  const masterToken = join(configHome, 'install', 'tokens', 'coordinator.token');
+  for (const dir of [root, agyHome, piHome, masterHome, bin, dirname(masterToken)]) mkdirSync(dir, { recursive: true });
+  await gitRepo({ root, files: { '.gitignore': '.graphyard/\n' }, message: 'seed' });
+  writeFileSync(masterToken, 'coord-token\n', { mode: 0o600 });
+  writeFileSync(join(agyHome, 'antigravity-oauth-token'), 'oauth-token-fixture');
+  writeFileSync(join(agyHome, 'settings.json'), JSON.stringify({ theme: 'dark' }));
+  writeFileSync(join(piHome, 'auth.json'), JSON.stringify({ zai: { type: 'api_key', key: 'fixture-key' } }));
+  writeFileSync(join(piHome, 'settings.json'), JSON.stringify({ defaultProvider: 'zai', defaultModel: 'glm-5.4' }));
 
-    const agyOk = writeStubAgy(bin, 'ok');
-    const piOk = writeStubPi(bin, 'ok');
-    const probeScript = join(holder, 'run-confined-checks.mjs');
-    writeFileSync(probeScript, `
+  const agyOk = writeStubAgy(bin, 'ok');
+  const piOk = writeStubPi(bin, 'ok');
+  const probeScript = join(holder, 'run-confined-checks.mjs');
+  writeFileSync(probeScript, `
 import assert from 'node:assert/strict';
 import { accessSync, constants } from 'node:fs';
 import { checkAccountLive } from ${JSON.stringify(join(repoRoot, 'src/fleet.ts'))};
@@ -242,14 +241,14 @@ const piRuntime = structuredClone(proposedRuntimes.find(e => e.name === 'pi'));
 const agyRuntime = structuredClone(proposedRuntimes.find(e => e.name === 'agy') ?? { name: 'agy', description: 'agy', launch: { kind: 'agy', args: [], environment: {}, homeVariable: 'AGY_CONFIG_DIR', modelFlag: '--model', login: null, loginFile: null } });
 agyRuntime.launch.kind = 'agy';
 const registry = applyRegistryMutation(emptyRegistry(), 'apply', {
-  runtimes: [agyRuntime, piRuntime],
-  models: [{ name: 'agy-default', id: 'gemini-3-pro' }, { name: 'glm', id: 'zai/glm-5.4' }],
-  accounts: [
-    { name: 'agy', runtime: 'agy', model: 'agy-default', credential: { host: 'core', home: ${JSON.stringify(agyHome)} } },
-    { name: 'pi-a', runtime: 'pi', model: 'glm', credential: { host: 'core', home: ${JSON.stringify(piHome)} } },
-  ],
-  roles: [{ name: 'worker', accounts: ['agy', 'pi-a'], concurrency: 1 }],
-  reason: 'confined live check fixture',
+runtimes: [agyRuntime, piRuntime],
+models: [{ name: 'agy-default', id: 'gemini-3-pro' }, { name: 'glm', id: 'zai/glm-5.4' }],
+accounts: [
+  { name: 'agy', runtime: 'agy', model: 'agy-default', credential: { host: 'core', home: ${JSON.stringify(agyHome)} } },
+  { name: 'pi-a', runtime: 'pi', model: 'glm', credential: { host: 'core', home: ${JSON.stringify(piHome)} } },
+],
+roles: [{ name: 'worker', accounts: ['agy', 'pi-a'], concurrency: 1 }],
+reason: 'confined live check fixture',
 }, { actor: 'operator', at: '2026-11-24T22:00:00Z' }).registry;
 
 const agyAccount = registry.accounts.find(a => a.name === 'agy');
@@ -263,26 +262,23 @@ assert.equal(piRes.fault ?? null, null, 'pi-a confined fault: ' + JSON.stringify
 console.log(JSON.stringify({ agy: agyRes.state, pi: piRes.state }));
 `);
 
-    const confinement = await masterSessionConfinement(
-      'claude',
-      root,
-      { bwrap: 'bwrap', platform: 'linux', mountNamespaceWorks: true },
-      [masterHome, dirname(masterToken)],
-      { CLAUDE_CONFIG_DIR: masterHome, GRAPHYARD_CONFIG_HOME: configHome },
-      masterCredentialMask({ credentialFile: masterToken }, [masterHome], configHome),
-    );
-    const ran = spawnSync(confinement.wrapper[0], [...confinement.wrapper.slice(1), process.execPath, '--import', 'tsx', probeScript], {
-      encoding: 'utf8',
-      timeout: 60_000,
-      killSignal: 'SIGKILL',
-      cwd: repoRoot,
-    });
-    assert.equal(ran.status, 0, `confined live checks failed:\nstdout: ${ran.stdout}\nstderr: ${ran.stderr}`);
-    const parsed = JSON.parse(ran.stdout.trim().split('\n').at(-1)!);
-    assert.deepEqual(parsed, { agy: 'available', pi: 'available' });
-  } finally {
-    rmSync(holder, { recursive: true, force: true });
-  }
+  const confinement = await masterSessionConfinement(
+    'claude',
+    root,
+    { bwrap: 'bwrap', platform: 'linux', mountNamespaceWorks: true },
+    [masterHome, dirname(masterToken)],
+    { CLAUDE_CONFIG_DIR: masterHome, GRAPHYARD_CONFIG_HOME: configHome },
+    masterCredentialMask({ credentialFile: masterToken }, [masterHome], configHome),
+  );
+  const ran = spawnSync(confinement.wrapper[0], [...confinement.wrapper.slice(1), process.execPath, '--import', 'tsx', probeScript], {
+    encoding: 'utf8',
+    timeout: 60_000,
+    killSignal: 'SIGKILL',
+    cwd: repoRoot,
+  });
+  assert.equal(ran.status, 0, `confined live checks failed:\nstdout: ${ran.stdout}\nstderr: ${ran.stderr}`);
+  const parsed = JSON.parse(ran.stdout.trim().split('\n').at(-1)!);
+  assert.deepEqual(parsed, { agy: 'available', pi: 'available' });
 });
 
 test('e2e:account-check-writable-home — on a running test install an agy account check shows a login verdict in master status', async () => {

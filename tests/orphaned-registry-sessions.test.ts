@@ -89,80 +89,76 @@ function tickEffects(host: Awaited<ReturnType<typeof fleet>>, config: MasterConf
 
 test('unit:reconcile-closes-orphaned-registry-sessions — a registry session a restarted loop no longer tracks is ended on the second consecutive miss, with the missing pane named', async () => {
   const host = await fleet({ name: 'review-a', agentName: 'review-a', kind: 'claude', concurrency: 4 }, 'review-a');
-  try {
-    const config = await loadMasterConfig(host.root);
-    const registry = memoryRegistry(config.hostId, await claudeLogin('reviewer-account'));
-    const probe = { registry: registry.client, quota: false, cacheMs: 0 };
+  const config = await loadMasterConfig(host.root);
+  const registry = memoryRegistry(config.hostId, await claudeLogin('reviewer-account'));
+  const probe = { registry: registry.client, quota: false, cacheMs: 0 };
 
-    // A reviewer session the old loop launched; its approval was dismissed and the ledger record
-    // settled — but the restart left the registry session standing, as nothing the successor loop
-    // tracks names it (the incident's state).
-    const item = requested(1);
-    const requestId = item.autoDispatch!.review!.id;
-    const launched = await launchReview(host.root, item, 'review-a', host.agents, new Date().toISOString(), { run: host.run, registerLaunch: host.registerLaunch, requestId, probe });
-    const sessionId = (await readReviewLedger(host.root)).reviews.find(record => record.requestId === requestId)!.session!;
-    const pane = launched.pane!;
-    assert.deepEqual(registry.live().map(session => session.id), [sessionId], 'the registry counts the fresh review live');
-    const verdict = { state: 'DISMISSED', reviewer: 'graphyard-reviewer[bot]', reviewId: 7, submittedAt: new Date().toISOString() };
-    await reconcileReviews(host.root, config, { run: host.run, work: [item], agents: [...host.agents], observe: async () => verdict });
-    assert.equal((await readReviewLedger(host.root)).reviews.find(record => record.requestId === requestId)!.state, 'failed', 'the dismissed approval leaves the ledger failed');
-    assert.deepEqual(registry.live().map(session => session.id), [sessionId], 'the registry still counts the finished review');
-    assert.equal(host.agents.some(agent => agent.pane_id === pane), false, 'the pane went with the session');
+  // A reviewer session the old loop launched; its approval was dismissed and the ledger record
+  // settled — but the restart left the registry session standing, as nothing the successor loop
+  // tracks names it (the incident's state).
+  const item = requested(1);
+  const requestId = item.autoDispatch!.review!.id;
+  const launched = await launchReview(host.root, item, 'review-a', host.agents, new Date().toISOString(), { run: host.run, registerLaunch: host.registerLaunch, requestId, probe });
+  const sessionId = (await readReviewLedger(host.root)).reviews.find(record => record.requestId === requestId)!.session!;
+  const pane = launched.pane!;
+  assert.deepEqual(registry.live().map(session => session.id), [sessionId], 'the registry counts the fresh review live');
+  const verdict = { state: 'DISMISSED', reviewer: 'graphyard-reviewer[bot]', reviewId: 7, submittedAt: new Date().toISOString() };
+  await reconcileReviews(host.root, config, { run: host.run, work: [item], agents: [...host.agents], observe: async () => verdict });
+  assert.equal((await readReviewLedger(host.root)).reviews.find(record => record.requestId === requestId)!.state, 'failed', 'the dismissed approval leaves the ledger failed');
+  assert.deepEqual(registry.live().map(session => session.id), [sessionId], 'the registry still counts the finished review');
+  assert.equal(host.agents.some(agent => agent.pane_id === pane), false, 'the pane went with the session');
 
-    // The dispatch tick: the ledgers name the session's pane and Herdr no longer lists it. The
-    // first tick only records the miss; the second consecutive miss ends the session.
-    const cursor = emptyDispatchCursor(config), from = Date.now();
-    const first = await runDispatchTick(config, cursor, tickEffects(host, config, registry, () => [item], 6, from));
-    assert.deepEqual(first.registryClosed, [], 'one miss closes nothing');
-    assert.deepEqual(registry.live().map(session => session.id), [sessionId], 'the orphan still holds its slot after the first miss');
-    assert.ok(cursor.registryMisses[sessionId], 'the first miss is remembered on the cursor');
+  // The dispatch tick: the ledgers name the session's pane and Herdr no longer lists it. The
+  // first tick only records the miss; the second consecutive miss ends the session.
+  const cursor = emptyDispatchCursor(config), from = Date.now();
+  const first = await runDispatchTick(config, cursor, tickEffects(host, config, registry, () => [item], 6, from));
+  assert.deepEqual(first.registryClosed, [], 'one miss closes nothing');
+  assert.deepEqual(registry.live().map(session => session.id), [sessionId], 'the orphan still holds its slot after the first miss');
+  assert.ok(cursor.registryMisses[sessionId], 'the first miss is remembered on the cursor');
 
-    const second = await runDispatchTick(config, cursor, tickEffects(host, config, registry, () => [item], 7, from));
-    assert.deepEqual(registry.live(), [], 'the second consecutive miss ends the session');
-    const ended = registry.registry.sessions.find(session => session.id === sessionId)!;
-    assert.match(ended.endReason!, new RegExp(`pane ${pane}`), 'the endReason names the missing pane');
-    assert.deepEqual(second.registryClosed, [{ work: 'GY-501', id: sessionId, role: 'reviewer', pane }], 'the tick says what it released');
-    assert.deepEqual(second.closeFailures, []);
-  } finally { await host.cleanup(); }
+  const second = await runDispatchTick(config, cursor, tickEffects(host, config, registry, () => [item], 7, from));
+  assert.deepEqual(registry.live(), [], 'the second consecutive miss ends the session');
+  const ended = registry.registry.sessions.find(session => session.id === sessionId)!;
+  assert.match(ended.endReason!, new RegExp(`pane ${pane}`), 'the endReason names the missing pane');
+  assert.deepEqual(second.registryClosed, [{ work: 'GY-501', id: sessionId, role: 'reviewer', pane }], 'the tick says what it released');
+  assert.deepEqual(second.closeFailures, []);
 });
 
 test('unit:reviewer-slot-freed-after-orphan-close — the request the orphan held back waits at the limit, then launches on the tick the slot frees', async () => {
   const host = await fleet({ name: 'review-a', agentName: 'review-a', kind: 'claude', concurrency: 1 }, 'review-a');
-  try {
-    const config = await loadMasterConfig(host.root);
-    const registry = memoryRegistry(config.hostId, await claudeLogin('reviewer-account'), 1);
-    const probe = { registry: registry.client, quota: false, cacheMs: 0 };
-    // The reviewer role runs one session at a time, and its one slot is held by a session the
-    // predecessor loop launched for GY-501, whose approval was dismissed and whose ledger record
-    // settled — the pane went with it, and the request it answered stands only on the item.
-    const done = requested(1), waiting = requested(2);
-    const launched = await launchReview(host.root, done, 'review-a', host.agents, new Date().toISOString(), { run: host.run, registerLaunch: host.registerLaunch, requestId: done.autoDispatch!.review!.id, probe });
-    const sessionId = (await readReviewLedger(host.root)).reviews.find(record => record.requestId === done.autoDispatch!.review!.id)!.session!;
-    assert.deepEqual(registry.live().map(session => session.id), [sessionId]);
-    const verdict = { state: 'DISMISSED', reviewer: 'graphyard-reviewer[bot]', reviewId: 7, submittedAt: new Date().toISOString() };
-    await reconcileReviews(host.root, config, { run: host.run, work: [done], agents: [...host.agents], observe: async () => verdict });
-    assert.equal((await readReviewLedger(host.root)).reviews.find(record => record.requestId === done.autoDispatch!.review!.id)!.state, 'failed');
-    assert.equal(host.agents.some(agent => agent.pane_id === launched.pane), false, "the finished review's pane is gone");
-    assert.deepEqual(registry.live().map(session => session.id), [sessionId], 'the registry still counts it');
+  const config = await loadMasterConfig(host.root);
+  const registry = memoryRegistry(config.hostId, await claudeLogin('reviewer-account'), 1);
+  const probe = { registry: registry.client, quota: false, cacheMs: 0 };
+  // The reviewer role runs one session at a time, and its one slot is held by a session the
+  // predecessor loop launched for GY-501, whose approval was dismissed and whose ledger record
+  // settled — the pane went with it, and the request it answered stands only on the item.
+  const done = requested(1), waiting = requested(2);
+  const launched = await launchReview(host.root, done, 'review-a', host.agents, new Date().toISOString(), { run: host.run, registerLaunch: host.registerLaunch, requestId: done.autoDispatch!.review!.id, probe });
+  const sessionId = (await readReviewLedger(host.root)).reviews.find(record => record.requestId === done.autoDispatch!.review!.id)!.session!;
+  assert.deepEqual(registry.live().map(session => session.id), [sessionId]);
+  const verdict = { state: 'DISMISSED', reviewer: 'graphyard-reviewer[bot]', reviewId: 7, submittedAt: new Date().toISOString() };
+  await reconcileReviews(host.root, config, { run: host.run, work: [done], agents: [...host.agents], observe: async () => verdict });
+  assert.equal((await readReviewLedger(host.root)).reviews.find(record => record.requestId === done.autoDispatch!.review!.id)!.state, 'failed');
+  assert.equal(host.agents.some(agent => agent.pane_id === launched.pane), false, "the finished review's pane is gone");
+  assert.deepEqual(registry.live().map(session => session.id), [sessionId], 'the registry still counts it');
 
-    // GY-502's pending request is due its launch, but the registry refuses it: the finished
-    // review's session is at the role's concurrency limit, and the tick waits for a slot.
-    const cursor = emptyDispatchCursor(config), from = Date.now();
-    const refused = await runDispatchTick(config, cursor, tickEffects(host, config, registry, () => [done, waiting], 6, from));
-    assert.deepEqual(refused.launched, [], 'nothing launches while the orphan holds the slot');
-    assert.match(refused.waiting.find(entry => entry.work === 'GY-502')!.reason, /waits for a reviewer slot.*role reviewer is at its concurrency limit \(1 of 1 live/);
-    assert.deepEqual(refused.refused, [], 'the wait counts no failure against the request');
-    assert.deepEqual(registry.live().map(session => session.id), [sessionId], 'one miss leaves the orphan in place');
+  // GY-502's pending request is due its launch, but the registry refuses it: the finished
+  // review's session is at the role's concurrency limit, and the tick waits for a slot.
+  const cursor = emptyDispatchCursor(config), from = Date.now();
+  const refused = await runDispatchTick(config, cursor, tickEffects(host, config, registry, () => [done, waiting], 6, from));
+  assert.deepEqual(refused.launched, [], 'nothing launches while the orphan holds the slot');
+  assert.match(refused.waiting.find(entry => entry.work === 'GY-502')!.reason, /waits for a reviewer slot.*role reviewer is at its concurrency limit \(1 of 1 live/);
+  assert.deepEqual(refused.refused, [], 'the wait counts no failure against the request');
+  assert.deepEqual(registry.live().map(session => session.id), [sessionId], 'one miss leaves the orphan in place');
 
-    // The second consecutive miss ends the orphan, and the same tick's launch takes the slot.
-    const freed = await runDispatchTick(config, cursor, tickEffects(host, config, registry, () => [done, waiting], 7, from));
-    assert.deepEqual(freed.launched.map(entry => entry.work), ['GY-502'], 'the pending review request launches in the next cycle');
-    assert.deepEqual(registry.live().length, 1, 'the relaunch holds the role\'s one slot');
-    assert.notEqual(registry.live()[0].id, sessionId, 'it runs under a registry session of its own');
-    const ended = registry.registry.sessions.find(session => session.id === sessionId)!;
-    assert.match(ended.endReason!, /the Herdr inventory no longer reports pane /);
-    assert.equal((await readReviewLedger(host.root)).reviews.filter(record => record.state === 'pending').length, 1, 'the relaunch holds its request');
-  } finally { await host.cleanup(); }
+  // The second consecutive miss ends the orphan, and the same tick's launch takes the slot.
+  const freed = await runDispatchTick(config, cursor, tickEffects(host, config, registry, () => [done, waiting], 7, from));
+  assert.deepEqual(freed.launched.map(entry => entry.work), ['GY-502'], 'the pending review request launches in the next cycle');
+  assert.deepEqual(registry.live().length, 1, 'the relaunch holds the role\'s one slot');
+  assert.notEqual(registry.live()[0].id, sessionId, 'it runs under a registry session of its own');
+  const ended = registry.registry.sessions.find(session => session.id === sessionId)!;
+  assert.match(ended.endReason!, /the Herdr inventory no longer reports pane /);
+  assert.equal((await readReviewLedger(host.root)).reviews.filter(record => record.state === 'pending').length, 1, 'the relaunch holds its request');
 });
 
 test('unit:reconcile-closes-orphaned-registry-sessions — an unreadable or absent registry is a gap the next tick retries, never a judgment', async () => {
@@ -182,65 +178,63 @@ test('unit:reconcile-closes-orphaned-registry-sessions — an unreadable or abse
 
 for (const orphaned of [false, true]) test(`integration:post-merge-review-slot-release — ${orphaned ? 'an existing completed ledger orphan' : 'normal verdict reconciliation'} frees the only slot with the delivered item absent`, async () => {
   const host = await fleet({ name: 'review-a', agentName: 'review-a', kind: 'claude', concurrency: 1 }, 'review-a');
-  try {
-    const config = await loadMasterConfig(host.root);
-    const registry = memoryRegistry(config.hostId, await claudeLogin('post-merge-reviewer'), 1);
-    const done = requested(1), waiting = requested(2), merge = 'c'.repeat(40), parent = 'b'.repeat(40);
-    done.stage = 'done';
-    done.delivery = { mergeSha: merge, mergedAt: new Date().toISOString(), authorizationRevision: 1 };
-    done.postMergeReview = 'owed';
-    const requestId = `post-merge:${done.key}:${merge}`;
-    const launched = await launchReview(host.root, done, 'review-a', host.agents, new Date().toISOString(), {
-      run: host.run, requestId, postMerge: { mergeSha: merge, baseTip: parent },
-      probe: { registry: registry.client, quota: false, cacheMs: 0 },
-      registerLaunch: async (_work, input) => {
-        done.reviewLaunch = { ...input, id: 'post-merge-launch', requester: 'master', at: new Date().toISOString(), verdict: null };
-        return { launch: 'post-merge-launch' };
-      },
-    });
-    const record = (await readReviewLedger(host.root)).reviews.find(entry => entry.requestId === requestId)!;
-    const sessionId = record.session!;
-    done.reviewLaunch!.verdict = { sha: merge, baseSha: parent, state: 'COMMENTED', reviewer: done.reviewLaunch!.reviewer, reviewId: 2992534,
-      submittedAt: new Date().toISOString(), body: 'AC-1 met', source: 'control-plane' };
-    done.postMergeReview = 'reviewed';
-    const requirements = structuredClone(waiting.autoDispatch);
-    const verdict = structuredClone(done.reviewLaunch!.verdict);
-    const from = Date.now(), cursor = emptyDispatchCursor(config);
-    if (orphaned) {
-      await reconcileReviews(host.root, config, { run: host.run, work: [done], agents: [...host.agents] });
-    } else {
-      // The normal loop sees the verdict and closes the pane; its inventory was read before close.
-      const first = await runDispatchTick(config, cursor, tickEffects(host, config, registry, () => [done], 6, from));
-      assert.deepEqual(first.closeFailures, []);
-    }
-    const completed = (await readReviewLedger(host.root)).reviews.find(entry => entry.id === record.id)!;
-    assert.equal(completed.state, 'completed');
-    assert.ok(completed.closedAt);
-    assert.ok(completed.requestClosedAt);
-    assert.ok(completed.headReleasedAt);
-    assert.equal(host.agents.some(agent => agent.pane_id === launched.pane), false);
-    assert.deepEqual(registry.live().map(session => session.id), [sessionId], 'reproduce the completed-ledger/live-slot incident');
+  const config = await loadMasterConfig(host.root);
+  const registry = memoryRegistry(config.hostId, await claudeLogin('post-merge-reviewer'), 1);
+  const done = requested(1), waiting = requested(2), merge = 'c'.repeat(40), parent = 'b'.repeat(40);
+  done.stage = 'done';
+  done.delivery = { mergeSha: merge, mergedAt: new Date().toISOString(), authorizationRevision: 1 };
+  done.postMergeReview = 'owed';
+  const requestId = `post-merge:${done.key}:${merge}`;
+  const launched = await launchReview(host.root, done, 'review-a', host.agents, new Date().toISOString(), {
+    run: host.run, requestId, postMerge: { mergeSha: merge, baseTip: parent },
+    probe: { registry: registry.client, quota: false, cacheMs: 0 },
+    registerLaunch: async (_work, input) => {
+      done.reviewLaunch = { ...input, id: 'post-merge-launch', requester: 'master', at: new Date().toISOString(), verdict: null };
+      return { launch: 'post-merge-launch' };
+    },
+  });
+  const record = (await readReviewLedger(host.root)).reviews.find(entry => entry.requestId === requestId)!;
+  const sessionId = record.session!;
+  done.reviewLaunch!.verdict = { sha: merge, baseSha: parent, state: 'COMMENTED', reviewer: done.reviewLaunch!.reviewer, reviewId: 2992534,
+    submittedAt: new Date().toISOString(), body: 'AC-1 met', source: 'control-plane' };
+  done.postMergeReview = 'reviewed';
+  const requirements = structuredClone(waiting.autoDispatch);
+  const verdict = structuredClone(done.reviewLaunch!.verdict);
+  const from = Date.now(), cursor = emptyDispatchCursor(config);
+  if (orphaned) {
+    await reconcileReviews(host.root, config, { run: host.run, work: [done], agents: [...host.agents] });
+  } else {
+    // The normal loop sees the verdict and closes the pane; its inventory was read before close.
+    const first = await runDispatchTick(config, cursor, tickEffects(host, config, registry, () => [done], 6, from));
+    assert.deepEqual(first.closeFailures, []);
+  }
+  const completed = (await readReviewLedger(host.root)).reviews.find(entry => entry.id === record.id)!;
+  assert.equal(completed.state, 'completed');
+  assert.ok(completed.closedAt);
+  assert.ok(completed.requestClosedAt);
+  assert.ok(completed.headReleasedAt);
+  assert.equal(host.agents.some(agent => agent.pane_id === launched.pane), false);
+  assert.deepEqual(registry.live().map(session => session.id), [sessionId], 'reproduce the completed-ledger/live-slot incident');
 
-    // Launch grace and unreadable inventory remain gaps, and a live pane remains counted.
-    const names = [{ ...completed }];
-    const document = await registry.client.document();
-    assert.deepEqual(orphanedRegistrySessions(document, config.hostId, [], names, Date.parse(document.sessions[0].selectedAt)), []);
-    assert.deepEqual(orphanedRegistrySessions(document, config.hostId, null, names, from + 6 * 60_000), []);
-    assert.deepEqual(orphanedRegistrySessions(document, config.hostId, [{ pane_id: completed.pane! }], names, from + 6 * 60_000), []);
+  // Launch grace and unreadable inventory remain gaps, and a live pane remains counted.
+  const names = [{ ...completed }];
+  const document = await registry.client.document();
+  assert.deepEqual(orphanedRegistrySessions(document, config.hostId, [], names, Date.parse(document.sessions[0].selectedAt)), []);
+  assert.deepEqual(orphanedRegistrySessions(document, config.hostId, null, names, from + 6 * 60_000), []);
+  assert.deepEqual(orphanedRegistrySessions(document, config.hostId, [{ pane_id: completed.pane! }], names, from + 6 * 60_000), []);
 
-    // No handle or delivered item is available to the close step, and a restarted loop has no misses.
-    const tick = await runDispatchTick(config, emptyDispatchCursor(config), tickEffects(host, config, registry, () => [waiting], 7, from));
-    assert.deepEqual(tick.registryClosed, [{ work: done.key, id: sessionId, role: 'reviewer', pane: launched.pane }]);
-    assert.deepEqual(tick.launched.map(entry => entry.work), [waiting.key], 'the independent review launches on the next eligible cycle');
-    assert.match(registry.registry.sessions.find(session => session.id === sessionId)!.endReason!, /review is completed.*pane /);
-    assert.equal(registry.live().length, 1);
-    assert.notEqual(registry.live()[0].id, sessionId);
-    assert.deepEqual(waiting.autoDispatch, requirements, 'slot repair does not change the current review request or requirements');
-    assert.deepEqual(done.reviewLaunch!.verdict, verdict);
-    const after = (await readReviewLedger(host.root)).reviews.find(entry => entry.id === record.id)!;
-    assert.deepEqual([after.state, after.verdict, after.sha, after.baseSha, after.policyRevision, after.requestId],
-      [completed.state, completed.verdict, merge, parent, completed.policyRevision, requestId]);
-  } finally { await host.cleanup(); }
+  // No handle or delivered item is available to the close step, and a restarted loop has no misses.
+  const tick = await runDispatchTick(config, emptyDispatchCursor(config), tickEffects(host, config, registry, () => [waiting], 7, from));
+  assert.deepEqual(tick.registryClosed, [{ work: done.key, id: sessionId, role: 'reviewer', pane: launched.pane }]);
+  assert.deepEqual(tick.launched.map(entry => entry.work), [waiting.key], 'the independent review launches on the next eligible cycle');
+  assert.match(registry.registry.sessions.find(session => session.id === sessionId)!.endReason!, /review is completed.*pane /);
+  assert.equal(registry.live().length, 1);
+  assert.notEqual(registry.live()[0].id, sessionId);
+  assert.deepEqual(waiting.autoDispatch, requirements, 'slot repair does not change the current review request or requirements');
+  assert.deepEqual(done.reviewLaunch!.verdict, verdict);
+  const after = (await readReviewLedger(host.root)).reviews.find(entry => entry.id === record.id)!;
+  assert.deepEqual([after.state, after.verdict, after.sha, after.baseSha, after.policyRevision, after.requestId],
+    [completed.state, completed.verdict, merge, parent, completed.policyRevision, requestId]);
 });
 
 // Exercise production wiring over HTTP and on-disk ledgers, rather than tickEffects. The
@@ -365,56 +359,54 @@ for (const postMerge of [false, true]) test(`integration:post-merge-review-slot-
     assert.deepEqual({ done, waiting }, preserved, 'COMMENT stays non-approving; no gates, requests or requirements change');
     assert.equal(done.gates.find(gate => gate.name === 'review')!.passed, false);
     assert.equal(exactApproval(done), null, 'COMMENTED cannot supply independent approval');
-  } finally { await close(); await host.cleanup(); }
+  } finally { await close(); }
 });
 
 test('unit:orphaned-registry-sessions — GY-3012 submitted epoch 4 frees its worker slot when the finished pane is gone', async () => {
   const host = await fleet({ name: 'review-a', agentName: 'review-a', kind: 'claude' }, 'review-a');
-  try {
-    const config = await loadMasterConfig(host.root), registry = memoryRegistry(config.hostId, await claudeLogin('submitted-worker'));
-    const selectedAt = '2026-11-04T15:44:00.000Z', endedAt = '2026-11-04T15:46:59.000Z', clock = Date.parse('2026-11-04T15:47:00.000Z');
-    const item = requested(12);
-    item.key = 'GY-3012'; item.epoch = 4; item.submission!.epoch = 4; item.autoDispatch = undefined;
-    item.sessions = [{ id: 'worker:4', kind: 'implementation', principal: 'worker', epoch: 4, runtime: 'codex', host: config.hostId,
-      workspace: null, tab: null, pane: 'w4G:finished', agentName: 'worker', role: null, head: item.candidate!.sha,
-      attach: null, transcript: null, subject: item.title, startedAt: selectedAt, updatedAt: endedAt, endedAt, state: 'finished', outcome: 'submitted' }];
-    const reservation: FleetSession = { id: 'cadad93d-0335-4c72-b4b6-959eebb04aaf', role: 'worker', account: 'reviewer-account', runtime: 'claude', model: 'opus',
-      host: config.hostId, work: item.key, principal: 'worker', group: null, selectedAt, selectedBy: 'master', reason: 'worker launch', skipped: [], endedAt: null, endReason: null };
-    registry.registry.roles.push({ ...registry.registry.roles[0], name: 'worker', concurrency: 1 });
-    registry.registry.sessions.push(reservation);
-    const kept = structuredClone(item);
-    const orphans = (items = [item], agents: { pane_id?: string }[] | null = []) => orphanedRegistrySessions(registry.registry, config.hostId, agents, [], clock, items);
-    assert.deepEqual(orphans([item], null), [], 'unreadable inventory is a gap');
-    assert.deepEqual(orphans([item], [{ pane_id: 'w4G:finished' }]), [], 'a visible pane keeps the reservation');
-    const active = structuredClone(item); active.sessions![0].state = 'running';
-    assert.deepEqual(orphans([active]), [], 'a genuinely active implementation keeps its slot');
-    const leased = structuredClone(item); leased.lease = { owner: 'worker', epoch: 4, expiresAt: new Date(clock + 60_000).toISOString() };
-    assert.deepEqual(orphans([leased]), [], 'a live lease is preserved');
-    const otherEpoch = structuredClone(item); otherEpoch.sessions![0].epoch = 3;
-    assert.deepEqual(orphans([otherEpoch]), [], 'another attempt cannot end this reservation');
-    assert.equal(orphans()[0].id, reservation.id, 'finished submitted work releases even within launch grace');
-    const effects = tickEffects(host, config, registry, () => [item], 0, clock);
-    const tick = await runDispatchTick(config, emptyDispatchCursor(config), effects, () => clock);
-    assert.deepEqual(tick.registryClosed, [{ work: item.key, id: reservation.id, role: 'worker', pane: 'w4G:finished' }]);
-    assert.match(reservation.endReason!, /submitted implementation is finished/);
-    // The next automatic worker dispatch takes the slot; no manual release or claim is needed.
-    const queued = requested(51);
-    Object.assign(queued, { key: 'GY-3051', type: 'chore', stage: 'ready', epoch: 17, submission: null, candidate: null, observation: null, autoDispatch: undefined });
-    config.workers = [workerProfileSchema.parse({ name: 'worker', principal: 'worker', agentName: 'worker', kind: 'claude', mode: 'launch', credentialFile: config.credentialFile })];
-    const dispatched: string[] = [];
-    await runCycle(config, emptyDaemonState(config), {
-      snapshot: async () => ({ work: [item, queued], now: new Date(clock).toISOString() }), agents: () => [],
-      credentials: async () => ({ worker: { available: true, reason: null } }), closeSession: async () => {}, persist: async () => {},
-      dispatch: async work => {
-        const next = await registry.client.select({ role: 'worker', host: config.hostId, group: null, work: work.key, principal: 'worker', observations: [] });
-        assert.equal(next.selected, true);
-        dispatched.push(work.key);
-        return { epoch: 18, pane: 'w4G:next-worker', runtime: 'claude' };
-      },
-    }, () => clock);
-    assert.deepEqual(dispatched, ['GY-3051']);
-    assert.deepEqual(item, kept, 'slot reconciliation preserves the submitted candidate and requirements');
-  } finally { await host.cleanup(); }
+  const config = await loadMasterConfig(host.root), registry = memoryRegistry(config.hostId, await claudeLogin('submitted-worker'));
+  const selectedAt = '2026-11-04T15:44:00.000Z', endedAt = '2026-11-04T15:46:59.000Z', clock = Date.parse('2026-11-04T15:47:00.000Z');
+  const item = requested(12);
+  item.key = 'GY-3012'; item.epoch = 4; item.submission!.epoch = 4; item.autoDispatch = undefined;
+  item.sessions = [{ id: 'worker:4', kind: 'implementation', principal: 'worker', epoch: 4, runtime: 'codex', host: config.hostId,
+    workspace: null, tab: null, pane: 'w4G:finished', agentName: 'worker', role: null, head: item.candidate!.sha,
+    attach: null, transcript: null, subject: item.title, startedAt: selectedAt, updatedAt: endedAt, endedAt, state: 'finished', outcome: 'submitted' }];
+  const reservation: FleetSession = { id: 'cadad93d-0335-4c72-b4b6-959eebb04aaf', role: 'worker', account: 'reviewer-account', runtime: 'claude', model: 'opus',
+    host: config.hostId, work: item.key, principal: 'worker', group: null, selectedAt, selectedBy: 'master', reason: 'worker launch', skipped: [], endedAt: null, endReason: null };
+  registry.registry.roles.push({ ...registry.registry.roles[0], name: 'worker', concurrency: 1 });
+  registry.registry.sessions.push(reservation);
+  const kept = structuredClone(item);
+  const orphans = (items = [item], agents: { pane_id?: string }[] | null = []) => orphanedRegistrySessions(registry.registry, config.hostId, agents, [], clock, items);
+  assert.deepEqual(orphans([item], null), [], 'unreadable inventory is a gap');
+  assert.deepEqual(orphans([item], [{ pane_id: 'w4G:finished' }]), [], 'a visible pane keeps the reservation');
+  const active = structuredClone(item); active.sessions![0].state = 'running';
+  assert.deepEqual(orphans([active]), [], 'a genuinely active implementation keeps its slot');
+  const leased = structuredClone(item); leased.lease = { owner: 'worker', epoch: 4, expiresAt: new Date(clock + 60_000).toISOString() };
+  assert.deepEqual(orphans([leased]), [], 'a live lease is preserved');
+  const otherEpoch = structuredClone(item); otherEpoch.sessions![0].epoch = 3;
+  assert.deepEqual(orphans([otherEpoch]), [], 'another attempt cannot end this reservation');
+  assert.equal(orphans()[0].id, reservation.id, 'finished submitted work releases even within launch grace');
+  const effects = tickEffects(host, config, registry, () => [item], 0, clock);
+  const tick = await runDispatchTick(config, emptyDispatchCursor(config), effects, () => clock);
+  assert.deepEqual(tick.registryClosed, [{ work: item.key, id: reservation.id, role: 'worker', pane: 'w4G:finished' }]);
+  assert.match(reservation.endReason!, /submitted implementation is finished/);
+  // The next automatic worker dispatch takes the slot; no manual release or claim is needed.
+  const queued = requested(51);
+  Object.assign(queued, { key: 'GY-3051', type: 'chore', stage: 'ready', epoch: 17, submission: null, candidate: null, observation: null, autoDispatch: undefined });
+  config.workers = [workerProfileSchema.parse({ name: 'worker', principal: 'worker', agentName: 'worker', kind: 'claude', mode: 'launch', credentialFile: config.credentialFile })];
+  const dispatched: string[] = [];
+  await runCycle(config, emptyDaemonState(config), {
+    snapshot: async () => ({ work: [item, queued], now: new Date(clock).toISOString() }), agents: () => [],
+    credentials: async () => ({ worker: { available: true, reason: null } }), closeSession: async () => {}, persist: async () => {},
+    dispatch: async work => {
+      const next = await registry.client.select({ role: 'worker', host: config.hostId, group: null, work: work.key, principal: 'worker', observations: [] });
+      assert.equal(next.selected, true);
+      dispatched.push(work.key);
+      return { epoch: 18, pane: 'w4G:next-worker', runtime: 'claude' };
+    },
+  }, () => clock);
+  assert.deepEqual(dispatched, ['GY-3051']);
+  assert.deepEqual(item, kept, 'slot reconciliation preserves the submitted candidate and requirements');
 });
 
 // GY-3116: on 2026-11-05 the post-merge reviews of GY-3090 and GY-3098 completed (their ledger

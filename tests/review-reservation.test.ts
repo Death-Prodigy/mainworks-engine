@@ -2,7 +2,7 @@ import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { hostname } from 'node:os';
@@ -33,7 +33,7 @@ async function boundMaster() {
   execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'wE' }, coordinatorStatus as typeof fetch);
   await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude', kind: 'claude', concurrency: 10 });
-  return { root, cleanup: async () => { clearRuns(); await rm(root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); } };
+  return { root, cleanup: async () => { clearRuns(); } };
 }
 function work(key: string, head: string): Work {
   const candidate = { sha: head, baseSha: B, pr: 64, branch: `graphyard/${key.toLowerCase()}-1`, author: 'implementer' };
@@ -135,6 +135,6 @@ test('unit:ledger-rows-from-the-old-lock-still-settle — rows the lock-era code
     await launchReview(root, work('GY-64', H), 'claude-reviewer', [], new Date().toISOString(), { headless: fresh.headless, registerLaunch, probe: registryFixture(hostname(), ['claude'], ['reviewer']).probe });
     assert.equal(fresh.started.length, 1);
   } finally {
-    await cleanup(); await rm(dataHome, { recursive: true, force: true });
+    await cleanup();
   }
 });

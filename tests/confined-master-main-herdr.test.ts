@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -247,8 +247,6 @@ test(`e2e:confined-master-main-herdr — a fixture install migrated from its pri
     if (herdrServer) await new Promise<void>(resolve => (herdrServer as NonNullable<typeof herdrServer>).close(() => resolve()));
     await closeHttp?.();
     restoreEnv();
-    rmSync(home, { recursive: true, force: true });
-    rmSync(root, { recursive: true, force: true });
   }
 });
 

@@ -1,8 +1,8 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
@@ -79,10 +79,6 @@ writeFileSync('dist/index.html', '<h1>dashboard-marker: built</h1>');
     roles: [{ name: 'reviewer', accounts: ['product-claude-account'], concurrency: 8, policy: {} }], reason: 'fixture' }, randomUUID());
   await saveReviewerProfile(root, { name: 'product-claude', agentName: 'product-claude-1', kind: 'claude', agentArgs: [], accounts: ['product-claude-account'] });
   process.env.PATH = `${browserBin}:${process.env.PATH ?? ''}`;
-});
-after(async () => {
-  if (root) await rm(root, { recursive: true, force: true });
-  if (credentials) await rm(credentials, { recursive: true, force: true });
 });
 
 function productItem(key: string, head: string): Work {

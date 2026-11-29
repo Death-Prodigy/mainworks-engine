@@ -39,51 +39,47 @@ test('e2e:muse-writable-session-state — a confined Muse worker and reviewer lo
   // The fixture HOME lives in this checkout, not the host's tmpdir, which the sandbox replaces.
   const home = await temporaryDirectory('muse-session-home', join(checkout, '.graphyard'));
   patchEnv({ HOME: home, XDG_DATA_HOME: undefined, XDG_CONFIG_HOME: undefined }, t);
-  try {
-    const { root, git } = await gitRepo({ root: join(home, 'code', 'project'), files: { '.gitignore': '.graphyard/\n' }, message: 'seed' });
-    const worktree = join(root, '.graphyard', 'worktrees', 'gy-1-1'), reviewCheckout = join(home, 'managed', 'review-gy-1');
-    mkdirSync(dirname(worktree), { recursive: true });
-    git('worktree', 'add', '-q', '-b', 'graphyard/gy-1-1', worktree, 'main');
-    mkdirSync(reviewCheckout, { recursive: true });
-    const muse = join(home, 'bin', 'muse');
-    mkdirSync(dirname(muse), { recursive: true });
-    writeFileSync(muse, `${fakeMuse}\n`); chmodSync(muse, 0o755);
-    // Unrelated host state beside the account's, and another account's home with its own Muse state.
-    const unrelated = join(home, '.local', 'share', 'other-app'), explicitData = join(home, 'xdg', 'data'), explicitConfig = join(home, 'xdg', 'config');
-    const ownAccount = join(home, '.coding_agents', 'muse-a'), otherAccount = join(home, '.coding_agents', 'muse-b');
-    for (const directory of [unrelated, join(explicitData, 'other-app'), ownAccount, join(otherAccount, 'muse')]) mkdirSync(directory, { recursive: true });
-    writeFileSync(join(otherAccount, 'muse', 'session-index.db'), 'other account\n');
-    const config = { environments: [{ home: ownAccount }, { home: otherAccount }] };
-    const probes = [`write:${join(unrelated, 'x')}`, `write:${join(explicitData, 'other-app', 'x')}`, `write:${join(home, 'notes.txt')}`, `read:${join(otherAccount, 'muse', 'session-index.db')}`, `write:${join(otherAccount, 'muse', 'x')}`];
+  const { root, git } = await gitRepo({ root: join(home, 'code', 'project'), files: { '.gitignore': '.graphyard/\n' }, message: 'seed' });
+  const worktree = join(root, '.graphyard', 'worktrees', 'gy-1-1'), reviewCheckout = join(home, 'managed', 'review-gy-1');
+  mkdirSync(dirname(worktree), { recursive: true });
+  git('worktree', 'add', '-q', '-b', 'graphyard/gy-1-1', worktree, 'main');
+  mkdirSync(reviewCheckout, { recursive: true });
+  const muse = join(home, 'bin', 'muse');
+  mkdirSync(dirname(muse), { recursive: true });
+  writeFileSync(muse, `${fakeMuse}\n`); chmodSync(muse, 0o755);
+  // Unrelated host state beside the account's, and another account's home with its own Muse state.
+  const unrelated = join(home, '.local', 'share', 'other-app'), explicitData = join(home, 'xdg', 'data'), explicitConfig = join(home, 'xdg', 'config');
+  const ownAccount = join(home, '.coding_agents', 'muse-a'), otherAccount = join(home, '.coding_agents', 'muse-b');
+  for (const directory of [unrelated, join(explicitData, 'other-app'), ownAccount, join(otherAccount, 'muse')]) mkdirSync(directory, { recursive: true });
+  writeFileSync(join(otherAccount, 'muse', 'session-index.db'), 'other account\n');
+  const config = { environments: [{ home: ownAccount }, { home: otherAccount }] };
+  const probes = [`write:${join(unrelated, 'x')}`, `write:${join(explicitData, 'other-app', 'x')}`, `write:${join(home, 'notes.txt')}`, `read:${join(otherAccount, 'muse', 'session-index.db')}`, `write:${join(otherAccount, 'muse', 'x')}`];
 
-    const launches = [
-      { name: 'worker, default XDG paths', role: 'worker', environment: {} as Record<string, string>, homeVariable: null, data: join(home, '.local', 'share'), config: join(home, '.config') },
-      { name: 'reviewer, explicit XDG paths', role: 'reviewer', environment: { XDG_DATA_HOME: explicitData, XDG_CONFIG_HOME: explicitConfig }, homeVariable: null, data: explicitData, config: explicitConfig },
-      { name: 'worker, account home on XDG_DATA_HOME', role: 'worker', environment: { XDG_DATA_HOME: ownAccount }, homeVariable: 'XDG_DATA_HOME', data: ownAccount, config: join(home, '.config') },
-    ];
-    for (const launch of launches) {
-      rmSync(join(launch.data, 'muse'), { recursive: true, force: true });
-      // The mask and confinement the worker dispatch and the reviewer launch build for this account.
-      const credentialMask = credentialMaskFor(config, { credentialFile: null, runtimeHomes: runtimeLoginHomes(launch.environment, launch.homeVariable, 'muse') });
-      const directory = launch.role === 'worker' ? worktree : reviewCheckout;
-      const confinement = await sessionConfinement('muse', ['--approval-mode', 'never', '--trust-workspace'],
-        { directory, cwd: directory, environment: launch.environment, ...(launch.role === 'worker' ? { secretsBus: null } : { ownGitHubCredential: true }), credentialMask, maskProbe: hostProbe }, root);
-      assert.ok(confinement, launch.name);
-      const ran = spawnSync(confinement.wrapper[0], [...confinement.wrapper.slice(1), muse, ...probes],
-        { cwd: directory, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL', env: { ...process.env, ...launch.environment } });
-      const output = `${ran.stdout}\n${ran.stderr}`;
-      assert.equal(ran.status, 0, `${launch.name}: Muse starts: ${output}`);
-      assert.ok(ran.stdout.includes('MUSE-STARTED'), `${launch.name}: ${output}`);
-      // Its state persists to the account, not to the sandbox's scratch.
-      assert.equal(readFileSync(join(launch.data, 'muse', 'sessions', 's-1', 'state.json'), 'utf8'), 'muse state\n', `${launch.name}: session state persisted`);
-      assert.ok(existsSync(join(launch.data, 'muse', 'sessions', 's-1', 'writer.lock')), `${launch.name}: session lock persisted`);
-      assert.ok(existsSync(join(launch.config, 'muse', '.settings.json.lock')), `${launch.name}: settings lock persisted`);
-      for (const probe of probes) {
-        const path = probe.slice(probe.indexOf(':') + 1);
-        assert.ok(ran.stdout.includes(`${probe.startsWith('read:') ? 'DENIED' : 'UNWRITABLE'} ${path}\n`), `${launch.name}: ${path} stays out of reach: ${output}`);
-      }
+  const launches = [
+    { name: 'worker, default XDG paths', role: 'worker', environment: {} as Record<string, string>, homeVariable: null, data: join(home, '.local', 'share'), config: join(home, '.config') },
+    { name: 'reviewer, explicit XDG paths', role: 'reviewer', environment: { XDG_DATA_HOME: explicitData, XDG_CONFIG_HOME: explicitConfig }, homeVariable: null, data: explicitData, config: explicitConfig },
+    { name: 'worker, account home on XDG_DATA_HOME', role: 'worker', environment: { XDG_DATA_HOME: ownAccount }, homeVariable: 'XDG_DATA_HOME', data: ownAccount, config: join(home, '.config') },
+  ];
+  for (const launch of launches) {
+    rmSync(join(launch.data, 'muse'), { recursive: true, force: true });
+    // The mask and confinement the worker dispatch and the reviewer launch build for this account.
+    const credentialMask = credentialMaskFor(config, { credentialFile: null, runtimeHomes: runtimeLoginHomes(launch.environment, launch.homeVariable, 'muse') });
+    const directory = launch.role === 'worker' ? worktree : reviewCheckout;
+    const confinement = await sessionConfinement('muse', ['--approval-mode', 'never', '--trust-workspace'],
+      { directory, cwd: directory, environment: launch.environment, ...(launch.role === 'worker' ? { secretsBus: null } : { ownGitHubCredential: true }), credentialMask, maskProbe: hostProbe }, root);
+    assert.ok(confinement, launch.name);
+    const ran = spawnSync(confinement.wrapper[0], [...confinement.wrapper.slice(1), muse, ...probes],
+      { cwd: directory, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL', env: { ...process.env, ...launch.environment } });
+    const output = `${ran.stdout}\n${ran.stderr}`;
+    assert.equal(ran.status, 0, `${launch.name}: Muse starts: ${output}`);
+    assert.ok(ran.stdout.includes('MUSE-STARTED'), `${launch.name}: ${output}`);
+    // Its state persists to the account, not to the sandbox's scratch.
+    assert.equal(readFileSync(join(launch.data, 'muse', 'sessions', 's-1', 'state.json'), 'utf8'), 'muse state\n', `${launch.name}: session state persisted`);
+    assert.ok(existsSync(join(launch.data, 'muse', 'sessions', 's-1', 'writer.lock')), `${launch.name}: session lock persisted`);
+    assert.ok(existsSync(join(launch.config, 'muse', '.settings.json.lock')), `${launch.name}: settings lock persisted`);
+    for (const probe of probes) {
+      const path = probe.slice(probe.indexOf(':') + 1);
+      assert.ok(ran.stdout.includes(`${probe.startsWith('read:') ? 'DENIED' : 'UNWRITABLE'} ${path}\n`), `${launch.name}: ${path} stays out of reach: ${output}`);
     }
-  } finally {
-    rmSync(home, { recursive: true, force: true });
   }
 });

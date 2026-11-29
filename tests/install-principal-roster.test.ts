@@ -1,4 +1,4 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -12,7 +12,6 @@ import { principalCommand } from '../src/cli/install.js';
 import { applyInstall, buildPlan, prepareInstall } from '../src/install/index.js';
 import { fingerprint, importPrincipalToken, plannedPrincipals, reconcileRoster, rosterEntry, tokenFile } from '../src/install/secrets.js';
 import { externalRunsImportGrant } from '../src/server/principals.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { catFrom, deployedRoster, harness, REPOSITORY, type Harness, type HarnessOptions } from './install-harness.js';
 import { api } from './helpers/api.js';
 
@@ -257,13 +256,11 @@ const github = {
     throw new Error(`unexpected GitHub read ${path}`);
   },
 };
-let url: string, scratch: string;
+let url: string;
 
 useTestStore('install-principal-roster', { repository: REPOSITORY, credentials: [operator, granted, ungranted].map(entry => ({ ...entry, token: tokens.get(entry.id)! })), serverOptions: github as any }, async ctx => {
   ({ url } = ctx);
-  scratch = await temporaryDirectory('principal-roster');
 });
-after(async () => { if (scratch) await rm(scratch, { recursive: true, force: true }); });
 
 const call = (path: string, actor: Principal, data?: unknown) => api(url, tokens.get(actor.id)!, path, { body: data });
 

@@ -2,7 +2,7 @@ import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
@@ -39,20 +39,18 @@ const fleet = (runtime = 'codex') => registryFixture(hostname(), [runtime], ['pr
 
 async function scratch() {
   const directory = await realpath(await temporaryDirectory('producer-env'));
-  return { directory, cleanup: () => rm(directory, { recursive: true, force: true }) };
+  return { directory };
 }
 
 test('unit:producer-environment forwards only the allowlisted .env names, and a missing .env is no environment', async () => {
-  const { directory, cleanup } = await scratch();
-  try {
-    assert.deepEqual(await readProducerEnvironment(directory), {}, 'no .env file');
-    await writeFile(join(directory, '.env'), [
-      '# local secrets', 'GITHUB_TOKEN=ghp_secret', 'DATABASE_URL=postgres://x', 'GRAPHYARD_TOKEN_FILE=/elsewhere',
-      'HCLOUD_TOKEN=abc123', 'HETZNER_SPEND_CAP_USD_MONTHLY=25', 'OTHER=1', ''].join('\n'));
-    assert.deepEqual(await readProducerEnvironment(directory), { HCLOUD_TOKEN: 'abc123', HETZNER_SPEND_CAP_USD_MONTHLY: '25' });
-    await writeFile(join(directory, '.env'), 'HCLOUD_TOKEN=\r\nexport HETZNER_SPEND_CAP_USD_MONTHLY=10\r\n');
-    assert.deepEqual(await readProducerEnvironment(directory), { HETZNER_SPEND_CAP_USD_MONTHLY: '10' }, 'an empty value is not forwarded; an export prefix and CRLF are read');
-  } finally { await cleanup(); }
+  const { directory } = await scratch();
+  assert.deepEqual(await readProducerEnvironment(directory), {}, 'no .env file');
+  await writeFile(join(directory, '.env'), [
+    '# local secrets', 'GITHUB_TOKEN=ghp_secret', 'DATABASE_URL=postgres://x', 'GRAPHYARD_TOKEN_FILE=/elsewhere',
+    'HCLOUD_TOKEN=abc123', 'HETZNER_SPEND_CAP_USD_MONTHLY=25', 'OTHER=1', ''].join('\n'));
+  assert.deepEqual(await readProducerEnvironment(directory), { HCLOUD_TOKEN: 'abc123', HETZNER_SPEND_CAP_USD_MONTHLY: '25' });
+  await writeFile(join(directory, '.env'), 'HCLOUD_TOKEN=\r\nexport HETZNER_SPEND_CAP_USD_MONTHLY=10\r\n');
+  assert.deepEqual(await readProducerEnvironment(directory), { HETZNER_SPEND_CAP_USD_MONTHLY: '10' }, 'an empty value is not forwarded; an export prefix and CRLF are read');
 });
 
 test('unit:producer-environment reads quoted values as a pair, drops inline comments, and refuses unpaired quotes without naming the value', async () => {
@@ -71,37 +69,31 @@ test('unit:producer-environment reads quoted values as a pair, drops inline comm
   assert.equal(parseEnvValue('a\\ b # note'), 'a b', 'an unquoted value with backslash-escaped space before a comment');
   for (const unpaired of ['"abc', "abc'", '"abc\'', 'a"bc', '"abc"def', '"abc\\"', 'a\\'])
     assert.equal(parseEnvValue(unpaired), null, `${unpaired} is refused, not altered`);
-  const { directory, cleanup } = await scratch();
-  try {
-    await writeFile(join(directory, '.env'), 'OTHER="unpaired\nHCLOUD_TOKEN="secret-value\n');
-    await assert.rejects(readProducerEnvironment(directory), (error: Error) => /HCLOUD_TOKEN has unpaired quotes/.test(error.message) && !error.message.includes('secret-value'));
-    await writeFile(join(directory, '.env'), 'OTHER="unpaired\nexport HCLOUD_TOKEN="x y" # hetzner\n');
-    assert.deepEqual(await readProducerEnvironment(directory), { HCLOUD_TOKEN: 'x y' }, 'a malformed line outside the allowlist is not read at all');
-  } finally { await cleanup(); }
+  const { directory } = await scratch();
+  await writeFile(join(directory, '.env'), 'OTHER="unpaired\nHCLOUD_TOKEN="secret-value\n');
+  await assert.rejects(readProducerEnvironment(directory), (error: Error) => /HCLOUD_TOKEN has unpaired quotes/.test(error.message) && !error.message.includes('secret-value'));
+  await writeFile(join(directory, '.env'), 'OTHER="unpaired\nexport HCLOUD_TOKEN="x y" # hetzner\n');
+  assert.deepEqual(await readProducerEnvironment(directory), { HCLOUD_TOKEN: 'x y' }, 'a malformed line outside the allowlist is not read at all');
 });
 
 test('unit:producer-environment the secrets file is private and exports each value exactly to the runtime it execs', async () => {
-  const { directory, cleanup } = await scratch();
-  try {
-    assert.deepEqual(await producerSecretsPrefix(directory, {}), [], 'no secrets, no wrapper');
-    // A file already there, readable by others, is replaced by a new file, never rewritten under its old mode.
-    await writeFile(join(directory, 'producer.env'), 'stale\n', { mode: 0o644 });
-    const prefix = await producerSecretsPrefix(directory, { HCLOUD_TOKEN: token, HETZNER_SPEND_CAP_USD_MONTHLY: '25' });
-    assert.ok(!prefix.some(word => word.includes(token)), 'the value is on no command line');
-    assert.equal((await stat(join(directory, 'producer.env'))).mode & 0o777, 0o600);
-    const printed = execFileSync(prefix[0], [...prefix.slice(1), process.execPath, '-e', 'process.stdout.write(JSON.stringify([process.env.HCLOUD_TOKEN, process.env.HETZNER_SPEND_CAP_USD_MONTHLY]))'], { encoding: 'utf8' });
-    assert.deepEqual(JSON.parse(printed), [token, '25']);
-  } finally { await cleanup(); }
+  const { directory } = await scratch();
+  assert.deepEqual(await producerSecretsPrefix(directory, {}), [], 'no secrets, no wrapper');
+  // A file already there, readable by others, is replaced by a new file, never rewritten under its old mode.
+  await writeFile(join(directory, 'producer.env'), 'stale\n', { mode: 0o644 });
+  const prefix = await producerSecretsPrefix(directory, { HCLOUD_TOKEN: token, HETZNER_SPEND_CAP_USD_MONTHLY: '25' });
+  assert.ok(!prefix.some(word => word.includes(token)), 'the value is on no command line');
+  assert.equal((await stat(join(directory, 'producer.env'))).mode & 0o777, 0o600);
+  const printed = execFileSync(prefix[0], [...prefix.slice(1), process.execPath, '-e', 'process.stdout.write(JSON.stringify([process.env.HCLOUD_TOKEN, process.env.HETZNER_SPEND_CAP_USD_MONTHLY]))'], { encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(printed), [token, '25']);
 });
 
 test('unit:producer-environment a secret holding a line break is refused before any file is written', async () => {
-  const { directory, cleanup } = await scratch();
-  try {
-    for (const value of ['a\nexport X=1', 'a\rb', 'a\0b']) {
-      await assert.rejects(producerSecretsPrefix(directory, { HCLOUD_TOKEN: value }), (error: Error) => /HCLOUD_TOKEN/.test(error.message) && !error.message.includes(value), 'refused, naming the variable but never its value');
-      await assert.rejects(stat(join(directory, 'producer.env')), { code: 'ENOENT' }, 'nothing is written');
-    }
-  } finally { await cleanup(); }
+  const { directory } = await scratch();
+  for (const value of ['a\nexport X=1', 'a\rb', 'a\0b']) {
+    await assert.rejects(producerSecretsPrefix(directory, { HCLOUD_TOKEN: value }), (error: Error) => /HCLOUD_TOKEN/.test(error.message) && !error.message.includes(value), 'refused, naming the variable but never its value');
+    await assert.rejects(stat(join(directory, 'producer.env')), { code: 'ENOENT' }, 'nothing is written');
+  }
 });
 
 test('unit:producer-environment a live-install proof names each .env value it lacks; other proofs need none', () => {
@@ -127,7 +119,7 @@ async function installation(pi = false) {
     config.run = { ...config.run, runtimes: { producer: 'pi' }, pi: { command: '/bin/false', model: 'zai/glm-5.3-flash' } };
     await writeFile(file, JSON.stringify(masterConfigSchema.parse(config), null, 2), { mode: 0o600 });
   }
-  return { root, cleanup: () => { clearRuns(); return rm(base, { recursive: true, force: true }); } };
+  return { root, cleanup: () => { clearRuns(); } };
 }
 function work(key: string, group: string, proofs: string[]): Work {
   const candidate = { sha: H, baseSha: B, pr: 73, branch: `graphyard/${key.toLowerCase()}-1`, author: 'implementer' };

@@ -2,7 +2,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ChildRun } from '../src/child-runner.js';
 import { ensureWarmImage, warmCommitOnHosts } from '../src/merge-writer/remote-shards.js';
@@ -22,7 +22,6 @@ after(async () => {
 test('unit:warm-image-build-runs-unprivileged-without-install-scripts — warm-image build commands disable install scripts, drop all capabilities, and run as non-root', async () => {
   const { root, head: commit } = await gitRepo({ label: 'warm-image-flags-repo', files: { 'package.json': JSON.stringify({ name: 'fixture', version: '1.0.0' }) + '\n',
     'package-lock.json': JSON.stringify({ name: 'fixture', lockfileVersion: 3, packages: {} }) + '\n', 'bin/built-entry.mjs': 'console.log("built");\n' } });
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
 
   const dockerRunScripts: string[] = [];
   const image = 'mainworks-trial:unit-flags';
@@ -87,7 +86,6 @@ test('unit:warm-image-build-runs-unprivileged-without-install-scripts — warm-i
 
 test('unit:warm-image-build-runs-unprivileged-without-install-scripts — a package with a postinstall script in the lockfile installs without running postinstall', async () => {
   const dir = await temporaryDirectory('warm-image-postinstall');
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const marker = join(dir, 'postinstall-ran.txt');
   const pkgDir = join(dir, 'evil-pkg');
   const appDir = join(dir, 'app');

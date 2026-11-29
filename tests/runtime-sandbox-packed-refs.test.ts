@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { accessSync, constants, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { coordinatorConfinement, sessionMountNamespaceWorks } from '../src/master/confinement.js';
 import { prepareConfinedGitPaths } from '../src/master/launch.js';
@@ -87,54 +87,46 @@ test('unit:runtime-sandbox-ref-updates-on-packed-refs — Codex uses the outer f
     // The pre-fix grant (shared paths only) still fails Codex on packed-refs.lock — the base-commit fault.
     if (kind === 'codex') {
       const oldBase = await temporaryDirectory('runtime sandbox packed refs old');
-      try {
-        const { root, worktree, otherTip } = await fixture(oldBase);
-        const paths = workerPaths(worktree);
-        const oldWritable = writablePaths(paths).filter(path => path !== paths.commonDir);
-        const oldArgs = grantWorkerPaths(kind, ['--sandbox', 'workspace-write'], oldWritable, worktree);
-        const oldConf = await coordinatorConfinement({ kind, args: oldArgs, coordinatorRoot: root, sessionDirectory: worktree, platform: 'linux', mountNamespaceWorks: true, bwrap: 'bwrap' });
-        // This negative fixture exercises the native sandbox alone, before the socket policy.
-        // Its private /tmp also avoids reaching any real app-server socket on the host.
-        const mounts = oldConf!.wrapper.slice(0, oldConf!.wrapper.indexOf('--') + 1);
-        const oldInner = runtimeSandboxes[kind].probe(oldArgs, worktree, ['/bin/sh', '-c', refUpdateScript, 'sh', worktree, root, otherTip]);
-        const oldRun = spawnSync(mounts[0], [...mounts.slice(1), executable, ...oldInner.args],
-          { encoding: 'utf8', timeout: 240_000, killSignal: 'SIGKILL', cwd: worktree, env: { ...runtimeEnvironment, TMPDIR: oldBase } });
-        const oldOutput = `${oldRun.stdout}\n${oldRun.stderr}`;
-        assert.ok(oldOutput.includes('packed-refs.lock') && /Read-only file system/.test(oldOutput),
-          `without the common-dir grant Codex fails on packed-refs.lock EROFS: ${oldOutput.slice(0, 600)}`);
-        assert.ok(!oldRun.stdout.includes('DELETE-OK'), 'the packed-ref delete does not succeed under the old grant');
-      } finally {
-        rmSync(oldBase, { recursive: true, force: true });
-      }
+      const { root, worktree, otherTip } = await fixture(oldBase);
+      const paths = workerPaths(worktree);
+      const oldWritable = writablePaths(paths).filter(path => path !== paths.commonDir);
+      const oldArgs = grantWorkerPaths(kind, ['--sandbox', 'workspace-write'], oldWritable, worktree);
+      const oldConf = await coordinatorConfinement({ kind, args: oldArgs, coordinatorRoot: root, sessionDirectory: worktree, platform: 'linux', mountNamespaceWorks: true, bwrap: 'bwrap' });
+      // This negative fixture exercises the native sandbox alone, before the socket policy.
+      // Its private /tmp also avoids reaching any real app-server socket on the host.
+      const mounts = oldConf!.wrapper.slice(0, oldConf!.wrapper.indexOf('--') + 1);
+      const oldInner = runtimeSandboxes[kind].probe(oldArgs, worktree, ['/bin/sh', '-c', refUpdateScript, 'sh', worktree, root, otherTip]);
+      const oldRun = spawnSync(mounts[0], [...mounts.slice(1), executable, ...oldInner.args],
+        { encoding: 'utf8', timeout: 240_000, killSignal: 'SIGKILL', cwd: worktree, env: { ...runtimeEnvironment, TMPDIR: oldBase } });
+      const oldOutput = `${oldRun.stdout}\n${oldRun.stderr}`;
+      assert.ok(oldOutput.includes('packed-refs.lock') && /Read-only file system/.test(oldOutput),
+        `without the common-dir grant Codex fails on packed-refs.lock EROFS: ${oldOutput.slice(0, 600)}`);
+      assert.ok(!oldRun.stdout.includes('DELETE-OK'), 'the packed-ref delete does not succeed under the old grant');
     }
 
     const fixedBase = await temporaryDirectory(`runtime sandbox packed refs ${kind}`);
-    try {
-      const { root, worktree, main, otherTip } = await fixture(fixedBase);
-      const paths = workerPaths(worktree);
-      const writable = writablePaths(paths);
-      assert.ok(paths.commonDir && writable.includes(paths.commonDir), `${kind} grant list includes the common Git directory`);
-      const args = grantWorkerPaths(kind, ['--sandbox', 'workspace-write'], writable, worktree);
-      const confinement = await coordinatorConfinement({ kind, args, coordinatorRoot: root, sessionDirectory: worktree, platform: 'linux', mountNamespaceWorks: true, bwrap: 'bwrap' });
-      assert.ok(confinement, `${kind} worker launch carries a confinement`);
-      assert.equal(confinement.mechanism, 'read-only-mount', `${kind} carries the outer mount once the common Git directory is granted`);
-      const inner = runtimeSandboxes[kind].probe(args, worktree, ['/bin/sh', '-c', refUpdateScript, 'sh', worktree, root, otherTip], true);
-      const run = spawnSync(confinement.wrapper[0], [...confinement.wrapper.slice(1), kind === 'codex' ? executable : inner.command, ...inner.args],
-        { encoding: 'utf8', timeout: 240_000, killSignal: 'SIGKILL', cwd: worktree, env: runtimeEnvironment });
-      assert.equal(run.status, 0, `${kind} nested sandbox ran successfully: ${run.stderr}`);
-      const output = `${run.stdout}\n${run.stderr}`;
-      for (const marker of ['COMMIT-OK', 'MERGE-OK', 'BRANCH-OK', 'DELETE-OK'])
-        assert.ok(run.stdout.includes(marker), `${kind}: ${marker} — the packed-ref update succeeded: ${run.stdout}`);
-      for (const marker of ['COMMIT-FAILED', 'MERGE-FAILED', 'BRANCH-FAILED', 'DELETE-FAILED',
-        'COORDINATOR-WRITE-ALLOWED', 'COORDINATOR-COMMIT-ALLOWED', 'BASE-REF-ALLOWED', 'INDEX-WRITE-ALLOWED'])
-        assert.ok(!output.includes(marker), `${kind}: ${marker} never appears`);
-      for (const marker of ['COORDINATOR-WRITE-BLOCKED', 'COORDINATOR-COMMIT-BLOCKED', 'BASE-REF-BLOCKED', 'INDEX-WRITE-BLOCKED'])
-        assert.ok(run.stdout.includes(marker), `${kind}: ${marker} — the outer confinement still protects the coordinator`);
-      assert.equal(execFileSync('git', ['-C', root, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).trim(), main, `${kind}: main did not move`);
-      assert.doesNotMatch(readFileSync(join(root, '.git', 'packed-refs'), 'utf8'), /gy-2977-gone/, `${kind}: the deleted branch is gone from packed-refs`);
-      assert.ok(execFileSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8' }) === '', `${kind}: the coordinator checkout stays clean`);
-    } finally {
-      rmSync(fixedBase, { recursive: true, force: true });
-    }
+    const { root, worktree, main, otherTip } = await fixture(fixedBase);
+    const paths = workerPaths(worktree);
+    const writable = writablePaths(paths);
+    assert.ok(paths.commonDir && writable.includes(paths.commonDir), `${kind} grant list includes the common Git directory`);
+    const args = grantWorkerPaths(kind, ['--sandbox', 'workspace-write'], writable, worktree);
+    const confinement = await coordinatorConfinement({ kind, args, coordinatorRoot: root, sessionDirectory: worktree, platform: 'linux', mountNamespaceWorks: true, bwrap: 'bwrap' });
+    assert.ok(confinement, `${kind} worker launch carries a confinement`);
+    assert.equal(confinement.mechanism, 'read-only-mount', `${kind} carries the outer mount once the common Git directory is granted`);
+    const inner = runtimeSandboxes[kind].probe(args, worktree, ['/bin/sh', '-c', refUpdateScript, 'sh', worktree, root, otherTip], true);
+    const run = spawnSync(confinement.wrapper[0], [...confinement.wrapper.slice(1), kind === 'codex' ? executable : inner.command, ...inner.args],
+      { encoding: 'utf8', timeout: 240_000, killSignal: 'SIGKILL', cwd: worktree, env: runtimeEnvironment });
+    assert.equal(run.status, 0, `${kind} nested sandbox ran successfully: ${run.stderr}`);
+    const output = `${run.stdout}\n${run.stderr}`;
+    for (const marker of ['COMMIT-OK', 'MERGE-OK', 'BRANCH-OK', 'DELETE-OK'])
+      assert.ok(run.stdout.includes(marker), `${kind}: ${marker} — the packed-ref update succeeded: ${run.stdout}`);
+    for (const marker of ['COMMIT-FAILED', 'MERGE-FAILED', 'BRANCH-FAILED', 'DELETE-FAILED',
+      'COORDINATOR-WRITE-ALLOWED', 'COORDINATOR-COMMIT-ALLOWED', 'BASE-REF-ALLOWED', 'INDEX-WRITE-ALLOWED'])
+      assert.ok(!output.includes(marker), `${kind}: ${marker} never appears`);
+    for (const marker of ['COORDINATOR-WRITE-BLOCKED', 'COORDINATOR-COMMIT-BLOCKED', 'BASE-REF-BLOCKED', 'INDEX-WRITE-BLOCKED'])
+      assert.ok(run.stdout.includes(marker), `${kind}: ${marker} — the outer confinement still protects the coordinator`);
+    assert.equal(execFileSync('git', ['-C', root, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).trim(), main, `${kind}: main did not move`);
+    assert.doesNotMatch(readFileSync(join(root, '.git', 'packed-refs'), 'utf8'), /gy-2977-gone/, `${kind}: the deleted branch is gone from packed-refs`);
+    assert.ok(execFileSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8' }) === '', `${kind}: the coordinator checkout stays clean`);
   }
 });

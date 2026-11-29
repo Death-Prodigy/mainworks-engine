@@ -1,6 +1,6 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { useTestStore } from './helpers/test-store.js';
@@ -74,7 +74,6 @@ useTestStore('loop-cycle-cost', { credentials: [{ id: 'coordinator', role: 'coor
   config = masterConfigSchema.parse({ version: 1, url: origin, credentialFile, cliPath: process.execPath, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
 });
 
-after(async () => { if (directory) await rm(directory, { recursive: true, force: true }); });
 
 /** The loop's own read: the coordination view, named to the control plane as the live loop's poll. */
 async function loopSnapshot() {

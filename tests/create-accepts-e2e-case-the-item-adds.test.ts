@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { withDatabase } from './helpers/postgres.js';
@@ -78,7 +77,6 @@ before(async () => {
 after(async () => {
   setRepositoryPolicy(defaultRepositoryPolicy);
   if (store) await store.close();
-  if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true });
 });
 
 test('unit:create-accepts-e2e-case-the-item-adds — create accepts an unregistered e2e: proof, the trial refuses a head without the case, and a head that adds it runs it', async () => {

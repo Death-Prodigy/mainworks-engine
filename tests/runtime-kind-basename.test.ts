@@ -1,6 +1,6 @@
 import { listen } from './helpers/http-server.js';
 import assert from 'node:assert/strict';
-import { rmSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { Engine } from '../src/engine.js';
@@ -115,7 +115,5 @@ test('e2e:runtime-kind-basename — on a running test install a session launched
     assert.equal(launched.started.state, 'started', launched.started.detail);
   } finally {
     await close?.();
-    rmSync(root, { recursive: true, force: true });
-    rmSync(installDir, { recursive: true, force: true });
   }
 });

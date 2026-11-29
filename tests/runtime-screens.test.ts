@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { appendFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { HeadlessExec } from '../src/headless-session.js';
@@ -135,7 +135,7 @@ async function installed() {
     environments: [{ name: 'opencode-a', kind: 'opencode', home: opencodeHome }, { name: 'claude-b', kind: 'claude', home: claudeHome }] });
   const master = await loadMasterConfig(root);
   const profile: WorkerProfile = { name: 'opencode-primary', principal: 'graphyard-worker-1', agentName: 'eng-fallback', mode: 'launch', kind: 'opencode', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {}, accounts: ['opencode-a', 'claude-b'] };
-  return { root, master, profile, cleanup: async () => { await rm(root, { recursive: true, force: true }); await rm(credentials, { recursive: true, force: true }); await rm(homes, { recursive: true, force: true }); } };
+  return { root, master, profile };
 }
 
 /**
@@ -166,94 +166,90 @@ function workerRegistry(host: string): FleetProbe {
 }
 
 test('unit:start-failure-fallback-visible — a launch whose preferred account\'s run exits at once falls back to the profile\'s next account and the dispatch record and master status name both; three consecutive failures raise one attention item naming the account and runtime', async () => {
-  const { root, master, profile, cleanup } = await installed();
-  try {
-    await clearAccountStartFailures(master, 'opencode-a');
-    let claims = 0;
-    const prepare = async () => ({ epoch: ++claims, path: join(root, `assigned-${claims}`), base: 'c'.repeat(40) });
-    const release = async () => {};
-    const dispatch = async (healthy: Set<string>) => {
-      const pane = fallbackRuns(healthy);
-      return { dispatched: await dispatchWork(root, item, profile, { allWork: [item], prepare, release, headless: pane.exec, probe: workerRegistry(master.hostId!) }), pane };
-    };
+  const { root, master, profile } = await installed();
+  await clearAccountStartFailures(master, 'opencode-a');
+  let claims = 0;
+  const prepare = async () => ({ epoch: ++claims, path: join(root, `assigned-${claims}`), base: 'c'.repeat(40) });
+  const release = async () => {};
+  const dispatch = async (healthy: Set<string>) => {
+    const pane = fallbackRuns(healthy);
+    return { dispatched: await dispatchWork(root, item, profile, { allWork: [item], prepare, release, headless: pane.exec, probe: workerRegistry(master.hostId!) }), pane };
+  };
 
-    // The preferred account's runtime never comes up; the launch falls forward to the Claude account
-    // and the dispatch record names both, in that order.
-    const { dispatched, pane } = await dispatch(new Set(['claude']));
-    assert.deepEqual(pane.kinds, ['opencode', 'claude'], 'the fallback launches the next account\'s runtime');
-    assert.deepEqual(claims, 2, 'the fallback claims afresh, after the failed launch released its claim');
-    assert.equal(dispatched.account!.environment, 'claude-b');
-    assert.ok(dispatched.fallback!.note.startsWith('opencode-a failed to start: the opencode worker exited at once: Not logged in'), dispatched.fallback!.note);
-    assert.ok(dispatched.fallback!.note.endsWith('; launched on claude-b'), dispatched.fallback!.note);
-    assert.deepEqual(dispatched.fallback!.failed.map(failure => [failure.account, failure.kind]), [['opencode-a', 'opencode']]);
+  // The preferred account's runtime never comes up; the launch falls forward to the Claude account
+  // and the dispatch record names both, in that order.
+  const { dispatched, pane } = await dispatch(new Set(['claude']));
+  assert.deepEqual(pane.kinds, ['opencode', 'claude'], 'the fallback launches the next account\'s runtime');
+  assert.deepEqual(claims, 2, 'the fallback claims afresh, after the failed launch released its claim');
+  assert.equal(dispatched.account!.environment, 'claude-b');
+  assert.ok(dispatched.fallback!.note.startsWith('opencode-a failed to start: the opencode worker exited at once: Not logged in'), dispatched.fallback!.note);
+  assert.ok(dispatched.fallback!.note.endsWith('; launched on claude-b'), dispatched.fallback!.note);
+  assert.deepEqual(dispatched.fallback!.failed.map(failure => [failure.account, failure.kind]), [['opencode-a', 'opencode']]);
 
-    // The account's consecutive failures are counted.
-    assert.equal((await readAccountStartFailures(master))['opencode-a'].failures, 1);
+  // The account's consecutive failures are counted.
+  assert.equal((await readAccountStartFailures(master))['opencode-a'].failures, 1);
 
-    // A second, then a third launch on the same broken account.
-    await (await dispatch(new Set(['claude']))).dispatched;
-    assert.equal((await readAccountStartFailures(master))['opencode-a'].failures, 2);
-    await (await dispatch(new Set(['claude']))).dispatched;
-    const failures = await readAccountStartFailures(master);
-    assert.equal(failures['opencode-a'].failures, 3);
+  // A second, then a third launch on the same broken account.
+  await (await dispatch(new Set(['claude']))).dispatched;
+  assert.equal((await readAccountStartFailures(master))['opencode-a'].failures, 2);
+  await (await dispatch(new Set(['claude']))).dispatched;
+  const failures = await readAccountStartFailures(master);
+  assert.equal(failures['opencode-a'].failures, 3);
 
-    // A launch on the account that starts clears its run of failures.
-    const healthy = await dispatch(new Set(['opencode']));
-    assert.deepEqual(healthy.pane.kinds, ['opencode']);
-    assert.equal(healthy.dispatched.fallback, null);
-    assert.deepEqual(await readAccountStartFailures(master), {});
+  // A launch on the account that starts clears its run of failures.
+  const healthy = await dispatch(new Set(['opencode']));
+  assert.deepEqual(healthy.pane.kinds, ['opencode']);
+  assert.equal(healthy.dispatched.fallback, null);
+  assert.deepEqual(await readAccountStartFailures(master), {});
 
-    // A profile whose every account failed to start says so instead of dying on the last one alone.
-    const lone: WorkerProfile = { ...profile, name: 'opencode-only', accounts: ['opencode-a'] };
-    const failing = fallbackRuns(new Set());
-    await assert.rejects(dispatchWork(root, item, lone, { allWork: [item], prepare, release, headless: failing.exec, probe: workerRegistry(master.hostId!) }),
-      (error: unknown) => error instanceof Error && error.message.startsWith('opencode-a failed to start: ')
-        && error.message.endsWith('; launched on no named account; no further account of profile opencode-only to fall back to'));
-  } finally { await cleanup(); }
+  // A profile whose every account failed to start says so instead of dying on the last one alone.
+  const lone: WorkerProfile = { ...profile, name: 'opencode-only', accounts: ['opencode-a'] };
+  const failing = fallbackRuns(new Set());
+  await assert.rejects(dispatchWork(root, item, lone, { allWork: [item], prepare, release, headless: failing.exec, probe: workerRegistry(master.hostId!) }),
+    (error: unknown) => error instanceof Error && error.message.startsWith('opencode-a failed to start: ')
+      && error.message.endsWith('; launched on no named account; no further account of profile opencode-only to fall back to'));
   assert.ok(accountStartFailurePath(master).endsWith('.start-failures.json'), 'the start-failure ledger is kept beside the coordinator\'s other private launch state');
 });
 
 test('unit:start-failure-fallback-visible — a worker role the agent registry decides never relaunches the account whose runtime just failed to start: the dispatch ends once, naming it, and gives both registry sessions back', async () => {
-  const { root, master, profile, cleanup } = await installed();
-  try {
-    await clearAccountStartFailures(master, 'opencode-a');
-    // The registry's worker role prefers opencode-a, then claude-b, and ignores the profile's own
-    // `accounts`, which this profile does not list at all (docs/onboarding.md: `master registry role set worker …`).
-    const host = master.hostId ?? 'unknown-host', context = { actor: 'operator', at };
-    let registry: AgentRegistry = applyRegistryMutation(emptyRegistry(), 'apply', { runtimes: proposedRuntimes.filter(runtime => ['opencode', 'claude'].includes(runtime.name))
-      .map(runtime => runtime.name === 'claude' ? { ...runtime, launch: { ...runtime.launch, args: [...runtime.launch.args, '--setting-sources', 'user'] } } : runtime),
-      models: [{ name: 'glm', id: 'zai-coding-plan/glm-5' }, { name: 'opus', id: 'claude-opus-5' }],
-      accounts: [{ name: 'opencode-a', runtime: 'opencode', model: 'glm', credential: { host, home: null } }, { name: 'claude-b', runtime: 'claude', model: 'opus', credential: { host, home: null } }],
-      roles: [{ name: 'worker', accounts: ['opencode-a', 'claude-b'], concurrency: 4 }], reason: 'fixture' }, context).registry;
-    const chosen: string[] = [], ended: [string, string][] = [];
-    const client: FleetClient = {
-      document: async () => structuredClone(registry),
-      select: async request => {
-        // A registry that predates the request's `exclude` (GY-1746) chooses the failed account again: the launcher's own guard still ends the dispatch.
-        const choice = chooseSession(registry, { ...request, exclude: [] }, clock);
-        if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision };
-        const session: FleetSession = { id: `session-${chosen.length + 1}`, role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host: request.host, work: request.work, principal: request.principal, group: request.group,
-          selectedAt: at, selectedBy: 'master', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-        registry = { ...registry, sessions: [...registry.sessions, session] };
-        chosen.push(choice.account.name);
-        return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-      },
-      end: async (id, reason) => { ended.push([id, reason]); registry = { ...registry, sessions: registry.sessions.map(session => session.id === id ? { ...session, endedAt: at, endReason: reason } : session) }; },
-    };
-    const managed: WorkerProfile = { ...profile, name: 'registry-worker', accounts: undefined }, probe: FleetProbe = { registry: client };
-    let claims = 0;
-    const prepare = async () => ({ epoch: ++claims, path: join(root, `assigned-${claims}`), base: 'c'.repeat(40) });
-    const pane = fallbackRuns(new Set(['claude']));
-    await assert.rejects(dispatchWork(root, item, managed, { allWork: [item], prepare, release: async () => {}, headless: pane.exec, probe }),
-      (error: unknown) => error instanceof Error && error.message.startsWith('opencode-a failed to start: the opencode worker exited at once')
-        && error.message.endsWith('; the agent registry chose opencode-a again, so no further account of the worker role to fall back to'));
-    assert.deepEqual(pane.kinds, ['opencode'], 'the runtime that never started is launched once, not again and again');
-    assert.equal(claims, 1, 'nothing is claimed for the repeated choice');
-    assert.deepEqual(chosen, ['opencode-a', 'opencode-a']);
-    assert.deepEqual(ended.map(([id]) => id), ['session-1', 'session-2'], 'both registry sessions are given back at once');
-    assert.ok(ended[1][1].includes('opencode-a already failed to start under this dispatch'), ended[1][1]);
-    // The failure is counted like any other.
-    assert.equal((await readAccountStartFailures(master))['opencode-a'].failures, 1);
-  } finally { await cleanup(); }
+  const { root, master, profile } = await installed();
+  await clearAccountStartFailures(master, 'opencode-a');
+  // The registry's worker role prefers opencode-a, then claude-b, and ignores the profile's own
+  // `accounts`, which this profile does not list at all (docs/onboarding.md: `master registry role set worker …`).
+  const host = master.hostId ?? 'unknown-host', context = { actor: 'operator', at };
+  let registry: AgentRegistry = applyRegistryMutation(emptyRegistry(), 'apply', { runtimes: proposedRuntimes.filter(runtime => ['opencode', 'claude'].includes(runtime.name))
+    .map(runtime => runtime.name === 'claude' ? { ...runtime, launch: { ...runtime.launch, args: [...runtime.launch.args, '--setting-sources', 'user'] } } : runtime),
+    models: [{ name: 'glm', id: 'zai-coding-plan/glm-5' }, { name: 'opus', id: 'claude-opus-5' }],
+    accounts: [{ name: 'opencode-a', runtime: 'opencode', model: 'glm', credential: { host, home: null } }, { name: 'claude-b', runtime: 'claude', model: 'opus', credential: { host, home: null } }],
+    roles: [{ name: 'worker', accounts: ['opencode-a', 'claude-b'], concurrency: 4 }], reason: 'fixture' }, context).registry;
+  const chosen: string[] = [], ended: [string, string][] = [];
+  const client: FleetClient = {
+    document: async () => structuredClone(registry),
+    select: async request => {
+      // A registry that predates the request's `exclude` (GY-1746) chooses the failed account again: the launcher's own guard still ends the dispatch.
+      const choice = chooseSession(registry, { ...request, exclude: [] }, clock);
+      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision };
+      const session: FleetSession = { id: `session-${chosen.length + 1}`, role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host: request.host, work: request.work, principal: request.principal, group: request.group,
+        selectedAt: at, selectedBy: 'master', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
+      registry = { ...registry, sessions: [...registry.sessions, session] };
+      chosen.push(choice.account.name);
+      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
+    },
+    end: async (id, reason) => { ended.push([id, reason]); registry = { ...registry, sessions: registry.sessions.map(session => session.id === id ? { ...session, endedAt: at, endReason: reason } : session) }; },
+  };
+  const managed: WorkerProfile = { ...profile, name: 'registry-worker', accounts: undefined }, probe: FleetProbe = { registry: client };
+  let claims = 0;
+  const prepare = async () => ({ epoch: ++claims, path: join(root, `assigned-${claims}`), base: 'c'.repeat(40) });
+  const pane = fallbackRuns(new Set(['claude']));
+  await assert.rejects(dispatchWork(root, item, managed, { allWork: [item], prepare, release: async () => {}, headless: pane.exec, probe }),
+    (error: unknown) => error instanceof Error && error.message.startsWith('opencode-a failed to start: the opencode worker exited at once')
+      && error.message.endsWith('; the agent registry chose opencode-a again, so no further account of the worker role to fall back to'));
+  assert.deepEqual(pane.kinds, ['opencode'], 'the runtime that never started is launched once, not again and again');
+  assert.equal(claims, 1, 'nothing is claimed for the repeated choice');
+  assert.deepEqual(chosen, ['opencode-a', 'opencode-a']);
+  assert.deepEqual(ended.map(([id]) => id), ['session-1', 'session-2'], 'both registry sessions are given back at once');
+  assert.ok(ended[1][1].includes('opencode-a already failed to start under this dispatch'), ended[1][1]);
+  // The failure is counted like any other.
+  assert.equal((await readAccountStartFailures(master))['opencode-a'].failures, 1);
 });
 

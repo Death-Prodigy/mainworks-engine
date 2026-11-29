@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withDatabase } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -85,7 +85,7 @@ before(async () => {
   await startServer();
   await call(token(operator.id), 'POST', 'operator-agents', { id: loopId, displayName: 'Loop', capabilities: [], scope: { repositories: [repository], workItems: ['*'] }, token: agentToken, reason: 'the loop applies its decisions' });
 });
-after(async () => { await close?.(); await store?.close(); if (root) await rm(root, { recursive: true, force: true }); });
+after(async () => { await close?.(); await store?.close(); });
 
 test('integration:hold-and-message-worker — a held item is skipped by dispatch for several cycles with its lease, history and candidate kept; its worker reads and acknowledges the master message at sync, a restart keeps an unread one, the successor inherits it, and release resumes dispatch', async () => {
   const file = (title: string) => call(token(operator.id), 'POST', 'work', { why: 'w', simplest: 's', title, type: 'chore', description: 'A fixture item',

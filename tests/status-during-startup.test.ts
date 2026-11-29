@@ -1,6 +1,5 @@
-import { after, before, test } from 'node:test';
+import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rm } from 'node:fs/promises';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +26,6 @@ before(async () => {
   process.env.GITHUB_CI_APP_IDS = '15368';
 });
 
-after(async () => { if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => {}); });
 
 test('integration:status-during-startup — master status says starting with no board before startup completes, and the full board after', async () => {
   const original = ProductionWatch.prototype.load;

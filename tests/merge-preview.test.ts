@@ -1,4 +1,4 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -25,9 +25,7 @@ import { until } from './helpers/until.js';
 // against it. GY-3032: no merge is previewed on its own: its trial runs the bound cases against the
 // head it serves, once.
 
-const made: string[] = [];
-after(async () => { for (const directory of made) await rm(directory, { recursive: true, force: true }); });
-const scratch = async (label: string) => { const directory = await realpath(await temporaryDirectory(label)); made.push(directory); return directory; };
+const scratch = async (label: string) => { const directory = await realpath(await temporaryDirectory(label)); return directory; };
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const site: Application = { id: 'site', kind: 'static', directory: 'dist', build: 'mkdir -p dist && cp -R site/. dist/' };
 /** A preview of `input`'s change running `cases` against its static site, closed once it answers. */
