@@ -82,7 +82,7 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
       if (!live) return;
       const terminal = new Terminal({ cols: columns, rows, scrollback: 5000, convertEol: false, cursorBlink: true, fontSize: 13 });
       terminal.open(host.current!);
-      let socket: WebSocket, reconnect: ReturnType<typeof setTimeout>, delay = 250;
+      let socket: WebSocket, reconnect: ReturnType<typeof setTimeout> | undefined, delay = 250;
       let writable = false, doubted = false, viewOnly = false, gone = false;
       // Images attached while the pane (re)connects wait for it rather than being dropped.
       let held: { files: File[]; done: (sent: boolean) => void }[] = [];
@@ -124,6 +124,7 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
       };
       const connect = () => {
         if (!live) return;
+        clearTimeout(reconnect); reconnect = undefined;
         writable = false;
         let opened = false, refused = false;
         const query = new URLSearchParams({ cols: String(terminal.cols), rows: String(terminal.rows) });
@@ -165,7 +166,7 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
             }
           }
           setState('reconnecting');
-          reconnect = setTimeout(connect, delay); delay = Math.min(2000, delay * 2);
+          reconnect = setTimeout(() => { reconnect = undefined; connect(); }, delay); delay = Math.min(2000, delay * 2);
         };
       };
       // Text goes in as one bracketed paste, never a raw ^V; a file or image is uploaded and its saved path pasted.
@@ -237,10 +238,12 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
       const observer = new ResizeObserver(fit); observer.observe(section.current!);
       // Back on the page after another tab or app sized the pane, the pane is fitted to this page again (GY-3313).
       const visible = () => { if (document.visibilityState === 'visible') fit(); };
-      window.addEventListener('resize', fit); document.addEventListener('visibilitychange', visible);
+      // When the browser regains network while waiting on a backoff timer, retry at once.
+      const online = () => { if (live && !gone && reconnect !== undefined) { delay = 250; connect(); } };
+      window.addEventListener('resize', fit); window.addEventListener('online', online); document.addEventListener('visibilitychange', visible);
       fit(); connect();
       stop = () => {
-        release(false); clearTimeout(reconnect); observer.disconnect(); window.removeEventListener('resize', fit); document.removeEventListener('visibilitychange', visible);
+        release(false); clearTimeout(reconnect); reconnect = undefined; observer.disconnect(); window.removeEventListener('resize', fit); window.removeEventListener('online', online); document.removeEventListener('visibilitychange', visible);
         element.removeEventListener('paste', paste, true); element.removeEventListener('drop', drop); element.removeEventListener('dragover', over); element.removeEventListener('contextmenu', context);
         element.removeEventListener('touchstart', touchStart); element.removeEventListener('touchmove', touchMove);
         typing.dispose(); socket.close(); terminal.dispose(); sendKey.current = () => {}; handleRef.current = noHandle; handle?.(null);

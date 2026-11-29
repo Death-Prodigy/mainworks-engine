@@ -125,10 +125,12 @@ function App() {
         else { setConnected(false); setError(e.refusal ?? RECONNECTING); }
       }
     };
-    // A hidden tab's timers are throttled to once a minute, so returning to the tab reads at once.
-    const polling = poll(load, 5000), visible = () => { if (document.visibilityState === 'visible') polling.now(); };
+    // A hidden tab's timers are throttled to once a minute, so returning to the tab — or regaining
+    // network — reads at once.
+    const polling = poll(load, 5000), now = () => polling.now(), visible = () => { if (document.visibilityState === 'visible') now(); };
     document.addEventListener('visibilitychange', visible);
-    return () => { active = false; controller.abort(); polling.stop(); document.removeEventListener('visibilitychange', visible); };
+    window.addEventListener('online', now);
+    return () => { active = false; controller.abort(); polling.stop(); document.removeEventListener('visibilitychange', visible); window.removeEventListener('online', now); };
   }, [token, live]);
   // The browser tab names the project it serves (GY-3306): gh · OWNER/REPO from the same status
   // reply the header's project name renders, so an operator's tabs tell installs apart. Mainworks
