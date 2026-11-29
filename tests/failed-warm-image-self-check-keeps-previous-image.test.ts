@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ChildRun } from '../src/child-runner.js';
 import { remoteShardSession, warmCommitOnHosts, warmImageTag, warmLockHash, type ShardSshSession } from '../src/merge-writer/remote-shards.js';
@@ -17,7 +17,6 @@ after(async () => { for (const cleanup of cleanups) await cleanup().catch(() => 
 test('unit:failed-warm-image-self-check-keeps-previous-image — a warm image failing its database check is discarded untagged and unsent; the trial uses the previous image', async () => {
   const { root, head: previous } = await gitRepo({ label: 'warm-self-check', message: 'previous',
     files: { 'package.json': '{"name":"fixture","version":"1.0.0"}\n', 'package-lock.json': '{"name":"fixture","lockfileVersion":3,"packages":{}}\n' } });
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, 'README'), 'next\n');
   git(root, 'add', '-A'); git(root, 'commit', '-qm', 'next');
   const next = git(root, 'rev-parse', 'HEAD');

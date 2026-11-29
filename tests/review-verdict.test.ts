@@ -4,7 +4,7 @@ import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -137,34 +137,32 @@ test('unit:review-post-control-plane-api — the binding gains mode, head, baseT
   assert.throws(() => reviewBindingSchema.parse(bindingOf({ mode: 'control-plane' })), /head, baseTip and verdictToken/);
   assert.throws(() => reviewBindingSchema.parse(bindingOf({ verdictToken: TOKEN })), /Only a control-plane binding/);
   const directory = await temporaryDirectory('review-verdict-binding');
-  try {
-    await writeReviewBinding(directory, bindingOf({ mode: 'control-plane', head: H, baseTip: B, verdictToken: TOKEN }));
-    assert.equal((await stat(join(directory, reviewBindingFile))).mode & 0o777, 0o600);
-    assert.equal((await readReviewBinding(directory)).verdictToken, TOKEN);
-    const calls: { url: string; init: RequestInit }[] = [], gh: string[][] = [];
-    const run = async (_command: string, args: string[]) => { gh.push(args); return '{}'; };
-    const fetcher = (async (url: string, init: RequestInit) => { calls.push({ url, init }); return new Response(JSON.stringify({ recorded: true, reviewId: 41 }), { status: 200 }); }) as unknown as typeof fetch;
-    const environment = { GH_CONFIG_DIR: directory, GRAPHYARD_REVIEW: `GY-7@${H}`, GRAPHYARD_URL: 'https://graphyard.example/' };
-    const body = 'AC-1 met.\nResolved threads: none\nFollow-up threads: none\nOverridden threads: none';
-    const posted = await postReview({ event: 'approve', body, cliPath: launcher, environment }, { run, fetch: fetcher });
-    assert.deepEqual(posted, { reviewId: 41, event: 'APPROVE', key: 'GY-7', pr: 7, sha: H, recorded: 'control-plane' });
-    assert.deepEqual(gh, [], 'gh never runs in control-plane mode');
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0]!.url, 'https://graphyard.example/api/work/GY-7/review-verdict');
-    assert.equal((calls[0]!.init.headers as Record<string, string>).Authorization, `Bearer ${TOKEN}`);
-    assert.deepEqual(JSON.parse(String(calls[0]!.init.body)), { event: 'APPROVE', body, sha: H, token: TOKEN });
-    // A refusal from the control plane is reported with its reason and a correct invocation; an unset address refuses before any call.
-    const refusing = (async () => new Response(JSON.stringify({ error: 'The verdict names a different commit' }), { status: 409 })) as unknown as typeof fetch;
-    await assert.rejects(postReview({ event: 'APPROVE', body, cliPath: launcher, environment }, { run, fetch: refusing }), (error: Error) => error instanceof ReviewPostRefusal && /refused the verdict \(409\): The verdict names a different commit/.test(error.message) && /review post --event APPROVE/.test(error.message));
-    await assert.rejects(postReview({ event: 'APPROVE', body, cliPath: launcher, environment: { ...environment, GRAPHYARD_URL: undefined } }, { run, fetch: fetcher }), /GRAPHYARD_URL is unset/);
-    assert.equal(calls.length, 1);
-    // The head guard holds in control-plane mode too: GRAPHYARD_REVIEW must name this launch's head.
-    await assert.rejects(postReview({ event: 'APPROVE', body, cliPath: launcher, environment: { ...environment, GRAPHYARD_REVIEW: `GY-7@${M}` } }, { run, fetch: fetcher }), /not this launch's GY-7@/);
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  await writeReviewBinding(directory, bindingOf({ mode: 'control-plane', head: H, baseTip: B, verdictToken: TOKEN }));
+  assert.equal((await stat(join(directory, reviewBindingFile))).mode & 0o777, 0o600);
+  assert.equal((await readReviewBinding(directory)).verdictToken, TOKEN);
+  const calls: { url: string; init: RequestInit }[] = [], gh: string[][] = [];
+  const run = async (_command: string, args: string[]) => { gh.push(args); return '{}'; };
+  const fetcher = (async (url: string, init: RequestInit) => { calls.push({ url, init }); return new Response(JSON.stringify({ recorded: true, reviewId: 41 }), { status: 200 }); }) as unknown as typeof fetch;
+  const environment = { GH_CONFIG_DIR: directory, GRAPHYARD_REVIEW: `GY-7@${H}`, GRAPHYARD_URL: 'https://graphyard.example/' };
+  const body = 'AC-1 met.\nResolved threads: none\nFollow-up threads: none\nOverridden threads: none';
+  const posted = await postReview({ event: 'approve', body, cliPath: launcher, environment }, { run, fetch: fetcher });
+  assert.deepEqual(posted, { reviewId: 41, event: 'APPROVE', key: 'GY-7', pr: 7, sha: H, recorded: 'control-plane' });
+  assert.deepEqual(gh, [], 'gh never runs in control-plane mode');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.url, 'https://graphyard.example/api/work/GY-7/review-verdict');
+  assert.equal((calls[0]!.init.headers as Record<string, string>).Authorization, `Bearer ${TOKEN}`);
+  assert.deepEqual(JSON.parse(String(calls[0]!.init.body)), { event: 'APPROVE', body, sha: H, token: TOKEN });
+  // A refusal from the control plane is reported with its reason and a correct invocation; an unset address refuses before any call.
+  const refusing = (async () => new Response(JSON.stringify({ error: 'The verdict names a different commit' }), { status: 409 })) as unknown as typeof fetch;
+  await assert.rejects(postReview({ event: 'APPROVE', body, cliPath: launcher, environment }, { run, fetch: refusing }), (error: Error) => error instanceof ReviewPostRefusal && /refused the verdict \(409\): The verdict names a different commit/.test(error.message) && /review post --event APPROVE/.test(error.message));
+  await assert.rejects(postReview({ event: 'APPROVE', body, cliPath: launcher, environment: { ...environment, GRAPHYARD_URL: undefined } }, { run, fetch: fetcher }), /GRAPHYARD_URL is unset/);
+  assert.equal(calls.length, 1);
+  // The head guard holds in control-plane mode too: GRAPHYARD_REVIEW must name this launch's head.
+  await assert.rejects(postReview({ event: 'APPROVE', body, cliPath: launcher, environment: { ...environment, GRAPHYARD_REVIEW: `GY-7@${M}` } }, { run, fetch: fetcher }), /not this launch's GY-7@/);
 
   // The launch: a control-plane head is launched without a reviewer App, writes the binding with the token, registers the launch and records only the hash.
   const root = await temporaryDirectory('review-verdict-master'), credentialDirectory = await temporaryDirectory('review-verdict-credentials');
-  try {
+  {
     execFileSync('git', ['init', '-q', root]);
     execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
     const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
@@ -192,23 +190,21 @@ test('unit:review-post-control-plane-api — the binding gains mode, head, baseT
     assert.deepEqual([record.mode, record.launch, record.verdictTokenHash, record.sha, record.baseSha], ['control-plane', 'launch-1', hashOf(binding.verdictToken!), H, B]);
     assert.equal(JSON.stringify(await readReviewLedger(root)).includes(binding.verdictToken!), false, 'the ledger keeps the hash, never the token');
     assert.deepEqual(registered, [{ reviewer: 'review-claude-1', head: H, baseTip: B, tokenHash: hashOf(binding.verdictToken!), expiresAt: record.tokenExpiresAt, postMerge: false }]);
-  } finally { await rm(root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); }
+  }
 });
 
 test('unit:review-post-github-snapshot — a pull-request-era github binding still writes and reads unchanged, and its review post is refused naming the control plane, running no gh and calling no API (GY-2010)', async () => {
   const directory = await temporaryDirectory('review-verdict-github');
-  try {
-    const binding = bindingOf();
-    await writeReviewBinding(directory, binding);
-    assert.deepEqual(JSON.parse(await readFile(join(directory, reviewBindingFile), 'utf8')), binding, 'the github binding carries no control-plane field');
-    const gh: string[][] = [];
-    const run = async (_command: string, args: string[]) => { gh.push(args); return ''; };
-    const fetcher = (async () => { throw new Error('a github binding never calls the API'); }) as unknown as typeof fetch;
-    const body = 'AC-1 met.\nResolved threads: none\nFollow-up threads: none\nOverridden threads: none';
-    await assert.rejects(postReview({ event: 'APPROVE', body, cliPath: launcher, environment: { GH_CONFIG_DIR: directory, GRAPHYARD_REVIEW: `GY-7@${H}`, GRAPHYARD_URL: 'https://graphyard.example' } }, { run, fetch: fetcher, sleep: async () => {} }),
-      /pull-request-era GitHub binding, and Mainworks no longer posts GitHub reviews; the loop launches the review again against the control plane/);
-    assert.deepEqual(gh, [], 'no gh ran');
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  const binding = bindingOf();
+  await writeReviewBinding(directory, binding);
+  assert.deepEqual(JSON.parse(await readFile(join(directory, reviewBindingFile), 'utf8')), binding, 'the github binding carries no control-plane field');
+  const gh: string[][] = [];
+  const run = async (_command: string, args: string[]) => { gh.push(args); return ''; };
+  const fetcher = (async () => { throw new Error('a github binding never calls the API'); }) as unknown as typeof fetch;
+  const body = 'AC-1 met.\nResolved threads: none\nFollow-up threads: none\nOverridden threads: none';
+  await assert.rejects(postReview({ event: 'APPROVE', body, cliPath: launcher, environment: { GH_CONFIG_DIR: directory, GRAPHYARD_REVIEW: `GY-7@${H}`, GRAPHYARD_URL: 'https://graphyard.example' } }, { run, fetch: fetcher, sleep: async () => {} }),
+    /pull-request-era GitHub binding, and Mainworks no longer posts GitHub reviews; the loop launches the review again against the control plane/);
+  assert.deepEqual(gh, [], 'no gh ran');
 });
 
 // ——— AC-5: the reviewer prompt in control-plane mode. ———
@@ -266,63 +262,57 @@ function movedBaseItem(key: string, repo: Awaited<ReturnType<typeof movedBaseRep
 
 test('unit:review-diff-uses-merge-base — for a head whose merge base with the base branch is older than the base tip, the review binding and the reviewed diff use the merge base, so a file the base gained after it is never reported as removed', async () => {
   const repo = await movedBaseRepository('review-merge-base');
-  try {
-    assert.equal(repo.mergeBase, repo.base, 'the fixture: the head branched before the tip');
-    assert.match(repo.git('diff', '--name-status', repo.tip, repo.head), /D\tsrc\/other\.ts/, 'against the base tip the other item\'s file reads as the head\'s deletion — the false finding GY-64 was held with');
-    assert.doesNotMatch(repo.git('diff', '--diff-filter=D', repo.mergeBase, repo.head), /other\.ts/, 'against the merge base the reviewed delta removes nothing');
-    const binding = assertReviewCandidate(movedBaseItem('GY-2948', repo), now());
-    assert.deepEqual([binding.sha, binding.baseSha], [repo.head, repo.mergeBase], 'the binding binds the diff base to the merge base, not the base tip the candidate is observed on');
-  } finally { await rm(repo.root, { recursive: true, force: true }); }
+  assert.equal(repo.mergeBase, repo.base, 'the fixture: the head branched before the tip');
+  assert.match(repo.git('diff', '--name-status', repo.tip, repo.head), /D\tsrc\/other\.ts/, 'against the base tip the other item\'s file reads as the head\'s deletion — the false finding GY-64 was held with');
+  assert.doesNotMatch(repo.git('diff', '--diff-filter=D', repo.mergeBase, repo.head), /other\.ts/, 'against the merge base the reviewed delta removes nothing');
+  const binding = assertReviewCandidate(movedBaseItem('GY-2948', repo), now());
+  assert.deepEqual([binding.sha, binding.baseSha], [repo.head, repo.mergeBase], 'the binding binds the diff base to the merge base, not the base tip the candidate is observed on');
 });
 
 test('unit:review-request-names-merge-base — the reviewer request, the session binding and the registered launch name the merge base judged against, and a session on it is not stale while only the tip moved', async () => {
   const repo = await movedBaseRepository('review-merge-base-request');
-  try {
-    const binding = assertReviewCandidate(movedBaseItem('GY-2948', repo), now());
-    // The request names the merge base and reads the diff from it — never from the base tip.
-    const prompt = reviewPrompt({ repository: 'owner/project' }, binding, undefined, undefined, [{ id: 'AC-1', text: 'Works' }], undefined, null, null, null, null, { head: binding.sha, baseTip: binding.baseSha });
-    assert.match(prompt, new RegExp(`Review head ${repo.head} against base ${repo.mergeBase}`));
-    assert.match(prompt, new RegExp(`git diff ${repo.mergeBase} ${repo.head}`));
-    assert.doesNotMatch(prompt, new RegExp(repo.tip), 'the base tip is in no command the request judges the diff with');
-    // The launch: the session binding and the registered launch record that same base, and the
-    // route registers a launch on no other base.
-    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: repo.root });
-    const credentialDirectory = await temporaryDirectory('review-merge-base-credentials');
-    try {
-      const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-      await setupMaster(repo.root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'workspace-mainworks' }, coordinatorStatus as typeof fetch);
-      await saveReviewerProfile(repo.root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
-      const calls: string[][] = [], registered: unknown[] = [];
-      const herdr = (_command: string, args: string[]) => { calls.push(args); return startedAtOnce(args) ?? JSON.stringify({ result: args[0] === 'tab' ? { type: 'tab_created', root_pane: { pane_id: 'pane-merge-base', tab_id: 'tab-merge-base' }, tab: { tab_id: 'tab-merge-base' } } : args[0] === 'pane' && args[1] === 'list' ? { panes: [] } : {} }); };
-      await launchReview(repo.root, movedBaseItem('GY-2948', repo), 'reviewer-claude', [], now(), { probe: reviewProbe(), run: herdr, registerLaunch: async (_work, launch) => { registered.push(launch); return { launch: 'launch-merge-base' }; } });
-      const tab = calls.filter(args => args[0] === 'tab' && args[1] === 'create').at(-1)!;
-      const sessionDirectory = tab.find(value => value.startsWith('GH_CONFIG_DIR='))!.slice('GH_CONFIG_DIR='.length);
-      const sessionBinding = JSON.parse(await readFile(join(sessionDirectory, reviewBindingFile), 'utf8')) as ReviewPostBinding;
-      assert.deepEqual([sessionBinding.head, sessionBinding.baseTip], [repo.head, repo.mergeBase], 'the session binding names the merge base its verdict judges against');
-      assert.deepEqual(registered, [{ reviewer: 'review-claude-1', head: repo.head, baseTip: repo.mergeBase, tokenHash: hashOf(sessionBinding.verdictToken!), expiresAt: (await readReviewLedger(repo.root)).reviews[0]!.tokenExpiresAt, postMerge: false }]);
-      assert.equal(((await readReviewLedger(repo.root)).reviews[0]!).baseSha, repo.mergeBase, 'the ledger record keeps the merge base the re-prompt repeats');
-    } finally { await rm(credentialDirectory, { recursive: true, force: true }); }
-    // The route registers the merge base alone: a launch bound to the tip is refused.
-    const routeWork = await insert(movedBaseItem('GY-2949', repo));
-    const token = freshToken();
-    assert.equal((await request(tokenOf(coordinator), `work/${routeWork.id}/review-launch`, launchBody(token, { head: repo.head, baseTip: repo.tip }))).status, 409, 'the base tip is not a base a review registers against once the merge base is recorded');
-    const routeLaunch = await request(tokenOf(coordinator), `work/${routeWork.id}/review-launch`, launchBody(token, { head: repo.head, baseTip: repo.mergeBase }));
-    assert.equal(routeLaunch.status, 200, JSON.stringify(routeLaunch.body));
-    assert.equal((await stored(routeWork.id)).reviewLaunch!.baseTip, repo.mergeBase, 'the launch binds the base the session judges');
-    // The verdict carries the base it judged against (AC-2): in the ledger event, the launch's
-    // verdict record and the observation.reviews entry — none of which a relaunch replaces.
-    const judged = await request(token, `work/${routeWork.id}/review-verdict`, verdict(token, 'APPROVE', `Reviewed head ${repo.head} against merge base ${repo.mergeBase}. AC-1 met.`, repo.head));
-    assert.equal(judged.status, 200, JSON.stringify(judged.body));
-    const judgedItem = await stored(routeWork.id);
-    assert.equal(judgedItem.reviewLaunch!.verdict!.baseSha, repo.mergeBase, 'the verdict itself says which base was in scope, not the launch record a relaunch replaces');
-    assert.deepEqual(judgedItem.observation!.reviews.map(review => [review.sha, review.state, review.baseSha]), [[repo.head, 'APPROVED', repo.mergeBase]], 'the observation keeps the verdict beside its base');
-    assert.equal((await events(routeWork.id, 'review.verdict'))[0]!.baseSha, repo.mergeBase, 'the ledger event carries the base too');
-    // A session on the merge base stays current while only the tip moves; one still bound to the
-    // tip (a pre-fix record) is stale, so it relaunches onto the fixed base.
-    const record = { key: 'GY-2948', sha: repo.head, baseSha: repo.mergeBase, policyRevision: 1 };
-    assert.equal(staleReviewReason(record, [movedBaseItem('GY-2948', repo)]), null);
-    assert.match(String(staleReviewReason({ ...record, baseSha: repo.tip }, [movedBaseItem('GY-2948', repo)])), /base changed from/);
-  } finally { await rm(repo.root, { recursive: true, force: true }); }
+  const binding = assertReviewCandidate(movedBaseItem('GY-2948', repo), now());
+  // The request names the merge base and reads the diff from it — never from the base tip.
+  const prompt = reviewPrompt({ repository: 'owner/project' }, binding, undefined, undefined, [{ id: 'AC-1', text: 'Works' }], undefined, null, null, null, null, { head: binding.sha, baseTip: binding.baseSha });
+  assert.match(prompt, new RegExp(`Review head ${repo.head} against base ${repo.mergeBase}`));
+  assert.match(prompt, new RegExp(`git diff ${repo.mergeBase} ${repo.head}`));
+  assert.doesNotMatch(prompt, new RegExp(repo.tip), 'the base tip is in no command the request judges the diff with');
+  // The launch: the session binding and the registered launch record that same base, and the
+  // route registers a launch on no other base.
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: repo.root });
+  const credentialDirectory = await temporaryDirectory('review-merge-base-credentials');
+  const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
+  await setupMaster(repo.root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'workspace-mainworks' }, coordinatorStatus as typeof fetch);
+  await saveReviewerProfile(repo.root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
+  const calls: string[][] = [], registered: unknown[] = [];
+  const herdr = (_command: string, args: string[]) => { calls.push(args); return startedAtOnce(args) ?? JSON.stringify({ result: args[0] === 'tab' ? { type: 'tab_created', root_pane: { pane_id: 'pane-merge-base', tab_id: 'tab-merge-base' }, tab: { tab_id: 'tab-merge-base' } } : args[0] === 'pane' && args[1] === 'list' ? { panes: [] } : {} }); };
+  await launchReview(repo.root, movedBaseItem('GY-2948', repo), 'reviewer-claude', [], now(), { probe: reviewProbe(), run: herdr, registerLaunch: async (_work, launch) => { registered.push(launch); return { launch: 'launch-merge-base' }; } });
+  const tab = calls.filter(args => args[0] === 'tab' && args[1] === 'create').at(-1)!;
+  const sessionDirectory = tab.find(value => value.startsWith('GH_CONFIG_DIR='))!.slice('GH_CONFIG_DIR='.length);
+  const sessionBinding = JSON.parse(await readFile(join(sessionDirectory, reviewBindingFile), 'utf8')) as ReviewPostBinding;
+  assert.deepEqual([sessionBinding.head, sessionBinding.baseTip], [repo.head, repo.mergeBase], 'the session binding names the merge base its verdict judges against');
+  assert.deepEqual(registered, [{ reviewer: 'review-claude-1', head: repo.head, baseTip: repo.mergeBase, tokenHash: hashOf(sessionBinding.verdictToken!), expiresAt: (await readReviewLedger(repo.root)).reviews[0]!.tokenExpiresAt, postMerge: false }]);
+  assert.equal(((await readReviewLedger(repo.root)).reviews[0]!).baseSha, repo.mergeBase, 'the ledger record keeps the merge base the re-prompt repeats');
+  // The route registers the merge base alone: a launch bound to the tip is refused.
+  const routeWork = await insert(movedBaseItem('GY-2949', repo));
+  const token = freshToken();
+  assert.equal((await request(tokenOf(coordinator), `work/${routeWork.id}/review-launch`, launchBody(token, { head: repo.head, baseTip: repo.tip }))).status, 409, 'the base tip is not a base a review registers against once the merge base is recorded');
+  const routeLaunch = await request(tokenOf(coordinator), `work/${routeWork.id}/review-launch`, launchBody(token, { head: repo.head, baseTip: repo.mergeBase }));
+  assert.equal(routeLaunch.status, 200, JSON.stringify(routeLaunch.body));
+  assert.equal((await stored(routeWork.id)).reviewLaunch!.baseTip, repo.mergeBase, 'the launch binds the base the session judges');
+  // The verdict carries the base it judged against (AC-2): in the ledger event, the launch's
+  // verdict record and the observation.reviews entry — none of which a relaunch replaces.
+  const judged = await request(token, `work/${routeWork.id}/review-verdict`, verdict(token, 'APPROVE', `Reviewed head ${repo.head} against merge base ${repo.mergeBase}. AC-1 met.`, repo.head));
+  assert.equal(judged.status, 200, JSON.stringify(judged.body));
+  const judgedItem = await stored(routeWork.id);
+  assert.equal(judgedItem.reviewLaunch!.verdict!.baseSha, repo.mergeBase, 'the verdict itself says which base was in scope, not the launch record a relaunch replaces');
+  assert.deepEqual(judgedItem.observation!.reviews.map(review => [review.sha, review.state, review.baseSha]), [[repo.head, 'APPROVED', repo.mergeBase]], 'the observation keeps the verdict beside its base');
+  assert.equal((await events(routeWork.id, 'review.verdict'))[0]!.baseSha, repo.mergeBase, 'the ledger event carries the base too');
+  // A session on the merge base stays current while only the tip moves; one still bound to the
+  // tip (a pre-fix record) is stale, so it relaunches onto the fixed base.
+  const record = { key: 'GY-2948', sha: repo.head, baseSha: repo.mergeBase, policyRevision: 1 };
+  assert.equal(staleReviewReason(record, [movedBaseItem('GY-2948', repo)]), null);
+  assert.match(String(staleReviewReason({ ...record, baseSha: repo.tip }, [movedBaseItem('GY-2948', repo)])), /base changed from/);
 });
 
 // ——— AC-2: the routes, over a real control plane. ———
@@ -466,7 +456,6 @@ test('integration:product-review-screenshots-served — review post uploads each
   assert.doesNotMatch(rework.reason, /cut short; the whole verdict is on the item/);
   const returned = await request(tokenOf(admin), `work/${work.id}/rework`, { reason: rework.reason, previousWorkerStopped: true, binding: rework.binding });
   assert.equal(returned.status, 200, JSON.stringify(returned.body));
-  await rm(directory, { recursive: true, force: true });
 });
 
 // ——— GY-1987 AC-1: the reviewer's judging text is what reviewStandard builds, byte for byte. ———
@@ -517,107 +506,99 @@ const tabsOf = (calls: string[][]) => calls.filter(args => args[0] === 'tab' && 
 /** A master root with a reviewer profile and no App credential. */
 async function reviewerMaster(label: string) {
   const root = await temporaryDirectory(label), credentials = await temporaryDirectory(`${label}-credentials`);
-  try {
-    execFileSync('git', ['init', '-q', root]);
-    execFileSync('git', ['remote', 'add', 'origin', `https://github.com/${repository}.git`], { cwd: root });
-    await setupMaster(root, { url, token: tokenOf(coordinator), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'workspace-mainworks', run: { worktreeRoot: await temporaryDirectory('review-checkouts', join(process.cwd(), '.graphyard')) } });
-    await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
-    return { root, credentials };
-  } catch (error) { await rm(root, { recursive: true, force: true }); await rm(credentials, { recursive: true, force: true }); throw error; }
+  execFileSync('git', ['init', '-q', root]);
+  execFileSync('git', ['remote', 'add', 'origin', `https://github.com/${repository}.git`], { cwd: root });
+  await setupMaster(root, { url, token: tokenOf(coordinator), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'workspace-mainworks', run: { worktreeRoot: await temporaryDirectory('review-checkouts', join(process.cwd(), '.graphyard')) } });
+  await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
+  return { root, credentials };
 }
 
 test('integration:control-plane-reviewer-profile-launch — without a reviewer App configured, the real launcher registers its profile identity through the real review-launch route and starts exactly one session on the requested head and base; a malformed identity is still a 400', async () => {
   const master = await reviewerMaster('review-app-launch');
-  try {
-    const calls: string[][] = [];
-    const work = await insert(item('GY-9007'));
-    const launched = await launchReview(master.root, work, 'reviewer-claude', [], now(), { probe: reviewProbe(), run: herdrStub(calls) }) as { reviewer: string; mode?: string; launch: string | null; sha: string; baseSha: string };
-    assert.equal(launched.reviewer, reviewerIdentity, 'the profile agent identity');
-    assert.deepEqual([launched.mode, launched.sha, launched.baseSha], ['control-plane', H, B], 'one launch on the requested head and base');
-    assert.ok(launched.launch, 'the real route registered the launch');
-    assert.equal(tabsOf(calls).length, 1, 'exactly one session started');
-    const [record] = (await readReviewLedger(master.root)).reviews;
-    assert.equal(record!.launch, launched.launch, 'the session record carries the launch the route allocated');
-    const registered = await stored(work.id);
-    assert.deepEqual([registered.reviewLaunch!.reviewer, registered.reviewLaunch!.requester, registered.reviewLaunch!.head, registered.reviewLaunch!.baseTip, registered.reviewLaunch!.verdict], [reviewerIdentity, coordinator.id, H, B, null]);
-    assert.ok(await tokenRegistered(http.services, registered.reviewLaunch!.tokenHash), 'the launch token authenticates the reviewer identity');
-    // The widening is the `[bot]` suffix alone: every other shape stays a refusal, so independent
-    // review is not weakened to let the launch through.
-    for (const bad of ['review claude', 'reviewer[deputy]', 'sla[bot]ug', `${reviewerIdentity} extra`])
-      assert.equal((await request(tokenOf(coordinator), `work/${work.id}/review-launch`, launchBody(freshToken(), { reviewer: bad }))).status, 400, bad);
-  } finally { await rm(master.root, { recursive: true, force: true }); await rm(master.credentials, { recursive: true, force: true }); }
+  const calls: string[][] = [];
+  const work = await insert(item('GY-9007'));
+  const launched = await launchReview(master.root, work, 'reviewer-claude', [], now(), { probe: reviewProbe(), run: herdrStub(calls) }) as { reviewer: string; mode?: string; launch: string | null; sha: string; baseSha: string };
+  assert.equal(launched.reviewer, reviewerIdentity, 'the profile agent identity');
+  assert.deepEqual([launched.mode, launched.sha, launched.baseSha], ['control-plane', H, B], 'one launch on the requested head and base');
+  assert.ok(launched.launch, 'the real route registered the launch');
+  assert.equal(tabsOf(calls).length, 1, 'exactly one session started');
+  const [record] = (await readReviewLedger(master.root)).reviews;
+  assert.equal(record!.launch, launched.launch, 'the session record carries the launch the route allocated');
+  const registered = await stored(work.id);
+  assert.deepEqual([registered.reviewLaunch!.reviewer, registered.reviewLaunch!.requester, registered.reviewLaunch!.head, registered.reviewLaunch!.baseTip, registered.reviewLaunch!.verdict], [reviewerIdentity, coordinator.id, H, B, null]);
+  assert.ok(await tokenRegistered(http.services, registered.reviewLaunch!.tokenHash), 'the launch token authenticates the reviewer identity');
+  // The widening is the `[bot]` suffix alone: every other shape stays a refusal, so independent
+  // review is not weakened to let the launch through.
+  for (const bad of ['review claude', 'reviewer[deputy]', 'sla[bot]ug', `${reviewerIdentity} extra`])
+    assert.equal((await request(tokenOf(coordinator), `work/${work.id}/review-launch`, launchBody(freshToken(), { reviewer: bad }))).status, 400, bad);
 });
 
 test('unit:review-verdict — a master config with no githubAppId launches a reviewer session for a submitted head, and its verdict is recorded with no App credential configured', async () => {
   const master = await reviewerMaster('review-no-app');
-  try {
-    const file = join(master.root, '.graphyard', 'master.json');
-    const { githubAppId: _retired, ...config } = JSON.parse(await readFile(file, 'utf8'));
-    await writeFile(file, JSON.stringify(config));
-    const calls: string[][] = [];
-    const work = await insert(item('GY-9011'));
-    await launchReview(master.root, work, 'reviewer-claude', [], now(), { probe: reviewProbe(), run: herdrStub(calls) });
-    const [tab] = tabsOf(calls);
-    const binding = JSON.parse(await readFile(join(tab!.find(value => value.startsWith('GH_CONFIG_DIR='))!.slice('GH_CONFIG_DIR='.length), reviewBindingFile), 'utf8')) as ReviewPostBinding;
-    const approved = await request(binding.verdictToken!, `work/${work.id}/review-verdict`, verdict(binding.verdictToken!, 'APPROVE'));
-    assert.equal(approved.status, 200, JSON.stringify(approved.body));
-    const [review] = (await stored(work.id)).observation!.reviews as { reviewer: string; state: string }[];
-    assert.deepEqual([review!.reviewer, review!.state], [reviewerIdentity, 'APPROVED']);
-  } finally { await rm(master.root, { recursive: true, force: true }); await rm(master.credentials, { recursive: true, force: true }); }
+  const file = join(master.root, '.graphyard', 'master.json');
+  const { githubAppId: _retired, ...config } = JSON.parse(await readFile(file, 'utf8'));
+  await writeFile(file, JSON.stringify(config));
+  const calls: string[][] = [];
+  const work = await insert(item('GY-9011'));
+  await launchReview(master.root, work, 'reviewer-claude', [], now(), { probe: reviewProbe(), run: herdrStub(calls) });
+  const [tab] = tabsOf(calls);
+  const binding = JSON.parse(await readFile(join(tab!.find(value => value.startsWith('GH_CONFIG_DIR='))!.slice('GH_CONFIG_DIR='.length), reviewBindingFile), 'utf8')) as ReviewPostBinding;
+  const approved = await request(binding.verdictToken!, `work/${work.id}/review-verdict`, verdict(binding.verdictToken!, 'APPROVE'));
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  const [review] = (await stored(work.id)).observation!.reviews as { reviewer: string; state: string }[];
+  assert.deepEqual([review!.reviewer, review!.state], [reviewerIdentity, 'APPROVED']);
 });
 
 test('integration:control-plane-reviewer-profile-independence — the launched reviewer session posts its verdict with its own launch token; wrong head, wrong token, implementer-as-reviewer, requester-as-reviewer and a second verdict are still refused, each with its refusal recorded', async () => {
   const master = await reviewerMaster('review-app-independence');
-  try {
-    const calls: string[][] = [];
-    const work = await insert(item('GY-9008'));
-    await launchReview(master.root, work, 'reviewer-claude', [], now(), { probe: reviewProbe(), run: herdrStub(calls) });
-    const [tab] = tabsOf(calls);
-    assert.equal(tabsOf(calls).length, 1);
-    const binding = JSON.parse(await readFile(join(tab!.find(value => value.startsWith('GH_CONFIG_DIR='))!.slice('GH_CONFIG_DIR='.length), reviewBindingFile), 'utf8')) as ReviewPostBinding;
-    assert.deepEqual([binding.mode, binding.head, binding.baseTip], ['control-plane', H, B]);
-    const token = binding.verdictToken!;
-    const registered = await stored(work.id);
-    assert.equal(hashOf(token), registered.reviewLaunch!.tokenHash, 'the session holds the one token the launch registered');
-    // Wrong token: an unregistered token authenticates nobody, and a registered caller offering
-    // another token is refused by name; a wrong head records nothing.
-    const stranger = freshToken();
-    assert.equal((await request(stranger, `work/${work.id}/review-verdict`, verdict(stranger, 'APPROVE'))).status, 401);
-    const forged = await request(tokenOf(coordinator), `work/${work.id}/review-verdict`, verdict(stranger, 'APPROVE'));
-    assert.deepEqual([forged.status, forged.body.error], [403, tokenRefusal]);
-    const wrongHead = await request(token, `work/${work.id}/review-verdict`, verdict(token, 'APPROVE', undefined, M));
-    assert.deepEqual([wrongHead.status, wrongHead.body.error], [409, headRefusal(M, H)]);
-    assert.deepEqual((await stored(work.id)).observation!.reviews, [], 'nothing recorded for the refused verdicts');
-    // The session's own verdict, with its own launch token, lands under the reviewer identity.
-    const approved = await request(token, `work/${work.id}/review-verdict`, verdict(token, 'APPROVE'));
-    assert.equal(approved.status, 200, JSON.stringify(approved.body));
-    assert.equal(approved.body.reviewer, reviewerIdentity);
-    const [review] = (await stored(work.id)).observation!.reviews as { reviewer: string; state: string }[];
-    assert.deepEqual([review!.reviewer, review!.state], [reviewerIdentity, 'APPROVED']);
-    // One launch yields one verdict; the spent token is withdrawn.
-    const second = await request(tokenOf(coordinator), `work/${work.id}/review-verdict`, verdict(token, 'APPROVE'));
-    assert.deepEqual([second.status, second.body.error], [409, secondVerdictRefusal('GY-9008', H)]);
-    assert.equal(await tokenRegistered(http.services, registered.reviewLaunch!.tokenHash), false);
-    // The reviewer identity implementing the item: the launcher refuses before anything starts, and the
-    // route refuses the verdict with review.independence-refused recorded and the token withdrawn.
-    const implemented = await insert(item('GY-9009', { implementers: [reviewerIdentity], workspaces: [] }));
-    await assert.rejects(launchReview(master.root, implemented, 'reviewer-claude', [], now(), { probe: reviewProbe(), run: herdrStub(calls) }), /review-claude-1 implemented GY-9009/);
-    assert.equal(tabsOf(calls).length, 1, 'no session for a reviewer of its own work');
-    const own = freshToken();
-    assert.equal((await request(tokenOf(coordinator), `work/${implemented.id}/review-launch`, launchBody(own, { reviewer: reviewerIdentity }))).status, 200);
-    const refused = await request(own, `work/${implemented.id}/review-verdict`, verdict(own, 'APPROVE'));
-    assert.deepEqual([refused.status, refused.body.error], [403, independenceRefusal(reviewerIdentity, 'implemented', 'GY-9009')]);
-    assert.equal((await events(implemented.id, 'review.independence-refused')).length, 1);
-    assert.equal(await tokenRegistered(http.services, hashOf(own)), false);
-    assert.equal((await request(own, `work/${implemented.id}/review-verdict`, verdict(own, 'APPROVE'))).status, 401);
-    // The launch's requester as its reviewer: refused the same way.
-    const requested = await insert(item('GY-9010'));
-    const self = freshToken();
-    assert.equal((await request(tokenOf(coordinator), `work/${requested.id}/review-launch`, launchBody(self, { reviewer: coordinator.id }))).status, 200);
-    const selfRefused = await request(self, `work/${requested.id}/review-verdict`, verdict(self, 'APPROVE'));
-    assert.deepEqual([selfRefused.status, selfRefused.body.error], [403, independenceRefusal(coordinator.id, 'requested', 'GY-9010')]);
-    assert.equal((await events(requested.id, 'review.independence-refused')).length, 1);
-  } finally { await rm(master.root, { recursive: true, force: true }); await rm(master.credentials, { recursive: true, force: true }); }
+  const calls: string[][] = [];
+  const work = await insert(item('GY-9008'));
+  await launchReview(master.root, work, 'reviewer-claude', [], now(), { probe: reviewProbe(), run: herdrStub(calls) });
+  const [tab] = tabsOf(calls);
+  assert.equal(tabsOf(calls).length, 1);
+  const binding = JSON.parse(await readFile(join(tab!.find(value => value.startsWith('GH_CONFIG_DIR='))!.slice('GH_CONFIG_DIR='.length), reviewBindingFile), 'utf8')) as ReviewPostBinding;
+  assert.deepEqual([binding.mode, binding.head, binding.baseTip], ['control-plane', H, B]);
+  const token = binding.verdictToken!;
+  const registered = await stored(work.id);
+  assert.equal(hashOf(token), registered.reviewLaunch!.tokenHash, 'the session holds the one token the launch registered');
+  // Wrong token: an unregistered token authenticates nobody, and a registered caller offering
+  // another token is refused by name; a wrong head records nothing.
+  const stranger = freshToken();
+  assert.equal((await request(stranger, `work/${work.id}/review-verdict`, verdict(stranger, 'APPROVE'))).status, 401);
+  const forged = await request(tokenOf(coordinator), `work/${work.id}/review-verdict`, verdict(stranger, 'APPROVE'));
+  assert.deepEqual([forged.status, forged.body.error], [403, tokenRefusal]);
+  const wrongHead = await request(token, `work/${work.id}/review-verdict`, verdict(token, 'APPROVE', undefined, M));
+  assert.deepEqual([wrongHead.status, wrongHead.body.error], [409, headRefusal(M, H)]);
+  assert.deepEqual((await stored(work.id)).observation!.reviews, [], 'nothing recorded for the refused verdicts');
+  // The session's own verdict, with its own launch token, lands under the reviewer identity.
+  const approved = await request(token, `work/${work.id}/review-verdict`, verdict(token, 'APPROVE'));
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  assert.equal(approved.body.reviewer, reviewerIdentity);
+  const [review] = (await stored(work.id)).observation!.reviews as { reviewer: string; state: string }[];
+  assert.deepEqual([review!.reviewer, review!.state], [reviewerIdentity, 'APPROVED']);
+  // One launch yields one verdict; the spent token is withdrawn.
+  const second = await request(tokenOf(coordinator), `work/${work.id}/review-verdict`, verdict(token, 'APPROVE'));
+  assert.deepEqual([second.status, second.body.error], [409, secondVerdictRefusal('GY-9008', H)]);
+  assert.equal(await tokenRegistered(http.services, registered.reviewLaunch!.tokenHash), false);
+  // The reviewer identity implementing the item: the launcher refuses before anything starts, and the
+  // route refuses the verdict with review.independence-refused recorded and the token withdrawn.
+  const implemented = await insert(item('GY-9009', { implementers: [reviewerIdentity], workspaces: [] }));
+  await assert.rejects(launchReview(master.root, implemented, 'reviewer-claude', [], now(), { probe: reviewProbe(), run: herdrStub(calls) }), /review-claude-1 implemented GY-9009/);
+  assert.equal(tabsOf(calls).length, 1, 'no session for a reviewer of its own work');
+  const own = freshToken();
+  assert.equal((await request(tokenOf(coordinator), `work/${implemented.id}/review-launch`, launchBody(own, { reviewer: reviewerIdentity }))).status, 200);
+  const refused = await request(own, `work/${implemented.id}/review-verdict`, verdict(own, 'APPROVE'));
+  assert.deepEqual([refused.status, refused.body.error], [403, independenceRefusal(reviewerIdentity, 'implemented', 'GY-9009')]);
+  assert.equal((await events(implemented.id, 'review.independence-refused')).length, 1);
+  assert.equal(await tokenRegistered(http.services, hashOf(own)), false);
+  assert.equal((await request(own, `work/${implemented.id}/review-verdict`, verdict(own, 'APPROVE'))).status, 401);
+  // The launch's requester as its reviewer: refused the same way.
+  const requested = await insert(item('GY-9010'));
+  const self = freshToken();
+  assert.equal((await request(tokenOf(coordinator), `work/${requested.id}/review-launch`, launchBody(self, { reviewer: coordinator.id }))).status, 200);
+  const selfRefused = await request(self, `work/${requested.id}/review-verdict`, verdict(self, 'APPROVE'));
+  assert.deepEqual([selfRefused.status, selfRefused.body.error], [403, independenceRefusal(coordinator.id, 'requested', 'GY-9010')]);
+  assert.equal((await events(requested.id, 'review.independence-refused')).length, 1);
 });
 
 test('unit:review-launch-bot-identity — the launch body takes the configured App\'s bot login (SLUG[bot]) beside principal names and refuses every other shape', () => {

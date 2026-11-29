@@ -1,6 +1,6 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { serveReviewHead } from '../src/review-serve.js';
 import { freePort } from '../src/serve-app.js';
@@ -10,8 +10,6 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 // own free port as PORT and MAINWORKS_SERVE_PORT; a command that binds the declared port anyway is
 // detected, and that project's runs then take turns on the declared address instead of failing.
 
-const directories: string[] = [];
-after(async () => { for (const directory of directories) await rm(directory, { recursive: true, force: true }); });
 
 const stub = (body: string) => `import { createServer } from 'node:http';
 ${body}
@@ -19,7 +17,6 @@ createServer((_request, response) => response.end(String(port))).listen(port, '1
 `;
 async function project(script: string) {
   const root = await temporaryDirectory('e2e-serve-runs-root'), worktree = await temporaryDirectory('e2e-serve-runs-worktree');
-  directories.push(root, worktree);
   await writeFile(join(worktree, 'serve-it.mjs'), script);
   return { root, worktree };
 }

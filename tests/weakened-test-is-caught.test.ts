@@ -1,6 +1,6 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -33,7 +33,6 @@ async function writeFiles(root: string, files: Record<string, string>) {
 
 async function initRepo(label: string, files: Record<string, string>): Promise<{ root: string; baseSha: string }> {
   const { root, head: baseSha } = await gitRepo({ label, files });
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
   return { root, baseSha };
 }
 
@@ -281,7 +280,6 @@ console.log(tests.join('\n'));
   };
 
   const trialRoot = await temporaryDirectory('trial-base-selector-worktrees');
-  cleanups.push(() => rm(trialRoot, { recursive: true, force: true }));
 
   // Unapproved: uses BASE commit's scripts/ci-tests.mjs and timing-baseline.json -> selects both existing.test.mjs (fails!) and new-feature.test.mjs (runs!).
   const unapproved = await runTrial({

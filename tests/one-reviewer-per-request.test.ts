@@ -6,7 +6,6 @@ import { launchReview } from './helpers/pending-review.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { rm } from 'node:fs/promises';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
@@ -106,7 +105,7 @@ async function reviewerMaster(ledger: Ledger) {
     return new Promise(() => {});
   };
   const registerLaunch = async () => ({ launch: 'fixture-launch' });
-  return { root, credentials, run, headless, registerLaunch, log, cleanup: async () => { await rm(root, { recursive: true, force: true }); await rm(credentials, { recursive: true, force: true }); } };
+  return { root, credentials, run, headless, registerLaunch, log };
 }
 
 /**
@@ -226,62 +225,58 @@ test('unit:one-reviewer-per-request — the cycle step and the dispatcher launch
   await sessionProviderContract();
   await mirrored(async ledger => {
     const master = await reviewerMaster(ledger);
-    try {
-      // GY-1111: the dispatcher losing used to read as "both stood down" — its refusal is settled as its
-      // result (GY-1090), not thrown — so each launcher's outcome is now read where it launches, and
-      // every order the two can reach the ledger in is driven explicitly.
-      let last!: Awaited<ReturnType<typeof race>>, record!: ReviewRecord;
-      for (const order of interleavings) { last = await race(master, order); record = await assertOneSession(master, order, last); }
-      const { item, request, agents } = last;
+    // GY-1111: the dispatcher losing used to read as "both stood down" — its refusal is settled as its
+    // result (GY-1090), not thrown — so each launcher's outcome is now read where it launches, and
+    // every order the two can reach the ledger in is driven explicitly.
+    let last!: Awaited<ReturnType<typeof race>>, record!: ReviewRecord;
+    for (const order of interleavings) { last = await race(master, order); record = await assertOneSession(master, order, last); }
+    const { item, request, agents } = last;
 
-      // `master review`, the third launcher, is refused for the same request while the session is pending.
-      await assert.rejects(reviewCommand(master.root, ['GY-114', 'second-reviewer'], { work: [item], now: new Date().toISOString() }, agents, { run: master.run, headless: master.headless, registerLaunch: master.registerLaunch }), /already pending on c1fffff/);
-      assert.equal(master.log.tabs.length, 1);
+    // `master review`, the third launcher, is refused for the same request while the session is pending.
+    await assert.rejects(reviewCommand(master.root, ['GY-114', 'second-reviewer'], { work: [item], now: new Date().toISOString() }, agents, { run: master.run, headless: master.headless, registerLaunch: master.registerLaunch }), /already pending on c1fffff/);
+    assert.equal(master.log.tabs.length, 1);
 
-      // A Herdr session serving the request refuses a launch even when the ledger has no pending
-      // record for it — here the settled record whose pane Herdr could not close.
-      await updateReviewLedger(master.root, current => { current.reviews = current.reviews.map(entry => ({ ...entry, state: 'failed' as const, closeFailure: 'Herdr could not close pane' })); });
-      await assert.rejects(launchReview(master.root, item, 'second-reviewer', [{ name: record.agentName }], new Date().toISOString(), { run: master.run, headless: master.headless, registerLaunch: master.registerLaunch, requestId: request.id }),
-        new RegExp(`Reviewer session ${record.agentName} is already visible in Herdr for GY-114 review request ${request.id}`));
-      // So does a session a multi-session profile named for the request, with no record at all.
-      await updateReviewLedger(master.root, current => { current.reviews = []; });
-      await saveReviewerProfile(master.root, { name: 'many-reviewer', agentName: 'review-many', kind: 'claude', concurrency: 3 });
-      const derived = sessionAgentName({ agentName: 'review-many', concurrency: 3 }, { id: request.id, requestId: request.id, attempt: 2 });
-      await assert.rejects(launchReview(master.root, item, 'second-reviewer', [{ name: derived }], new Date().toISOString(), { run: master.run, headless: master.headless, registerLaunch: master.registerLaunch, requestId: request.id }),
-        new RegExp(`Reviewer session ${derived} is already visible in Herdr`));
-      assert.equal(master.log.tabs.length, 1, 'no refused launch created a tab');
+    // A Herdr session serving the request refuses a launch even when the ledger has no pending
+    // record for it — here the settled record whose pane Herdr could not close.
+    await updateReviewLedger(master.root, current => { current.reviews = current.reviews.map(entry => ({ ...entry, state: 'failed' as const, closeFailure: 'Herdr could not close pane' })); });
+    await assert.rejects(launchReview(master.root, item, 'second-reviewer', [{ name: record.agentName }], new Date().toISOString(), { run: master.run, headless: master.headless, registerLaunch: master.registerLaunch, requestId: request.id }),
+      new RegExp(`Reviewer session ${record.agentName} is already visible in Herdr for GY-114 review request ${request.id}`));
+    // So does a session a multi-session profile named for the request, with no record at all.
+    await updateReviewLedger(master.root, current => { current.reviews = []; });
+    await saveReviewerProfile(master.root, { name: 'many-reviewer', agentName: 'review-many', kind: 'claude', concurrency: 3 });
+    const derived = sessionAgentName({ agentName: 'review-many', concurrency: 3 }, { id: request.id, requestId: request.id, attempt: 2 });
+    await assert.rejects(launchReview(master.root, item, 'second-reviewer', [{ name: derived }], new Date().toISOString(), { run: master.run, headless: master.headless, registerLaunch: master.registerLaunch, requestId: request.id }),
+      new RegExp(`Reviewer session ${derived} is already visible in Herdr`));
+    assert.equal(master.log.tabs.length, 1, 'no refused launch created a tab');
 
-      // A reservation whose launcher died mid-launch is failed by reconciliation once it is stale,
-      // and a reconciliation never drops a record a launcher reserved while it was running.
-      const stale: ReviewRecord = { ...record, id: randomUUID(), state: 'pending', launching: true, pane: null, requestedAt: new Date(Date.now() - 11 * 60_000).toISOString() };
-      const running: ReviewRecord = { ...record, id: randomUUID(), state: 'pending', pane: 'pane-running', agentName: 'review-claude-1' };
-      // The dead launcher's row predates GY-3990's reservations (written verbatim), so the running session's own reserves the head.
-      await updateReviewLedger(master.root, current => { current.reviews = []; });
-      await (await loopStateClient(master.root)).write('reviews', [stale], [], true);
-      await updateReviewLedger(master.root, current => { current.reviews.push(running); });
-      let concurrent: ReviewRecord | null = null;
-      const reconciled = await reconcileReviews(master.root, await loadMasterConfig(master.root), { run: master.run, work: [item], agents: [], observe: () => {
-        // While the pass is reading GitHub, another launcher reserves a record for another item.
-        if (!concurrent) { concurrent = { ...record, key: 'GY-115', id: randomUUID(), state: 'pending', launching: true, pane: null, requestedAt: new Date().toISOString() }; void updateReviewLedger(master.root, current => { current.reviews.push(concurrent!); }); }
-        return null;
-      } });
-      await new Promise(done => setTimeout(done, 200));
-      const after = await readReviewLedger(master.root);
-      assert.equal(after.reviews.find(entry => entry.id === stale.id)?.state, 'failed');
-      assert.match(after.reviews.find(entry => entry.id === stale.id)!.resolution!, /never confirmed its runtime started/);
-      assert.ok(reconciled.changed >= 1);
-      assert.ok(concurrent, 'the pass read GitHub for the running session');
-      assert.equal(after.reviews.find(entry => entry.id === concurrent!.id)?.launching, true, 'the reservation made during the pass survives its save');
-      assert.ok(after.reviews.find(entry => entry.id === running.id)?.idleSince, 'and the pass still records what it changed');
-    } finally { await master.cleanup(); }
+    // A reservation whose launcher died mid-launch is failed by reconciliation once it is stale,
+    // and a reconciliation never drops a record a launcher reserved while it was running.
+    const stale: ReviewRecord = { ...record, id: randomUUID(), state: 'pending', launching: true, pane: null, requestedAt: new Date(Date.now() - 11 * 60_000).toISOString() };
+    const running: ReviewRecord = { ...record, id: randomUUID(), state: 'pending', pane: 'pane-running', agentName: 'review-claude-1' };
+    // The dead launcher's row predates GY-3990's reservations (written verbatim), so the running session's own reserves the head.
+    await updateReviewLedger(master.root, current => { current.reviews = []; });
+    await (await loopStateClient(master.root)).write('reviews', [stale], [], true);
+    await updateReviewLedger(master.root, current => { current.reviews.push(running); });
+    let concurrent: ReviewRecord | null = null;
+    const reconciled = await reconcileReviews(master.root, await loadMasterConfig(master.root), { run: master.run, work: [item], agents: [], observe: () => {
+      // While the pass is reading GitHub, another launcher reserves a record for another item.
+      if (!concurrent) { concurrent = { ...record, key: 'GY-115', id: randomUUID(), state: 'pending', launching: true, pane: null, requestedAt: new Date().toISOString() }; void updateReviewLedger(master.root, current => { current.reviews.push(concurrent!); }); }
+      return null;
+    } });
+    await new Promise(done => setTimeout(done, 200));
+    const after = await readReviewLedger(master.root);
+    assert.equal(after.reviews.find(entry => entry.id === stale.id)?.state, 'failed');
+    assert.match(after.reviews.find(entry => entry.id === stale.id)!.resolution!, /never confirmed its runtime started/);
+    assert.ok(reconciled.changed >= 1);
+    assert.ok(concurrent, 'the pass read GitHub for the running session');
+    assert.equal(after.reviews.find(entry => entry.id === concurrent!.id)?.launching, true, 'the reservation made during the pass survives its save');
+    assert.ok(after.reviews.find(entry => entry.id === running.id)?.idleSince, 'and the pass still records what it changed');
   });
 });
 
 test('unit:one-reviewer-per-request-pinned — with the ledger read after a runtime starts slower than its startup, the session still started under its own launching reservation', () => mirrored(async ledger => {
   const master = await reviewerMaster(ledger);
-  try {
-    for (const order of [interleavings[1], interleavings[4]]) await assertOneSession(master, order, await race(master, order));
-  } finally { await master.cleanup(); }
+  for (const order of [interleavings[1], interleavings[4]]) await assertOneSession(master, order, await race(master, order));
 }, true));
 
 /** Rounds of every interleaving the repeatable proof runs; the PR records the consecutive whole-file runs. */
@@ -289,10 +284,8 @@ const repeatRounds = 10;
 test('unit:one-reviewer-per-request-repeatable — every interleaving of the cycle step and the dispatcher, repeated, starts one session with one record each time', async () => {
   await mirrored(async ledger => {
     const master = await reviewerMaster(ledger);
-    try {
-      for (let round = 1; round <= repeatRounds; round++)
-        for (const order of interleavings) await assertOneSession(master, { ...order, name: `round ${round}, ${order.name}` }, await race(master, order));
-    } finally { await master.cleanup(); }
+    for (let round = 1; round <= repeatRounds; round++)
+      for (const order of interleavings) await assertOneSession(master, { ...order, name: `round ${round}, ${order.name}` }, await race(master, order));
   });
 });
 

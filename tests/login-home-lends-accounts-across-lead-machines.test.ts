@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -377,7 +377,6 @@ test(`${proof} — host B dispatches local and build-machine sessions borrowing 
     await closeLoginHome?.();
     await closePlane?.();
     await store.close();
-    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -444,6 +443,5 @@ writeFileSync(join(home, '.credentials.json'), ${JSON.stringify(v2)});
     await client.release({ account: 'claude-a', leaseId: next.leaseId! });
   } finally {
     await loginHome.close();
-    await rm(dir, { recursive: true, force: true });
   }
 });

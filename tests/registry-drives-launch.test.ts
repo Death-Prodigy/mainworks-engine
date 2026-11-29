@@ -1,7 +1,7 @@
 import { after } from 'node:test';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FleetClient, FleetSelection } from '../src/fleet.js';
@@ -37,7 +37,7 @@ const coordinatorToken = 'coordinator-token-'.padEnd(40, 'x'), approverToken = '
 const coordinatorStatus = (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch;
 const durable: FilesystemProbe = async path => ({ probed: path, volatile: null, freeBytes: 200e9 });
 const scratch = await realpath(await temporaryDirectory('registry-launch'));
-after(async () => { clearRuns(); await rm(scratch, { recursive: true, force: true }); });
+after(async () => { clearRuns(); });
 
 /** The control plane's registry, in memory: mutations and choices through the same functions the server runs. */
 function memoryRegistry(host: string) {

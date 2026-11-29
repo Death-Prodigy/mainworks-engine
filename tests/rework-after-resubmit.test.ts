@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withDatabase } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -26,7 +26,6 @@ const proof = 'integration:rework-after-resubmit';
 
 test(`${proof} — the rework of a resubmitted head reserves the candidate's branch, and a worker completes on it`, { timeout: 120_000 }, async t => {
   const base = await realpath(await temporaryDirectory('rework-after-resubmit'));
-  t.after(() => rm(base, { recursive: true, force: true }));
   const { root: checkout } = await gitRepo({ root: join(base, 'checkout'), files: { 'README.md': '# Fixture\n' }, origin: true }), branch = 'graphyard/gy-1-1';
   const attempt = join(checkout, '.graphyard', 'worktrees', 'GY-1-1'), rework = join(checkout, '.graphyard', 'worktrees', 'GY-1-3');
   await mkdir(join(checkout, 'src', 'store'), { recursive: true }); git(checkout, 'fetch', '-q', 'origin');

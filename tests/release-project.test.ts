@@ -1,6 +1,6 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { serveStaticSite } from '../src/merge-writer/serve-head.js';
 import { buildStaticSite, projectCaseSuite } from '../src/release-project.js';
@@ -11,9 +11,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
  * GY-1535: a managed repository's own required E2E cases run through src/e2e/runner.ts against a
  * static site's loopback server of its build output, as the merge preview runs them.
  */
-const made: string[] = [];
-after(async () => { for (const directory of made) await rm(directory, { recursive: true, force: true }); });
-const scratch = async (label: string) => { const directory = await realpath(await temporaryDirectory(label)); made.push(directory); return directory; };
+const scratch = async (label: string) => { const directory = await realpath(await temporaryDirectory(label)); return directory; };
 const sha = 'a'.repeat(40);
 
 /** A browser double that drives the static UAT over HTTP: `open` loads the page, `expectText` finds text in what it loaded. */

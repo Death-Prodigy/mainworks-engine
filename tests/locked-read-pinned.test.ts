@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -70,6 +70,5 @@ pg.Client.prototype.query = function (...args) {
     const err = error as { stdout?: string; stderr?: string; message?: string };
     assert.fail(`unit:locked-read-relative-bound failed under a single injected 958 ms stall:\n${err.stdout ?? ''}\n${err.stderr ?? ''}\n${err.message ?? ''}`);
   } finally {
-    await rm(dir, { recursive: true, force: true });
   }
 });

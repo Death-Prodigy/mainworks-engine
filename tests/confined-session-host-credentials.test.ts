@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { coordinatorConfinement, credentialMaskFor, masterCredentialMask, sessionMountNamespaceWorks, type MaskProbe } from '../src/master/confinement.js';
@@ -140,6 +140,5 @@ test('e2e:confined-session-host-credentials — under real bwrap a worker and a 
     for (const path of [f.install, f.masterToken]) assert.ok(masterReads.includes(`READABLE ${path}\n`), `the master keeps its own ${path}`);
   } finally {
     restoreHome();
-    rmSync(home, { recursive: true, force: true });
   }
 });

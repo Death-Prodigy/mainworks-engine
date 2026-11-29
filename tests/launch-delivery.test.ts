@@ -2,7 +2,7 @@ import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { statSync } from 'node:fs';
-import { readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
@@ -74,7 +74,7 @@ async function installed() {
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'w1V' }, coordinatorStatus as typeof fetch);
   const credential = join(credentials, 'producer.token'); await writeFile(credential, 'producer-token-'.padEnd(40, 'x'), { mode: 0o600 });
   await saveProducerProfile(root, { name: 'claude-producer', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', credentialFile: credential, concurrency: 1, agentArgs: ['--setting-sources', 'user'] }, producerVerify);
-  return { root, cleanup: async () => { await rm(root, { recursive: true, force: true }); await rm(credentials, { recursive: true, force: true }); } };
+  return { root };
 }
 
 /** The positional prompt Claude Code would read from its arguments. */
@@ -120,202 +120,192 @@ const echoLine = 'vish@host ~/code/project ❯ GY=/home/vish/code/project/.graph
 
 test('unit:launch-command-bounded — the typed launch command line is short and constant-size: the request and the role authorization are files in the session checkout (mode 0600) that the line references, so a 20 KB request types at most 512 bytes and reaches the runtime exactly', async () => {
   const directory = await temporaryDirectory('launch-checkout');
-  try {
-    // A 20 KB request with every character the shell could trip on: quotes, dollars, backticks, newlines.
-    const request = `Produce trusted evidence for GY-121 at ${H}. It's "quoted", costs $5, runs \`tests\`, and says: don't stop.\n${'The proof group is integration; run every case, skip none, and submit pass or fail. '.repeat(250)}`;
-    assert.ok(Buffer.byteLength(request) > 20_000, `the request is ${Buffer.byteLength(request)} bytes`);
-    const role = launchAuthorization.replace(/\s+/g, ' ');
-    const pane = new FakePane(readyAtOnce);
-    const started = await startAgentSession('produce-a', 'claude', 'w1V:pR6', producerArgs, request, pane.run, { directory, role, ...pane.bounds() });
-    assert.equal(started.delivery, 'request');
-    assert.equal(pane.renamed, 'produce-a', 'the started runtime takes the session name in Herdr');
-    const typed = pane.typed!;
-    assert.ok(Buffer.byteLength(typed) <= launchCommandLimit, `the typed command is ${Buffer.byteLength(typed)} bytes, within ${launchCommandLimit}`);
-    assert.equal(typed, started.command);
-    assert.equal(typed.includes('Produce trusted evidence'), false, 'the request text is not typed'); assert.equal(typed.includes(role.slice(0, 40)), false, 'the authorization is not typed');
-    assert.equal(pane.calls.some(call => call[0] === 'agent' && call[1] === 'start'), false, 'nothing rides herdr agent start as an argument');
-    assert.equal(pane.calls.some(call => call[0] === 'agent' && call[1] === 'prompt'), false, 'nothing is pasted');
-    // The files: the exact text, private, inside the checkout, and the line binds their stem once.
-    assert.deepEqual(started.files, { stem: join(directory, '.graphyard/launch/produce-a'), role: join(directory, '.graphyard/launch/produce-a.role'), request: join(directory, '.graphyard/launch/produce-a.request') });
-    assert.equal(await readFile(started.files.request!, 'utf8'), request, 'the request file holds the exact text');
-    assert.equal(await readFile(started.files.role!, 'utf8'), role);
-    for (const file of [started.files.request!, started.files.role!]) assert.equal((await stat(file)).mode & 0o777, 0o600, `${file} is private`);
-    assert.equal((await stat(join(directory, '.graphyard/launch'))).mode & 0o777, 0o700);
-    assert.match(typed, /^GY='?[^;]+'?; claude --permission-mode bypassPermissions --setting-sources user --settings \S+ --append-system-prompt-file "\$GY\.role" "\$\(cat "\$GY\.request"\)"$/);
-    // What the shell hands the runtime: the role file path behind its flag, the request as the positional prompt, verbatim.
-    const expanded = expandTypedCommand(typed);
-    assert.equal(expanded.stem, started.files.stem);
-    assert.deepEqual(expanded.words.slice(0, 7), ['claude', ...producerArgs]);
-    assert.equal(expanded.words[expanded.words.indexOf('--append-system-prompt-file') + 1], started.files.role);
-    assert.equal(positionalOf(expanded.words.slice(1)), request, 'the runtime reads the exact request as its own first argument');
-    // Constant size: a request forty times longer types the same line.
-    const longer = new FakePane(readyAtOnce);
-    await startAgentSession('produce-a', 'claude', 'w1V:pR6', producerArgs, request.repeat(40), longer.run, { directory, role, ...longer.bounds() });
-    assert.equal(longer.typed, typed);
-    assert.equal(await readFile(started.files.request!, 'utf8'), request.repeat(40), 'a launch under the same name replaces the file');
+  // A 20 KB request with every character the shell could trip on: quotes, dollars, backticks, newlines.
+  const request = `Produce trusted evidence for GY-121 at ${H}. It's "quoted", costs $5, runs \`tests\`, and says: don't stop.\n${'The proof group is integration; run every case, skip none, and submit pass or fail. '.repeat(250)}`;
+  assert.ok(Buffer.byteLength(request) > 20_000, `the request is ${Buffer.byteLength(request)} bytes`);
+  const role = launchAuthorization.replace(/\s+/g, ' ');
+  const pane = new FakePane(readyAtOnce);
+  const started = await startAgentSession('produce-a', 'claude', 'w1V:pR6', producerArgs, request, pane.run, { directory, role, ...pane.bounds() });
+  assert.equal(started.delivery, 'request');
+  assert.equal(pane.renamed, 'produce-a', 'the started runtime takes the session name in Herdr');
+  const typed = pane.typed!;
+  assert.ok(Buffer.byteLength(typed) <= launchCommandLimit, `the typed command is ${Buffer.byteLength(typed)} bytes, within ${launchCommandLimit}`);
+  assert.equal(typed, started.command);
+  assert.equal(typed.includes('Produce trusted evidence'), false, 'the request text is not typed'); assert.equal(typed.includes(role.slice(0, 40)), false, 'the authorization is not typed');
+  assert.equal(pane.calls.some(call => call[0] === 'agent' && call[1] === 'start'), false, 'nothing rides herdr agent start as an argument');
+  assert.equal(pane.calls.some(call => call[0] === 'agent' && call[1] === 'prompt'), false, 'nothing is pasted');
+  // The files: the exact text, private, inside the checkout, and the line binds their stem once.
+  assert.deepEqual(started.files, { stem: join(directory, '.graphyard/launch/produce-a'), role: join(directory, '.graphyard/launch/produce-a.role'), request: join(directory, '.graphyard/launch/produce-a.request') });
+  assert.equal(await readFile(started.files.request!, 'utf8'), request, 'the request file holds the exact text');
+  assert.equal(await readFile(started.files.role!, 'utf8'), role);
+  for (const file of [started.files.request!, started.files.role!]) assert.equal((await stat(file)).mode & 0o777, 0o600, `${file} is private`);
+  assert.equal((await stat(join(directory, '.graphyard/launch'))).mode & 0o777, 0o700);
+  assert.match(typed, /^GY='?[^;]+'?; claude --permission-mode bypassPermissions --setting-sources user --settings \S+ --append-system-prompt-file "\$GY\.role" "\$\(cat "\$GY\.request"\)"$/);
+  // What the shell hands the runtime: the role file path behind its flag, the request as the positional prompt, verbatim.
+  const expanded = expandTypedCommand(typed);
+  assert.equal(expanded.stem, started.files.stem);
+  assert.deepEqual(expanded.words.slice(0, 7), ['claude', ...producerArgs]);
+  assert.equal(expanded.words[expanded.words.indexOf('--append-system-prompt-file') + 1], started.files.role);
+  assert.equal(positionalOf(expanded.words.slice(1)), request, 'the runtime reads the exact request as its own first argument');
+  // Constant size: a request forty times longer types the same line.
+  const longer = new FakePane(readyAtOnce);
+  await startAgentSession('produce-a', 'claude', 'w1V:pR6', producerArgs, request.repeat(40), longer.run, { directory, role, ...longer.bounds() });
+  assert.equal(longer.typed, typed);
+  assert.equal(await readFile(started.files.request!, 'utf8'), request.repeat(40), 'a launch under the same name replaces the file');
 
-    // The other contracts reference the same file: OpenCode through --prompt, Gemini and Qwen through --prompt-interactive, Copilot through --interactive, the rest positionally.
-    for (const [kind, expected] of [['opencode', '--prompt "$(cat "$GY.request")"'], ['codex', '"$(cat "$GY.request")"'], ['cursor', '"$(cat "$GY.request")"'], ['muse', '"$(cat "$GY.request")"'], ['pi', '"$(cat "$GY.request")"'],
-      ['gemini', '--prompt-interactive "$(cat "$GY.request")"'], ['qwen', '--prompt-interactive "$(cat "$GY.request")"'], ['copilot', '--interactive "$(cat "$GY.request")"']] as const) {
-      const other = new FakePane(() => ({ agent: { agent: kind, agent_status: 'working' }, screen: `${({ opencode: 'Ask anything…', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini' } as Record<string, string>)[kind] ?? kind} ready` }));
-      const result = await startAgentSession(`${kind}-1`, kind, 'w1V:pR6', ['--flag'], request, other.run, { directory, ...other.bounds() });
-      assert.ok(other.typed!.endsWith(` ${kind === 'cursor' ? 'agent' : kind} --flag ${expected}`), `${kind}: ${other.typed}`); assert.equal(result.delivery, 'request'); assert.equal(result.files.role, null);
-      assert.ok(!other.calls.some(call => call[0] === 'agent' && call[1] === 'prompt'), `${kind}: nothing is pasted`);
-    }
-    // A runtime with no way to take its request on the command line is refused before anything is typed (GY-184), never pasted into.
-    assert.equal(launchDelivery('aider'), 'paste'); assert.equal(launchDelivery(undefined), 'paste');
-    const refused = new FakePane(() => ({ agent: { agent: 'aider', agent_status: 'idle' } }));
-    await assert.rejects(startAgentSession('aider-1', 'aider', 'w1V:pR6', ['--yes-always'], request, refused.run, { directory, ...refused.bounds(), contract: { args: ['--yes-always'] } }), /refuses to launch the aider runtime: it has no way to take the session's first request on its command line/);
-    assert.deepEqual(refused.calls, []);
+  // The other contracts reference the same file: OpenCode through --prompt, Gemini and Qwen through --prompt-interactive, Copilot through --interactive, the rest positionally.
+  for (const [kind, expected] of [['opencode', '--prompt "$(cat "$GY.request")"'], ['codex', '"$(cat "$GY.request")"'], ['cursor', '"$(cat "$GY.request")"'], ['muse', '"$(cat "$GY.request")"'], ['pi', '"$(cat "$GY.request")"'],
+    ['gemini', '--prompt-interactive "$(cat "$GY.request")"'], ['qwen', '--prompt-interactive "$(cat "$GY.request")"'], ['copilot', '--interactive "$(cat "$GY.request")"']] as const) {
+    const other = new FakePane(() => ({ agent: { agent: kind, agent_status: 'working' }, screen: `${({ opencode: 'Ask anything…', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini' } as Record<string, string>)[kind] ?? kind} ready` }));
+    const result = await startAgentSession(`${kind}-1`, kind, 'w1V:pR6', ['--flag'], request, other.run, { directory, ...other.bounds() });
+    assert.ok(other.typed!.endsWith(` ${kind === 'cursor' ? 'agent' : kind} --flag ${expected}`), `${kind}: ${other.typed}`); assert.equal(result.delivery, 'request'); assert.equal(result.files.role, null);
+    assert.ok(!other.calls.some(call => call[0] === 'agent' && call[1] === 'prompt'), `${kind}: nothing is pasted`);
+  }
+  // A runtime with no way to take its request on the command line is refused before anything is typed (GY-184), never pasted into.
+  assert.equal(launchDelivery('aider'), 'paste'); assert.equal(launchDelivery(undefined), 'paste');
+  const refused = new FakePane(() => ({ agent: { agent: 'aider', agent_status: 'idle' } }));
+  await assert.rejects(startAgentSession('aider-1', 'aider', 'w1V:pR6', ['--yes-always'], request, refused.run, { directory, ...refused.bounds(), contract: { args: ['--yes-always'] } }), /refuses to launch the aider runtime: it has no way to take the session's first request on its command line/);
+  assert.deepEqual(refused.calls, []);
 
-    // A supervised worker: the same references after `node CLI watch KEY EPOCH -- KIND`; still bounded with the longest runtime path seen in practice.
-    const worker = launchCommand('claude', producerArgs, writeLaunchFiles(directory, 'claude-primary', { role, request }), ['/home/operator/.local/share/mise/installs/cursor-agent/2026.09.18-9a7762b/dist-package/node', '/home/operator/code/project/bin/graphyard.mjs', 'watch', 'GY-121', '1', '--']);
-    assert.ok(Buffer.byteLength(worker) <= launchCommandLimit, `${Buffer.byteLength(worker)} bytes`);
-    assert.match(worker, / watch GY-121 1 -- claude /);
-    assert.equal(positionalOf(expandTypedCommand(worker).words.slice(expandTypedCommand(worker).words.indexOf('--') + 2)), request);
-    // A line that would exceed the bound — long writable roots beside a long stem — moves the
-    // runtime's words into STEM.launch and the typed line sources it: still bounded, same words.
-    const deep = join(directory, 'a'.repeat(100), 'b'.repeat(100), 'c'.repeat(100));
-    const long = writeLaunchFiles(deep, 'produce-a', { role, request });
-    const sourced = launchCommand('claude', [...producerArgs, '--add-dir', deep], long);
-    assert.ok(Buffer.byteLength(sourced) <= launchCommandLimit, `${Buffer.byteLength(sourced)} bytes`);
-    assert.equal(sourced, `GY=${long.stem}; . "$GY.launch"`);
-    assert.equal(statSync(`${long.stem}.launch`).mode & 0o777, 0o600);
-    // The pane's own shell runs it: a stand-in `claude` prints the words it is started on.
-    const sourcedWords = execFileSync('bash', ['-c', `claude() { printf '%s\\0' "$@"; }; ${sourced}`], { encoding: 'utf8' }).split('\0').slice(0, -1);
-    assert.equal(positionalOf(sourcedWords), request); assert.ok(sourcedWords.includes(deep)); assert.equal(sourcedWords[sourcedWords.indexOf('--append-system-prompt-file') + 1], long.role);
-    // Only a stem too long for even that line is refused before anything is typed, naming its length.
-    assert.throws(() => launchCommand('claude', producerArgs, { stem: join(directory, 'a'.repeat(500), '.graphyard/launch/produce-a'), role: 'x', request: 'y' }), /the launch command line is \d+ bytes, over the 512-byte bound/);
-    // Words are quoted only when the shell needs it; a quote inside is escaped the POSIX way.
-    assert.equal(launchCommand('codex', ['--model', 'o3', '-c', 'writable_roots=["/tmp/a b"]', "it's"], { stem: '/s', role: null, request: null }), `codex --model o3 -c 'writable_roots=["/tmp/a b"]' 'it'\\''s'`);
+  // A supervised worker: the same references after `node CLI watch KEY EPOCH -- KIND`; still bounded with the longest runtime path seen in practice.
+  const worker = launchCommand('claude', producerArgs, writeLaunchFiles(directory, 'claude-primary', { role, request }), ['/home/operator/.local/share/mise/installs/cursor-agent/2026.09.18-9a7762b/dist-package/node', '/home/operator/code/project/bin/graphyard.mjs', 'watch', 'GY-121', '1', '--']);
+  assert.ok(Buffer.byteLength(worker) <= launchCommandLimit, `${Buffer.byteLength(worker)} bytes`);
+  assert.match(worker, / watch GY-121 1 -- claude /);
+  assert.equal(positionalOf(expandTypedCommand(worker).words.slice(expandTypedCommand(worker).words.indexOf('--') + 2)), request);
+  // A line that would exceed the bound — long writable roots beside a long stem — moves the
+  // runtime's words into STEM.launch and the typed line sources it: still bounded, same words.
+  const deep = join(directory, 'a'.repeat(100), 'b'.repeat(100), 'c'.repeat(100));
+  const long = writeLaunchFiles(deep, 'produce-a', { role, request });
+  const sourced = launchCommand('claude', [...producerArgs, '--add-dir', deep], long);
+  assert.ok(Buffer.byteLength(sourced) <= launchCommandLimit, `${Buffer.byteLength(sourced)} bytes`);
+  assert.equal(sourced, `GY=${long.stem}; . "$GY.launch"`);
+  assert.equal(statSync(`${long.stem}.launch`).mode & 0o777, 0o600);
+  // The pane's own shell runs it: a stand-in `claude` prints the words it is started on.
+  const sourcedWords = execFileSync('bash', ['-c', `claude() { printf '%s\\0' "$@"; }; ${sourced}`], { encoding: 'utf8' }).split('\0').slice(0, -1);
+  assert.equal(positionalOf(sourcedWords), request); assert.ok(sourcedWords.includes(deep)); assert.equal(sourcedWords[sourcedWords.indexOf('--append-system-prompt-file') + 1], long.role);
+  // Only a stem too long for even that line is refused before anything is typed, naming its length.
+  assert.throws(() => launchCommand('claude', producerArgs, { stem: join(directory, 'a'.repeat(500), '.graphyard/launch/produce-a'), role: 'x', request: 'y' }), /the launch command line is \d+ bytes, over the 512-byte bound/);
+  // Words are quoted only when the shell needs it; a quote inside is escaped the POSIX way.
+  assert.equal(launchCommand('codex', ['--model', 'o3', '-c', 'writable_roots=["/tmp/a b"]', "it's"], { stem: '/s', role: null, request: null }), `codex --model o3 -c 'writable_roots=["/tmp/a b"]' 'it'\\''s'`);
 
-    // The real producer launcher types the same bounded line from the session's own checkout.
-    const { root, cleanup } = await installed();
-    try {
-      const config = await loadMasterConfig(root);
-      const item = requested(), dispatch = item.autoDispatch!.producers[0];
-      const live = new FakePane(readyAtOnce);
-      const launched = await launchProducer(root, item, dispatch, config.producers[0], [], new Date().toISOString(), { run: live.run, start: live.bounds(), probe: registryFixture(config.hostId!, ['claude'], ['producer']).probe });
-      assert.ok(Buffer.byteLength(live.typed!) <= launchCommandLimit, `the producer launch typed ${Buffer.byteLength(live.typed!)} bytes`);
-      const { agentName } = (await readProducerLedger(root)).producers[0];
-      const file = join(launched.checkout, `.graphyard/launch/${agentName}.request`);
-      assert.equal(await readFile(file, 'utf8'), producerPrompt(config, { key: 'GY-121', pr: 121, sha: H, baseSha: B, policyRevision: 1, group: dispatch.group!, proofs: dispatch.proofs!, checkout: launched.checkout }, { principal: 'proof-runner' }), 'the request file inside the session checkout holds the producer\'s exact request');
-      assert.equal(positionalOf(expandTypedCommand(live.typed!).args), await readFile(file, 'utf8'));
-      assert.equal((await readProducerLedger(root)).producers[0].delivery, 'request');
-    } finally { await cleanup(); }
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  // The real producer launcher types the same bounded line from the session's own checkout.
+  const { root } = await installed();
+  const config = await loadMasterConfig(root);
+  const item = requested(), dispatch = item.autoDispatch!.producers[0];
+  const live = new FakePane(readyAtOnce);
+  const launched = await launchProducer(root, item, dispatch, config.producers[0], [], new Date().toISOString(), { run: live.run, start: live.bounds(), probe: registryFixture(config.hostId!, ['claude'], ['producer']).probe });
+  assert.ok(Buffer.byteLength(live.typed!) <= launchCommandLimit, `the producer launch typed ${Buffer.byteLength(live.typed!)} bytes`);
+  const { agentName } = (await readProducerLedger(root)).producers[0];
+  const file = join(launched.checkout, `.graphyard/launch/${agentName}.request`);
+  assert.equal(await readFile(file, 'utf8'), producerPrompt(config, { key: 'GY-121', pr: 121, sha: H, baseSha: B, policyRevision: 1, group: dispatch.group!, proofs: dispatch.proofs!, checkout: launched.checkout }, { principal: 'proof-runner' }), 'the request file inside the session checkout holds the producer\'s exact request');
+  assert.equal(positionalOf(expandTypedCommand(live.typed!).args), await readFile(file, 'utf8'));
+  assert.equal((await readProducerLedger(root)).producers[0].delivery, 'request');
 });
 
 // GY-2145: under a long temporary directory a worker's launch line exceeds the bound and sources
 // STEM.launch, so tests that judge the runtime line read it through typedRuntime, not the typed line.
 test('unit:typed-runtime-reads-a-sourced-launch — a worker launch under a long checkout path sources its runtime words from STEM.launch, and typedRuntime reads the same runtime line a short path types', async () => {
   const directory = await temporaryDirectory('launch-long');
-  try {
-    const args = (checkout: string) => ['--permission-mode', 'bypassPermissions', '--setting-sources', 'user', '--settings', join(checkout, '.graphyard/harness/worker-claude-worker.json')];
-    const shape = / -- claude --permission-mode bypassPermissions --setting-sources user --settings \S+ --append-system-prompt-file "\$GY\.role" "\$\(cat "\$GY\.request"\)"$/;
-    const prefix = (cli: string) => ['node', cli, 'watch', 'GY-69', '4', '--'];
-    // The short line names only fixed short paths, so it stays under the bound whatever TMPDIR is; it writes no file.
-    const short = launchCommand('claude', args('/w'), { stem: '/w/.graphyard/launch/engineering-claude-1', role: '/w/r', request: '/w/q' }, prefix('/g.mjs'));
-    assert.match(short, shape); assert.equal(typedRuntime(short), short.replace(/^GY=\S+; /, ''));
-    const checkout = join(directory, 'x'.repeat(200), 'assigned');
-    const long = launchCommand('claude', args(checkout), writeLaunchFiles(checkout, 'engineering-claude-1', { role: 'r', request: 'Implement GY-69' }), prefix(launcher));
-    assert.match(long, /; \. "\$GY\.launch"$/, 'the long line sources its runtime words');
-    assert.doesNotMatch(long, shape);
-    assert.match(typedRuntime(long), shape, 'the sourced runtime line has the same shape the short line types');
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  const args = (checkout: string) => ['--permission-mode', 'bypassPermissions', '--setting-sources', 'user', '--settings', join(checkout, '.graphyard/harness/worker-claude-worker.json')];
+  const shape = / -- claude --permission-mode bypassPermissions --setting-sources user --settings \S+ --append-system-prompt-file "\$GY\.role" "\$\(cat "\$GY\.request"\)"$/;
+  const prefix = (cli: string) => ['node', cli, 'watch', 'GY-69', '4', '--'];
+  // The short line names only fixed short paths, so it stays under the bound whatever TMPDIR is; it writes no file.
+  const short = launchCommand('claude', args('/w'), { stem: '/w/.graphyard/launch/engineering-claude-1', role: '/w/r', request: '/w/q' }, prefix('/g.mjs'));
+  assert.match(short, shape); assert.equal(typedRuntime(short), short.replace(/^GY=\S+; /, ''));
+  const checkout = join(directory, 'x'.repeat(200), 'assigned');
+  const long = launchCommand('claude', args(checkout), writeLaunchFiles(checkout, 'engineering-claude-1', { role: 'r', request: 'Implement GY-69' }), prefix(launcher));
+  assert.match(long, /; \. "\$GY\.launch"$/, 'the long line sources its runtime words');
+  assert.doesNotMatch(long, shape);
+  assert.match(typedRuntime(long), shape, 'the sourced runtime line has the same shape the short line types');
 });
 
 test('unit:start-bound-reads-the-pane — before a start is declared failed the launcher reads the pane: a runtime starting at the bound is given until the ceiling and reported started at 45 s, one that never starts is refused with the pane\'s last line', async () => {
   const directory = await temporaryDirectory('launch-start');
-  try {
-    assert.equal(agentStartTimeoutMs, 60_000); assert.equal(agentStartCeilingMs, 120_000);
-    // Ready at 45 s: the process exists under the pane from 2 s (Herdr reports the kind, state unknown) with nothing of it drawn yet, interactive at 45 s.
-    const slow = new FakePane(elapsed => elapsed < 2_000 ? { screen: `${echoLine}\n` } : elapsed < 45_000 ? { agent: { agent: 'claude', agent_status: 'unknown' }, screen: `${echoLine}\n` } : readyAtOnce());
-    const started = await startAgentSession('produce-a', 'claude', 'w1V:pR6', producerArgs, 'Produce evidence', slow.run, { directory, ...slow.bounds() });
-    assert.ok(started.started.waitedMs >= 45_000 && started.started.waitedMs < 46_000, `reported started after ${started.started.waitedMs} ms`);
-    assert.equal(started.started.extended, 'the claude runtime process exists under the pane, Herdr reports it unknown at 30 s; waiting up to 120 s', 'the launch says why it waited past the bound');
-    assert.equal(started.started.detail, 'Herdr reports the claude runtime idle'); assert.equal(slow.renamed, 'produce-a');
-    // The case the producers died in: Claude Code is on screen, its spinner over the request it is
-    // already working on, while Herdr reports the pane's runtime `unknown` — a live session, adopted
-    // at once rather than closed at the bound.
-    const spinning = new FakePane(() => ({ agent: { agent: 'claude', agent_status: 'unknown' }, screen: `${echoLine}\n\n❯ Produce trusted evidence for GY-121\n\n∙ Crunching… (esc to interrupt)\n` }));
-    const adopted = await startAgentSession('produce-a', 'claude', 'w1V:pR6', producerArgs, 'Produce trusted evidence for GY-121', spinning.run, { directory, ...spinning.bounds() });
-    assert.equal(adopted.started.detail, 'the claude runtime is on screen while Herdr reports it unknown'); assert.equal(adopted.started.waitedMs, 0); assert.equal(spinning.renamed, 'produce-a');
-    // A runtime still to be prompted is ready only when Herdr reports it idle: its screen alone keeps it starting.
-    const pasteKind = new FakePane(elapsed => ({ agent: { agent: 'muse', agent_status: elapsed < 40_000 ? 'unknown' : 'idle' }, screen: 'muse ready\n' }));
-    assert.match((await awaitRuntimeStart('w1V:pR6', 'muse', 'muse', pasteKind.run, { ...pasteKind.bounds(), readyStates: ['idle', 'done'] })).extended!, /^the muse runtime process exists under the pane, Herdr reports it unknown at 30 s/);
-    // The banner alone, before Herdr classifies the pane, is a runtime starting too.
-    const banner = new FakePane(elapsed => elapsed < 40_000 ? { screen: ' ▐▛███▛█   Claude Code v2.1.278\n▝▜██████▀  Fable 5.1 · Claude Max\n' } : readyAtOnce());
-    assert.match((await awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', banner.run, banner.bounds())).extended!, /^the claude banner is on screen at 30 s/);
-    // A runtime at work on its request has started: no wait past the first sighting. One blocked
-    // before it is ready sits at a dialog no launcher answers, and is refused at once naming the
-    // dialog: Claude Code's folder-trust menu is a workspace-trust prompt by its options (GY-1561).
-    for (const status of ['working', 'done', 'idle']) {
-      const quick = new FakePane(() => ({ ...readyAtOnce(), agent: { agent: 'claude', agent_status: status } }));
-      assert.equal((await awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', quick.run, quick.bounds())).waitedMs, 0, status);
-    }
-    const dialog = new FakePane(() => ({ agent: { agent: 'claude', agent_status: 'blocked' }, screen: ' ❯ No, exit\n   Yes, I trust this folder\n' }));
-    const blocked = await caught(awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', dialog.run, dialog.bounds()), SessionStartError);
-    assert.equal(blocked.startCase, 'awaiting consent'); assert.match(blocked.message, /^the claude runtime stopped at a workspace-trust prompt in pane w1V:pR6 .*"❯ No, exit \/ Yes, I trust this folder"$/); assert.equal(blocked.waitedMs, 0);
-    const unknown = new FakePane(() => ({ agent: { agent: 'claude', agent_status: 'blocked' }, screen: ' Continue?\n ❯ 1. Yes\n   2. No\n' }));
-    const named = await caught(awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', unknown.run, unknown.bounds()), SessionStartError);
-    assert.equal(named.startCase, 'blocked'); assert.equal(named.message, 'the claude runtime is blocked before it is ready in pane w1V:pR6 (Herdr reports it blocked on a dialog the launcher does not recognise: "Continue? / ❯ 1. Yes / 2. No"); the pane last showed: "2. No"'); assert.equal(named.waitedMs, 0);
+  assert.equal(agentStartTimeoutMs, 60_000); assert.equal(agentStartCeilingMs, 120_000);
+  // Ready at 45 s: the process exists under the pane from 2 s (Herdr reports the kind, state unknown) with nothing of it drawn yet, interactive at 45 s.
+  const slow = new FakePane(elapsed => elapsed < 2_000 ? { screen: `${echoLine}\n` } : elapsed < 45_000 ? { agent: { agent: 'claude', agent_status: 'unknown' }, screen: `${echoLine}\n` } : readyAtOnce());
+  const started = await startAgentSession('produce-a', 'claude', 'w1V:pR6', producerArgs, 'Produce evidence', slow.run, { directory, ...slow.bounds() });
+  assert.ok(started.started.waitedMs >= 45_000 && started.started.waitedMs < 46_000, `reported started after ${started.started.waitedMs} ms`);
+  assert.equal(started.started.extended, 'the claude runtime process exists under the pane, Herdr reports it unknown at 30 s; waiting up to 120 s', 'the launch says why it waited past the bound');
+  assert.equal(started.started.detail, 'Herdr reports the claude runtime idle'); assert.equal(slow.renamed, 'produce-a');
+  // The case the producers died in: Claude Code is on screen, its spinner over the request it is
+  // already working on, while Herdr reports the pane's runtime `unknown` — a live session, adopted
+  // at once rather than closed at the bound.
+  const spinning = new FakePane(() => ({ agent: { agent: 'claude', agent_status: 'unknown' }, screen: `${echoLine}\n\n❯ Produce trusted evidence for GY-121\n\n∙ Crunching… (esc to interrupt)\n` }));
+  const adopted = await startAgentSession('produce-a', 'claude', 'w1V:pR6', producerArgs, 'Produce trusted evidence for GY-121', spinning.run, { directory, ...spinning.bounds() });
+  assert.equal(adopted.started.detail, 'the claude runtime is on screen while Herdr reports it unknown'); assert.equal(adopted.started.waitedMs, 0); assert.equal(spinning.renamed, 'produce-a');
+  // A runtime still to be prompted is ready only when Herdr reports it idle: its screen alone keeps it starting.
+  const pasteKind = new FakePane(elapsed => ({ agent: { agent: 'muse', agent_status: elapsed < 40_000 ? 'unknown' : 'idle' }, screen: 'muse ready\n' }));
+  assert.match((await awaitRuntimeStart('w1V:pR6', 'muse', 'muse', pasteKind.run, { ...pasteKind.bounds(), readyStates: ['idle', 'done'] })).extended!, /^the muse runtime process exists under the pane, Herdr reports it unknown at 30 s/);
+  // The banner alone, before Herdr classifies the pane, is a runtime starting too.
+  const banner = new FakePane(elapsed => elapsed < 40_000 ? { screen: ' ▐▛███▛█   Claude Code v2.1.278\n▝▜██████▀  Fable 5.1 · Claude Max\n' } : readyAtOnce());
+  assert.match((await awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', banner.run, banner.bounds())).extended!, /^the claude banner is on screen at 30 s/);
+  // A runtime at work on its request has started: no wait past the first sighting. One blocked
+  // before it is ready sits at a dialog no launcher answers, and is refused at once naming the
+  // dialog: Claude Code's folder-trust menu is a workspace-trust prompt by its options (GY-1561).
+  for (const status of ['working', 'done', 'idle']) {
+    const quick = new FakePane(() => ({ ...readyAtOnce(), agent: { agent: 'claude', agent_status: status } }));
+    assert.equal((await awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', quick.run, quick.bounds())).waitedMs, 0, status);
+  }
+  const dialog = new FakePane(() => ({ agent: { agent: 'claude', agent_status: 'blocked' }, screen: ' ❯ No, exit\n   Yes, I trust this folder\n' }));
+  const blocked = await caught(awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', dialog.run, dialog.bounds()), SessionStartError);
+  assert.equal(blocked.startCase, 'awaiting consent'); assert.match(blocked.message, /^the claude runtime stopped at a workspace-trust prompt in pane w1V:pR6 .*"❯ No, exit \/ Yes, I trust this folder"$/); assert.equal(blocked.waitedMs, 0);
+  const unknown = new FakePane(() => ({ agent: { agent: 'claude', agent_status: 'blocked' }, screen: ' Continue?\n ❯ 1. Yes\n   2. No\n' }));
+  const named = await caught(awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', unknown.run, unknown.bounds()), SessionStartError);
+  assert.equal(named.startCase, 'blocked'); assert.equal(named.message, 'the claude runtime is blocked before it is ready in pane w1V:pR6 (Herdr reports it blocked on a dialog the launcher does not recognise: "Continue? / ❯ 1. Yes / 2. No"); the pane last showed: "2. No"'); assert.equal(named.waitedMs, 0);
 
-    // Never starts: the command is still echoing at 30 s. The refusal names the case and the pane's last line, not Herdr's agent_not_found.
-    const echoing = new FakePane(() => ({ screen: `Last login: Mon Sep 22 05:27:00 2026\n${echoLine}\n` }));
-    const refusal = await caught(startAgentSession('produce-a', 'claude', 'w1V:pR6', producerArgs, 'Produce evidence', echoing.run, { directory, ...echoing.bounds() }), SessionStartError);
-    assert.equal(refusal.startCase, 'never started'); assert.equal(refusal.pane, 'w1V:pR6'); assert.equal(refusal.screen, echoLine);
-    assert.equal(refusal.message, `the claude runtime never started within 30 s in pane w1V:pR6 (command still echoing); the pane last showed: "${echoLine}"`);
-    assert.equal(refusal.message.includes('not found'), false);
-    assert.ok(echoing.now - clock >= 30_000 && echoing.now - clock < 31_000, `refused at ${echoing.now - clock} ms, not later`);
-    assert.equal(echoing.renamed, null, 'a refused start takes no name');
-    // The runtime's own error is the last line; the line is bounded.
-    const missing = new FakePane(() => ({ screen: `${echoLine}\nzsh: command not found: claude\n\nvish@host ~/code/project ❯ \n` }));
-    await assert.rejects(awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', missing.run, missing.bounds()), { message: 'the claude runtime never started within 30 s in pane w1V:pR6 (no runtime under the pane); the pane last showed: "vish@host ~/code/project ❯"' });
-    assert.equal(paneLastLine(`x\n${'y'.repeat(300)}\n\n`).length, 201); assert.equal(paneLastLine(null), '');
-    const stranger = new FakePane(() => ({ agent: { agent: 'codex', agent_status: 'idle' }, screen: 'OpenAI Codex\n' }));
-    await assert.rejects(awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', stranger.run, stranger.bounds()), /never started within 30 s in pane w1V:pR6 \(the pane holds codex, not claude\)/);
-    // Starting at the bound but never ready: refused at the ceiling as still starting, with the last line.
-    const stuck = new FakePane(() => ({ agent: { agent: 'claude', agent_status: 'unknown' }, screen: `${echoLine}\n` }));
-    const ceiling = await caught(awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', stuck.run, stuck.bounds()), SessionStartError);
-    assert.equal(ceiling.startCase, 'still starting'); assert.equal(ceiling.message, `the claude runtime was still starting after 120 s in pane w1V:pR6 (the claude runtime process exists under the pane, Herdr reports it unknown); the pane last showed: "${echoLine}"`);
-    assert.ok(stuck.now - clock >= 120_000 && stuck.now - clock < 121_000);
-    // A shorter bound for a caller that asks for one; the ceiling never falls below it.
-    const brief = new FakePane(() => ({ screen: '' }));
-    await assert.rejects(awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', brief.run, { ...brief.bounds(), timeoutMs: 5_000, ceilingMs: 1_000 }), /never started within 5 s in pane w1V:pR6 \(no runtime under the pane\); the pane showed nothing/);
-    assert.ok(brief.now - clock >= 5_000 && brief.now - clock < 6_000);
-    assert.ok(echoing.calls.some(call => call[0] === 'pane' && call[1] === 'read' && call[2] === 'w1V:pR6' && call.includes('recent-unwrapped')), 'the pane is read, unwrapped');
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  // Never starts: the command is still echoing at 30 s. The refusal names the case and the pane's last line, not Herdr's agent_not_found.
+  const echoing = new FakePane(() => ({ screen: `Last login: Mon Sep 22 05:27:00 2026\n${echoLine}\n` }));
+  const refusal = await caught(startAgentSession('produce-a', 'claude', 'w1V:pR6', producerArgs, 'Produce evidence', echoing.run, { directory, ...echoing.bounds() }), SessionStartError);
+  assert.equal(refusal.startCase, 'never started'); assert.equal(refusal.pane, 'w1V:pR6'); assert.equal(refusal.screen, echoLine);
+  assert.equal(refusal.message, `the claude runtime never started within 30 s in pane w1V:pR6 (command still echoing); the pane last showed: "${echoLine}"`);
+  assert.equal(refusal.message.includes('not found'), false);
+  assert.ok(echoing.now - clock >= 30_000 && echoing.now - clock < 31_000, `refused at ${echoing.now - clock} ms, not later`);
+  assert.equal(echoing.renamed, null, 'a refused start takes no name');
+  // The runtime's own error is the last line; the line is bounded.
+  const missing = new FakePane(() => ({ screen: `${echoLine}\nzsh: command not found: claude\n\nvish@host ~/code/project ❯ \n` }));
+  await assert.rejects(awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', missing.run, missing.bounds()), { message: 'the claude runtime never started within 30 s in pane w1V:pR6 (no runtime under the pane); the pane last showed: "vish@host ~/code/project ❯"' });
+  assert.equal(paneLastLine(`x\n${'y'.repeat(300)}\n\n`).length, 201); assert.equal(paneLastLine(null), '');
+  const stranger = new FakePane(() => ({ agent: { agent: 'codex', agent_status: 'idle' }, screen: 'OpenAI Codex\n' }));
+  await assert.rejects(awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', stranger.run, stranger.bounds()), /never started within 30 s in pane w1V:pR6 \(the pane holds codex, not claude\)/);
+  // Starting at the bound but never ready: refused at the ceiling as still starting, with the last line.
+  const stuck = new FakePane(() => ({ agent: { agent: 'claude', agent_status: 'unknown' }, screen: `${echoLine}\n` }));
+  const ceiling = await caught(awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', stuck.run, stuck.bounds()), SessionStartError);
+  assert.equal(ceiling.startCase, 'still starting'); assert.equal(ceiling.message, `the claude runtime was still starting after 120 s in pane w1V:pR6 (the claude runtime process exists under the pane, Herdr reports it unknown); the pane last showed: "${echoLine}"`);
+  assert.ok(stuck.now - clock >= 120_000 && stuck.now - clock < 121_000);
+  // A shorter bound for a caller that asks for one; the ceiling never falls below it.
+  const brief = new FakePane(() => ({ screen: '' }));
+  await assert.rejects(awaitRuntimeStart('w1V:pR6', 'claude', 'GY=/s; claude', brief.run, { ...brief.bounds(), timeoutMs: 5_000, ceilingMs: 1_000 }), /never started within 5 s in pane w1V:pR6 \(no runtime under the pane\); the pane showed nothing/);
+  assert.ok(brief.now - clock >= 5_000 && brief.now - clock < 6_000);
+  assert.ok(echoing.calls.some(call => call[0] === 'pane' && call[1] === 'read' && call[2] === 'w1V:pR6' && call.includes('recent-unwrapped')), 'the pane is read, unwrapped');
 });
 
 test('integration:launch-refusal-names-the-screen — a producer launch refused at start is recorded by the dispatcher with the pane\'s last non-empty line, not the CLI\'s JSON error', async () => {
-  const { root, cleanup } = await installed();
-  try {
-    const config = await loadMasterConfig(root);
-    const item = requested();
-    const pane = new FakePane(() => ({ screen: `Last login: Mon Sep 22 05:27:00 2026\n${echoLine}\n` }));
-    const closed: string[] = [], fleet = registryFixture(config.hostId!, ['claude'], ['producer']);
-    const run = (command: string, args: string[]) => { if (args[0] === 'pane' && args[1] === 'close') closed.push(args[2]); return pane.run(command, args); };
-    const effects: DispatchEffects = {
-      snapshot: async () => ({ work: [item], now: new Date().toISOString() }), agents: () => [], credentials: async () => ({ 'claude-producer': { available: true, reason: null } }),
-      reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: (await readProducerLedger(root)).producers }),
-      launchReview: async () => { throw new Error('no reviewer in this test'); },
-      launchProducer: (work, request, profile, agents, observedAt) => launchProducer(root, work, request, profile, agents, observedAt, { run, start: pane.bounds(), probe: fleet.probe }),
-      persist: async () => {},
-    };
-    const cursor = emptyDispatchCursor(config);
-    const tick = await runDispatchTick(config, cursor, effects, () => pane.now);
-    const refused = tick.refused.filter(entry => entry.kind === 'producer');
-    assert.ok(refused.length >= 1, 'the producer launch was refused');
-    for (const failure of refused) {
-      // The launch failure records that its pane was closed (GY-413); the stored reason is bounded.
-      assert.equal(failure.reason, bounded(`the claude runtime never started within 30 s in pane w1V:pR6 (no runtime under the pane); the pane last showed: "${echoLine}"; its Herdr pane w1V:pR6 was closed`, dispatchFailureReasonLimit));
-      assert.equal(failure.reason.includes('not found'), false, 'Herdr\'s agent_not_found never reaches the record');
-      assert.deepEqual(cursor.failures[failure.requestId].reason, failure.reason, 'the dispatcher\'s failure record carries the same reason');
-    }
-    assert.ok(closed.includes('w1V:pR6'), 'the tab of a refused start is closed');
-    assert.equal((await readProducerLedger(root)).producers.length, 0, 'no session was recorded');
-  } finally { await cleanup(); }
+  const { root } = await installed();
+  const config = await loadMasterConfig(root);
+  const item = requested();
+  const pane = new FakePane(() => ({ screen: `Last login: Mon Sep 22 05:27:00 2026\n${echoLine}\n` }));
+  const closed: string[] = [], fleet = registryFixture(config.hostId!, ['claude'], ['producer']);
+  const run = (command: string, args: string[]) => { if (args[0] === 'pane' && args[1] === 'close') closed.push(args[2]); return pane.run(command, args); };
+  const effects: DispatchEffects = {
+    snapshot: async () => ({ work: [item], now: new Date().toISOString() }), agents: () => [], credentials: async () => ({ 'claude-producer': { available: true, reason: null } }),
+    reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: (await readProducerLedger(root)).producers }),
+    launchReview: async () => { throw new Error('no reviewer in this test'); },
+    launchProducer: (work, request, profile, agents, observedAt) => launchProducer(root, work, request, profile, agents, observedAt, { run, start: pane.bounds(), probe: fleet.probe }),
+    persist: async () => {},
+  };
+  const cursor = emptyDispatchCursor(config);
+  const tick = await runDispatchTick(config, cursor, effects, () => pane.now);
+  const refused = tick.refused.filter(entry => entry.kind === 'producer');
+  assert.ok(refused.length >= 1, 'the producer launch was refused');
+  for (const failure of refused) {
+    // The launch failure records that its pane was closed (GY-413); the stored reason is bounded.
+    assert.equal(failure.reason, bounded(`the claude runtime never started within 30 s in pane w1V:pR6 (no runtime under the pane); the pane last showed: "${echoLine}"; its Herdr pane w1V:pR6 was closed`, dispatchFailureReasonLimit));
+    assert.equal(failure.reason.includes('not found'), false, 'Herdr\'s agent_not_found never reaches the record');
+    assert.deepEqual(cursor.failures[failure.requestId].reason, failure.reason, 'the dispatcher\'s failure record carries the same reason');
+  }
+  assert.ok(closed.includes('w1V:pR6'), 'the tab of a refused start is closed');
+  assert.equal((await readProducerLedger(root)).producers.length, 0, 'no session was recorded');
 });
 
 // From Cursor CLI 2026.09.23, `cursor` is only the IDE's launcher and `cursor-agent` run
@@ -336,18 +326,16 @@ test('unit:cursor-launch-uses-agent — a cursor profile launches, logs in and s
   assert.equal(launch.environment.XDG_CONFIG_HOME, '/home/operator/.graphyard/environments/cursor-a', 'the account home is the XDG config home the sign-in is read from');
   assert.deepEqual(launch.args, ['--force', '--trust', '--model', 'gpt-5.4']);
   const directory = await temporaryDirectory('cursor-launch');
-  try {
-    const files = writeLaunchFiles(directory, 'graphyard-cursor-1', { request: 'Implement GY-976' });
-    assert.equal(launchCommand('cursor', launch.args, files), `GY=${files.stem}; agent --force --trust --model gpt-5.4 "$(cat "$GY.request")"`);
+  const files = writeLaunchFiles(directory, 'graphyard-cursor-1', { request: 'Implement GY-976' });
+  assert.equal(launchCommand('cursor', launch.args, files), `GY=${files.stem}; agent --force --trust --model gpt-5.4 "$(cat "$GY.request")"`);
 
-    // A registry Cursor account: the registry contract's home variable and model flag, unchanged.
-    const contract = proposedRuntimes.find(runtime => runtime.name === 'cursor')!.launch;
-    assert.equal(contract.homeVariable, 'CURSOR_CONFIG_DIR');
-    assert.equal(contract.modelFlag, '--model');
-    assert.equal(contract.login, 'CURSOR_CONFIG_DIR={home} XDG_CONFIG_HOME={home} agent login');
-    const args = registryLaunchArgs({ fleet: { contract, policy: null, modelId: 'claude-sonnet-5' } } as unknown as FleetLaunchAccount);
-    assert.equal(launchCommand('cursor', args, files), `GY=${files.stem}; agent --model claude-sonnet-5 "$(cat "$GY.request")"`);
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  // A registry Cursor account: the registry contract's home variable and model flag, unchanged.
+  const contract = proposedRuntimes.find(runtime => runtime.name === 'cursor')!.launch;
+  assert.equal(contract.homeVariable, 'CURSOR_CONFIG_DIR');
+  assert.equal(contract.modelFlag, '--model');
+  assert.equal(contract.login, 'CURSOR_CONFIG_DIR={home} XDG_CONFIG_HOME={home} agent login');
+  const args = registryLaunchArgs({ fleet: { contract, policy: null, modelId: 'claude-sonnet-5' } } as unknown as FleetLaunchAccount);
+  assert.equal(launchCommand('cursor', args, files), `GY=${files.stem}; agent --model claude-sonnet-5 "$(cat "$GY.request")"`);
 
   // Detection, the connect card's login and its smoke prompt all run `agent` too.
   assert.equal(knownRuntimes.find(runtime => runtime.kind === 'cursor')!.program, 'agent');
@@ -399,19 +387,17 @@ test('unit:runtime-exit-at-start-fails-fast — a runtime that exits back to the
 
   // Through the launcher itself: the failed start is logged at once, naming the case.
   const directory = await temporaryDirectory('cursor-exit');
-  try {
-    const launched = exitedPane('', 4100), lines: string[] = [];
-    let typed = '';
-    const run = (bin: string, args: string[]) => {
-      if (args[0] === 'pane' && args[1] === 'run') { typed = args[3]; return '{}'; }
-      if (args[0] === 'pane' && args[1] === 'read') return exitedScreen.replace(cursorCommand, typed);
-      return launched.run(bin, args);
-    };
-    await assert.rejects(startAgentSession('graphyard-cursor-1', 'cursor', 'w1V:pC1', ['--force', '--trust'], 'Implement GY-976', run, { directory, confinement: false, ...launched.bounds, log: line => lines.push(line) }),
-      (caught: unknown) => caught instanceof SessionStartError && caught.startCase === 'exited' && caught.waitedMs === 0);
-    assert.match(typed, /; agent --force --trust /);
-    assert.deepEqual(lines, ['mainworks: graphyard-cursor-1 (cursor) in pane w1V:pC1: start failed after 0.0 s (exited; bound 60 s)']);
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  const launched = exitedPane('', 4100), lines: string[] = [];
+  let typed = '';
+  const run = (bin: string, args: string[]) => {
+    if (args[0] === 'pane' && args[1] === 'run') { typed = args[3]; return '{}'; }
+    if (args[0] === 'pane' && args[1] === 'read') return exitedScreen.replace(cursorCommand, typed);
+    return launched.run(bin, args);
+  };
+  await assert.rejects(startAgentSession('graphyard-cursor-1', 'cursor', 'w1V:pC1', ['--force', '--trust'], 'Implement GY-976', run, { directory, confinement: false, ...launched.bounds, log: line => lines.push(line) }),
+    (caught: unknown) => caught instanceof SessionStartError && caught.startCase === 'exited' && caught.waitedMs === 0);
+  assert.match(typed, /; agent --force --trust /);
+  assert.deepEqual(lines, ['mainworks: graphyard-cursor-1 (cursor) in pane w1V:pC1: start failed after 0.0 s (exited; bound 60 s)']);
 
   // A runtime still running in the foreground, printing below its command, is not an exit, nor is
   // a pane whose process information Herdr cannot give: both are left to the start bound as before
@@ -429,14 +415,12 @@ test('unit:runtime-exit-at-start-fails-fast — a runtime that exits back to the
 // one, and its adapter's program; Claude Code's adapter names the session id it will resume.
 test('unit:launch-delivery — each runtime launches with its request, role file and program from its adapter', async () => {
   const directory = await temporaryDirectory('adapter-delivery');
-  try {
-    const files = writeLaunchFiles(directory, 'session', { role: 'Role', request: 'Implement GY-1' });
-    for (const adapter of runtimeAdapters().filter(entry => entry.recipe)) {
-      assert.equal(launchDelivery(adapter.kind), 'request', `${adapter.kind} takes its request on its command line`);
-      const command = launchCommand(adapter.kind, [], files);
-      assert.ok(command.includes(`${launchProgram(adapter.kind)} `), `${adapter.kind} starts its adapter program`);
-      assert.ok(command.endsWith(adapter.request!('"$(cat "$GY.request")"')), `${adapter.kind} places the request by its adapter contract: ${command}`);
-      assert.equal(command.includes('--append-system-prompt-file "$GY.role"'), !!adapter.role, `${adapter.kind} loads the role file only where its adapter names how`);
-    }
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  const files = writeLaunchFiles(directory, 'session', { role: 'Role', request: 'Implement GY-1' });
+  for (const adapter of runtimeAdapters().filter(entry => entry.recipe)) {
+    assert.equal(launchDelivery(adapter.kind), 'request', `${adapter.kind} takes its request on its command line`);
+    const command = launchCommand(adapter.kind, [], files);
+    assert.ok(command.includes(`${launchProgram(adapter.kind)} `), `${adapter.kind} starts its adapter program`);
+    assert.ok(command.endsWith(adapter.request!('"$(cat "$GY.request")"')), `${adapter.kind} places the request by its adapter contract: ${command}`);
+    assert.equal(command.includes('--append-system-prompt-file "$GY.role"'), !!adapter.role, `${adapter.kind} loads the role file only where its adapter names how`);
+  }
 });

@@ -4,7 +4,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { shellQuote } from '../src/install/transport.js';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from '../src/store.js';
@@ -183,7 +183,6 @@ switch (args.slice(0, 2).join(' ')) {
   } finally {
     await (running as Awaited<ReturnType<typeof controlPlane>> | null)?.stop().catch(() => {});
     ports.release();
-    await rm(scratch, { recursive: true, force: true });
   }
 }
 

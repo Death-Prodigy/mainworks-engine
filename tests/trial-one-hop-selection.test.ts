@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,24 +34,22 @@ const project: Record<string, string> = {
 
 test('integration:trial-one-hop-selection — an item trial selects the direct importer and static rules, not the transitive importer; the release check is unchanged; master status shows the median share of all tests before and after', async () => {
   const { root, head: base } = await gitRepo({ label: 'one-hop-selection', files: { 'package.json': '{}', ...project } });
-  try {
-    await write(root, { 'src/core.ts': changedCore });
-    git(root, 'commit', '-qam', 'change');
-    const changed = ['src/core.ts'], tests = listTestFiles(root), map = dependencyMap(root, tests);
-    const declarations = changedDeclarations(changed, base, root, 'HEAD');
+  await write(root, { 'src/core.ts': changedCore });
+  git(root, 'commit', '-qam', 'change');
+  const changed = ['src/core.ts'], tests = listTestFiles(root), map = dependencyMap(root, tests);
+  const declarations = changedDeclarations(changed, base, root, 'HEAD');
 
-    const trial = selectAffected(changed, map, tests, declarations, changedExports(changed, base, root, 'HEAD'));
-    assert.ok(trial.files.includes('tests/direct.test.ts'), `the direct importer runs: ${trial.files}`);
-    assert.ok(!trial.files.includes('tests/transitive.test.ts'), `the transitive importer is left to the release check: ${trial.files}`);
-    assert.ok(!trial.files.includes('tests/other.test.ts'));
-    for (const rule of staticRuleTests) assert.ok(trial.files.includes(rule), `${rule} always runs`);
-    assert.deepEqual(selectionCounts(trial.reason.split('\n')[0]!), { selected: 7, reachable: 8, oneHop: true }, trial.reason);
+  const trial = selectAffected(changed, map, tests, declarations, changedExports(changed, base, root, 'HEAD'));
+  assert.ok(trial.files.includes('tests/direct.test.ts'), `the direct importer runs: ${trial.files}`);
+  assert.ok(!trial.files.includes('tests/transitive.test.ts'), `the transitive importer is left to the release check: ${trial.files}`);
+  assert.ok(!trial.files.includes('tests/other.test.ts'));
+  for (const rule of staticRuleTests) assert.ok(trial.files.includes(rule), `${rule} always runs`);
+  assert.deepEqual(selectionCounts(trial.reason.split('\n')[0]!), { selected: 7, reachable: 8, oneHop: true }, trial.reason);
 
-    // The release check (no importer narrowing) still selects the transitive importer, with or without a base.
-    for (const gate of [selectAffected(changed, map, tests, declarations), selectAffected(changed, map, tests)]) {
-      assert.ok(gate.files.includes('tests/transitive.test.ts') && gate.files.includes('tests/direct.test.ts'), gate.files.join(', '));
-    }
-  } finally { await rm(root, { recursive: true, force: true }); }
+  // The release check (no importer narrowing) still selects the transitive importer, with or without a base.
+  for (const gate of [selectAffected(changed, map, tests, declarations), selectAffected(changed, map, tests)]) {
+    assert.ok(gate.files.includes('tests/transitive.test.ts') && gate.files.includes('tests/direct.test.ts'), gate.files.join(', '));
+  }
 
   // AC-2: the median share of all test files, over trials before the change and after it.
   const install = await temporaryDirectory('one-hop-status');

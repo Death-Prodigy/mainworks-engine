@@ -2,7 +2,7 @@ import { pendingHeadless } from './helpers/pending-review.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFile, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
 import { liveReviewRequest } from '../src/model/dispatch.js';
@@ -61,7 +61,7 @@ async function reviewerRoot() {
   const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'wE' }, coordinatorStatus as typeof fetch);
   await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
-  return { root, credentialDirectory, config: await loadMasterConfig(root), cleanup: async () => { await rm(root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); } };
+  return { root, credentialDirectory, config: await loadMasterConfig(root) };
 }
 
 /** The dispatch loop with the real review ledger and a launcher that only records what it was asked for. */
@@ -79,78 +79,74 @@ function dispatchEffects(items: () => Work[], ledger: () => any[], log: string[]
 }
 
 test('integration:dismissed-review-relaunches — a dismissed approval is recorded unanswered with its cause, and the next head is reviewed afresh without an operator', async () => {
-  const { root, config, cleanup } = await reviewerRoot();
-  try {
-    const { run, registerLaunch } = stubs(() => []);
-    // The candidate is observed, the control plane requests its review, and the reviewer session launches.
-    const item = work({}, new Date().toISOString());
-    reconcileAutoDispatch(item, [item], new Date());
-    const first = item.autoDispatch!.review!;
-    const launched = await launchReview(root, item, 'claude-reviewer', [], new Date().toISOString(), { run, registerLaunch, requestId: first.id, probe: reviewerProbe(config.hostId) });
-    assert.equal(launched.requestId, first.id);
-    // The reviewer approves that head; the worker pushes a new one, and GitHub dismisses the approval with it.
-    const moved = work({ candidate: { sha: H2, baseSha: B, pr: 84, branch: 'graphyard/gy-84-1', author: 'implementer' }, observation: observationFixture({ sha: H2, baseSha: B, pr: 84, branch: 'graphyard/gy-84-1' }), autoDispatch: item.autoDispatch }, new Date().toISOString());
-    const dismissal = { state: 'DISMISSED', reviewer, reviewId: 11, submittedAt: iso(0) };
-    const settled = (await reconcileReviews(root, config, { run, observe: () => dismissal, work: [moved] })).reviews[0];
-    // Unanswered, not completed: a dismissed approval is not an approval, so the session answered nothing.
-    assert.equal(settled.state, 'failed');
-    assert.equal(settled.verdict!.state, 'DISMISSED');
-    assert.match(settled.resolution!, /the approval of a1ffffffffff was dismissed and head changed from a1ffffffffff to a2ffffffffff/);
-    const unsettled = sessionRetry([settled], first.id, Date.parse(settled.closedAt!) + sessionRetryBaseMs);
-    assert.deepEqual([unsettled.settled, unsettled.launch, unsettled.attempts], [false, true, 1], 'the request is unanswered, to be launched afresh as its next attempt');
-    // The control plane cancels the request for the replaced head and requests the new one.
-    reconcileAutoDispatch(moved, [moved], new Date());
-    const second = moved.autoDispatch!.review!;
-    assert.equal(second.sha, H2); assert.notEqual(second.id, first.id);
-    assert.equal(moved.autoDispatch!.history.at(-1)!.state, 'cancelled');
-    // One tick launches the further attempt for the new head; nobody asked it to.
-    const log: string[] = [];
-    const ledger = (await readReviewLedger(root)).reviews;
-    const tick = await runDispatchTick(config, emptyDispatchCursor(config), dispatchEffects(() => [moved], () => ledger, log, () => new Date().toISOString()), Date.now);
-    assert.deepEqual(log, ['review:GY-84:a2ff:claude-reviewer']);
-    assert.deepEqual(tick.launched.map(entry => [entry.kind, entry.sha, entry.requestId]), [['review', H2, second.id]]);
-    assert.deepEqual(tick.waiting, []); assert.deepEqual(tick.refused, []);
-  } finally { await cleanup(); }
+  const { root, config } = await reviewerRoot();
+  const { run, registerLaunch } = stubs(() => []);
+  // The candidate is observed, the control plane requests its review, and the reviewer session launches.
+  const item = work({}, new Date().toISOString());
+  reconcileAutoDispatch(item, [item], new Date());
+  const first = item.autoDispatch!.review!;
+  const launched = await launchReview(root, item, 'claude-reviewer', [], new Date().toISOString(), { run, registerLaunch, requestId: first.id, probe: reviewerProbe(config.hostId) });
+  assert.equal(launched.requestId, first.id);
+  // The reviewer approves that head; the worker pushes a new one, and GitHub dismisses the approval with it.
+  const moved = work({ candidate: { sha: H2, baseSha: B, pr: 84, branch: 'graphyard/gy-84-1', author: 'implementer' }, observation: observationFixture({ sha: H2, baseSha: B, pr: 84, branch: 'graphyard/gy-84-1' }), autoDispatch: item.autoDispatch }, new Date().toISOString());
+  const dismissal = { state: 'DISMISSED', reviewer, reviewId: 11, submittedAt: iso(0) };
+  const settled = (await reconcileReviews(root, config, { run, observe: () => dismissal, work: [moved] })).reviews[0];
+  // Unanswered, not completed: a dismissed approval is not an approval, so the session answered nothing.
+  assert.equal(settled.state, 'failed');
+  assert.equal(settled.verdict!.state, 'DISMISSED');
+  assert.match(settled.resolution!, /the approval of a1ffffffffff was dismissed and head changed from a1ffffffffff to a2ffffffffff/);
+  const unsettled = sessionRetry([settled], first.id, Date.parse(settled.closedAt!) + sessionRetryBaseMs);
+  assert.deepEqual([unsettled.settled, unsettled.launch, unsettled.attempts], [false, true, 1], 'the request is unanswered, to be launched afresh as its next attempt');
+  // The control plane cancels the request for the replaced head and requests the new one.
+  reconcileAutoDispatch(moved, [moved], new Date());
+  const second = moved.autoDispatch!.review!;
+  assert.equal(second.sha, H2); assert.notEqual(second.id, first.id);
+  assert.equal(moved.autoDispatch!.history.at(-1)!.state, 'cancelled');
+  // One tick launches the further attempt for the new head; nobody asked it to.
+  const log: string[] = [];
+  const ledger = (await readReviewLedger(root)).reviews;
+  const tick = await runDispatchTick(config, emptyDispatchCursor(config), dispatchEffects(() => [moved], () => ledger, log, () => new Date().toISOString()), Date.now);
+  assert.deepEqual(log, ['review:GY-84:a2ff:claude-reviewer']);
+  assert.deepEqual(tick.launched.map(entry => [entry.kind, entry.sha, entry.requestId]), [['review', H2, second.id]]);
+  assert.deepEqual(tick.waiting, []); assert.deepEqual(tick.refused, []);
 });
 
 test('integration:master-review-forces-attempt — master review launches the open request\'s next attempt for a session that settled unanswered, keeping the first in the ledger', async () => {
-  const { root, config, cleanup } = await reviewerRoot();
-  try {
-    const { run, registerLaunch } = stubs(() => []);
-    const at = new Date().toISOString();
-    const item = work({}, at);
-    reconcileAutoDispatch(item, [item], new Date());
-    const request = item.autoDispatch!.review!;
-    // Every automatic attempt is spent: the request stands, and nothing will launch for it again.
-    for (let attempt = 1; attempt <= sessionRetryLimit; attempt++) {
-      await launchReview(root, item, 'claude-reviewer', [], new Date().toISOString(), { run, registerLaunch, requestId: request.id, probe: reviewerProbe(config.hostId) });
-      await reconcileReviews(root, config, { run, observe: () => ({ state: 'DISMISSED', reviewer, reviewId: 10 + attempt, submittedAt: iso(attempt * 1000) }), work: [item], now: () => new Date(clock + attempt * 1000) });
-    }
-    const spent = (await readReviewLedger(root)).reviews;
-    assert.equal(spent.length, sessionRetryLimit);
-    assert.ok(spent.every(record => record.state === 'failed'));
-    assert.ok(sessionRetry(spent, request.id, clock + 3_600_000).exhausted, 'no automatic attempt is left');
-    const log: string[] = [];
-    const held = await runDispatchTick(config, emptyDispatchCursor(config), dispatchEffects(() => [item], () => spent, log, () => new Date().toISOString()), () => clock + 3_600_000);
-    assert.deepEqual(log, []); assert.match(held.waiting[0].reason, /no further automatic attempt|master review GY-84/);
-    // `master review GY-84 claude-reviewer` answers that same request as its next attempt, rather
-    // than recording a session the control plane's request knows nothing about.
-    assert.equal(liveReviewRequest(item)!.id, request.id);
-    const forced = await reviewCommand(root, ['GY-84', 'claude-reviewer'], { work: [item], now: new Date().toISOString() }, [], { headless: pendingHeadless, run, registerLaunch, probe: reviewerProbe(config.hostId) });
-    assert.equal(forced.requestId, request.id);
-    const ledger = (await readReviewLedger(root)).reviews;
-    assert.equal(ledger.length, sessionRetryLimit + 1, 'every earlier session is retained in the ledger');
-    assert.deepEqual([ledger.at(-1)!.state, ledger.at(-1)!.attempt, ledger.at(-1)!.sha], ['pending', sessionRetryLimit + 1, H]);
-    assert.ok(ledger.slice(0, sessionRetryLimit).every(record => record.state === 'failed' && /was dismissed/.test(record.resolution ?? '')));
-    assert.equal(sessionRetry(ledger, request.id, clock + 3_600_000).settled, true, 'the forced attempt is the request\'s live session; the loop launches nothing beside it');
-    // A head with no open request records none, which is the launch-refused recovery path unchanged.
-    assert.equal(liveReviewRequest(work({ autoDispatch: { review: { ...request, sha: H2 }, producers: [], history: [] } })), null);
-    assert.equal(liveReviewRequest(work({ autoDispatch: { review: { ...request, state: 'satisfied' }, producers: [], history: [] } })), null);
-    assert.equal(liveReviewRequest(work()), null);
-    // `master review` is exactly this command, on the snapshot it reads, and it refuses the same way it always did.
-    const cli = await readFile(new URL('../src/cli/master/fleet.ts', import.meta.url), 'utf8');
-    assert.match(cli, /if \(id === 'review'\) \{\n\s+const snapshot = await masterApi\('work-snapshot'\);\n\s+return print\(await reviewCommand\(root, args, snapshot, sessionAgents\(headlessInventory\(\)\)\)\);/);
-    await assert.rejects(reviewCommand(root, [], { work: [item], now: new Date().toISOString() }, []), /Use master review GY-N/);
-    await assert.rejects(reviewCommand(root, ['GY-9999'], { work: [item], now: new Date().toISOString() }, []), /Unknown work item GY-9999/);
-  } finally { await cleanup(); }
+  const { root, config } = await reviewerRoot();
+  const { run, registerLaunch } = stubs(() => []);
+  const at = new Date().toISOString();
+  const item = work({}, at);
+  reconcileAutoDispatch(item, [item], new Date());
+  const request = item.autoDispatch!.review!;
+  // Every automatic attempt is spent: the request stands, and nothing will launch for it again.
+  for (let attempt = 1; attempt <= sessionRetryLimit; attempt++) {
+    await launchReview(root, item, 'claude-reviewer', [], new Date().toISOString(), { run, registerLaunch, requestId: request.id, probe: reviewerProbe(config.hostId) });
+    await reconcileReviews(root, config, { run, observe: () => ({ state: 'DISMISSED', reviewer, reviewId: 10 + attempt, submittedAt: iso(attempt * 1000) }), work: [item], now: () => new Date(clock + attempt * 1000) });
+  }
+  const spent = (await readReviewLedger(root)).reviews;
+  assert.equal(spent.length, sessionRetryLimit);
+  assert.ok(spent.every(record => record.state === 'failed'));
+  assert.ok(sessionRetry(spent, request.id, clock + 3_600_000).exhausted, 'no automatic attempt is left');
+  const log: string[] = [];
+  const held = await runDispatchTick(config, emptyDispatchCursor(config), dispatchEffects(() => [item], () => spent, log, () => new Date().toISOString()), () => clock + 3_600_000);
+  assert.deepEqual(log, []); assert.match(held.waiting[0].reason, /no further automatic attempt|master review GY-84/);
+  // `master review GY-84 claude-reviewer` answers that same request as its next attempt, rather
+  // than recording a session the control plane's request knows nothing about.
+  assert.equal(liveReviewRequest(item)!.id, request.id);
+  const forced = await reviewCommand(root, ['GY-84', 'claude-reviewer'], { work: [item], now: new Date().toISOString() }, [], { headless: pendingHeadless, run, registerLaunch, probe: reviewerProbe(config.hostId) });
+  assert.equal(forced.requestId, request.id);
+  const ledger = (await readReviewLedger(root)).reviews;
+  assert.equal(ledger.length, sessionRetryLimit + 1, 'every earlier session is retained in the ledger');
+  assert.deepEqual([ledger.at(-1)!.state, ledger.at(-1)!.attempt, ledger.at(-1)!.sha], ['pending', sessionRetryLimit + 1, H]);
+  assert.ok(ledger.slice(0, sessionRetryLimit).every(record => record.state === 'failed' && /was dismissed/.test(record.resolution ?? '')));
+  assert.equal(sessionRetry(ledger, request.id, clock + 3_600_000).settled, true, 'the forced attempt is the request\'s live session; the loop launches nothing beside it');
+  // A head with no open request records none, which is the launch-refused recovery path unchanged.
+  assert.equal(liveReviewRequest(work({ autoDispatch: { review: { ...request, sha: H2 }, producers: [], history: [] } })), null);
+  assert.equal(liveReviewRequest(work({ autoDispatch: { review: { ...request, state: 'satisfied' }, producers: [], history: [] } })), null);
+  assert.equal(liveReviewRequest(work()), null);
+  // `master review` is exactly this command, on the snapshot it reads, and it refuses the same way it always did.
+  const cli = await readFile(new URL('../src/cli/master/fleet.ts', import.meta.url), 'utf8');
+  assert.match(cli, /if \(id === 'review'\) \{\n\s+const snapshot = await masterApi\('work-snapshot'\);\n\s+return print\(await reviewCommand\(root, args, snapshot, sessionAgents\(headlessInventory\(\)\)\)\);/);
+  await assert.rejects(reviewCommand(root, [], { work: [item], now: new Date().toISOString() }, []), /Use master review GY-N/);
+  await assert.rejects(reviewCommand(root, ['GY-9999'], { work: [item], now: new Date().toISOString() }, []), /Unknown work item GY-9999/);
 });

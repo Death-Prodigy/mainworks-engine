@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { withDatabase } from './helpers/postgres.js';
@@ -190,6 +190,5 @@ writeFileSync(join(home, '.credentials.json'), ${JSON.stringify(v2Body)}, { mode
     await closeLoginHome?.();
     await closePlane?.();
     await store.close();
-    await rm(dir, { recursive: true, force: true });
   }
 });

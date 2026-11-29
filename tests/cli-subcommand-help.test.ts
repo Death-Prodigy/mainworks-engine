@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commands } from '../src/cli/index.js';
@@ -37,4 +37,4 @@ test("unit:tests/cli-subcommand-help.test.ts — login --help and open -h print 
     const open = await exec(process.execPath, [launcher, 'open', '-h'], { cwd, env });
     assert.equal(open.stdout, `${helpOf('open')}\n`, 'open -h prints open\'s help');
     assert.deepEqual(requests, [], 'a help flag reaches no control plane, so no sign-in link is minted');
-  } finally { await close(); await rm(cwd, { recursive: true, force: true }); } });
+  } finally { await close(); } });

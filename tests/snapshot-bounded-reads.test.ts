@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
-import { rm, writeFile, readFile } from 'node:fs/promises';
+import { writeFile, readFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -100,7 +100,7 @@ test('unit:cli-reads-bounded-snapshot — CLI commands read bounded snapshot or 
       assert.equal(outcome.code, 1, `sync reports the conflict and exits non-zero\n${outcome.output}`);
       assert.deepEqual(control.state.violations, [], `the sync attribution read is not a full work-snapshot read\n${outcome.output}`);
       assert.deepEqual(control.state.reads.filter(read => read.path === 'work-snapshot').map(read => read.coordination), [true], `the sync attribution read is the coordination view\n${outcome.output}`);
-    } finally { await close(); await rm(cwd, { recursive: true, force: true }); }
+    } finally { await close(); }
 
     // The source carries the one workspace read.
     const workspaceSource = await readFile(new URL('../src/cli/workspace.ts', import.meta.url), 'utf8');
