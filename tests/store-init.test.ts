@@ -1,5 +1,6 @@
-import { before, test } from 'node:test';
+import { before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { databaseUrl } from './helpers/postgres.js';
 import { advisoryLocks, Store } from '../src/store.js';
@@ -12,16 +13,25 @@ const urls = new Map<string, string>();
 const url = (database: string) => urls.get(database)!;
 
 before(async () => {
-  for (const name of ['fresh', 'migrated', 'changed', 'pending', 'tables', 'deadline', 'statements', 'watchdog', 'work', 'deadlock', 'retired']) urls.set(name, await databaseUrl('store-init' + '-' + name));
-});
-
-test('unit:store-init initialises a fresh schema with an empty work list', async () => {
-  const store = new Store(url('fresh'));
+  // Migrate one template database once, then clone it for the 9 pre-migrated cases over one admin
+  // connection instead of running 10 redundant full schema migrations and 11 separate connections.
+  const templateUrl = await databaseUrl('store-init-template');
+  const template = new Store(templateUrl);
+  try { await template.init(); } finally { await template.close(); }
+  const templateName = new URL(templateUrl).pathname.slice(1);
+  const adminUrl = new URL(templateUrl); adminUrl.pathname = '/postgres';
+  const admin = new pg.Client({ connectionString: adminUrl.href });
+  await admin.connect();
   try {
-    await store.init();
-    assert.equal(await store.schema(), schemaVersion);
-    assert.deepEqual(await store.list(), []);
-  } finally { await store.close(); }
+    const create = async (label: string, from?: string) => {
+      const name = `store_init_${label}_${randomUUID().replaceAll('-', '')}`;
+      await admin.query(`CREATE DATABASE "${name}"${from ? ` TEMPLATE "${from}"` : ''}`);
+      const next = new URL(templateUrl); next.pathname = `/${name}`;
+      urls.set(label, next.href);
+    };
+    for (const name of ['fresh', 'work']) await create(name);
+    for (const name of ['migrated', 'changed', 'pending', 'tables', 'deadline', 'statements', 'watchdog', 'deadlock', 'retired']) await create(name, templateName);
+  } finally { await admin.end(); }
 });
 
 /** A second connection standing in for the live replica, holding its locks until released. */
@@ -43,9 +53,17 @@ async function timed<T>(run: () => Promise<T>) {
   return { ...result, ms: Date.now() - started };
 }
 
+describe('store-init', { concurrency: true }, () => {
+test('unit:store-init initialises a fresh schema with an empty work list', async () => {
+  const store = new Store(url('fresh'));
+  try {
+    await store.init();
+    assert.equal(await store.schema(), schemaVersion);
+    assert.deepEqual(await store.list(), []);
+  } finally { await store.close(); }
+});
+
 test('integration:init-does-not-wait-on-live-replica an already-migrated release starts while the live replica holds the coordination lock and a work_items transaction', async () => {
-  const deployed = new Store(url('migrated'));
-  await deployed.init();
   const release = await liveReplica('migrated', holdCoordination);
   const next = new Store(url('migrated'));
   try {
@@ -57,13 +75,12 @@ test('integration:init-does-not-wait-on-live-replica an already-migrated release
     const patient = await timed(() => next.init({ lockTimeoutMs: 600_000 }));
     assert.equal(patient.error, null);
     assert.ok(patient.ms < 3000, `init took ${patient.ms} ms`);
-  } finally { await release(); await next.close(); await deployed.close(); }
+  } finally { await release(); await next.close(); }
 });
 
 test('integration:init-does-not-wait-on-live-replica a release whose migration differs from the recorded one still migrates', async () => {
   const store = new Store(url('changed'));
   try {
-    await store.init();
     // A release that changed the DDL without bumping the generation: the recorded digest differs.
     await store.pool.query("COMMENT ON TABLE graphyard_schema IS 'migration sha256:older'");
     await store.pool.query('ALTER TABLE jobs DROP COLUMN generation');
@@ -76,7 +93,6 @@ test('integration:init-does-not-wait-on-live-replica a release whose migration d
 
 test('integration:migration-lock-bounded a release that must migrate fails within its lock timeout naming the migration lock and the generation it tried to reach', async () => {
   const deployed = new Store(url('pending'));
-  await deployed.init();
   // Nothing records this release's migration yet, and another release is migrating: it holds the
   // migration lock (GY-203: a migration no longer takes the coordination lock, so the live
   // replica's coordination work does not hold it up).
@@ -99,7 +115,6 @@ test('integration:migration-lock-bounded a release that must migrate fails withi
 
 test('integration:migration-lock-bounded a migration blocked on a table lock names the table it waited on', async () => {
   const deployed = new Store(url('tables'));
-  await deployed.init();
   await deployed.pool.query('COMMENT ON TABLE graphyard_schema IS NULL');
   // No coordination lock: a long read on jobs, whose migration alters the table.
   const release = await liveReplica('tables', async db => { await db.query('SELECT count(*) FROM jobs'); });
@@ -114,7 +129,6 @@ test('integration:migration-lock-bounded a migration blocked on a table lock nam
 
 test('integration:migration-lock-bounded lock waits share one deadline: a lock released just before its timeout does not restart the budget for the next', async () => {
   const deployed = new Store(url('deadline'));
-  await deployed.init();
   await deployed.pool.query('COMMENT ON TABLE graphyard_schema IS NULL');
   // Another migrating release holds the migration lock for most of the budget, while a session
   // keeps a read open on jobs that outlasts it: a per-lock budget would wait on each in turn.
@@ -133,7 +147,6 @@ test('integration:migration-lock-bounded lock waits share one deadline: a lock r
 
 test('integration:migration-lock-bounded lock waits inside one table\'s DDL share the deadline: the next statement\'s wait does not start a fresh lock_timeout', async () => {
   const deployed = new Store(url('statements'));
-  await deployed.init();
   await deployed.pool.query('COMMENT ON TABLE graphyard_schema IS NULL');
   await deployed.pool.query('COMMENT ON TABLE work_index IS NULL');
   // The index DDL alters work_index, then locks work_items to rebuild the projection.
@@ -152,7 +165,6 @@ test('integration:migration-lock-bounded lock waits inside one table\'s DDL shar
 
 test('integration:migration-lock-bounded a migration whose watchdog loses its connection fails at the deadline instead of waiting without one', async () => {
   const deployed = new Store(url('watchdog'));
-  await deployed.init();
   await deployed.pool.query('COMMENT ON TABLE graphyard_schema IS NULL');
   await deployed.pool.query('COMMENT ON TABLE work_index IS NULL');
   // As above, lock_timeout alone lets the second statement's wait outlast the deadline; this
@@ -220,7 +232,6 @@ test('integration:migration-deadlock-retried a live writer queued behind the mig
   // read events queued its insert behind it; the migration then asked for events exclusively (its
   // append-only trigger) and Postgres refused it as a deadlock. Every deploy under live traffic failed.
   const deployed = new Store(url('deadlock'));
-  await deployed.init();
   await deployed.pool.query('DROP INDEX events_work_whole');
   await deployed.pool.query('COMMENT ON TABLE graphyard_schema IS NULL');
   const definition = (await deployed.pool.query("SELECT pg_get_functiondef('graphyard_event_work'::regproc) AS sql")).rows[0].sql;
@@ -248,7 +259,6 @@ test('integration:migration-deadlock-retried a live writer queued behind the mig
 test('unit:store-init — a previous-generation database retires unused job and index fields and tables while preserving board rows and jobs', async () => {
   const store = new Store(url('retired'));
   try {
-    await store.init();
     // Reconstitute the previous generation's retired objects, with rows to migrate.
     await store.pool.query(`
       ALTER TABLE jobs ADD COLUMN refreshed_until timestamptz, ADD COLUMN held_on text,
@@ -284,4 +294,5 @@ test('unit:store-init — a previous-generation database retires unused job and 
     await store.init();
     assert.equal((await store.coordinationSnapshot()).work[0].key, 'GY-1');
   } finally { await store.close(); }
+});
 });
