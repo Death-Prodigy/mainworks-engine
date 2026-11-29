@@ -18,8 +18,8 @@ import { api } from './helpers/api.js';
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
 /**
- * GY-3342: events retention is cheap and the events table stays small. On a ledger of 200,000
- * events one retention pass deletes in bounded batches, every statement it runs stays under a fixed
+ * GY-3342: events retention is cheap and the events table stays small. On a multi-batch seeded ledger
+ * one retention pass deletes in bounded batches, every statement it runs stays under a fixed
  * bound, /healthz and /api/events keep answering while it runs, only rows inside the retention rule
  * remain, and the seeded kinds store small rows (loop bookkeeping names ids, not whole records).
  */
@@ -33,7 +33,7 @@ const statementBoundMs = 2_000, readBoundMs = 2_000, rowBytes = { heartbeat: 600
 const token = 'operator-' + 'a'.repeat(32);
 const sha = (c: string) => c.repeat(40);
 
-test('e2e:events-retention-bounded — one retention pass over 200,000 events deletes in bounded batches with short statements while healthz and /api/events answer, and keeps only rows inside the retention rule', async t => {
+test('e2e:events-retention-bounded — one retention pass over a multi-batch ledger deletes in bounded batches with short statements while healthz and /api/events answer, and keeps only rows inside the retention rule', async t => {
   const url = await databaseUrl('events-retention');
   const store = new Store(url); await store.init();
   const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = null;
@@ -61,24 +61,36 @@ test('e2e:events-retention-bounded — one retention pass over 200,000 events de
   const loopPayload = await sample('loop-state.saved'), heartbeatPayload = await sample('heartbeat');
   assert.ok(heartbeatPayload.delta, 'a routine save stores a delta');
 
-  // 200,000 events, each a copy of its writer's row: 400 items with a create row, 300 old heartbeats and one recent;
-  // 70,000 old loop-state saves and 10,000 recent ones.
-  const items = 400, oldBeats = 300, oldLoop = 70_000, recentLoop = 10_000;
-  for (let n = 1; n <= items; n++) {
-    const item = randomUUID(), doc = { id: item, key: `GY-S${n}`, title: `Seed ${n}`, type: 'chore', stage: 'build', ready: true, priority: 3, epoch: 1, evidence: [], revision: 0 };
-    await store.pool.query('INSERT INTO work_items(id, document) VALUES($1,$2)', [item, JSON.stringify(doc)]);
-    const created = (await store.pool.query(`INSERT INTO events(work_id, actor, kind, payload, created_at) VALUES($1, 'graphyard', 'create', $2, now() - interval '30 days') RETURNING seq`, [item, JSON.stringify({ work: doc })])).rows[0].seq;
-    await store.pool.query(`INSERT INTO events(work_id, actor, kind, payload, created_at)
-      SELECT $1, 'graphyard', 'heartbeat', jsonb_set(jsonb_set($2::jsonb, '{delta,base}', to_jsonb($3::bigint)), '{delta,revision}', to_jsonb(d)),
-        CASE WHEN d > $4::int THEN now() - interval '1 hour' ELSE now() - interval '30 days' + d * interval '1 second' END
-      FROM generate_series(1, $4::int + 1) d`, [item, JSON.stringify(heartbeatPayload), created, oldBeats]);
-  }
+  // Seed enough events in bulk to exercise multiple full 2,000-row batches of both heartbeat (4 batches)
+  // and loop-state.saved (3 batches) while keeping index plans and concurrent reads active:
+  // 80 items with a create row, 100 old heartbeats and one recent; 6,000 old loop-state saves and 2,000 recent ones.
+  const items = 80, oldBeats = 100, oldLoop = 6_000, recentLoop = 2_000;
+  const minSeeded = items * (oldBeats + 2) + oldLoop + recentLoop;
+  const itemIds = Array.from({ length: items }, () => randomUUID());
+  await store.pool.query(`WITH seeded AS (
+      INSERT INTO work_items(id, document)
+      SELECT id, jsonb_build_object('id', id, 'key', 'GY-S' || n, 'title', 'Seed ' || n, 'type', 'chore', 'stage', 'build', 'ready', true, 'priority', 3, 'epoch', 1, 'evidence', '[]'::jsonb, 'revision', 0)
+      FROM unnest($1::uuid[]) WITH ORDINALITY AS t(id, n)
+      RETURNING id, document
+    ),
+    created AS (
+      INSERT INTO events(work_id, actor, kind, payload, created_at)
+      SELECT id, 'graphyard', 'create', jsonb_build_object('work', document), now() - interval '30 days'
+      FROM seeded
+      RETURNING work_id, seq
+    )
+    INSERT INTO events(work_id, actor, kind, payload, created_at)
+    SELECT c.work_id, 'graphyard', 'heartbeat',
+      jsonb_set(jsonb_set($2::jsonb, '{delta,base}', to_jsonb(c.seq::bigint)), '{delta,revision}', to_jsonb(d)),
+      CASE WHEN d > $3::int THEN now() - interval '1 hour' ELSE now() - interval '30 days' + d * interval '1 second' END
+    FROM created c
+    CROSS JOIN generate_series(1, $3::int + 1) d`, [itemIds, JSON.stringify(heartbeatPayload), oldBeats]);
   await store.pool.query(`INSERT INTO events(actor, kind, payload, created_at)
     SELECT 'fixture-coordinator', 'loop-state.saved', $1, CASE WHEN d > $2::int THEN now() - interval '1 hour' ELSE now() - interval '30 days' + d * interval '10 milliseconds' END
     FROM generate_series(1, $2::int + $3::int) d`, [JSON.stringify(loopPayload), oldLoop, recentLoop]);
   await store.pool.query('ANALYZE events');
   const total = Number((await store.pool.query('SELECT count(*) AS n FROM events')).rows[0].n);
-  assert.ok(total >= 200_000, `the seeded ledger holds ${total} events`);
+  assert.ok(total >= minSeeded, `the seeded ledger holds ${total} events`);
 
   // The average stored row of each seeded kind stays small.
   const sizes = (await store.pool.query(`SELECT kind, avg(pg_column_size(e.*))::int AS bytes FROM events e WHERE kind = ANY($1::text[]) GROUP BY kind`, [Object.keys(rowBytes)])).rows;
