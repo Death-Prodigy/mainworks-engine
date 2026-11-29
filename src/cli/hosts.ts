@@ -13,6 +13,9 @@ export const hostCommands = defineCommands([{
     '                                Warns when your own account logs into it unattended on port 22',
     '  host share HOST PUBLIC-KEY    Let another install\'s ssh-ed25519 key use this prepared host, no root needed;',
     '  host unshare HOST PUBLIC-KEY  then run host add there. Unshare removes that key',
+    '  host join --url URL [--token-file FILE]',
+    '                                Discover build machines from a trusted Lead machine and add this machine\'s key',
+    '                                with no sudo',
     '  host prepare                  Print the one-time sudo script, for a host with no SSH login',
     '  host sessions USER@HOST N     Let the host run N agent sessions at once (0: test shards only).',
     '                                Builders start there first; each login is handed over per session',
@@ -29,7 +32,7 @@ export const hostCommands = defineCommands([{
   ],
   readsConnection: () => false,
   async run(context) {
-    const [{ addHost, hostBench, hostPrepareScript, localPublicKey, probeHost, readHosts, removeHost, sessionHelperProblem, setHostSessions, shareHost, sessionCooldown }, { runRemoteSession }, { createLoginHomeClient, defaultLoginHomeDirs, defaultLoginHomeTokenFile, ensureLoginHomeTokenFile, injectMemoryHomeIntoBwrap, loginHomeUnitContent, startLoginHomeServer, withBorrowedLogin }] = await Promise.all([
+    const [{ addHost, hostBench, hostPrepareScript, localPublicKey, probeHost, readHosts, removeHost, sessionHelperProblem, setHostSessions, shareHost, sessionCooldown, syncClusterHosts }, { runRemoteSession }, { createLoginHomeClient, defaultLoginHomeDirs, defaultLoginHomeTokenFile, ensureLoginHomeTokenFile, injectMemoryHomeIntoBwrap, loginHomeUnitContent, startLoginHomeServer, withBorrowedLogin }] = await Promise.all([
       import('../hosts.js'), import('../remote-session.js'), import('../login-home.js'),
     ]);
     const [target] = context.args;
@@ -124,6 +127,19 @@ export const hostCommands = defineCommands([{
         child.on('error', error => { cleanup(); reject(error); });
         child.on('close', code => { cleanup(); resolve(code ?? 1); });
       }));
+    } else if (context.id === 'join') {
+      const flags = context.args;
+      const val = (flag: string) => { const at = flags.indexOf(flag); return at >= 0 ? flags[at + 1] : undefined; };
+      const url = val('--url') ?? (target && !target.startsWith('--') ? target : undefined);
+      if (!url) throw new Error('Usage: mainworks host join --url URL [--token-file FILE]');
+      const tokenFile = val('--token-file') ?? defaultLoginHomeTokenFile();
+      const token = readFileSync(tokenFile, 'utf8').trim();
+      const result = await syncClusterHosts({ url, token, force: flags.includes('--force') });
+      const added = result.joined.filter(entry => entry.added).map(entry => entry.target);
+      const failed = result.joined.filter(entry => !entry.added);
+      console.log(result.hosts.length
+        ? `Cluster hosts (${result.hosts.length}): ${result.hosts.map(h => h.target).join(', ')}${added.length ? ` (joined ${added.join(', ')})` : ''}${failed.length ? ` (failed: ${failed.map(f => `${f.target}: ${f.error}`).join('; ')})` : ''}.`
+        : 'No build machines listed on that Lead machine.');
     } else if ((context.id === 'share' || context.id === 'unshare') && target && context.args[1]) {
       // HOST may be a recorded target or its host name; an unrecorded name means gy-compute there.
       const host = (await readHosts()).find(entry => entry.target === target || entry.target.replace(/^.*@/, '').replace(/:\d+$/, '') === target)?.target ?? (target.includes('@') ? target : `gy-compute@${target}`);
