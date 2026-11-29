@@ -4,8 +4,8 @@ import type { Work } from '../model.js';
 import { batchLimit } from '../master/merge-writer-settings.js';
 import { evaluate } from '../model-boundary/gates.js';
 import { riskOf } from '../model-boundary/risk-class.js';
-import { mergeLedgerKinds, trialAssertionBound, type MergeLedgerState } from '../model/merge-ledger.js';
-import { proofPassesOnBasePrefix, trialFailurePrefix } from '../model/rework-ground.js';
+import { mergeLedgerKinds, trialAssertionBound, type MergeLedgerState, type MergeRefusalCause } from '../model/merge-ledger.js';
+import { proofPassesOnBasePrefix } from '../model/rework-ground.js';
 import { parseFailedTests } from '../model/base-failure.js';
 import { maskSecrets } from '../redaction.js';
 import { leadingProof } from '../model/flake-ledger.js';
@@ -21,9 +21,9 @@ import { countByRunner, countProofCases, type RunnerCount } from '../proof-runne
 export { countProofCases };
 
 // ---- The queue (model/merge-queue.ts) ------------------------------------------------------------
-import { baseFailurePrefix, gate, keptTrialAheadOfReview, open, trialAheadOfReviewReason } from '../model/merge-queue.js';
+import { gate, keptTrialAheadOfReview, open, trialAheadOfReviewReason } from '../model/merge-queue.js';
 import { setting } from '../setting.js';
-export { baseFailureHoldMs, baseFailurePrefix, isBaseRepair, isGateRepair, isHotfix, mergeQueue, nextToMerge, trialAheadOfReviewPrefix, trialRefusalHeld } from '../model/merge-queue.js';
+export { baseFailureHoldMs, isBaseRepair, isGateRepair, isHotfix, mergeQueue, nextToMerge, trialRefusalHeld } from '../model/merge-queue.js';
 
 /** Whether trial results still belong to this implementation and policy. */
 export function mergeCandidateObsolete(current: Work | undefined, selected: Work = current!): string | null {
@@ -47,19 +47,26 @@ export function mergeOpeningHold(current: Work | undefined, selected: Work = cur
     ?? (!gate(current!, 'build') ? `${current!.key}: build gate no longer passes; obsolete merge stays queued` : null);
 }
 
+export type MergeHold = string | { reason: string; cause: MergeRefusalCause };
+const normalizeHold = (hold: MergeHold): { reason: string; cause: MergeRefusalCause } =>
+  typeof hold === 'string' ? { reason: hold, cause: 'stale' } : hold;
+
 /**
  * Landing (the push to main) still requires the current build and review gates (GY-3164): a review
- * gate that has not passed settles the flight with its marker (`trialAheadOfReviewReason`) — the
- * passing trial is kept for the head and reused once the same head is approved — and any other
- * failed gate keeps the merge queued as before.
+ * gate that has not passed settles the flight with its marker (`trialAheadOfReviewReason`) and
+ * cause `ahead-of-review` — the passing trial is kept for the head and reused once the same head
+ * is approved — and any other failed gate keeps the merge queued as `stale`.
  */
-export function mergeCandidateHold(current: Work | undefined, selected: Work = current!, all: Work[] = current ? [current] : [], now = new Date()): string | null {
+export function mergeCandidateHoldCause(current: Work | undefined, selected: Work = current!, all: Work[] = current ? [current] : [], now = new Date()): { reason: string; cause: 'ahead-of-review' | 'stale' } | null {
   const opening = mergeOpeningHold(current, selected);
-  if (opening) return opening;
+  if (opening) return { reason: opening, cause: 'stale' };
   const gates = evaluate(current!, all, now).gates;
-  if (!gate(current!, 'review') || !gates.find(g => g.name === 'review')?.passed) return trialAheadOfReviewReason(current!.key);
+  if (!gate(current!, 'review') || !gates.find(g => g.name === 'review')?.passed) return { reason: trialAheadOfReviewReason(current!.key), cause: 'ahead-of-review' };
   const acceptance = gates.find(g => g.name === 'acceptance');
-  return acceptance?.passed ? null : trialAheadOfReviewReason(current!.key, acceptance?.reasons);
+  return acceptance?.passed ? null : { reason: trialAheadOfReviewReason(current!.key, acceptance?.reasons), cause: 'ahead-of-review' };
+}
+export function mergeCandidateHold(current: Work | undefined, selected: Work = current!, all: Work[] = current ? [current] : [], now = new Date()): string | null {
+  return mergeCandidateHoldCause(current, selected, all, now)?.reason ?? null;
 }
 
 
@@ -140,7 +147,7 @@ export type MergeRecordEvent =
   | { kind: 'trial'; head: string; baseTip: string; mergeSha: string; outcome: TrialNoVerdictOutcome; phase: TrialPhase; reason: string; phases: TrialPhaseDurations; attempts: TrialNoVerdict[]; durationMs: number }
   | { kind: 'pushed'; mergeSha: string; pushedAt: string }
   | { kind: 'reconciled'; mergeSha: string; observedTip: string }
-  | { kind: 'refused'; head: string; reason: string }
+  | { kind: 'refused'; head: string; reason: string; cause: MergeRefusalCause }
   /** GY-2963: the trial's newest step while it runs — where the merge is, before any verdict exists. */
   | { kind: 'trial-step'; head: string; step: string; at: string; /** GY-3599: sent again as each test shard ends, under the step's own start: what the trial printed so far, and its test counts so far. */ output?: string; tests?: TrialStepReport['tests'] };
 /**
@@ -220,23 +227,23 @@ function withStepDetail(reason: string, logTail: string | undefined): string {
 }
 /** The refusal a failed trial records: the conflicting paths, the secret scan's leaks, the failing build step, the failing test files, or a bound E2E case that is missing or failed a step (AC-3), with the step's failing test names and log tail (GY-3150). */
 export function trialFailureReason(trial: { conflict?: readonly string[]; run?: Pick<TrialRun, 'build' | 'tests' | 'failingCase' | 'timedOut' | 'e2e'> & Partial<Pick<TrialRun, 'logTail'>> & Pick<MergeTrialRun, 'notReproduced'> | null }): string | null {
-  if (trial.conflict?.length) return `${trialFailurePrefix}: the merge conflicts in ${trial.conflict.slice(0, 20).join(', ')}`;
+  if (trial.conflict?.length) return `trial failed: the merge conflicts in ${trial.conflict.slice(0, 20).join(', ')}`;
   const run = trial.run;
-  if (!run) return `${trialFailurePrefix}: the trial reached no verdict`;
+  if (!run) return 'trial failed: the trial reached no verdict';
   // GY-2965: a head whose bound case is absent, or whose case failed a step, is refused naming the proof's case and the path or step.
   const missing = run.e2e?.find(entry => entry.missing);
-  if (missing) return `${trialFailurePrefix}: ${missing.proof} has no case at e2e/cases/${missing.case}.json`;
+  if (missing) return `trial failed: ${missing.proof} has no case at e2e/cases/${missing.case}.json`;
   const failedCase = run.e2e?.find(entry => entry.failingStep);
-  if (failedCase) return withStepDetail(`${trialFailurePrefix}: e2e case ${failedCase.case}: ${failedCase.failingStep}`, run.logTail);
+  if (failedCase) return withStepDetail(`trial failed: e2e case ${failedCase.case}: ${failedCase.failingStep}`, run.logTail);
   // GY-3171: the trial's secret scan fails as the test `secret-scan` before any build runs.
-  if (run.tests.failed[0] === 'secret-scan') return withStepDetail(`${trialFailurePrefix}: secret scan (gitleaks) found leaks`, run.logTail);
-  if (run.build === 'fail') return withStepDetail(`${trialFailurePrefix}: build step npm run build`, run.logTail);
+  if (run.tests.failed[0] === 'secret-scan') return withStepDetail('trial failed: secret scan (gitleaks) found leaks', run.logTail);
+  if (run.build === 'fail') return withStepDetail('trial failed: build step npm run build', run.logTail);
   if (run.tests.failed.length) {
     // GY-2960: a repository check names its failing files; timed-out-only failures say so, else the first case rides after the files.
     const files = run.tests.failed.slice(0, 20).join(', ');
-    if (run.timedOut) return withStepDetail(`${trialFailurePrefix}: tests ${files} timed out`, run.logTail);
-    if (run.failingCase) return withStepDetail(`${trialFailurePrefix}: tests ${files}: ${run.failingCase}`, run.logTail);
-    return withStepDetail(`${trialFailurePrefix}: tests ${files}`, run.logTail);
+    if (run.timedOut) return withStepDetail(`trial failed: tests ${files} timed out`, run.logTail);
+    if (run.failingCase) return withStepDetail(`trial failed: tests ${files}: ${run.failingCase}`, run.logTail);
+    return withStepDetail(`trial failed: tests ${files}`, run.logTail);
   }
   // GY-2984, GY-3167: a feature or bug fix whose proofs already pass on the base proves nothing it changed.
   // GY-3423: said plainly, so nobody reads it as a flaky failure: the proof shows nothing the change does.
@@ -254,7 +261,7 @@ export function requiredProofFailure(work: Pick<Work, 'criteria'>, run: Pick<Mer
     const counts = run.proofs[proof];
     if (counts && counts.executed > 0 && counts.failed === 0) continue;
     const seen = counts ? `the trial ran ${counts.executed} and ${counts.failed} failed${counts.reason ? `: ${counts.reason}` : ''}` : 'the trial counted none of its cases';
-    return `${trialFailurePrefix}: ${criterion.id}: ${proof} needs executed > 0 and failed = 0; ${seen}`;
+    return `trial failed: ${criterion.id}: ${proof} needs executed > 0 and failed = 0; ${seen}`;
   }
   return null;
 }
@@ -380,7 +387,7 @@ export const baseFailureReason = (base: { tip: string; files: readonly string[];
   const detail = [base.crash ? `${crashDetailLead}${base.crash}` : null, base.assertion ? `${assertionDetailLead}${base.assertion}` : null].filter(Boolean).join('; ');
   const budget = detail ? 550 : 900;
   const files = boundedList(base.files, ', ', budget), tests = boundedList(base.tests, '; ', budget);
-  return `${baseFailurePrefix}: tests ${files} fail on the base tip ${base.tip} too${tests ? `: ${tests}` : ''}${detail ? `${baseFailureDetailLead}${detail}` : ''}`;
+  return `base failure: tests ${files} fail on the base tip ${base.tip} too${tests ? `: ${tests}` : ''}${detail ? `${baseFailureDetailLead}${detail}` : ''}`;
 };
 /** The base tip, failing files and test names a `baseFailureReason` names, with the labeled crash and assertion detail when it rides, or null for any other reason. */
 export function parseBaseFailureReason(reason: string): { tip: string; files: string[]; tests: string[]; crash?: string; assertion?: string } | null {
@@ -534,7 +541,7 @@ export const checkProofsOf = (work: Pick<Work, 'criteria'>) => [...new Set(work.
 export function featureCaseFailure(work: Pick<Work, 'type' | 'criteria'>, addedOrModified: readonly string[]): string | null {
   const proofs = e2eProofsOf(work);
   if (work.type !== 'feature' || !proofs.length || proofs.some(proof => addedOrModified.includes(`e2e/cases/${proof.slice(4)}.json`) || addedOrModified.some(path => path.startsWith(`e2e/cases/${proof.slice(4)}.d/`) && path.endsWith('.json')))) return null;
-  return `${trialFailurePrefix}: ${proofs.join(', ')}: a feature's head must add or change one of their cases under e2e/cases/`;
+  return `trial failed: ${proofs.join(', ')}: a feature's head must add or change one of their cases under e2e/cases/`;
 }
 
 /**
@@ -860,7 +867,7 @@ export interface MergePorts {
   /** Whether the base branch's first-parent history holds `sha`, as last fetched. */
   holds(sha: string): Promise<boolean>;
   /** Fresh authoritative candidate/policy/rework/ownership check at landing: the build and review gates as the control plane serves them now. */
-  hold?(item: Work): Promise<string | null>;
+  hold?(item: Work): Promise<MergeHold | null>;
   /**
    * GY-3164: the same fresh check at opening, with the build gate alone — the trial starts beside
    * review. Absent, the landing `hold` is asked at opening too (the stricter, older rule).
@@ -882,8 +889,8 @@ export interface MergePorts {
 export type MergeOutcome =
   /** `untrialled`: landed on a tip that moved after its passing trial, with no second trial. */
   | { outcome: 'merged'; mergeSha: string; baseTip: string; observedTip: string; pushes: number; untrialled?: true }
-  | { outcome: 'refused'; reason: string; trial: MergeTrialRun | null; conflict: string[] }
-  | { outcome: 'requeued'; reason: string; pushes: number }
+  | { outcome: 'refused'; reason: string; cause: MergeRefusalCause; trial: MergeTrialRun | null; conflict: string[] }
+  | { outcome: 'requeued'; reason: string; cause: MergeRefusalCause; pushes: number }
   | { outcome: 'reconciled'; mergeSha: string; observedTip: string };
 
 /**
@@ -939,8 +946,8 @@ export async function mergeOne(ports: MergePorts, item: Work): Promise<MergeOutc
   const openingHold = async () => ports.holdOpening ? ports.holdOpening(item) : held();
   const conflicted = async (conflict: string[]): Promise<MergeOutcome> => {
     const reason = trialFailureReason({ conflict })!;
-    await ports.record(item, { kind: 'refused', head, reason });
-    return { outcome: 'refused', reason, trial: null, conflict };
+    await ports.record(item, { kind: 'refused', head, reason, cause: 'conflict' });
+    return { outcome: 'refused', reason, cause: 'conflict', trial: null, conflict };
   };
   const adopted = ports.adoptedTrial?.(item.key) && state?.state === 'intent' && state.head === head ? state : null;
   // GY-4170: acquire the trial slot before fetching main so a fresh trial always starts on main's tip observed at trial start.
@@ -949,7 +956,10 @@ export async function mergeOne(ports: MergePorts, item: Work): Promise<MergeOutc
   const prepared = await runInSlot(async () => {
     const baseTip = adopted?.baseTip ?? await ports.fetch();
     const opening = await openingHold();
-    if (opening) return { outcome: { outcome: 'requeued' as const, reason: opening, pushes: 0 } };
+    if (opening) {
+      const hold = normalizeHold(opening);
+      return { outcome: { outcome: 'requeued' as const, reason: hold.reason, cause: hold.cause, pushes: 0 } };
+    }
     const merged = await ports.merge(head, baseTip, item);
     if ('conflict' in merged) return { outcome: await conflicted(merged.conflict) };
     // The head itself when it fast-forwards the tip (trial.ts `trialMerge`): the ledger then names the head as the merge commit.
@@ -1001,25 +1011,27 @@ async function land(ports: MergePorts, item: Work, landing: { head: string; base
   const held = async () => ports.hold ? ports.hold(item) : null;
   const conflicted = async (conflict: string[]): Promise<MergeOutcome> => {
     const reason = trialFailureReason({ conflict })!;
-    await ports.record(item, { kind: 'refused', head, reason });
-    return { outcome: 'refused', reason, trial: null, conflict };
+    await ports.record(item, { kind: 'refused', head, reason, cause: 'conflict' });
+    return { outcome: 'refused', reason, cause: 'conflict', trial: null, conflict };
   };
   let pushes = 0;
   for (;;) {
     // A failed trial refuses before any landing hold (GY-3164): the ground it owes is the rework, never
     // displaced by a review that has not passed — only a passing trial settles as kept below.
     if (failure) {
-      await ports.record(item, { kind: 'refused', head, reason: failure });
-      if (baseHeld) return { outcome: 'requeued', reason: failure, pushes };
-      return { outcome: 'refused', reason: failure, trial: run, conflict: [] };
+      const cause: MergeRefusalCause = baseHeld ? 'host-fault' : 'trial-failed';
+      await ports.record(item, { kind: 'refused', head, reason: failure, cause });
+      if (baseHeld) return { outcome: 'requeued', reason: failure, cause, pushes };
+      return { outcome: 'refused', reason: failure, cause, trial: run, conflict: [] };
     }
     // The landing boundary (GY-1927): a hold recorded while the trial ran refuses the push, so nothing
     // lands under it. GY-3164: a review gate that has not passed is that hold — its marker keeps this
     // flight's passing trial for the head, which lands on it once the same head is approved.
-    const hold = await held();
-    if (hold) {
-      await ports.record(item, { kind: 'refused', head, reason: hold });
-      return { outcome: 'requeued', reason: hold, pushes };
+    const rawHold = await held();
+    if (rawHold) {
+      const hold = normalizeHold(rawHold);
+      await ports.record(item, { kind: 'refused', head, reason: hold.reason, cause: hold.cause });
+      return { outcome: 'requeued', reason: hold.reason, cause: hold.cause, pushes };
     }
     pushes += 1;
     if (await ports.push(mergeSha, baseTip) === 'pushed') {
@@ -1032,8 +1044,8 @@ async function land(ports: MergePorts, item: Work, landing: { head: string; base
     const movedTo = await ports.fetch();
     if (movedTo === baseTip) {
       const reason = unmovedTipReason(ports.baseBranch, baseTip);
-      await ports.record(item, { kind: 'refused', head, reason });
-      return { outcome: 'requeued', reason, pushes };
+      await ports.record(item, { kind: 'refused', head, reason, cause: 'stale' });
+      return { outcome: 'requeued', reason, cause: 'stale', pushes };
     }
     // GY-3120, GY-4170: the passing head re-merges onto the moved tip and lands without another trial; only a conflict returns it for rework.
     const remerged = await ports.merge(head, movedTo, item);
@@ -1217,7 +1229,7 @@ export async function reconcileIntents(ports: MergePorts, work: readonly Work[],
     // unblocks and the current head is trialled fresh.
     if (state.state === 'refused' && current !== head) continue;
     if (current !== head) {
-      await ports.record(item, { kind: 'refused', head, reason: supersededIntentReason(state.key, head, current) });
+      await ports.record(item, { kind: 'refused', head, reason: supersededIntentReason(state.key, head, current), cause: 'stale' });
       outcomes.push({ key: state.key, mergeSha, outcome: 'requeued' });
       continue;
     }
@@ -1234,7 +1246,7 @@ export async function reconcileIntents(ports: MergePorts, work: readonly Work[],
       }
       outcomes.push({ key: state.key, mergeSha, outcome: 'reconciled' });
     } else if (state.state !== 'refused') {
-      await ports.record(item, { kind: 'refused', head: state.head!, reason: unpushedIntentReason(mergeSha, ports.baseBranch) });
+      await ports.record(item, { kind: 'refused', head: state.head!, reason: unpushedIntentReason(mergeSha, ports.baseBranch), cause: 'stale' });
       outcomes.push({ key: state.key, mergeSha, outcome: 'requeued' });
     }
   }

@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { demand, type Evidence, type Principal, type Work } from '../model.js';
 import { endImplementationSessions } from '../model/sessions.js';
 import { evaluate } from '../model-boundary/gates.js';
-import { foldMergeLedger, previewVerdictSchema, trialCountsSchema, trialFlakedSchema } from '../model-boundary/merge-ledger.js';
+import { foldMergeLedger, mergeRefusalCauseSchema, previewVerdictSchema, trialCountsSchema, trialFlakedSchema } from '../model-boundary/merge-ledger.js';
 import { readOnlyTrialBlocker, trialOverloadPrefix } from '../model/merge-queue.js';
 import { mergeLedgerKinds, mergeTrialKind, mergeTrialStepKind, trialAssertionBound, type MergeLedgerState } from '../model/merge-ledger.js';
 import { settleDelivered } from '../model-boundary/actions.js';
@@ -18,7 +18,7 @@ import { decisionWork } from '../store/decision-read.js';
 import { checkoutRoot, gitRunnerFor, type GitRunner } from '../merge-writer/local-observation.js';
 import { firstParentHolds, trialAuthor } from '../merge-writer/trial.js';
 import { trialScreenshotBytesMax, trialScreenshotCasesMax } from '../merge-writer/e2e-trial.js';
-import { mergeCandidateObsolete, mergeRecordKinds, orphanRefusal, unpushedIntentReason, type MergeRecordEvent } from '../merge-writer/executor.js';
+import { mergeCandidateObsolete, mergeRecordKinds, orphanRefusal, unpushedIntentReason } from '../merge-writer/executor.js';
 import { keepTrialScreenshots } from './trial-screenshots.js';
 import { trialPhases, type TrialPhase } from '../merge-writer/trial.js';
 import type { Engine } from '../engine.js';
@@ -72,7 +72,7 @@ export const mergeRecordBodySchema = z.discriminatedUnion('kind', [
   ]),
   z.object({ kind: z.literal('pushed'), mergeSha: sha, pushedAt: instant }).strict(),
   z.object({ kind: z.literal('reconciled'), mergeSha: sha, observedTip: sha }).strict(),
-  z.object({ kind: z.literal('refused'), head: sha, reason: z.string().min(1).max(2000) }).strict(),
+  z.object({ kind: z.literal('refused'), head: sha, reason: z.string().min(1).max(2000), cause: mergeRefusalCauseSchema.optional() }).strict(),
   // GY-2963: where the trial is while it runs — a step name and the instant it began, no state. GY-3599: what it printed so far, and its test counts so far.
   z.object({ kind: z.literal('trial-step'), head: sha, step: z.string().min(1).max(100), at: instant, output: z.string().max(4000).optional(), tests: trialCountsSchema.optional() }).strict(),
 ]);
@@ -102,7 +102,7 @@ async function foldItemLedger(db: pg.PoolClient, work: Work, data: MergeRecordBo
   const folded = foldServeReverts(foldMergeLedger(events), events)[work.key];
   if (folded) return folded;
   if (data.kind !== 'refused') return null;
-  return { key: work.key, state: 'refused', head: data.head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason: data.reason }, events: 1 };
+  return { key: work.key, state: 'refused', head: data.head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason: data.reason, ...(data.cause ? { cause: data.cause } : {}) }, events: 1 };
 }
 
 /** What a merge record's receipt is matched on: the item and the step, its instants and duration aside, so a retried post replays and a different step under the same key is refused. */
@@ -219,11 +219,10 @@ export async function recordMergeEvent(services: Services, actor: Principal, id:
       }
     }
     const { kind, ...fields } = data;
-    const event: MergeRecordEvent = data;
     // GY-3267: the kept screenshots' bytes live in their own table and on the item, never in the ledger row.
     const lean = 'screenshots' in fields ? (({ screenshots: _screenshots, ...rest }) => rest)(fields) : fields;
     const payload = kind === 'intent' ? { key: work!.key, ...fields } : kind === 'refused' ? { ...fields, kind: 'merge' } : lean;
-    await db.query('INSERT INTO events(work_id,actor,kind,payload) VALUES($1,$2,$3,$4)', [work!.id, actor.id, mergeRecordKinds[event.kind], JSON.stringify(payload)]);
+    await db.query('INSERT INTO events(work_id,actor,kind,payload) VALUES($1,$2,$3,$4)', [work!.id, actor.id, mergeRecordKinds[kind], JSON.stringify(payload)]);
     work!.mergeLedger = await foldItemLedger(db, work!, data);
     // GY-3229: a trial that could not write a read-only file system is the host's fault: one blocker naming the path, never a rework.
     if (data.kind === 'trial' && data.outcome === 'host-failure' && data.reason.startsWith(readOnlyTrialBlocker) && !work!.blocker) { work!.blocker = data.reason; work!.blockedAt = now.toISOString(); }

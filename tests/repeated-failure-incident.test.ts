@@ -102,7 +102,7 @@ test('unit:repeated-failure-is-one-incident — removes item keys, hashes, temp 
       ] },
     { id: '2', key: 'GY-2', title: 'Two', stage: 'test', stageEnteredAt: ago(10 * minute), updatedAt: ago(6 * minute), lease: null, dependencies: [],
       candidate: { sha: 'abc123def456' },
-      mergeLedger: { state: 'refused', head: 'abc123def456', refusal: { kind: 'merge', reason: 'trial failed: Free usage limit reached\ndetails' }, trialStep: { step: 'tests', at: ago(6 * minute) } } },
+      mergeLedger: { state: 'refused', head: 'abc123def456', refusal: { kind: 'merge', reason: 'trial failed: Free usage limit reached\ndetails', cause: 'trial-failed' }, trialStep: { step: 'tests', at: ago(6 * minute) } } },
     { id: '3', key: 'GY-3', title: 'Three', stage: 'ready', stageEnteredAt: ago(10 * minute), updatedAt: ago(7 * minute), lease: null, dependencies: [],
       sessions: [{ id: 's3', kind: 'review', state: 'finished', endedAt: ago(7 * minute), updatedAt: ago(7 * minute), outcome: 'trial failed: Free usage limit reached' }] },
   ] as unknown as Work[];
@@ -117,15 +117,15 @@ test('unit:repeated-failure-is-one-incident — removes item keys, hashes, temp 
   // Ledger refusals that are not trial failures of the current head are no incident: a trial that passed ahead of review,
   // a requeued intent, a base-moved conflict, a refusal of an older head, and a refusal with neither trial step nor intent
   // (an old refusal must not take the item's fresh updatedAt).
-  const refused = (key: string, reason: string, extra: Record<string, unknown> = {}) => ({ id: key, key, title: key, stage: 'test', stageEnteredAt: ago(5 * minute), updatedAt: ago(0), lease: null, dependencies: [],
-    candidate: { sha: 'feedface0001' }, mergeLedger: { state: 'refused', head: 'feedface0001', refusal: { kind: 'merge', reason }, trialStep: { step: 'tests', at: ago(5 * minute) }, ...extra } });
-  const three = (reason: string, extra?: Record<string, unknown>) => repeatedFailureGroups(['GY-7', 'GY-8', 'GY-9'].map(key => refused(key, reason.replace('KEY', key), extra)) as unknown as Work[], baseNow);
-  assert.deepEqual(three("trial passed ahead of review: KEY's review gate has not passed for this head"), []);
-  assert.deepEqual(three('intent superseded: KEY was never pushed'), []);
-  assert.deepEqual(three('trial failed: the merge conflicts in src/guide.ts'), []);
-  assert.deepEqual(three('trial failed: the proof already passes before the change', { head: 'oldhead00001' }), []);
-  assert.deepEqual(three('trial failed: the proof already passes before the change', { trialStep: undefined }), []);
-  assert.equal(three('trial failed: the proof already passes before the change', { trialStep: undefined, intentAt: ago(9 * minute) }).length, 1);
+  const refused = (key: string, reason: string, cause: string, extra: Record<string, unknown> = {}) => ({ id: key, key, title: key, stage: 'test', stageEnteredAt: ago(5 * minute), updatedAt: ago(0), lease: null, dependencies: [],
+    candidate: { sha: 'feedface0001' }, mergeLedger: { state: 'refused', head: 'feedface0001', refusal: { kind: 'merge', reason, cause }, trialStep: { step: 'tests', at: ago(5 * minute) }, ...extra } });
+  const three = (reason: string, cause: string, extra?: Record<string, unknown>) => repeatedFailureGroups(['GY-7', 'GY-8', 'GY-9'].map(key => refused(key, reason.replace('KEY', key), cause, extra)) as unknown as Work[], baseNow);
+  assert.deepEqual(three("trial passed ahead of review: KEY's review gate has not passed for this head", 'ahead-of-review'), []);
+  assert.deepEqual(three('intent superseded: KEY was never pushed', 'stale'), []);
+  assert.deepEqual(three('trial failed: the merge conflicts in src/guide.ts', 'conflict'), []);
+  assert.deepEqual(three('trial failed: the proof already passes before the change', 'trial-failed', { head: 'oldhead00001' }), []);
+  assert.deepEqual(three('trial failed: the proof already passes before the change', 'trial-failed', { trialStep: undefined }), []);
+  assert.equal(three('trial failed: the proof already passes before the change', 'trial-failed', { trialStep: undefined, intentAt: ago(9 * minute) }).length, 1);
 
   // A fault that differs only by an instant is one fault.
   assert.equal(normaliseFailureLine('the serve command ended (status 1): ERR_MODULE_NOT_FOUND (it ran from 2026-11-04T14:02:11.373Z)'),

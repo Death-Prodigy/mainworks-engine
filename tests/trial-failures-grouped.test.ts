@@ -4,7 +4,6 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { flowNumbers } from '../src/flow-numbers.js';
-import { baseFailurePrefix } from '../src/model/merge-queue.js';
 import { flowItems } from '../src/server/flow.js';
 import { FlowLine } from '../web/pages/work.js';
 import { adminToken, pipelineWorld, worldLoop } from './helpers/pipeline-world.js';
@@ -28,7 +27,7 @@ test('integration:trial-failures-grouped — test files that failed trials witho
     trial(50, { 'tests/f5.test.ts': 'five', 'tests/f4.test.ts': 'four' }, ['tests/flaky.test.ts']),
     trial(40, { 'tests/f5.test.ts': 'five', 'tests/f6.test.ts': 'six' }),
     trial(30, { 'tests/f1.test.ts': 'red base' }),
-    { work_id: 'a', seq: ++seq, kind: 'merge.refused', created_at: at(29), stage: null, head: 'h30', reason: `${baseFailurePrefix} tests/f1.test.ts` },
+    { work_id: 'a', seq: ++seq, kind: 'merge.refused', created_at: at(29), stage: null, head: 'h30', reason: 'base failure tests/f1.test.ts', cause: 'host-fault' },
   ];
   const items = flowItems([{ id: 'a', key: 'GY-1', title: 'Change', stage: 'test', stageEnteredAt: at(100) } as any], ledger, new Map(), new Map(), now);
   const flow = flowNumbers(items, 6, now);

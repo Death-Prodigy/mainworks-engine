@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import { awaitsMerge } from '../src/model/merge-queue.js';
-import { trialFailurePrefix } from '../src/model/rework-ground.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
-import { mergeCandidateHold, mergeOne, mergeOpeningHold, mergeRecordKinds, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
+import { mergeCandidateHold, mergeCandidateHoldCause, mergeOne, mergeOpeningHold, mergeRecordKinds, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import { keptTrialAheadOfReview, trialAheadOfReviewReason } from '../src/model/merge-queue.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -68,7 +67,7 @@ class World {
       holds: async () => false,
       // The production wiring (effects-production.ts): the build gate alone opens, both gates land.
       holdOpening: async selected => mergeOpeningHold(world.item(), selected),
-      hold: async selected => mergeCandidateHold(world.item(), selected),
+      hold: async selected => mergeCandidateHoldCause(world.item(), selected),
       record: async (_item, event) => { world.events.push(event); },
     };
   }
@@ -84,7 +83,7 @@ test('unit:trial-concurrent-with-review — a build-passed head whose review gat
   assert.equal(kept.state, 'refused');
   assert.equal(kept.refusal?.kind, 'merge');
   assert.equal(kept.refusal?.reason, trialAheadOfReviewReason('GY-1'), 'the settle grounds no rework and names the kept result');
-  assert.ok(!kept.refusal!.reason.startsWith(trialFailurePrefix), 'the marker never reads as a trial failure');
+  assert.ok(!kept.refusal!.reason.startsWith('trial failed'), 'the marker never reads as a trial failure');
   assert.equal(kept.trial?.head, world.candidate, 'the fold keeps the passing trial on the settled state');
   assert.ok(keptTrialAheadOfReview(world.item().candidate, kept), 'the kept trial is read back for the head');
   // While review has not passed the head is owed nothing: it would only wait at the landing boundary again.
@@ -107,10 +106,10 @@ test('unit:trial-concurrent-with-review — a trial that fails while review is s
   world.failing = true;
   const outcome = await mergeOne(world.ports(), world.item());
   assert.equal(outcome.outcome, 'refused');
-  assert.ok(outcome.outcome === 'refused' && outcome.reason.startsWith(trialFailurePrefix), `the refusal grounds the rework: ${outcome.reason}`);
+  assert.ok(outcome.outcome === 'refused' && outcome.reason.startsWith('trial failed'), `the refusal grounds the rework: ${outcome.reason}`);
   assert.deepEqual(world.events.map(event => event.kind), ['intent', 'trial', 'refused']);
   const state = world.ledger()!;
-  assert.equal(state.refusal?.reason, `${trialFailurePrefix}: tests tests/item.test.ts`);
+  assert.equal(state.refusal?.reason, 'trial failed: tests tests/item.test.ts');
   assert.ok(!keptTrialAheadOfReview(world.item().candidate, state), 'a failing trial is never kept');
   assert.equal(awaitsMerge(world.item(), { 'GY-1': state }, start), false, 'the head waits for its rework, exactly as it does today');
   assert.deepEqual(world.pushes, []);

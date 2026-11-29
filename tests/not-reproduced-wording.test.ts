@@ -35,7 +35,7 @@ test('integration:not-reproduced-wording — a trial whose bound proofs pass on 
     assert.doesNotMatch(reason, /not reproduced/);
 
     // The loop folds each refusal into the item's run of equal failures, as it does every cycle.
-    const refused = { ...work(head), mergeLedger: { key: 'GY-3423', state: 'refused', head, intentAt: `2030-01-01T00:0${index}:00.000Z`, refusal: { kind: 'merge', reason } } } as unknown as Work;
+    const refused = { ...work(head), mergeLedger: { key: 'GY-3423', state: 'refused', head, intentAt: `2030-01-01T00:0${index}:00.000Z`, refusal: { kind: 'merge', reason, cause: 'trial-failed' } } } as unknown as Work;
     advanceFailureRuns(state, [refused], []);
     const run = state.failureRuns[refused.id];
     assert.equal(run?.count, index + 1);

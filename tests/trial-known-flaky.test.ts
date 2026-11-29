@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mergeOne, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
-import { trialFailurePrefix } from '../src/model/rework-ground.js';
 import type { Work } from '../src/model/work.js';
 
 // GY-3545, GY-3881: a merge trial whose only failures are tests that fail on the base tip too is not
@@ -39,7 +38,7 @@ test('integration:trial-known-flaky — a trial failing only on tests red on the
   // GY-3881: a test with an open flaky-check item that passes on the base tip is the candidate's failure.
   const flaky = world(['tests/flaky.test.ts']);
   assert.equal((await mergeOne(flaky.ports, candidate)).outcome, 'refused');
-  assert.deepEqual(flaky.events.at(-1), { kind: 'refused', head, reason: `${trialFailurePrefix}: tests tests/flaky.test.ts` });
+  assert.deepEqual(flaky.events.at(-1), { kind: 'refused', head, reason: 'trial failed: tests tests/flaky.test.ts', cause: 'trial-failed' });
   assert.deepEqual(flaky.notes, [], 'the open flaky item excuses nothing');
 
   // Only tests that fail on the base tip too, case for case: a known red, noted on the candidate, which lands.
@@ -60,6 +59,6 @@ test('integration:trial-known-flaky — a trial failing only on tests red on the
   const mixed = world(['tests/flaky.test.ts', 'tests/mine.test.ts']);
   const refused = await mergeOne(mixed.ports, candidate);
   assert.equal(refused.outcome, 'refused');
-  assert.deepEqual(mixed.events.at(-1), { kind: 'refused', head, reason: `${trialFailurePrefix}: tests tests/flaky.test.ts, tests/mine.test.ts` });
+  assert.deepEqual(mixed.events.at(-1), { kind: 'refused', head, reason: 'trial failed: tests tests/flaky.test.ts, tests/mine.test.ts', cause: 'trial-failed' });
   assert.deepEqual(mixed.notes, []);
 });

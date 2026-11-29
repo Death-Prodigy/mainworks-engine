@@ -6,7 +6,6 @@ import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/
 import type { TrialRunHandle, TrialRunRequest } from '../src/merge-writer/trial-run.js';
 import { mergeRecordKinds, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
-import { trialFailurePrefix } from '../src/model/rework-ground.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { DaemonState } from '../src/daemon/state.js';
@@ -161,7 +160,7 @@ test('unit:trial-survives-loop-restart — a trial in progress when the loop res
   const two = world.recorded.get(2)!.map(event => event.kind).filter(kind => kind !== 'trial-step');
   assert.ok(two.includes('trial') && two.includes('refused'), 'the failing head records its own trial and its own refusal');
   const refusal = world.recorded.get(2)!.find(event => event.kind === 'refused')!;
-  assert.ok(refusal.kind === 'refused' && refusal.reason.startsWith(trialFailurePrefix) && /tests\/item\.test\.ts/.test(refusal.reason), 'the refusal names the trial\'s own failing test, not the restart');
+  assert.ok(refusal.kind === 'refused' && refusal.reason.startsWith('trial failed') && /tests\/item\.test\.ts/.test(refusal.reason), 'the refusal names the trial\'s own failing test, not the restart');
   assert.ok(world.reworks.some(work => work.key === 'GY-2'), 'the failure grounds its rework as any trial failure does');
   for (const action of Object.values(next.actions)) assert.ok(!action.detail || !/Settled an open intent/.test(action.detail), 'no open intent of the adopted trials was settled as refused');
 

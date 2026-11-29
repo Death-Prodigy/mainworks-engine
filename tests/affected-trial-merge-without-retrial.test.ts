@@ -7,7 +7,6 @@ import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeOne, mergeRecordKinds, type MergeRecordEvent, type MergeTrialInput } from '../src/merge-writer/executor.js';
 import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import { defaultChildRun } from '../src/child-runner.js';
-import { trialFailurePrefix } from '../src/model/rework-ground.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -80,7 +79,7 @@ test('integration:affected-trial-merge-without-retrial — a re-merge onto the m
   f.setDuringTrial(async () => { moved = await f.moveMain('item.txt', 'a conflicting change\n'); });
   const outcome = await mergeOne(f.reads, f.work);
   assert.equal(outcome.outcome, 'refused');
-  assert.ok(outcome.outcome === 'refused' && outcome.reason.startsWith(`${trialFailurePrefix}: the merge conflicts in item.txt`), JSON.stringify(outcome));
+  assert.ok(outcome.outcome === 'refused' && outcome.reason.startsWith('trial failed: the merge conflicts in item.txt'), JSON.stringify(outcome));
   assert.equal(f.trials.length, 1, 'no second trial');
   assert.equal(git(f.origin, 'rev-parse', 'main'), moved, 'main holds only the other landing');
   assert.equal(f.events.at(-1)?.kind, 'merge.refused');

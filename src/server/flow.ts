@@ -1,6 +1,5 @@
 // Concern: GY-3624 — the ledger rows the flow numbers read, turned into item histories, and the numbers for each window.
 import type { Work } from '../model.js';
-import { baseFailurePrefix, trialAheadOfReviewPrefix } from '../model/merge-queue.js';
 import { unproducedManualProofs } from '../model/unproduced-attestation.js';
 import type { DeployHistoryEntry, GitRead } from '../deploy-watch.js';
 import { flowAttention, flowNumbers, flowWindows, type FlakeEvent, type FlowEvent, type FlowItem, type FlowNumbers, type FlowWindow } from '../flow-numbers.js';
@@ -13,6 +12,7 @@ const readSpanMs = 7 * 24 * 3_600_000;
 const columns = `work_id, kind, created_at, seq, stage,
     CASE WHEN kind = 'rework' THEN COALESCE(payload->'details'->>'reason', payload->'details'->'intent'->>'reason')
       WHEN kind = 'merge.refused' THEN payload->>'reason' END AS reason,
+    CASE WHEN kind = 'merge.refused' THEN payload->>'cause' END AS cause,
     CASE WHEN kind = 'rework' THEN COALESCE(payload->'details'->>'binding', payload->'details'->'intent'->>'binding') END AS binding,
     CASE WHEN kind IN ('merge.trial', 'merge.refused') THEN payload->>'head' END AS head,
     CASE WHEN kind = 'merge.trial' THEN payload->>'baseTip' END AS base_tip,
@@ -76,10 +76,10 @@ export function flowItems(work: readonly Flowed[], ledger: readonly any[], attem
     if (row.kind === 'merge.refused') {
       const trial = unanswered.get(row.work_id);
       unanswered.delete(row.work_id);
-      const reason = String(row.reason ?? '');
-      if (trial && trial.head === row.head && reason.startsWith(baseFailurePrefix)) { trial.flaky = true; delete trial.failures; }
-      if (reason.startsWith(trialAheadOfReviewPrefix) && /acceptance gate awaits .*manual:/.test(reason))
-        list.push({ kind: row.kind, at, reason: row.reason ?? null, head: row.head ?? null });
+      const reason = String(row.reason ?? ''), cause = row.cause ?? null;
+      if (trial && trial.head === row.head && (cause ? cause === 'host-fault' : reason.startsWith('base failure'))) { trial.flaky = true; delete trial.failures; }
+      if ((cause ? cause === 'ahead-of-review' : reason.startsWith('trial passed ahead of review')) && /acceptance gate awaits .*manual:/.test(reason))
+        list.push({ kind: row.kind, at, reason: row.reason ?? null, cause, head: row.head ?? null });
     } else {
       const flakes = row.flakes ?? row.trial?.flaked, failed = row.trial?.failed, assertions = row.trial?.assertions;
       const event: FlowEvent = { kind: row.kind, at, stage: row.stage ?? null, reason: row.reason ?? null, binding: row.binding ?? null, head: row.head ?? null, base: row.base_tip ?? null,

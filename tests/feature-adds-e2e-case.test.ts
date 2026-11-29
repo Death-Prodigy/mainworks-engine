@@ -8,7 +8,6 @@ import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeOne, type MergePorts } from '../src/merge-writer/executor.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { masterGuide } from '../src/master/guide.js';
-import { trialFailurePrefix } from '../src/model/rework-ground.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -42,7 +41,7 @@ async function merge(type: Work['type'], proofs: string[], change: (root: string
     submission: { epoch: 1, pr: 1 }, criteria: [{ id: 'AC-1', text: 'it grows', proofs }] } as unknown as Work);
 }
 
-const refusal = (...proofs: string[]) => `${trialFailurePrefix}: ${proofs.join(', ')}: a feature's head must add or change one of their cases under e2e/cases/`;
+const refusal = (...proofs: string[]) => `trial failed: ${proofs.join(', ')}: a feature's head must add or change one of their cases under e2e/cases/`;
 const named = ['e2e:delivered', 'e2e:added'];
 
 test('unit:tests/feature-adds-e2e-case.test.ts — a feature head that leaves every case it names untouched is refused naming its e2e proofs, even when it changes a case it does not name', async () => {
