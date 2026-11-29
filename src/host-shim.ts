@@ -33,7 +33,7 @@
 import { createHash } from 'node:crypto';
 import { trialLauncher } from './merge-writer/trial-container.js';
 import { trialAppArmorProfile } from './merge-writer/trial-apparmor.js';
-import { cpuSensorNames, defaultDiskFloorGb, minimumTrialContainers, trialFaultLine, trialHotCelsius, trialPressureBoundSeconds, trialStartOrder } from './merge-writer/trial-load.js';
+import { cpuSensorNames, defaultDiskFloorGb, k10tempTctlHotCelsius, minimumTrialContainers, trialFaultLine, trialHotCelsius, trialPressureBoundSeconds, trialStartOrder } from './merge-writer/trial-load.js';
 
 /** GY-4008: the CPU's sysfs directory; the fixture points it elsewhere. */
 export const cpuSysfs = '${GRAPHYARD_CPU_SYSFS:-/sys/devices/system/cpu}';
@@ -45,7 +45,7 @@ export const hostProbeScript = [
   'echo "cores $(nproc)"',
   'echo "load $(cut -d " " -f 1 /proc/loadavg)"',
   'head -n 1 /proc/stat',
-  `_s=; _i=0; while [ $_i -lt 5 ]; do _m=; for d in /sys/class/hwmon/hwmon*; do n=$(cat "$d/name" 2>/dev/null); for t in "$d"/temp*_input; do [ -r "$t" ] || continue; v=$(cat "$t" 2>/dev/null); [ $_i -eq 0 ] && echo "temp $n $v"; case "$n" in ${cpuSensorNames.join('|')}) case "$v" in ''|*[!0-9]*) ;; *) v=$((v / 1000)); [ -z "$_m" ] || [ "$v" -gt "$_m" ] && _m=$v ;; esac ;; esac; done; done; [ -n "$_m" ] || break; _s="$_s$_m\\n"; _i=$((_i + 1)); [ $_i -lt 5 ] && sleep "\${GRAPHYARD_PROBE_SAMPLE_SECONDS:-0.5}"; done; [ -n "$_s" ] && echo "temp-median $(printf "$_s" | sort -n | sed -n "$(((_i + 1) / 2))p")"`,
+  `_s=; _sn=; _sl=; _i=0; while [ $_i -lt 5 ]; do _m=; for d in /sys/class/hwmon/hwmon*; do n=$(cat "$d/name" 2>/dev/null); for t in "$d"/temp*_input; do [ -r "$t" ] || continue; v=$(cat "$t" 2>/dev/null); [ $_i -eq 0 ] && echo "temp $n $v"; case "$n" in ${cpuSensorNames.join('|')}) case "$v" in ''|*[!0-9]*) ;; *) v=$((v / 1000)); if [ -z "$_m" ] || [ "$v" -gt "$_m" ]; then _m=$v; l=$(cat "\${t%_input}_label" 2>/dev/null); _lim=${trialHotCelsius}; [ "$n" = k10temp ] && [ "$l" = Tctl ] && _lim=${k10tempTctlHotCelsius}; for _k in _crit _max; do _cv=$(cat "\${t%_input}$_k" 2>/dev/null); case "$_cv" in ''|*[!0-9]*) ;; *) if [ "$_cv" -gt 0 ]; then _c=$((_cv / 1000 - 3)); [ "$_c" -lt "$_lim" ] && _lim=$_c; break; fi ;; esac; done; _sl=$_lim; _sn="\${l:+$n $l}"; _sn="\${_sn:-$n}"; fi ;; esac ;; esac; done; done; [ -n "$_m" ] || break; _s="$_s$_m\\n"; _i=$((_i + 1)); [ $_i -lt 5 ] && sleep "\${GRAPHYARD_PROBE_SAMPLE_SECONDS:-0.5}"; done; if [ -n "$_s" ]; then echo "temp-median $(printf "$_s" | sort -n | sed -n "$(((_i + 1) / 2))p")"; echo "temp-limit $_sl $_sn"; fi`,
   'echo "runs $(docker ps -q --filter name=^mainworks-trial- | wc -l)"',
   // GY-4111: whether this user may make the user and mount namespaces the confined runtime sandbox (bwrap) needs.
   'unshare -Urm true >/dev/null 2>&1 && echo "sandbox 1"',
@@ -63,7 +63,7 @@ const sessionHours = 8;
  * changes what it does in a way a trial relies on, and add a new verb here; any other change to the
  * shim (its launcher, limits, wording) leaves this list alone, so hosts on the older shim keep taking shards.
  */
-export const hostShimVerbs = ['probe:1', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'run-shard:4', 'run-e2e:1', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1', 'share:2', 'shares:1'];
+export const hostShimVerbs = ['probe:1', 'probe:2', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'run-shard:4', 'run-e2e:1', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1', 'share:2', 'shares:1'];
 /** GY-4010: `shares:1` marks a helper carrying this release's shipped shares, so the loop sends it to every host. */
 /** GY-3645: `run-check` is no trial verb: a host takes a whole check once its probe names a Compose plugin, which only a shim with the verb prints. */
 /** The verbs a merge trial uses: a host whose shim lacks any of them (and every older form the coordinator still speaks) takes no shards until prepare runs again there. */
@@ -75,6 +75,7 @@ export const trialVerbs = hostShimVerbs.filter(verb => !/^(?:run-session|update-
  * and keep a coordinator branch for it until every host has moved on.
  */
 const olderTrialVerbs: Readonly<Record<string, readonly string[]>> = {
+  'probe:2': ['probe:1'],
   'receive-image:3': ['receive-image:2', 'receive-image:1'],
   'receive-image:4': ['receive-image:3', 'receive-image:2', 'receive-image:1'],
   'prepare-run:2': ['prepare-run:1'],
@@ -103,6 +104,9 @@ export const hasSharedTrialSlots = (probe: { shim: string | null; verbs: string[
 /** GY-4140: whether a host's probed verbs run e2e cases on the bridge network (absent verbs default to current); a host without it runs none, and readiness never depends on it. */
 export const supportsNetworkedE2e = (verbs?: readonly string[] | null) =>
   !verbs || verbs.includes('run-e2e:1');
+/** GY-4255: whether a host's probed verbs report per-CPU heat limits and accept per-host hotCelsius overrides (absent verbs default to current). */
+export const supportsHeatLimit = (verbs?: readonly string[] | null) =>
+  !verbs || verbs.includes('probe:2');
 /** GY-3952: the verbs this release speaks that a probed helper lacks; a coordinator updates a helper only for one of these, never for its digest alone. */
 export const missingHelperVerbs = (probe: { shim: string | null; verbs: string[] | null }) => {
   const speaks = probeShimVerbs(probe);
@@ -749,20 +753,21 @@ else:
         except ValueError:
             refuse()
         if verb in ('run-shard', 'run-e2e'):
-            if not isinstance(request, dict) or not ({'files', 'argv', 'cpus', 'deadline'} <= set(request) <= {'files', 'argv', 'cpus', 'deadline', 'nonce'}):
+            if not isinstance(request, dict) or not ({'files', 'argv', 'cpus', 'deadline'} <= set(request) <= {'files', 'argv', 'cpus', 'deadline', 'nonce', 'hotCelsius'}):
                 refuse()
-        elif not isinstance(request, dict) or set(request) != {'file', 'services', 'argv', 'cpus', 'deadline'}:
+        elif not isinstance(request, dict) or not ({'file', 'services', 'argv', 'cpus', 'deadline'} <= set(request) <= {'file', 'services', 'argv', 'cpus', 'deadline', 'hotCelsius'}):
             refuse()
         argv, cpus, deadline = request['argv'], request['cpus'], request['deadline']
         strings = lambda values, forbidden: isinstance(values, list) and 0 < len(values) <= 5000 and all(isinstance(value, str) and not set(forbidden) & set(value) for value in values)
         nonce = request.get('nonce') if verb in ('run-shard', 'run-e2e') else None
-        if not strings(argv, '\\0') or type(cpus) is not int or type(deadline) is not int or (nonce is not None and not (isinstance(nonce, str) and re.fullmatch(r'[0-9a-f]{16,128}', nonce))):
+        hot_celsius = request.get('hotCelsius')
+        if not strings(argv, '\\0') or type(cpus) is not int or type(deadline) is not int or (nonce is not None and not (isinstance(nonce, str) and re.fullmatch(r'[0-9a-f]{16,128}', nonce))) or (hot_celsius is not None and not (type(hot_celsius) is int and 40 <= hot_celsius <= 120)):
             refuse()
     if not os.path.isdir(run):
         sys.exit('graphyard-host-shim: no run ' + args[0])
     if verb in ('run-shard', 'run-e2e', 'run-check'):
         name_image(open(os.path.join(run, 'image')).read().strip())
-    def launch(network, command, variables={}, held_share=None, **options):
+    def launch(network, command, variables={}, held_share=None, hot_override=None, **options):
         run_image = open(os.path.join(run, 'image')).read().strip()
         if not has_image(run_image):
             sys.exit('${trialFaultLine}missing image ' + run_image)
@@ -771,12 +776,15 @@ else:
         cap = held_share['totals']['containers'] if held_share else max(2, max(${minimumTrialContainers}, cores // 2))
         slots_dir = os.path.join(base_home, '.gy', 'trial-slots')
         memory = next((int(line.split()[1]) for line in open('/proc/meminfo') if line.startswith('MemTotal:')), 4 << 20) // 1024 // cap
+        load_spec = {'slots': slots_dir, 'cap': cap, 'order': ${trialStartOrder.merge}, 'hotCelsius': ${trialHotCelsius},
+                     'floorBytes': float(os.environ.get('GRAPHYARD_HOST_FLOOR_GB', ${defaultDiskFloorGb})) * 1e9, 'hwmon': '/sys/class/hwmon', 'pressureBoundSeconds': ${trialPressureBoundSeconds}}
+        if hot_override is not None:
+            load_spec['hotCelsiusOverride'] = hot_override
         spec = {'image': run_image, 'mounts': [[run, run, False]], 'network': network,
                 'deadline': min(deadline, int(time.time() * 1000) + 3 * 3600 * 1000), 'docker': os.environ['DOCKER_HOST'], 'user': '1000:0',
                 'limits': {'cpus': max(1, min(cpus, cores)), 'memory': '%dm' % max(512, memory), 'pids': 4096},
                 'apparmor': '${trialAppArmorProfile}' if 'apparmor' in subprocess.run(['docker', 'info', '--format', '{{json .SecurityOptions}}'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout else None,
-                'load': {'slots': slots_dir, 'cap': cap, 'order': ${trialStartOrder.merge}, 'hotCelsius': ${trialHotCelsius},
-                         'floorBytes': float(os.environ.get('GRAPHYARD_HOST_FLOOR_GB', ${defaultDiskFloorGb})) * 1e9, 'hwmon': '/sys/class/hwmon', 'pressureBoundSeconds': ${trialPressureBoundSeconds}}}
+                'load': load_spec}
         # Keep new files removable by the host's mapped group too, point Node at the warm image's compile cache,
         # and overlay its built CLI/server entries when src/ matches its commit (or rebuild them when the head changed src/).
         # Shards of one trial on this host share run/repo from separate PID namespaces: each takes a lock on a shared
@@ -870,7 +878,7 @@ else:
         held_share = acquire_shares(('shards', 'containers'))
         try:
             # GY-4140: e2e cases get the network a local trial gives them; test shards get none.
-            code = launch('bridge' if verb == 'run-e2e' else 'none', [{'{list}': listed, '{records}': records}.get(word, word) for word in argv], held_share=held_share)
+            code = launch('bridge' if verb == 'run-e2e' else 'none', [{'{list}': listed, '{records}': records}.get(word, word) for word in argv], held_share=held_share, hot_override=hot_celsius)
         finally:
             release_shares(held_share)
         # GY-3914: the shim reports the shard's verdict on its own output stream carrying the per-run nonce (never passed into the container).
@@ -937,7 +945,7 @@ else:
                     name = 'GRAPHYARD_SERVICE_' + re.sub('[^A-Z0-9]', '_', entry['service'].upper())
                     variables[name + '_HOST'], variables[name + '_PORT'] = entry['service'], str(entry['port'])
                 at = time.time()
-                status = launch('container:' + container[0], argv, variables, held_share=held_share, stderr=subprocess.STDOUT)
+                status = launch('container:' + container[0], argv, variables, held_share=held_share, hot_override=hot_celsius, stderr=subprocess.STDOUT)
                 steps.append('command %d' % ((time.time() - at) * 1000))
         finally:
             at = time.time()

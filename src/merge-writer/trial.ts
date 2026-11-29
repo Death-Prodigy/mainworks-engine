@@ -1572,7 +1572,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       const readings = await readHosts([target]);
       const reading = readings[1];
       if (!reading || reading.away || !underHeatLimit(reading) || !supportsNetworkedE2e(reading.verbs)) {
-        const why = !reading ? 'away' : reading.away ? (reading.reason ?? 'away') : !underHeatLimit(reading) ? 'too hot' : 'helper lacks run-e2e:1';
+        const why = !reading ? 'away' : reading.away ? (reading.reason ?? 'away') : !underHeatLimit(reading) ? `too hot (${reading.sensor ? `${reading.sensor} ` : ''}${reading.celsius}°C, limit ${reading.limit}°C)` : 'helper lacks run-e2e:1';
         log.push(`[remote] trial host ${target} is not ready (${why}); falling back to this machine`);
         if (!input.remote?.transport) await transport.close().catch(() => {});
         return false;

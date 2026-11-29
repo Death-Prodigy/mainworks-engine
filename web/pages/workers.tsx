@@ -203,7 +203,7 @@ export function AccountAvailability({ accounts, now }: { accounts: FleetAccountV
   </ul></section>;
 }
 
-type HostRow = { sessionCooldown?: { reason: string; until: string }; host: string; local?: boolean; at?: string; away: boolean; update?: boolean; factories?: string[]; reason?: string; cores: number | null; celsius: number | null; steal: number | null; runs: number | null; busy?: number | null; slots?: number; turboOff?: boolean; fallback?: { reason: string; at: string } };
+type HostRow = { sessionCooldown?: { reason: string; until: string }; host: string; local?: boolean; at?: string; away: boolean; update?: boolean; factories?: string[]; reason?: string; cores: number | null; celsius: number | null; limit?: number; sensor?: string; steal: number | null; runs: number | null; busy?: number | null; slots?: number; turboOff?: boolean; fallback?: { reason: string; at: string } };
 /** GY-4245: group duplicate rows for the same build machine into one row, merging factories. */
 function groupHosts(hosts: readonly HostRow[]): HostRow[] {
   const byMachine = new Map<string, HostRow>();
@@ -243,6 +243,7 @@ function Hosts({ hosts, now }: { hosts: HostRow[]; now: number }) {
       <th scope="row" data-label="Host">{machineName(host.host)}{host.local ? <span className="muted"> (this machine)</span> : null}
         {host.factories?.length ? <div className="muted" data-host-factories>Used by {host.factories.join(', ')}</div> : null}
         {host.turboOff === undefined || host.away ? null : <div className="muted" data-host-turbo>{host.turboOff ? 'Turbo off' : 'Turbo on'}</div>}
+        {host.limit == null || host.away ? null : <div className="muted" data-host-limit title={host.sensor}>Heat limit {Math.round(host.limit)}°C</div>}
         {host.sessionCooldown && Date.parse(host.sessionCooldown.until) > now ? <div className="muted" data-session-cooldown>Sessions paused for {Math.ceil((Date.parse(host.sessionCooldown.until) - now) / 60_000)} min: {host.sessionCooldown.reason}</div> : null}
         {host.fallback ? <div className="muted" data-host-fallback>{fallbackLine(host.fallback)}</div> : null}</th>
       {host.away ? <td data-label="State" colSpan={4}><span className="muted" title={host.reason ? stripHostAdd(host.reason) : undefined}>{host.update ? 'Away: needs an update, see the line at the top' : 'Away: not answering, tried again each cycle'}</span></td> : <>
