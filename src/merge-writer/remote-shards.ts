@@ -819,13 +819,13 @@ export function remoteShardSummary(runs: readonly RemoteShardRun[], probes?: rea
   };
 }
 
-/** GY-3476, GY-3517: one attention line for each host the latest probe reads away because its shim lacks a verb trials use, or (GY-3744) reads ready on an older helper, or (GY-3891) was migrated without sudo; it clears with the probe. */
-export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 'away' | 'update' | 'updateError' | 'older' | 'e2eLocal' | 'migrated' | 'login'>[]) => probes.flatMap(probe =>
+/** GY-3476, GY-3517: one attention line for each host the latest probe reads away because its shim lacks a verb trials use, or (GY-3744) reads ready on an older helper, or (GY-4150) still runs the old per-install slot pool, or (GY-3891) was migrated without sudo; it clears with the probe. */
+export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 'away' | 'update' | 'updateError' | 'older' | 'perInstallPool' | 'e2eLocal' | 'migrated' | 'login'>[]) => probes.flatMap(probe =>
   probe.away && probe.update ? [{ subject: `host ${probe.host}`, text: `${probe.host} takes no trial shards: its graphyard-host-shim is older than this release`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
   // GY-3896: a failed update never takes a ready host out; one line names it and the reason.
-  : !probe.away && probe.updateError ? [{ subject: `host ${probe.host}`, text: `${probe.host} keeps taking shards but did not take this release's helper: ${probe.updateError}`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
-  // GY-3744: a ready host on another release's helper keeps taking shards; one line says how to update it. GY-4140: and, when it has no run-e2e, that its e2e cases run here.
-  : !probe.away && probe.older ? [{ subject: `host ${probe.host}`, text: `${probe.host} runs an older helper${probe.e2eLocal ? ', so its e2e cases run on this machine' : ''}: run ${hostAddCommand(probe.host, probe.login)} to update it`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
+  : !probe.away && probe.updateError ? [{ subject: `host ${probe.host}`, text: `${probe.host} keeps taking shards${probe.perInstallPool ? ' with the old per-install trial-slots pool' : ''} but did not take this release's helper: ${probe.updateError}`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
+  // GY-3744: a ready host on another release's helper keeps taking shards; one line says how to update it. GY-4150: note per-install trial-slots pool; GY-4140: note when e2e cases run here.
+  : !probe.away && (probe.older || probe.perInstallPool) ? [{ subject: `host ${probe.host}`, text: `${probe.host} runs an older helper${probe.perInstallPool ? ' (per-install trial-slots pool)' : ''}${probe.e2eLocal ? ', so its e2e cases run on this machine' : ''}: run ${hostAddCommand(probe.host, probe.login)} to update it`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
   // GY-3891: a host migrated without sudo stays ready; one low-priority line says how to replace the root-installed helper when convenient.
   : !probe.away && probe.migrated ? [{ subject: `host ${probe.host}`, text: `${probe.host}: updated without sudo; run mainworks host add ${hostLoginTarget(probe.host, probe.login)} when convenient to replace the installed helper`, next: `Run mainworks host add ${hostLoginTarget(probe.host, probe.login)} when convenient to replace the installed helper` }] : []);
 
