@@ -151,6 +151,7 @@ async function trialFailures(reads: MergeWriterReads, commit: string, checks: re
   const testDetail = run.failingCase ?? (run.tests.failed.length ? 'the run named no failing test or error: nothing in its output establishes a cause' : null);
   const details = Object.fromEntries([
     ...Object.entries(environments.unknown),
+    ...(run.build === 'fail' && run.failingCase ? [['build', run.failingCase]] : []),
     ...(run.e2e ?? []).filter(entry => entry.failingStep).map(entry => [entry.proof, entry.failingStep!]),
     ...(testDetail ? run.tests.failed.slice(0, 1).map(file => [`test:${file}`, testDetail]) : []),
   ]);

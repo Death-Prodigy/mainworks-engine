@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { runTrialE2eCases } from '../src/merge-writer/e2e-trial.ts';
-import { buildArgv, packageManager } from '../src/package-manager.ts';
+import { buildArgv, buildStepFailure, declaredBuildArgv, packageManager } from '../src/package-manager.ts';
 
 const [list, records, budget, keep] = process.argv.slice(2), written = resolve(records);
 const proofs = readFileSync(resolve(list), 'utf8').split('\n').map(line => line.match(/^e2e\/cases\/(.+)\.json$/)?.[1]).filter(Boolean).map(id => `e2e:${id}`);
@@ -30,8 +30,8 @@ const finish = code => {
 };
 /** Every case of the shard fails with one step when its worktree or build fails, so the day's filing names why. */
 const refuse = (step, error) => {
-  const failingStep = `${step} failed: ${String(error.stderr || error.stdout || error.message).trim().split('\n').slice(-5).join(' | ')}`;
-  for (const proof of proofs) appendFileSync(written, `${JSON.stringify({ proof, case: proof.slice(4), executed: 0, failed: 1, failingStep, hostFailure: true })}\n`);
+  const { failingStep, output } = buildStepFailure(step, error);
+  for (const proof of proofs) appendFileSync(written, `${JSON.stringify({ proof, case: proof.slice(4), executed: 0, failed: 1, failingStep, ...(output.length ? { output } : {}), hostFailure: true })}\n`);
   finish(1);
 };
 try {
@@ -43,8 +43,11 @@ try {
   process.chdir(worktree);
 } catch (error) { refuse(`the shard's worktree of ${mergeSha.slice(0, 12)}`, error); }
 // GY-3968: the shard's checkout is a fresh clone, so build it first as a trial does: a served dashboard needs dist/.
+// GY-4247: run the build graphyard.json declares when one is declared, falling back to today's build otherwise.
 const scripts = existsSync('package.json') ? JSON.parse(readFileSync('package.json', 'utf8')).scripts : undefined;
-const build = scripts?.build ? buildArgv(packageManager(worktree), null) : null;
+const manager = packageManager(worktree);
+const declaredBuild = declaredBuildArgv(worktree, manager);
+const build = declaredBuild ?? (scripts?.build ? buildArgv(manager, null) : null);
 if (build) {
   try { execFileSync(build[0], build.slice(1), { stdio: 'pipe', maxBuffer: 64 << 20 }); }
   catch (error) { refuse(`the build step ${build.join(' ')}`, error); }

@@ -91,3 +91,52 @@ export function testArgv(manager: PackageManager, packages: readonly string[] | 
   if (!manager.turbo || !manager.workspace) return pnpm(manager.version, 'test');
   return pnpm(manager.version, 'exec', 'turbo', 'run', 'test', ...turboFilters(packages));
 }
+
+/**
+ * GY-4247: the build command graphyard.json declares in `delivery.mergeGate.preMerge` (a check named
+ * `build` or `compile`), or null when none is declared. In a pnpm checkout, a leading `pnpm` runs
+ * through `pnpm(manager.version, ...)` so no global pnpm binary is required.
+ */
+export function declaredBuildArgvFromText(text: string | null | undefined, manager: PackageManager): string[] | null {
+  if (!text) return null;
+  let preMerge: unknown;
+  try { preMerge = (JSON.parse(text) as { delivery?: { mergeGate?: { preMerge?: unknown } } })?.delivery?.mergeGate?.preMerge; } catch { return null; }
+  if (!Array.isArray(preMerge)) return null;
+  const entry = preMerge.find((item): item is { check: string; command: string } =>
+    !!item && typeof item === 'object'
+    && typeof (item as { check?: unknown }).check === 'string' && /^(?:build|compile)$/i.test((item as { check: string }).check)
+    && typeof (item as { command?: unknown }).command === 'string' && !!(item as { command: string }).command.trim());
+  if (!entry) return null;
+  const parts = entry.command.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return null;
+  return manager.name === 'pnpm' && parts[0] === 'pnpm' ? pnpm(manager.version, ...parts.slice(1)) : parts;
+}
+
+/** GY-4247: the build command declared in `<root>/graphyard.json`, or null when absent or undeclared. */
+export function declaredBuildArgv(root: string, manager: PackageManager): string[] | null {
+  try { return declaredBuildArgvFromText(readFileSync(join(root, 'graphyard.json'), 'utf8'), manager); } catch { return null; }
+}
+
+const textOf = (value: unknown) => value == null ? '' : Buffer.isBuffer(value) ? value.toString('utf8') : String(value);
+
+/**
+ * GY-4247: a failing build or shard step's reason, carrying its exit code or signal and last output
+ * lines — never an empty reason (an empty stderr Buffer is truthy in JS and must not hide stdout or
+ * the exit status/signal).
+ */
+export function buildStepFailure(
+  step: string,
+  failed: { status?: number | null; signal?: string | null; stdout?: unknown; stderr?: unknown; out?: unknown; cause?: unknown; message?: string },
+): { failingStep: string; output: string[] } {
+  const output = [textOf(failed.stdout), textOf(failed.stderr), textOf(failed.out)]
+    .join('\n').split('\n').map(line => line.trim()).filter(Boolean).slice(-80);
+  const ended = failed.signal ? `signal ${failed.signal}`
+    : typeof failed.status === 'number' ? `exit ${failed.status}`
+    : failed.cause ? String(failed.cause)
+    : null;
+  const tail = output.slice(-5).join(' | ').slice(0, 600);
+  const failingStep = ended
+    ? `${step} failed: ${tail ? `${tail} (${ended})` : ended}`
+    : `${step} failed: ${tail || (failed.message || 'unknown error').trim().split('\n')[0] || 'unknown error'}`;
+  return { failingStep, output };
+}
