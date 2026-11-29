@@ -29,6 +29,12 @@ test('integration:browser-specs-stable-under-load — dashboard.spec.ts and work
   assert.match(workListSpec, /page\.clock\.install\(/, 'work-list.spec.ts installs page.clock to control background 5 s polls');
   assert.match(workListSpec, /page\.clock\.pauseAt\(/, 'work-list.spec.ts pauses page.clock so background 5 s polls cannot fire mid-test');
   assert.match(workListSpec, /waitForPollSettled|initialPoll/, 'work-list.spec.ts waits for sign-in and the initial poll to settle before asserting');
+  // 4. work-list.spec.ts must not install a running clock at `now` and then call pauseAt(now) — under CPU load the clock ticks past `now` and pauseAt throws "Cannot fast-forward to the past".
+  assert.doesNotMatch(
+    workListSpec,
+    /page\.clock\.install\(\{\s*time:\s*(\w+)\s*\}\);\s*await\s+page\.clock\.pauseAt\(\1\)/,
+    'work-list.spec.ts fixes or offsets the clock before pauseAt so a running clock cannot tick past the pauseAt target under load',
+  );
 
   // Run both specs under one busy loop per core with Playwright's default trial parallelism.
   const environment = { ...process.env };
