@@ -1,8 +1,8 @@
 import { test as base, expect, type BrowserContext, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { serveXterm } from '../../browser-tests/xterm';
-import { saveMasterState } from '../../browser-tests/master-state';
+import { serveXterm } from '../../browser-tests/xterm.js';
+import { saveMasterState } from '../../browser-tests/master-state.js';
 
 const settled = { timeout: 15_000 };
 const initialMaster = () => ({ master: { agentName: 'master', pane: 'w1:master' as string | null, account: 'test-account', runtime: 'codex' }, status: 'idle', gap: '' });
