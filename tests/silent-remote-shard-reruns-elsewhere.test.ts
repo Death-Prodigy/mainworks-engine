@@ -120,7 +120,7 @@ for (const file of listed) {
 
 test('integration:silent-remote-shard-reruns-elsewhere — a shard that is busy or printing is never dropped however long it runs', { timeout: 60_000 }, async () => {
   files = ['tests/healthy.test.ts'];
-  const hostsFile = join(hosts.root, 'hosts-healthy.json');
+  const hostsFile = join(hosts.root, 'healthy-state', 'hosts.json');
   const silenceMs = 800;
 
   // Case 1: busy host (CPU active), shard prints nothing for > 2x silenceMs.
