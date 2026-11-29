@@ -6,6 +6,7 @@
   "target": "any",
   "required": false,
   "steps": [
+    { "kind": "command", "name": "lead status names each recent trial's critical path: the shard that finished last and the files most often on it (GY-4285)", "run": "node --import tsx tests/helpers/run-tests.ts tests/trial-critical-path.test.ts", "timeoutSeconds": 60 },
     { "kind": "command", "name": "an idle factory skips held or externally blocked items for the Lead heartbeat, backs off consecutive heartbeats up to 8 hours, wakes immediately when a hold lifts, and shows the next heartbeat in status (GY-4194)", "run": "node --import tsx tests/helpers/run-tests.ts tests/idle-factory-lead-heartbeat-backs-off.test.ts", "timeoutSeconds": 60 },
     { "kind": "command", "name": "mainworks paths prints every real path for installs under ~/.config/mainworks and ~/.config/graphyard (GY-4125)", "run": "node --import tsx tests/helpers/run-tests.ts tests/paths-prints-real-install-paths.test.ts", "timeoutSeconds": 60 },
     { "kind": "command", "name": "sign-in reads Work concurrently, Settings supports keyboard navigation, and the version follows a restart at 390 and 1280 px (GY-4086)", "run": "node --import tsx tests/helpers/run-tests.ts browser-tests/work-list.spec.ts browser-tests/settings-navigation.spec.ts browser-tests/dashboard-version-label.spec.ts", "timeoutSeconds": 120 },

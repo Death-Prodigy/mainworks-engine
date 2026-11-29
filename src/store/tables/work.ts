@@ -93,7 +93,8 @@ export const unownedFamilySql = (prefix: string, alias = 'events') =>
 /** Where the next ledger compaction batch starts (store/compaction.ts): a lost row only restarts the pass. */
 const ledgerCompactionCursor = defineTable({
   name: 'ledger_compaction_cursor', orderBy: 'id', cache: true,
-  ddl: `CREATE TABLE IF NOT EXISTS ledger_compaction_cursor (id boolean PRIMARY KEY DEFAULT true CHECK (id), seq bigint NOT NULL);`,
+  ddl: `CREATE TABLE IF NOT EXISTS ledger_compaction_cursor (id boolean PRIMARY KEY DEFAULT true CHECK (id), seq bigint NOT NULL);
+ALTER TABLE ledger_compaction_cursor ADD COLUMN IF NOT EXISTS progress jsonb;`,
 });
 const receipts = defineTable({
   name: 'receipts', orderBy: 'actor,key',
