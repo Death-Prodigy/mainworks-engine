@@ -17,26 +17,30 @@ import { defaultChildRun } from '../src/child-runner.js';
 
 const port = 20000 + ((process.pid + 7919) % 20_000);
 const homeCase = { id: 'home', title: 'The home page answers', target: 'any', required: false, steps: [{ kind: 'http', method: 'GET', path: '/', status: 200 }] };
-// 100 lines, then waits forever (or exits) without ever listening.
-const printer = (exit: boolean) => `for (let i = 1; i <= 100; i++) console.log('serve line ' + i);${exit ? ' process.exit(3);' : ' setInterval(() => {}, 1000);'}\n`;
+// 100 lines in pure sh (no Node startup latency under host load), then waits for SIGTERM (or exits 3) without ever listening.
+const printer = (exit: boolean) => exit
+  ? 'i=1; while [ "$i" -le 100 ]; do printf "serve line %d\\n" "$i"; i=$((i + 1)); done; exit 3\n'
+  : 'trap \'kill $pid 2>/dev/null; exit 0\' TERM INT\ni=1; while [ "$i" -le 100 ]; do printf "serve line %d\\n" "$i"; i=$((i + 1)); done\nsleep 60 >/dev/null 2>&1 &\npid=$!\nwait "$pid"\n';
 // The build leaves a read-only tree in the trial's scratch, as Go's module cache does.
 const readOnlyBuild = 'mkdir -p "$TMPDIR/cache/mod/sub" && echo x > "$TMPDIR/cache/mod/sub/file" && echo y > "$TMPDIR/cache/mod/file" && chmod 0444 "$TMPDIR/cache/mod/sub/file" "$TMPDIR/cache/mod/file" && chmod 0555 "$TMPDIR/cache/mod/sub" "$TMPDIR/cache/mod" "$TMPDIR/cache"';
 
 // Leave startup and the full trial room on a saturated host; the output and cleanup
 // assertions, rather than a short wall-clock race, are the regression (GY-3386).
+// Pure sh prints 100 lines in <2 ms even under heavy CPU load, so 3 s suffices without
+// burning 30 s per trial waiting for the intentional non-answer.
 async function trialOf(exit: boolean) {
   const scratch = await temporaryDirectory('trial-serve-output', tmpdir());
   const { root, head } = await gitRepo({ root: join(scratch, 'repo'), files: {
     'package.json': JSON.stringify({ name: 'fixture', scripts: { build: readOnlyBuild, test: 'node --eval 0' } }),
-    'graphyard.json': JSON.stringify({ e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'node serve.js', url: `http://127.0.0.1:${port}`, readySeconds: 30 } } }),
-    'serve.js': printer(exit),
+    'graphyard.json': JSON.stringify({ e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'sh serve.sh', url: `http://127.0.0.1:${port}`, readySeconds: 3 } } }),
+    'serve.sh': printer(exit),
     'e2e/cases/home.json': JSON.stringify(homeCase),
   } });
   const merged = await trialMerge(args => defaultChildRun('git', ['-C', root, ...args]), { head, baseTip: head });
   assert.ok('mergeSha' in merged);
   const runDirectory = join(scratch, 'run'), temporaryRoot = join(scratch, 'tmp');
   mkdirSync(runDirectory); mkdirSync(temporaryRoot);
-  const run = await runMergeTrial({ root, base: join(scratch, 'managed'), mergeSha: merged.mergeSha, changedFiles: ['serve.js'], proofs: [], e2eProofs: ['e2e:home'], proofFiles: [],
+  const run = await runMergeTrial({ root, base: join(scratch, 'managed'), mergeSha: merged.mergeSha, changedFiles: ['serve.sh'], proofs: [], e2eProofs: ['e2e:home'], proofFiles: [],
     // The non-answer is intentional; host overload must not replace the serve verdict.
     cpu: () => null, timeoutMs: 600_000, key: 'GY-3343', environment: { PATH: process.env.PATH!, HOME: process.env.HOME! }, retries: 0, runDirectory, temporaryRoots: [temporaryRoot] });
   return { run, runDirectory, temporaryRoot };
@@ -63,7 +67,7 @@ function assertNoLeftover(run: Awaited<ReturnType<typeof trialOf>>['run'], tempo
 
 test('e2e:trial-serve-output-kept — a serve command that never answers keeps its output and the read-only scratch goes', async () => {
   const { run, runDirectory, temporaryRoot } = await trialOf(false);
-  assertKept(run, runDirectory, /did not answer .* within 30s/);
+  assertKept(run, runDirectory, /did not answer .* within 3s/);
   assertNoLeftover(run, temporaryRoot);
 });
 
