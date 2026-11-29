@@ -119,7 +119,7 @@ test('integration:upgrade-across-schema-generations — upgrade from an older sc
     // 2. Plan and run the upgrade from older.schema to schemaVersion.
     const inputs: UpgradeInputs = {
       cliRoot, repoRoot: cliRoot,
-      current: checkoutRelease(oldRoot),
+      current: checkoutRelease(cliRoot),
       target: { version: `unreleased ${newer.slice(0, 12)}`, revision: newer, schema: schemaVersion },
       databaseSchema: older.schema, install: localRecord, url, backupFile, cliChanges: [], databaseUrl: dbUrl,
     };
@@ -178,20 +178,31 @@ test('integration:upgrade-across-schema-generations — restoring the backup wit
     await seed.query(`INSERT INTO events(actor, kind, payload) VALUES('seed', 'test.rollback-gen', '{"marker":"restored"}')`);
   } finally { await seed.end(); }
 
+  const current = checkoutRelease(repositoryRoot);
   const inputs: UpgradeInputs = {
     cliRoot: repositoryRoot, repoRoot: repositoryRoot,
-    current: checkoutRelease(oldRoot),
+    current,
     target: { version: `unreleased ${newer.slice(0, 12)}`, revision: newer, schema: schemaVersion },
     databaseSchema: older.schema, install: localRecord, url: 'http://127.0.0.1:4999',
     backupFile, cliChanges: [], databaseUrl: sourceUrl,
   };
   const plan = upgradePlan(inputs);
-  assert.match(plan.rollforward ?? '', /restore .* with mainworks db restore into an empty database migrated by/);
+  const match = /migrated by ([^\s]+(?: [0-9a-f]{7,40})?) before rolling back/.exec(plan.rollforward ?? '');
+  assert.ok(match, `rollforward names the restore release: ${plan.rollforward}`);
+  const namedRelease = match[1];
+  assert.notEqual(namedRelease, current.version, 'rollforward must not name the newer CLI checkout release when the database is behind');
+  assert.ok(!plan.rollback.includes(current.revision), 'rollback must not return to the newer CLI checkout release when the database is behind');
+
+  const namedRevision = namedRelease.startsWith('unreleased ')
+    ? gitIn(repositoryRoot, 'rev-parse', `${namedRelease.slice('unreleased '.length)}^{commit}`)
+    : gitIn(repositoryRoot, 'rev-parse', `refs/tags/${namedRelease}^{commit}`);
+  const restoreRoot = await checkoutAt(namedRevision, 'upgrade-gen-rollback-named');
+
   await liveEffects(inputs, join(directory, 'upgrade.json')).run(plan.steps.find(step => step.id === 'backup')!);
   assert.equal((await verifyBackupFile(backupFile)).schemaVersion, older.schema);
 
-  // Restore into an empty database using the older release's db restore (as the rollback instruction names).
-  const restored = JSON.parse(cliRun(oldRoot, restoredUrl, 'db', 'restore', backupFile));
+  // Restore into an empty database using the release named by the rollback/rollforward instruction.
+  const restored = JSON.parse(cliRun(restoreRoot, restoredUrl, 'db', 'restore', backupFile));
   assert.equal(restored.fromSchema, older.schema);
   assert.equal(restored.toSchema, older.schema);
   assert.equal(await schemaOf(restoredUrl), older.schema, 'restored database is at the older schema generation recorded in the backup');

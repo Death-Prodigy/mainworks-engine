@@ -89,8 +89,13 @@ export function upgradePlan(inputs: UpgradeInputs): UpgradePlan {
     { id: 'health', title: `Check that /healthz answers healthy at ${target.version}`, command: `GET ${inputs.url ?? 'GRAPHYARD_URL'}/healthz` },
   ];
   const migrates = target.schema !== null && databaseSchema !== null && target.schema > databaseSchema;
-  return { from: inputs.current, to: target, databaseSchema, steps, rollback: rollbackCommand(inputs.current, cliRoot), cliChanges: inputs.cliChanges,
-    rollforward: migrates ? `the server migrates the database from generation ${databaseSchema} to ${target.schema} when it redeploys, and ${inputs.current.version} refuses it after that: fix the failing step and rerun mainworks upgrade --to ${target.version}, or restore ${inputs.backupFile} with mainworks db restore into an empty database migrated by ${inputs.current.version} before rolling back` : null };
+  const currentSchema = databaseSchema !== null ? revisionSchema(cliRoot, inputs.current.revision) : null;
+  const behind = currentSchema !== null && databaseSchema !== null && databaseSchema < currentSchema;
+  const databaseRelease = behind ? releaseAtSchema(cliRoot, inputs.current.revision, databaseSchema) : null;
+  const previous = behind && databaseRelease ? databaseRelease : inputs.current;
+  const restoreRelease = behind ? (databaseRelease?.version ?? `a release at schema generation ${databaseSchema}`) : inputs.current.version;
+  return { from: inputs.current, to: target, databaseSchema, steps, rollback: rollbackCommand(previous, cliRoot), cliChanges: inputs.cliChanges,
+    rollforward: migrates ? `the server migrates the database from generation ${databaseSchema} to ${target.schema} when it redeploys, and ${restoreRelease} refuses it after that: fix the failing step and rerun mainworks upgrade --to ${target.version}, or restore ${inputs.backupFile} with mainworks db restore into an empty database migrated by ${restoreRelease} before rolling back` : null };
 }
 
 export interface UpgradeEffects {
@@ -147,6 +152,21 @@ export function schemaAt(source: string): number | null {
 function revisionSchema(cliRoot: string, revision: string): number | null {
   for (const file of ['src/store/schema-lineage.ts', 'src/release.ts']) {
     try { return schemaAt(git(cliRoot, 'show', `${revision}:${file}`)); } catch { /* the older layout may not have this file */ }
+  }
+  return null;
+}
+
+/** The latest release in `cliRoot` before `fromRevision` at schema generation `generation`, or null when history does not reach it. */
+function releaseAtSchema(cliRoot: string, fromRevision: string, generation: number): Release | null {
+  let commits: string[];
+  try { commits = git(cliRoot, 'log', '--format=%H', fromRevision, '--', 'src/store/schema-lineage.ts', 'src/release.ts').split('\n').filter(Boolean); }
+  catch { return null; }
+  for (const commit of commits) {
+    let parent: string;
+    try { parent = git(cliRoot, 'rev-parse', '--verify', '--quiet', `${commit}^`); } catch { continue; }
+    if (revisionSchema(cliRoot, parent) !== generation) continue;
+    const { version, revision } = releaseOfCommit(cliRoot, parent);
+    return { version, revision, released: datedVersionPattern.test(version) };
   }
   return null;
 }
