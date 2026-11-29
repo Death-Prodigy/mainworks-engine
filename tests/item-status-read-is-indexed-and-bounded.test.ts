@@ -12,6 +12,7 @@ import { eventHistorySql, parseEventHistoryQuery, routineEventKinds } from '../s
 import { boundedHistoryRead, historyReadSlots } from '../src/server/history-reads.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
 import { api } from './helpers/api.js';
+import { until } from './helpers/until.js';
 
 // GY-3757: on an install with history, watching one item — `status GY-N`, the item page — took the
 // line's database away. The per-item reads answer from indexes, at most four history reads run at
@@ -101,7 +102,7 @@ test('integration:item-status-read-is-indexed-and-bounded — status GY-N and th
   store.pool.on('acquire', count);
   try {
     const readers = Array.from({ length: 30 }, (_, n) => n % 3 === 0 ? get(adminToken, `work/${key}`) : get(adminToken, `events?work=${id}&payload=details`));
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await until(() => inFlight.peak >= 1, 'concurrent history readers are in flight', 200, 10);
     const loop = await get(coordinatorToken, 'work-snapshot', { [coordinationViewHeader]: 'coordination' });
     assert.ok(loop.body.work.some((item: { id: string }) => item.id === id));
     const livePlan = await explainAnalyzeBuffers(store.pool, coordinationLiveSql);

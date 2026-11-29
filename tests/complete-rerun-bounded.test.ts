@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { until } from './helpers/until.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-2974: on 2026-10-29 complete on the Open City install hung over 24 minutes, past its 20-minute
@@ -81,9 +81,9 @@ test('hangs', async () => {
   // note naming the bound and the merge trial judges the head.
   assert.equal(result!.note?.note, 'pre-submit rerun could not judge: the retry of tests/hang.test.mjs exceeded 4 s and was killed');
   const pid = Number(await readFile(join(root, 'grandchild.pid'), 'utf8'));
-  let alive = true;
-  for (let tries = 0; alive && tries < 40; tries++) { try { process.kill(pid, 0); await delay(50); } catch { alive = false; } }
-  assert.equal(alive, false, 'the rerun\'s grandchild outlived the kill at the bound');
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  await until(() => !alive(), 'the rerun grandchild exits', 2_000, 50);
+  assert.equal(alive(), false, 'the rerun\'s grandchild outlived the kill at the bound');
 });
 
 test('unit:complete-rerun-names-why-the-child-did-not-start — a rerun whose child command is missing submits with a note carrying the spawn error (GY-3577)', async () => {

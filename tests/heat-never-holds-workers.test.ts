@@ -7,6 +7,7 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { Store } from '../src/store.js';
 import { daemonStatePath, emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -185,18 +186,12 @@ test(`${proof} — the trial container guard still waits on its own heat limit u
   child.stderr!.on('data', chunk => { said += chunk; });
   const started = async () => (await readFile(log, 'utf8').catch(() => '')).includes(' start ');
   try {
-    for (let waited = 0; !(await started()) && !said.includes('waiting'); waited += 50) {
-      assert.ok(waited < 15_000, 'the launcher either starts or says it waits');
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
+    await until(async () => (await started()) || said.includes('waiting'), 'the launcher either starts or says it waits', 15_000, 50);
     assert.equal(await started(), false, 'a trial container does not start at 95C');
     assert.match(said, /waiting: a CPU sensor reads 95C, at or over its 85C limit/);
     // The reading falls below the limit: the same start goes ahead with nobody's help.
     await writeFile(join(dir, 'temp1_input'), '84000\n');
-    for (let waited = 0; !(await started()); waited += 50) {
-      assert.ok(waited < 15_000, 'the launcher starts once the reading falls');
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
+    await until(started, 'the launcher starts once the reading falls', 15_000, 50);
   } finally {
     if (child.exitCode === null) { const gone = new Promise(resolve => child.once('close', resolve)); child.kill('SIGTERM'); await gone; }
   }

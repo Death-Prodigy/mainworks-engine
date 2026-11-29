@@ -8,6 +8,7 @@ import { knownGoodCli } from '../src/master/known-good.js';
 import { restartMasterLoop, supervisingUnit } from '../src/master/loop-restart.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 /**
  * GY-1616: `master restart` goes through this install's unit only when the unit's effective
@@ -41,7 +42,7 @@ function systemd(root: string, path: string, argv: string, state: { mainPid: num
 }
 
 const launchedText = async (file: string) => {
-  for (let attempt = 0; attempt < 50 && !existsSync(file); attempt++) await new Promise(done => setTimeout(done, 100));
+  await until(() => existsSync(file), `${file} is written by detached launch`, 5_000, 100);
   return readFile(file, 'utf8');
 };
 

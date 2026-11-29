@@ -51,7 +51,7 @@ test('unit:server-survives-dropped-database-connections — every backend termin
   const { rowCount } = await admin.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname=current_database()');
   await admin.end();
   assert.ok((rowCount ?? 0) > 0, 'the server held connections to terminate');
-  await new Promise(resolve => setTimeout(resolve, 2000));
+  await until(() => /database connection lost/.test(started.output()) || started.server.exitCode !== null, 'the dropped database connection is logged', 2_000);
   assert.equal(started.server.exitCode, null, `the server process is still running:\n${started.output()}`);
   assert.match(started.output(), /database connection lost/, 'the dropped connection is logged, not thrown');
   const response = await status(port);

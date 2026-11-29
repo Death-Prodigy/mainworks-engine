@@ -13,6 +13,7 @@ import type { Cycle } from '../src/daemon/cycle.js';
 import type { DaemonState } from '../src/daemon/state.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { until } from './helpers/until.js';
 
 // GY-3401: on vishrog (24 cores, 99C) the GY-3373 guard stopped new launches but trials and
 // sessions already running kept the host at its limit. Now, while the CPU temperature the guard
@@ -114,7 +115,6 @@ function loop(world: World, state: DaemonState, adopt: boolean, from: number) {
   const effects = { mergeWriter: world.reads(adopt), persist: async () => {}, rework: async () => {} };
   return async () => { clock += 60_000; await mergeWriterStep({ state, effects, now: () => clock, snapshot: { work: world.snapshot(), now: iso(clock) }, performed: [] } as unknown as Cycle); };
 }
-const waitFor = async (what: () => boolean, ms = 5_000) => { for (let waited = 0; !what() && waited < ms; waited += 5) await new Promise(resolve => setTimeout(resolve, 5)); };
 
 
 /** The CPU reading the loop's close step leaves on the state before the merge writer runs. */
@@ -127,7 +127,7 @@ test(`${proof} — at the halving limit running trials finish, no trial starts b
   const world = new World(0), state = emptyDaemonState(config), cycle = loop(world, state, false, start);
   reading(state, world, trialHalfCelsius - 1);
   // One head comes due a cycle, so each trial is its own flight and settles on its own.
-  for (let n = 1; n <= 3; n++) { world.submitted = n; await cycle(); await waitFor(() => world.launches.length === n); }
+  for (let n = 1; n <= 3; n++) { world.submitted = n; await cycle(); await until(() => world.launches.length === n, `GY-${n} trial launches`, 5_000, 5); }
   assert.deepEqual(world.launches, ['GY-1', 'GY-2', 'GY-3'], 'cool: three due heads start under the cap of 4');
   assert.deepEqual(state.cpuPressure?.trialCap, { now: 4, full: 4 });
 
@@ -142,9 +142,9 @@ test(`${proof} — at the halving limit running trials finish, no trial starts b
 
   // Two of them finish and land; one slot under the halved cap frees, and only one head starts.
   world.finish('GY-1'); world.finish('GY-2');
-  await waitFor(() => world.snapshot().filter(item => item.stage === 'done').length === 2);
+  await until(() => world.snapshot().filter(item => item.stage === 'done').length === 2, 'GY-1 and GY-2 finish and land', 5_000, 5);
   for (let round = 0; round < 3; round++) { await cycle(); await new Promise(resolve => setTimeout(resolve, 20)); }
-  await waitFor(() => world.launches.length === 4);
+  await until(() => world.launches.length === 4, 'GY-4 launches in the freed halved-cap slot', 5_000, 5);
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.deepEqual(world.launches, ['GY-1', 'GY-2', 'GY-3', 'GY-4'], 'hot: one head fills the halved cap beside GY-3');
   assert.equal(world.hotPeak, 2, 'while hot, never more than 2 trials ran after a start');
@@ -153,7 +153,7 @@ test(`${proof} — at the halving limit running trials finish, no trial starts b
   // It cools below the halving limit: the full cap returns at the next cycle.
   reading(state, world, trialHalfCelsius - 1);
   await cycle();
-  await waitFor(() => world.launches.length === 6);
+  await until(() => world.launches.length === 6, 'GY-5 and GY-6 launch once cooled', 5_000, 5);
   assert.deepEqual(world.launches, ['GY-1', 'GY-2', 'GY-3', 'GY-4', 'GY-5', 'GY-6'], 'cool again: the two waiting heads start beside the two running');
   assert.equal(world.live(), 4);
   assert.deepEqual(state.cpuPressure?.trialCap, { now: 4, full: 4 }, 'the full cap is back');

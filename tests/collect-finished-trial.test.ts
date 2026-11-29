@@ -14,6 +14,7 @@ import type { Cycle } from '../src/daemon/cycle.js';
 import type { DaemonState } from '../src/daemon/state.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { slotsDirectoryVariable, withHeavyJob } from '../src/master/verification-slots.js';
 import { trialAffordableFiles } from '../src/merge-writer/trial.js';
@@ -99,7 +100,6 @@ function loop(world: World, state: DaemonState) {
   return async () => { clock += 30_000; await mergeWriterStep({ state, effects, now: () => clock, snapshot: { work: world.snapshot(), now: iso(clock) }, performed: [] } as unknown as Cycle); };
 }
 
-const waitFor = async (what: () => boolean, ms = 5_000) => { for (let waited = 0; !what() && waited < ms; waited += 5) await new Promise(resolve => setTimeout(resolve, 5)); };
 const kinds = (world: World, n: number) => (world.recorded.get(n) ?? []).map(event => event.kind).filter(kind => kind !== 'trial-step');
 
 test('unit:collect-finished-trial-pinned — the scenario takes no slot of the host\'s heavy-job budget and no memory reading, so a busy host never holds its trials\' launches', async () => {
@@ -114,10 +114,10 @@ test('integration:collect-finished-trial — a trial whose completion is lost bu
   const step = loop(world, state);
   // GY-1 is handed in and its trial starts; GY-2 follows in a flight of its own, then GY-3 waits for a lane.
   await step();
-  await waitFor(() => world.launched.length === 1);
+  await until(() => world.launched.length === 1, 'GY-1 trial launches', 5_000, 5);
   world.submitted = 2;
   await step();
-  await waitFor(() => world.launched.length === 2);
+  await until(() => world.launched.length === 2, 'GY-2 trial launches', 5_000, 5);
   assert.deepEqual(world.launched, ['GY-1', 'GY-2'], 'both lanes launched a trial');
   world.submitted = 3;
 
@@ -135,11 +135,11 @@ test('integration:collect-finished-trial — a trial whose completion is lost bu
 
   // One cycle collects it from its files and the flight lands; the next records it, drops it from flight and fills its lane.
   await step();
-  await waitFor(() => kinds(world, 1).includes('reconciled'), 2_000);
+  await until(() => kinds(world, 1).includes('reconciled'), 'GY-1 reconciles from its result file', 2_000, 5);
   await step();
   assert.deepEqual(kinds(world, 1), ['intent', 'trial', 'pushed', 'reconciled'], 'GY-1 merged on the verdict its result file recorded');
   assert.equal(world.snapshot()[0]!.stage, 'done', 'GY-1 is delivered');
-  await waitFor(() => world.launched.length === 3, 2_000);
+  await until(() => world.launched.length === 3, 'GY-3 trial launches in the freed lane', 2_000, 5);
   assert.deepEqual(world.launched, ['GY-1', 'GY-2', 'GY-3'], 'the freed lane took the next candidate');
   assert.deepEqual(state.mergeWriter.inFlights?.map(entry => entry.key), ['GY-2', 'GY-3'], 'master status no longer shows the finished trial in flight: only the trials still running');
   assert.deepEqual(kinds(world, 2), ['intent'], 'the still-running trial of GY-2 is untouched');

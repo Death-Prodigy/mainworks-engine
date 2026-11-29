@@ -14,6 +14,7 @@ import { mergeRecordKinds, type MergeRecordEvent, type MergeTrialRun } from '../
 import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3965: a change moves to its next station in the same loop cycle. Each case records the
@@ -25,7 +26,6 @@ const iso = (at: number) => new Date(at).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const base = sha('base');
 const pass: MergeTrialRun = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1000, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
-const waitFor = async (what: () => boolean, ms = 5_000) => { for (let waited = 0; !what() && waited < ms; waited += 5) await new Promise(resolve => setTimeout(resolve, 5)); };
 
 async function masterConfig(workers: number): Promise<MasterConfig> {
   const directory = await temporaryDirectory('loop-hand-offs');
@@ -191,7 +191,7 @@ test(`${proof} — a worker launch does not wait for the reviews-and-trials step
       dispatched++;
     },
     // The merge step holds until both workers are launched (or a second has passed).
-    mergeWriter: { memory: async () => { order.push('merge step'); await waitFor(() => dispatched === 2, 1000); order.push('merge step ends'); return null; } } as unknown as MergeWriterReads,
+    mergeWriter: { memory: async () => { order.push('merge step'); await until(() => dispatched === 2, 'both workers are dispatched', 1_000, 5); order.push('merge step ends'); return null; } } as unknown as MergeWriterReads,
   };
   const launcher = new Launcher();
   await runCycle(config, state, effects, () => clock, launcher, () => {});
@@ -203,14 +203,14 @@ test(`${proof} — a cycle in which a merge landed starts the waiting trial when
   const order: string[] = [], world = new World(1, order), state = emptyDaemonState(await masterConfig(0));
   const cycle = mergeLoop(world, state, world.reads({ parallel: 1 }));
   await cycle();
-  await waitFor(() => world.runs.has('GY-1'));
+  await until(() => world.runs.has('GY-1'), 'GY-1 trial starts', 5_000, 5);
   // GY-2 is handed in while GY-1's trial holds the one slot.
   world.submitted = 2;
   await cycle();
   world.runs.get('GY-1')!.finish();
   await mergeWriterIdle(state);
   await cycle();
-  await waitFor(() => world.runs.has('GY-2'));
+  await until(() => world.runs.has('GY-2'), 'GY-2 trial starts in the freed slot', 5_000, 5);
   assert.deepEqual(order, ['cycle 1', 'launch:GY-1', 'cycle 2', 'push:GY-1', 'cycle 3', 'launch:GY-2'], 'the cycle that records GY-1 landed starts GY-2\'s trial');
   assert.ok(state.actions[`merge-writer:GY-1:${sha('head1')}`]?.detail.startsWith('Merged GY-1'), JSON.stringify(state.actions));
 });
@@ -220,10 +220,10 @@ test(`${proof} — a cycle in which a merge landed adopts a restarted trial, whi
   // The first loop starts GY-1's trial, then GY-2's beside it.
   const before = emptyDaemonState(config), first = mergeLoop(world, before, world.reads({ parallel: 2 }));
   await first();
-  await waitFor(() => world.runs.has('GY-1'));
+  await until(() => world.runs.has('GY-1'), 'GY-1 trial starts in the first loop', 5_000, 5);
   world.submitted = 2;
   await first();
-  await waitFor(() => world.runs.has('GY-2'));
+  await until(() => world.runs.has('GY-2'), 'GY-2 trial starts beside GY-1', 5_000, 5);
   // The loop restarts onto a new release; its first cycle can watch GY-1's run only.
   for (const run of world.runs.values()) run.die();
   const state = JSON.parse(JSON.stringify(before)) as DaemonState;

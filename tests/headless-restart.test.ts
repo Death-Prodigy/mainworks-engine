@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { until } from './helpers/until.js';
 import { mainworksTools, type EvidencePayload } from '../src/runner/payloads.js';
 import { cancelScratchRuns, cgroupService, detachedLaunch, piRunner, processIdentity, readRunMeta, runAlive, runContainment, scratchBoundMarginSeconds, scratchRunsDirectory, signalRun, sweepScratchRuns } from '../src/runner/pi.js';
 import { adoptRuns, applyOnce, clearRuns, detachRuns, liveRun, runsDirectory, unendedRunOnDisk, type Applied } from '../src/runner/registry.js';
@@ -122,7 +123,7 @@ test('unit:headless-run-survives-restart a run that ended while unwatched is app
     const finished = await start('run-2', 'graphyard-producer-gy-2');
     detachRuns();
     await finished.release();
-    for (let waited = 0; runAlive(finished.meta) && waited < 5_000; waited += 50) await delay(50);
+    await until(() => !runAlive(finished.meta), 'finished run exits while unwatched', 5_000, 50);
     const [late] = await adoptRuns(root, adopters);
     assert.equal(late.live, false);
     assert.deepEqual((await late.settled).result, { ok: true, tool: mainworksTools.evidence, submitted: 1 });
@@ -132,7 +133,7 @@ test('unit:headless-run-survives-restart a run that ended while unwatched is app
     const killed = await start('run-3', 'graphyard-producer-gy-3');
     detachRuns();
     signalRun(killed.meta, 'SIGKILL');
-    for (let waited = 0; runAlive(killed.meta) && waited < 5_000; waited += 50) await delay(50);
+    await until(() => !runAlive(killed.meta), 'killed run exits', 5_000, 50);
     const [lost] = await adoptRuns(root, adopters);
     const record = await lost.settled;
     assert.equal(record.result?.ok === false && record.result.reason, 'lost');
@@ -331,7 +332,7 @@ test('unit:restart-leaves-runs a run outside the run registry gets no scope of i
     detachRuns();
     const result = await run.result();
     assert.equal(result.ok === false && result.failure.reason, 'cancelled');
-    for (let waited = 0; runAlive({ pid, identity: null }) && waited < 5_000; waited += 50) await delay(50);
+    await until(() => !runAlive({ pid, identity: null }), 'cancelled scratch run exits', 5_000, 50);
     assert.equal(runAlive({ pid, identity: null }), false, 'no unwatched, unbounded run outlives the process that started it');
     assert.equal(cancelScratchRuns(), 0, 'nothing is left to cancel');
   } finally { await cleanup(); }
@@ -361,7 +362,7 @@ test('unit:restart-leaves-runs a scratch run writes under the loop\'s checkout, 
     const launch = detachedLaunch(bounded, 'b1', process.execPath, ['-e', 'setInterval(() => {}, 1000)'], 'setsid', [], 1);
     const shell = spawn(launch.file, launch.args, { detached: true, stdio: 'ignore' });
     children.push(shell);
-    for (let waited = 0; !existsSync(join(bounded, 'exit')) && waited < 10_000; waited += 100) await delay(100);
+    await until(() => existsSync(join(bounded, 'exit')), 'bounded Pi exits on TERM', 10_000, 100);
     assert.equal((await readFile(join(bounded, 'exit'), 'utf8')).trim(), '143', 'Pi was stopped by TERM at the bound');
 
     // A loop killed outright (SIGKILL) left a run: its launcher is gone, the run is not.
@@ -379,7 +380,7 @@ test('unit:restart-leaves-runs a scratch run writes under the loop\'s checkout, 
     await mkdir(owned, { recursive: true });
     await writeFile(join(owned, 'run.json'), JSON.stringify({ ...meta, id: 'owned', pid: null, identity: null, launcher: { pid: process.pid, identity: processIdentity(process.pid) } }));
     assert.equal(sweepScratchRuns(scratchRoot), 1);
-    for (let waited = 0; runAlive(meta as never) && waited < 5_000; waited += 50) await delay(50);
+    await until(() => !runAlive(meta as never), 'orphaned scratch run exits', 5_000, 50);
     assert.equal(runAlive(meta as never), false, 'the orphaned run was ended');
     assert.equal(existsSync(orphaned), false, 'and its directory removed');
     assert.equal(existsSync(owned), true);

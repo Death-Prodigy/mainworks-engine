@@ -16,6 +16,7 @@ import { trialHotCelsius, trialStartOrder, type TrialLoad } from '../src/merge-w
 import WorkersPage from '../web/pages/workers.js';
 import { fixtureShim, shardHosts } from './helpers/shard-hosts.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 // GY-4255 AC-1: per-machine heat limit — 92 °C for AMD k10temp Tctl, 85 °C otherwise,
 // overridable per host in the host list; refusals name sensor, reading and limit in one line;
@@ -54,10 +55,7 @@ async function launchWithSensor(
   child.stderr!.on('data', chunk => { said += chunk; });
   const started = async () => (await readFile(log, 'utf8').catch(() => '')).includes(' start ');
   try {
-    for (let waited = 0; !(await started()) && !said.includes('waiting'); waited += 50) {
-      assert.ok(waited < 15_000, 'the launcher either starts or says it waits');
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
+    await until(async () => (await started()) || said.includes('waiting'), 'the launcher either starts or says it waits', 15_000, 50);
     return { started: await started(), said };
   } finally {
     if (child.exitCode === null) { const gone = new Promise(resolve => child.once('close', resolve)); child.kill('SIGTERM'); await gone; }
