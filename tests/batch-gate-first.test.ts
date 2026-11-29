@@ -15,6 +15,7 @@ import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { trialStartOrder, trialStartOwner } from '../src/merge-writer/trial-load.js';
 import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -187,8 +188,7 @@ test('e2e:batch-gate-first — with a gate in flight and merge trials queued, ma
   const world = await gateFirstWorld('batch-gate-first-status');
   const flights = await batchGateStep(world.cycle);
   assert.ok(flights?.gate, 'the gate runs beside the queued merge trial');
-  const deadline = Date.now() + 10_000;
-  while (!readGateRecord(gateRecordPath(world.coordinator))?.inFlight && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  await until(() => readGateRecord(gateRecordPath(world.coordinator))?.inFlight, 'the batch gate starts in flight', 10_000);
   const inFlight = gateSummary(readGateRecord(gateRecordPath(world.coordinator)))!.inFlight!;
   assert.equal(inFlight.tip, world.tip.slice(0, 12));
   assert.match(inFlight.holds, /first claim on trial slots/, 'master status shows the gate holding first claim');
@@ -231,13 +231,12 @@ test('integration:batch-gate-survives-restart — a loop restart during a gate r
   // The first loop launches the gate's check as a detached run, whose own container start then waits 30 minutes (GY-3474: its own wait, not the loop's heat hold on other launches).
   const first = loop(loopReads(async () => null));
   const firstFlight = await batchGateStep(first.cycle);
-  const deadline = Date.now() + 10_000;
-  while (!launches.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  await until(() => launches.length > 0, 'the batch gate launches a detached run', 10_000);
   assert.deepEqual(launches, [world.tip], 'the check runs detached');
   await mkdir(trialSlots, { recursive: true });
   await writeFile(join(trialSlots, `wait-0-${process.pid}`), trialStartOwner(world.coordinator, world.tip));
   clock += 30 * minute;
-  for (const until = Date.now() + 10_000; (readGateRecord(gateRecordPath(world.coordinator))!.inFlight?.waitedMs ?? 0) < 30 * minute && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 50));
+  await until(() => (readGateRecord(gateRecordPath(world.coordinator))!.inFlight?.waitedMs ?? 0) >= 30 * minute, 'the gate records 30 minutes waited', 10_000, 50);
   await rm(join(trialSlots, `wait-0-${process.pid}`));
   const kept = readGateRecord(gateRecordPath(world.coordinator))!.inFlight!;
   assert.equal(kept.run?.directory, '/runs/gate-1', 'the run\'s directory rides the record');
