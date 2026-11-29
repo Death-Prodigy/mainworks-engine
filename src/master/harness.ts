@@ -26,6 +26,7 @@ import { mainworksRepository } from '../scenarios.js';
 import { hostHeavyJobsDirectory, slotsDirectoryVariable, verificationEnvironment } from './verification-slots.js';
 import { setting } from '../setting.js';
 import { stateDirectory } from '../install/layout.js';
+import { stableCliPath } from '../install/cli-release.js';
 
 /**
  * The master's harness rules cover everything the master owns, not only the coordination loop:
@@ -248,7 +249,8 @@ export function masterPrompt(config: MasterConfig): string {
   // re-checks those signals after each deploy; the owner's stated mission and priorities override that ranking.
   const founder = `You are the dedicated Mainworks master agent for ${config.repository}, responsible for the product succeeding: learn the problem and users first (repository, docs, the running app, owner messages, item history), write and revise the product brief, turn it into goals and work items ranked by impact on its success signals, re-check them after each deploy, and record lessons; the owner's stated mission and priorities override that ranking.`;
   // GY-3491: the rest of the master's rules live once, in master guide.
-  return `${masterMission} ${founder} ${itemLeadBrief.trim()}${config.forPerson ? ` Work only items whose human owner is ${config.forPerson}.` : ' Skip owned items.'} Never implement, claim worker leases, review, approve or submit evidence, weaken requirements, or bypass gates. Run node ${config.cliPath} lead status, then node ${config.cliPath} lead guide. Investigate with node ${config.cliPath} ask GY-N QUESTION. Act without asking: only goals and priorities, spending money or opening third-party accounts, and issuing credentials to people belong to the human. ${config.repository.toLowerCase() === mainworksRepository ? '' : `${upstreamRule(config.repository)} `}${supervised ? supervisedInstruction : `Every decision is yours to apply at once with your own identity.${config.operatorAgent ? '' : ` Your operator-agent identity is not provisioned yet; report that onboarding must run master autonomy --admin-token-stdin --apply.`}`}`;
+  const cli = stableCliPath(config.cliPath);
+  return `${masterMission} ${founder} ${itemLeadBrief.trim()}${config.forPerson ? ` Work only items whose human owner is ${config.forPerson}.` : ' Skip owned items.'} Never implement, claim worker leases, review, approve or submit evidence, weaken requirements, or bypass gates. Run node ${cli} lead status, then node ${cli} lead guide. Investigate with node ${cli} ask GY-N QUESTION. Act without asking: only goals and priorities, spending money or opening third-party accounts, and issuing credentials to people belong to the human. ${config.repository.toLowerCase() === mainworksRepository ? '' : `${upstreamRule(config.repository)} `}${supervised ? supervisedInstruction : `Every decision is yours to apply at once with your own identity.${config.operatorAgent ? '' : ` Your operator-agent identity is not provisioned yet; report that onboarding must run master autonomy --admin-token-stdin --apply.`}`}`;
 }
 
 export async function startMaster(root: string, kind: WorkerProfile['kind'], agentArgs: string[], agents: HerdrAgent[], run?: ChildRun) {
@@ -320,7 +322,7 @@ const autonomyDeny = (credentialHome: string): HarnessRule[] => [
 ];
 export function masterHarness(root: string, config: MasterConfig, harness: string, options: { unitDirectory?: string } = {}) {
   const credentialHome = dirname(dirname(config.credentialFile));
-  const plan = withMasterOwnedRules(masterHarnessPlan({ harness, root, cliPath: config.cliPath, repository: config.repository, baseBranch: config.baseBranch, credentialHome }), config, root, options.unitDirectory ?? userUnitDirectory());
+  const plan = withMasterOwnedRules(masterHarnessPlan({ harness, root, cliPath: stableCliPath(config.cliPath), repository: config.repository, baseBranch: config.baseBranch, credentialHome }), config, root, options.unitDirectory ?? userUnitDirectory());
   return plan.file ? { ...plan, deny: [...plan.deny, ...autonomyDeny(credentialHome)] } : plan;
 }
 

@@ -185,6 +185,39 @@ export async function publishCliRelease(directory: string, source: string, commi
 /** The release a path names: the commit under a `cli-releases` store, null when it names none. */
 export const releaseOfPath = (path: string): string | null => /\/cli-releases\/([0-9a-f]{6,40})(\/|$)/.exec(path)?.[1] ?? null;
 
+/**
+ * GY-4223: the install's stable launcher for a CLI path, never a versioned `cli-releases/<SHA>`
+ * copy that a later deploy and reclaim can remove. Resolves a release-tree path (or a deploy/build
+ * launcher whose install has written its stable launcher) to `<installDir>/bin/graphyard.mjs`,
+ * which follows `cli-published` to the served release.
+ */
+export function stableCliPath(cliPath: string): string {
+  const release = /^(.*)\/(\.graphyard|\.mainworks)\/cli-releases\/[0-9a-f]{6,40}(\/.*)?$/i.exec(cliPath);
+  if (release) {
+    const [, root, stateDir] = release;
+    if (basename(root!) === 'build' && basename(dirname(root!)) === 'deploy') {
+      const installDir = resolve(root!, '../..');
+      const launcher = installLauncherPath(installDir);
+      if (existsSync(launcher)) return launcher;
+      const published = join(root!, stateDir!, 'cli-published', 'bin', 'graphyard.mjs');
+      if (existsSync(published)) return published;
+      return launcher;
+    }
+    return join(root!, stateDir!, 'cli-published', 'bin', 'graphyard.mjs');
+  }
+  const published = /^(.*)\/deploy\/build\/(?:\.graphyard|\.mainworks)\/cli-published\/bin\/(?:graphyard|mainworks)\.mjs$/.exec(cliPath);
+  if (published) {
+    const launcher = installLauncherPath(published[1]!);
+    if (existsSync(launcher)) return launcher;
+  }
+  const build = /^(.*)\/deploy\/build\/bin\/(?:graphyard|mainworks)\.mjs$/.exec(cliPath);
+  if (build) {
+    const launcher = installLauncherPath(build[1]!);
+    if (existsSync(launcher)) return launcher;
+  }
+  return cliPath;
+}
+
 /** A fault a loop unit's ExecStart holds against the release its install serves, with the fix; null when it starts the serving release (or nothing comparable). */
 export interface UnitLauncherFault { unit: string; detail: string; fix: string }
 export function unitLauncherFault(input: { unit: string; launcher: string | null; installDir: string; configHome?: string }): UnitLauncherFault | null {

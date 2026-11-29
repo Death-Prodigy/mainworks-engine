@@ -28,6 +28,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { worktreeRoot } from '../install/worktree-root.js';
 import type { MasterSessionState } from '../daemon/state.js';
 import { stateDirectory } from '../install/layout.js';
+import { stableCliPath } from '../install/cli-release.js';
 
 /** The registry role and profile name the master session launches under. */
 export const masterProfile = 'master';
@@ -44,7 +45,7 @@ export function masterHandover(input: { work: Work[]; cliPath: string }) {
   const parks = input.work.filter(item => item.stage !== 'done').flatMap(item => item.humanRequest && !item.humanRequest.answer ? [`${item.key} (${item.humanRequest.kind}: ${item.humanRequest.needed})`] : []);
   const line = parks.length ? parks.join('; ') : 'none';
   return [
-    `Handover from the launcher that started this session: it relaunches the master when the session is gone, so continue from node ${input.cliPath} master status.`,
+    `Handover from the launcher that started this session: it relaunches the master when the session is gone, so continue from node ${stableCliPath(input.cliPath)} master status.`,
     `- Needs-you parks (human-only decisions): ${line.length > 480 ? `${line.slice(0, 479)}…` : line}`,
     `- Pending operator goals: ${input.work.filter(item => item.humanRequest?.kind === 'goals-and-priorities').map(item => `${item.key}: ${item.humanRequest!.needed}${item.humanRequest!.answer ? `; answer ${JSON.stringify(item.humanRequest!.answer)}` : '; pending decision'}`).join('; ').slice(0, 1000) || 'no separate goal recorded on this board; follow its priorities and inspect master status. Goals held only in unread history are unknown'}`,
     `- Your open items: ${input.work.filter(item => item.stage !== 'done').map(item => `${item.key}: ${item.title} [priority ${item.priority}; ${item.stage}; candidate ${item.candidate?.sha ?? 'none'}; merge ${item.mergeLedger?.state ?? 'not started'}; delivery ${item.delivery?.mergeSha ?? 'pending'}]`).join('; ').slice(0, 2000) || 'none'}`,
