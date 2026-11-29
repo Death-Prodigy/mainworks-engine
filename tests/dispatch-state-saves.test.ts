@@ -1,13 +1,12 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import type { Principal, Work } from '../src/model.js';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { dispatchEffects, type DispatchEffects } from '../src/dispatch/effects.js';
@@ -17,7 +16,6 @@ import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { listen } from './helpers/http-server.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { itemObservation } from './helpers/observation-fixture.js';
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
@@ -35,13 +33,10 @@ const coordinator: Principal = { id: 'fixture-loop', role: 'coordinator' };
 const head = 'a'.repeat(40), base = 'b'.repeat(40);
 const token = 'fixture-coordinator-token'.padEnd(40, 'x');
 
-let store: Store, engine: Engine, config: MasterConfig, close: (() => Promise<void>) | undefined;
-before(async () => {
-  store = await withDatabase('dispatch_state_saves'); await store.init();
-  engine = new Engine(store, 120, 'owner/project');
-  engine.principals = [operator, worker, coordinator];
-  const { url, close: closeServer } = await listen(server(engine, [{ id: coordinator.id, role: 'coordinator', token }]));
-  close = closeServer;
+let store: Store, engine: Engine, config: MasterConfig;
+useTestStore('dispatch_state_saves', { principals: [operator, worker, coordinator], credentials: [{ id: coordinator.id, role: 'coordinator', token }] }, async ctx => {
+  ({ store, engine } = ctx);
+  const { url } = ctx;
   const credentialFile = join(await temporaryDirectory('dispatch-state-saves'), 'coordinator.token');
   await writeFile(credentialFile, token, { mode: 0o600 });
   config = masterConfigSchema.parse({
@@ -53,7 +48,6 @@ before(async () => {
     run: { reviewerProfile: 'claude-reviewer' },
   });
 });
-after(async () => { await close?.(); if (store) await store.close(); });
 
 const reload = async (item: Work) => (await store.list()).find(entry => entry.id === item.id)!;
 const submitted = (title: string) => lifecycle(engine, operator, { type: 'chore', title, criteria: [{ id: 'AC-1', text: 'Read it', proofs: ['manual:by-hand', 'e2e:fixture'] }] }, { claim: worker, submit: {} });

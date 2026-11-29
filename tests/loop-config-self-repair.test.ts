@@ -1,14 +1,13 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
-import { Engine } from '../src/engine.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { runCycle, stepFailureKey, stepFailureThreshold, standingStepFailures } from '../src/daemon/cycle.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
@@ -21,10 +20,8 @@ import { spawnHeadless } from '../src/headless-session.js';
 import type { Principal, Work } from '../src/model.js';
 import { setupChecklist } from '../src/model/setup-checklist.js';
 import { loopPresenceHeader, loopStepFailureHeader } from '../src/model/loop-presence.js';
-import { server } from '../src/server.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
 import { Store } from '../src/store.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 // GY-3293: the loop never writes a config it cannot read, and repairs one it cannot load instead
@@ -36,16 +33,15 @@ const token = (principal: Principal) => `${principal.id}-token-${'x'.repeat(32)}
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 // Eight accounts, so a worker role allowing 128 is 8 × 16 and a pre-GY-3285 total of 16 becomes 2 per account.
 const accounts = ['claude-a', 'claude-b', 'codex-a', 'codex-b', 'muse-a', 'muse-b', 'pi-a', 'pi-b'];
-let store: Store, close: (() => Promise<void>) | undefined, registry: AgentRegistry;
+let store: Store, registry: AgentRegistry;
 let root: string, scratch: string, url: string;
 
-before(async () => {
-  store = await withDatabase('loop-config-self-repair'); await store.init();
+useTestStore('loop-config-self-repair', { credentials: [coordinator, worker].map(principal => ({ ...principal, token: token(principal) })) }, async ctx => {
+  ({ store, url } = ctx);
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
   scratch = await temporaryDirectory('loop-config-self-repair', join(process.cwd(), '.graphyard'));
   root = await temporaryDirectory('coordinator', scratch);
-  const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = gitRunnerFor(root);
-  ({ url, close } = await listen(server(engine, [coordinator, worker].map(principal => ({ ...principal, token: token(principal) })))));
+  ctx.engine.gitRunner = gitRunnerFor(root);
   const { git } = await gitRepo({ root, files: { 'README.md': 'Fixture.\n' } });
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
@@ -63,7 +59,6 @@ before(async () => {
     accounts: fleet, models: [{ name: 'fixture', id: 'fixture-model' }], roles: [{ name: 'worker', accounts, concurrency: 16 }], reason: 'eight accounts at concurrency 16' }, randomUUID());
 });
 
-after(async () => { await close?.(); if (store) await store.close(); });
 
 const call = (method: 'GET' | 'POST', path: string, body?: unknown, headers: Record<string, string> = {}) => apiOk(url, token(coordinator), path, { method, body, headers });
 const snapshot = () => call('GET', 'work-snapshot', undefined, { [coordinationViewHeader]: 'coordination' }) as Promise<{ work: Work[]; now: string }>;

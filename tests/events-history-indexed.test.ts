@@ -1,11 +1,9 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planAsRows, withDatabase } from './helpers/postgres.js';
+import { planAsRows } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import type { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { eventHistorySql, parseEventHistoryQuery } from '../src/events-history.js';
-import { listen } from './helpers/http-server.js';
 import { api, apiOk } from './helpers/api.js';
 
 // GY-3760: the events history page left the routine kinds out by scanning backward through every
@@ -13,7 +11,7 @@ import { api, apiOk } from './helpers/api.js';
 // rows that are not routine answer the default page and one item's page by index.
 const adminToken = `operator-${'a'.repeat(32)}`;
 const ITEMS = 2000, EVENTS = 50_000, KEPT = 700, OTHERS = 8000, ITEM_ROUTINE = 20_000;
-let store: Store, close: (() => Promise<void>) | undefined, url: string, id: string;
+let store: Store, url: string, id: string;
 let kept: string[] = [];
 
 const get = async (path: string) => {
@@ -22,10 +20,9 @@ const get = async (path: string) => {
   return { body, ms: performance.now() - started };
 };
 
-before(async () => {
-  store = await withDatabase('events-history-indexed'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ id: 'operator', role: 'admin', sessionKind: 'human', token: adminToken }])));
+useTestStore('events-history-indexed', { credentials: [{ id: 'operator', role: 'admin', sessionKind: 'human', token: adminToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   ({ id } = (await api(url, adminToken, 'work', { body: { title: 'Watched item', why: 'Its history is mostly heartbeats.', simplest: 'Read it.', type: 'feature', criteria: [{ id: 'AC-1', text: 'It works', proofs: ['e2e:fixture'] }] } })).body as { id: string });
   const template = (await store.pool.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document;
   await store.pool.query(`INSERT INTO work_items(id, document) SELECT g.id, $1::jsonb || jsonb_build_object('id', g.id::text, 'key', 'GY-' || (g.n + 100))
@@ -46,7 +43,6 @@ before(async () => {
   await planAsRows(store.pool, 'events', 2_000_000);
 });
 
-after(async () => { await close?.(); await store?.close(); });
 
 const plan = async (text: string, values: unknown[]) => (await store.pool.query(`EXPLAIN ${text}`, values)).rows.map(row => row['QUERY PLAN']).join('\n');
 

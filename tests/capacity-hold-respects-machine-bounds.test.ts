@@ -1,10 +1,8 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { profileHealth } from '../src/daemon/sessions.js';
@@ -19,7 +17,6 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // Fixture filings obey the same E2E contract as real work.
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
@@ -33,7 +30,7 @@ const coordinator: Principal = { id: 'master-loop', role: 'coordinator', session
 const credentials = [operator, workerA, coordinator].map(principal => ({ ...principal, token: `bounds-${principal.id}-${'x'.repeat(32)}` }));
 const token = (principal: Principal) => credentials.find(credential => credential.id === principal.id)!.token;
 
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string, home: string;
+let store: Store, url: string, home: string;
 
 const ok = (principal: Principal, method: 'GET' | 'POST', path: string, body?: unknown) => apiOk(url, token(principal), path, { method, body });
 const reload = async (id: string) => (await store.list()).find(item => item.id === id)!;
@@ -45,18 +42,14 @@ const workerAttemptLedger = (work: Work, epoch: number) => {
     open: attempts.filter(e => e.end === null).length, preservedCommit: exhaustions.find(e => e.partialWork.state === 'committed')?.partialWork.commit ?? null };
 };
 
-before(async () => {
-  store = await withDatabase('capacity-hold-respects-machine-bounds');
-  await store.init();
-  engine = new Engine(store, 300, repository);
-  ({ url, close } = await listen(server(engine, credentials)));
+useTestStore('capacity-hold-respects-machine-bounds', { leaseSeconds: 300, repository, credentials }, async ctx => {
+  ({ store, url } = ctx);
   home = await temporaryDirectory('capacity-bounds');
   await mkdir(join(home, 'env-a'), { recursive: true });
   await mkdir(join(home, 'env-b'), { recursive: true });
   await writeFile(join(home, 'env-a/.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'x', refreshToken: 'x' } }));
   await writeFile(join(home, 'env-b/auth.json'), JSON.stringify({ tokens: { access_token: 'x' } }));
 });
-after(async () => { await close?.(); await store?.close(); });
 
 test('unit:capacity-hold-respects-machine-bounds — a held account is not re-selected, a finished agent whose lease ended frees its profile, and the spent epoch is counted once', async () => {
   await store.pool.query('TRUNCATE work_items, events, receipts, jobs CASCADE');

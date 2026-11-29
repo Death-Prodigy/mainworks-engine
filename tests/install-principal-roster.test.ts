@@ -1,13 +1,11 @@
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { principalSchema, server } from '../src/server.js';
+import { useTestStore } from './helpers/test-store.js';
+import { principalSchema } from '../src/server.js';
 import type { Principal } from '../src/model.js';
 import { authorizedForProof, proofAuthority } from '../src/model/proof.js';
 import { principalCommand } from '../src/cli/install.js';
@@ -16,7 +14,6 @@ import { fingerprint, importPrincipalToken, plannedPrincipals, reconcileRoster, 
 import { externalRunsImportGrant } from '../src/server/principals.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { catFrom, deployedRoster, harness, REPOSITORY, type Harness, type HarnessOptions } from './install-harness.js';
-import { listen } from './helpers/http-server.js';
 import { api } from './helpers/api.js';
 
 // GY-1879: an installation keeps its principal roster in install.json as a durable record and every
@@ -260,16 +257,13 @@ const github = {
     throw new Error(`unexpected GitHub read ${path}`);
   },
 };
-let store: Store, close: (() => Promise<void>) | undefined, url: string, scratch: string;
+let url: string, scratch: string;
 
-before(async () => {
+useTestStore('install-principal-roster', { repository: REPOSITORY, credentials: [operator, granted, ungranted].map(entry => ({ ...entry, token: tokens.get(entry.id)! })), serverOptions: github as any }, async ctx => {
+  ({ url } = ctx);
   scratch = await temporaryDirectory('principal-roster');
-
-  store = await withDatabase('install-principal-roster'); await store.init();
-  const engine = new Engine(store, 120, REPOSITORY);
-  ({ url, close } = await listen(server(engine, [operator, granted, ungranted].map(entry => ({ ...entry, token: tokens.get(entry.id)! })), github as any)));
 });
-after(async () => { await close?.(); if (store) await store.close(); if (scratch) await rm(scratch, { recursive: true, force: true }); });
+after(async () => { if (scratch) await rm(scratch, { recursive: true, force: true }); });
 
 const call = (path: string, actor: Principal, data?: unknown) => api(url, tokens.get(actor.id)!, path, { body: data });
 

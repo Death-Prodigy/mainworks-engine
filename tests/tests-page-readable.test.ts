@@ -1,18 +1,16 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import type { Principal, Work } from '../src/model.js';
 import { TestsView } from '../web/pages/tests.js';
-import { listen } from './helpers/http-server.js';
 
 // GY-3278: the Tests page of a fixture install reads plainly. Each row names its item, title and
 // criterion; a backlog item's unwritten case is neutral and folded; only a merged item whose case
@@ -21,19 +19,16 @@ import { listen } from './helpers/http-server.js';
 
 const operator: Principal = { id: 'operator', role: 'admin' };
 const token = `operator-${'t'.repeat(32)}`;
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, engine: Engine, url: string;
 
-before(async () => {
-  store = await withDatabase('tests-page-readable'); await store.init();
-  engine = new Engine(store, 120, 'owner/shop');
+useTestStore('tests-page-readable', { repository: 'owner/shop', credentials: [{ ...operator, token }] }, async ctx => {
+  ({ store, engine, url } = ctx);
   // The served main holds one case file: e2e/cases/passed-case.json.
   const checkout = await temporaryDirectory('tests-page-readable-main');
   const files = { 'e2e/cases/passed-case.json': JSON.stringify({ id: 'passed-case', title: 'Checkout passes', target: 'uat', steps: [{ kind: 'http', method: 'GET', path: '/healthz', status: 200 }] }) };
   (await gitRepo({ root: checkout, files, message: 'main' })).git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   engine.gitRunner = gitRunnerFor(checkout);
-  ({ url, close } = await listen(server(engine, [{ ...operator, token }])));
 });
-after(async () => { await close?.(); if (store) await store.close(); });
 
 /** An item whose one criterion names `proof`, its document then set as the fixture needs (stage, evidence). */
 async function item(title: string, text: string, proof: string, patch: Record<string, unknown>) {

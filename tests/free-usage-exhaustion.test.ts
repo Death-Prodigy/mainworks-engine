@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -21,9 +21,7 @@ import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { spawnHeadless, startHeadlessSession } from '../src/headless-session.js';
 import { liveRun } from '../src/runner/registry.js';
 import type { Principal, Work } from '../src/model.js';
-import { server } from '../src/server.js';
 import { Store } from '../src/store.js';
-import { listen } from './helpers/http-server.js';
 import { until } from './helpers/until.js';
 import { api as request } from './helpers/api.js';
 
@@ -37,20 +35,19 @@ const token = (principal: Principal) => `${principal.id}-token-${'x'.repeat(32)}
 const now = () => new Date().toISOString();
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const freeNotice = 'Error: 429 FreeUsageLimitError: Free usage limit reached. Subscribe to OpenCode Go to keep using this model.';
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, registry: AgentRegistry;
+let store: Store, engine: Engine, registry: AgentRegistry;
 let root: string, scratch: string, worktreeRoot: string, bin: string, url: string, hostId: string;
 const homes = new Map<string, string>();
 const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
 
-before(async () => {
-  store = await withDatabase('free-usage-exhaustion'); await store.init();
+useTestStore('free-usage-exhaustion', { credentials: [coordinator, worker].map(principal => ({ ...principal, token: token(principal) })) }, async ctx => {
+  ({ store, engine, url } = ctx);
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
   scratch = await temporaryDirectory('free-usage-exhaustion', join(process.cwd(), '.graphyard'));
   root = await temporaryDirectory('coordinator', scratch);
   worktreeRoot = await temporaryDirectory('checkouts', scratch);
   bin = await temporaryDirectory('bin', scratch);
-  engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = gitRunnerFor(root);
-  ({ url, close } = await listen(server(engine, [coordinator, worker].map(principal => ({ ...principal, token: token(principal) })))));
+  engine.gitRunner = gitRunnerFor(root);
   const { head } = await gitRepo({ root, files: { 'README.md': 'Fixture.\n' } });
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git'); git('update-ref', 'refs/remotes/origin/main', head);
   process.env.PATH = `${bin}:${process.env.PATH}`;
@@ -62,7 +59,6 @@ before(async () => {
   await saveWorkerProfile(root, { name: 'launch', principal: worker.id, agentName: 'eng-a', mode: 'launch', kind: 'claude', credentialFile }, async () => ({ actor: worker }));
   registry = new AgentRegistry(store);
 });
-after(async () => { await close?.(); if (store) await store.close(); });
 
 const api = (method: 'GET' | 'POST', path: string, body?: unknown) => request(url, token(coordinator), path, { method, body });
 const stored = async (id: string) => (await store.pool.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document as Work;

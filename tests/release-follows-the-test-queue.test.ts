@@ -1,14 +1,12 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import { withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { Store } from '../src/store.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -19,7 +17,6 @@ import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import type { Principal, Work } from '../src/model.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
@@ -30,7 +27,7 @@ const coordinator: Principal = { id: 'master-loop', role: 'coordinator', session
 const loopId = 'graphyard-master-queue-operator';
 const credentials = [operator, coordinator].map(principal => ({ ...principal, token: `queue-${principal.id}-${'x'.repeat(32)}` }));
 const agentToken = `queue-agent-${randomUUID()}`;
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 
 const call = (bearer: string, path: string, body?: unknown, headers: Record<string, string> = {}) => apiOk(url, bearer, path, { body, headers });
 const file = (title: string, extra: Record<string, unknown> = {}) => call(credentials[0].token, 'work', {
@@ -63,10 +60,8 @@ const withSlotsLimit = async <T>(limit: number, body: () => Promise<T>): Promise
   return withEnv({ [slotsDirectoryVariable]: dir }, body);
 };
 
-before(async () => {
-  store = await withDatabase('release-follows-the-test-queue');
-  await store.init();
-  ({ url, close } = await listen(server(new Engine(store, 300, repository), credentials)));
+useTestStore('release-follows-the-test-queue', { leaseSeconds: 300, repository, credentials }, async ctx => {
+  ({ store, url } = ctx);
   await call(credentials[0].token, 'operator-agents', {
     id: loopId, displayName: 'Master loop', capabilities: [],
     scope: { repositories: [repository], workItems: ['*'] }, token: agentToken,
@@ -74,7 +69,6 @@ before(async () => {
   });
 });
 
-after(async () => { await close?.(); await store?.close(); });
 
 const runRelease = async (workers: number, state: ReturnType<typeof emptyDaemonState>) => {
   const config = makeConfig(workers);

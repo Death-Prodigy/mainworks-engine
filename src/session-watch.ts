@@ -384,15 +384,16 @@ export async function supervise(command: string, args: string[], epoch: number, 
    */
   async function renewWithRetry(stopped: () => boolean, orphaned: () => string | null = () => null, extended: () => void = () => {}): Promise<'renewed' | 'refused' | 'lapsing' | 'stopped' | { orphaned: string }> {
     for (let attempt = 0; ; attempt++) {
-      const retryUntil = Math.max(deadline - margin(), unreachableUntil);
-      // Inside the safety margin nothing more is attempted: the lease is left to expire on its own.
-      if (attempt === 0 && retryUntil <= now()) return 'lapsing';
+      // Do not give up before the lease actually expires: a renewal attempted inside the safety
+      // margin can still renew on a live plane or observe ECONNREFUSED/5xx on a restarting plane
+      // and enter the unreachable retry window (GY-4177).
+      if (attempt === 0 && effectiveDeadline() <= now()) return 'lapsing';
       const started = now();
-      // The attempt waits no longer than its bound, and never past the window; the losing timer is
-      // cleared whichever side settles the race, so a renewed lease retains no timer until its expiry.
-      // An infinite bound awaits the request however long it hangs (the base's wiring, for its reproduction).
+      // The attempt waits no longer than its bound, and never past the effective deadline; the
+      // losing timer is cleared whichever side settles the race, so a renewed lease retains no
+      // timer until its expiry. An infinite bound awaits the request however long it hangs.
       const attemptBound = options.attemptBoundMs ?? margin();
-      const bound = Math.max(1, Math.min(attemptBound, retryUntil - started));
+      const bound = Math.max(1, Math.min(attemptBound, effectiveDeadline() - started));
       let unansweredTimer: unknown;
       const beat = heartbeatAttempt(); beat.catch(() => { /* the race below answers this attempt; an abandoned one is superseded */ });
       try {

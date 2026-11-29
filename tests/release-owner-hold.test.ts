@@ -1,15 +1,12 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import { useTestStore } from './helpers/test-store.js';
 import type { Principal, Work } from '../src/model.js';
 import { ownerHoldRefusal } from '../src/model/loop-owned.js';
 import { Store } from '../src/store.js';
 
 // Every fixture item carries an E2E proof and declares the serve its trial needs.
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { listen } from './helpers/http-server.js';
 import { api } from './helpers/api.js';
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
@@ -19,7 +16,7 @@ const repository = 'owner/hold';
 const owner: Principal = { id: 'human-owner', role: 'admin', sessionKind: 'human' };
 const credentials = [{ ...owner, token: `owner-hold-${'o'.repeat(32)}` }];
 const master = { id: 'master-operator', token: `master-operator-${'m'.repeat(32)}`, capabilities: ['policy:requirements'] };
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 
 const call = (credential: string, path: string, body: unknown) => api(url, credential, path, { method: 'POST', body });
 const reload = async (id: string) => (await store.list()).find(item => item.id === id)!;
@@ -31,16 +28,13 @@ const created = async (input: unknown) => { const result = await call(master.tok
 const release = (credential: string, work: Work) => call(credential, `work/${work.id}/ready`, { expectedRevision: work.revision, reason: 'Release it' });
 const fixture = (fields: Partial<Work>) => ({ key: 'GY-1', title: 'Work', description: '', criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }], ...fields }) as unknown as Work;
 
-before(async () => {
-  store = await withDatabase('release-owner-hold'); await store.init();
-  engine = new Engine(store, 120, repository);
-  ({ url, close } = await listen(server(engine, credentials)));
+useTestStore('release-owner-hold', { repository, credentials }, async ctx => {
+  ({ store, url } = ctx);
   for (const agent of [master]) {
     const provisioned = await call(credentials[0].token, 'operator-agents', { id: agent.id, displayName: agent.id, capabilities: agent.capabilities, scope: { repositories: [repository], workItems: ['*'] }, token: agent.token, reason: 'Onboarding' });
     assert.equal(provisioned.status, 200, JSON.stringify(provisioned.body));
   }
 });
-after(async () => { await close?.(); await store?.close(); });
 
 test('unit:release-owner-hold-refused — every recorded form of the hold refuses a non-owner release, naming the hold', () => {
   for (const work of [fixture({ title: 'Owner hold: later' }), fixture({ description: 'It leaves the backlog only when the owner releases it.' }),
