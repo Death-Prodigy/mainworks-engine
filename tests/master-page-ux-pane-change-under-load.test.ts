@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -78,8 +79,33 @@ function inProcessHerdrStream(stateFile: string, getLogFile: () => string): type
   };
 }
 
-function startBackgroundLoad() {
-  const count = Math.min(4, Math.max(2, Math.floor(availableParallelism() / 4)));
+function parseCpuList(list: string): number[] {
+  const cpus: number[] = [];
+  for (const part of list.trim().split(',')) {
+    if (!part) continue;
+    const [start, end] = part.split('-').map(Number);
+    if (!Number.isInteger(start)) continue;
+    for (let cpu = start; cpu <= (Number.isInteger(end) ? end : start); cpu++) cpus.push(cpu);
+  }
+  return cpus;
+}
+
+function currentCpuList(): string | null {
+  try {
+    return readFileSync('/proc/self/status', 'utf8').match(/^Cpus_allowed_list:\s*(.+)$/m)?.[1]?.trim() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function pinToCpus(cpuList: string | null, originalList: string | null): () => void {
+  if (!cpuList || !originalList) return () => {};
+  const result = spawnSync('taskset', ['-cp', cpuList, String(process.pid)], { stdio: 'ignore' });
+  if (result.status !== 0) return () => {};
+  return () => { spawnSync('taskset', ['-cp', originalList, String(process.pid)], { stdio: 'ignore' }); };
+}
+
+function startBackgroundLoad(count: number) {
   const loaders = Array.from({ length: count }, () => new Worker('while (true) {}', { eval: true }));
   return () => Promise.allSettled(loaders.map(worker => worker.terminate()));
 }
@@ -168,8 +194,17 @@ async function startSharedServers(count: number) {
 test('integration:master-page-ux-pane-change-under-load — pane changes and drop-terminals replace the terminal screen 20 of 20 times across 4 Playwright workers under load', async () => {
   await ensureDashboardBuilt(process.cwd());
   const shared = await startSharedServers(workers);
-  const stopLoad = startBackgroundLoad();
+  // Bound the busy loops and Playwright workers to at most 4 cores (and at most half the machine's
+  // cores) via taskset so sibling trial shards (e.g. browser-tests/) are not starved on compute hosts.
+  const originalCpuList = currentCpuList();
+  const allowedCpus = originalCpuList ? parseCpuList(originalCpuList) : [];
+  const totalCpus = allowedCpus.length || availableParallelism();
+  const coreCount = Math.min(workers, Math.max(1, Math.floor(totalCpus / 2)));
+  const pinnedCpuList = allowedCpus.length ? allowedCpus.slice(0, coreCount).join(',') : null;
+  const restoreAffinity = pinToCpus(pinnedCpuList, originalCpuList);
+  let stopLoad: (() => Promise<unknown>) | undefined;
   try {
+    stopLoad = startBackgroundLoad(coreCount);
     const finished = await runTests({
       browser: true,
       args: ['--config', 'tests/browser/playwright.config.ts', `--workers=${workers}`, 'master-page-ux-pane-change-under-load'],
@@ -184,7 +219,8 @@ test('integration:master-page-ux-pane-change-under-load — pane changes and dro
     });
     assert.equal(finished.code, 0, `pane-change under load failed; 20 of 20 must pass:\n${finished.stderr.slice(-4_000)}\n${finished.stdout.slice(-6_000)}`);
   } finally {
-    await stopLoad();
+    await stopLoad?.();
+    restoreAffinity();
     await shared.close();
   }
 });
