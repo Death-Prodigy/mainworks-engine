@@ -161,7 +161,7 @@ export function loopReads(where: Where, options: { gate: boolean; attribute?: bo
     hold: async work => mergeCandidateHoldCause((await where.snapshot()).find(item => item.id === work.id), work),
     holdOpening: async work => mergeOpeningHold((await where.snapshot()).find(item => item.id === work.id), work),
     // The trial reports a verdict at once: a failure is not re-run or attributed on the base, unless `attribute` asks for production's rerun (GY-3735).
-    trial: input => runMergeTrial({ ...input, retries: 0, attribute: options.attribute ?? false }),
+    trial: input => runMergeTrial({ ...input, retries: 0, attribute: options.attribute ?? false, secretScan: false, remote: { hosts: [] } }),
     record: (work, event) => post(where.url, coordinatorToken, `work/${work.id}/merge-record`, event, randomUUID()),
   });
   const trial: MergeWriterReads['trial'] = async (mergeSha, ...rest) => {
@@ -213,7 +213,7 @@ export async function cycleUntil(loop: Omit<ReturnType<typeof pipelineLoop>, 're
       const actions = Object.entries(loop.state.actions).slice(-15).map(([key, action]) => `${key} ${action.state}: ${action.detail ?? ''}`);
       throw new Error(`${what} did not happen within ${deadlineMs} ms\n${[...loop.lines.slice(-30), ...actions].join('\n')}`);
     }
-    await new Promise(resolve => setTimeout(resolve, 300));
+    await new Promise(resolve => setTimeout(resolve, 50));
   }
 }
 
