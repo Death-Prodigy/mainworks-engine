@@ -25,7 +25,8 @@ import { hostCausesClearPath } from '../../dispatch/cursor.js';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { agentToken } from '../../master/autonomy.js';
-import { faultFingerprintFor, parseRepairArgs } from '../../model/lead-repair.js';
+import { activeContainedFailures } from '../../model/contained-step.js';
+import { faultFingerprintFor, parseContainedRepairStep, parseRepairArgs } from '../../model/lead-repair.js';
 
 /** Whether this command runs inside the master session's confinement (GY-1658): its wrapper sets the variable. */
 export const confinedMaster = (env: NodeJS.ProcessEnv = process.env) => setting(masterConfinementVariable, env) === 'master';
@@ -62,7 +63,7 @@ export async function operationsCommand(session: MasterSession, effects: Recover
     await writeFile(hostCausesClearPath(master), `${new Date().toISOString()}\n`, { mode: 0o600 });
     return print({ cleared: true, detail: 'Retries of every host cause resume on the next dispatch tick' });
   }
-  // GY-4152: queue a typed host repair for the loop (operator-agent only); the loop runs the kind's fixed command under the image lock and reruns STEP.
+  // GY-4152 / GY-4153: queue a typed host repair for the loop (operator-agent only); the loop runs the kind's fixed action and reruns STEP.
   if (id === 'repair') {
     const { kind, step, reason } = parseRepairArgs(args);
     let faultFingerprint: string | null = null;
@@ -73,6 +74,21 @@ export async function operationsCommand(session: MasterSession, effects: Recover
     } else if (step === 'trial-image') {
       const state = await readDaemonState(root, master).catch(() => null);
       faultFingerprint = faultFingerprintFor(step, state?.actions[trialImageKey]?.detail);
+    } else if (kind === 'toolchain') {
+      const parsed = parseContainedRepairStep(step);
+      if (parsed) {
+        const snapshot = await masterApi('work-snapshot').catch(() => null);
+        let latest: { key: string; error: string; atMs: number } | null = null;
+        for (const item of snapshot?.work ?? []) {
+          if (parsed.workKey && item.key !== parsed.workKey) continue;
+          for (const failure of activeContainedFailures(item)) {
+            if (failure.step !== parsed.step) continue;
+            const atMs = Date.parse(failure.at) || 0;
+            if (!latest || atMs >= latest.atMs) latest = { key: item.key, error: failure.error, atMs };
+          }
+        }
+        if (latest) faultFingerprint = faultFingerprintFor(step, latest.error, latest.key);
+      }
     }
     const token = await agentToken(root, master, 'operatorAgent');
     return print(await masterMutation('lead/repair', { kind, step, reason, ...(faultFingerprint ? { faultFingerprint } : {}) }, randomUUID(), token));

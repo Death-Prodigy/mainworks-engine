@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { demand } from '../../model.js';
 import {
-  isRepairKind, isRepairStep, leadRepairEvent, leadRepairRequestEvent,
+  isRepairKind, isRepairStepFor, leadRepairEvent, leadRepairRequestEvent,
   unknownRepairKindMessage, unknownRepairStepMessage,
   type LeadRepairEventDetails, type QueuedLeadRepair,
 } from '../../model/lead-repair.js';
@@ -65,7 +65,7 @@ export const leadRepairRoutes = defineRoutes('lead-repair', [
       demand(actor.role === 'operator-agent', 'Only the Lead (operator-agent) may request a host repair', 403);
       const input = requestSchema.parse(await parseJson(context));
       demand(isRepairKind(input.kind), unknownRepairKindMessage(input.kind), 400);
-      demand(isRepairStep(input.step), unknownRepairStepMessage(input.step), 400);
+      demand(isRepairStepFor(input.kind, input.step), unknownRepairStepMessage(input.step, input.kind), 400);
 
       const client = await services.engine.store.pool.connect();
       try {

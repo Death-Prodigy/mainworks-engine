@@ -1,4 +1,4 @@
-// Concern: GY-4152 — loop execution of queued Lead host repairs (prune under host image lock, rerun step, clear fault on pass or escalate GY-4121 way on fail).
+// Concern: GY-4152 / GY-4153 — loop execution of queued Lead host repairs (docker-builder-prune or toolchain install via mise, rerun step, clear fault on pass or escalate GY-4121 way on fail).
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { hostname } from 'node:os';
@@ -8,10 +8,13 @@ import { imageLock, withHostLock } from '../host-lock.js';
 import {
   controlPlaneRecordPath, deployRecordPath, readControlPlaneRecord, readDeployRecord, writeControlPlaneRecord,
 } from '../deploy-watch.js';
+import { activeContainedFailures, type ContainedStepFailure, type ContainedStepKind } from '../model/contained-step.js';
 import {
-  faultFingerprintFor, isRepairKind, isRepairStep, outputTail, repairCommand,
-  type LeadRepairCompletion, type QueuedLeadRepair, type RepairStep,
+  faultFingerprintFor, isRepairKind, isRepairStepFor, missingMiseMessage, missingToolchainDeclarationMessage,
+  outputTail, parseContainedRepairStep, parseToolchainDeclarations, repairCommand,
+  type LeadRepairCompletion, type QueuedLeadRepair, type RepairStep, type ToolchainDeclarationFile,
 } from '../model/lead-repair.js';
+import type { Work } from '../model.js';
 import { fileLoopFault, gateFiledItem } from './control-plane.js';
 import { trialImageKey } from './cycle-merge-writer.js';
 import type { Cycle } from './cycle.js';
@@ -23,7 +26,17 @@ export interface LeadRepairEffects {
   runCommand(bin: string, args: readonly string[]): Promise<string>;
   rerunDeployRestart(commit: string | null): Promise<void>;
   rerunTrialImage(): Promise<void>;
+  /** GY-4153: read a toolchain declaration file from `main`, or null when absent. */
+  readMainFile?(file: ToolchainDeclarationFile): Promise<string | null>;
+  /** GY-4153: resolve the host's `mise` binary path, or null when missing. */
+  findMise?(): Promise<string | null>;
+  /** GY-4153: rerun a GY-4120 recorded contained step in its exact confinement. */
+  rerunContainedStep?(failure: ContainedStepFailure): Promise<string>;
+  /** GY-4153: clear a recorded contained-step failure on a work item after a passing rerun. */
+  clearContainedFailure?(workId: string, step: ContainedStepKind): Promise<unknown>;
 }
+
+const toolchainInstallLock = 'mainworks-toolchain-install';
 
 const escalationPrefix = 'lead-repair-escalation:';
 export const repairEscalationKey = (step: RepairStep) => `${escalationPrefix}${step}`;
@@ -60,13 +73,185 @@ type RepairCycle = Pick<Cycle, 'config' | 'state' | 'effects' | 'clock' | 'log'>
 /** Active background repair runner per daemon state so a slow prune or deploy rerun never blocks the cycle or double-runs. */
 const inFlightRepairs = new WeakMap<DaemonState, Promise<void>>();
 
+function findRecordedContainedFailure(
+  work: readonly Work[] | undefined,
+  step: ContainedStepKind,
+  workKey: string | null,
+): { work: Work; failure: ContainedStepFailure } | null {
+  let latest: { work: Work; failure: ContainedStepFailure; atMs: number } | null = null;
+  for (const item of work ?? []) {
+    if (workKey && item.key !== workKey) continue;
+    for (const failure of activeContainedFailures(item)) {
+      if (failure.step !== step) continue;
+      const atMs = Date.parse(failure.at) || 0;
+      if (!latest || atMs >= latest.atMs) latest = { work: item, failure, atMs };
+    }
+  }
+  return latest ? { work: latest.work, failure: latest.failure } : null;
+}
+
+async function escalateFailedRepair(
+  cycle: RepairCycle,
+  req: QueuedLeadRepair,
+  commandText: string,
+  beforeOutput: string,
+  afterOutput: string | null,
+  fixSummary: string,
+): Promise<string> {
+  const escKey = repairEscalationKey(req.step);
+  const escalation = [
+    `next: operator — ${fixSummary}`,
+    `Before (${req.step}): ${beforeOutput || '(no prior output recorded)'}`,
+    `After (${commandText} + rerun): ${afterOutput || '(no rerun output recorded)'}`,
+  ].join('\n');
+
+  const row = cycle.state.actions[escKey];
+  const entry = storeAction(cycle.state, escKey, {
+    kind: 'attention', work: null, principal: null, state: 'failed',
+    detail: escalation.slice(0, 1900),
+    attempts: (row?.attempts ?? 0) + 1, epoch: null, cycle: cycle.state.cycle,
+    at: new Date(cycle.clock).toISOString(),
+  });
+  cycle.log(actionLine(cycle.state.cycle, entry));
+
+  await cycle.effects.alertWebhook?.(escalation).catch(error => {
+    cycle.log(`[mainworks-master] lead repair escalation alert failed: ${message(error)}`);
+  });
+
+  if (cycle.effects.mergeWriter?.createWork) {
+    const hostFaultKey = `host-cause:repair-failed:${req.step}`;
+    const item = gateFiledItem(
+      { key: hostFaultKey, title: `Host cause: ${req.step} still fails after ${req.kind}`, description: escalation },
+      cycle.config.baseBranch ?? 'main',
+      cycle.config.repository,
+    );
+    await fileLoopFault(
+      { work: cycle.snapshot?.work ?? [], now: cycle.clock, createWork: cycle.effects.mergeWriter.createWork, note: cycle.effects.mergeWriter.note },
+      item,
+      escalation,
+      `${hostFaultKey}:${req.id}`,
+    ).catch(error => {
+      cycle.log(`[mainworks-master] could not file lead repair host-cause item: ${message(error)}`);
+    });
+  }
+  return escalation;
+}
+
+async function executeToolchainRepair(cycle: RepairCycle, req: QueuedLeadRepair, repairs: LeadRepairEffects): Promise<void> {
+  const parsed = parseContainedRepairStep(req.step);
+  const target = parsed ? findRecordedContainedFailure(cycle.snapshot?.work, parsed.step, parsed.workKey) : null;
+  const beforeDetail = target?.failure.error ?? '';
+  const beforeOutput = outputTail(beforeDetail, 1000);
+  const beforeFingerprint = faultFingerprintFor(req.step, beforeDetail, target?.work.key ?? null) ?? req.faultFingerprint ?? null;
+
+  let refusal: string | null = null;
+  let commandText = 'mise install';
+  let installOut = '';
+  let verdict: 'passed' | 'failed' = 'passed';
+  let afterDetail: string | null = null;
+  let afterOutput: string | null = null;
+
+  if (!target) {
+    refusal = `Refused: no active failed contained step "${req.step}" is recorded`;
+  } else {
+    const readMain = repairs.readMainFile;
+    const [miseToml, toolVersions, nodeVersion] = readMain
+      ? await Promise.all([
+          readMain('mise.toml').catch(() => null),
+          readMain('.tool-versions').catch(() => null),
+          readMain('.node-version').catch(() => null),
+        ])
+      : [null, null, null];
+    const specs = parseToolchainDeclarations({ miseToml, toolVersions, nodeVersion });
+    if (!specs.length) {
+      refusal = missingToolchainDeclarationMessage;
+    } else {
+      const miseBin = await repairs.findMise?.().catch(() => null) ?? null;
+      if (!miseBin) {
+        refusal = missingMiseMessage(hostname());
+      } else if (!repairs.rerunContainedStep) {
+        refusal = 'Refused: contained-step rerun effect is unavailable on this host';
+      } else {
+        const installArgs = ['install', ...specs.map(s => s.spec)];
+        commandText = `mise ${installArgs.join(' ')}`;
+        let installError: string | null = null;
+        await withHostLock(toolchainInstallLock, async () => {
+          try {
+            installOut = await repairs.runCommand(miseBin, installArgs);
+          } catch (error) {
+            installError = message(error);
+            installOut = installError;
+          }
+        }, { holder: 'lead repair toolchain' });
+
+        if (installError) {
+          verdict = 'failed';
+          afterDetail = installError;
+          afterOutput = outputTail(installError, 1000);
+        } else {
+          try {
+            await repairs.rerunContainedStep(target.failure);
+          } catch (error) {
+            verdict = 'failed';
+            afterDetail = message(error);
+            afterOutput = outputTail(afterDetail, 1000);
+          }
+        }
+      }
+    }
+  }
+
+  if (refusal) {
+    verdict = 'failed';
+    installOut = refusal;
+    afterDetail = refusal;
+    afterOutput = outputTail(refusal, 1000);
+  }
+
+  let escalation: string | null = null;
+  let afterFingerprint: string | null = null;
+  const escKey = repairEscalationKey(req.step);
+  if (verdict === 'passed') {
+    await repairs.clearContainedFailure?.(target!.work.id, target!.failure.step);
+    delete cycle.state.actions[escKey];
+  } else {
+    const host = hostname();
+    const fix = `Fix toolchain on ${host} for ${req.step} (repair ${req.id} ${refusal ? 'was refused' : `ran ${commandText} and rerun still failed`}), then run mainworks lead host-causes clear`;
+    escalation = await escalateFailedRepair(cycle, req, commandText, beforeOutput, afterOutput, fix);
+    afterFingerprint = faultFingerprintFor(req.step, afterDetail, target?.work.key ?? null);
+  }
+
+  await cycle.effects.persist?.(cycle.state).catch(() => {});
+
+  try {
+    await repairs.complete(req.id, {
+      command: commandText,
+      outputTail: outputTail(installOut),
+      verdict,
+      beforeOutput: beforeOutput || null,
+      afterOutput,
+      faultFingerprint: beforeFingerprint,
+      afterFingerprint,
+      escalation,
+    });
+    cycle.log(`[mainworks-master] lead repair ${req.id} (${req.kind} on ${req.step}): ${verdict}`);
+  } catch (error) {
+    cycle.log(`[mainworks-master] could not record lead repair ${req.id}: ${message(error)}`);
+  }
+}
+
 async function executeRepairs(cycle: RepairCycle, pending: QueuedLeadRepair[]): Promise<void> {
   const repairs = cycle.effects.leadRepairs!;
   const root = cycle.effects.mergeWriter?.gate?.root ?? null;
 
   for (const req of pending) {
-    if (!isRepairKind(req.kind) || !isRepairStep(req.step)) {
+    if (!isRepairKind(req.kind) || !isRepairStepFor(req.kind, req.step)) {
       cycle.log(`[mainworks-master] skipping invalid lead repair ${req.id}: kind=${req.kind} step=${req.step}`);
+      continue;
+    }
+
+    if (req.kind === 'toolchain') {
+      await executeToolchainRepair(cycle, req, repairs);
       continue;
     }
 
@@ -128,42 +313,8 @@ async function executeRepairs(cycle: RepairCycle, pending: QueuedLeadRepair[]): 
     } else {
       const host = hostname();
       const fix = `Fix Docker on ${host} for ${req.step} (repair ${req.id} ran ${spec.text} and rerun still failed), then run mainworks lead host-causes clear`;
-      escalation = [
-        `next: operator — ${fix}`,
-        `Before (${req.step}): ${beforeOutput || '(no prior output recorded)'}`,
-        `After (${spec.text} + rerun): ${afterOutput || '(no rerun output recorded)'}`,
-      ].join('\n');
+      escalation = await escalateFailedRepair(cycle, req, spec.text, beforeOutput, afterOutput, fix);
       afterFingerprint = faultFingerprintFor(req.step, afterDetail, commit);
-
-      const row = cycle.state.actions[escKey];
-      const entry = storeAction(cycle.state, escKey, {
-        kind: 'attention', work: null, principal: null, state: 'failed',
-        detail: escalation.slice(0, 1900),
-        attempts: (row?.attempts ?? 0) + 1, epoch: null, cycle: cycle.state.cycle,
-        at: new Date(cycle.clock).toISOString(),
-      });
-      cycle.log(actionLine(cycle.state.cycle, entry));
-
-      await cycle.effects.alertWebhook?.(escalation).catch(error => {
-        cycle.log(`[mainworks-master] lead repair escalation alert failed: ${message(error)}`);
-      });
-
-      if (cycle.effects.mergeWriter?.createWork) {
-        const hostFaultKey = `host-cause:repair-failed:${req.step}`;
-        const item = gateFiledItem(
-          { key: hostFaultKey, title: `Host cause: ${req.step} still fails after ${req.kind}`, description: escalation },
-          cycle.config.baseBranch ?? 'main',
-          cycle.config.repository,
-        );
-        await fileLoopFault(
-          { work: cycle.snapshot?.work ?? [], now: cycle.clock, createWork: cycle.effects.mergeWriter.createWork, note: cycle.effects.mergeWriter.note },
-          item,
-          escalation,
-          `${hostFaultKey}:${req.id}`,
-        ).catch(error => {
-          cycle.log(`[mainworks-master] could not file lead repair host-cause item: ${message(error)}`);
-        });
-      }
     }
 
     await cycle.effects.persist?.(cycle.state).catch(() => {});
