@@ -1,5 +1,7 @@
 import { sessionInventory } from '../session-inventory.js';
-import { readHostReadings, type HostReading } from '../hosts.js';
+import { readHostReadings, syncClusterHosts, type HostReading } from '../hosts.js';
+import { defaultLoginHomeTokenFile } from '../login-home.js';
+import { setting } from '../setting.js';
 // Concern: the production wiring of the cycle's effects — every read, launch and write the loop runs, bound to one coordinator process.
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
@@ -96,7 +98,7 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
   const current = typeof source === 'function' ? source : () => source;
   const slackDirectory = () => installDirectory(installIdFor(current().repository));
   const run = deps.run ?? childRunner({ timeoutMs: 90_000 });
-  let leftoversSweptAt = 0, releasesSweptAt = 0;
+  let leftoversSweptAt = 0, releasesSweptAt = 0, clusterSyncedAt = 0;
   let hostsReading: Promise<void> | null = null, hostsLatest: HostReading[] | null = null;
   const fetcher = deps.fetcher ?? fetch;
   const mutate = deps.mutate;
@@ -257,11 +259,40 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
     sessionName: unit => liveRuns().find(entry => entry.run.directory && `graphyard-run-${basename(entry.run.directory)}.scope` === unit)?.name,
     // GY-3407: the read runs beside the cycle, so a host taking its SSH timeout never slows the loop; the cycle takes the latest finished one.
     hostReadings: async previous => {
-      hostsReading ??= readHostReadings(previous, { run, update: true, factory: current().repository }).then(readings => {
+      hostsReading ??= (async () => {
+        // GY-4244: discover build machines from a trusted sibling Lead machine (login home) and add this machine's key via one signed request.
+        if (clusterSyncedAt === 0 || Date.now() - clusterSyncedAt >= 60_000) try {
+          clusterSyncedAt = Date.now();
+          const config = current();
+          const tokenFile = config.loginHome?.tokenFile ?? setting('LOGIN_HOME_TOKEN_FILE') ?? defaultLoginHomeTokenFile();
+          if (existsSync(tokenFile)) {
+            let lhUrl = config.loginHome?.url ?? null;
+            let lhHost = 'login-home';
+            if (!lhUrl && config.url) {
+              const reg = await fleetRequest(config as Parameters<typeof fleetRequest>[0], 'agent-registry/document').catch(() => null) as { loginHome?: { host: string; target?: string | null } | null } | null;
+              if (reg?.loginHome?.target && reg.loginHome.host !== config.hostId) {
+                lhUrl = reg.loginHome.target;
+                lhHost = reg.loginHome.host;
+              }
+            }
+            if (lhUrl) {
+              const token = (await readFile(tokenFile, 'utf8')).trim();
+              if (token) {
+                const synced = await syncClusterHosts({ url: lhUrl, host: lhHost, token, localHost: config.hostId, factory: config.repository, previous });
+                for (const failed of synced.joined.filter(entry => !entry.added)) {
+                  console.error(`cluster host join failed for ${failed.target}: ${failed.error ?? 'unknown error'}`);
+                }
+              }
+            }
+          }
+        } catch (error) {
+          console.error(`cluster host sync failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        const readings = await readHostReadings(previous, { run, update: true, factory: current().repository });
         hostsLatest = readings;
         // GY-3528: every install on this machine budgets heavy jobs from these readings.
         writeMachines(heavyJobsDirectory(), readings.map(reading => ({ name: reading.host, local: reading.local, away: reading.away, cores: reading.cores, busy: reading.busy ?? null, celsius: reading.celsius, ...(reading.share ? { share: reading.share } : {}), ...(reading.factories?.length ? { factories: reading.factories } : {}) })));
-      }, () => {}).finally(() => { hostsReading = null; });
+      })().catch(() => {}).finally(() => { hostsReading = null; });
       return hostsLatest ?? previous;
     },
     stopOrphanTrials: () => stopOrphanTrialContainers(run, trialContainerMaxAgeMs(current().run)),

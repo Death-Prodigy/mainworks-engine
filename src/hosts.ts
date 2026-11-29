@@ -153,6 +153,28 @@ const writeHosts = async (file: string, hosts: HostRecord[]) => {
   const sibling = siblingHostsFile(file);
   if (sibling && existsSync(sibling)) await writeFile(sibling, payload);
 };
+const removedHostsFile = (file = hostsFile()) => join(dirname(file), 'hosts-removed.json');
+const parseRemovedTargets = (text: string): string[] => {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string') : [];
+  } catch { return []; }
+};
+async function readRemovedHosts(file = hostsFile()): Promise<Set<string>> {
+  const resolved = resolve(removedHostsFile(file));
+  const sibling = siblingHostsFile(resolved);
+  const files = sibling && existsSync(sibling) ? [resolved, sibling] : [resolved];
+  const lists = await Promise.all(files.map(path => readFile(path, 'utf8').then(parseRemovedTargets, () => [])));
+  return new Set(lists.flat());
+}
+async function writeRemovedHosts(file: string, targets: Iterable<string>) {
+  const path = removedHostsFile(file);
+  const payload = JSON.stringify([...new Set(targets)].sort(), null, 2) + '\n';
+  if (!existsSync(dirname(path))) await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, payload);
+  const sibling = siblingHostsFile(path);
+  if (sibling && existsSync(sibling)) await writeFile(sibling, payload);
+}
 
 /** GY-3879, GY-4243: the key this owner signs helper updates with, beside hosts.json; never the SSH login key, so the login alone runs only the helper. */
 export const helperSigningKeyFile = (home?: string) => join(ownerMachineDirectory(home), 'helper-signing-key');
@@ -595,8 +617,13 @@ async function recordHost(target: string, file: string, run: ChildRun, knownHost
   const factories = mergeFactories(factory);
   const next = [...hosts, { target, addedAt: new Date().toISOString(), ...(login ? { login } : {}), ...(factories.length ? { factories } : {}) }];
   await writeHosts(file, next);
+  const removed = await readRemovedHosts(file);
+  if (removed.delete(target)) await writeRemovedHosts(file, removed);
   return { added: true, target, hosts: next, probe: probe.ok ? probe : null, operator: checkOperator ? await operatorLogin(target, run, userInfo().username, knownHosts) : null };
 }
+
+/** GY-3834, GY-4244: one ssh-ed25519 public key line, matching what graphyard-host-shim accepts. */
+export const sshEd25519PublicKeyPattern = /^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}(?: [A-Za-z0-9@._+-]{1,100})?$/;
 
 /**
  * GY-3834: from an enrolled coordinator, bind another install's key on `target` to the same restricted helper
@@ -611,12 +638,139 @@ export async function shareHost(target: string, publicKey: string, options: { re
   return publicKey.trim().split(/\s+/)[2] ?? 'that key';
 }
 
+/**
+ * GY-4244: from a factory already trusted on `target`, add another Lead machine's ssh-ed25519 key through
+ * one signed `share-key` helper request (verified against `/etc/ssh/graphyard_helper_signers`), with no sudo.
+ */
+export async function shareHostKeySigned(target: string, publicKey: string, options: { run?: ChildRun; knownHosts?: string; configHome?: string } = {}) {
+  const trimmed = publicKey.trim();
+  if (!sshEd25519PublicKeyPattern.test(trimmed)) throw new Error(`${target} was not shared: not one ssh-ed25519 public key line`);
+  const run = options.run ?? defaultChildRun, knownHosts = options.knownHosts ?? hostKnownHostsFile(options.configHome);
+  await ensureKnownHostsDirectory(knownHosts);
+  helperSigner(options.configHome);
+  const payload = `${trimmed}\n`;
+  const body = signHelper(payload, options.configHome) + payload;
+  const words = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', ...hostKeySshOptions(knownHosts), ...sshTarget(target), 'share-key'];
+  try { await run('sh', ['-c', `printf %s ${shellQuote(body)} | ${words.map(shellQuote).join(' ')}`], { timeoutMs: 15_000 }); }
+  catch (error: any) { throw new Error(`${target} was not shared: ${error?.status === 255 || error?.timedOut ? sshFailure(target, error, knownHosts) : lastLine(String(error?.stderr ?? '')).replace(/^graphyard-host-shim refuses(?: the key)?: /, '') || `exit ${error?.status}`}`); }
+  return trimmed.split(/\s+/)[2] ?? 'that key';
+}
+
+function mergeClusterHosts(local: readonly HostRecord[], remote: readonly HostRecord[]): HostRecord[] {
+  const merged = local.map(entry => ({ ...entry }));
+  for (const entry of remote) {
+    if (typeof entry?.target !== 'string' || !hostTargetPattern.test(entry.target)) continue;
+    const existing = merged.find(item => item.target === entry.target);
+    if (existing) {
+      if (existing.sessions === undefined && entry.sessions !== undefined) existing.sessions = entry.sessions;
+      if (!existing.login && entry.login) existing.login = entry.login;
+    } else {
+      merged.push({
+        target: entry.target,
+        addedAt: typeof entry.addedAt === 'string' && entry.addedAt ? entry.addedAt : new Date().toISOString(),
+        ...(typeof entry.sessions === 'number' ? { sessions: entry.sessions } : {}),
+        ...(typeof entry.login === 'string' && entry.login ? { login: entry.login } : {}),
+      });
+    }
+  }
+  return merged;
+}
+
+export interface ClusterJoinResult { target: string; added: boolean; error?: string }
+
+const clusterJoinAttempted = new Map<string, number>();
+const clusterJoinRetryMs = 10 * 60_000;
+
+/**
+ * GY-4244: discover build machines from an already-trusted factory (via its login-home service) and
+ * ask it to add this Lead machine's SSH public key to each unjoined or away machine through one signed
+ * helper request, merging the machine list into this Lead machine's hosts.json with no sudo.
+ */
+export async function syncClusterHosts(options: {
+  url: string;
+  host?: string;
+  token: string;
+  publicKey?: string;
+  file?: string;
+  knownHosts?: string;
+  localHost?: string;
+  factory?: string;
+  previous?: readonly HostReading[];
+  force?: boolean;
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<{ hosts: HostRecord[]; joined: ClusterJoinResult[] }> {
+  const file = options.file ?? hostsFile();
+  const base = options.url.replace(/\/+$/, '');
+  const fetcher = options.fetch ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 20_000;
+  const headers: Record<string, string> = { Authorization: `Bearer ${options.token}` };
+  if (options.factory) headers['X-Mainworks-Factory'] = options.factory;
+
+  const listResponse = await fetcher(`${base}/hosts`, { headers, signal: AbortSignal.timeout(timeoutMs) });
+  if (!listResponse.ok) throw new Error(`cluster host list from ${options.host ?? base} answered HTTP ${listResponse.status}`);
+  const listed = await listResponse.json() as { hosts?: HostRecord[] };
+  const remoteHosts = Array.isArray(listed.hosts) ? listed.hosts : [];
+  const local = await readHosts(file);
+  const removed = await readRemovedHosts(file);
+  const activeRemote = options.force ? remoteHosts : remoteHosts.filter(entry => !removed.has(entry.target));
+  if (!activeRemote.length) return { hosts: local, joined: [] };
+
+  const now = Date.now();
+  const localTargets = new Set(local.map(entry => entry.target));
+  const awayTargets = new Set((options.previous ?? []).filter(reading => reading.away && !reading.bench).map(reading => reading.host));
+  const needsJoin = options.force
+    ? activeRemote.map(entry => entry.target)
+    : activeRemote.map(entry => entry.target).filter(target => {
+      if (!localTargets.has(target)) return true;
+      if (!awayTargets.has(target)) return false;
+      const last = clusterJoinAttempted.get(`${base}|${target}`) ?? 0;
+      return now - last >= clusterJoinRetryMs;
+    });
+
+  let joined: ClusterJoinResult[] = [];
+  let effectiveRemote = activeRemote;
+  if (needsJoin.length) {
+    for (const target of needsJoin) clusterJoinAttempted.set(`${base}|${target}`, now);
+    const publicKey = (options.publicKey ?? await localPublicKey()).trim();
+    const joinResponse = await fetcher(`${base}/hosts/join`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        publicKey,
+        ...(options.localHost ? { host: options.localHost } : {}),
+        ...(options.factory ? { factory: options.factory } : {}),
+        targets: needsJoin,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!joinResponse.ok) {
+      const detail = await joinResponse.text().catch(() => '');
+      throw new Error(`cluster host join on ${options.host ?? base} answered HTTP ${joinResponse.status}${detail ? `: ${detail}` : ''}`);
+    }
+    const payload = await joinResponse.json() as { hosts?: HostRecord[]; results?: ClusterJoinResult[] };
+    if (Array.isArray(payload.hosts)) effectiveRemote = options.force ? payload.hosts : payload.hosts.filter(entry => !removed.has(entry.target));
+    if (Array.isArray(payload.results)) joined = payload.results;
+  }
+
+  const merged = mergeClusterHosts(local, effectiveRemote);
+  if (JSON.stringify(merged) !== JSON.stringify(local)) await writeHosts(file, merged);
+  if (options.force && effectiveRemote.some(entry => removed.has(entry.target))) {
+    for (const entry of effectiveRemote) removed.delete(entry.target);
+    await writeRemovedHosts(file, removed);
+  }
+  return { hosts: merged, joined };
+}
+
 export async function removeHost(target: string, options: { file?: string } = {}) {
   const file = options.file ?? hostsFile();
   const hosts = await readHosts(file);
   if (!hosts.some(host => host.target === target)) return { removed: false, hosts };
   const next = hosts.filter(host => host.target !== target);
   await writeHosts(file, next);
+  const removed = await readRemovedHosts(file);
+  removed.add(target);
+  await writeRemovedHosts(file, removed);
   return { removed: true, hosts: next };
 }
 
