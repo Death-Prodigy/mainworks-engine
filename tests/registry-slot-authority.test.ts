@@ -100,8 +100,10 @@ test('integration:registry-slot-authority-core — core E2E cases pass against t
       const file = `e2e/cases/${id}.json`;
       return { file, definition: parseCase(file, await readFile(file, 'utf8')) };
     }));
+    // A scratch root, not the checkout: from the checkout create-work-item's command steps re-ran five
+    // checkout-local test files the suite already runs, GY-4003's 11 s wait among them (GY-4251).
     const report = await runCases(cases, { url: url, token,
-      environment: 'uat', root: process.cwd(), retries: 0, withholdSecrets: true,
+      environment: 'uat', root, retries: 0, withholdSecrets: true,
       artifactsDirectory: await temporaryDirectory('registry-core-artifacts', root), signal: AbortSignal.timeout(90_000) });
     assert.deepEqual(report.cases.map(result => [result.id, result.verdict]), cases.map(entry => [entry.definition.id, 'passed']), JSON.stringify(report.cases));
   } finally { await close(); }
