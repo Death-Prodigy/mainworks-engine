@@ -110,6 +110,10 @@ const masterSessionRecordSchema = z.object({
   limitedUntil: z.string().nullable().default(null),
   /** The last wake: when, the subject keys it named (empty for a heartbeat), and whether it was the heartbeat. */
   lastWake: z.object({ at: z.string(), causes: z.array(z.string().max(60)).max(20), heartbeat: z.boolean() }).strict().nullable().default(null),
+  /** GY-4194: consecutive heartbeats with no real wake in between; doubles the heartbeat interval up to 8 hours. */
+  heartbeatStreak: z.number().int().min(0).default(0),
+  /** GY-4194: open item IDs held or blocked outside the factory on the last cycle, so lifting one wakes the Lead at once. */
+  heldIds: z.array(z.string().max(100)).default([]),
   /** Consecutive liveness misses: an exit is established on the second. */
   misses: z.number().int().min(0).default(0),
   /** True from hand-off until the launch settles, so no cycle doubles it. */
@@ -441,6 +445,7 @@ export function boundDaemonState(state: DaemonState): DaemonState {
     state.master.session = cut(state.master.session, 200);
     if (state.master.lastEnd) state.master.lastEnd = { ...state.master.lastEnd, cause: cut(state.master.lastEnd.cause, 40), detail: cut(state.master.lastEnd.detail, 500) };
     if (state.master.lastWake) state.master.lastWake = { ...state.master.lastWake, causes: state.master.lastWake.causes.slice(-20).map(cause => cut(cause, 60)) };
+    state.master.heldIds = state.master.heldIds.slice(-200).map(id => cut(id, 100));
     state.master.unreleased = state.master.unreleased.slice(-20).map(entry => ({ ...entry, session: cut(entry.session, 200), reason: cut(entry.reason, 300) }));
   }
   const failures = state.failures;

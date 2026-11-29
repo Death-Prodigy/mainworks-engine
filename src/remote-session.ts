@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { defaultChildRun, type ChildRun } from './child-runner.js';
-import { coolSessionHost, sessionCooldown, probeHost, readHosts, type HostRecord, type SessionCooldown } from './hosts.js';
+import { coolSessionHost, hostBench, sessionCooldown, probeHost, readHosts, type HostRecord, type SessionCooldown } from './hosts.js';
 import { remoteShardSession, shardSshSession } from './merge-writer/remote-shards.js';
 import { trialImage } from './merge-writer/trial-container.js';
 import { trialHotCelsius } from './merge-writer/trial-load.js';
@@ -501,7 +501,7 @@ async function runOnHost(input: RemoteSession): Promise<number> {
 export async function remoteSessionHost(kind: string, live: () => readonly string[], run: ChildRun = defaultChildRun, file?: string): Promise<string | null> {
   if (!remoteRuntimes.includes(kind)) return null;
   for (const host of await readHosts(file).catch(() => [])) {
-    if (await sessionCooldown(host.target, file)) continue;
+    if (await sessionCooldown(host.target, file) || await hostBench(host.target, file)) continue;
     const mine = live().filter(target => target === host.target).length;
     if (!host.sessions || mine >= host.sessions) continue;
     // A helper older than sessions takes shards only, until `host add` updates it; `host list` names why.
