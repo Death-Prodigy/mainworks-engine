@@ -1,6 +1,7 @@
-// Concern: GY-3835, GY-3865 — when ready or released-and-unclaimed work drops to two or fewer items
+// Concern: GY-3835, GY-3865, GY-4292 — when ready or released-and-unclaimed work drops to two or fewer items
 // with free builder slots (or the empty-board alarm holds for 30 minutes) and no planner draft was
-// filed in the last 2 hours, launch one headless planner session to draft up to three unreleased
+// filed within the cooldown (30 minutes while no item is ready or releasable and slots are free, 2 hours
+// otherwise), launch one headless planner session to draft up to three unreleased
 // items with why and simplest only for the Lead to sharpen or close.
 import type { GateRecord } from '../batch-gate.js';
 import type { Cycle } from './cycle.js';
@@ -301,11 +302,12 @@ export function parsePlannerDrafts(output: string): PlannerDraft[] {
 /**
  * Starts one headless planner session beside the cycle when two or fewer items are ready or
  * released-and-unclaimed while builder slots are free (or the empty-board alarm has held for
- * 30 minutes) and no planner draft has been filed in the last 2 hours.
+ * 30 minutes) and no planner draft has been filed within the active cooldown (30 minutes while
+ * no item is ready or releasable and builder slots are free, 2 hours otherwise).
  */
 export function plannerStep(
   cycle: Pick<Cycle, 'config' | 'state' | 'effects' | 'snapshot' | 'clock' | 'launcher' | 'log'>,
-  options?: { freeSlots?: number },
+  options?: { freeSlots?: number; releasableCount?: number },
 ) {
   const { config, state, effects, snapshot, clock, launcher, log } = cycle;
   const start = effects.planner;
@@ -315,16 +317,22 @@ export function plannerStep(
   const running = snapshot.work.flatMap(item => item.sessions ?? []).filter(session => session.kind === 'implementation' && session.state === 'running').length;
   const freeSlots = options?.freeSlots ?? (config.workers.length - running);
   const readyCount = snapshot.work.filter(item => isReadyOrReleasedUnclaimed(item, clock)).length;
+  const releasableCount = options?.releasableCount ?? snapshot.work.filter(item =>
+    item.criteria.length > 0 && item.stage !== 'done' && !item.ready && !item.hold && !item.blocker && (item.owner ?? null) === null
+    && item.dependencies.every(dep => snapshot.work.find(entry => entry.id === dep)?.stage === 'done')).length;
   const lowWaterDue = freeSlots > 0 && readyCount <= plannerLowWater;
   if (!emptyBoardDue && !lowWaterDue) return;
 
+  // GY-4292: on an empty board (nothing ready or releasable) with idle builders, shorten the cooldown
+  // to the 30-minute hold so drafts keep pace with the line; keep the 2-hour cooldown otherwise.
+  const cooldownMs = freeSlots > 0 && readyCount === 0 && releasableCount === 0 ? plannerHoldMs : plannerCooldownMs;
   const recentDraft = snapshot.work.some(item => {
     if (!isPlannerDraft(item)) return false;
     const created = Date.parse(item.createdAt);
-    return Number.isFinite(created) && clock - created < plannerCooldownMs;
+    return Number.isFinite(created) && clock - created < cooldownMs;
   });
   if (recentDraft) return;
-  if (state.planner?.filedAt && clock - Date.parse(state.planner.filedAt) < plannerCooldownMs) return;
+  if (state.planner?.filedAt && clock - Date.parse(state.planner.filedAt) < cooldownMs) return;
   if (state.planner?.nextAt && clock < Date.parse(state.planner.nextAt)) return;
   if (state.planner?.at && clock - Date.parse(state.planner.at) < plannerRetryMs) return;
 

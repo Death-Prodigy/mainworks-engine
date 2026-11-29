@@ -889,9 +889,9 @@ async function dispatchStep(cycle: Cycle) {
     const alarm = stallAlarm({ now: clock, open: open.filter(unheld), ready: claimable.filter(unheld), releasable,
       released: open.filter(item => item.ready && item.stage !== 'done').length, freeSlots: allowed - running, state });
     if (recordStallAlarm(state, alarm, clock)) { cycle.log(`[mainworks-master] cycle ${state.cycle}: ${alarm ?? 'the stall alarm cleared'}`); await effects.persist(state); }
-    // GY-3835, GY-3865: when ready work is at or below the low-water mark with free builder slots
+    // GY-3835, GY-3865, GY-4292: when ready work is at or below the low-water mark with free builder slots
     // (or after 30 minutes of empty-board alarm), launch one headless planner session to draft up to three unreleased items.
-    plannerStep(cycle, { freeSlots: allowed - running });
+    plannerStep(cycle, { freeSlots: allowed - running, releasableCount: releasable.length });
   }
   // A dispatch tick that fails (its state cannot be saved) still wakes the master. GY-3605: a tick
   // still running after tickWaitMs runs on beside the cycle; GY-3965: a cycle that finds one running
