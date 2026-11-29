@@ -219,10 +219,10 @@ export function liveEffects(inputs: UpgradeInputs, recordFile: string, fetchHeal
       if (step.id === 'backup') {
         const databaseUrl = inputs.databaseUrl === undefined ? process.env.DATABASE_URL : inputs.databaseUrl;
         if (!databaseUrl) throw new Error('Set DATABASE_URL to the Mainworks database so the upgrade can back it up before the server migrates it');
-        // The CLI checkout's own code, not yet moved: the release that matches the database.
+        // Back up with this CLI's code, which backs up any generation at or below its own and records it.
         await mkdir(resolve(inputs.backupFile, '..'), { recursive: true });
-        const loader = createRequire(join(inputs.cliRoot, 'package.json')).resolve('tsx');
-        const run = spawnSync(process.execPath, ['--import', loader, join(inputs.cliRoot, 'src', 'cli.ts'), 'db', 'backup', inputs.backupFile], { cwd: inputs.cliRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DATABASE_URL: databaseUrl } });
+        const loader = createRequire(join(installationRoot, 'package.json')).resolve('tsx');
+        const run = spawnSync(process.execPath, ['--import', loader, join(installationRoot, 'src', 'cli.ts'), 'db', 'backup', inputs.backupFile], { cwd: installationRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DATABASE_URL: databaseUrl } });
         if (run.status !== 0) throw new Error((run.stderr || run.stdout).trim().split('\n').at(-1) || `the backup exited ${run.status ?? run.signal}`);
       } else if (step.id === 'health') {
         if (!inputs.url) throw new Error('Set GRAPHYARD_URL so the upgrade can read /healthz');

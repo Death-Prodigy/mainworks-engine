@@ -93,19 +93,26 @@ export async function writeBackupFile(pool: pg.Pool, file: string) {
     await db.query('SET LOCAL statement_timeout = 0');
     await db.query('SELECT pg_advisory_xact_lock_shared($1)', [advisoryLocks.backup]);
     const current = Number((await db.query('SELECT COALESCE(MAX(version),0) AS version FROM graphyard_schema')).rows[0].version);
-    if (current !== schemaVersion) throw new Error(`Database schema generation ${current} differs from this release (${schemaVersion}); run the migration first, then back up`);
+    if (current < 1) throw new Error('Database has no recorded schema generation; run the migration first, then back up');
+    if (current > schemaVersion) throw new Error(`Database schema generation ${current} is newer than this release supports (${schemaVersion}); back it up with a release at generation ${current} or newer`);
     const takenAt = (await db.query('SELECT clock_timestamp() AS now')).rows[0].now.toISOString();
+    const existing = new Set<string>(
+      (await db.query("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")).rows.map(row => String(row.tablename)),
+    );
+    const presentTables = ledgerTables.filter(name => existing.has(name));
     const sequences: Backup['sequences'] = [];
     for (const { table, column } of ledgerSequences) {
-      const sequence = (await db.query('SELECT pg_get_serial_sequence($1,$2) AS name', [table, column])).rows[0].name as string;
+      if (!existing.has(table)) continue;
+      const sequence = (await db.query('SELECT pg_get_serial_sequence($1,$2) AS name', [table, column])).rows[0]?.name as string | null;
+      if (!sequence) continue;
       const state = (await db.query(`SELECT last_value, is_called FROM ${sequence}`)).rows[0];
       sequences.push({ name: sequence, value: Number(state.last_value), called: state.is_called });
     }
-    const header: Header = { format: backupFormat, takenAt, graphyardVersion: releaseInfo().version, schemaVersion, sequences };
+    const header: Header = { format: backupFormat, takenAt, graphyardVersion: releaseInfo().version, schemaVersion: current, sequences };
     const hash = createHash('sha256').update(digestHead(header));
     await out.write(`${JSON.stringify(header).slice(0, -1)},${tablesOpen}\n`);
     const rows: Record<string, number> = {};
-    for (const [index, name] of ledgerTables.entries()) {
+    for (const [index, name] of presentTables.entries()) {
       const start = `${index ? ',' : ''}{"name":${JSON.stringify(name)},"rows":[`;
       hash.update(start); await out.write(`${start}\n`);
       await db.query(`DECLARE backup_rows NO SCROLL CURSOR FOR SELECT row_to_json(t) AS row FROM ${name} t ORDER BY ${ledgerOrder[name]}`);
@@ -125,7 +132,7 @@ export async function writeBackupFile(pool: pg.Pool, file: string) {
     const digest = `sha256:${hash.update(digestTail(header)).digest('hex')}`;
     await out.write(`],"digest":${JSON.stringify(digest)}}\n`);
     await out.close();
-    return { takenAt, schema: schemaVersion, digest, rows };
+    return { takenAt, schema: current, digest, rows };
   } catch (error) {
     await db.query('ROLLBACK').catch(() => {});
     await out.close().catch(() => {}); await rm(file, { force: true });
