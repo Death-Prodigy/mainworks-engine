@@ -13,6 +13,7 @@ import { loopPresenceHeader } from './model/loop-presence.js';
 import { proposedRuntimes } from './model/registry.js';
 import { repositoryPolicy, setRepositoryPolicy } from './model-boundary/repository-policy.js';
 import { gitRunnerFor } from './merge-writer/local-observation.js';
+import type { OnboardingBuilder } from './onboarding-builder.js';
 import type { OnboardingRun } from './onboarding-time.js';
 import { server } from './server.js';
 import { lockedWork } from './store/locked-read.js';
@@ -21,8 +22,14 @@ import type { Store } from './store.js';
 
 const issue: FirstRunIssue = { number: 1, title: 'Show the version number in the footer', body: 'The footer should say which version runs.', labels: ['small'], url: 'https://github.com/fixture/onboarding/issues/1' };
 
-/** The run itself, on `store` (a fresh scratch database), with its fixture repository under `scratch`. */
-export async function measureOnboarding(store: Store, input: { scratch: string; commit: string; now?: () => number }): Promise<OnboardingRun> {
+/** GY-4215: the one-line item a real Builder implements. */
+const builderRequest = `Implement this one-line item in the repository in your current directory, then stop. ${issue.title}: write the version number v1.0.0 as the only line of footer.txt. Do not commit.`;
+
+/**
+ * The run itself, on `store` (a fresh scratch database), with its fixture repository under `scratch`.
+ * `builder`, when given, is one real Builder account's run implementing the item (GY-4215) in place of the stand-in's own write.
+ */
+export async function measureOnboarding(store: Store, input: { scratch: string; commit: string; now?: () => number; builder?: OnboardingBuilder; /** When the scratch install itself started; the run's own start otherwise. */ startedAt?: number }): Promise<OnboardingRun> {
   const now = input.now ?? Date.now, repo = join(input.scratch, 'fixture');
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
   const tokens = { admin: `admin-${randomUUID()}`, builder: `builder-${randomUUID()}`, loop: `loop-${randomUUID()}` };
@@ -86,8 +93,11 @@ export async function measureOnboarding(store: Store, input: { scratch: string; 
       epoch = (await api(`work/${task!.id}/claim`, tokens.builder, {})).epoch;
       await api(`work/${task!.id}/workspace`, tokens.builder, { epoch, host: 'scratch', path: join(input.scratch, task!.key), branch: branch() });
       git('checkout', '-q', '-b', branch());
-      await writeFile(join(repo, 'footer.txt'), 'v1.0.0\n');
-      git('add', 'footer.txt'); git('commit', '-q', '-m', 'Show the version number in the footer');
+      if (input.builder) await input.builder(repo, builderRequest);
+      else await writeFile(join(repo, 'footer.txt'), 'v1.0.0\n');
+      git('add', '-A');
+      if (git('status', '--porcelain')) git('commit', '-q', '-m', 'Show the version number in the footer');
+      if (git('rev-parse', 'HEAD') === git('rev-parse', 'main')) throw new Error('The Builder changed no file');
       await api(`work/${task!.id}/submit`, tokens.builder, { epoch, head: git('rev-parse', 'HEAD') });
     }],
     ['merge the first change', async () => {
@@ -106,7 +116,7 @@ export async function measureOnboarding(store: Store, input: { scratch: string; 
     }],
   ];
 
-  const started = now(), handFixes: string[] = [];
+  const started = input.startedAt ?? now(), handFixes: string[] = [];
   try {
     for (const [name, step] of steps) {
       try { await step(); } catch (error) { handFixes.push(`${name}: ${error instanceof Error ? error.message : String(error)}`); break; }

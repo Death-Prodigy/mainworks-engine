@@ -9,9 +9,14 @@ import { join } from 'node:path';
 import { reserveTestPorts } from '../src/cli/test-isolation.js';
 import { copyTemplateCluster, createMigratedDatabase, warmPassword, warmUser } from '../src/e2e/warm-postgres.js';
 import { postgresBinaries, startCluster, type LocalPaths } from '../src/install/local-runtime.js';
+import { loadMasterConfig } from '../src/master/config.js';
+import { realBuilder } from '../src/onboarding-builder.js';
 import { measureOnboarding } from '../src/onboarding-scratch.js';
 import { Store } from '../src/store.js';
 
+const startedAt = Date.now();
+const builderRoot = process.argv[3] === '--real-builder' ? process.argv[4]! : null;
+const builder = builderRoot ? realBuilder(builderRoot, await loadMasterConfig(builderRoot)) : undefined;
 const scratch = await mkdtemp(join(tmpdir(), 'mainworks-onboarding-'));
 const ports = await reserveTestPorts(), port = ports.base;
 try {
@@ -22,7 +27,7 @@ try {
     await createMigratedDatabase(port, 'onboarding');
     const store = new Store(`postgres://${warmUser}:${warmPassword}@127.0.0.1:${port}/onboarding`);
     await store.init();
-    try { console.log(JSON.stringify(await measureOnboarding(store, { scratch, commit: process.argv[2] ?? 'unknown' }))); } finally { await store.close(); }
+    try { console.log(JSON.stringify(await measureOnboarding(store, { scratch, commit: process.argv[2] ?? 'unknown', builder, ...(builder ? { startedAt } : {}) }))); } finally { await store.close(); }
   } finally { await cluster.stop(); }
 } finally {
   ports.release();

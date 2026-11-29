@@ -17,7 +17,9 @@ export const onboardingCase = 'onboarding-time-measured';
 const onboardingLimitMinutes = 15;
 
 /** One daily onboarding run: seconds from connect to first merge, and each step that needed a hand fix. */
-export interface OnboardingRun { at: string; commit: string; /** Absent on historical runs. */ seconds?: number; minutes: number; result: 'passed' | 'failed'; handFixes: string[] }
+export interface OnboardingRun { at: string; commit: string; /** Absent on historical runs. */ seconds?: number; minutes: number; result: 'passed' | 'failed'; handFixes: string[];
+  /** GY-4215: the same run with one real Builder account in place of the stand-in; absent when the install has none to run. */
+  realBuilder?: OnboardingRun }
 
 /** Why a run files an item — a hand fix or a first merge over the limit — or null when it needs none. */
 export function onboardingFailure(run: OnboardingRun): string | null {
@@ -25,14 +27,23 @@ export function onboardingFailure(run: OnboardingRun): string | null {
   return run.minutes > onboardingLimitMinutes ? `the first merge took ${run.minutes} minutes, over ${onboardingLimitMinutes}` : null;
 }
 
+/**
+ * The stand-in run, then (GY-4215) the real-Builder run carried as its `realBuilder`, when `builderRoot`
+ * names the install whose worker accounts it runs on.
+ */
+export async function runOnboardingTime(input: { root: string; commit: string; builderRoot?: string }): Promise<OnboardingRun> {
+  const standIn = await scratchRun(input, []);
+  return input.builderRoot ? { ...standIn, realBuilder: await scratchRun(input, ['--real-builder', input.builderRoot]) } : standIn;
+}
+
 /** The run on `commit`, checked out from `root`, by that commit's own scripts/onboarding-time.ts in a scratch install; never throws. */
-export async function runOnboardingTime(input: { root: string; commit: string }): Promise<OnboardingRun> {
+async function scratchRun(input: { root: string; commit: string }, args: string[]): Promise<OnboardingRun> {
   const directory = await mkdtemp(join(tmpdir(), 'mainworks-onboarding-')), worktree = join(directory, 'checkout');
   const git = (...args: string[]) => defaultChildRun('git', ['-C', input.root, ...args]);
   try {
     await git('worktree', 'add', '--detach', worktree, input.commit);
     if (existsSync(join(input.root, 'node_modules'))) await symlink(join(input.root, 'node_modules'), join(worktree, 'node_modules'));
-    const output = await defaultChildRun(process.execPath, ['--import', import.meta.resolve('tsx'), 'scripts/onboarding-time.ts', input.commit],
+    const output = await defaultChildRun(process.execPath, ['--import', import.meta.resolve('tsx'), 'scripts/onboarding-time.ts', input.commit, ...args],
       { cwd: worktree, env: { ...process.env, TMPDIR: directory }, timeoutMs: 30 * 60_000 });
     return JSON.parse(output.trim().split('\n').at(-1)!) as OnboardingRun;
   } catch (error) {
