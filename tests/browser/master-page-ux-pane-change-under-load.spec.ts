@@ -14,7 +14,7 @@ interface SharedServer {
   context: BrowserContext;
   page: Page;
   reset(logFile: string): Promise<void>;
-  dropTerminals(): void;
+  dropTerminals(): Promise<void>;
 }
 
 const test = base.extend<{}, { server: SharedServer }>({
@@ -30,11 +30,19 @@ const test = base.extend<{}, { server: SharedServer }>({
       });
       if (!res.ok) throw new Error(`slot ${slotIndex} reset failed: ${res.status}`);
     };
-    const dropTerminals = () => { void fetch(`${parsed.controlUrl}/slot/${slotIndex}/drop-terminals`, { method: 'POST' }); };
+    const dropTerminals = async () => {
+      const res = await fetch(`${parsed.controlUrl}/slot/${slotIndex}/drop-terminals`, { method: 'POST' });
+      if (!res.ok) throw new Error(`slot ${slotIndex} drop-terminals failed: ${res.status}`);
+    };
 
     const context = await browser.newContext({ viewport: { width: 1050, height: 720 } });
     await serveXterm(context);
     const page = await context.newPage();
+    await page.addInitScript(() => {
+      const states: string[] = (window as any).terminalStates = [];
+      new MutationObserver(changes => { for (const change of changes) states.push((change.target as Element).getAttribute('data-terminal')!); })
+        .observe(document, { subtree: true, attributes: true, attributeFilter: ['data-terminal'] });
+    });
     const { code } = await apiOk(url, 'test-human-operator', 'sign-in-links', { method: 'POST' }) as { code: string };
     await page.goto(`${url}/#sign-in=${code}&master`);
     await expect(page.getByRole('heading', { name: 'Lead', exact: true })).toBeVisible(settled);
@@ -65,11 +73,15 @@ for (let run = 0; run < repeatCount; run++) {
     await page.evaluate(() => { location.hash = '#master/live'; });
     await expect(page.locator('.xterm-rows')).toContainText('screen of w1:master', settled);
 
+    const reconnects = () => page.evaluate(() => (window as any).terminalStates.filter((state: string) => state === 'reconnecting').length);
+
     // Offline drop and reconnect, then switch to w1:replacement with scrollback.
     await context.setOffline(true);
     current.gap = 'output while offline';
     await save();
-    server.dropTerminals();
+    const beforeOfflineDrop = await reconnects();
+    await server.dropTerminals();
+    await expect.poll(reconnects, settled).toBe(beforeOfflineDrop + 1);
     await expect(page.locator('.live-terminal')).toHaveAttribute('data-terminal', 'reconnecting', settled);
     await page.waitForTimeout(300);
     await context.setOffline(false);
@@ -89,7 +101,9 @@ for (let run = 0; run < repeatCount; run++) {
     current.master.agentName = '';
     await save();
     await expect(page.getByRole('status')).toContainText('Lead is restarting…');
-    server.dropTerminals();
+    const beforeReturnDrop = await reconnects();
+    await server.dropTerminals();
+    await expect.poll(reconnects, settled).toBe(beforeReturnDrop + 1);
     await expect(page.locator('.live-terminal')).toHaveAttribute('data-terminal', 'control');
 
     current.master.pane = 'w1:returned';
