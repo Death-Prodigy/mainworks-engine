@@ -241,7 +241,7 @@ for helper in /usr/local/bin/graphyard-host-shim*; do
   printf '%s\n' "$named" | grep -qF -e "command=\\"\${helper##*/}\\"" -e "command=\\"\${helper##*/} " || rm -f "$helper"
 done
 # The helper just installed runs, not an update it took earlier.
-as_home sh -c 'mkdir -p "$1/.graphyard"; rm -f "$1/.graphyard/shims/current" "$1/.graphyard/shims/$2-"*' sh "$home" ${helper}
+as_home sh -c 'mkdir -p "$1/.graphyard"; rm -f "$1/.graphyard/shims/$2-"*' sh "$home" ${helper}
 uid=$(id -u "$user")
 # Rootless Docker for $user (GY-3419): the host's own extras when both tools are installed, else the
 # static rootless extras for the host's reported Docker version plus a static slirp4netns fetched
@@ -535,10 +535,6 @@ export async function addHost(target: string, options: { file?: string; knownHos
       if (updated.ok && updated.shim === hostShimDigest) return { ...(await recordHost(updatable, file, run, knownHosts, false, loginTarget)), target: updatable, prepared: false };
     }
   }
-  // GY-4243: a machine already in the owner list (or already answering as gy-compute) never contacts sudo again.
-  if (inCluster) return { ...(await recordHost(inCluster.target, file, run, knownHosts, false, loginTarget)), target: inCluster.target, prepared: true };
-  const ready = candidates.find((_, index) => probes[index]!.ok);
-  if (ready) return { ...(await recordHost(ready, file, run, knownHosts, false, loginTarget)), target: ready, prepared: true };
   if (!(options.terminal ?? (process.stdin.isTTY && process.stdout.isTTY))) throw new Error(`Run this in a terminal: mainworks host add ${loginTarget}`);
   const output = await prepareOverSsh(loginTarget, hostPrepareScript(options.publicKey ?? await localPublicKey()), knownHosts);
   const port = /host add \S+?:(\d+)\s*$/m.exec(output)?.[1];

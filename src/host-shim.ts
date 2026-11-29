@@ -126,9 +126,9 @@ const shimTemplate = `#!/bin/sh
 # graphyard-host-shim: the only command Mainworks's SSH key may run here (mainworks host prepare).
 refuse() { echo "graphyard-host-shim refuses: $SSH_ORIGINAL_COMMAND" >&2; exit 1; }
 [ $# -eq 0 ] || { [ $# -eq 2 ] && [ "$1" = --home ]; } || refuse
-# GY-3780, GY-4243: run gy-compute's own updated helper when there is one, shared across every factory using this machine.
+# GY-3780: run this user's own updated copy when there is one, one per installed helper and coordinator address: another install's update is not this one's.
 if [ -z "$MAINWORKS_SHIM" ]; then
-  export MAINWORKS_SHIM="$HOME/.graphyard/shims/current" MAINWORKS_SHIM_NAME="\${0##*/}" MAINWORKS_SIGNERS=/etc/ssh/graphyard_helper_signers
+  export MAINWORKS_SHIM="\${2:-$HOME}/.graphyard/shims/\${0##*/}-\${SSH_CLIENT%% *}" MAINWORKS_SIGNERS=/etc/ssh/graphyard_helper_signers
   [ ! -f "$MAINWORKS_SHIM" ] || exec sh "$MAINWORKS_SHIM" "$@"
 fi
 # GY-3896: a copy migrated without sudo stores the coordinator's signer beside itself when it first runs; later signed updates verify against it.
@@ -610,8 +610,7 @@ elif verb in ('share', 'unshare'):
     # Only a shared line goes: the host's own lines stay whatever key is named.
     lines = [line for line in lines if line and not (holds(line) and ' --home ' in line)]
     if verb == 'share':
-        matched_helper = re.match(r'graphyard-host-shim(?:-[0-9a-f]{64})?', os.environ.get('MAINWORKS_SHIM_NAME') or os.path.basename(os.environ['MAINWORKS_SHIM']))
-        helper = matched_helper.group(0) if matched_helper else 'graphyard-host-shim'
+        helper = re.match(r'graphyard-host-shim(?:-[0-9a-f]{64})?', os.path.basename(os.environ['MAINWORKS_SHIM'])).group(0)
         state = os.path.join(os.path.expanduser('~'), '.graphyard', 'installs', hashlib.sha256(key.encode()).hexdigest()[:12])
         os.makedirs(state, exist_ok=True)
         lines.append('restrict,command="' + helper + ' --home ' + state + '" ' + key + (found.group(2) or ''))

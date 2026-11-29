@@ -96,9 +96,14 @@ test(`${proof} — recorded login USER@HOST is preferred over current user, and 
     },
   );
 
-  // 3. When the host is already in the owner list, host add succeeds without needing a terminal or sudo (GY-4243).
-  const attached = await addHost('vish@omarchypc-compute', { file, knownHosts: join(dir, 'known_hosts'), run, terminal: false });
-  assert.equal(attached.target, alias);
+  // 3. With a recorded login for that host, host add without a terminal uses the recorded login.
+  await assert.rejects(
+    addHost('vish@omarchypc-compute', { file, knownHosts: join(dir, 'known_hosts'), run, terminal: false }),
+    (error: Error) => {
+      assert.equal(error.message, 'Run this in a terminal: mainworks host add alice@omarchypc');
+      return true;
+    },
+  );
 
   // 4. Direct ssh -G fallback in outdatedShimAttention (without probe.login) using a real ~/.ssh/config.
   const sshHome = join(dir, 'home');
