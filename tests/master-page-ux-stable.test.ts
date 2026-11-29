@@ -181,7 +181,7 @@ async function startSharedMasterUxServers(count: number) {
 // body. The spec now focuses the pane as a user does and waits for it. This proof runs the spec 20
 // times across 4 workers; any failing run fails it.
 test('unit:master-page-ux-stable — master-page-ux passes 20 of 20 runs on 4 workers', async () => {
-  // Reuse the already-built dashboard bundle, skip the unused vite preview server (GY-3818), and
+  // Reuse the already-built dashboard bundle, skip the unused playwright vite preview server (GY-3818), and
   // share one started Postgres/Engine server with in-process terminal streams across workers (GY-3856).
   await ensureDashboardBuilt(process.cwd());
   const shared = await startSharedMasterUxServers(workers);
