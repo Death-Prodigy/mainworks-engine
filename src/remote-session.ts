@@ -508,7 +508,8 @@ export async function remoteSessionHost(kind: string, live: () => readonly strin
     const probe = await probeHost(host.target, run);
     // GY-4004: a host whose load leaves its trials no shard room (cores less two, as shards are placed) takes no builder.
     const shardRoom = probe.ok && probe.cores ? probe.cores - 2 - (probe.load ?? 0) : 0;
-    if (!probe.ok || !probe.verbs?.includes('run-session:1') || (probe.celsius !== null && probe.celsius >= trialHotCelsius) || shardRoom <= 0) continue;
+    const limit = typeof host.hotCelsius === 'number' && Number.isFinite(host.hotCelsius) ? host.hotCelsius : (probe.ok ? probe.limit : trialHotCelsius);
+    if (!probe.ok || !probe.verbs?.includes('run-session:1') || (probe.celsius !== null && probe.celsius >= limit) || shardRoom <= 0) continue;
     // GY-4010: when the compute host has a shares file, respect this install's share and cross-install usage.
     if (probe.share) {
       const borrowable = Math.max(0, probe.share.sessionsTotal - probe.share.sessionsOthers);
