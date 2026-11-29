@@ -8,7 +8,7 @@ import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { availableParallelism } from 'node:os';
 import { cpuCelsius, heatReading, heatWindowMs, trialHotCelsius } from '../merge-writer/trial-load.js';
-import { budgetLine, machineName } from '../model/machine-load.js';
+import { budgetLine, machineName, mergeFactories } from '../model/machine-load.js';
 import { setting } from '../setting.js';
 import { busiestLocalJobs, forgetLocalJobs, localJobsText, type LocalJob } from './local-jobs.js';
 
@@ -61,12 +61,12 @@ const ordinaryLimit = (directory: string) => limitFile(directory) ?? heavyJobBud
  * GY-3528: the machines the loop read last — this machine first, then every added compute host —
  * written beside the slots each cycle, so every install on this machine budgets from the same readings.
  */
-export interface Machine { name: string; local?: boolean; away: boolean; cores: number | null; busy: number | null; celsius: number | null; limit?: number | null; sensor?: string; share?: { shards: number; shardsTotal: number; shardsOthers: number } | null }
+export interface Machine { name: string; local?: boolean; away: boolean; cores: number | null; busy: number | null; celsius: number | null; limit?: number | null; sensor?: string; share?: { shards: number; shardsTotal: number; shardsOthers: number } | null; factories?: string[] }
 export const machinesFile = (directory: string) => join(directory, 'machines.json');
 export function writeMachines(directory: string, machines: readonly Machine[], now = new Date(), proc = '/proc') {
   const pending = `${machinesFile(directory)}.${randomUUID()}`;
   mkdirSync(directory, { recursive: true });
-  writeFileSync(pending, JSON.stringify(machines.map(({ name, local, away, cores, busy, celsius, limit, sensor, share }) => ({ name, ...(local ? { local } : {}), away, cores, busy, celsius, ...(limit != null ? { limit } : {}), ...(sensor ? { sensor } : {}), ...(share ? { share } : {}) }))));
+  writeFileSync(pending, JSON.stringify(machines.map(({ name, local, away, cores, busy, celsius, limit, sensor, share, factories }) => ({ name, ...(local ? { local } : {}), away, cores, busy, celsius, ...(limit != null ? { limit } : {}), ...(sensor ? { sensor } : {}), ...(share ? { share } : {}), ...(factories?.length ? { factories: mergeFactories(factories) } : {}) }))));
   renameSync(pending, machinesFile(directory));
   // GY-3706: since when this machine is above its cores in load while a ready host has more than half its cores free.
   const local = machines[0], idle = machines.slice(1).find(host => !host.away && host.cores && host.busy !== null && host.cores - host.busy > host.cores / 2);
@@ -88,7 +88,22 @@ export function imbalanceLine(directory: string, now = Date.now()): string | nul
   return `This machine is at load ${Math.round(local.busy!)} on ${local.cores} cores while ${machineName(idle.name)} has ${Math.round(idle.cores! - idle.busy!)} of ${idle.cores} cores free, for ${Math.floor((now - since) / 60_000)} minutes.${imbalance?.jobs?.length ? ` Busiest here: ${localJobsText(imbalance.jobs)}.` : ''}`;
 }
 export function readMachines(directory: string): Machine[] | null {
-  try { const machines = JSON.parse(readFileSync(machinesFile(directory), 'utf8')); return Array.isArray(machines) && machines[0]?.local ? machines : null; } catch { return null; }
+  try {
+    const machines = JSON.parse(readFileSync(machinesFile(directory), 'utf8'));
+    if (!Array.isArray(machines) || !machines[0]?.local) return null;
+    const byMachine = new Map<string, Machine>();
+    for (const entry of machines as Machine[]) {
+      const key = entry.local ? '__local__' : machineName(entry.name);
+      const factories = mergeFactories(entry.factories);
+      const prev = byMachine.get(key);
+      if (!prev) byMachine.set(key, { ...entry, ...(factories.length ? { factories } : {}) });
+      else {
+        const merged = mergeFactories(prev.factories, factories);
+        byMachine.set(key, { ...(prev.away && !entry.away ? entry : prev), ...(merged.length ? { factories: merged } : {}) });
+      }
+    }
+    return [...byMachine.values()];
+  } catch { return null; }
 }
 /** A machine's heavy-job share: one job per six cores. */
 export const machineSlots = (cores: number) => Math.floor(cores / 6);
@@ -326,12 +341,21 @@ async function tryTake(directory: string, slots: number, owner: SlotOwner, first
   return held;
 }
 
-async function takeFree(directory: string, slots: number, owner: SlotOwner, firstSlot: number): Promise<HeldSlot | null> {
+/** GY-4254: one take at a time per directory in this process; concurrent shards racing for one number each spawned a lock to lose it. */
+const takes = new Map<string, Promise<unknown>>();
+function takeFree(directory: string, slots: number, owner: SlotOwner, firstSlot: number): Promise<HeldSlot | null> {
+  const take = (takes.get(directory) ?? Promise.resolve()).then(() => takeFreeNow(directory, slots, owner, firstSlot));
+  takes.set(directory, take.catch(() => {}));
+  return take;
+}
+async function takeFreeNow(directory: string, slots: number, owner: SlotOwner, firstSlot: number): Promise<HeldSlot | null> {
   // The limit counts jobs, not slot numbers: a job admitted under a higher limit keeps running on its
   // number, and nothing new starts until fewer than the limit run.
   if (firstSlot < gateSlot && (await running(directory)).length >= slots) return null;
-  for (let slot = firstSlot; slot < firstSlot + slots; slot++) {
+  // GY-4254: free numbers first; each lock is a process, so a stale slot is reclaimed only when none is free.
+  for (const reclaim of [false, true]) for (let slot = firstSlot; slot < firstSlot + slots; slot++) {
     const path = join(directory, `slot-${slot}`);
+    if (!reclaim && existsSync(path)) continue;
     for (let attempt = 0; attempt < 2; attempt++) {
       // The slot appears with its owner already in it (renamed into place), so a waiter always names who holds it.
       const taking = join(directory, `.taking-${slot}-${randomUUID()}`);
@@ -448,13 +472,15 @@ export function hostShardRoom(directory: string, host: string): number {
 export async function takeHostSlot(directory: string, host: string, label: string, project?: string): Promise<HeldSlot | null> {
   const share = hostShardRoom(directory, host);
   if (share === Infinity) return { slot: -1, path: '', release: () => {} };
-  const onHost = async () => {
+  // Dead holders are reclaimed only when they would refuse the shard: each lock check is a process.
+  const over = async (bound: number) => {
+    if (shardsOnHost(directory, host) <= bound) return false;
     for (const entry of heldSlots(directory)) if (entry.slot >= hostSlot) await reclaimStale(join(directory, `slot-${entry.slot}`));
-    return shardsOnHost(directory, host);
+    return shardsOnHost(directory, host) > bound;
   };
-  if (await onHost() >= share) return null;
+  if (await over(share - 1)) return null;
   const held = await tryTake(directory, 1000, { identity, locked: true, pid: process.pid, label, host, ...(project ? { project } : {}), cwd: process.cwd(), at: new Date().toISOString() }, hostSlot);
-  if (held && await onHost() > share) { held.release(); return null; }
+  if (held && await over(share)) { held.release(); return null; }
   return held;
 }
 

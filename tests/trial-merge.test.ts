@@ -275,9 +275,10 @@ test('integration:trial-hung-test-fails-fast — a hung file fails by name while
       if (args.includes('tests/helpers/run-tests.ts')) {
         testRuns++;
         assert.ok(args.includes('--file-timeout=300000'), 'production bounds each file at five minutes');
-        // Keep the real timeout and named verdict, with ten seconds for child startup on a
-        // saturated host (GY-3715). The finishing fixture waits only 50 ms (GY-3386).
-        args = args.map(arg => arg === '--file-timeout=300000' ? '--file-timeout=10000' : arg);
+        // Keep the real timeout and named verdict, with five seconds for child startup on a
+        // saturated host (GY-3715); the hung file holds the case for the whole bound (GY-4254).
+        // The finishing fixture waits only 50 ms (GY-3386).
+        args = args.map(arg => arg === '--file-timeout=300000' ? '--file-timeout=5000' : arg);
       }
       // This regression exercises test processes, not the separately tested container boundary.
       // All executed code belongs to this repository or the two fixtures above.
@@ -293,7 +294,7 @@ test('integration:trial-hung-test-fails-fast — a hung file fails by name while
   assert.match(result.logTail, /hung\.test\.ts/);
   // The file bound ended the hung file, not the overall deadline (which would leave no verdict):
   // no wall-clock limit here, so a hot or busy host cannot fail it (GY-3374).
-  assert.match(result.logTail, /test file timed out after 10000ms/);
+  assert.match(result.logTail, /test file timed out after 5000ms/);
   assert.deepEqual(result.retried ?? [], [], 'a named failure is a verdict, not a no-verdict retry');
 });
 
@@ -555,46 +556,55 @@ const secrets = ['gh-secret-token', 'github-secret-token', 'mainworks-secret-tok
 
 test('integration:shadow-trial-failure-diagnostics — a runner that exits non-zero naming a failing file is a failing verdict with the exit, the group and the files; one that exits non-zero or on a signal naming none (every record passed) rejects with TrialRunnerError carrying the phase, status or signal, the group\'s files and how many finished, a bounded credential-free output tail and the trial merge sha, as does a build a signal ended; a partial-record run that prints a named failure is still a failing verdict; and the loop records a runner exit against head, base tip and merge sha, retried twice then given up under one attention line, never as a verdict', async () => {
   const repo = await fixture();
+  // GY-4254: the commits and merges are made one after another in the fixture's worktree, then the seven trials run at once.
   // A named failing test file: the merge's, so a failing verdict, with how the runner ended beside it.
-  const named = repo.commitOnBase({ 'tests/bad.test.ts': 'x\n', 'tests/ok.test.ts': 'x\n' }, 'named failure');
-  const verdict = await runTrial({ root: repo.root, base: await temporaryDirectory('trial-merge-root', tmpdir()), mergeSha: await mergeOf(repo, named), changedFiles: ['tests/bad.test.ts', 'tests/ok.test.ts'], timeoutMs: 120_000, key: 'GY-9', cores: 2, groupSize: 2, environment: planted });
-  assert.deepEqual([verdict.build, verdict.tests, verdict.runnerExit], ['pass', { passed: 1, failed: ['tests/bad.test.ts'], files: 2 }, 1], verdict.logTail);
-  assert.deepEqual(verdict.groups, [{ files: ['tests/bad.test.ts', 'tests/ok.test.ts'], status: 1, signal: null, failed: ['tests/bad.test.ts'] }], 'the group record names the failing file and the exit status');
-  // A partial-record run: one file finished (passing record), another printed a named failure without a completion record — still the merge's failing verdict, never a runner retry.
-  const partial = repo.commitOnBase({ 'tests/ok.test.ts': 'x\n', 'tests/partial.test.ts': 'x\n' }, 'partial records');
-  const partialVerdict = await runTrial({ root: repo.root, base: await temporaryDirectory('trial-merge-root', tmpdir()), mergeSha: await mergeOf(repo, partial), changedFiles: ['tests/ok.test.ts', 'tests/partial.test.ts'], timeoutMs: 120_000, key: 'GY-9', cores: 2, groupSize: 2, environment: planted });
-  assert.deepEqual([partialVerdict.build, partialVerdict.tests, partialVerdict.runnerExit], ['pass', { passed: 1, failed: ['tests/partial.test.ts'], files: 2 }, 1], partialVerdict.logTail);
-  assert.deepEqual(partialVerdict.groups, [{ files: ['tests/ok.test.ts', 'tests/partial.test.ts'], status: 1, signal: null, failed: ['tests/partial.test.ts'] }], 'the log names the failing file when records do not');
-  // A runner that exits 3 after every file passed, records and all: no test is named, so no verdict; the record says how it ended and holds no credential.
-  const crashed = repo.commitOnBase({ 'tests/crash.test.ts': 'x\n', 'tests/ok.test.ts': 'x\n' }, 'runner exit');
-  const crashedMerge = await mergeOf(repo, crashed), crashedBase = await temporaryDirectory('trial-merge-root', tmpdir());
-  await assert.rejects(runTrial({ root: repo.root, base: crashedBase, mergeSha: crashedMerge, changedFiles: ['tests/crash.test.ts', 'tests/ok.test.ts'], timeoutMs: 120_000, key: 'GY-9', cores: 2, groupSize: 2, environment: planted }), (error: unknown) => {
-    assert.ok(error instanceof TrialRunnerError, String(error));
-    assert.deepEqual([error.phase, error.status, error.signal, error.files, error.finished, error.mergeSha], ['tests', 3, null, ['tests/crash.test.ts', 'tests/ok.test.ts'], 2, crashedMerge]);
-    assert.match(error.message, /tests runner exited \(status 3\) naming no failing test; 2 of its 2 file\(s\) finished/);
-    assert.ok(error.outputTail.length <= runnerDiagnosticTailLength && error.outputTail.includes('the runner process is leaving without a verdict') && error.outputTail.includes('[exit status 3]'), error.outputTail);
-    assert.ok(error.outputTail.includes('credentials seen: {'), 'the child printed every credential-shaped variable it saw into the tail');
-    for (const secret of secrets) assert.ok(!error.outputTail.includes(secret) && !error.message.includes(secret), `the record carries ${secret}`);
-    assert.ok(error.durationMs >= 0);
-    return true;
-  });
-  assert.equal(existsSync(crashedBase) ? readdirSync(crashedBase).length : 0, 0, 'the trial checkout is removed after a runner failure');
-  // A signal that ends the runner, as the output cap or the OOM killer does, is the same: the signal is recorded, not a status.
-  const killed = repo.commitOnBase({ 'tests/killed.test.ts': 'x\n' }, 'runner killed');
-  await assert.rejects(runTrial({ root: repo.root, base: await temporaryDirectory('trial-merge-root', tmpdir()), mergeSha: await mergeOf(repo, killed), changedFiles: ['tests/killed.test.ts'], timeoutMs: 120_000, key: 'GY-9', cores: 2, environment: planted }),
-    (error: unknown) => error instanceof TrialRunnerError && error.phase === 'tests' && error.status === null && error.signal === 'SIGKILL' && error.outputTail.includes('[exit signal SIGKILL]') && error.files.length === 1);
-  // A build child a signal ended measures the host too; npm often reports that as status 137 with no signal field — still a runner failure. One that exits non-zero without a signal is still the merge's failed build.
-  const buildKilled = repo.commitOnBase({ 'kill-build': '', 'tests/ok.test.ts': 'x\n' }, 'build killed');
-  await assert.rejects(runTrial({ root: repo.root, base: await temporaryDirectory('trial-merge-root', tmpdir()), mergeSha: await mergeOf(repo, buildKilled), changedFiles: ['tests/ok.test.ts'], timeoutMs: 120_000, key: 'GY-9', cores: 2, environment: planted }),
-    (error: unknown) => error instanceof TrialRunnerError && error.phase === 'build' && error.signal === 'SIGKILL' && error.files.length === 0 && error.outputTail.includes('build killed'));
+  const named = await mergeOf(repo, repo.commitOnBase({ 'tests/bad.test.ts': 'x\n', 'tests/ok.test.ts': 'x\n' }, 'named failure'));
+  const partial = await mergeOf(repo, repo.commitOnBase({ 'tests/ok.test.ts': 'x\n', 'tests/partial.test.ts': 'x\n' }, 'partial records'));
+  const crashedMerge = await mergeOf(repo, repo.commitOnBase({ 'tests/crash.test.ts': 'x\n', 'tests/ok.test.ts': 'x\n' }, 'runner exit')), crashedBase = await temporaryDirectory('trial-merge-root', tmpdir());
+  const killed = await mergeOf(repo, repo.commitOnBase({ 'tests/killed.test.ts': 'x\n' }, 'runner killed'));
+  const buildKilled = await mergeOf(repo, repo.commitOnBase({ 'kill-build': '', 'tests/ok.test.ts': 'x\n' }, 'build killed'));
+  const buildBroken = await mergeOf(repo, repo.commitOnBase({ 'break-build': '', 'tests/ok.test.ts': 'x\n' }, 'build broken'));
+  const root = () => temporaryDirectory('trial-merge-root', tmpdir());
   const npmReportsKill = ((command: string, args: string[], options: unknown) => {
     if (command === 'npm' && args[0] === 'run') throw Object.assign(new Error('Command failed: npm run build'), { status: 137, signal: null, stdout: '', stderr: 'build killed\n' });
     return defaultChildRun(command, args, options as never);
   }) as never;
-  await assert.rejects(runTrial({ root: repo.root, base: await temporaryDirectory('trial-merge-root', tmpdir()), mergeSha: await mergeOf(repo, buildKilled), changedFiles: ['tests/ok.test.ts'], timeoutMs: 120_000, key: 'GY-9', cores: 2, environment: planted, run: npmReportsKill }),
-    (error: unknown) => error instanceof TrialRunnerError && error.phase === 'build' && error.signal === 'SIGKILL' && error.status === null && error.outputTail.includes('build killed'));
-  const buildBroken = repo.commitOnBase({ 'break-build': '', 'tests/ok.test.ts': 'x\n' }, 'build broken');
-  assert.equal((await runTrial({ root: repo.root, base: await temporaryDirectory('trial-merge-root', tmpdir()), mergeSha: await mergeOf(repo, buildBroken), changedFiles: ['tests/ok.test.ts'], timeoutMs: 120_000, key: 'GY-9', cores: 2, environment: planted })).build, 'fail');
+  await Promise.all([
+    (async () => {
+      const verdict = await runTrial({ root: repo.root, base: await root(), mergeSha: named, changedFiles: ['tests/bad.test.ts', 'tests/ok.test.ts'], timeoutMs: 120_000, key: 'GY-9', cores: 2, groupSize: 2, environment: planted });
+      assert.deepEqual([verdict.build, verdict.tests, verdict.runnerExit], ['pass', { passed: 1, failed: ['tests/bad.test.ts'], files: 2 }, 1], verdict.logTail);
+      assert.deepEqual(verdict.groups, [{ files: ['tests/bad.test.ts', 'tests/ok.test.ts'], status: 1, signal: null, failed: ['tests/bad.test.ts'] }], 'the group record names the failing file and the exit status');
+    })(),
+    // A partial-record run: one file finished (passing record), another printed a named failure without a completion record — still the merge's failing verdict, never a runner retry.
+    (async () => {
+      const partialVerdict = await runTrial({ root: repo.root, base: await root(), mergeSha: partial, changedFiles: ['tests/ok.test.ts', 'tests/partial.test.ts'], timeoutMs: 120_000, key: 'GY-9', cores: 2, groupSize: 2, environment: planted });
+      assert.deepEqual([partialVerdict.build, partialVerdict.tests, partialVerdict.runnerExit], ['pass', { passed: 1, failed: ['tests/partial.test.ts'], files: 2 }, 1], partialVerdict.logTail);
+      assert.deepEqual(partialVerdict.groups, [{ files: ['tests/ok.test.ts', 'tests/partial.test.ts'], status: 1, signal: null, failed: ['tests/partial.test.ts'] }], 'the log names the failing file when records do not');
+    })(),
+    // A runner that exits 3 after every file passed, records and all: no test is named, so no verdict; the record says how it ended and holds no credential.
+    (async () => {
+      await assert.rejects(runTrial({ root: repo.root, base: crashedBase, mergeSha: crashedMerge, changedFiles: ['tests/crash.test.ts', 'tests/ok.test.ts'], timeoutMs: 120_000, key: 'GY-9', cores: 2, groupSize: 2, environment: planted }), (error: unknown) => {
+        assert.ok(error instanceof TrialRunnerError, String(error));
+        assert.deepEqual([error.phase, error.status, error.signal, error.files, error.finished, error.mergeSha], ['tests', 3, null, ['tests/crash.test.ts', 'tests/ok.test.ts'], 2, crashedMerge]);
+        assert.match(error.message, /tests runner exited \(status 3\) naming no failing test; 2 of its 2 file\(s\) finished/);
+        assert.ok(error.outputTail.length <= runnerDiagnosticTailLength && error.outputTail.includes('the runner process is leaving without a verdict') && error.outputTail.includes('[exit status 3]'), error.outputTail);
+        assert.ok(error.outputTail.includes('credentials seen: {'), 'the child printed every credential-shaped variable it saw into the tail');
+        for (const secret of secrets) assert.ok(!error.outputTail.includes(secret) && !error.message.includes(secret), `the record carries ${secret}`);
+        assert.ok(error.durationMs >= 0);
+        return true;
+      });
+      assert.equal(existsSync(crashedBase) ? readdirSync(crashedBase).length : 0, 0, 'the trial checkout is removed after a runner failure');
+    })(),
+    // A signal that ends the runner, as the output cap or the OOM killer does, is the same: the signal is recorded, not a status.
+    (async () => assert.rejects(runTrial({ root: repo.root, base: await root(), mergeSha: killed, changedFiles: ['tests/killed.test.ts'], timeoutMs: 120_000, key: 'GY-9', cores: 2, environment: planted }),
+      (error: unknown) => error instanceof TrialRunnerError && error.phase === 'tests' && error.status === null && error.signal === 'SIGKILL' && error.outputTail.includes('[exit signal SIGKILL]') && error.files.length === 1))(),
+    // A build child a signal ended measures the host too; npm often reports that as status 137 with no signal field — still a runner failure. One that exits non-zero without a signal is still the merge's failed build.
+    (async () => assert.rejects(runTrial({ root: repo.root, base: await root(), mergeSha: buildKilled, changedFiles: ['tests/ok.test.ts'], timeoutMs: 120_000, key: 'GY-9', cores: 2, environment: planted }),
+      (error: unknown) => error instanceof TrialRunnerError && error.phase === 'build' && error.signal === 'SIGKILL' && error.files.length === 0 && error.outputTail.includes('build killed')))(),
+    (async () => assert.rejects(runTrial({ root: repo.root, base: await root(), mergeSha: buildKilled, changedFiles: ['tests/ok.test.ts'], timeoutMs: 120_000, key: 'GY-9', cores: 2, environment: planted, run: npmReportsKill }),
+      (error: unknown) => error instanceof TrialRunnerError && error.phase === 'build' && error.signal === 'SIGKILL' && error.status === null && error.outputTail.includes('build killed')))(),
+    (async () => assert.equal((await runTrial({ root: repo.root, base: await root(), mergeSha: buildBroken, changedFiles: ['tests/ok.test.ts'], timeoutMs: 120_000, key: 'GY-9', cores: 2, environment: planted })).build, 'fail'))(),
+  ]);
 
 });
 
@@ -630,23 +640,31 @@ test('integration:shadow-trial-bounded-test-groups — the selection runs in gro
   assert.equal(result.logTail.match(/^group: \d file\(s\) in merge-of-head$/gm)?.length, 3, `every group ran the trial merge tree:\n${result.logTail}`);
   assert.deepEqual([result.runnerExit, result.groups?.every(group => group.status === 0 && group.signal === null)], [0, true]);
   assert.equal(existsSync(base) ? readdirSync(base).length : 0, 0, 'the checkout is removed');
+  // GY-4254: the three heads are committed and merged one after another, then their trials run at once, each in its own scratch root.
   // A failing test in the second group: the verdict names the file, and the group record says which process failed.
-  const named = repo.commitOnBase({ ...suite, 'tests/t4bad.test.ts': 'x\n' }, 'one failing file');
+  const named = await mergeOf(repo, repo.commitOnBase({ ...suite, 'tests/t4bad.test.ts': 'x\n' }, 'one failing file'));
   const namedFiles = [...files, 'tests/t4bad.test.ts'].sort();
-  const failing = await runTrial({ root: repo.root, base, mergeSha: await mergeOf(repo, named), changedFiles: namedFiles, timeoutMs: 120_000, key: 'GY-9', environment: { PATH: process.env.PATH! }, groupSize: 3 });
-  assert.deepEqual([failing.tests, failing.runnerExit], [{ passed: 8, failed: ['tests/t4bad.test.ts'], files: 9 }, 1]);
-  assert.deepEqual(failing.groups?.map(group => [group.files.length, group.status, group.failed]), [[3, 0, []], [3, 1, ['tests/t4bad.test.ts']], [3, 0, []]], 'the failing group is the one holding the file');
   // A runner exit naming no test in the second group, with a named failure in the third: the named failure is the verdict, the exit rides along in the group record.
-  const mixed = repo.commitOnBase({ ...suite, 'tests/t4crash.test.ts': 'x\n', 'tests/t9bad.test.ts': 'x\n' }, 'a crash and a failure');
+  const mixed = await mergeOf(repo, repo.commitOnBase({ ...suite, 'tests/t4crash.test.ts': 'x\n', 'tests/t9bad.test.ts': 'x\n' }, 'a crash and a failure'));
   const mixedFiles = [...files, 'tests/t4crash.test.ts', 'tests/t9bad.test.ts'].sort();
-  const both = await runTrial({ root: repo.root, base, mergeSha: await mergeOf(repo, mixed), changedFiles: mixedFiles, timeoutMs: 120_000, key: 'GY-9', environment: { PATH: process.env.PATH! }, groupSize: 3 });
-  assert.deepEqual(both.tests.failed, ['tests/t9bad.test.ts'], 'a named failing test stays the verdict');
-  assert.deepEqual(both.groups?.map(group => [group.status, group.failed]), [[0, []], [3, []], [0, []], [1, ['tests/t9bad.test.ts']]], both.logTail);
   // The same exit with no failing test named anywhere: a runner failure naming exactly the group's files.
-  const crashOnly = repo.commitOnBase({ ...suite, 'tests/crash.test.ts': 'x\n' }, 'a crash');
+  const crashOnly = await mergeOf(repo, repo.commitOnBase({ ...suite, 'tests/crash.test.ts': 'x\n' }, 'a crash'));
   const crashFiles = [...files, 'tests/crash.test.ts'].sort();
-  await assert.rejects(runTrial({ root: repo.root, base, mergeSha: await mergeOf(repo, crashOnly), changedFiles: crashFiles, timeoutMs: 120_000, key: 'GY-9', environment: { PATH: process.env.PATH! }, groupSize: 3 }),
-    (error: unknown) => error instanceof TrialRunnerError && error.status === 3 && error.files.length === 3 && error.files.includes('tests/crash.test.ts') && error.finished === 3);
+  const root = () => temporaryDirectory('trial-merge-root', tmpdir());
+  await Promise.all([
+    (async () => {
+      const failing = await runTrial({ root: repo.root, base: await root(), mergeSha: named, changedFiles: namedFiles, timeoutMs: 120_000, key: 'GY-9', environment: { PATH: process.env.PATH! }, groupSize: 3 });
+      assert.deepEqual([failing.tests, failing.runnerExit], [{ passed: 8, failed: ['tests/t4bad.test.ts'], files: 9 }, 1]);
+      assert.deepEqual(failing.groups?.map(group => [group.files.length, group.status, group.failed]), [[3, 0, []], [3, 1, ['tests/t4bad.test.ts']], [3, 0, []]], 'the failing group is the one holding the file');
+    })(),
+    (async () => {
+      const both = await runTrial({ root: repo.root, base: await root(), mergeSha: mixed, changedFiles: mixedFiles, timeoutMs: 120_000, key: 'GY-9', environment: { PATH: process.env.PATH! }, groupSize: 3 });
+      assert.deepEqual(both.tests.failed, ['tests/t9bad.test.ts'], 'a named failing test stays the verdict');
+      assert.deepEqual(both.groups?.map(group => [group.status, group.failed]), [[0, []], [3, []], [0, []], [1, ['tests/t9bad.test.ts']]], both.logTail);
+    })(),
+    (async () => assert.rejects(runTrial({ root: repo.root, base: await root(), mergeSha: crashOnly, changedFiles: crashFiles, timeoutMs: 120_000, key: 'GY-9', environment: { PATH: process.env.PATH! }, groupSize: 3 }),
+      (error: unknown) => error instanceof TrialRunnerError && error.status === 3 && error.files.length === 3 && error.files.includes('tests/crash.test.ts') && error.finished === 3))(),
+  ]);
   // The bound itself: this repository's pre-merge suite, as scripts/ci-tests.mjs selects it, never runs in one process.
   const suiteFiles = listTestFiles();
   const groups = groupTestFiles(suiteFiles);

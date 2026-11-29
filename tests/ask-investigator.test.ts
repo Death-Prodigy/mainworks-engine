@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { priorityServer } from './helpers/priority-server.js';
@@ -44,11 +44,26 @@ test('integration:ask-investigator — one read-only headless session on the ite
 
     const bin = await temporaryDirectory('ask-investigator-bin'), scratch = await temporaryDirectory('ask-investigator-tmp');
     writeFileSync(join(bin, 'claude'), fakeRuntime, { mode: 0o755 });
+    symlinkSync(process.execPath, join(bin, 'node')); // the stand-in's node, without host runtimes beside it
     const record = join(bin, 'record.json');
     // The built CLI's compile cache would otherwise land in scratch, which must hold only the investigator's checkouts.
     const ask = async (mode: string, extra: Record<string, string> = {}) => {
-      const env: NodeJS.ProcessEnv = { ...process.env, ...extra, PATH: `${bin}:${process.env.PATH}`, TMPDIR: scratch, NODE_COMPILE_CACHE: join(bin, 'compile-cache'), FAKE_MODE: mode, FAKE_RECORD: record, GRAPHYARD_URL: f.url, GRAPHYARD_TOKEN: f.tokens.master };
-      delete env.GRAPHYARD_TOKEN_FILE;
+      const env: NodeJS.ProcessEnv = { ...process.env, PATH: [bin, '/usr/bin', '/bin'].join(':'), TMPDIR: scratch, NODE_COMPILE_CACHE: join(bin, 'compile-cache'), FAKE_MODE: mode, FAKE_RECORD: record, GRAPHYARD_URL: f.url, GRAPHYARD_TOKEN: f.tokens.master };
+      for (const key of [
+        'GRAPHYARD_TOKEN_FILE',
+        'GRAPHYARD_ASK_RUNTIME',
+        'GRAPHYARD_ASK_TIMEOUT_SECONDS',
+        'MAINWORKS_URL',
+        'MAINWORKS_TOKEN',
+        'MAINWORKS_TOKEN_FILE',
+        'MAINWORKS_ASK_RUNTIME',
+        'MAINWORKS_ASK_TIMEOUT_SECONDS',
+        'CLAUDE_CONFIG_DIR',
+        'CODEX_HOME',
+        'CURSOR_CONFIG_DIR',
+        'XDG_DATA_HOME',
+      ]) delete env[key];
+      Object.assign(env, extra);
       return JSON.parse((await promisify(execFile)(process.execPath, [cli, 'ask', item.key, 'Where', 'is', 'the', 'head', 'named?'], { cwd: repo, env })).stdout);
     };
     const notes = async () => (await f.ok(`events?work=${item.id}&view=history&payload=details`)).events.filter((event: any) => event.kind.startsWith('investigator.'));

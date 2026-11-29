@@ -1,0 +1,22 @@
+{
+  "id": "workers-shows-shared-machine-once",
+  "title": "Workers page and status show each shared build machine once with its factories and no host add instruction",
+  "description": "With two factories using one build machine in the shared machine list, lead status (heavyJobs.machines, remoteShards.hosts, attention, and builderSessions) and the served Workers page at 1280 px and 390 px each show that machine once, naming both factories, and neither shows a host add instruction for it.",
+  "tags": ["dashboard", "hosts", "workers"],
+  "target": "any",
+  "required": false,
+  "steps": [
+    {
+      "kind": "command",
+      "name": "lead status groups shared build machines once with both factories and drops host add prompts for listed machines",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/workers-shows-shared-machine-once.test.ts",
+      "timeoutSeconds": 180
+    },
+    {
+      "kind": "command",
+      "name": "Workers page at 1280 and 390 px shows the shared build machine once naming both factories with no host add instruction",
+      "run": "npm run test:browser -- browser-tests/workers-shows-shared-machine-once.spec.ts",
+      "timeoutSeconds": 300
+    }
+  ]
+}
