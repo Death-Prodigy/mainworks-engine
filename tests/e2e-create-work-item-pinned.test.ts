@@ -8,6 +8,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { keptBaseBuild, runTrialAttempt } from '../src/merge-writer/trial.js';
+import { stateDirectory } from '../src/install/layout.js';
 
 const identity = { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' };
 
@@ -34,7 +35,7 @@ test('unit:e2e-create-work-item-pinned — concurrent trials sharing a kept buil
     mode: 'local',
     mergeGate: { preMerge: [{ check: 'test', command: 'npm test', source: 'script', reason: 'fixture' }], perCandidate: [] },
   };
-  const { root } = await gitRepo({ label: 'gy-4227-kept-dot-graphyard', files: {
+  const { root } = await gitRepo({ label: 'gy-4227-kept-state', files: {
     'package.json': JSON.stringify({ name: 'fixture', scripts: { build: 'true', test: 'true' } }),
     'graphyard.json': JSON.stringify({ delivery: policy }),
   } });
@@ -74,7 +75,7 @@ test('unit:e2e-create-work-item-pinned — concurrent trials sharing a kept buil
   const warm = await pass();
   assert.equal(warm.build, 'pass');
   const kept = realpathSync(keptBaseBuild(baseRoot, sha));
-  const dotGraphyard = join(kept, '.graphyard');
+  const stateDir = stateDirectory(kept);
 
   // Two concurrent passes reuse the same kept built tree simultaneously.
   const first = pass();
@@ -85,12 +86,12 @@ test('unit:e2e-create-work-item-pinned — concurrent trials sharing a kept buil
   assert.equal(two.build, 'pass');
   assert.equal(observedWrappers.length, 2, 'both concurrent passes ran in trial containers');
 
-  const mountOne = writableMounts(observedWrappers[0]!).find(([, target]) => target === dotGraphyard);
-  const mountTwo = writableMounts(observedWrappers[1]!).find(([, target]) => target === dotGraphyard);
-  assert.ok(mountOne, `first concurrent pass must mount a private directory over ${dotGraphyard}`);
-  assert.ok(mountTwo, `second concurrent pass must mount a private directory over ${dotGraphyard}`);
-  assert.notEqual(mountOne[0], dotGraphyard, 'first pass must not bind the shared kept .graphyard itself');
-  assert.notEqual(mountTwo[0], dotGraphyard, 'second pass must not bind the shared kept .graphyard itself');
-  assert.notEqual(mountOne[0], mountTwo[0], 'concurrent passes sharing a kept tree must have distinct .graphyard mounts');
-  assert.equal(existsSync(join(dotGraphyard, 'e2e-serve-4391.json')), false, 'shared kept .graphyard stays clean');
+  const mountOne = writableMounts(observedWrappers[0]!).find(([, target]) => target === stateDir);
+  const mountTwo = writableMounts(observedWrappers[1]!).find(([, target]) => target === stateDir);
+  assert.ok(mountOne, `first concurrent pass must mount a private directory over ${stateDir}`);
+  assert.ok(mountTwo, `second concurrent pass must mount a private directory over ${stateDir}`);
+  assert.notEqual(mountOne[0], stateDir, 'first pass must not bind the shared kept state directory itself');
+  assert.notEqual(mountTwo[0], stateDir, 'second pass must not bind the shared kept state directory itself');
+  assert.notEqual(mountOne[0], mountTwo[0], 'concurrent passes sharing a kept tree must have distinct state mounts');
+  assert.equal(existsSync(join(stateDir, 'e2e-serve-4391.json')), false, 'shared kept state directory stays clean');
 });
