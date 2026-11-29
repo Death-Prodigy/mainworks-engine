@@ -84,6 +84,11 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
       terminal.open(host.current!);
       let socket: WebSocket, reconnect: ReturnType<typeof setTimeout>, delay = 250;
       let writable = false, doubted = false, viewOnly = false, gone = false;
+      // GY-4207: after a pane change or dropped terminal, hold any scrollback and reset via RIS
+      // (\x1bc) inside the same FIFO write as the new pane's first live frame so old pane history
+      // cannot linger or outrace xterm's async write buffer under load.
+      let activePane: string | null = null, pendingReset = false, pendingScrollback: string | null = null;
+      const encoder = new TextEncoder();
       // Images attached while the pane (re)connects wait for it rather than being dropped.
       let held: { files: File[]; done: (sent: boolean) => void }[] = [];
       const release = (sent: boolean) => { const waiting = held; held = []; for (const { files, done } of waiting) { if (sent) void deliver(files, ''); done(sent); } };
@@ -135,9 +140,14 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
           if (typeof event.data === 'string') {
             const message = JSON.parse(event.data);
             if (message.refused) { refused = gone = true; writable = false; release(false); setReason(message.refused); setState('refused'); return; }
-            if (message.type === 'scrollback') { terminal.reset(); terminal.write(withoutAlternateScreen(message.data.replace(/\r?\n/g, '\r\n'))); return; }
+            if (message.type === 'scrollback') { pendingReset = true; pendingScrollback = withoutAlternateScreen(message.data.replace(/\r?\n/g, '\r\n')); return; }
             if (message.note) { setReason(message.note); return; }
-            if (message.session) setSession(message.session);
+            if (message.session) {
+              const nextPane = message.session.pane ?? null;
+              if (nextPane && nextPane !== activePane) { pendingReset = true; if (activePane !== null) pendingScrollback = null; }
+              activePane = nextPane;
+              setSession(message.session);
+            }
             if (message.mode) {
               writable = message.mode === 'control' && !!message.session?.pane; viewOnly = !writable; setState(message.mode); setReason(''); delay = 250;
               release(writable);
@@ -147,15 +157,23 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
             }
             return;
           }
-          terminal.write(bytesWithoutAlternateScreen(new Uint8Array(event.data)));
+          const frame = bytesWithoutAlternateScreen(new Uint8Array(event.data));
+          if (pendingReset) {
+            const prefix = encoder.encode(`\x1bc${pendingScrollback ?? ''}`);
+            pendingReset = false; pendingScrollback = null;
+            const combined = new Uint8Array(prefix.length + frame.length);
+            combined.set(prefix); combined.set(frame, prefix.length);
+            terminal.write(combined);
+          } else terminal.write(frame);
         };
         socket.onclose = async () => {
           writable = false;
+          pendingReset = true; pendingScrollback = null;
           if (!live || refused) return;
           // Browsers hide HTTP upgrade refusal details. Distinguish an unavailable
           // terminal from an offline server before deciding whether to retry.
           if (!opened) {
-            const response = await fetch('/api/status', { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) }).catch(() => null);
+            const response = await fetch('/api/status', { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(1500) }).catch(() => null);
             if (!live) return;
             if (response && response.status < 500) {
               // A socket that failed while the network was down answers this check once it is back,
