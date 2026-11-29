@@ -25,6 +25,7 @@ import { accountNames, advanceFailureRuns, diagnosisSection, failureHeld, normal
 import { reworkCapHeld, reworkCapLabel } from '../model/rework-ground.js';
 import { captureConversation } from '../master/conversation.js';
 import { masterHandover } from '../master/master-session.js';
+import { stableCliPath } from '../install/cli-release.js';
 import { herdrWorkspaceOf } from '../master/herdr.js';
 import { launchGraceMs, liveSessions } from '../model/registry-sessions.js';
 import { paneAlreadyGone } from '../request-settlement.js';
@@ -1232,7 +1233,7 @@ async function masterSession(cycle: Cycle, open: Work[]) {
     if (!movable.length) state.master.heartbeatStreak = 0;
     return;
   }
-  const prompt = changed.length ? masterCausePrompt(changed) : `Mainworks coordinator heartbeat: open in-scope work remains. Continue from node ${config.cliPath} master status, diagnose stalled work and advance typed agent actions with every gate intact. Act without asking for routine human approval.`;
+  const prompt = changed.length ? masterCausePrompt(changed) : `Mainworks coordinator heartbeat: open in-scope work remains. Continue from node ${stableCliPath(config.cliPath)} master status, diagnose stalled work and advance typed agent actions with every gate intact. Act without asking for routine human approval.`;
   const key = config.forPerson ? `master:wake:${config.forPerson}` : 'master:wake';
   cycle.launcher.submit(key, [], async sink => {
     try {
