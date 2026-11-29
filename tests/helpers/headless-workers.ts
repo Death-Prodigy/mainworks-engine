@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withDatabase } from './postgres.js';
@@ -73,6 +74,8 @@ export type HeadlessWorkersHandle = () => HeadlessWorkers;
  * one fixture that reads run logs may run at a time (GY-3715).
  */
 export async function headlessWorkers(label: string, leaseSeconds = 120, agentName = 'eng-a', bridge = true): Promise<HeadlessWorkers> {
+  // GY-3627: inheriting NODE_COMPILE_CACHE lets bin/graphyard.mjs load dist/cli.mjs in-process instead of spawning a second Node per CLI call.
+  process.env.NODE_COMPILE_CACHE ??= join(tmpdir(), 'node-compile-cache');
   const store: Store = await withDatabase(label);
   let close: (() => Promise<void>) | undefined;
   const bridged = new AbortController();
