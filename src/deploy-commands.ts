@@ -72,7 +72,7 @@ export async function runDeployCommands(input: { deploy: { uat?: string | null; 
   return { commit: input.commit, runs, problem: null };
 }
 
-/** The loop's port: the checkout's declared commands for `commit`, the install's env file, and its uat-targeted cases against GRAPHYARD_UAT_URL. */
+/** The loop's port: the checkout's declared commands for `commit`, the install's env file, and its uat-targeted cases against MAINWORKS_UAT_URL (falling back to GRAPHYARD_UAT_URL). */
 export async function deployProject(root: string, installDirectory: string, commit: string): Promise<DeployAttempt> {
   const declared = JSON.parse(readFileSync(join(root, 'graphyard.json'), 'utf8')).delivery?.deploy;
   if (declared?.adapter !== 'command') return { commit, runs: [], problem: null };
@@ -80,7 +80,7 @@ export async function deployProject(root: string, installDirectory: string, comm
     const cases = !existsSync(join(root, caseDirectory)) ? [] : (await loadCases(root)).filter(entry => entry.definition.target === 'uat');
     if (!cases.length) return null;
     const uatUrl = setting('UAT_URL', env);
-    if (!uatUrl) return `Add GRAPHYARD_UAT_URL to ${deployEnvFile(installDirectory)} so the UAT e2e cases run before production.`;
+    if (!uatUrl) return `Add MAINWORKS_UAT_URL to ${deployEnvFile(installDirectory)} so the UAT e2e cases run before production.`;
     const result = await projectCaseSuite(root, setting('UAT_TOKEN', env) ?? '', { cases, select: () => true }).run(uatUrl, null);
     return result.passed ? null : `UAT e2e cases failed on ${commit.slice(0, 12)}, so production was not deployed: ${result.detail ?? ''}`.slice(0, 500);
   } });
