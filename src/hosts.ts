@@ -107,13 +107,13 @@ const hostTargetPattern = /^(?:[a-z_][a-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*(?::\
 const computePort = 2222;
 export const hostUser = 'gy-compute';
 
-const parseHostRecords = (text: string): HostRecord[] => {
+export const parseHostRecords = (text: string): HostRecord[] => {
   try {
     const parsed = JSON.parse(text) as unknown;
     return Array.isArray(parsed) ? parsed.filter((entry): entry is HostRecord => typeof entry?.target === 'string') : [];
   } catch { return []; }
 };
-function deduplicateHostRecords(records: HostRecord[]): HostRecord[] {
+export function deduplicateHostRecords(records: HostRecord[]): HostRecord[] {
   // GY-4243, GY-4245: deduplicate across sibling config homes and group entries for the same build machine, merging factories.
   const byMachine = new Map<string, HostRecord>();
   for (const entry of records) {

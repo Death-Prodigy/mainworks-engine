@@ -18,3 +18,5 @@ d7ebe4ca959b3d1f3c4f43b10029c62cafa22774:tests/pi-payload-validation-detail.test
 # GY-4222: gitleaks false positives on CLI `--owner-said=...` arguments following `.work.key` in the owner-said-relay-every-lead test.
 86635a15c296a5b1a4ae4b00dae3b8dff6d1add8:tests/owner-said-relay-every-lead.test.ts:generic-api-key:99
 86635a15c296a5b1a4ae4b00dae3b8dff6d1add8:tests/owner-said-relay-every-lead.test.ts:generic-api-key:105
+# GY-4290: a fake OpenSSH private-key armor in the install-move-keeps-build-machines test fixture (replaced with a non-PEM fixture).
+e7005bef687d0c520bf3cd3c4d5034290b65149d:tests/install-move-keeps-build-machines.test.ts:private-key:278

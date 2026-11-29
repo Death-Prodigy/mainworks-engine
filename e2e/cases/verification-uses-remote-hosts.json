@@ -158,6 +158,12 @@
       "name": "Run three merge trials at once across two fake build machines and a one-slot Lead machine, showing where each runs in status, and fall back locally when no host is free",
       "run": "node --import tsx tests/helpers/run-tests.ts tests/merge-trials-run-whole-on-build-machines.test.ts",
       "timeoutSeconds": 600
+    },
+    {
+      "kind": "command",
+      "name": "Move an install with a recorded build machine and helper signing key, verifying the target lists the machine, runs trials and Builders, accepts signed helper updates, keeps file modes (0600 for the key) and merges into an existing target machine directory (GY-4290)",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/install-move-keeps-build-machines.test.ts",
+      "timeoutSeconds": 300
     }
   ]
 }
