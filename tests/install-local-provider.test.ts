@@ -138,7 +138,7 @@ test('unit:local-provider-plan — install --provider local --plan lists embedde
     assert.match(action('provider.trial-image').command!, /--target.*trial.*--tag.*mainworks-trial:local/);
     assert.equal(action('provider.provision.database').state, 'create');
     assert.match(action('provider.provision.database').title, new RegExp(`under ${join(directory, 'postgres').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')} \\(directory 0700, password file 0600\\)`));
-    assert.equal(action('provider.provision.app').command, `systemctl --user enable --now ${localUnit(INSTALL)}`);
+    assert.equal(action('provider.provision.app').command, `systemctl --user enable --now ${localUnit(INSTALL, fixture.configHome)}`);
     const core = Object.fromEntries(action('provider.env.core').values!.map(value => [value.name, value.value]));
     assert.equal(core.HOST, '127.0.0.1');
     assert.equal(core.PORT, String(port));
@@ -193,7 +193,7 @@ test('integration:local-provider-embedded-postgres — --apply creates the clust
     const { Store } = await import('../src/store.js');
     const store = new Store(environment.DATABASE_URL, { max: 1 });
     try { assert.equal(await store.schema(), health.schema); } finally { await store.close(); }
-    const unit = await readFile(join(unitDirectory, localUnit(INSTALL)), 'utf8');
+    const unit = await readFile(join(unitDirectory, localUnit(INSTALL, fixture.configHome)), 'utf8');
     assert.match(unit, /^Restart=always$/m);
     assert.match(unit, new RegExp(`^ExecStart=.*local-runtime\\.ts ${paths.directory.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}$`, 'm'));
 
@@ -253,7 +253,7 @@ test('integration:local-runtime-restart — the supervised process starts the cl
     assert.deepEqual(order, ['served', 'store closed', 'cluster stopped']);
 
     // systemd signals only the runtime, never the cluster it spawned, so the store closes before the cluster stops.
-    const unit = await readFile(join(unitDirectory, localUnit(INSTALL)), 'utf8');
+    const unit = await readFile(join(unitDirectory, localUnit(INSTALL, fixture.configHome)), 'utf8');
     assert.match(unit, /^KillMode=mixed$/m);
     assert.match(unit, /^KillSignal=SIGTERM$/m);
 
