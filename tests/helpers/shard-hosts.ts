@@ -461,8 +461,13 @@ export async function sshdHost(root: string, shim: string, home: string, hostBin
     });
   };
   await start();
+  const hostKey = (await readFile(join(dir, 'host.pub'), 'utf8')).trim();
+  const knownHosts = join(dir, 'known_hosts');
+  await writeFile(knownHosts, `[127.0.0.1]:* ${hostKey}\n127.0.0.1 ${hostKey}\n`);
   const real = execFileSync('sh', ['-c', 'command -v ssh'], { encoding: 'utf8' }).trim();
-  await executable(join(bin, 'ssh'), `#!/bin/sh\nexec ${real} -i ${join(dir, 'client')} -p ${port} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$@"\n`);
+  // GY-4155: pre-seed known_hosts instead of passing -o LogLevel=ERROR, which silences OpenSSH's INFO-level
+  // `Connection reset by ...` when a TCP RST arrives before ssh writes its banner.
+  await executable(join(bin, 'ssh'), `#!/bin/sh\nexec ${real} -i ${join(dir, 'client')} -p ${port} -o StrictHostKeyChecking=no -o UserKnownHostsFile=${knownHosts} "$@"\n`);
   /** Every process the server started — its sessions, the shim, the launcher and the shard — then the server itself: the host drops off. */
   const kill = () => killTrees(pid => pid === server?.pid);
   return { port, user: execFileSync('id', ['-un'], { encoding: 'utf8' }).trim(), start, kill };
