@@ -83,8 +83,9 @@ test('integration:browser-specs-stable-under-load — dashboard.spec.ts and work
     GRAPHYARD_BROWSER_DIST: join(process.cwd(), 'dist'),
   };
   const restoreAffinity = pinToCpus(pinnedCpuList, originalCpuList);
-  const stopLoops = startBusyLoops(workerCount);
+  let stopLoops: (() => Promise<unknown>) | undefined;
   try {
+    stopLoops = startBusyLoops(workerCount);
     const result = await runTests({
       browser: true,
       args: ['browser-tests/work-list.spec.ts', 'browser-tests/dashboard.spec.ts'],
@@ -96,7 +97,7 @@ test('integration:browser-specs-stable-under-load — dashboard.spec.ts and work
     assert.ok(passed >= 40, `expected at least 40 passed tests across both specs, got ${passed}:\n${result.stdout}`);
     assert.doesNotMatch(result.stdout, /\b\d+ failed\b/, 'no browser test failed under load');
   } finally {
-    await stopLoops();
+    await stopLoops?.();
     restoreAffinity();
   }
 });
