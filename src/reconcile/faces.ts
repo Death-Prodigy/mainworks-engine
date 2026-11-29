@@ -45,22 +45,11 @@ export interface ReconcilePlan { id: string; work: Work; version: string; now: D
 export interface ReconcileWritten { wrote: boolean; stale: boolean; faceMoved: OwnFaceMove | null; saved: SavedVersion[]; apply: () => void }
 /** The running pass's kept view and its readers, as one planned write needs them. */
 export interface ReconcilePass {
-  fleet: Map<string, ReconcileEntry>; all: () => Work[]; view: () => void; lockWait: (ms: number) => void;
+  fleet: Map<string, ReconcileEntry>; all: () => Work[]; view: () => void; replace: (work: Work) => void; lockWait: (ms: number) => void;
   versionsOf: (db: PoolClient) => Promise<Map<string, string>>; moved: (versions: Map<string, string>) => string[]; reread: (db: PoolClient, ids: string[]) => Promise<FaceMove[]>;
 }
-/**
- * What other items' evaluations can read of an item (GY-1124): its document without the fields a
- * renewal moves — the revision, the update time, the lease's expiry, and an action claim's expiry
- * and renewal count (GY-1276), and the assignment's session start the first renewal stamps
- * (GY-1499). A heartbeat or an executor's claim renewal leaves the face unchanged, so the pass
- * after it evaluates only the renewed item; any other write changes it, and
- * the pass evaluates every live item against it, unless the write was a reconciliation pass's own
- * (GY-1777): that pass evaluated against it as planned, so the next evaluates only the items whose
- * evaluation reads it (`readsFace`: by reference, as a split sibling, through a shared exclusive
- * resource or an overlapping path scope). A claim expiring is a move of the clock alone, which the
- * bounded full evaluation (`reconcileFullEvaluationMs`) catches up.
- */
-export function fleetFace(work: Work) {
+/** The face object `fleetFace` serializes, for comparing two documents without re-parsing their face strings. */
+function faceObject(work: Work): Record<string, unknown> {
   const { revision: _revision, updatedAt: _updatedAt, lease, actionQueue, lastAssignment, ...rest } = work;
   const assignment = lastAssignment && (({ startedAt: _startedAt, ...identity }) => identity)(lastAssignment);
   const actions = actionQueue && {
@@ -71,7 +60,10 @@ export function fleetFace(work: Work) {
       return { ...row, claim };
     }),
   };
-  return stableJson({ ...rest, lastAssignment: assignment, actionQueue: actions, lease: lease ? { owner: lease.owner, epoch: lease.epoch } : null });
+  return { ...rest, lastAssignment: assignment, actionQueue: actions, lease: lease ? { owner: lease.owner, epoch: lease.epoch } : null };
+}
+export function fleetFace(work: Work) {
+  return stableJson(faceObject(work));
 }
 /**
  * The face fields that differ between two fleet faces (GY-1777), as the slow-tick warning names
@@ -82,6 +74,11 @@ export function faceFields(before: string, after: string): string[] {
   if (!after) return ['gone'];
   const a = JSON.parse(before) as Record<string, unknown>, b = JSON.parse(after) as Record<string, unknown>;
   return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(field => JSON.stringify(a[field]) !== JSON.stringify(b[field])).sort();
+}
+/** The face fields that differ between two documents already in memory, avoiding JSON.parse of both faces. */
+export function workFaceFields(before: Work, after: Work): string[] {
+  const a = faceObject(before), b = faceObject(after);
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(field => a[field] !== b[field] && JSON.stringify(a[field]) !== JSON.stringify(b[field]) && stableJson(a[field]) !== stableJson(b[field])).sort();
 }
 /** The moves merged by item (GY-1777): one entry per item in the order first seen, its fields the union of every move's. */
 export function mergeFaceMoves(moves: Iterable<FaceMove>): FaceMove[] {
@@ -141,7 +138,7 @@ export function faceDocument(face: string): Work | null { return face ? JSON.par
  * repeated move passed through between them (`between`), so a reader of any of them is reached.
  * Either end is null when the move created or deleted the item.
  */
-export interface FaceReach { id: string; mention: RegExp; resources: Set<string>; paths: string[] }
+export interface FaceReach { id: string; key: string; mention: RegExp; resources: Set<string>; paths: string[] }
 export interface FaceMoveSides { move: FaceMove; before: Work | null; after: Work | null; between?: Work[] }
 export function faceReach({ move, before, after, between = [] }: FaceMoveSides, all: Work[]): FaceReach {
   const sides = [before, ...between, after].filter((work): work is Work => !!work);
@@ -151,12 +148,12 @@ export function faceReach({ move, before, after, between = [] }: FaceMoveSides, 
     for (const path of [...work.observation?.files ?? [], ...work.plannedFiles ?? [], ...work.exclusiveResources ?? []]) paths.add(path);
     for (const criterion of work.criteria ?? []) for (const path of criterion.bootstrap?.contractPaths ?? []) paths.add(path);
   }
-  for (const work of all) {
+  if (proofs.size) for (const work of all) {
     if (work.id === move.id) continue;
     for (const criterion of work.criteria ?? []) if (criterion.bootstrap && criterion.proofs.some(proof => proofs.has(proof))) for (const path of criterion.bootstrap.contractPaths) paths.add(path);
   }
   const escaped = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return { id: move.id, mention: new RegExp(`${escaped(move.id)}|(^|[^A-Za-z0-9])${escaped(move.key)}(?![A-Za-z0-9])`),
+  return { id: move.id, key: move.key, mention: new RegExp(`${escaped(move.id)}|(^|[^A-Za-z0-9])${escaped(move.key)}(?![A-Za-z0-9])`),
     resources: new Set(sides.flatMap(work => work.exclusiveResources ?? [])), paths: [...paths] };
 }
 /** The paths other items' evaluations read an item on (GY-1777): the files its candidate was observed to change, and the ones its landing check compared. */
@@ -167,9 +164,61 @@ function readerPaths(work: Work): string[] {
 export function readsFace(entry: ReconcileEntry, reach: FaceReach) {
   const work = entry.work;
   if (work.id === reach.id) return false;
-  if (reach.mention.test(entry.face)) return true;
-  if ((work.exclusiveResources ?? []).some(resource => reach.resources.has(resource))) return true;
+  if (entry.face.includes(reach.id) || (entry.face.includes(reach.key) && reach.mention.test(entry.face))) return true;
+  if (reach.resources.size && (work.exclusiveResources ?? []).some(resource => reach.resources.has(resource))) return true;
+  if (!reach.paths.length) return false;
   return readerPaths(work).some(path => reach.paths.some(other => pathScopesOverlap(path, other)));
+}
+/** All entries whose evaluation reads at least one moved face in `reaches` (GY-1777). */
+export function filterFaceReaders(entries: ReconcileEntry[], reaches: FaceReach[]): Set<string> {
+  if (!reaches.length) return new Set();
+  if (reaches.length === 1) {
+    const reach = reaches[0];
+    return new Set(entries.filter(entry => readsFace(entry, reach)).map(entry => entry.work.id));
+  }
+  const ids = new Map<string, string>();
+  const keys = new Map<string, string>();
+  const resources = new Map<string, Set<string>>();
+  const pathReaches = reaches.filter(reach => reach.paths.length > 0);
+  const escaped = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const reach of reaches) {
+    ids.set(reach.id, reach.id);
+    keys.set(reach.key, reach.id);
+    for (const resource of reach.resources) {
+      let owners = resources.get(resource);
+      if (!owners) resources.set(resource, owners = new Set());
+      owners.add(reach.id);
+    }
+  }
+  const idPattern = new RegExp([...ids.keys()].map(escaped).join('|'), 'g');
+  const keyPattern = new RegExp(`(?<![A-Za-z0-9])(?:${[...keys.keys()].sort((a, b) => b.length - a.length).map(escaped).join('|')})(?![A-Za-z0-9])`, 'g');
+  const matched = new Set<string>();
+  for (const entry of entries) {
+    const work = entry.work;
+    idPattern.lastIndex = 0;
+    let found = false;
+    for (let m = idPattern.exec(entry.face); m; m = idPattern.exec(entry.face)) {
+      if (ids.get(m[0]) !== work.id) { found = true; break; }
+    }
+    if (!found) {
+      keyPattern.lastIndex = 0;
+      for (let m = keyPattern.exec(entry.face); m; m = keyPattern.exec(entry.face)) {
+        if (keys.get(m[0]) !== work.id) { found = true; break; }
+      }
+    }
+    if (!found && resources.size) {
+      for (const resource of work.exclusiveResources ?? []) {
+        const owners = resources.get(resource);
+        if (owners && (owners.size > 1 || !owners.has(work.id))) { found = true; break; }
+      }
+    }
+    if (!found && pathReaches.length) {
+      const rp = readerPaths(work);
+      if (rp.length && pathReaches.some(reach => reach.id !== work.id && rp.some(path => reach.paths.some(other => pathScopesOverlap(path, other))))) found = true;
+    }
+    if (found) matched.add(work.id);
+  }
+  return matched;
 }
 /** The moved faces as the slow-tick warning names them (GY-1777): each by key and the fields that changed on it. */
 export function describeFaceMoves(moves: FaceMove[]) {

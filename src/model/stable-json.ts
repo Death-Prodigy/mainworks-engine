@@ -6,13 +6,36 @@
  * every few seconds (revision +1 each), which discarded every GitHub observation taken meanwhile
  * and deadlocked the merge queue.
  */
+const simpleKey = /^[A-Za-z0-9_$-]+$/;
 export function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(entry => entry === undefined ? 'null' : stableJson(entry)).join(',')}]`;
-  if (value && typeof value === 'object' && !(value instanceof Date)) {
-    const record = value as Record<string, unknown>;
-    return `{${Object.keys(record).filter(key => record[key] !== undefined && typeof record[key] !== 'function').sort().map(key => `${JSON.stringify(key)}:${stableJson(record[key])}`).join(',')}}`;
+  if (value === null) return 'null';
+  const type = typeof value;
+  if (type === 'string') return JSON.stringify(value);
+  if (type === 'number') return Number.isFinite(value as number) ? String(value) : 'null';
+  if (type === 'boolean') return value ? 'true' : 'false';
+  if (type !== 'object') return 'null';
+  if (Array.isArray(value)) {
+    let out = '[';
+    for (let i = 0; i < value.length; i++) {
+      if (i > 0) out += ',';
+      const entry = value[i];
+      out += entry === undefined ? 'null' : stableJson(entry);
+    }
+    return out + ']';
   }
-  return JSON.stringify(value) ?? 'null';
+  if (value instanceof Date) return JSON.stringify(value);
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length > 1) keys.sort();
+  let out = '{', first = true;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i], entry = record[key];
+    if (entry === undefined || typeof entry === 'function') continue;
+    if (!first) out += ',';
+    first = false;
+    out += (simpleKey.test(key) ? `"${key}"` : JSON.stringify(key)) + ':' + stableJson(entry);
+  }
+  return out + '}';
 }
 
 /**
@@ -24,7 +47,9 @@ export function stableJson(value: unknown): string {
  */
 export function jsonChanged(before: string, value: unknown) {
   const after = JSON.stringify(value);
-  return after !== before && !jsonEqual(JSON.parse(before), JSON.parse(after));
+  if (after === before) return false;
+  if (after.length !== before.length) return true;
+  return !jsonEqual(JSON.parse(before), JSON.parse(after));
 }
 function jsonEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;

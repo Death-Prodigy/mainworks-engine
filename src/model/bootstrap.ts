@@ -22,10 +22,14 @@ export function deliveredProof(work: Work, proof: string) {
 
 /** Every bootstrap deferral no delivered change has proven yet. Derived, never asserted. */
 export function bootstrapObligations(all: Work[]): BootstrapObligation[] {
-  const declared = all.flatMap(item => item.criteria.flatMap(ac => ac.bootstrap
-    ? ac.proofs.map(proof => ({ key: item.key, workId: item.id, criterionId: ac.id, proof, ...ac.bootstrap! }))
-    : []));
-  return declared.filter(obligation => !all.some(item => deliveredProof(item, obligation.proof)));
+  const declared: BootstrapObligation[] = [];
+  for (const item of all) {
+    for (const ac of item.criteria) {
+      if (!ac.bootstrap) continue;
+      for (const proof of ac.proofs) declared.push({ key: item.key, workId: item.id, criterionId: ac.id, proof, ...ac.bootstrap });
+    }
+  }
+  return declared.length ? declared.filter(obligation => !all.some(item => deliveredProof(item, obligation.proof))) : declared;
 }
 
 /**
@@ -37,8 +41,9 @@ export function bootstrapObligations(all: Work[]): BootstrapObligation[] {
  */
 export function inheritedObligations(work: Work, all: Work[]): BootstrapObligation[] {
   if (work.stage === 'done') return [];
-  const alreadyRequired = new Set(work.criteria.flatMap(ac => ac.bootstrap ? [] : ac.proofs));
   const touched = [...(work.observation?.files ?? []), ...work.criteria.flatMap(ac => ac.bootstrap?.contractPaths ?? [])];
+  if (!touched.length) return [];
+  const alreadyRequired = new Set(work.criteria.flatMap(ac => ac.bootstrap ? [] : ac.proofs));
   const inherited: BootstrapObligation[] = [];
   for (const obligation of bootstrapObligations(all)) {
     if (obligation.workId === work.id || alreadyRequired.has(obligation.proof)) continue;
