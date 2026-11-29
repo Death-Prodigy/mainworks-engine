@@ -4,6 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import pg from 'pg';
 import { useTestStore } from './helpers/test-store.js';
 import { Store, storeConnectionTimeoutMs, storeStatementTimeoutMs } from '../src/store.js';
 import { evidenceIndependenceRefusals, type Evidence, type Work } from '../src/model.js';
@@ -66,6 +67,7 @@ function ledgerItem(index: number, now: Date): Work {
   return work;
 }
 
+watchResults(pg.Client);
 useTestStore('graphyard_hot_paths', { credentials: [{ id: 'coordinator', role: 'coordinator', token: coordinatorToken }] }, async ctx => { ({ store: hotStore, url: hotOrigin } = ctx); await hotPaths(); });
 useTestStore('work-snapshot-latency', { credentials: [{ id: 'coordinator', role: 'coordinator', token: coordinatorToken }] }, async ctx => {
   ({ store, url: origin } = ctx);
@@ -278,7 +280,6 @@ function openItem(index: number, now: Date): Work {
 // A database of its own, seeded in its `before` beside the snapshot ledger's, so the file waits for the longer seed, not both.
 let seeded: Promise<void> | null = null;
 const hotPaths = () => seeded ??= (async () => {
-  watchResults((hotStore.pool as any).Client);
   const now = new Date();
   for (let index = 0; index < HOT_SETTLED; index++) { const item = settledItem(index, now); await hotStore.pool.query('INSERT INTO work_items(id,document) VALUES($1,$2)', [item.id, JSON.stringify(item)]); }
   for (let index = 0; index < HOT_OPEN; index++) {
