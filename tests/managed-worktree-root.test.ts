@@ -28,6 +28,7 @@ import { launchProducer, producerPrompt, readProducerLedger, reconcileProducers,
 import { readReviewLedger, reconcileReviews, reviewIdleGraceMs, reviewPrompt, saveReviewerProfile } from '../src/reviewer.js';
 import { allocateSessionCheckout, dataDirectory, defaultWorktreeRoot, probeFilesystem, removeSessionCheckout, removeUnownedCheckouts, sessionCheckout, verifyWorktreeRoot, worktreeRoot, worktreeRootMinFreeBytes, type FilesystemProbe } from '../src/install/worktree-root.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { hostname } from 'node:os';
@@ -470,7 +471,7 @@ test('unit:host-verification-slots — heavy verification runs started by a sess
   await Promise.all(Array.from({ length: 4 }, async (_, index) => {
     const slot = await acquireVerificationSlot({ directory, slots: 2, label: `run ${index}`, pollMs: 5, onWait: line => lines.push(line) });
     held++; most = Math.max(most, held);
-    for (const deadline = Date.now() + 20_000; (most < 2 || lines.filter(line => line.includes('waits for')).length < 2) && Date.now() < deadline;) await new Promise(done => setTimeout(done, 5));
+    await until(() => most >= 2 && lines.filter(line => line.includes('waits for')).length >= 2, 'both slots are held and both waiters report waiting', 20_000, 5);
     held--; slot.release();
   }));
   assert.equal(most, 2);
@@ -492,8 +493,7 @@ async function fiveRunsTwoSlots(scratch: string, environment: Record<string, str
     child.on('close', code => done({ code, stderr: stderrs[index] }));
   })));
   const events = async () => (await readFile(log, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => line.split(' ')[0]);
-  const deadline = Date.now() + 30_000;
-  while ((stderrs.filter(stderr => waitPattern.test(stderr)).length < runs - 2 || (await events()).length < 2) && Date.now() < deadline) await new Promise(done => setTimeout(done, 50));
+  await until(async () => stderrs.filter(stderr => waitPattern.test(stderr)).length >= runs - 2 && (await events()).length >= 2, 'three runs report waiting and both holders start', 30_000, 50);
   const heldWhileWaiting = heldSlots(environment.GRAPHYARD_VERIFICATION_SLOTS_DIR).length;
   await writeFile(gate, '');
   return { heldWhileWaiting, outcomes: await finished, events: await events(), waitPattern };
@@ -546,7 +546,7 @@ test('unit:managed-worktree-root-pinned — a waiter queued behind a holder stil
     locker.stdin!.end();
     await rm(ticket, { force: true });
 
-    for (const deadline = Date.now() + 5_000; lines.length === 0 && Date.now() < deadline;) await new Promise(done => setTimeout(done, 10));
+    await until(() => lines.length > 0, 'the waiter emits its wait line', 5_000, 10);
     assert.equal(lines.length, 1, 'the waiter reports its wait once');
     assert.match(lines[0], /waits for a host heavy-job slot: every Mainworks project on this host shares 1 at once, held by npm test \(owner\/project\) \[pid \d+/, 'the wait line names who holds the slot');
 
@@ -639,12 +639,9 @@ test('unit:host-verification-slots — a sandboxed session is granted the lock d
   assert.equal(withVerificationPath({}, { PATH: '/account/bin' }).PATH, '/account/bin', 'no slots, no wrappers');
 });
 
-async function failedReview(root: string, id: string) {
+const failedReview = (root: string, id: string) =>
   // Settlement runs in the background after the launch returns; a loaded host can take seconds.
-  for (const deadline = Date.now() + 30_000; Date.now() < deadline;) {
+  until(async () => {
     const record = (await readReviewLedger(root)).reviews.find(entry => entry.id === id)!;
-    if (record.state === 'failed') return record;
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
-  throw new Error('headless failure did not settle its checkout');
-}
+    return record.state === 'failed' ? record : null;
+  }, `headless review ${id} settles as failed`, 30_000, 10);

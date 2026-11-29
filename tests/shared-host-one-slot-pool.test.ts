@@ -12,6 +12,7 @@ import { encodeLoopHosts, loopHosts } from '../src/model/loop-presence.js';
 import { outdatedShimAttention, readShardHosts } from '../src/merge-writer/remote-shards.js';
 import { minimumTrialContainers } from '../src/merge-writer/trial-load.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { fixtureShim, killTrees, liveModernVerbs, liveOldestVerbs, shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 
 // GY-4150 AC-1: on a build machine, trial containers from every install that uses it (own key or
@@ -58,14 +59,7 @@ const sshExec = (verb: string, options: { key?: string; input?: string } = {}) =
     ...(options.key ? { env: { FAKE_SSH_KEY: options.key } } : {}),
   });
 
-async function waitForFile(path: string, timeoutMs = 15_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (existsSync(path)) return;
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
-  throw new Error(`Timed out waiting for ${path}`);
-}
+const waitForFile = (path: string, timeoutMs = 15_000) => until(() => existsSync(path), `${path} exists`, timeoutMs, 50);
 
 function startShard(runId: string, index: number, signalName: string, key?: string) {
   const started = join(signalsDir, `started-${signalName}`);

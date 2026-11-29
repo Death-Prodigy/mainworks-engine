@@ -8,6 +8,7 @@ import { controlPlaneRecordPath, deployOnce, deployRecordPath, readControlPlaneR
 import { remoteShardSession, type ShardSshSession } from '../src/merge-writer/remote-shards.js';
 import { deployPorts } from './helpers/deploy-ports.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 const a = 'a'.repeat(40), b = 'b'.repeat(40), sha = 'c'.repeat(40);
 
@@ -56,7 +57,6 @@ test('integration:deploy-build-and-image-send-take-turns — a deploy build and 
 
     // The other order: a save is running, and a deploy build waits for it, saying so in its status.
     const second = await temporaryDirectory('send-turns-deploy-2');
-    let deployWait: string | undefined;
     sent = false;
     const again = remoteShardSession({ root, sha, image: 'trial', run, deadline: Date.now() + 60_000, transport, warm: async () => 'graphyard-warm:x' });
     const sending = again.ready('vish-msi');
@@ -67,7 +67,7 @@ test('integration:deploy-build-and-image-send-take-turns — a deploy build and 
       health: async commit => { if (serving !== commit) throw new Error(`serves ${serving.slice(0, 12)}`); },
       lockFile: `${second}/deploy.lock`, install: 'core',
     }), () => {}, null);
-    for (let at = Date.now(); Date.now() - at < 2000 && !deployWait; await delay(50)) deployWait = readControlPlaneRecord(controlPlaneRecordPath(second))?.waiting?.reason;
+    const deployWait = await until(() => readControlPlaneRecord(controlPlaneRecordPath(second))?.waiting?.reason, 'the deploy records what it waits for', 2_000, 50);
     assert.deepEqual(await Promise.all([sending, later]), ['/runs/1', 'deployed'], 'both succeed in turn');
     assert.equal(deployWait, 'Waits for a warm image send to vish-msi to finish', 'the deploy says what it waits for');
     assert.deepEqual(docker.spans.slice(2).map(span => span.what), ['save', 'build']);

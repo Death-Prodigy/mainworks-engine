@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { listen } from './http-server.js';
+import { until } from './until.js';
 
 export interface SlackPost { channel: string; text: string; thread_ts?: string; blocks?: any[] }
 
@@ -96,12 +97,5 @@ export async function fakeSlack(options: { appToken: string; botToken: string; n
 }
 
 /** Polls `check` until it returns a truthy value, failing after `ms`. */
-export async function eventually<T>(check: () => T | Promise<T>, label: string, ms = 10_000): Promise<NonNullable<T>> {
-  const until = Date.now() + ms;
-  for (;;) {
-    const value = await check();
-    if (value) return value as NonNullable<T>;
-    if (Date.now() > until) throw new Error(`Timed out waiting for ${label}`);
-    await new Promise(resolve => setTimeout(resolve, 25));
-  }
-}
+export const eventually = <T>(check: () => T | Promise<T>, label: string, ms = 10_000): Promise<NonNullable<T>> =>
+  until(check, label, ms, 25) as Promise<NonNullable<T>>;

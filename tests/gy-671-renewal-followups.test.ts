@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
 import { databaseUrl } from './helpers/postgres.js';
+import { until } from './helpers/until.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { z } from 'zod';
 import { Store } from '../src/store.js';
@@ -121,9 +122,7 @@ test('manual:review-followups-triaged GY-671.4: the 503 carries the grace before
   assert.equal(Date.parse(refusal.grace!.graceUntil), at + 3000, 'the provisional grace is the one lease period the record will earn');
   assert.ok(renewalGraceMs(Object.assign(new Error(JSON.stringify({ error: refusal.message, renewalFault: refusal.grace }))))! > 0, 'the supervisor reads the provisional grace from the 503 body');
   assert.equal((await faultsOf(store, work)).length, 0, 'nothing is recorded yet');
-  const deadline = Date.now() + 8000;
-  while (Date.now() < deadline && (await faultsOf(store, work)).length === 0) await delay(100);
-  const faults = await faultsOf(store, work);
+  const faults = await until(async () => { const list = await faultsOf(store, work); return list.length ? list : null; }, 'the background retry lands the fault record', 8_000, 100);
   assert.equal(faults.length, 1, 'the background retry lands the record on the main pool');
   assert.equal(Date.parse(faults[0].payload.at), at, 'the landed record carries the time the renewal arrived');
   await store.close();

@@ -5,13 +5,13 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { deployRecordPath, readDeployRecord, servingReport, watchMain } from '../src/deploy-watch.js';
 import { MERGE_PROTOCOL } from '../src/protocol-version.js';
 import type { ChildRun } from '../src/child-runner.js';
 import { deployPorts } from './helpers/deploy-ports.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3347: the rexera-remote episode (2026-11-15) — with the compose stack down, the loop
@@ -25,16 +25,6 @@ import { workFixture } from './helpers/work-fixture.js';
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const repository = 'owner/project';
 const a = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', b = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
-
-const waitFor = async <T>(read: () => T | null, timeoutMs: number): Promise<T | null> => {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const value = read();
-    if (value !== null && value !== undefined) return value;
-    if (Date.now() >= deadline) return null;
-    await delay(250);
-  }
-};
 
 test('unit:stopped-plane-restarts — with the plane down, no new tip and no deploy running, the watcher runs up for the recorded serving commit within one poll and health returns', async (t) => {
   // Imported in the test so the base commit, which has no such recovery, fails this case rather than the file.
@@ -175,27 +165,23 @@ test('integration:stopped-plane-restarts — a loop started against an unreachab
   try {
     // Before GY-3347 the process died at once on the startup status read ('fetch failed'), so the
     // supervisor restarted it every few seconds. Now it reaches its daemon cursor and stays up.
-    const started = await waitFor(() => {
-      if (exit !== undefined) return 'exited' as const;
-      return readCursor() ?? null;
-    }, 90_000);
-    assert.ok(started !== null && started !== 'exited', `master run survives the unreachable plane instead of exiting on 'fetch failed' (exit ${exit}; ${journal.slice(-3).join(' | ')})`);
+    const started = await until(() => exit !== undefined ? 'exited' as const : readCursor() ?? null, 'master run writes its daemon cursor', 90_000, 250);
+    assert.ok(started !== 'exited', `master run survives the unreachable plane instead of exiting on 'fetch failed' (exit ${exit}; ${journal.slice(-3).join(' | ')})`);
 
     // It keeps waiting quietly: cycles fail on the unreachable plane and are retried in-process.
-    const failing = await waitFor(() => { const state = readCursor(); return state?.failures?.consecutive && state.failures.consecutive >= 1 ? state : null; }, 90_000);
+    const failing = await until(() => { const state = readCursor(); return state?.failures?.consecutive && state.failures.consecutive >= 1 ? state : null; }, 'the loop records failed cycles against the unreachable plane', 90_000, 250);
     assert.ok(failing, `the loop records its failed cycles against the unreachable plane (${journal.slice(-3).join(' | ')})`);
     assert.match(String(failing?.failures?.last?.reason ?? ''), /fetch/i);
     assert.equal(exit, undefined, 'the loop is still running while the plane is unreachable');
 
     // The plane answers: the loop resumes its cycles on it without a restart.
     await listen(plane, port);
-    const answered = await waitFor(() => { const state = readCursor(); return state?.failures?.consecutive === 0 && (state.cycle ?? 0) >= 1 ? state : null; }, 90_000);
+    const answered = await until(() => { const state = readCursor(); return state?.failures?.consecutive === 0 && (state.cycle ?? 0) >= 1 ? state : null; }, 'the loop resumes cycles when the plane answers', 90_000, 250);
     assert.ok(answered, `the loop resumes cycles when the plane answers (failures ${JSON.stringify(readCursor()?.failures ?? null)}; ${journal.slice(-3).join(' | ')})`);
     assert.ok(snapshots >= 1, 'the resumed cycles read the plane\'s snapshot');
 
     child.kill('SIGTERM');
-    const stopped = await waitFor(() => exit !== undefined ? exit : null, 30_000);
-    if (stopped === null) { child.kill('SIGKILL'); assert.fail('the loop did not stop on SIGTERM'); }
+    await until(() => exit !== undefined, 'the loop stops on SIGTERM', 30_000, 250);
     assert.equal(exit, 0, 'the loop stops cleanly once the plane is back');
   } finally {
     if (exit === undefined) child.kill('SIGKILL');

@@ -10,6 +10,7 @@ import { declareTrialFiles } from '../src/merge-writer/trial.js';
 import { mainworksRepository } from '../src/scenarios.js';
 import { deployPorts } from './helpers/deploy-ports.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 const a = 'a'.repeat(40), b = 'b'.repeat(40);
 const quietLedgers = <T>(job: () => Promise<T>) => loopStateContext.run(() => ({ read: async () => [], write: async () => {} }), job);
@@ -52,9 +53,7 @@ test('e2e:follower-update-not-held — a running deploy watch serves the newer v
   await quietLedgers(async () => {
     const watch = watchMain(file, ports, { intervalMs: 20, signal: controller.signal, log: () => {}, repository: mainworksRepository });
     try {
-      for (const start = Date.now(); readDeployRecord(file)?.tip !== b; await new Promise(done => setTimeout(done, 20))) {
-        if (Date.now() - start > 10_000) assert.fail(`the watch never served ${b.slice(0, 12)} while the followed project's trial ran`);
-      }
+      await until(() => readDeployRecord(file)?.tip === b, `the watch serves ${b.slice(0, 12)} while the followed project's trial runs`, 10_000);
       assert.deepEqual(restarts, [b]);
       assert.equal(heldSlots(slots).length, 2, 'the trial still holds its slots');
     } finally {

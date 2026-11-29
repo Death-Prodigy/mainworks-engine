@@ -10,6 +10,7 @@ import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { TrialTimeoutError } from '../src/merge-writer/trial.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 
 // GY-3567: a gate run that threw on a host fault left its batch standing, so every later cycle
@@ -97,10 +98,7 @@ test('integration:gate-error-settles-batch — a live detached gate run is adopt
   const yard = await world('gate-error-restart', async launch => (launch === 1 ? live : passing));
   const first = yard.loop();
   const flight = (await batchGateStep(first.cycle))!.gate!;
-  for (const deadline = Date.now() + 10_000; !readGateRecord(yard.file)!.inFlight?.run;) {
-    assert.ok(Date.now() < deadline, 'the gate records its launched run');
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
+  await until(() => readGateRecord(yard.file)!.inFlight?.run, 'the gate records its launched run', 10_000);
   const checkpointed = readGateRecord(yard.file)!;
   // The stop kills the gate's children, so its check throws; that is no outcome and no settlement.
   noteBatchGateStopping(first.state);

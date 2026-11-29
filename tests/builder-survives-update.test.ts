@@ -6,7 +6,7 @@ import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,7 @@ import type { Server } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { Engine } from '../src/engine.js';
 import type { Store } from '../src/store.js';
@@ -165,13 +166,7 @@ test('e2e:builder-survives-update — restarts the control plane mid-item and as
     const watchDone = new Promise<number>(resolve => watchChild!.on('close', code => { exited = code ?? 1; resolve(exited); }));
 
     // Wait for the stub builder to start under watch.
-    for (const start = Date.now(); exited === null; await delay(50)) {
-      try {
-        const { existsSync } = await import('node:fs');
-        if (existsSync(startedMarker)) break;
-      } catch {}
-      if (Date.now() - start > 15_000) assert.fail(`stub builder did not start: ${stderr}`);
-    }
+    await until(() => exited !== null || existsSync(startedMarker), `stub builder starts (${stderr})`, 15_000, 50);
     assert.equal(exited, null, `watch exited early before restart: ${stderr}`);
 
     // Restart the control plane: stop it for 5s (longer than the 3s lease!) then bring a fresh Engine + server back up.

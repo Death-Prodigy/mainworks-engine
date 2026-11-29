@@ -8,6 +8,7 @@ import Module from 'node:module';
 import { controlPlaneRecordPath, deployOnce, deployRecordPath, readControlPlaneRecord, readDeployRecord, watchMain } from '../src/deploy-watch.js';
 import { deployPorts } from './helpers/deploy-ports.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { listen } from './helpers/http-server.js';
 
 const a = 'a'.repeat(40), b = 'b'.repeat(40);
@@ -32,9 +33,7 @@ test('integration:deploy-watch-retries — a build and then a restart that each 
   const log = (line: string) => { failedSteps.push(readControlPlaneRecord(controlPlaneRecordPath(root))?.failedStep ?? null); void line; };
   const watch = watchMain(file, ports, { intervalMs: 20, signal: controller.signal, log });
   try {
-    for (const start = Date.now(); readDeployRecord(file)?.tip !== b; await new Promise(done => setTimeout(done, 20))) {
-      if (Date.now() - start > 20_000) assert.fail(`the watch never served ${b.slice(0, 12)}: ${JSON.stringify(readDeployRecord(file))}`);
-    }
+    await until(() => readDeployRecord(file)?.tip === b, `the watch serves ${b.slice(0, 12)}`, 20_000);
     assert.ok(failedSteps.includes('build') && failedSteps.includes('restart'), 'both one-off failures were recorded before the retry that served');
     assert.equal(await served(), b, '/healthz reports the verified commit');
     const control = readControlPlaneRecord(controlPlaneRecordPath(root))!;
