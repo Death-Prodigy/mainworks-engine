@@ -62,7 +62,8 @@ test('e2e:cli-identity-after-move — a CLI release copied to another host passe
     await chmod(connection, 0o600);
     assert.throws(() => git(release, 'rev-parse', 'HEAD'), 'Git cannot read the copied release, as on the moved host');
 
-    const env = { ...process.env } as Record<string, string | undefined>;
+    // GY-4199: skip the 60s release-handover retry window (GY-4003) on the two expected refusal calls.
+    const env = { ...process.env, MAINWORKS_RELEASE_HANDOVER_MS: '0' } as Record<string, string | undefined>;
     for (const name of ['GRAPHYARD_URL', 'GRAPHYARD_TOKEN', 'GRAPHYARD_TOKEN_FILE', 'GRAPHYARD_VERSION', 'GRAPHYARD_BUILD_REVISION', 'GRAPHYARD_HOST_ID', 'GRAPHYARD_CLI', 'GRAPHYARD_REPOSITORY_ROOT']) delete env[name];
     const status = () => exec(process.execPath, [cli, 'status', 'GY-1', '--json'], { cwd: checkout, env }).then(r => ({ code: 0, ...r }), (error: any) => ({ code: error.code as number, stdout: error.stdout as string, stderr: error.stderr as string }));
 

@@ -111,7 +111,7 @@ export async function writeBackupFile(pool: pg.Pool, file: string) {
       await db.query(`DECLARE backup_rows NO SCROLL CURSOR FOR SELECT row_to_json(t) AS row FROM ${name} t ORDER BY ${ledgerOrder[name]}`);
       let count = 0;
       for (;;) {
-        const page = (await db.query('FETCH 200 FROM backup_rows')).rows;
+        const page = (await db.query('FETCH 50 FROM backup_rows')).rows;
         if (!page.length) break;
         let lines = '';
         for (const { row } of page) { const lead = count++ ? ',' : ''; hash.update(lead + canonical(row)); lines += `${lead}${JSON.stringify(row)}\n`; }
@@ -143,34 +143,49 @@ async function* fileLines(file: string) {
   if (rest) yield rest;
 }
 
-type Chunk = { name: string; rows: unknown[] };
+type Chunk = { name: string; rows: unknown[] } | { name: string; count: number; json: string };
 /** The file's header and its tables' rows in chunks (every table at least one, possibly empty), digest-checked at the end when `hash` is given. */
-async function* streamedChunks(file: string, hash?: Hash): AsyncGenerator<Chunk, Header & { digest: string }> {
+async function* streamedChunks(file: string, hash: Hash): AsyncGenerator<{ name: string; rows: unknown[] }, Header & { digest: string }> {
   let header: Header | null = null, name: string | null = null, rows: unknown[] = [], bytes = 0, count = 0;
   for await (const line of fileLines(file)) {
     if (!header) {
       const { tables: _tables, ...rest } = JSON.parse(`${line}]}`); void _tables;
       header = headerSchema.parse(rest);
-      hash?.update(digestHead(header));
+      hash.update(digestHead(header));
     } else if (line.startsWith('],"digest":')) {
       const digest = String(JSON.parse(`{${line.slice(2)}`).digest);
-      if (hash && `sha256:${hash.update(digestTail(header)).digest('hex')}` !== digest) throw new Error('Backup digest does not match its contents; the file is corrupt or was edited');
+      if (`sha256:${hash.update(digestTail(header)).digest('hex')}` !== digest) throw new Error('Backup digest does not match its contents; the file is corrupt or was edited');
       return { ...header, digest };
     } else if (line === ']}') {
-      hash?.update(']}');
+      hash.update(']}');
       yield { name: name!, rows }; name = null; rows = []; bytes = 0;
     } else if (name === null) {
       const start = /^(,?)\{"name":("[a-z_]+"),"rows":\[$/.exec(line);
       if (!start) throw new Error('Backup file is not a backup Mainworks wrote; the file is corrupt or truncated');
-      hash?.update(line); name = tableName.parse(JSON.parse(start[2])); count = 0;
+      hash.update(line); name = tableName.parse(JSON.parse(start[2])); count = 0;
     } else {
       const row = z.record(z.string(), z.unknown()).parse(JSON.parse(line.startsWith(',') ? line.slice(1) : line));
-      hash?.update(`${count++ ? ',' : ''}${canonical(row)}`);
+      hash.update(`${count++ ? ',' : ''}${canonical(row)}`);
       rows.push(row); bytes += line.length;
       if (rows.length >= restoreChunkRows || bytes >= restoreChunkBytes) { yield { name, rows }; rows = []; bytes = 0; }
     }
   }
   throw new Error('Backup file ends before its digest; the file is truncated');
+}
+
+/** Pass 2 of a verified streamed backup: forward each chunk's already-validated JSON lines without re-parsing and re-stringifying. */
+async function* streamedRawChunks(file: string): AsyncGenerator<{ name: string; count: number; json: string }> {
+  let header = false, name: string | null = null, lines: string[] = [], bytes = 0;
+  for await (const line of fileLines(file)) {
+    if (!header) { header = true; continue; }
+    if (line.startsWith('],"digest":')) return;
+    if (line === ']}') { yield { name: name!, count: lines.length, json: `[${lines.join(',')}]` }; name = null; lines = []; bytes = 0; }
+    else if (name === null) { name = JSON.parse(/^(,?)\{"name":("[a-z_]+"),"rows":\[$/.exec(line)![2]); }
+    else {
+      lines.push(line.startsWith(',') ? line.slice(1) : line); bytes += line.length;
+      if (lines.length >= restoreChunkRows || bytes >= restoreChunkBytes) { yield { name, count: lines.length, json: `[${lines.join(',')}]` }; lines = []; bytes = 0; }
+    }
+  }
 }
 
 const streamed = async (file: string) => { for await (const line of fileLines(file)) return line.endsWith(tablesOpen); return false; };
@@ -193,7 +208,7 @@ export async function verifyBackupFile(file: string) {
 export async function restoreBackupFile(pool: pg.Pool, file: string) {
   if (!await streamed(file)) return restoreBackup(pool, JSON.parse(await readFile(file, 'utf8')));
   const verified = await verifyBackupFile(file);
-  return restoreFrom(pool, { ...verified, tableNames: Object.keys(verified.rows), chunks: () => streamedChunks(file) });
+  return restoreFrom(pool, { ...verified, tableNames: Object.keys(verified.rows), chunks: () => streamedRawChunks(file) });
 }
 
 /** How many times a restore runs when live traffic deadlocks it (40P01) before the deadlock is reported. */
@@ -246,11 +261,13 @@ async function restoreFrom(pool: pg.Pool, backup: RestoreSource) {
     }
     for (const key of Object.keys(restored)) delete restored[key];
     // Chunked so a large ledger does not become one enormous parameter.
-    for await (const { name, rows } of backup.chunks()) {
+    for await (const chunk of backup.chunks()) {
+      const { name } = chunk;
       if (name === 'graphyard_schema' || retiredTables.some(retired => retired === name)) continue;
       if (!(name in restored)) { restored[name] = 0; if (ledgerSeeded.includes(name)) await db.query(`DELETE FROM ${name}`); }
-      if (rows.length) await db.query(`INSERT INTO ${name} SELECT * FROM json_populate_recordset(NULL::${name}, $1::json)`, [JSON.stringify(rows)]);
-      restored[name] += rows.length;
+      const count = 'json' in chunk ? chunk.count : chunk.rows.length;
+      if (count) await db.query(`INSERT INTO ${name} SELECT * FROM json_populate_recordset(NULL::${name}, $1::json)`, ['json' in chunk ? chunk.json : JSON.stringify(chunk.rows)]);
+      restored[name] += count;
     }
     for (const sequence of backup.sequences) {
       if (!/^(?:public\.)?[a-z_]+_seq$/.test(sequence.name)) throw new Error(`Backup names an unexpected sequence ${sequence.name}`);
