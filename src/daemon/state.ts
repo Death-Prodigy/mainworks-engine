@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { type MasterConfig } from '../master/profiles.js';
 import { boundMemoryNotes, emptyProjectMemory } from '../model/project-memory.js';
 import { projectMemorySchema } from '../model-boundary/project-memory.js';
-import { emptyMergeWriterState, mergeWriterStateSchema } from './merge-writer-state.js';
+import { boundMergeWriterState, emptyMergeWriterState, mergeWriterStateSchema } from './merge-writer-state.js';
 import { continuitySchema } from '../master/conversation.js';
 
 // 'diagnosis' stays a kind a cursor may hold: the diagnostician's rows (GY-439, retired by GY-2186) still load, and nothing new records one.
@@ -456,6 +456,7 @@ export function boundDaemonState(state: DaemonState): DaemonState {
     state.projectMemory.notes = boundMemoryNotes(state.projectMemory.notes ?? []);
     state.projectMemory.changes = (state.projectMemory.changes ?? []).slice(0, 50);
   }
+  if (state.mergeWriter) boundMergeWriterState(state.mergeWriter);
   return state;
 }
 /**
