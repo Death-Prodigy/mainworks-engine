@@ -236,10 +236,7 @@ async function lifecycle(round: string) {
   return { claim: claim.ms, renew: renew.ms, submit: submit.ms, select: select.ms };
 }
 const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
-const percentile = (values: number[], p: number) => {
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] ?? 0;
-};
+const secondWorstHold = (values: number[]) => [...values].sort((a, b) => b - a)[1] ?? 0;
 /**
  * The fixed multiple (GY-1787) a reconciliation pass's total lock hold may reach over the host's
  * measured baseline: `PASS_BOUND_MULTIPLE * baseline + batches * reconcileBatchMs`. An absolute 5 s
@@ -309,7 +306,7 @@ test('unit:lock-hold-bounded-by-open-items — with 1000 items (600 delivered) c
   await assert.rejects(store.transaction(async (db, now) => save(db, summary, 'test', 'test', now)), /settled summary/);
 });
 
-test('unit:locked-read-relative-bound — a full reconciliation pass over 1000 items (600 delivered) holds the coordination lock within a fixed multiple of the trivial-lock baseline the host measures plus the batch budget, each batch within its budget', async () => {
+test('unit:locked-read-relative-bound — a full reconciliation pass over 1000 items (600 delivered) holds the coordination lock within a fixed multiple of the trivial-lock baseline the host measures plus the batch budget, the opening read and every locked batch beyond a single transient outlier within the batch budget', async () => {
   assert.ok(template, 'the benchmark seeded the ledger');
   label = 'reconcile'; const from = holds.length;
   await engine.reconcile();
@@ -339,13 +336,14 @@ test('unit:locked-read-relative-bound — a full reconciliation pass over 1000 i
   // bound's batch term alone is the batches' whole budget.
   assert.ok(5_300 < bound, `a pass like the one that measured 5.3 s on a slower CI runner stays within the bound ${bound.toFixed(0)} ms over ${batches.length} batches`);
   const lockedBatches = batches.filter(entry => entry.locked);
-  const p95 = percentile(lockedBatches.map(entry => entry.ms), 0.95);
   assert.equal(batches[0].built, 0, `the opening read built ${batches[0].built} stand-ins under the lock`);
+  assert.ok(batches[0].ms < engine.reconcileBatchMs + 250, `the opening read held the lock ${batches[0].ms.toFixed(0)} ms against a ${engine.reconcileBatchMs} ms batch budget`);
   assert.deepEqual(lockedBatches.filter(entry => entry.built > 0 || entry.keys.length > 0).map(entry => `${entry.built} built, ${entry.keys.length} whole`), [], 'no locked batch builds stand-ins or reads whole documents under the lock');
-  // A single transient host or database stall during one of ~400 transactions must not fail a pass
-  // whose locked batches each did bounded work (GY-4181): bound the 95th percentile of locked-batch
-  // holds against the batch budget, alongside the deterministic work checks above.
-  assert.ok(p95 < engine.reconcileBatchMs + 250, `the 95th-percentile locked batch held the lock ${p95.toFixed(0)} ms against a ${engine.reconcileBatchMs} ms budget (longest ${longest.toFixed(0)} ms over ${lockedBatches.length} locked batches)`);
+  // A single transient host or database stall during one of ~400 commit transactions must not fail
+  // a pass whose locked batches each did bounded work (GY-4181): the opening read is bounded on its
+  // own above, and every locked batch except at most one outlier stays within the batch budget.
+  const secondWorst = secondWorstHold(lockedBatches.map(entry => entry.ms));
+  assert.ok(secondWorst < engine.reconcileBatchMs + 250, `the second-longest locked batch held the lock ${secondWorst.toFixed(0)} ms against a ${engine.reconcileBatchMs} ms budget (longest ${longest.toFixed(0)} ms over ${lockedBatches.length} locked batches)`);
   // A second pass changes nothing it does not need to and still reads no delivered document.
   const again = holds.length; label = 'reconcile';
   await engine.reconcile(); label = 'other';
@@ -376,7 +374,7 @@ test('unit:locked-read-relative-bound — a full reconciliation pass over 1000 i
   assert.ok(slowRead < opened_ * 2, `with every batch yielding on its budget the pass read ${slowRead} open documents whole for ${opened_} open items`);
 });
 
-test('unit:reconcile-lock-hold-bounded — a full reconciliation pass over 1000 items (600 delivered) holds the coordination lock within a per-batch budget, the opening read bounded on its own, each batch within its budget', async () => {
+test('unit:reconcile-lock-hold-bounded — a full reconciliation pass over 1000 items (600 delivered) holds the coordination lock within a per-batch budget, the opening read bounded on its own, every locked batch beyond a single transient outlier within the batch budget', async () => {
   // unit:locked-read-relative-bound runs first in this file and leaves the ledger reconciled and the
   // engine's reconcile view populated, so this test seeds its own unreconciled rows and starts from
   // a reset view: its pass is a full, writing pass — every seeded row reprojected, as a restarted
@@ -423,13 +421,12 @@ test('unit:reconcile-lock-hold-bounded — a full reconciliation pass over 1000 
   assert.ok(perBatch < engine.reconcileBatchMs, `a full pass held the lock ${perBatch.toFixed(1)} ms per batch over ${batches.length} batches (total ${total.toFixed(0)} ms)`);
   assert.ok(batches[0].ms < engine.reconcileBatchMs + 250, `the opening read held the lock ${batches[0].ms.toFixed(0)} ms against a ${engine.reconcileBatchMs} ms batch budget`);
   const lockedBatches = batches.filter(entry => entry.locked);
-  const p95 = percentile(lockedBatches.map(entry => entry.ms), 0.95);
-  assert.equal(batches[0].built, 0, `the opening read built ${batches[0].built} stand-ins under the lock`);
   assert.deepEqual(lockedBatches.filter(entry => entry.built > 0 || entry.keys.length > 0).map(entry => `${entry.built} built, ${entry.keys.length} whole`), [], 'no locked batch builds stand-ins or reads whole documents under the lock');
-  // A single transient host or database stall during one of ~400 transactions must not fail a pass
-  // whose locked batches each did bounded work (GY-4181): bound the 95th percentile of locked-batch
-  // holds against the batch budget, alongside the deterministic work checks above.
-  assert.ok(p95 < engine.reconcileBatchMs + 250, `the 95th-percentile locked batch held the lock ${p95.toFixed(0)} ms against a ${engine.reconcileBatchMs} ms budget (longest ${longest.toFixed(0)} ms over ${lockedBatches.length} locked batches)`);
+  // A single transient host or database stall during one of ~400 commit transactions must not fail
+  // a pass whose locked batches each did bounded work (GY-4181): the opening read is bounded on its
+  // own above, and every locked batch except at most one outlier stays within the batch budget.
+  const secondWorst = secondWorstHold(lockedBatches.map(entry => entry.ms));
+  assert.ok(secondWorst < engine.reconcileBatchMs + 250, `the second-longest locked batch held the lock ${secondWorst.toFixed(0)} ms against a ${engine.reconcileBatchMs} ms budget (longest ${longest.toFixed(0)} ms over ${lockedBatches.length} locked batches)`);
   // A second pass changes nothing it does not need to and still reads no delivered document; the
   // same per-batch bound covers it, not a wall-clock total.
   const again = holds.length; label = 'reconcile';
