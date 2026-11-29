@@ -5,6 +5,7 @@ import { delimiter, join, resolve } from 'node:path';
 import { defineCommands } from './registry.js';
 import { claudeKnownTools } from '../harness.js';
 import { setting } from '../setting.js';
+import { acceptedFlags, runtimeAdapter } from '../master/runtimes.js';
 
 /**
  * GY-3530: one throwaway read-only investigator. The item's head is exported (git archive, no
@@ -18,14 +19,21 @@ import { setting } from '../setting.js';
  * caller's PATH; when no runtime can start, name every runtime tried and why each failed.
  * GY-4056: build Claude's read-only permission lists from claudeKnownTools so removed or legacy
  * tool names (MultiEdit, Task) never cause Claude Code to exit on startup.
+ * GY-4206: an opencode or cursor worker's session masks every Claude and Codex login, so those print
+ * "Not logged in" and exit 1. A runtime that exits non-zero hands over to the next one, the worker's
+ * own runtime among them (read-only: cursor's ask mode, opencode's plan agent), and a failure keeps
+ * the last lines the investigator printed.
  */
 const claudeReadTools = ['Read', 'Grep', 'Glob'] as const;
 const claudeDisallowedTools = claudeKnownTools.filter(tool => !(claudeReadTools as readonly string[]).includes(tool));
 const readOnlyArgs: Record<string, string[]> = {
   claude: ['-p', '--output-format', 'text', '--allowedTools', claudeReadTools.join(','), '--disallowedTools', claudeDisallowedTools.join(',')],
   codex: ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'],
+  opencode: ['run', '--agent', 'plan'],
+  cursor: ['-p', '--output-format', 'text', '--mode', 'ask'],
 };
-const defaultHomeVariable: Record<string, string> = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME' };
+/** Runtimes whose one-shot form reads no stdin: the request is their last argument. */
+const promptOnArgv = new Set(['cursor']);
 
 interface InvestigatorCandidate {
   account: string | null;
@@ -46,7 +54,7 @@ function formatFailureLine(text: string): string {
 }
 
 function candidateHomeVariable(candidate: Pick<InvestigatorCandidate, 'kind' | 'homeVariable'>): string | null {
-  return candidate.homeVariable ?? defaultHomeVariable[candidate.kind] ?? null;
+  return candidate.homeVariable ?? runtimeAdapter(candidate.kind)?.home?.variable ?? null;
 }
 
 /**
@@ -103,11 +111,18 @@ function investigatorEnvironment(candidate: InvestigatorCandidate, baseEnv: Node
   return env;
 }
 
-function investigate(program: string, args: string[], request: string, cwd: string, boundSeconds: number, env: NodeJS.ProcessEnv): Promise<{ stdout: string; failure?: string; startFailure?: string }> {
+/** The last few lines a failed run printed: its stderr, or its stdout when stderr is empty (claude -p prints "Not logged in" there). */
+function lastLines(stderr: string, stdout: string): string {
+  const lines = (text: string) => text.split('\n').map(line => line.trim()).filter(Boolean);
+  return (lines(stderr).length ? lines(stderr) : lines(stdout)).slice(-5).join(' / ');
+}
+
+function investigate(kind: string, program: string, args: string[], request: string, cwd: string, boundSeconds: number, env: NodeJS.ProcessEnv): Promise<{ stdout: string; failure?: string; exitFailure?: string; startFailure?: string }> {
   return new Promise(resolve => {
-    const child = spawn(program, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    const onArgv = promptOnArgv.has(kind);
+    const child = spawn(program, onArgv ? [...args, request] : args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     child.stdin.on('error', () => {});
-    child.stdin.end(request);
+    child.stdin.end(onArgv ? '' : request);
     let stdout = '', stderr = '', timedOut = false;
     child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-256 * 1024); });
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
@@ -116,8 +131,8 @@ function investigate(program: string, args: string[], request: string, cwd: stri
     child.on('close', code => {
       clearTimeout(timer);
       if (timedOut) return resolve({ stdout, failure: `The investigator ran past its ${boundSeconds}-second bound and was stopped.` });
-      const said = stderr.trim().split('\n').at(-1)?.trim();
-      resolve(code === 0 ? { stdout } : { stdout, failure: `The investigator exited with code ${code}${said ? `: ${said}` : ''}.` });
+      const said = lastLines(stderr, stdout);
+      resolve(code === 0 ? { stdout } : { stdout, exitFailure: `exited with code ${code}${said ? `: ${said}` : ''}` });
     });
   });
 }
@@ -153,26 +168,35 @@ export const askCommands = defineCommands([{
       execFileSync('tar', ['-x', '-C', checkout], { input: execFileSync('git', ['archive', head], { maxBuffer: 1 << 30 }) });
       execFileSync('chmod', ['-R', 'a-w', checkout]);
       const { onSearchPath, realRuntimeBinary } = await import('../runtime-binary.js');
-      const startFailures: string[] = [];
+      const startFailures: string[] = [], exitFailures: { label: string; detail: string }[] = [];
       let run: { stdout: string; failure?: string } | null = null;
       for (const candidate of candidates) {
         const label = candidate.account ? `${candidate.runtime} (account ${candidate.account})` : candidate.runtime;
         const env = investigatorEnvironment(candidate);
-        const real = realRuntimeBinary(candidate.kind, env);
+        const form = runtimeAdapter(candidate.kind)?.headless;
+        const real = realRuntimeBinary(form?.program ?? candidate.kind, env);
         const program = onSearchPath(real, env.PATH);
         if (!program) {
           startFailures.push(`${label}: ${real} not found on PATH`);
           continue;
         }
-        const attempt = await investigate(program, readOnlyArgs[candidate.kind]!, request, checkout, bound, env);
+        const optional = form?.optional ? await acceptedFlags(program, form.before, form.optional, env) : [];
+        const attempt = await investigate(candidate.kind, program, [...readOnlyArgs[candidate.kind]!, ...optional], request, checkout, bound, env);
         if (attempt.startFailure) {
           startFailures.push(`${label}: ${attempt.startFailure}`);
+          continue;
+        }
+        if (attempt.exitFailure) {
+          exitFailures.push({ label, detail: attempt.exitFailure });
           continue;
         }
         run = attempt;
         break;
       }
-      if (!run) {
+      if (!run && exitFailures.length) {
+        const only = exitFailures.length === 1 && !startFailures.length ? exitFailures[0]!.detail : null;
+        note = { failure: formatFailureLine(`The investigator ${only ?? `failed on every runtime: ${[...exitFailures.map(({ label, detail }) => `${label} ${detail}`), ...startFailures].join('; ')}`}.`) };
+      } else if (!run) {
         const registryNote = registryError ? `registry unavailable (${registryError}); ` : '';
         note = { failure: formatFailureLine(`The investigator could not start: ${registryNote}tried ${startFailures.join('; ')}.`) };
       } else if (run.failure) note = { failure: formatFailureLine(run.failure) };

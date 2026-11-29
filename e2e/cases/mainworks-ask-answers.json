@@ -1,0 +1,16 @@
+{
+  "id": "mainworks-ask-answers",
+  "title": "A Builder's ask is answered even when its Claude login is masked",
+  "description": "On a running test control plane, `mainworks ask GY-N QUESTION` as an opencode worker runs the real investigator launch: claude, its login masked, prints 'Not logged in' and exits 1; ask moves on to the worker's own runtime, read-only, and records its answer on the item.",
+  "tags": ["cli", "worker"],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "name": "ask answers from the worker's own runtime",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/mainworks-ask-answers.test.ts",
+      "timeoutSeconds": 300
+    }
+  ]
+}
