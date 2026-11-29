@@ -1,7 +1,7 @@
 // Native master conversations and their full, read-only handoff records. No summaries.
 import { randomUUID } from 'node:crypto';
-import { appendFile, chmod, copyFile, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
-import { constants, createReadStream } from 'node:fs';
+import { appendFile, chmod, copyFile, mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -81,20 +81,53 @@ function eventReader(kind: string) {
   };
 }
 
-/** Native JSONL is consumed one row at a time, including an unfinished last row. Bytes are split at
- * newlines and only a line holding `{` is decoded, so megabytes of padding cost one scan (GY-3637). */
+/** Native JSONL is consumed one row at a time, including an unfinished last row. A single L2-sized
+ * buffer is reused across reads and chunks without `{` skip splitting/concatenation (GY-3637, GY-4219). */
 async function* nativeRows(path: string) {
   const parse = (line: Buffer) => { if (line.includes(123)) try { return [JSON.parse(line.toString('utf8'))]; } catch { /* Native writers can leave a partial row. */ } return []; };
+  const handle = await open(path, 'r');
+  const buffer = Buffer.allocUnsafe(256 << 10);
   let rest: Buffer[] = [];
-  for await (const chunk of createReadStream(path, { highWaterMark: 1 << 20 }) as AsyncIterable<Buffer>) {
-    let start = 0;
-    for (let end = chunk.indexOf(10); end !== -1; start = end + 1, end = chunk.indexOf(10, start)) {
-      yield* parse(rest.length ? Buffer.concat([...rest, chunk.subarray(start, end)]) : chunk.subarray(start, end));
-      rest = [];
+  let restHasBrace = false;
+  let discardLine = false;
+  try {
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length);
+      if (bytesRead === 0) break;
+      const chunk = buffer.subarray(0, bytesRead);
+      if (!restHasBrace && chunk.indexOf(123) === -1) {
+        const lastNl = chunk.lastIndexOf(10);
+        if (lastNl !== -1) {
+          rest = [];
+          if (lastNl + 1 < chunk.length) {
+            const tail = chunk.subarray(lastNl + 1);
+            discardLine = tail.includes(0);
+            if (!discardLine) rest = [Buffer.from(tail)];
+          } else discardLine = false;
+        } else if (!discardLine) {
+          if (chunk.includes(0)) { discardLine = true; rest = []; }
+          else rest.push(Buffer.from(chunk));
+        }
+        continue;
+      }
+      let start = 0;
+      for (let end = chunk.indexOf(10); end !== -1; start = end + 1, end = chunk.indexOf(10, start)) {
+        if (!discardLine) yield* parse(rest.length ? Buffer.concat([...rest, chunk.subarray(start, end)]) : chunk.subarray(start, end));
+        rest = [];
+        restHasBrace = false;
+        discardLine = false;
+      }
+      if (start < chunk.length && !discardLine) {
+        const tail = chunk.subarray(start);
+        if (!restHasBrace && tail.includes(0) && !tail.includes(123)) { discardLine = true; rest = []; }
+        else {
+          rest.push(Buffer.from(tail));
+          if (!restHasBrace && tail.includes(123)) restHasBrace = true;
+        }
+      }
     }
-    if (start < chunk.length) rest.push(chunk.subarray(start));
-  }
-  if (rest.length) yield* parse(Buffer.concat(rest));
+    if (rest.length && restHasBrace && !discardLine) yield* parse(Buffer.concat(rest));
+  } finally { await handle.close(); }
 }
 
 async function* nativeEvents(kind: string, path: string) {

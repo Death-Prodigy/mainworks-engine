@@ -191,15 +191,29 @@ export interface HumanOnlyRule {
   open(subject: HumanOnlySubject, now: number): HumanRequestRow[];
 }
 
+const canRelayHumanAnswer = (actor: HumanOnlyActor) =>
+  actor.role === 'operator-agent' || actor.role === 'coordinator' || (actor.role === 'admin' && declaredKind(actor) === 'ai');
+
 /**
  * A decision only a human may make, parked by the worker that reached it: the server refuses an
- * answer unless the human gives it directly or the operator agent records the owner’s own words.
+ * answer unless the human gives it directly or a Lead identity (operator-agent, coordinator or ai
+ * admin) records the owner’s own words.
  */
 export const parkRule: HumanOnlyRule = {
   kind: 'human-request',
-  refuse: (actor, ownerSaid) => ownerSaid?.trim() && (actor.role === 'operator-agent' || (actor.role === 'admin' && declaredKind(actor) === 'ai')) ? null
-    : actor.role !== 'admin' ? 'Only the human operator answers a human-only request; an agent relays the owner with --owner-said'
-    : declaredKind(actor) !== 'human' ? `A human-only request needs a declared human session; ${actor.id} is ${declaredKind(actor)}; relay the owner with --owner-said` : null,
+  refuse: (actor, ownerSaid) => {
+    if (actor.role === 'admin' && declaredKind(actor) === 'human') return null;
+    if (ownerSaid?.trim()) {
+      if (canRelayHumanAnswer(actor)) return null;
+      return actor.role === 'admin'
+        ? `A human-only request needs a declared human or ai session; ${actor.id} is ${declaredKind(actor)} (role admin)`
+        : `Role ${actor.role ?? 'unknown'} may not relay the owner's answer; only operator-agent, coordinator or admin (ai) may`;
+    }
+    if (actor.role === 'admin') return `A human-only request needs a declared human session; ${actor.id} is ${declaredKind(actor)}; relay the owner with --owner-said`;
+    return canRelayHumanAnswer(actor)
+      ? 'Only the human operator answers a human-only request; an agent relays the owner with --owner-said'
+      : `Only the human operator answers a human-only request; role ${actor.role ?? 'unknown'} may not relay — only operator-agent, coordinator or admin (ai) may`;
+  },
   open: (subject, now) => openHumanRequests([subject.work], now),
 };
 

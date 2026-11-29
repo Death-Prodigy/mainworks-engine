@@ -896,6 +896,8 @@ export async function launchReview(root: string, work: Work, profileName: string
   registerLaunch?: (work: Work, launch: ControlPlaneLaunchInput) => Promise<{ launch: string }>;
   /** The one-task model executor; the host's by default. */
   headless?: HeadlessExec | null;
+  /** Startup observation window for a headless review session; defaults to headlessStartupMs. */
+  headlessStartupMs?: number;
   /** GY-3748: `master review GY-N PROFILE` replaces a pending reviewer session that is not live instead of refusing. */
   replaceDead?: boolean;
   /** GY-4131: the ready, cool added host with session room the review runs on, or null for this machine; builders' placement by default. */
@@ -1188,6 +1190,7 @@ export async function launchReview(root: string, work: Work, profileName: string
           ({ settled: answered } = await startHeadlessSession({ name: agentName, work: binding.key, subject: id, kind: launch.kind!, account: on.current.account?.name ?? profileAccount(profile.name), args: [...launch.args, ...harness.args], environment: own, directory: host ? checkout.worktree : checkout.directory,
             ...(launch.loginHome ? { loginHome: { ...launch.loginHome, cliPath: config.cliPath } } : {}),
             contract: launch.contract, coordinatorRoot: dependencies.coordinatorRoot, credentialMask, role: harness.role, exec: headless, moveAccount,
+            ...(dependencies.headlessStartupMs !== undefined ? { startupMs: dependencies.headlessStartupMs } : {}),
             ...(host ? { remote: { host, cli: config.cliPath ?? launcherPath, ...(remoteServe ? { prefix: remoteServe.prefix, onLocalFallback: async () => {
               serving = await remoteServe!.prepareLocal();
               headlessContext!.serve = serving.directory;
