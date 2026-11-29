@@ -1,19 +1,16 @@
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import pg from 'pg';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import type { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { flowAttemptsSql, flowLedgerSql, forgetFlow } from '../src/server/flow.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { queryName } from '../src/store/slow-queries.js';
-import { listen } from './helpers/http-server.js';
 import { api } from './helpers/api.js';
 
 // GY-3764: on the live install the flow's attempts read hit the 60 s statement timeout every minute:
@@ -24,14 +21,13 @@ const adminToken = `operator-${'a'.repeat(32)}`;
 const coordinatorToken = `coordinator-${'c'.repeat(32)}`;
 const ITEMS = 3500, ACTIVE = 1750, EVENTS = 50_000, ATTEMPTS = 60;
 const flowKinds = ['rework', 'merge.intent', 'merge.trial', 'merge.refused', 'merge.serve-revert'];
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 // The fixture's own statements run on a plain client, outside the timed pools, so the server's slowest-query report holds only what the server ran.
 let fixture: pg.Client;
 
-before(async () => {
-  store = await withDatabase('flow-attempts-fast'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ id: 'operator', role: 'admin', sessionKind: 'human', token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }])));
+after(async () => { await fixture?.end(); });
+useTestStore('flow-attempts-fast', { credentials: [{ id: 'operator', role: 'admin', sessionKind: 'human', token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }] }, async ctx => {
+  ({ store, url } = ctx); ctx.engine.gitRunner = null;
   const { id } = (await api(url, adminToken, 'work', { body: { title: 'Template', why: 'Flow is measured.', simplest: 'Read it.', type: 'feature', criteria: [{ id: 'AC-1', text: 'It works', proofs: ['e2e:fixture'] }] } })).body as { id: string };
   fixture = new pg.Client({ connectionString: (store.pool as unknown as { options: { connectionString: string } }).options.connectionString }); await fixture.connect();
   const template = (await fixture.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document;
@@ -57,8 +53,6 @@ before(async () => {
   // GY-3795: warm the ledger scan on the plain client so e2e:flow-attempts-fast does not pay a cold 2M-row read on the timed pool.
   await fixture.query(flowLedgerSql, [new Date(Date.now() - 7 * 86_400_000), flowKinds]);
 });
-
-after(async () => { await close?.(); await fixture?.end(); await store?.close(); });
 
 const trimmed = (list: any) => Array.isArray(list) ? list.map((a: any) => ({ claimedAt: a.claimedAt ?? null, endedAt: a.endedAt ?? null, end: a.end ?? null })) : null;
 

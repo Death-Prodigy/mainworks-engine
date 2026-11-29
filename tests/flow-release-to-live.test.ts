@@ -1,21 +1,18 @@
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import { forgetFlow } from '../src/server/flow.js';
-import { server } from '../src/server.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { deployOnce, deployRecordPath } from '../src/deploy-watch.js';
 import type { Principal } from '../src/model.js';
 import { deployPorts } from './helpers/deploy-ports.js';
-import { listen } from './helpers/http-server.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { apiOk } from './helpers/api.js';
 // The repositories these tests seed carry an e2e proof, so the policy in force says how a head is served
@@ -29,7 +26,7 @@ const admin: Principal = { id: 'operator', role: 'admin' };
 const adminToken = `operator-${'t'.repeat(32)}`;
 const coordinatorToken = `coordinator-${'c'.repeat(32)}`;
 const repository = 'owner/game';
-let store: Store, close: (() => Promise<void>) | undefined, url: string, repoRoot: string;
+let store: Store, url: string, repoRoot: string;
 const previousRoot = process.env.GRAPHYARD_REPOSITORY_ROOT;
 
 const commitFile = async (cwd: string, name: string, content: string) => {
@@ -39,16 +36,13 @@ const commitFile = async (cwd: string, name: string, content: string) => {
   return git(cwd, 'rev-parse', 'HEAD');
 };
 
-before(async () => {
+useTestStore('flow-release-to-live', { repository, credentials: [{ ...admin, token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }] }, async ctx => {
   ({ root: repoRoot } = await gitRepo({ label: 'flow-release-to-live-repo', files: { 'base.txt': 'base\n' }, message: 'add base.txt' }));
   process.env.GRAPHYARD_REPOSITORY_ROOT = repoRoot;
-  store = await withDatabase('flow-release-to-live'); await store.init();
-  ({ url, close } = await listen(server(new Engine(store, 120, repository), [{ ...admin, token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }])));
+  ({ store, url } = ctx);
 });
 
-after(async () => {
-  await close?.();
-  if (store) await store.close();
+after(() => {
   if (previousRoot === undefined) delete process.env.GRAPHYARD_REPOSITORY_ROOT;
   else process.env.GRAPHYARD_REPOSITORY_ROOT = previousRoot;
 });

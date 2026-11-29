@@ -1,18 +1,15 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { intentCommand } from '../src/cli/master/intent.js';
@@ -38,7 +35,7 @@ const credentials = [operator, coordinator, workerA].map(principal => ({ ...prin
 const token = (id: string) => credentials.find(credential => credential.id === id)!.token;
 const loopId = 'unblock-held-operator';
 
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string, root: string, checkout: string, config: MasterConfig;
+let engine: Engine, url: string, root: string, checkout: string, config: MasterConfig;
 
 const call = (bearer: string, method: 'GET' | 'POST', path: string, body?: unknown) => apiOk(url, bearer, path, { method, body });
 const reload = (id: string): Promise<Work> => call(token(operator.id), 'GET', `work/${id}`);
@@ -66,12 +63,10 @@ async function runMaster(id: string, ...args: string[]) {
   return { printed, extraLines };
 }
 
-before(async () => {
+useTestStore('unblock-held-item', { leaseSeconds: 300, repository, credentials }, async ctx => {
   root = await realpath(await temporaryDirectory('unblock-held-item'));
   ({ root: checkout } = await gitRepo({ root: join(root, 'checkout'), files: { 'README.md': '# Fixture\n' }, origin: true }));
-  store = await withDatabase('unblock-held-item');
-  await store.init();
-  engine = new Engine(store, 300, repository);
+  ({ engine, url } = ctx);
   engine.gitRunner = gitRunnerFor(checkout);
   engine.baseBranch = 'main';
   const secrets = await realpath(await temporaryDirectory('unblock-held-secrets'));
@@ -80,7 +75,6 @@ before(async () => {
   await writeFile(credentialFile, agentToken);
   await chmod(credentialFile, 0o600);
   const profile = { name: 'one', principal: workerA.id, agentName: 'agent-one', mode: 'launch', kind: 'claude', credentialFile: '/srv/one.token', agentArgs: [], approvals: 'auto', environment: {} } as WorkerProfile;
-  ({ url, close } = await listen(server(engine, credentials)));
   config = masterConfigSchema.parse({
     version: 1, url, credentialFile: '/outside/c.token', cliPath: launcher, repository, baseBranch: 'main',
     githubAppId: 1234, hostId: 'h', masterAgentName: 'm', autoMerge: true, mergeMethod: 'merge',
@@ -90,11 +84,6 @@ before(async () => {
     id: loopId, displayName: 'Loop', capabilities: [], scope: { repositories: [repository], workItems: ['*'] },
     token: agentToken, reason: 'the loop applies its decisions',
   });
-});
-
-after(async () => {
-  await close?.();
-  await store?.close();
 });
 
 test('integration:unblock-held-item-says-held — master unblock and caretaker unblock on a held item print one line with the hold reason and release command, and status and next action say the same while keeping the hold', async () => {

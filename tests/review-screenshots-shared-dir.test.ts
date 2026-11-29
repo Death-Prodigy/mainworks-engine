@@ -1,26 +1,23 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { proposedRuntimes } from '../src/model/registry.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import type { Store } from '../src/store.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import type { Principal, Work } from '../src/model.js';
 import { launchReview, readReviewLedger, saveReviewerProfile } from '../src/reviewer.js';
 import { ReviewPostRefusal, screenshotUploads } from '../src/review-post.js';
 import { liveRun } from '../src/runner/registry.js';
 import type { HeadlessExec } from '../src/headless-session.js';
-import { listen } from './helpers/http-server.js';
 
 // GY-3590: a headless product reviewer's sandbox keeps its own /tmp and home, so a screenshot saved
 // there cannot be read by the launcher posting its verdict. Each such session is named one
@@ -31,14 +28,12 @@ const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
 const now = () => new Date().toISOString();
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC', 'base64');
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 let root: string, credentials: string, base: string, head: string;
 
-before(async () => {
-  store = await withDatabase('review-screenshots-shared-dir'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ ...coordinator, token: coordinatorToken }])));
+useTestStore('review-screenshots-shared-dir', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   root = await temporaryDirectory('review-screenshots-root'); credentials = await temporaryDirectory('review-screenshots-credentials');
   const browserBin = await temporaryDirectory('review-screenshots-browser');
   await writeFile(join(browserBin, 'agent-browser'), '#!/bin/sh\necho browser\n', { mode: 0o755 });
@@ -59,10 +54,6 @@ before(async () => {
     roles: [{ name: 'reviewer', accounts: ['product-claude-account'], concurrency: 4, policy: {} }], reason: 'review screenshots fixture' }, randomUUID());
   await saveReviewerProfile(root, { name: 'product-claude', agentName: 'product-claude-1', kind: 'claude', agentArgs: [], accounts: ['product-claude-account'] });
   process.env.PATH = `${browserBin}:${process.env.PATH ?? ''}`;
-});
-after(async () => {
-  await close?.();
-  if (store) await store.close();
 });
 
 const stored = async (id: string) => (await store.pool.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document as Work;

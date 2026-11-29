@@ -1,12 +1,12 @@
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
 import type { Store } from '../src/store.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
@@ -71,11 +71,10 @@ async function claimWithWorkspace(worker: Principal, id: string, name: string) {
   return { epoch, workspace, head: git(workspace, 'rev-parse', 'HEAD') };
 }
 
-before(async () => {
+useTestStore('hold-and-message-worker', { leaseSeconds: 300, repository }, async ctx => {
   root = await realpath(await temporaryDirectory('hold-and-message-worker'));
   ({ root: checkout } = await gitRepo({ root: join(root, 'checkout'), files: { 'README.md': '# Fixture\n' }, origin: true }));
-  store = await withDatabase('hold-and-message-worker'); await store.init();
-  engine = new Engine(store, 300, repository); engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
+  ({ store, engine } = ctx); engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
   const secrets = await realpath(await temporaryDirectory('hold-and-message-secrets'));
   const agentToken = `loop-agent-${randomUUID()}`, credentialFile = join(secrets, 'operator.token');
   await mkdir(secrets, { recursive: true }); await writeFile(credentialFile, agentToken); await chmod(credentialFile, 0o600);
@@ -85,7 +84,7 @@ before(async () => {
   await startServer();
   await call(token(operator.id), 'POST', 'operator-agents', { id: loopId, displayName: 'Loop', capabilities: [], scope: { repositories: [repository], workItems: ['*'] }, token: agentToken, reason: 'the loop applies its decisions' });
 });
-after(async () => { await close?.(); await store?.close(); });
+after(async () => { await close?.(); });
 
 test('integration:hold-and-message-worker — a held item is skipped by dispatch for several cycles with its lease, history and candidate kept; its worker reads and acknowledges the master message at sync, a restart keeps an unread one, the successor inherits it, and release resumes dispatch', async () => {
   const file = (title: string) => call(token(operator.id), 'POST', 'work', { why: 'w', simplest: 's', title, type: 'chore', description: 'A fixture item',

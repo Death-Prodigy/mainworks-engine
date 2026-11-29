@@ -1,5 +1,4 @@
-import { listen } from './helpers/http-server.js';
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -8,18 +7,15 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { AgentRegistry } from '../src/agent-registry.js';
-import { Engine } from '../src/engine.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { recordObservedExhaustion, selectAccount } from '../src/master/environments.js';
 import { endRegistrySessionById } from '../src/master/registry-slot.js';
 import { hostAccountCheck, hostAccountSessions, hostAccountsVariable, type HostAccountSession } from '../src/host-accounts.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import type { Principal } from '../src/model.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { until } from './helpers/until.js';
 
@@ -36,44 +32,39 @@ const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url))
 const hostId = 'shared-host';
 const now = () => new Date().toISOString();
 
-interface Install { root: string; config: MasterConfig; registry: AgentRegistry; close: () => Promise<void>; store: Store; url: string }
+interface Install { root: string; config: MasterConfig; registry: AgentRegistry; url: string }
 const installs: Install[] = [];
 let scratch: string, home: string, holder: ChildProcess | undefined, held: { account: string; session: string } | undefined;
+let shared: Promise<void> | undefined;
 
-before(async () => {
-  const store1 = await withDatabase('host-shared-1'), store2 = await withDatabase('host-shared-2');
-  await store1.init(); await store2.init();
-  await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
-  scratch = await temporaryDirectory('host-shared-account-limits', join(process.cwd(), '.graphyard'));
-  // The one shared login home every install's registry names, and the host-level records beside it.
-  home = await temporaryDirectory('claude-a', scratch);
-  await writeFile(join(home, 'auth.json'), JSON.stringify({ fixture: 'login' }), { mode: 0o600 });
-  process.env[hostAccountsVariable] = await temporaryDirectory('host-accounts', scratch);
-  for (const [index, repository] of ['owner/one', 'owner/two'].entries()) {
-    const store = index === 0 ? store1 : store2;
-    const engine = new Engine(store, 120, repository);
-    const { url, close } = await listen(server(engine, [{ ...coordinator, token: token(index + 1) }]));
+for (const [index, repository] of ['owner/one', 'owner/two'].entries()) {
+  useTestStore(`host-shared-${index + 1}`, { repository, credentials: [{ ...coordinator, token: token(index + 1) }] }, async ({ store, url }) => {
+    await (shared ??= (async () => {
+      await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
+      scratch = await temporaryDirectory('host-shared-account-limits', join(process.cwd(), '.graphyard'));
+      // The one shared login home every install's registry names, and the host-level records beside it.
+      home = await temporaryDirectory('claude-a', scratch);
+      await writeFile(join(home, 'auth.json'), JSON.stringify({ fixture: 'login' }), { mode: 0o600 });
+      process.env[hostAccountsVariable] = await temporaryDirectory('host-accounts', scratch);
+    })());
     const root = await temporaryDirectory(index === 0 ? 'one' : 'two', scratch);
     (await gitRepo({ root, files: { 'README.md': 'Fixture.\n' } })).git('remote', 'add', 'origin', `https://github.com/${repository}.git`);
     const credentials = await temporaryDirectory(index === 0 ? 'credentials-one' : 'credentials-two', scratch);
     await setupMaster(root, { url, token: token(index + 1), cliPath: launcher, hostId, credentialDirectory: credentials, run: { worktreeRoot: await temporaryDirectory('checkouts', scratch) } });
-    installs.push({ root, config: await loadMasterConfig(root), registry: new AgentRegistry(store), close, store, url });
+    const registry = new AgentRegistry(store);
+    installs[index] = { root, config: await loadMasterConfig(root), registry, url };
     // One account on the shared home, limited to a single session — the limit every install on the host counts.
-    await installs[index]!.registry.mutate(coordinator, 'apply', {
+    await registry.mutate(coordinator, 'apply', {
       runtimes: [{ name: 'sharedkit', launch: { kind: 'sharedkit', args: [], environment: { HOME: home }, homeVariable: 'RUNTIME_HOME', modelFlag: null, login: null, loginFile: 'auth.json' } }],
       models: [{ name: 'fixture', id: 'fixture-model' }],
       accounts: [{ name: 'shared-a', runtime: 'sharedkit', model: 'fixture', credential: { host: hostId, home }, enabled: true, maxSessions: 1 }],
       roles: [{ name: 'worker', accounts: ['shared-a'], concurrency: 4 }],
       reason: 'fixture host-shared fleet' }, randomUUID());
-  }
-});
+  });
+}
 
 after(async () => {
   if (holder && holder.exitCode === null && holder.signalCode === null) { holder.kill('SIGKILL'); await once(holder, 'exit').catch(() => {}); }
-  for (const install of installs) {
-    await install.close();
-    await install.store.close();
-  }
 });
 
 /** One install's executor asks its own registry for a worker session, as every launch does. */

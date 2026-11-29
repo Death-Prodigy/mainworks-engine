@@ -1,15 +1,12 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { withDatabase } from './helpers/postgres.js';
-import { listen } from './helpers/http-server.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Store } from '../src/store.js';
 import type { Principal } from '../src/model.js';
 import { caseDirectory, loadCases, syncCases } from '../src/e2e/case.js';
 import { ensureShippedScenarios } from '../src/scenarios.js';
@@ -26,20 +23,12 @@ const game = 'owner/openworld';
 const operator: Principal = { id: 'operator', role: 'admin' };
 const tokens = new Map([[operator.id, `operator-${'t'.repeat(32)}`]]);
 
-let gameStore: Store, gameEngine: Engine, gameClose: (() => Promise<void>) | undefined, gameUrl: string,
-  gyStore: Store, gyEngine: Engine, gyClose: (() => Promise<void>) | undefined, gyUrl: string;
-
-before(async () => {
-  // The managed install: a fixture repository that is not Mainworks's own.
-  gameStore = await withDatabase('managed-tests-page'); await gameStore.init();
-  gameEngine = new Engine(gameStore, 120, game);
-  ({ url: gameUrl, close: gameClose } = await listen(server(gameEngine, [{ ...operator, token: tokens.get(operator.id)! }])));
-  // The control plane for Mainworks's own repository.
-  gyStore = await withDatabase('managed-tests-page'); await gyStore.init();
-  gyEngine = new Engine(gyStore, 120, 'cryptob1/graphyard');
-  ({ url: gyUrl, close: gyClose } = await listen(server(gyEngine, [{ ...operator, token: tokens.get(operator.id)! }])));
-});
-after(async () => { await gameClose?.(); await gyClose?.(); for (const store of [gameStore, gyStore]) if (store) await store.close(); });
+let gameStore: Store, gameUrl: string, gyUrl: string;
+const credentials = [{ ...operator, token: tokens.get(operator.id)! }];
+// The managed install: a fixture repository that is not Mainworks's own.
+useTestStore('managed-tests-page', { repository: game, credentials }, ctx => { ({ store: gameStore, url: gameUrl } = ctx); });
+// The control plane for Mainworks's own repository.
+useTestStore('managed-tests-page', { repository: 'cryptob1/graphyard', credentials }, ctx => { ({ url: gyUrl } = ctx); });
 
 /** The CLI's authenticated request helper, against one control plane. */
 const apiFor = (url: string) => async (path: string, data?: unknown, key?: string) => {

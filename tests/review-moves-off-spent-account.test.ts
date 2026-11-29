@@ -1,4 +1,4 @@
-import { after, before } from 'node:test';
+import { after } from 'node:test';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -6,12 +6,11 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
-import { Engine } from '../src/engine.js';
 import { spawnHeadless } from '../src/headless-session.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { type MasterConfig } from '../src/master/profiles.js';
@@ -19,12 +18,10 @@ import type { Principal, Work } from '../src/model.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { readReviewLedger, saveReviewerProfile } from '../src/reviewer.js';
 import { liveRun } from '../src/runner/registry.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import type { Store } from '../src/store.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { dispatchEffects } from '../src/dispatch/effects.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { listen } from './helpers/http-server.js';
 import { observationFixture } from './helpers/observation-fixture.js';
 import { apiOk } from './helpers/api.js';
 
@@ -35,14 +32,12 @@ const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url))
 const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
 const now = () => new Date().toISOString();
-let store: Store, close: (() => Promise<void>) | undefined, registry: AgentRegistry, hostId: string, url: string;
+let store: Store, registry: AgentRegistry, hostId: string, url: string;
 let root: string, scratch: string, base: string, head: string, homeA: string, homeB: string, previousPath: string | undefined;
 
-before(async () => {
-  store = await withDatabase('review-moves-off-spent'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ ...coordinator, token: coordinatorToken }])));
+useTestStore('review-moves-off-spent', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   root = await temporaryDirectory('review-moves-root');
   scratch = await temporaryDirectory('review-moves-scratch');
   const { git } = await gitRepo({ root });
@@ -104,11 +99,7 @@ console.log(JSON.stringify({
   await saveReviewerProfile(root, { name: 'review-claude-a', agentName: 'review-claude-a', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
 });
 
-after(async () => {
-  process.env.PATH = previousPath;
-  await close?.();
-  if (store) await store.close();
-});
+after(() => { process.env.PATH = previousPath; });
 
 const gitRun = (command: string, args: string[], options?: { cwd?: string }) => {
   if (command === 'git') return execFileSync(command, args, { encoding: 'utf8', cwd: options?.cwd });

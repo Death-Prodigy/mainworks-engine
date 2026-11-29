@@ -1,26 +1,23 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { proposedRuntimes } from '../src/model/registry.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import type { Store } from '../src/store.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import type { Principal, Work } from '../src/model.js';
 import { launchReview, readReviewLedger, saveReviewerProfile } from '../src/reviewer.js';
 import { liveRun } from '../src/runner/registry.js';
 import { freePort } from '../src/serve-app.js';
 import type { HeadlessExec } from '../src/headless-session.js';
-import { listen } from './helpers/http-server.js';
 import { until } from './helpers/until.js';
 
 // GY-3575: a product review serves the exact candidate with its declared e2e.serve command from a
@@ -32,15 +29,13 @@ const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
 const now = () => new Date().toISOString();
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 let servePort: number;
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 let root: string, credentials: string, base: string, head: string;
 
-before(async () => {
+useTestStore('product-review-candidate-serve-dependencies', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
   servePort = await freePort();
-  store = await withDatabase('product-review-candidate-serve-dependencies'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ ...coordinator, token: coordinatorToken }])));
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   root = await temporaryDirectory('product-review-serve-deps-root'); credentials = await temporaryDirectory('product-review-serve-deps-credentials');
   const browserBin = await temporaryDirectory('product-review-serve-deps-browser');
   await writeFile(join(browserBin, 'agent-browser'), '#!/bin/sh\necho browser\n', { mode: 0o755 });
@@ -79,10 +74,6 @@ createServer((request, response) => {
     roles: [{ name: 'reviewer', accounts: ['product-claude-account'], concurrency: 8, policy: {} }], reason: 'fixture' }, randomUUID());
   await saveReviewerProfile(root, { name: 'product-claude', agentName: 'product-claude-1', kind: 'claude', agentArgs: [], accounts: ['product-claude-account'] });
   process.env.PATH = `${browserBin}:${process.env.PATH ?? ''}`;
-});
-after(async () => {
-  await close?.();
-  if (store) await store.close();
 });
 
 function productItem(key: string): Work {

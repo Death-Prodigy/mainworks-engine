@@ -1,13 +1,13 @@
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import type { Principal } from '../src/model.js';
 import { checkoutRepositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { defaultRepositoryPolicy } from '../src/model/repository-policy.js';
@@ -154,12 +154,11 @@ test('unit:mainworks-repo-serves-its-head-for-e2e — the declared serve command
 let store: Store, engine: Engine;
 const operator: Principal = { id: 'operator', role: 'admin' };
 
-before(async () => {
-  store = await withDatabase('graphyard-e2e-serve'); await store.init();
-  engine = new Engine(store, 120, 'cryptob1/graphyard');
+useTestStore('graphyard-e2e-serve', { repository: 'cryptob1/graphyard' }, ctx => {
+  ({ store, engine } = ctx);
   engine.operatorAuthorizer = async (_db, _now, actor) => actor;
 });
-after(async () => { setRepositoryPolicy(defaultRepositoryPolicy); if (store) await store.close(); });
+after(() => { setRepositoryPolicy(defaultRepositoryPolicy); });
 
 test('unit:mainworks-feature-with-e2e-proof-accepted — create accepts a feature for cryptob1/graphyard whose criterion carries e2e:create-work-item under this head’s policy', async () => {
   setRepositoryPolicy(policy);

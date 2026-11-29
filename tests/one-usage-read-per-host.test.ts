@@ -1,15 +1,13 @@
-import { listen } from './helpers/http-server.js';
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
-import { Engine } from '../src/engine.js';
 import { observeAccount } from '../src/fleet.js';
 import { hostAccountUsage, hostAccountsVariable } from '../src/host-accounts.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
@@ -18,8 +16,6 @@ import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { emptyRegistry, proposedRuntimes } from '../src/model/registry.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import type { Principal } from '../src/model.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
 
 // GY-3500: every install on a host read each login's usage from the provider on its own every
 // cycle, so reads multiplied by installs, got refused, and installs disagreed about one account.
@@ -81,19 +77,17 @@ const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const token = (install: number) => `${coordinator.id}-token-${install}-${'x'.repeat(24)}`;
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const hostId = 'shared-host';
-interface Install { config: MasterConfig; registry: AgentRegistry; close: () => Promise<void>; store: Store }
+interface Install { config: MasterConfig; registry: AgentRegistry }
 const installs: Install[] = [];
-let home: string;
+let scratch: string, home: string, shared: Promise<void> | undefined;
 
-before(async () => {
-  const stores = [await withDatabase('one-usage-read-1'), await withDatabase('one-usage-read-2')];
-  await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
-  const scratch = await temporaryDirectory('one-usage-read-per-host', join(process.cwd(), '.graphyard'));
-  home = await claudeHome(scratch);
-  for (const [index, repository] of ['owner/one', 'owner/two'].entries()) {
-    const store = stores[index]!;
-    await store.init();
-    const { url, close } = await listen(server(new Engine(store, 120, repository), [{ ...coordinator, token: token(index + 1) }]));
+for (const [index, repository] of ['owner/one', 'owner/two'].entries()) {
+  useTestStore(`one-usage-read-${index + 1}`, { repository, credentials: [{ ...coordinator, token: token(index + 1) }] }, async ({ store, url }) => {
+    await (shared ??= (async () => {
+      await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
+      scratch = await temporaryDirectory('one-usage-read-per-host', join(process.cwd(), '.graphyard'));
+      home = await claudeHome(scratch);
+    })());
     const root = await temporaryDirectory(index === 0 ? 'one' : 'two', scratch);
     (await gitRepo({ root, files: { 'README.md': 'Fixture.\n' } })).git('remote', 'add', 'origin', `https://github.com/${repository}.git`);
     await setupMaster(root, { url, token: token(index + 1), cliPath: launcher, hostId, credentialDirectory: await temporaryDirectory(`credentials-${index}`, scratch), run: { worktreeRoot: await temporaryDirectory('checkouts', scratch) } });
@@ -103,16 +97,9 @@ before(async () => {
       accounts: [{ name: `claude-${index + 1}`, runtime: 'claude', model: 'fixture', credential: { host: hostId, home }, enabled: true }],
       roles: [{ name: 'worker', accounts: [`claude-${index + 1}`], concurrency: 4 }], reason: 'GY-3500 fixture',
     }, randomUUID());
-    installs.push({ config: await loadMasterConfig(root), registry, close, store });
-  }
-});
-
-after(async () => {
-  for (const install of installs) {
-    await install.close();
-    await install.store.close();
-  }
-});
+    installs[index] = { config: await loadMasterConfig(root), registry };
+  });
+}
 
 test('e2e:one-usage-read-per-host — two installs sharing one home each select twice within five minutes on one usage read', async () => {
   process.env[hostAccountsVariable] = await temporaryDirectory('host-accounts', join(process.cwd(), '.graphyard'));

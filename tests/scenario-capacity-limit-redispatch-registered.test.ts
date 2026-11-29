@@ -1,13 +1,12 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withDatabase } from './helpers/postgres.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Store } from '../src/store.js';
 import type { Principal, Work } from '../src/model.js';
 import { caseDirectory, loadCases, parseCase, scenarioDefinition, syncCases } from '../src/e2e/case.js';
 import {
@@ -22,7 +21,6 @@ import {
 
 import { defaultRepositoryPolicy } from '../src/model/repository-policy.js';
 import { setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 // GY-2965: the fixtures create items carrying e2e: proofs, so this process declares the serve the trial would use.
 setRepositoryPolicy({ ...defaultRepositoryPolicy, e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
@@ -34,17 +32,11 @@ const operator: Principal = { id: 'operator', role: 'admin' };
 const tokens = new Map([[operator.id, `operator-${'t'.repeat(32)}`]]);
 const root = new URL('..', import.meta.url).pathname;
 
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 
-before(async () => {
-  store = await withDatabase('scenario-capacity-limit-redispatch-registered');
-  await store.init();
-  // The shipped scenarios are Mainworks's own repository's cases (GY-2964): this install manages
-  // that repository, which is the one whose fresh install materializes them.
-  engine = new Engine(store, 120, 'cryptob1/graphyard');
-  ({ url, close } = await listen(server(engine, [{ ...operator, token: tokens.get(operator.id)! }])));
-});
-after(async () => { await close?.(); if (store) await store.close(); });
+// The shipped scenarios are Mainworks's own repository's cases (GY-2964): this install manages
+// that repository, which is the one whose fresh install materializes them.
+useTestStore('scenario-capacity-limit-redispatch-registered', { repository: 'cryptob1/graphyard', credentials: [{ ...operator, token: tokens.get(operator.id)! }] }, ctx => { ({ store, url } = ctx); });
 
 const api = (path: string, data?: unknown, key?: string) => apiOk(url, tokens.get(operator.id)!, path, { body: data, key });
 

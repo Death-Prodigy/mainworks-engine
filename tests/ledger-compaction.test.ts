@@ -1,12 +1,13 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { statfs } from 'node:fs/promises';
 import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { Store, save, resolvedPayloadSql, routineSaveKinds, snapshotEvery } from '../src/store.js';
 import { compactLedger, ledgerCompactedKind, ledgerRetentionMs, configuredLedgerRetentionMs } from '../src/store/compaction.js';
 import { DELIVERY_EVENT_PREDICATE } from '../src/store/tables/production.js';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
 import { defaultDatabaseMaxBytes, readDatabaseCapacity } from '../src/server/plane-health.js';
 import { readEventHistory, parseEventHistoryQuery } from '../src/events-history.js';
 import type { Principal, Work } from '../src/model.js';
@@ -25,11 +26,7 @@ const worker: Principal = { id: 'implementer', role: 'worker' };
 let store: Store, engine: Engine;
 let serial = 0;
 
-before(async () => {
-  store = await withDatabase('ledger-compaction'); await store.init();
-  engine = new Engine(store, 120, 'owner/project');
-});
-after(async () => { if (store) await store.close(); });
+useTestStore('ledger-compaction', {}, ctx => { ({ store, engine } = ctx); });
 
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));

@@ -1,5 +1,4 @@
 import { pendingHeadless } from './helpers/pending-review.js';
-import { after, before } from 'node:test';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -8,10 +7,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostname } from 'node:os';
-import { withDatabase } from './helpers/postgres.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Store } from '../src/store.js';
 import type { Principal, Work } from '../src/model.js';
 import { reviewBindingFile, type ReviewPostBinding } from '../src/review-post.js';
 import { launchReview, readReviewLedger, saveReviewerProfile } from '../src/reviewer.js';
@@ -21,7 +18,6 @@ import { startedAtOnce } from './helpers/launch-shell.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { registryFixture } from './helpers/registry-fixture.js';
-import { listen } from './helpers/http-server.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { apiOk } from './helpers/api.js';
 
@@ -36,12 +32,8 @@ const worker: Principal = { id: 'graphyard-claude-1', role: 'worker' };
 const credentials = [coordinator, worker].map(principal => ({ ...principal, token: `${principal.id}-token-${'x'.repeat(32)}` }));
 // The CLI release lives in this checkout; the served repository is a separate fixture repository.
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
-before(async () => {
-  store = await withDatabase('codex-reviewer-git-write'); await store.init();
-  ({ url, close } = await listen(server(new Engine(store, 120, repository), credentials)));
-});
-after(async () => { await close?.(); if (store) await store.close(); });
+let store: Store, url: string;
+useTestStore('codex-reviewer-git-write', { repository, credentials }, ctx => { ({ store, url } = ctx); });
 
 // The served checkout is the repository itself, or a linked worktree of it whose .git is a pointer file.
 for (const layout of ['repository', 'linked-worktree'] as const)

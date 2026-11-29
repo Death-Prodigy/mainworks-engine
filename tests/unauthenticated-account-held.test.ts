@@ -1,4 +1,4 @@
-import { after, before } from 'node:test';
+import { after } from 'node:test';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -6,20 +6,17 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
-import { Engine } from '../src/engine.js';
 import { spawnHeadless } from '../src/headless-session.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import type { Principal, Work } from '../src/model.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { launchReview, readReviewLedger, saveReviewerProfile } from '../src/reviewer.js';
 import { liveRun } from '../src/runner/registry.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
-import { listen } from './helpers/http-server.js';
+import type { Store } from '../src/store.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3218: an account whose agent reports it is not logged in is held, and the launch moves to
@@ -31,14 +28,12 @@ const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
 const reviewer = 'review-claude-1', message = 'Not logged in · Please run /login';
 const now = () => new Date().toISOString();
-let store: Store, close: (() => Promise<void>) | undefined, registry: AgentRegistry, hostId: string;
+let store: Store, registry: AgentRegistry, hostId: string;
 let root: string, scratch: string, base: string, head: string, lapsed: string, working: string, previousPath: string | undefined;
 
-before(async () => {
-  store = await withDatabase('unauthenticated-account'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  engine.gitRunner = null;
-  const { url, close: stop } = await listen(server(engine, [{ ...coordinator, token: coordinatorToken }])); close = stop;
+useTestStore('unauthenticated-account', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
+  ({ store } = ctx); const { url } = ctx;
+  ctx.engine.gitRunner = null;
   root = await temporaryDirectory('unauthenticated-root'); scratch = await temporaryDirectory('unauthenticated-scratch');
   const { git } = await gitRepo({ root });
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
@@ -76,11 +71,7 @@ console.log('{"verdict": "APPROVE", "body": "Reviewed head ${head} against base 
     roles: [{ name: 'reviewer', accounts: ['lapsed-account', 'working-account'], concurrency: 4, policy: { args: ['--setting-sources', 'user'] } }], reason: 'two reviewer accounts, the first lapsed' }, randomUUID());
   await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: reviewer, kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
 });
-after(async () => {
-  process.env.PATH = previousPath;
-  await close?.();
-  if (store) await store.close();
-});
+after(() => { process.env.PATH = previousPath; });
 
 const insert = async (work: Work) => { await store.pool.query('INSERT INTO work_items(id, document) VALUES ($1,$2)', [work.id, JSON.stringify(work)]); return work; };
 function reviewItem(key: string): Work {

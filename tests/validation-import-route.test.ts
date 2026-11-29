@@ -1,13 +1,10 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Store } from '../src/store.js';
 import type { Principal } from '../src/model.js';
 import { releaseLedgerGit } from './helpers/release-ledger-git.js';
-import { listen } from './helpers/http-server.js';
 import { api } from './helpers/api.js';
 
 // GY-1860: a producer imports an external run through POST /api/validation/import. The plane binds
@@ -41,14 +38,11 @@ const tagObject = (index: number) => String(index + 1).repeat(40);
 /** The release ledger the import reads from the coordinator checkout: the `rc/` tag refs, and each annotated tag carrying its candidate record. `down` fails every read. */
 const github = releaseLedgerGit(() => candidates, tagObject);
 
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 
-before(async () => {
-  store = await withDatabase('validation-import-route'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = github.run;
-  ({ url, close } = await listen(server(engine, principals.map(p => ({ ...p, token: tokens.get(p.id)! })))));
+useTestStore('validation-import-route', { credentials: principals.map(p => ({ ...p, token: tokens.get(p.id)! })) }, ctx => {
+  ({ store, url } = ctx); ctx.engine.gitRunner = github.run;
 });
-after(async () => { await close?.(); if (store) await store.close(); });
 
 const call = (path: string, actor: Principal, data?: unknown, key?: string) => api(url, tokens.get(actor.id)!, path, { body: data, key });
 const imported = async (data: unknown, actor = producer) => { const result = await call('validation/import', actor, data); assert.equal(result.status, 200, JSON.stringify(result.body)); return result.body; };

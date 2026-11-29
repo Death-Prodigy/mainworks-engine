@@ -1,10 +1,10 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { withDatabase } from './helpers/postgres.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
 import { defaultRepositoryPolicy } from '../src/model/repository-policy.js';
 import { setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
@@ -36,16 +36,14 @@ const refusalOf = async (input: Record<string, unknown>) => {
   return JSON.parse(refusal).map((issue: { message: string }) => issue.message).join('\n');
 };
 
-before(async () => {
-  store = await withDatabase('user-facing-e2e-proof'); await store.init();
-  engine = new Engine(store, 120, 'owner/project');
+useTestStore('user-facing-e2e-proof', {}, async ctx => {
+  ({ store, engine } = ctx);
   engine.operatorAuthorizer = async (_db, _now, actor) => actor;
   setRepositoryPolicy(servePolicy);
   // GY-1708: create resolves each e2e: proof's scenario, so this fixture registers the one it names.
   await defineScenario(store, operator, { id: 'home-shows-change', title: 'The home page shows the change', purpose: 'The home page shows the change',
     steps: ['open /'], expected: ['the change is shown'], environment: 'any', runner: 'graphyard-e2e', testPath: 'e2e/cases/home-shows-change.json' }, id());
 });
-after(async () => { if (store) await store.close(); });
 
 test('unit:every-item-owes-e2e-proof — the shipped E2E cases exercise filing against the served API', async () => {
   const token = 'e2e-filing-test-'.padEnd(40, 'x');

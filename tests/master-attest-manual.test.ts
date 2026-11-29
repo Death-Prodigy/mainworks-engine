@@ -1,11 +1,11 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { Store } from '../src/store.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import { runAutonomyCommand } from '../src/master/autonomy.js';
 import { type MasterConfig } from '../src/master/profiles.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
@@ -43,7 +43,7 @@ async function commit(cwd: string, path: string, text: string, message: string) 
   return git(cwd, 'rev-parse', 'HEAD');
 }
 
-before(async () => {
+useTestStore('master-attest-manual', { repository }, async ctx => {
   fixtureRoot = await realpath(await temporaryDirectory('master-attest-manual'));
   checkout = join(fixtureRoot, 'checkout');
   // src/store/ is sensitive under the repository's own policy, so this change's acceptance gate
@@ -53,12 +53,10 @@ before(async () => {
   git(checkout, 'worktree', 'add', '-q', '-b', 'graphyard/gy-1-1', worktree);
   head = await commit(worktree, 'src/store/attested.ts', 'export const attested = 2;\n', 'the change');
 
-  store = await withDatabase('master-attest-manual'); await store.init();
-  engine = new Engine(store, 120, repository);
+  ({ store, engine } = ctx);
   engine.operatorAuthorizer = async (_db, _now, actor) => actor;
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
 });
-after(async () => { if (store) await store.close(); });
 
 /** A sensitive head the implementer submitted: claimed, workspace registered, head observed by the control plane. */
 const submitted = () => lifecycle(engine, admin, { type: 'bug', title: 'Attested by the master', criteria: [{ id: 'AC-1', text: 'The onboarding files land where the guide says', proofs: [PROOF, 'e2e:fixture'] }] }, { claim: worker, pull: true, workspace: { host: 'test', path: '/tmp/master-attest-manual', branch: 'graphyard/gy-1-1' }, submit: { head } });

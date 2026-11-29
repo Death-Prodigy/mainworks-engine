@@ -1,21 +1,19 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { runAutonomyCommand, type AutonomyDependencies } from '../src/master/autonomy.js';
 import { unblockAttempts } from '../src/master/unblock.js';
-import { Store } from '../src/store.js';
+import type { Store } from '../src/store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 // Every filed fixture owes an E2E proof and the serve declaration its trial needs.
@@ -35,7 +33,7 @@ const credentials = roster.map(principal => ({ ...principal, token: `unblock-${p
 const token = (principal: Principal) => credentials.find(credential => credential.id === principal.id)!.token;
 const master = { id: 'master-operator', token: `master-operator-${'m'.repeat(32)}`, capabilities: [] };
 const root = fileURLToPath(new URL('..', import.meta.url));
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, engine: Engine, url: string;
 let masterRoot: string, credentialDirectory: string, config: MasterConfig;
 
 const call = (credential: string, path: string, body?: unknown) => apiOk(url, credential, path, { body });
@@ -66,10 +64,8 @@ function racing(race: (read: number) => Promise<void>) {
   return { dependencies, reads: () => reads };
 }
 
-before(async () => {
-  store = await withDatabase('unblock-stale-revision'); await store.init();
-  engine = new Engine(store, 120, repository);
-  ({ url, close } = await listen(server(engine, credentials)));
+useTestStore('unblock-stale-revision', { repository, credentials }, async ctx => {
+  ({ store, engine, url } = ctx);
   await call(token(operator), 'operator-agents', { id: master.id, displayName: master.id, capabilities: master.capabilities, scope: { repositories: [repository], workItems: ['*'] }, token: master.token, reason: 'Onboarding provisions agent identities' });
   masterRoot = await temporaryDirectory('unblock-root');
   execFileSync('git', ['init', '-q', masterRoot]);
@@ -80,7 +76,6 @@ before(async () => {
   config = masterConfigSchema.parse({ version: 1, url, credentialFile: join(credentialDirectory, 'master.token'), cliPath: join(root, 'bin/graphyard.mjs'), repository, baseBranch: 'main', githubAppId: 1234, hostId: 'unblock-host', masterAgentName: 'graphyard-master-unblock',
     operatorAgent: { id: master.id, credentialFile: join(credentialDirectory, 'master-operator.token') } });
 });
-after(async () => { await close?.(); await store?.close();  });
 
 test('unit:unblock-retries-stale-revision a heartbeat between the read and the write is retried on the reloaded revision and the blocker clears', async () => {
   const work = await blocked('heartbeat-race', undefined, true);

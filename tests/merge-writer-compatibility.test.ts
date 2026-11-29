@@ -1,17 +1,14 @@
-import { listen } from './helpers/http-server.js';
-import { after, before } from 'node:test';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DeliveryDefaults } from '../web/components/delivery-slices.js';
 import { Store, save } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server as controlPlane } from '../src/server.js';
+import type { Engine } from '../src/engine.js';
 import { evaluate } from '../src/model-boundary/gates.js';
 import { type Principal, type Work } from '../src/model.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
@@ -80,7 +77,7 @@ const token = (principal: Principal) => credentials.find(credential => credentia
 /** A port the deleted GitHub client or shadow gate would have been: any touch fails the case. */
 const trap = (what: string) => new Proxy({}, { get: (_, name) => { if (name === 'then') return undefined; throw new Error(`the loop touched ${what} (${String(name)})`); } });
 
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, engine: Engine, url: string;
 let fixture: string, origin: string, checkout: string, managed: string, deployKey: string, baseTip: string, head: string, workerPushes: string;
 const branch = 'graphyard/gy-1-1';
 
@@ -92,7 +89,7 @@ async function commit(cwd: string, path: string, text: string, message: string) 
 
 const request = (principal: Principal, path: string, body?: unknown, key?: string) => api(url, token(principal), path, { body, key });
 
-before(async () => {
+useTestStore('merge-writer-compatibility', { repository, credentials }, async ctx => {
   // The origin holds only the base branch; the worker's head sits in the shared object store alone.
   fixture = await realpath(await temporaryDirectory('github-client-removed-repo'));
   managed = join(fixture, 'managed'); deployKey = join(fixture, 'deploy-key');
@@ -112,15 +109,8 @@ before(async () => {
   git(checkout, 'worktree', 'add', '-q', '-b', branch, tree, baseTip);
   head = await commit(tree, 'src/a.ts', 'export const a = 2;\n', 'change');
 
-  store = await withDatabase('merge-writer-compatibility'); await store.init();
-  engine = new Engine(store, 120, repository);
+  ({ store, engine, url } = ctx);
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
-  const http = controlPlane(engine, credentials);
-  ({ url, close } = await listen(http));
-});
-after(async () => {
-  await close?.();
-  if (store) await store.close();
 });
 
 const config = () => masterConfigSchema.parse({ version: 1, url, credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard', repository, baseBranch: 'main', githubAppId: 1234,

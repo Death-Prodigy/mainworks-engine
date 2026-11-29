@@ -1,15 +1,14 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, readlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
-import { Engine } from '../src/engine.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import type { Principal, Work } from '../src/model.js';
 import { runtimeKinds } from '../src/master/runtimes.js';
@@ -21,9 +20,7 @@ import { headlessInventory } from '../src/session-inventory.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { dispatchEffects } from '../src/dispatch/effects.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
-import { listen } from './helpers/http-server.js';
+import type { Store } from '../src/store.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { apiOk } from './helpers/api.js';
 
@@ -31,15 +28,13 @@ const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
 const reviewer = 'independent-reviewer';
 const now = () => new Date().toISOString();
-let store: Store, close: (() => Promise<void>) | undefined, registry: AgentRegistry;
+let store: Store, registry: AgentRegistry;
 let root: string, scratch: string, bin: string, base: string, head: string, url: string, hostId: string;
 const homes = new Map<string, string>();
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 
-before(async () => {
-  store = await withDatabase('headless-reviewers'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ ...coordinator, token: coordinatorToken }])));
+useTestStore('headless-reviewers', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
+  ({ store, url } = ctx); ctx.engine.gitRunner = null;
   // Visible under confinement (which mounts its own temporary filesystem).
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
   scratch = await temporaryDirectory('headless-reviewers', join(process.cwd(), '.graphyard'));
@@ -56,7 +51,6 @@ before(async () => {
   registry = new AgentRegistry(store);
   await saveReviewerProfile(root, { name: 'reviewer', agentName: reviewer, kind: 'claude', agentArgs: [] });
 });
-after(async () => { await close?.(); if (store) await store.close(); });
 
 const stored = async (id: string) => (await store.pool.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document as Work;
 const insert = async (work: Work) => { await store.pool.query('INSERT INTO work_items(id, document) VALUES ($1,$2)', [work.id, JSON.stringify(work)]); return work; };

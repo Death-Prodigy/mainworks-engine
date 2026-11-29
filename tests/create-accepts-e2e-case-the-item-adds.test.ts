@@ -1,16 +1,16 @@
 import { freePort } from '../src/cli/test-isolation.js';
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import { runMergeTrial, trialFailureReason } from '../src/merge-writer/executor.js';
 import { trialMerge } from '../src/merge-writer/trial.js';
 import { defaultChildRun } from '../src/child-runner.js';
@@ -55,11 +55,9 @@ const trial = (mergeSha: string, changed: string[]) => runMergeTrial({
   timeoutMs: 120_000, key: 'GY-2973', environment: { PATH: process.env.PATH!, HOME: process.env.HOME! }, retries: 0,
 });
 
-before(async () => {
+useTestStore('create-accepts-e2e-case-the-item-adds', {}, async ctx => {
   setRepositoryPolicy(servePolicy);
-
-  store = await withDatabase('create-accepts-e2e-case-the-item-adds'); await store.init();
-  engine = new Engine(store, 120, 'owner/project');
+  ({ store, engine } = ctx);
 
   // The fixture repository, whose head an e2e.serve declaration serves for the trial.
   fixtureRoot = await temporaryDirectory('create-added-case-fixture', tmpdir());
@@ -74,9 +72,8 @@ before(async () => {
   engine.gitRunner = gitRunnerFor(root);
   engine.baseBranch = 'main';
 });
-after(async () => {
+after(() => {
   setRepositoryPolicy(defaultRepositoryPolicy);
-  if (store) await store.close();
 });
 
 test('unit:create-accepts-e2e-case-the-item-adds — create accepts an unregistered e2e: proof, the trial refuses a head without the case, and a head that adds it runs it', async () => {

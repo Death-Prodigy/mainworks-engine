@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
@@ -7,10 +7,8 @@ import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { withDatabase } from './helpers/postgres.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Store } from '../src/store.js';
 import { connectDefaultRoles, connectProvider, connectProviders, parseLoginOutput, redactKey, relaySubscriptionLogin } from '../src/fleet.js';
 import { checkAgentEnvironment } from '../src/master/environments.js';
 import { hostKeyPair, processConnectAccounts, unsealToHost, writeProviderAuthFile } from '../src/master/connect-accounts.js';
@@ -18,7 +16,6 @@ import { type FleetView } from '../src/model/registry.js';
 import type { Principal } from '../src/model.js';
 import { sealForHost } from '../web/seal.js';
 import { ConnectCard, default as FleetPage, type ConnectView } from '../web/pages/fleet.js';
-import { listen } from './helpers/http-server.js';
 import { api, apiOk } from './helpers/api.js';
 
 const operator: Principal = { id: 'operator', role: 'admin' };
@@ -29,18 +26,14 @@ const HOST = 'connect-host-1';
 /** A throwaway key made per run, so no key-shaped literal sits in the repository's history. */
 const KEY = `fixture-${randomUUID()}`;
 
-let store: Store, engine: Engine;
-let close: (() => Promise<void>) | undefined, url: string, scratch: string, bin: string;
+let store: Store, url: string, scratch: string, bin: string;
 let originalPath = '';
 
-before(async () => {
+useTestStore('connect-account', { credentials: principals.map(p => ({ ...p, token: tokens.get(p.id)! })) }, async ctx => {
   scratch = await temporaryDirectory('connect');
   bin = join(scratch, 'bin');
   await mkdir(bin, { recursive: true });
-
-  store = await withDatabase('connect-account'); await store.init();
-  engine = new Engine(store, 120, 'owner/project');
-  ({ url, close } = await listen(server(engine, principals.map(p => ({ ...p, token: tokens.get(p.id)! })))));
+  ({ store, url } = ctx);
   // The provider CLIs this host pretends to have: `login` prints a URL and code, then blocks — as
   // a real device login does — until the operator signs in (the test drops `signed-in` into the
   // login home), and only then writes the login file; anything else is the smoke prompt answering
@@ -90,7 +83,7 @@ before(async () => {
   await runWorker();
 });
 
-after(async () => { process.env.PATH = originalPath; await close?.(); if (store) await store.close(); });
+after(() => { process.env.PATH = originalPath; });
 
 const call = (path: string, actor: Principal, data?: unknown) => api(url, tokens.get(actor.id)!, path, { body: data });
 const ok = (path: string, actor: Principal, data?: unknown) => apiOk(url, tokens.get(actor.id)!, path, { body: data });
