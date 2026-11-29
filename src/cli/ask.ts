@@ -30,7 +30,7 @@ const readOnlyArgs: Record<string, string[]> = {
   claude: ['-p', '--output-format', 'text', '--allowedTools', claudeReadTools.join(','), '--disallowedTools', claudeDisallowedTools.join(',')],
   codex: ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'],
   opencode: ['run', '--agent', 'plan'],
-  cursor: ['-p', '--output-format', 'text', '--mode', 'ask'],
+  cursor: ['-p', '--output-format', 'text', '--mode', 'ask', '--trust'],
 };
 /** Runtimes whose one-shot form reads no stdin: the request is their last argument. */
 const promptOnArgv = new Set(['cursor']);
