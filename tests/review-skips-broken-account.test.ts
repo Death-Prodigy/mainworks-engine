@@ -10,6 +10,7 @@ import { useTestStore } from './helpers/test-store.js';
 import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { spawnHeadless } from '../src/headless-session.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
@@ -91,12 +92,10 @@ const run = (command: string, args: string[], options?: { cwd?: string }) => {
 const answered = async () => (await readFile(join(scratch, 'answered'), 'utf8').catch(() => '')).split('\n').filter(Boolean);
 const account = async (name: string) => (await registry.snapshot(hostId)).accounts.find(entry => entry.name === name)!;
 const reviewed = async (id: string) => {
-  for (let tries = 0; tries < 400; tries++) {
+  return until(async () => {
     const record = (await readReviewLedger(root)).reviews.find(entry => entry.id === id);
-    if (record && !liveRun(record.agentName) && (record.verdict || record.state !== 'pending')) return record;
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
-  return assert.fail('timed out waiting for the review run to end');
+    return record && !liveRun(record.agentName) && (record.verdict || record.state !== 'pending') ? record : null;
+  }, 'the review run ends', 20_000, 50);
 };
 
 const museRuns = async () => (await readFile(join(scratch, 'muse-runs'), 'utf8').catch(() => '')).split('\n').filter(Boolean).length;

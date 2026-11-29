@@ -1,5 +1,6 @@
 import { after, before, test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
+import { until } from './helpers/until.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -113,7 +114,7 @@ test(`${proof} — shards split across both hosts; the verdict and the oracle-ch
 test(`${proof} — killing the second host's SSH mid-shard re-queues that shard on this machine with no fault`, { timeout: 600_000 }, async () => {
   await writeFile(slow, '');
   const waiting = (async () => {
-    while (!(await readFile(slow, 'utf8').catch(() => '')).includes('started')) await new Promise(resolve => setTimeout(resolve, 100));
+    await until(async () => (await readFile(slow, 'utf8').catch(() => '')).includes('started'), 'slow shard starts on second host', 60_000, 100);
     second.kill();
   })();
   try {

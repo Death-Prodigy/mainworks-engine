@@ -11,6 +11,7 @@ import type { MasterConfig } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { listen } from './helpers/http-server.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 
 // GY-2976, GY-3201: a managed repository whose graphyard.json declares a node application has its
 // main installed at the root, built in the application's directory and started there on a loopback
@@ -19,19 +20,11 @@ import { git, gitRepo } from './helpers/git-repo.js';
 
 /** Waits until the URL answers, so a just-restarted serve process is judged by its answer, not its spawn. */
 const untilAnswers = async (url: string) => {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (await fetch(url, { signal: AbortSignal.timeout(5_000) }).then(response => { void response.body?.cancel().catch(() => {}); return response.ok; }, () => false)) return;
-    await new Promise(accept => setTimeout(accept, 100));
-  }
-  throw new Error(`${url} never answered`);
+  await until(() => fetch(url, { signal: AbortSignal.timeout(5_000) }).then(response => { void response.body?.cancel().catch(() => {}); return response.ok; }, () => false), `${url} answers`, 10_000, 100);
 };
 /** Waits until the URL stops answering, so a killed serve is judged gone by its port, not its pid. */
 const untilSilent = async (url: string) => {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (!(await fetch(url, { signal: AbortSignal.timeout(5_000) }).then(response => { void response.body?.cancel().catch(() => {}); return true; }, () => false))) return;
-    await new Promise(accept => setTimeout(accept, 100));
-  }
-  throw new Error(`${url} never went silent`);
+  await until(() => fetch(url, { signal: AbortSignal.timeout(5_000) }).then(response => { void response.body?.cancel().catch(() => {}); return false; }, () => true), `${url} goes silent`, 10_000, 100);
 };
 const stopServing = (root: string) => {
   const record = readServeRecord(serveRecordPath(root));

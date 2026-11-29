@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { useTestStore } from './helpers/test-store.js';
+import { until } from './helpers/until.js';
 import type { Store } from '../src/store.js';
 import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
@@ -160,8 +160,7 @@ test('soak:control-plane-observation — the App-less observation job, run acros
   const workers = observationWorkers(engine, 2, () => stop, 20);
   const everyId = [...ids, pending.w.id];
   const settled = async (what: string) => {
-    for (let waited = 0; waited < 500; waited++) { if ((await jobs()).every(row => row.later && !row.held)) return; await sleep(10); }
-    assert.fail(`${what}: the workers did not take and finish every due job: ${JSON.stringify(await jobs())}`);
+    await until(async () => (await jobs()).every(row => row.later && !row.held), `${what}: workers take and finish every due job`, 5_000, 10);
   };
   try {
     for (let round = 0; round < 5; round++) {

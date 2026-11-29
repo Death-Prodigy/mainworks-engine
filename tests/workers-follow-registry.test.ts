@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { workersCommand } from '../src/cli/master-registry.js';
@@ -116,10 +117,7 @@ const workerRuns = () => liveRuns().filter(entry => entry.role === 'worker');
 const starts = async () => (await Promise.all(accounts.map(account => readFile(join(homes.get(account)!, 'starts'), 'utf8').catch(() => '')))).flatMap(text => text.split('\n').filter(Boolean));
 async function finish(from: number) {
   for (const home of homes.values()) await writeFile(join(home, 'release'), '');
-  for (let tries = 0; tries < 1200; tries++) {
-    if (!workerRuns().length && (await items(from)).every(item => !item.lease)) break;
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
+  await until(async () => !workerRuns().length && (await items(from)).every(item => !item.lease), 'worker runs exit and leases clear', 60_000, 50);
   for (const home of homes.values()) await rm(join(home, 'release'));
 }
 
@@ -134,7 +132,7 @@ test('e2e:workers-follow-registry — one worker profile and a worker role of 3 
   const leased = await items(9700);
   const owners = leased.map(item => item.lease?.owner).sort();
   assert.deepEqual(owners, ['worker-a', 'worker-a-2', 'worker-a-3', 'worker-a-4', 'worker-a-5', 'worker-a-6'], 'each session holds its item under its own worker identity');
-  for (let tries = 0; tries < 600 && (await starts()).length < 6; tries++) await new Promise(resolve => setTimeout(resolve, 50));
+  await until(async () => (await starts()).length >= 6, 'all six model sessions start', 30_000, 50);
   assert.deepEqual((await starts()).sort(), leased.map(item => item.key).sort(), 'six model sessions run at once, one per item');
   assert.equal((await loadMasterConfig(root)).workers.length, 6, 'the loop added the worker profiles');
   assert.equal((await registry.document(coordinator)).sessions.filter(session => session.role === 'worker' && !session.endedAt).length, 6);

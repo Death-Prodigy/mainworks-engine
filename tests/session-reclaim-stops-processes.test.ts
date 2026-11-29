@@ -4,14 +4,13 @@ import { spawn } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { removeSessionCheckout, sessionCheckout } from '../src/install/worktree-root.js';
 import { removeAttemptWorktree, worktreesDirectory } from '../src/master/worktrees.js';
 import { stopOrphansOfRemovedWorktrees, stopProcessesUnder } from '../src/session-processes.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 const running = (pid: number) => { try { return !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
-const eventually = async (check: () => boolean) => { for (let tries = 0; tries < 100 && !check(); tries++) await delay(50); return check(); };
 const noRun = async () => '';
 const started: number[] = [];
 const track = (pid: number) => { started.push(pid); return pid; };
@@ -28,7 +27,7 @@ function detached(cwd: string, script: string, ...args: string[]) {
 async function reparented(cwd: string, scratch: string) {
   const file = join(scratch, `pid-${started.length}`);
   detached(cwd, `sleep 300 </dev/null >/dev/null 2>&1 & echo $! > ${file}`);
-  assert.ok(await eventually(() => existsSync(file) && !!readFileSync(file, 'utf8').trim()));
+  await until(() => existsSync(file) && !!readFileSync(file, 'utf8').trim(), 'detached process writes its pid file', 5_000, 50);
   return track(Number(await readFile(file, 'utf8')));
 }
 
@@ -55,7 +54,7 @@ test('unit:tests/session-reclaim-stops-processes.test.ts — an attempt worktree
 
   const file = join(root, 'child');
   const sandbox = detached(sibling, `trap '' TERM; sleep 300 & echo $! > ${file}; wait`, 'bwrap');
-  assert.ok(await eventually(() => existsSync(file) && !!readFileSync(file, 'utf8').trim()));
+  await until(() => existsSync(file) && !!readFileSync(file, 'utf8').trim(), 'detached process writes its pid file', 5_000, 50);
   const child = track(Number(await readFile(file, 'utf8')));
   const stopped = await stopProcessesUnder(sibling, { graceMs: 200 });
   assert.equal(running(sandbox), false, 'SIGKILL follows the grace');
@@ -71,7 +70,7 @@ test('unit:tests/session-reclaim-stops-processes.test.ts — a sandbox named onl
   await writeFile(join(procRoot, String(pid), 'stat'), readFileSync(`/proc/${pid}/stat`, 'utf8'));
   await writeFile(join(procRoot, String(pid), 'mountinfo'), `36 35 8:2 / / rw - ext4 /dev/root rw\n99 36 8:2 /x ${worktree} rw - ext4 /dev/root rw\n`);
   assert.equal((await stopProcessesUnder(worktree, { procRoot, graceMs: 100 })).length, 1);
-  assert.ok(await eventually(() => !running(pid)));
+  await until(() => !running(pid), 'stopped process exits', 5_000, 50);
 });
 
 test('unit:tests/session-reclaim-stops-processes.test.ts — the sweep stops what names a removed worktree and keeps a live one, a terminal, a newcomer and a prompt', async () => {

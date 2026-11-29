@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 import { othersDeclaredFiles, slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { runTrial, trialAffordableFiles, trialShardBreadth } from '../src/merge-writer/trial.js';
 import { launchTrialRun, trialRunsDirectory, type TrialRunSpec } from '../src/merge-writer/trial-run.js';
@@ -53,7 +54,7 @@ async function otherRun(directory: string, files: number) {
     writeFileSync(${JSON.stringify(ready)}, 'ready');
     setInterval(() => {}, 1000);
   `], { stdio: 'ignore' });
-  for (let waited = 0; !existsSync(ready) && waited < 30_000; waited += 20) await new Promise(resolve => setTimeout(resolve, 20));
+  await until(() => existsSync(ready), 'the other run declares its files', 30_000, 20);
   assert.ok(existsSync(ready), 'the other run declared its files');
   return async () => { const closed = once(child, 'close'); child.kill('SIGKILL'); await closed; };
 }
@@ -84,7 +85,7 @@ test('unit:tests/trial-lanes-ignore-declared.test.ts — a trial\'s steps.jsonl 
     changedFiles: testFiles, proofs: [], e2eProofs: [], timeoutMs: 120_000, reproduce: false,
     cores: 8, root: fixture.root, base: fixture.base, hidden: [], startedAt: new Date().toISOString() };
   const handle = launchTrialRun({ runsRoot: trialRunsDirectory(fixture.root), spec, pollMs: 100 });
-  for (let waited = 0; !existsSync(join(handle.directory, 'spec.json')) && waited < 10_000; waited += 20) await new Promise(resolve => setTimeout(resolve, 20));
+  await until(() => existsSync(join(handle.directory, 'spec.json')), 'trial run writes spec.json', 10_000, 20);
   const verdict = await handle.trial();
   assert.deepEqual(verdict.tests, { passed: 9, failed: [], files: 9 }, verdict.logTail);
   const timings = (await readFile(join(handle.directory, 'steps.jsonl'), 'utf8')).split('\n').filter(Boolean)

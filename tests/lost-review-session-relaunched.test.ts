@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import type { Principal, Work } from '../src/model.js';
@@ -98,7 +99,7 @@ test('integration:lost-review-session-relaunched — a headless reviewer that ex
   const first = await runDispatchTick(config, cursor, effects);
   assert.deepEqual(first.launched.map(entry => entry.profile), ['first-reviewer'], JSON.stringify(first));
   const lost = (await readReviewLedger(root)).reviews[0];
-  for (let tries = 0; liveRun(lost.agentName) && tries < 400; tries++) await new Promise(resolve => setTimeout(resolve, 25));
+  await until(() => !liveRun(lost.agentName), 'the stand-in reviewer exits', 10_000, 25);
   assert.equal(liveRun(lost.agentName), null, 'the stand-in reviewer exited at once');
 
   // One cycle: the lost session is failed with its reason and the review relaunched on the other profile.
@@ -116,6 +117,6 @@ test('integration:lost-review-session-relaunched — a headless reviewer that ex
   assert.equal(working.state, 'pending');
   assert.ok(liveRun(working.agentName), 'the working reviewer still runs');
   await writeFile(join(home, 'release'), '');
-  for (let tries = 0; liveRun(working.agentName) && tries < 400; tries++) await new Promise(resolve => setTimeout(resolve, 25));
+  await until(() => !liveRun(working.agentName), 'the relaunched reviewer exits', 10_000, 25);
   assert.equal((await readFile(join(home, 'starts'), 'utf8')).length, headlessAttempts + 1, 'the lost session ran its attempts, the relaunch once');
 });

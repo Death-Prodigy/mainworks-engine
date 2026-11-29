@@ -12,6 +12,7 @@ import type { Cycle } from '../src/daemon/cycle.js';
 import type { DaemonState } from '../src/daemon/state.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { until } from './helpers/until.js';
 
 // GY-3182: with `parallel` slots, a head that becomes due while another head's trial runs starts
 // its own trial on the next cycle — it never waits for the running flight to settle — and no more
@@ -107,7 +108,6 @@ function loop(world: World, state: DaemonState, adopt: boolean, from: number) {
   const effects = { mergeWriter: world.reads(adopt), persist: async () => {}, rework: async () => {} };
   return async () => { clock += 60_000; await mergeWriterStep({ state, effects, now: () => clock, snapshot: { work: world.snapshot(), now: iso(clock) }, performed: [] } as unknown as Cycle); };
 }
-const waitFor = async (what: () => boolean, ms = 5_000) => { for (let waited = 0; !what() && waited < ms; waited += 5) await new Promise(resolve => setTimeout(resolve, 5)); };
 /**
  * Cycles until every head has landed, finishing each trial once it runs. GY-3615: a cycle is followed
  * until its flight has launched its trial or settled, never for a fixed time — a trial that started
@@ -117,7 +117,7 @@ async function land(world: World, state: DaemonState, cycle: () => Promise<void>
   const running = () => [...world.runs.values()].filter(run => !run.finished);
   for (let round = 0; round < 6 && world.snapshot().some(item => item.stage !== 'done'); round++) {
     await cycle();
-    await waitFor(() => running().length > 0 || !mergeWriterInFlight(state));
+    await until(() => running().length > 0 || !mergeWriterInFlight(state), 'trial launches or flight settles', 5_000, 5);
     for (const run of running()) world.finish(run.spec.key);
     await mergeWriterIdle(state);
   }
@@ -126,13 +126,13 @@ async function land(world: World, state: DaemonState, cycle: () => Promise<void>
 test('unit:tests/merge-writer-refills-slots.test.ts — with parallel 3 and one trial running, a head that becomes due starts its trial on the next cycle, the third fills the last slot, and a fourth waits for a slot: never more than 3 at once', { timeout: 60_000 }, async () => {
   const world = new World(1), state = emptyDaemonState(config), cycle = loop(world, state, false, start);
   await cycle();
-  await waitFor(() => world.launches.length === 1);
+  await until(() => world.launches.length === 1, 'first trial launches', 5_000, 5);
   assert.deepEqual(world.launches, ['GY-1'], 'the only due head starts its trial');
 
   // GY-2 is submitted while GY-1's trial runs: the next cycle starts its trial beside it.
   world.submitted = 2;
   await cycle();
-  await waitFor(() => world.launches.length === 2);
+  await until(() => world.launches.length === 2, 'second trial launches', 5_000, 5);
   assert.deepEqual(world.launches, ['GY-1', 'GY-2'], 'GY-2 started without waiting for GY-1 to settle');
   const positions = state.mergeWriter.inFlights ?? [];
   assert.deepEqual(positions.map(entry => entry.key), ['GY-1', 'GY-2'], 'master status shows both heads in flight');
@@ -141,7 +141,7 @@ test('unit:tests/merge-writer-refills-slots.test.ts — with parallel 3 and one 
   // Three more are submitted: one fills the last slot, the other two wait.
   world.submitted = 5;
   await cycle();
-  await waitFor(() => world.launches.length === 3);
+  await until(() => world.launches.length === 3, 'third trial fills last slot', 5_000, 5);
   await cycle();
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.deepEqual(world.launches, ['GY-1', 'GY-2', 'GY-3'], 'the third slot filled; nothing beyond it started');
@@ -149,10 +149,10 @@ test('unit:tests/merge-writer-refills-slots.test.ts — with parallel 3 and one 
 
   // GY-1 lands: the cycle that settles it starts nothing (the loop upgrades onto the merge), the next fills its slot.
   world.finish('GY-1');
-  await waitFor(() => world.snapshot()[0]!.stage === 'done');
+  await until(() => world.snapshot()[0]!.stage === 'done', 'GY-1 lands', 5_000, 5);
   await cycle();
   await cycle();
-  await waitFor(() => world.launches.length === 4);
+  await until(() => world.launches.length === 4, 'fourth trial takes freed slot', 5_000, 5);
   assert.deepEqual(world.launches, ['GY-1', 'GY-2', 'GY-3', 'GY-4'], 'the freed slot went to the next due head while GY-2 and GY-3 ran on');
   assert.deepEqual(state.mergeWriter.inFlights?.map(entry => entry.key), ['GY-2', 'GY-3', 'GY-4']);
   assert.equal(world.peak, 3, 'never more than 3 trials ran at once');
@@ -176,10 +176,10 @@ test('unit:merge-writer-refills-slots-pinned — a head whose trial starts 400 m
 test('unit:tests/merge-writer-refills-slots.test.ts — a loop restart while two independently started trials run adopts both runs', { timeout: 60_000 }, async () => {
   const world = new World(1), first = emptyDaemonState(config), stepOne = loop(world, first, false, start);
   await stepOne();
-  await waitFor(() => world.launches.length === 1);
+  await until(() => world.launches.length === 1, 'first trial launches before restart', 5_000, 5);
   world.submitted = 2;
   await stepOne();
-  await waitFor(() => world.launches.length === 2);
+  await until(() => world.launches.length === 2, 'second trial launches before restart', 5_000, 5);
   assert.ok(first.mergeWriter.inFlights?.length === 2 && first.mergeWriter.inFlights.every(entry => entry.run), 'both heads carry their run on the persisted state');
 
   // The loop restarts: its watchers die, the runs live on, and the next loop reads only the persisted state.

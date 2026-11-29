@@ -5,6 +5,7 @@ import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runTests } from './helpers/run-tests.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 // GY-3691: a test run removes the scratch root it created when it ends — pass, fail or SIGTERM —
 // unless GRAPHYARD_KEEP_SCRATCH asks to keep it. Leftover runs filled the host's disk.
@@ -35,7 +36,7 @@ async function run(outcome: 'pass' | 'fail' | 'hang', keep = false) {
   const environment: NodeJS.ProcessEnv = { ...process.env, GRAPHYARD_KEEP_SCRATCH: keep ? '1' : '' };
   const running = runTests({ cwd: project, args: ['tests/scratch.test.mjs'], stdio: 'pipe', environment, scratch });
   if (outcome === 'hang') {
-    while (!existsSync(join(project, 'written'))) await new Promise(done => setTimeout(done, 50));
+    await until(() => existsSync(join(project, 'written')), 'scratch test writes its marker', 10_000, 50);
     process.kill(process.pid, 'SIGTERM');
   }
   const { code, stdout, stderr } = await running;

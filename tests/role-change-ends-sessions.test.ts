@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { servedInstall } from './helpers/served-install.js';
 import { api } from './helpers/api.js';
+import { until } from './helpers/until.js';
 
 // GY-3880: a teammate's role changed by invite (or by the machine's roster, admit) takes effect at
 // once: every session they hold ends and their open Lead terminal closes; signing in again gives the new role.
@@ -38,7 +39,7 @@ test('integration:role-change-ends-sessions — downgrading a maintainer by invi
     await terminal.opened;
     await new Promise(resolve => setTimeout(resolve, 200));
     terminal.ws.send(JSON.stringify({ type: 'input', data: 'before\r' }));
-    for (let i = 0; i < 40 && !typedLines.length; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    await until(() => typedLines.length > 0, 'typed input reaches the pane', 2_000, 50);
     assert.deepEqual(typedLines.map(line => line.text), ['before\r'], 'a maintainer types');
     const downgrade = await invite('mo', 'viewer');
     assert.equal(downgrade.status, 200, JSON.stringify(downgrade.body));

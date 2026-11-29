@@ -10,6 +10,7 @@ import { cliChangesOf, installDatabaseUrl, liveEffects, renderPlan, runUpgrade, 
 import { localPaths } from '../src/install/local-runtime.js';
 import { Store } from '../src/store.js';
 import type { InstallRecord } from '../src/install/secrets.js';
+import { until } from './helpers/until.js';
 import { checkoutRelease } from '../src/release.js';
 import { startPostgres } from './helpers/postgres.js';
 import { git as gitIn, gitRepo } from './helpers/git-repo.js';
@@ -110,11 +111,9 @@ test('e2e:upgrade-finds-own-database — a clean install upgrades to a newer com
     server = spawn(process.execPath, ['--import', 'tsx', 'src/server.ts'], { cwd: cliRoot, stdio: 'ignore',
       env: { ...host, DATABASE_URL: databaseUrl, HOST: '127.0.0.1', PORT: String(port), GRAPHYARD_VERSION: `unreleased ${commit.slice(0, 12)}`, GRAPHYARD_BUILD_REVISION: commit,
         GRAPHYARD_PRINCIPALS: JSON.stringify([{ id: 'admin', role: 'admin', token: 'a'.repeat(32) }]) } });
-    for (let attempt = 0; attempt < 600; attempt++) {
-      try { const body = await (await fetch(`${url}/healthz`)).json() as { commit?: string }; if (body.commit === commit) return; } catch {}
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    throw new Error(`the server never answered /healthz at ${commit}`);
+    await until(async () => {
+      try { const body = await (await fetch(`${url}/healthz`)).json() as { commit?: string }; return body.commit === commit; } catch { return false; }
+    }, `the server answers /healthz at ${commit}`, 60_000, 100);
   };
   try {
     await withoutDatabaseUrl(async () => {

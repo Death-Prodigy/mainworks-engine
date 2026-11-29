@@ -16,6 +16,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { harness, type Harness } from './install-harness.js';
 import { gitDeployPorts } from './helpers/deploy-ports.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 
 // GY-3653: the deploy watch's restart of an existing install whose deploy key is already registered
 // never needs the GitHub CLI, so a missing or unauthenticated gh login never stops a verified commit
@@ -110,15 +111,13 @@ test('e2e:redeploy-without-gh — a newly verified commit reaches the control pl
         GRAPHYARD_PRINCIPALS: JSON.stringify([{ id: 'owner-project-operator', role: 'admin', sessionKind: 'human', token: adminToken }]),
       },
     });
-    for (let attempt = 0; attempt < 300; attempt++) {
+    await until(async () => {
       try {
         const response = await fetch(`${url}/healthz`);
         const body = await response.json() as { ok?: boolean; commit?: string };
-        if (response.ok && body.ok && body.commit === commit) return;
-      } catch {}
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    throw new Error(`control plane never answered /healthz at ${commit}`);
+        return response.ok && body.ok && body.commit === commit;
+      } catch { return false; }
+    }, `control plane answers /healthz at ${commit}`, 30_000, 100);
   };
 
   const initial = await harness({ provider: 'compose', serverUrl: url });

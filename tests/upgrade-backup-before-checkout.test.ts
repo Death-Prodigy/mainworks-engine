@@ -10,6 +10,7 @@ import pg from 'pg';
 import { writeBackupFile } from '../src/backup.js';
 import { freePort } from '../src/cli/test-isolation.js';
 import { liveEffects, runUpgrade, upgradeFailure, upgradePlan, type UpgradeInputs } from '../src/cli/upgrade.js';
+import { until } from './helpers/until.js';
 import type { InstallRecord } from '../src/install/secrets.js';
 import { checkoutRelease, schemaVersion } from '../src/release.js';
 import { Store, advisoryLocks } from '../src/store.js';
@@ -155,11 +156,9 @@ describe('upgrade-backup-before-checkout', { concurrency: 2 }, () => {
       server = spawn(process.execPath, serverArgs, { cwd: root, stdio: 'ignore',
         env: { ...host, DATABASE_URL: dbUrl, HOST: '127.0.0.1', PORT: String(port), GRAPHYARD_VERSION: `unreleased ${commit.slice(0, 12)}`, GRAPHYARD_BUILD_REVISION: commit,
           GRAPHYARD_PRINCIPALS: JSON.stringify([{ id: 'admin', role: 'admin', token: 'a'.repeat(32) }]) } });
-      for (let attempt = 0; attempt < 600; attempt++) {
-        try { const body = await (await fetch(`${url}/healthz`)).json() as { commit?: string }; if (body.commit === commit) return; } catch {}
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
-      throw new Error(`the server never answered /healthz at ${commit}`);
+      await until(async () => {
+        try { const body = await (await fetch(`${url}/healthz`)).json() as { commit?: string }; return body.commit === commit; } catch { return false; }
+      }, `the server answers /healthz at ${commit}`, 60_000, 100);
     };
     try {
       await serve(previous);

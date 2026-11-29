@@ -11,6 +11,7 @@ import { restartMasterLoop, type LockRefusal } from '../src/master/loop-restart.
 import { setupFromZeroChecks } from '../src/setup-from-zero.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 // GY-3337: the loop systemd unit always runs the current release, and master restart goes through
 // it. The unit's ExecStart names the install's one stable launcher (`<installDir>/bin/graphyard.mjs`,
@@ -105,7 +106,7 @@ test('unit:loop-unit-runs-current-release — the unit names the install\'s stab
   const detached = await restartMasterLoop(bare, { ...config, cliPath: detachedCli } as MasterConfig, null, { systemctl: none.systemctl, host: { home }, platform: 'linux' });
   assert.equal(detached.supervisor, null);
   assert.ok(detached.log, 'the detached restart logs beside the config');
-  for (let attempt = 0; attempt < 50 && !existsSync(detachedLaunched); attempt++) await new Promise(done => setTimeout(done, 100));
+  await until(() => existsSync(detachedLaunched), 'detached loop launches', 5_000, 100);
   assert.equal(await readFile(detachedLaunched, 'utf8'), 'master run');
 
   // A unit present whose ExecStart runs another install's CLI is stopped before the detached loop,
@@ -120,7 +121,7 @@ test('unit:loop-unit-runs-current-release — the unit names the install\'s stab
   assert.ok(foreign.given.some(args => args.join(' ') === `stop ${unit}`), 'the unit is stopped before the detached loop starts');
   assert.match(mismatched.mismatch ?? '', new RegExp(`^${unit} was not restarted: .*not this install's`));
   assert.match(mismatched.mismatch ?? '', /master init --token-stdin --replace-supervisor/);
-  for (let attempt = 0; attempt < 50 && !existsSync(launched); attempt++) await new Promise(done => setTimeout(done, 100));
+  await until(() => existsSync(launched), 'fallback detached loop launches', 5_000, 100);
   assert.equal(await readFile(launched, 'utf8'), 'master run', 'the fallback starts this install\'s loop detached');
 
   // Doctor names the unit and the fix when its ExecStart resolves to an old release or another

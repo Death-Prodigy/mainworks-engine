@@ -14,6 +14,7 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { DaemonState } from '../src/daemon/state.js';
+import { until } from './helpers/until.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -92,7 +93,6 @@ const config = (root: string) => masterConfigSchema.parse({ version: 1, url: 'ht
   repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
 const cycle = (world: World, state: DaemonState, root: string) => mergeWriterStep({ state, effects: { mergeWriter: world.reads(root), persist: async () => {}, rework: async () => {} },
   now: () => start, snapshot: { work: world.snapshot(), now: iso(start) }, performed: [] } as unknown as Cycle);
-const waitFor = async (what: () => boolean, ms = 10_000) => { for (let waited = 0; !what() && waited < ms; waited += 10) await new Promise(resolve => setTimeout(resolve, 10)); };
 
 test('e2e:trial-image-self-heal — with the trial image absent, two trials started together provision it once (pull, then build) and both run; a failing build gives neither head a verdict nor a rework and raises one attention line naming the image and the docker error', { timeout: 120_000 }, async () => {
   const stub = await dockerStub(), root = await temporaryDirectory('trial-image-root');
@@ -103,7 +103,7 @@ test('e2e:trial-image-self-heal — with the trial image absent, two trials star
     // The image is absent: both heads' trials wait on one provision, then both run.
     const world = new World(), state = emptyDaemonState(config(root));
     await cycle(world, state, root);
-    await waitFor(() => world.launches.length === 2);
+    await until(() => world.launches.length === 2, 'both trials launch after image provision', 10_000, 10);
     assert.deepEqual([...world.launches].sort(), ['GY-1', 'GY-2'], `both trials ran after the provision: ${stub.calls().join(' | ')}`);
     const calls = stub.calls();
     assert.equal(calls.filter(call => call.startsWith('image pull ')).length, 1, `one pull: ${calls.join(' | ')}`);

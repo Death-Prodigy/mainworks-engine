@@ -10,6 +10,7 @@ import { runRemoteSession } from '../src/remote-session.js';
 import { supervise } from '../src/session-watch.js';
 import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { dockerCreates, git, killTrees, shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 
 // GY-3405 AC-1: an agent session on an added host. The host runs the real graphyard-host-shim in its
@@ -77,21 +78,13 @@ function filesHolding(text: string, directory = join(hosts.root, 'hosts')): stri
 /** Wait until this machine's worktree holds `file` as the host's checkout has it, uncommitted: the session's state mirrored here while it runs. */
 async function mirrored(checkout: string, file: string) {
   const expected = readFileSync(join(checkout, file), 'utf8');
-  for (let tries = 0; tries < 300; tries++) {
-    if (existsSync(join(worktree, file)) && readFileSync(join(worktree, file), 'utf8') === expected) return git(worktree, 'status', '--porcelain', '--', file);
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  throw new Error(`${file} never reached this machine's worktree`);
+  await until(() => existsSync(join(worktree, file)) && readFileSync(join(worktree, file), 'utf8') === expected, `${file} reaches this machine's worktree`, 30_000, 100);
+  return git(worktree, 'status', '--porcelain', '--', file);
 }
 /** The checkout of the session running on the host now: the one whose runtime has started. */
 async function runningCheckout(said: () => string = () => '') {
   const runs = join(hosts.home('sessionhost'), '.graphyard', 'runs');
-  for (let tries = 0; tries < 600; tries++) {
-    const found = existsSync(runs) ? readdirSync(runs).map(name => join(runs, name, 'repo')).find(repo => existsSync(join(repo, '.waiting')) && !existsSync(join(repo, '.go'))) : undefined;
-    if (found) return found;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  throw new Error(`the session never started on the host: ${said()}`);
+  return until(() => existsSync(runs) ? readdirSync(runs).map(name => join(runs, name, 'repo')).find(repo => existsSync(join(repo, '.waiting')) && !existsSync(join(repo, '.go'))) : undefined, `the session starts on the host: ${said()}`, 60_000, 100);
 }
 
 test(`${proof} — a session on an added host uses its account, no login file is on the host's disk during or after it, and its work and complete come back here`, { timeout: 300_000 }, async () => {
@@ -146,7 +139,7 @@ test(`${proof} — a host that drops ends the session, and its supervisor releas
     assert.deepEqual(filesHolding(token), [], 'the dropped host holds no login');
     assert.match(git(worktree, 'status', '--porcelain'), /progress\.txt/, 'the session\'s uncommitted work is in this worktree, kept for the successor');
     const containers = () => Object.keys(JSON.parse(readFileSync(join(hosts.state('sessionhost'), 'state.json'), 'utf8')).containers).filter(name => name.startsWith('mainworks-session-'));
-    for (let tries = 0; tries < 100 && containers().length; tries++) await new Promise(resolve => setTimeout(resolve, 100));
+    await until(() => !containers().length, 'the session container is removed', 10_000, 100);
     assert.deepEqual(containers(), [], 'the session container is removed though its launch was killed');
   } finally { process.chdir(cwd); }
 });

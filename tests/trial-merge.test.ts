@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { defaultChildRun } from '../src/child-runner.js';
 import { credentialTrialVariable, groupTestFiles, mergeSubject, runnerDiagnosticTailLength, runTrial, trialAuthor, trialEnvironment, trialMerge, trialRef, lookupPoisoned, trialLookupEntries, trialCheckoutPrefix, trialCheckoutRoot, trialCheckoutRoots, trialExcludedRoots, reclaimTrialCheckouts, clearTrialCheckout, durableTemporaryRoot, trialTemporaryPrefix, trialTemporaryRoot, trialTemporaryRoots, trialTemporaryVariables, trialTestGroupSize, TrialCleanupError, TrialEnvironmentError, TrialRunnerError, TrialTimeoutError, withheldTrialVariables, type RunTrialInput } from '../src/merge-writer/trial.js';
 import { listTestFiles } from '../scripts/ci-tests.mjs';
+import { until } from './helpers/until.js';
 import { checkoutKinds, sessionCheckoutName } from '../src/install/worktree-root.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
@@ -787,7 +788,7 @@ nodeTest('unit:trial-checkout-reclaim-durable — a crashed checkout that left t
   const measured: boolean[] = [], poisonedAtFilling: boolean[] = [];
   const filling: FilesystemProbe = async path => { measured.push(existsSync(crashed)); poisonedAtFilling.push(lookupPoisoned(trials!)); return { probed: path, volatile: null, freeBytes: existsSync(crashed) ? 1e9 : 1e12 }; };
   const pending = trialCheckoutRoot([trials!], 2e9, filling, [], gate);
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await until(() => measured.length >= 1, 'first probe ran before reclaim', 20, 1);
   releaseReclaim();
   assert.equal(await pending, poisonedAtFilling.at(-1) ? null : trials, 'the root is chosen once the stale checkout went');
   assert.deepEqual(measured, [true, false], 'the first measure saw the stale checkout; the second, after the taking-back, did not');
