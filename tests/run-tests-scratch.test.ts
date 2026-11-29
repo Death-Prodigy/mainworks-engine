@@ -15,11 +15,12 @@ async function fixture(outcome: 'pass' | 'fail' | 'hang') {
   await mkdir(join(project, 'tests'));
   await writeFile(join(project, 'tests', 'scratch.test.mjs'), `
 import { test } from 'node:test';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 test('writes scratch', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'leftover-'));
+  const directory = join(tmpdir(), 'leftover');
+  mkdirSync(directory, { recursive: true });
   for (let at = 0; at < 5; at++) writeFileSync(join(directory, 'blob-' + at), Buffer.alloc(1024 * 1024, 1));
   writeFileSync(join(${JSON.stringify(project)}, 'written'), directory);
   if (${JSON.stringify(outcome)} === 'fail') throw new Error('the fixture fails');

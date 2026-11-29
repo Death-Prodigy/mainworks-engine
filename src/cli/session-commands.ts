@@ -157,9 +157,10 @@ const answerHumanCommand: CliCommand = {
   ],
   async run(context, work) {
     const args = [...context.args];
-    const flag = args.indexOf('--owner-said');
-    const ownerSaid = flag < 0 ? undefined : args.splice(flag, 2)[1];
-    if (flag >= 0 && (!ownerSaid?.trim() || ownerSaid.startsWith('--'))) throw new Error('--owner-said needs the owner\'s own words');
+    const flag = args.findIndex(arg => arg === '--owner-said' || arg.startsWith('--owner-said='));
+    const separate = flag >= 0 && args[flag] === '--owner-said';
+    const ownerSaid = flag < 0 ? undefined : separate ? args.splice(flag, 2)[1] : args.splice(flag, 1)[0]!.slice('--owner-said='.length);
+    if (flag >= 0 && (!ownerSaid?.trim() || (separate && ownerSaid.startsWith('--')))) throw new Error('--owner-said needs the owner\'s own words');
     const open = (work as Work).humanRequest;
     const proof = (work as Work).humanProofs?.find(entry => answerableHumanProof(work as Work, entry));
     const request = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(args[0] ?? '') ? args.shift()! : open?.id ?? proof?.id;

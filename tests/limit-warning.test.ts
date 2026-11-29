@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { emptyRegistry, fleetView, proposedRuntimes, type AgentRegistry } from '../src/model/registry.js';
 import { claudeAccount, codexAccount } from '../src/master/environment-quota.js';
@@ -18,7 +18,7 @@ const in5h = '2026-11-21T09:20:00.000Z', inWeek = '2026-11-22T05:00:00.000Z';
 
 /** Windows as each provider's own reader yields them, from that provider's response shape. */
 async function providerWindows() {
-  const home = mkdtempSync(join(tmpdir(), 'limit-warning-'));
+  const home = await temporaryDirectory('limit-warning');
   // Claude: the OAuth usage endpoint's five_hour and seven_day.
   mkdirSync(join(home, 'claude')); writeFileSync(join(home, 'claude', '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'token', expiresAt: now + hour } }));
   const fetch = (async () => new Response(JSON.stringify({ five_hour: { utilization: 82, resets_at: in5h }, seven_day: { utilization: 76, resets_at: inWeek } }))) as unknown as typeof globalThis.fetch;

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdir } from 'node:fs/promises';
-import { createServer, type Server } from 'node:net';
+import { createServer } from 'node:net';
 import { buildPlan, installRequestFromArgs, prepareInstall, type InstallSession } from '../src/install/index.js';
 import { freeLoopbackPort, loopbackPortFree, type LocalSupervisor } from '../src/install/local.js';
 import { installRecordSchema, writeInstallRecord } from '../src/install/secrets.js';
 import { installCommands } from '../src/cli/install.js';
 import { runUp, upRequestFromArgs, type UpDependencies } from '../src/up.js';
+import { listen } from './helpers/http-server.js';
 import { harness } from './install-harness.js';
 
 const foreground = (): LocalSupervisor => ({ systemd: null, reason: 'test host', systemctl: async () => { throw new Error('no systemd'); }, detach: async () => { throw new Error('a plan starts nothing'); }, kill: async () => {} });
@@ -21,8 +22,7 @@ test('unit:tests/up-free-port.test.ts — a local plan picks a free port when 43
   const fixture = await harness({ provider: 'local' });
   const deps = { ...fixture.deps, fetch: notServing, localSupervisor: foreground() };
   // Hold 4310 unless something on this host already does.
-  let held: Server | null = null;
-  if (await loopbackPortFree(4310)) { held = createServer(); await new Promise<void>(accept => held!.listen(4310, '127.0.0.1', () => accept())); }
+  const held = await loopbackPortFree(4310) ? await listen(createServer(), 4310) : null;
   try {
     const picked = await prepareInstall(fixture.root, { repository: 'owner/project', provider: 'local' }, deps, 'plan');
     const port = await plannedPort(picked);
@@ -65,7 +65,7 @@ test('unit:tests/up-free-port.test.ts — a local plan picks a free port when 43
     const rerun = await prepareInstall(fixture.root, { repository: 'owner/project', provider: 'local' }, deps, 'plan');
     assert.equal(await plannedPort(rerun), recorded, 'a rerun keeps the recorded port');
   } finally {
-    held?.close();
+    await held?.close();
     await fixture.cleanup();
   }
 });

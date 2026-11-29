@@ -107,3 +107,52 @@ test('unit:mainworks-settings-fallback-pinned — deployProject reads UAT_URL an
     assert.ok(seen.includes(`Bearer ${token('g')}`), 'GRAPHYARD_UAT_TOKEN fallback reached UAT');
   } finally { await close(); }
 });
+
+test('unit:e2e-mainworks-settings-fallback-pinned — deployProject reads UAT_URL and UAT_TOKEN through setting() so MAINWORKS_* works and wins over GRAPHYARD_*', async () => {
+  const seen: string[] = [];
+  const { url, close } = await listen((request, response) => {
+    seen.push(String(request.headers.authorization));
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ ok: true }));
+  });
+  const sha = 'b'.repeat(40);
+  const setup = async (envContent: string) => {
+    const root = await temporaryDirectory('deploy-settings-root'), install = await temporaryDirectory('deploy-settings-install');
+    await writeFile(join(root, 'graphyard.json'), JSON.stringify({ delivery: { deploy: { adapter: 'command', uat: 'true', production: 'true' } } }));
+    await mkdir(join(root, 'e2e', 'cases'), { recursive: true });
+    await writeFile(join(root, 'e2e', 'cases', 'uat-smoke.json'), JSON.stringify({
+      id: 'uat-smoke', title: 'UAT smoke', description: 'Checks UAT health', tags: ['api'], target: 'uat', required: true,
+      steps: [{ kind: 'http', name: 'check uat', method: 'GET', path: '/healthz', status: 200 }],
+    }));
+    await writeFile(deployEnvFile(install), envContent);
+    await chmod(deployEnvFile(install), 0o600);
+    return { root, install };
+  };
+  try {
+    // Only MAINWORKS_* set: UAT case runs against MAINWORKS_UAT_URL with MAINWORKS_UAT_TOKEN and production deploys.
+    const byNew = await setup(`MAINWORKS_UAT_URL=${url}\nMAINWORKS_UAT_TOKEN=${token('m')}\n`);
+    const newAttempt = await deployProject(byNew.root, byNew.install, sha);
+    assert.equal(newAttempt.problem, null, `MAINWORKS_UAT_URL succeeds: ${newAttempt.problem}`);
+    assert.deepEqual(newAttempt.runs.map(run => [run.stage, run.exitCode]), [['uat', 0], ['production', 0]]);
+    assert.ok(seen.includes(`Bearer ${token('m')}`), 'MAINWORKS_UAT_TOKEN reached UAT');
+
+    // Only GRAPHYARD_* set: legacy fallback still works.
+    const byOld = await setup(`GRAPHYARD_UAT_URL=${url}\nGRAPHYARD_UAT_TOKEN=${token('g')}\n`);
+    const oldAttempt = await deployProject(byOld.root, byOld.install, sha);
+    assert.equal(oldAttempt.problem, null, `GRAPHYARD_UAT_URL fallback succeeds: ${oldAttempt.problem}`);
+    assert.deepEqual(oldAttempt.runs.map(run => [run.stage, run.exitCode]), [['uat', 0], ['production', 0]]);
+    assert.ok(seen.includes(`Bearer ${token('g')}`), 'GRAPHYARD_UAT_TOKEN reached UAT');
+
+    // Both set: MAINWORKS_* wins over GRAPHYARD_*.
+    const both = await setup(`MAINWORKS_UAT_URL=${url}\nGRAPHYARD_UAT_URL=http://127.0.0.1:9\nMAINWORKS_UAT_TOKEN=${token('b')}\nGRAPHYARD_UAT_TOKEN=${token('x')}\n`);
+    const bothAttempt = await deployProject(both.root, both.install, sha);
+    assert.equal(bothAttempt.problem, null, `MAINWORKS_UAT_URL wins when both are set: ${bothAttempt.problem}`);
+    assert.deepEqual(bothAttempt.runs.map(run => [run.stage, run.exitCode]), [['uat', 0], ['production', 0]]);
+    assert.ok(seen.includes(`Bearer ${token('b')}`) && !seen.includes(`Bearer ${token('x')}`), 'MAINWORKS_UAT_TOKEN won over GRAPHYARD_UAT_TOKEN');
+
+    // Neither set: the problem line names the preferred MAINWORKS_UAT_URL setting.
+    const missing = await setup('');
+    const missingAttempt = await deployProject(missing.root, missing.install, sha);
+    assert.match(missingAttempt.problem ?? '', /\bMAINWORKS_UAT_URL\b/, `missing URL names MAINWORKS_UAT_URL: ${missingAttempt.problem}`);
+  } finally { await close(); }
+});

@@ -9,6 +9,7 @@ import { bridgeTerminals } from '../../src/master/terminal-bridge.js';
 import type { SessionReader } from '../../src/master/terminal-session.js';
 import type { Principal } from '../../src/model.js';
 import { withDatabase } from './postgres.js';
+import { listen } from './http-server.js';
 
 /**
  * The real control plane e2e:master-page-terminal drives (GY-3211), forked with the stub herdr
@@ -53,17 +54,13 @@ const readSession: SessionReader | undefined = bridgeState ? async () => {
   return { account: master.account ?? null, runtime: master.runtime ?? null, pane: master.pane ?? null, state: master.pane ? (state.status ?? 'idle') : 'absent', since: master.startedAt ?? null };
 } : undefined;
 let bridgeStopping: AbortController | undefined;
-let listeningUrl = '';
+const { url: listeningUrl, close } = await listen(http, port ? Number(port) : 0);
 const startBridge = async () => {
   if (!readSession) return;
   bridgeStopping?.abort();
   bridgeStopping = new AbortController();
   await new Promise<void>(done => bridgeTerminals(listeningUrl, 'test-coordinator', bridgeStopping!.signal, done, readSession, undefined, 50));
 };
-http.listen(port ? Number(port) : 0, '127.0.0.1', () => {
-  listeningUrl = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
-  void startBridge().then(() => process.send!({ url: listeningUrl }));
-});
 const sockets = new Set<import('node:stream').Duplex>();
 http.on('upgrade', (req, socket) => { if (req.url?.startsWith('/api/terminal?')) { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); } });
 // A stop drops any live terminal socket too — an upgraded connection survives closeAllConnections, and a
@@ -78,5 +75,7 @@ process.on('message', (message: any) => {
   }
   bridgeStopping?.abort();
   for (const socket of sockets) socket.destroy();
-  http.close(() => { void store.close().finally(() => process.exit(0)); }); http.closeAllConnections();
+  void close().then(() => store.close()).finally(() => process.exit(0));
 });
+await startBridge();
+process.send!({ url: listeningUrl });

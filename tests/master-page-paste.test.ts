@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { terminalStream } from '../src/master/terminal-session.js';
+import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 test(`unit:test-browser-tests-master-page-paste-spec-ts-pinned — a read-only viewer's control request refused by the operator's stream
 falls back to watching, even when herdr exits before its refusal line is read, instead of refusing the viewer outright`, async () => {
-  const site = await mkdtemp(join(tmpdir(), 'gy-3453-'));
+  const site = await temporaryDirectory('gy-3453');
   const saved = { ...process.env };
   // A herdr whose `control` refusal reaches stdout only after the process has exited (a descendant still
   // holds the pipe), as a loaded host reorders it; `observe` shows the pane.
@@ -31,6 +31,5 @@ echo '${frame}'; exec cat >/dev/null
     assert.equal(frames.length, 1, 'the viewer watches the pane');
   } finally {
     stream.end(); process.env = saved;
-    await rm(site, { recursive: true, force: true });
   }
 });
