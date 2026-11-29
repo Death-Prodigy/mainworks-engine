@@ -435,6 +435,22 @@ export function killTrees(matches: (pid: number, cwd: string) => boolean) {
  * host's own folder and `hostBin` (its Docker) first on PATH (restrict,command=…, as `mainworks host prepare` writes it), and an `ssh` on `bin`
  * that reaches it as USER@127.0.0.1 with that key. `kill` drops the host mid-run.
  */
+/**
+ * GY-4205: an ssh ProxyCommand (with ProxyUseFdpass=yes) handing ssh a TCP connection that has already received
+ * the peer's RST, before ssh writes its banner. It opens its own loopback pair and resets the peer only after its
+ * connect() has returned: a peer resetting on its own schedule could land the RST before connect() returns, so
+ * connect() raised ECONNRESET and ssh saw "proxy dialer did not pass back a connection" instead of the reset.
+ */
+export const resetConnectionProxyCommand = () => `python3 -c ${JSON.stringify([
+  'import array, select, socket, struct',
+  'l = socket.socket(); l.bind(("127.0.0.1", 0)); l.listen(1)',
+  's = socket.create_connection(l.getsockname()); a, _ = l.accept()',
+  'a.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)); a.close()',
+  'p = select.poll(); p.register(s, select.POLLERR | select.POLLHUP); p.poll()',
+  'u = socket.fromfd(1, socket.AF_UNIX, socket.SOCK_STREAM)',
+  'u.sendmsg([b"\\x00"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [s.fileno()]))])',
+].join('; '))}`;
+
 export async function sshdHost(root: string, shim: string, home: string, hostBin: string, bin: string) {
   const dir = join(root, 'sshd'), port = await freePort();
   await mkdir(dir, { recursive: true }); await mkdir(home, { recursive: true });
