@@ -24,10 +24,10 @@ const keptDependencyImages = 3;
 
 /** The committed node_modules for `key`, or null when none is committed yet. Reuse marks it newest, so a later commit's eviction never removes an image a running trial links to (GY-4203). */
 export function warmDependencies(cacheRoot: string, key: string): string | null {
-  const modules = join(dependencyImagesDirectory(cacheRoot), key, 'node_modules');
+  const image = join(dependencyImagesDirectory(cacheRoot), key), modules = join(image, 'node_modules');
   if (!existsSync(modules)) return null;
   const now = new Date();
-  utimesSync(dirname(modules), now, now);
+  utimesSync(image, now, now);
   return modules;
 }
 
