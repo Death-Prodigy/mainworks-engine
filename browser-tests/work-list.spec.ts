@@ -38,8 +38,8 @@ function tasks(now: number, { request = true } = {}) {
 async function open(page: Page, width: number, options?: { request?: boolean }) {
   await page.setViewportSize({ width, height: 900 });
   const now = Date.now(), work = tasks(now, options);
-  // Install a second early so a loaded host cannot carry the running clock past `now` before it pauses.
-  await page.clock.install({ time: now - 1000 });
+  await page.clock.install({ time: now });
+  await page.clock.setFixedTime(now);
   await page.clock.pauseAt(now);
   const seen = { status: 0, snapshot: 0, board: 0 };
   let settleInitialPoll!: () => void;
