@@ -28,6 +28,7 @@ import { localUnit } from './local.js';
 import { provisionTrialImage, trialImagePlan, trialImageStartCommand } from './trial-image.js';
 import { commandFailure, shellQuote, type CommandResult, type RunOptions, type Transport } from './transport.js';
 import { persistLoopStateScope } from '../loop-state.js';
+import { deduplicateHostRecords, ownerMachineDirectory, parseHostRecords } from '../hosts.js';
 import { standardConfigPair, stateDirectory } from './layout.js';
 
 export interface MoveApi { read(path: string): Promise<any>; write(path: string, data: unknown): Promise<any> }
@@ -189,6 +190,26 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const targetDirectory = join(targetConfigHome, installId);
   const otherConfigHome = pair ? (targetConfigHome === pair.mainworks ? pair.legacy : pair.mainworks) : null;
   const otherDirectory = otherConfigHome ? join(otherConfigHome, installId) : null;
+  const sourceMachineDir = ownerMachineDirectory(dependencies.configHome);
+  const hasMachineDir = existsSync(sourceMachineDir);
+  let targetMachineDir = sourceMachineDir;
+  if (hasMachineDir && pair && (sourceMachineDir === join(pair.legacy, 'machine') || sourceMachineDir === join(pair.mainworks, 'machine'))) {
+    if (options.into) {
+      const legacyTargetMachine = join(resolve(options.into), pair.legacy, 'machine');
+      targetMachineDir = existsSync(join(legacyTargetMachine, 'hosts.json')) || existsSync(join(legacyTargetMachine, 'helper-signing-key'))
+        ? join(pair.legacy, 'machine')
+        : join(targetConfigHome, 'machine');
+    } else if (targetConfigHome === pair.mainworks) {
+      const legacyHosts = join(pair.legacy, 'machine', 'hosts.json');
+      const legacyKey = join(pair.legacy, 'machine', 'helper-signing-key');
+      const legacyMachineProbe = dependencies.transport
+        ? await dependencies.transport.exec('sh', ['-c', `test -f ${shellQuote(legacyHosts)} || test -f ${shellQuote(legacyKey)}`], { allowFailure: true })
+        : await capture('ssh', [to, `test -f ${shellQuote(legacyHosts)} || test -f ${shellQuote(legacyKey)}`]);
+      targetMachineDir = legacyMachineProbe.code === 0 ? join(pair.legacy, 'machine') : join(targetConfigHome, 'machine');
+    } else {
+      targetMachineDir = join(targetConfigHome, 'machine');
+    }
+  }
   const mapPath = (path: string) =>
     path === directory ? targetDirectory
       : path.startsWith(`${directory}/`) ? join(targetDirectory, relative(directory, path))
@@ -220,7 +241,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const unitDirectory = dependencies.unitDirectory ?? userUnitDirectory();
   const unitNames = [...(units ? [units.master, units.deploy] : []), ...(local ? [localUnit(installId, dirname(directory))] : [])];
   const unitFiles = unitNames.map(name => join(unitDirectory, name)).filter(file => existsSync(file));
-  const files = [...directories, ...unitFiles];
+  const files = [...directories, ...(hasMachineDir && !directories.includes(sourceMachineDir) ? [sourceMachineDir] : []), ...unitFiles];
   const credentials = [...credentialFiles(stored)].sort();
   const published = publishedSourceImages(root)?.trial ?? null;
   const trialImage = trialImagePlan({ sourceRoot: root }, published);
@@ -242,7 +263,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const stop = [...loopStop, ...planeStop];
   // GY-4043: the sandbox mask file (mode 000) is recreated on first launch, so it stays behind; every other file must be readable before anything changes.
   const stateName = basename(stateDirectory(root)), rootSkipped = [join(stateName, 'worktrees'), join(stateName, 'masked')], databaseFiles = [basename(postgres), basename(volumeArchive)];
-  const { unreadable, skipped: specials } = scanFiles([...directories, ...unitFiles, ...credentials], rootSkipped.map(entry => join(root, entry)));
+  const { unreadable, skipped: specials } = scanFiles([...directories, ...(hasMachineDir ? [sourceMachineDir] : []), ...unitFiles, ...credentials], rootSkipped.map(entry => join(root, entry)));
   const skipped = specials.length ? `Left behind ${specials.length} socket, FIFO or device file${specials.length === 1 ? '' : 's'}, which nothing can copy: ${specials.join(', ')}` : null;
   const start = [
     ...(options.into ? [trialImageStartCommand(root)] : []),
@@ -292,18 +313,63 @@ export async function moveInstall(root: string, options: { to: string; into?: st
       } finally { await rm(scratch, { recursive: true, force: true }); }
     }
   };
+  const readTargetText = async (destPath: string): Promise<string | null> => {
+    if (options.into) return readFile(destination(destPath), 'utf8').catch(() => null);
+    const result = dependencies.transport
+      ? await dependencies.transport.exec('cat', [destPath], { allowFailure: true })
+      : await capture('ssh', [to, `cat ${shellQuote(destPath)}`]);
+    return result.code === 0 ? result.stdout : null;
+  };
   // The loop stops first and the control plane last: the accounts are re-pointed through the
   // control plane once every file is on the target, and only then is the database stopped and copied.
   const stopped = new Set<string[][]>(), repointed: string[] = [];
   const stopNow = async (commands: string[][]) => { if (!commands.length) return; stopped.add(commands); await stopping(commands); };
   try {
     await stopNow(loopStop);
-    for (const path of directories) await copy(path, { dest: mapPath(path), contents: true, exclude: path === root ? rootSkipped : path === directory ? databaseFiles : [] });
+    for (const path of directories) {
+      const exclude = [
+        ...(path === root ? rootSkipped : path === directory ? databaseFiles : []),
+        ...(hasMachineDir && sourceMachineDir.startsWith(`${path}/`) ? [relative(path, sourceMachineDir)] : []),
+      ];
+      await copy(path, { dest: mapPath(path), contents: true, exclude });
+    }
     for (const file of unitFiles) {
       if (targetDirectory !== directory) await writeTargetText(file, (await readFile(file, 'utf8')).replaceAll(directory, targetDirectory), 0o644);
       else await copy(file);
     }
     for (const file of credentials) await copy(file, { dest: mapPath(file), mode: 0o600 });
+    if (hasMachineDir) {
+      // GY-4290: carry the owner machine directory (hosts.json, known_hosts, helper-signing-key, mode 0600),
+      // merging hosts.json and known_hosts into any existing target machine directory so target entries stay.
+      await copy(sourceMachineDir, { dest: targetMachineDir, contents: true, exclude: ['hosts.json', 'known_hosts', 'helper-signing-key'] });
+      const sourceKey = join(sourceMachineDir, 'helper-signing-key');
+      if (existsSync(sourceKey)) await copy(sourceKey, { dest: join(targetMachineDir, 'helper-signing-key'), mode: 0o600 });
+      const sourceHosts = join(sourceMachineDir, 'hosts.json');
+      if (existsSync(sourceHosts)) {
+        const mode = (await lstat(sourceHosts)).mode & 0o777;
+        const sourceText = await readFile(sourceHosts, 'utf8');
+        const targetHosts = join(targetMachineDir, 'hosts.json');
+        const existing = await readTargetText(targetHosts);
+        const content = existing !== null
+          ? `${JSON.stringify(deduplicateHostRecords([...parseHostRecords(existing), ...parseHostRecords(sourceText)]), null, 2)}\n`
+          : sourceText;
+        await writeTargetText(targetHosts, content, mode);
+      }
+      const sourceKnown = join(sourceMachineDir, 'known_hosts');
+      if (existsSync(sourceKnown)) {
+        const mode = (await lstat(sourceKnown)).mode & 0o777;
+        const sourceText = await readFile(sourceKnown, 'utf8');
+        const targetKnown = join(targetMachineDir, 'known_hosts');
+        const existing = await readTargetText(targetKnown);
+        const content = existing !== null
+          ? (() => {
+              const lines = [...new Set([...existing.split(/\r?\n/).filter(Boolean), ...sourceText.split(/\r?\n/).filter(Boolean)])];
+              return lines.length ? `${lines.join('\n')}\n` : '';
+            })()
+          : sourceText;
+        await writeTargetText(targetKnown, content, mode);
+      }
+    }
     // Leave a relative symlink under the alternate config folder name so paths under either name resolve.
     if (otherDirectory) {
       const linkTarget = join('..', basename(targetConfigHome), installId);
