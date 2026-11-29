@@ -25,6 +25,9 @@ export const warmUser = 'graphyard', warmPassword = 'testing-only';
 export const templateDatabase = 'graphyard_template';
 const prefix = 'mainworks-postgres-template-';
 const staleMs = 3_600_000;
+// GY-4175: throwaway clusters already disable fsync; also disable synchronous_commit and
+// full_page_writes so COMMIT never serializes on shared WALWriteLock / WAL flushes under load.
+const throwawayClusterConf = 'fsync = off\nsynchronous_commit = off\nfull_page_writes = off\n';
 
 function run(program: string, args: string[]) {
   return new Promise<void>((accept, reject) => {
@@ -46,13 +49,13 @@ export async function templateCluster(port: number, options: { code?: SchemaCode
   const code = options.code ?? currentSchemaCode(), root = options.root ?? tmpdir();
   const binaries = await postgresBinaries();
   const version = execFileSync(binaries.postgres, ['--version'], { encoding: 'utf8' }).trim();
-  const directory = join(root, `${prefix}${createHash('sha256').update(`${version}\n${code.generation}\n${schemaGenerationDigest(code)}`).digest('hex').slice(0, 16)}`);
+  const directory = join(root, `${prefix}${createHash('sha256').update(`${version}\n${code.generation}\n${schemaGenerationDigest(code)}\n${throwawayClusterConf}`).digest('hex').slice(0, 16)}`);
   if (existsSync(join(directory, 'PG_VERSION'))) return directory;
   const staging = `${directory}.${process.pid}-${randomBytes(4).toString('hex')}`, passwordFile = `${staging}.password`;
   try {
     await writeFile(passwordFile, `${warmPassword}\n`, { mode: 0o600 });
     await run(binaries.initdb, [`--pgdata=${staging}`, '--auth=password', `--username=${warmUser}`, `--pwfile=${passwordFile}`, '--lc-messages=C', '--no-sync']);
-    await appendFile(join(staging, 'postgresql.auto.conf'), 'fsync = off\n');
+    await appendFile(join(staging, 'postgresql.auto.conf'), throwawayClusterConf);
     const cluster = await startCluster({ data: staging } as LocalPaths, port, binaries);
     try {
       const connection = { host: '127.0.0.1', port, user: warmUser, password: warmPassword };
