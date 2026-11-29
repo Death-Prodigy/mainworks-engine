@@ -27,6 +27,7 @@ import { standingLimit } from '../master/profiles.js';
 import { attemptBoundSummary } from '../master/attempt-bound.js';
 import { mergeWriterSummary, trialImageKey, unconfirmedWriteAttention } from '../daemon/cycle-merge-writer.js';
 import { servingReport, controlPlaneRecordPath, controlPlaneSummary, controlPlaneUpdateAttention, readControlPlaneRecord } from '../deploy-watch.js';
+import { deployLines } from '../deploy-commands.js';
 import { codeSizeSummary, diagnosticsAttention, gateRecordPath, gateHoldAttention, gateSummary, readGateRecord } from '../batch-gate.js';
 import { thisWeekReport } from '../project-memory.js';
 import { trialTestGateStatus } from '../merge-writer/trial.js';
@@ -421,6 +422,8 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     slowestTrialFiles: (timings => timings.length ? { trials: timings.length, files: slowestTrialFiles(timings) } : null)(readTrialTimings(root)),
     // GY-3119: the batch gate on main — the verified commit that serves, the gate in flight with its current step, the last run's outcome with its reason or failing check (GY-3141), a held batch and the revert rate over the last 20 merges.
     batchGate: gateSummary(gateRecord),
+    // GY-4116: the deploy commands run for the latest verified commit: each run's commit, times, exit and masked output tail, or the line naming what to add.
+    deploys: gateRecord?.deploy ? { lines: deployLines(gateRecord.deploy), runs: gateRecord.deploy.runs } : null,
     // GY-3833: non-blank lines in src/ and tests/ at the latest verified commit, with the seven-day change.
     codeSize: codeSizeSummary(gateRecord),
     // GY-4070: the loop's GitHub API calls in the last hour by source, the limit remaining, and the slowdown of its observation polling at the share.

@@ -14,8 +14,12 @@ export const workCommands = defineCommands([
     unscoped: async ({ api, print }) => print(await api('status')),
     // The risk class of the merge delta reads beside the lane (GY-1521), computed here, never stored; the merge in flight names its step and elapsed time the same way (GY-2963).
     run: async ({ print }, work) => {
-      const [{ withRisk }, { withMergePipeline }] = await Promise.all([import('../model-boundary/risk-class.js'), import('../pipeline-speed.js')]);
-      return print(withRisk(withMergePipeline(work)));
+      const [{ withRisk }, { withMergePipeline }, { holdNotice }] = await Promise.all([
+        import('../model-boundary/risk-class.js'), import('../pipeline-speed.js'), import('../model/next-action.js'),
+      ]);
+      const notice = holdNotice(work);
+      const enriched = withRisk(withMergePipeline(work));
+      return print(notice ? { ...enriched, holdNotice: notice } : enriched);
     },
   },
   {
@@ -81,7 +85,7 @@ export const workCommands = defineCommands([
     name: 'caretaker',
     help: ['  caretaker report FILE|-       Save the caretaker run\'s report (at most 12 lines: checked:, fixed:, filed:, needs the owner:)',
       '  caretaker registry [account probe NAME | account quota NAME STATE --reason TEXT]  Read the fleet, probe an account, or correct its quota mark',
-      '  caretaker restart REASON | dispatch GY-N PROFILE  Ask the loop to restart, or to dispatch an item, when this run ends'],
+      '  caretaker restart REASON | dispatch GY-N PROFILE  Ask the loop to restart when this run ends, or dispatch an item immediately'],
     run: async ({ id, args, api, print }) => {
       if (id === 'report' && args[0]) {
         const text = args[0] === '-' ? readFileSync(0, 'utf8') : readFileSync(args[0], 'utf8');
@@ -109,6 +113,20 @@ export const workCommands = defineCommands([
         return print(await registryCommand({ hostId: setting('HOST_ID') ?? '' }, args, { read: path => api(path), write: (path, data) => api(path, data) }));
       }
       const reason = args.join(' ').trim(), [key, profile] = args;
+      if (id === 'dispatch' && key && profile && setting('CARETAKER_PROBE_URL')) {
+        const probeUrl = setting('CARETAKER_PROBE_URL')!;
+        const tokenFile = setting('TOKEN_FILE');
+        const token = tokenFile ? readFileSync(tokenFile, 'utf8').trim() : setting('TOKEN')?.trim();
+        if (!token) throw new Error('caretaker dispatch GY-N PROFILE needs GRAPHYARD_TOKEN_FILE');
+        const response = await fetch(`${probeUrl}/dispatch`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key, profile }),
+        });
+        const body = await response.json() as any;
+        if (!response.ok) throw new Error(body?.error ?? body?.refused ?? `dispatch refused (${response.status})`);
+        return print(body);
+      }
       if ((id === 'restart' && reason || id === 'dispatch' && key && profile) && setting('TOKEN_FILE')) {
         const { caretakerRequestsFile } = await import('../master/caretaker-prompt.js');
         const file = caretakerRequestsFile(setting('TOKEN_FILE')!);

@@ -1,4 +1,6 @@
 import { readFile } from 'node:fs/promises';
+import type { Work } from '../model.js';
+import { holdNotice } from '../model/next-action.js';
 import { defineCommands, workMutation } from './registry.js';
 
 /** Operator decisions about one work item: requirements, release, unblock and rework. */
@@ -29,7 +31,12 @@ export const policyCommands = defineCommands([
     name: 'unblock',
     scope: 'work',
     help: ['  unblock GY-N REASON           Clear a blocker with an audit reason (operator)'],
-    run: async (context, work) => context.print(await workMutation(context, work)('unblock', { expectedRevision: work.revision, reason: context.args.join(' ') })),
+    run: async (context, work) => {
+      const result = await workMutation(context, work)('unblock', { expectedRevision: work.revision, reason: context.args.join(' ') });
+      context.print(result);
+      const notice = holdNotice(result as Work);
+      if (notice) console.log(`Note: ${notice}`);
+    },
   },
   {
     name: 'rework',

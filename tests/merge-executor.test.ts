@@ -900,7 +900,7 @@ test('unit:hotfix-merges-first — a head titled "Hotfix: …" is merged before 
   assert.equal(nextToMerge([old, fix], {}, start)?.key, 'GY-2');
 });
 
-test('unit:oldest-item-first — among non-hotfix heads at the same effective priority, the head waiting longest since submission merges first regardless of item creation time (GY-4179)', () => {
+test('unit:oldest-item-first — among non-hotfix heads at the same effective priority, the head waiting longest since submission merges first, breaking equal waits by item creation time (GY-4186)', () => {
   const fresh = submitted(1, 50, ['src/app.ts'], { createdAt: iso(start - 60 * minute) }), redone = submitted(2, 1, ['src/app.ts'], { createdAt: iso(start - 300 * minute) });
   assert.deepEqual(mergeQueue([fresh, redone], {}, start).queue.map(entry => entry.key), ['GY-1', 'GY-2']);
   const fix = submitted(3, 1, ['src/app.ts'], { title: 'Hotfix: x', createdAt: iso(start - minute) });

@@ -218,6 +218,8 @@ export interface GateRecord {
   sweeps?: ReleaseSweep[];
   /** GY-3833: daily non-blank line counts in src/ and tests/ recorded when commits verify, one per UTC day, oldest first. */
   codeSize?: CodeSizeReading[];
+  /** GY-4116: the deploy commands the loop ran for the latest verified commit, or the line naming what to add. */
+  deploy?: import('./deploy-commands.js').DeployAttempt;
   at: string;
 }
 
@@ -837,7 +839,7 @@ export function gateSummary(record: GateRecord | null) {
     inFlight: record.inFlight ? { tip: record.inFlight.tip.slice(0, 12), startedAt: record.inFlight.startedAt, step: record.inFlight.step ?? null,
       // GY-3474: what its current check is doing — waiting or its run's step — the detached run's own directory name, and the wait its bound leaves out.
       progress: record.inFlight.progress ?? null, run: record.inFlight.run ? basename(record.inFlight.run.directory) : null, waitedMs: record.inFlight.waitedMs ?? 0,
-      holds: 'first claim on trial slots; implementation continues within heat and worker capacity limits' } : null,
+      holds: 'first claim on trial slots (up to half; merge trials keep the rest); implementation continues within heat and worker capacity limits' } : null,
     // GY-3141: the last settled run's outcome with its reason or failing check, beside the run in flight's current step.
     lastOutcome: record.lastOutcome ? { ...record.lastOutcome, tip: record.lastOutcome.tip ? record.lastOutcome.tip.slice(0, 12) : null } : null,
     held: record.held, revertRate: `${rate.reverted}/${rate.merges}`, diagnosticsAt: record.diagnosticsAt, diagnostics: record.diagnosticsRun ?? null, catalogMs: measuredCatalogMs(record, Date.now()),
