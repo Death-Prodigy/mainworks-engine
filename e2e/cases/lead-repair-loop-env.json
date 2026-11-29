@@ -1,0 +1,16 @@
+{
+  "id": "lead-repair-loop-env",
+  "title": "lead repair loop-env writes an allowlisted mise variable into one drop-in on the install's own loop unit, restarts, reruns the failed step, keeps on pass or removes and escalates on fail",
+  "description": "Verifies AC-1 for GY-4154: mainworks lead repair loop-env VAR TOOL STEP REASON allows only PATH and MISE_DATA_DIR with values reported by the host's mise, writes one drop-in on the requesting install's own loop unit, reloads and restarts the loop, reruns STEP, keeps the drop-in and clears the fault on pass, removes the drop-in, restarts again and escalates the GY-4121 way with before/after output on fail, and refuses any other variable, another install's unit, or a value not reported by mise.",
+  "tags": ["cli", "api", "daemon"],
+  "target": "any",
+  "required": false,
+  "steps": [
+    {
+      "kind": "command",
+      "name": "lead repair loop-env end-to-end (CLI, API auth/refusals, mise resolution, own-unit drop-in, restart/resume, pass keeps + clears fault, fail removes + restarts + GY-4121 escalation)",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/lead-repair-loop-env.test.ts",
+      "timeoutSeconds": 120
+    }
+  ]
+}

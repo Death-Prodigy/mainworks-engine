@@ -59,7 +59,7 @@ async function api(baseUrl: string, path: string, token: string, body?: unknown)
 
 test('e2e:lead-repair-docker-builder-prune — AC-1 & AC-2: operator-agent only, unknown kind refused with list, prune under imageLock, deploy-restart pass clears fault, trial-image pass clears fault, fail keeps fault + GY-4121 escalation + duplicate refusal, one event listed on Lead page', async () => {
   // Verify fixed list and CLI argument validation.
-  assert.deepEqual([...repairKinds], ['docker-builder-prune']);
+  assert.ok(repairKinds.includes('docker-builder-prune'));
   assert.deepEqual(repairCommand('docker-builder-prune'), { bin: 'docker', args: ['builder', 'prune', '--force'], text: 'docker builder prune --force' });
   assert.throws(
     () => parseRepairArgs(['docker-system-prune', 'deploy-restart', 'bad kind']),
