@@ -7,6 +7,7 @@ import { incidentsFromStatus, publicLinkOffLine } from '../src/model/incidents.j
 import { tailnetOnlyGuidance } from '../src/server/routes/team-access.js';
 import { funnelRetryMs } from '../src/team-access.js';
 import { servedInstall } from './helpers/served-install.js';
+import { apiOk } from './helpers/api.js';
 
 // GY-3690: the public link is the owner's explicit choice. Off, the loop never runs Funnel and a new
 // invite says it opens only on the tailnet. On, with the install served tailnet-only on 443 and a
@@ -18,7 +19,7 @@ test('e2e:public-link-is-opt-in — off, the loop never runs Funnel and invites 
   try {
     await install.serve({ 443: install.base });
     const funnels = () => readFileSync(join(install.host, 'calls.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]).filter(args => args[0] === 'funnel');
-    const loopApi = async (path: string) => (await fetch(install.base + path, { headers: { Authorization: `Bearer ${install.loop}` } })).json() as Promise<any>;
+    const loopApi = (path: string) => apiOk(install.base, install.loop, path.replace(/^\/api\//, ''));
     const incident = async () => incidentsFromStatus((await install.call('/api/status')).body, [], Date.now()).filter(item => item.kind === 'public-link');
     const start = Date.now();
 

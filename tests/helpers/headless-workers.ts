@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withDatabase } from './postgres.js';
 import { listen } from './http-server.js';
+import { api as apiCall } from './api.js';
 import { temporaryDirectory } from './temp-dirs.js';
 import { gitRepo } from './git-repo.js';
 import { workFixture } from './work-fixture.js';
@@ -50,7 +51,7 @@ export interface HeadlessWorkers {
   herdrCalls: string;
   homes: Map<string, string>;
   registry: AgentRegistry;
-  api: (principal: Principal | null, method: 'GET' | 'POST', path: string, body?: unknown) => Promise<{ status: number; body: any }>;
+  api: (principal: Principal, method: 'GET' | 'POST', path: string, body?: unknown) => Promise<{ status: number; body: any }>;
   stored: (id: string) => Promise<Work>;
   readyItem: (key: string) => Promise<Work>;
   /** One registry account per entry, each with a stub model executable for its runtime kind. */
@@ -112,10 +113,7 @@ export async function headlessWorkers(label: string, leaseSeconds = 120, agentNa
   const registry = new AgentRegistry(store);
   const homes = new Map<string, string>();
 
-  const api = async (principal: Principal | null, method: 'GET' | 'POST', path: string, body?: unknown) => {
-    const response = await fetch(`${url}/api/${path}`, { method, headers: { ...(principal ? { Authorization: `Bearer ${token(principal)}` } : {}), 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    return { status: response.status, body: await response.json() as any };
-  };
+  const api = (principal: Principal, method: 'GET' | 'POST', path: string, body?: unknown) => apiCall(url, token(principal), path, { method, body });
   const stored = async (id: string) => (await store.pool.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document as Work;
   async function readyItem(key: string): Promise<Work> {
     const work = workFixture({ id: randomUUID(), key, title: `Item ${key}`, description: 'Write change.txt.', type: 'bug', priority: 1, criteria: [{ id: 'AC-1', text: 'change.txt exists', proofs: ['unit:works'] }] });

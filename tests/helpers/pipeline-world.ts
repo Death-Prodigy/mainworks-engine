@@ -8,6 +8,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listen } from './http-server.js';
+import { apiOk } from './api.js';
 import { deployPorts } from './deploy-ports.js';
 import { until } from './until.js';
 import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord, type GateRecord } from '../../src/batch-gate.js';
@@ -147,12 +148,7 @@ const fixtureRun: ChildRun = async (command, args, options) => {
 
 type Where = Pick<World, 'checkout' | 'trials' | 'url' | 'config'> & { snapshot(): Promise<Work[]>; trialLog?: World['trialLog']; filings?: World['filings'] };
 
-const post = async (url: string, token: string, path: string, body: unknown, key: string) => {
-  const response = await fetch(`${url}/api/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify(body) });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`Mainworks refused ${path} (${response.status}): ${text}`);
-  return JSON.parse(text);
-};
+const post = (url: string, token: string, path: string, body: unknown, key: string) => apiOk(url, token, path, { method: 'POST', body, key });
 
 /** The production merge-writer reads (effects-production.ts) over this world: trials in the checkout, records and filings through the plane. */
 export function loopReads(where: Where, options: { gate: boolean; attribute?: boolean }): MergeWriterReads {

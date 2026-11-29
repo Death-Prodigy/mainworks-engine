@@ -8,6 +8,7 @@ import { workerVerificationTimeoutMs } from '../src/merge-writer/worker-verifica
 import { verificationRequest, verificationRequestTimeoutMs } from '../src/cli/verification-request.js';
 import { useTestStore } from './helpers/test-store.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
+import { apiOk } from './helpers/api.js';
 
 const operator = { id: 'operator', role: 'admin' as const, sessionKind: 'human' as const };
 const worker = { id: 'worker', role: 'worker' as const, token: 'worker-test-token' };
@@ -31,13 +32,7 @@ test('unit:server-keeps-long-verification-open — a simulated verification past
       return original.call(this, ms / 1000, callback);
     };
   });
-  const api = async (path: string, body: unknown, token = host.token) => {
-    const response = await fetch(`${url}/api/${path}`, { method: 'POST', headers: {
-      Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
-    }, body: JSON.stringify(body) });
-    assert.equal(response.status, 200, await response.clone().text());
-    return response.json();
-  };
+  const api = (path: string, body: unknown, token = host.token) => apiOk(url, token, path, { method: 'POST', body });
   const head = 'a'.repeat(40);
   // The waiting client is the one `complete` really sends: node:http behind verificationRequest,
   // whose single wait (60 min) has no 300 s undici header deadline and covers the server hold

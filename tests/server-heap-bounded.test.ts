@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import { Engine } from '../src/engine.js';
 import type { Principal } from '../src/model.js';
 
@@ -35,12 +36,7 @@ let engine: Engine, url: string;
 // spawns git subprocesses against the live worktree (~70 ms each).
 useTestStore('server-heap-bounded', { repository: repository, credentials: credentials }, ctx => { ctx.engine.gitRunner = null; ({ engine, url } = ctx); });
 
-async function call(principal: Principal, method: 'GET' | 'POST', path: string, body?: unknown) {
-  const response = await fetch(`${url}/api/${path}`, { method, headers: { Authorization: `Bearer ${token(principal)}`, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-  const text = await response.text();
-  assert.equal(response.status, 200, `${method} ${path}: ${text.slice(0, 300)}`);
-  return text.length;
-}
+const call = (principal: Principal, method: 'GET' | 'POST', path: string, body?: unknown) => apiOk(url, token(principal), path, { method, body });
 
 /** A released item, so the item read and the claim have something to return. */
 async function released() {

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import { Store } from '../src/store.js';
 import type { Principal } from '../src/model.js';
 
@@ -11,11 +12,7 @@ let store: Store, url: string;
 
 useTestStore('status-without-flow', { repository: 'owner/game', credentials: [{ ...operator, token }] }, ctx => { ({ store, url } = ctx); });
 
-const get = async (path: string) => {
-  const response = await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${token}` } });
-  assert.equal(response.status, 200, path);
-  return response.json() as Promise<any>;
-};
+const get = (path: string) => apiOk(url, token, path);
 
 test('integration:status-without-flow — /api/status runs no flow query and carries no flow; /api/flow returns the numbers', async () => {
   // The flow read's own queries: the ledger rows by event kind and each item's attempts.

@@ -14,6 +14,7 @@ import type { Work } from '../src/model.js';
 // GY-3037: the fixture files an item, and every item owes an e2e proof; it declares the serve one needs.
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { listen } from './helpers/http-server.js';
+import { api } from './helpers/api.js';
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
 /**
@@ -109,12 +110,10 @@ test('e2e:events-retention-bounded — one retention pass over 200,000 events de
   const reads: { path: string; ms: number; status: number; healthy?: boolean }[] = [];
   const reader = (async () => {
     while (running) {
-      for (const path of ['/healthz', '/api/events?limit=50']) {
-        const started = performance.now();
-        const response = await fetch(base + path, { headers: { Authorization: `Bearer ${token}` } });
-        const body = await response.json() as { healthy?: boolean };
-        reads.push({ path, ms: performance.now() - started, status: response.status, ...(path === '/healthz' ? { healthy: body.healthy } : {}) });
-      }
+      const h0 = performance.now(), health = await fetch(`${base}/healthz`);
+      reads.push({ path: '/healthz', ms: performance.now() - h0, status: health.status, healthy: ((await health.json()) as { healthy?: boolean }).healthy });
+      const e0 = performance.now(), events = await api(base, token, 'events?limit=50');
+      reads.push({ path: '/api/events?limit=50', ms: performance.now() - e0, status: events.status });
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   })();

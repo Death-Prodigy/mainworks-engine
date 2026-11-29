@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { useTestStore } from './helpers/test-store.js';
+import { api } from './helpers/api.js';
 import { explainAnalyzeBuffers } from './helpers/query-plan.js';
 import { workFixture } from './helpers/work-fixture.js';
 import type { Store } from '../src/store.js';
@@ -53,11 +54,7 @@ async function captureQueries<T>(pool: pg.Pool, run: () => Promise<T>): Promise<
   }
 }
 
-const get = async (path: string) => {
-  const response = await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${adminToken}` } });
-  const text = await response.text();
-  return { status: response.status, body: JSON.parse(text) as any };
-};
+const get = (path: string) => api(url, adminToken, path);
 
 useTestStore('three-read-routes-are-bounded', { credentials: [{ ...admin, token: adminToken }] }, async ctx => {
   ({ store, url } = ctx);

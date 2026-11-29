@@ -17,6 +17,7 @@ import { requestWorkerVerification } from '../src/cli/worker-verification.js';
 import { createContext } from '../src/cli/context.js';
 import type { Engine } from '../src/engine.js';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import { until } from './helpers/until.js';
 
 // GY-3332: on rexera-remote /tmp is a 15.7 GB tmpfs, under the 30 GB disk floor. Every merge and gate
@@ -123,7 +124,7 @@ test(`${proof} — a verification start that must wait prints the reason through
   work = await engine.execute(operator, 'ready', work.id, {}, randomUUID());
   work = await engine.execute(worker, 'claim', work.id, {}, randomUUID());
   await engine.execute(worker, 'workspace', work.id, { epoch: 1, host: 'test', path: root, branch: 'graphyard/test' }, randomUUID());
-  const mutate = async (path: string, body: unknown) => (await fetch(`${url}/api/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${coordinator.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+  const mutate = (path: string, body: unknown) => apiOk(url, coordinator.token, path, { method: 'POST', body });
   // One slot on this machine, held by a running merge trial: the verification start must wait for it.
   const occupant = host.launch([await host.volume('merge')], host.load(trialStartOrder.merge, { cap: 1 }));
   await until(async () => await host.started() === 1, 'the merge trial holds the only slot', 15_000, 50);

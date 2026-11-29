@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { databaseUrl as createDatabaseUrl } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { api } from './helpers/api.js';
 import { main } from '../src/server/main.js';
 import { ProductionWatch } from '../src/production-watch.js';
 import { masterStatus } from '../src/cli/master-status.js';
@@ -43,9 +44,9 @@ test('integration:status-during-startup — master status says starting with no 
         repository: 'owner/status-during-startup', baseBranch: 'main', hostId: 'coord-a', masterAgentName: 'graphyard-master-startup', workers: [],
         run: { worktreeRoot: await temporaryDirectory('status-during-startup-wt') } }) as MasterConfig;
       const masterApi = async (path: string) => {
-        const response = await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${token}` } });
-        if (!response.ok) throw Object.assign(new Error(await response.text()), { status: response.status });
-        return response.json();
+        const { status, body } = await api(url, token, path);
+        if (status < 200 || status >= 300) throw Object.assign(new Error(JSON.stringify(body)), { status });
+        return body;
       };
       const run = async () => '';
 
@@ -55,9 +56,9 @@ test('integration:status-during-startup — master status says starting with no 
       assert.equal(starting.items, undefined);
       assert.equal(starting.workers, undefined);
       // The loop's coordination read gets no board either, so the empty-board alarm has nothing to judge.
-      const snapshot = await fetch(`${url}/api/work-snapshot?view=coordination`, { headers: { Authorization: `Bearer ${token}` } });
+      const snapshot = await api(url, token, 'work-snapshot?view=coordination');
       assert.equal(snapshot.status, 503);
-      assert.equal((await snapshot.json()).starting, true);
+      assert.equal(snapshot.body.starting, true);
 
       release();
       for (let i = 0; i < 200 && !instance.isReady(); i++) await new Promise(resolve => setTimeout(resolve, 10));
@@ -84,9 +85,9 @@ test('integration:status-during-restart-starting — master status says starting
     repository: 'owner/status-during-restart', baseBranch: 'main', hostId: 'coord-a', masterAgentName: 'graphyard-master-restart', workers: [],
     run: { worktreeRoot: await temporaryDirectory('status-during-restart-wt') } }) as MasterConfig;
   const masterApi = async (path: string) => {
-    const response = await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${token}` } });
-    if (!response.ok) { const text = await response.text(); let message = text; try { message = JSON.stringify(JSON.parse(text)); } catch {} throw Object.assign(new Error(message), { status: response.status }); }
-    return response.json();
+    const { status, body } = await api(url, token, path);
+    if (status < 200 || status >= 300) throw Object.assign(new Error(JSON.stringify(body)), { status });
+    return body;
   };
   const run = async () => '';
 

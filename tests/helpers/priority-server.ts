@@ -1,5 +1,3 @@
-import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +9,7 @@ import { Engine } from '../../src/engine.js';
 import { server } from '../../src/server.js';
 import { withDatabase } from './postgres.js';
 import { listen } from './http-server.js';
+import { api, apiOk } from './api.js';
 
 export async function priorityServer() {
   const store = await withDatabase('change-priority'); await store.init();
@@ -20,13 +19,8 @@ export async function priorityServer() {
     { id: 'operator', role: 'admin', sessionKind: 'human', token: tokens.operator },
     { id: 'worker', role: 'worker', token: tokens.worker },
   ]));
-  const call = async (path: string, body?: unknown, token = tokens.operator, key: string = randomUUID()) => {
-    const response = await fetch(`${url}/api/${path}`, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': key }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    return { status: response.status, body: await response.json() as any };
-  };
-  const ok = async (path: string, body?: unknown, token = tokens.operator) => {
-    const result = await call(path, body, token); assert.equal(result.status, 200, JSON.stringify(result.body)); return result.body;
-  };
+  const call = (path: string, body?: unknown, token = tokens.operator, key?: string) => api(url, token, path, { body, ...(key === undefined ? {} : { key }) });
+  const ok = (path: string, body?: unknown, token = tokens.operator) => apiOk(url, token, path, { body });
   await ok('operator-agents', { id: 'master', displayName: 'Master', capabilities: [], scope: { repositories: ['owner/project'], workItems: ['*'] }, token: tokens.master, reason: 'Test master' });
   const teammate = async (role: string) => {
     const { link } = await ok('invites', { name: role, role });

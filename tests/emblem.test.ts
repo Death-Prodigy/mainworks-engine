@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useTestStore } from './helpers/test-store.js';
+import { api, apiOk } from './helpers/api.js';
 import { Store } from '../src/store.js';
 import { emblemByteLimit, readEmblem, validateEmblem } from '../src/model/emblem.js';
 import TopBar from '../web/components/top-bar';
@@ -51,37 +52,30 @@ const reader: Principal = { id: 'reader', role: 'reader' };
 const worker: Principal = { id: 'worker', role: 'worker' };
 const principals = [operator, master, reader, worker];
 const token = (actor: Principal) => `${actor.id}-${'t'.repeat(32)}`;
-const request = async (path: string, actor: Principal, body?: unknown) => {
-  const response = await fetch(`${url}${path}`, { method: body === undefined ? 'GET' : 'POST',
-    headers: { Authorization: `Bearer ${token(actor)}`, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-  return { status: response.status, contentType: response.headers.get('content-type'), text: await response.text() };
-};
+const call = (actor: Principal, body?: unknown) => api(url, token(actor), 'emblem', { body });
 
 useTestStore('emblem', { repository: 'owner/night-yard', credentials: principals.map(entry => ({ ...entry, token: token(entry) })) }, ctx => { ({ store, url } = ctx); });
 
 test('integration:emblem-route — master emblem set records the emblem, serves it at /favicon.svg and refuses bad drawings with the reason', async () => {
   assert.equal(await readEmblem(store.pool), null, 'an install with no emblem event serves none');
-  assert.deepEqual(JSON.parse((await request('/api/emblem', master)).text), { set: false }, 'master emblem reports that none is set, so the master knows to draw one');
-  const denied = await request('/api/emblem', reader, { svg: valid });
+  assert.deepEqual(await apiOk(url, token(master), 'emblem'), { set: false }, 'master emblem reports that none is set, so the master knows to draw one');
+  const denied = await call(reader, { svg: valid });
   assert.equal(denied.status, 403, 'a reader identity cannot draw the emblem');
-  assert.match(denied.text, /drawn by the master/);
-  assert.equal((await request('/api/emblem', worker, { svg: valid })).status, 403, 'a worker identity cannot draw the emblem');
-  const refused = await request('/api/emblem', master, { svg: valid.replace('/2000/svg"', '/2000/svg" onload="x"') });
+  assert.match(JSON.stringify(denied.body), /drawn by the master/);
+  assert.equal((await call(worker, { svg: valid })).status, 403, 'a worker identity cannot draw the emblem');
+  const refused = await call(master, { svg: valid.replace('/2000/svg"', '/2000/svg" onload="x"') });
   assert.equal(refused.status, 400, 'an event-attribute drawing is refused');
-  assert.match(refused.text, /onload/);
-  const set = await request('/api/emblem', master, { svg: valid });
-  assert.equal(set.status, 200);
-  assert.deepEqual(JSON.parse(set.text), { set: true, bytes: Buffer.byteLength(valid, 'utf8') }, 'the set names what it stored');
-  const again = await request('/api/emblem', operator, { svg: valid });
-  assert.equal(JSON.parse(again.text).set, false, 'setting the same emblem again appends nothing');
+  assert.match(JSON.stringify(refused.body), /onload/);
+  assert.deepEqual(await apiOk(url, token(master), 'emblem', { body: { svg: valid } }), { set: true, bytes: Buffer.byteLength(valid, 'utf8') }, 'the set names what it stored');
+  assert.equal((await apiOk(url, token(operator), 'emblem', { body: { svg: valid } })).set, false, 'setting the same emblem again appends nothing');
   const events = (await store.pool.query(`SELECT count(*)::int AS count FROM events WHERE work_id IS NULL AND kind='emblem.set'`)).rows[0].count;
   assert.equal(events, 1, 'exactly one emblem event, with the actor that drew it');
   const drawn = (await store.pool.query(`SELECT actor FROM events WHERE kind='emblem.set'`)).rows[0].actor;
   assert.equal(drawn, 'master');
-  const state = JSON.parse((await request('/api/emblem', reader)).text);
+  const state = await apiOk(url, token(reader), 'emblem');
   assert.deepEqual({ ...state, at: typeof state.at }, { set: true, drawnBy: 'master', at: 'string', bytes: Buffer.byteLength(valid, 'utf8'), svg: valid }, 'master emblem reports the stored emblem, who drew it and when');
-  const favicon = await request('/favicon.svg', reader);
+  const favicon = await fetch(`${url}/favicon.svg`);
   assert.equal(favicon.status, 200);
-  assert.match(favicon.contentType!, /image\/svg\+xml/);
-  assert.equal(favicon.text, valid, '/favicon.svg serves the emblem the master drew');
+  assert.match(favicon.headers.get('content-type')!, /image\/svg\+xml/);
+  assert.equal(await favicon.text(), valid, '/favicon.svg serves the emblem the master drew');
 });

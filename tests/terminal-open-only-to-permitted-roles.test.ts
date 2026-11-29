@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { request } from 'node:http';
 import { connect } from 'node:net';
 import { servedInstall } from './helpers/served-install.js';
+import { api } from './helpers/api.js';
 import { until } from './helpers/until.js';
 
 // GY-3880: the Lead's terminal shows credentials and takes commands, so only the admin, the loop's
@@ -64,10 +65,7 @@ test('integration:terminal-open-only-to-permitted-roles — worker, reviewer lau
       }
       if (message.type === 'command' && message.command.type === 'terminal.resize') resizes.push(owners.get(message.id)!);
     });
-    const as = async (token: string, path: string, body?: unknown) => {
-      const response = await fetch(install.base + path, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-      return { status: response.status, body: await response.json() as any };
-    };
+    const as = (token: string, path: string, body?: unknown) => api(install.base, token, path.replace(/^\/api\//, ''), { body });
     const signIn = async (name: string, role: string) => {
       const invite = await as(install.operator, '/api/invites', { name, role, days: 1 });
       assert.equal(invite.status, 200, JSON.stringify(invite.body));

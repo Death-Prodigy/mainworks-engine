@@ -86,11 +86,16 @@ test('unit:credential-mask-covers-recorded-credential-locations — the mask gat
   assert.deepEqual(credentialMaskFor({ cliPath: join(configHome, 'gone', 'bin', 'graphyard.mjs') }, {}, configHome).cli, [join(configHome, 'gone')], 'the checkout root is named whether or not it exists (the refusal check judges reachability)');
   // A relative own path is never kept.
   assert.deepEqual(credentialMaskFor({}, { credentialFile: 'relative/token' }, configHome).own, [], 'a relative own path is not kept');
-  // Without an override, the operator config home comes from GRAPHYARD_CONFIG_HOME, else ~/.config/graphyard.
-  withEnv({ GRAPHYARD_CONFIG_HOME: join(base, 'from-env') }, () => {
+  // Without an override, the operator config home comes from MAINWORKS_CONFIG_HOME / GRAPHYARD_CONFIG_HOME,
+  // else defaultConfigHome() (~/.config/mainworks when present, otherwise ~/.config/graphyard).
+  const emptyHome = join(base, 'empty-home');
+  mkdirSync(emptyHome, { recursive: true });
+  withEnv({ HOME: emptyHome, MAINWORKS_CONFIG_HOME: undefined, GRAPHYARD_CONFIG_HOME: join(base, 'from-env') }, () => {
     assert.equal(credentialMaskFor({}, {}).configHome, join(base, 'from-env'), 'GRAPHYARD_CONFIG_HOME names the config home');
     delete process.env.GRAPHYARD_CONFIG_HOME;
-    assert.match(credentialMaskFor({}, {}).configHome, /[/]\.config[/]graphyard$/, 'the default is ~/.config/graphyard');
+    assert.equal(credentialMaskFor({}, {}).configHome, join(emptyHome, '.config', 'graphyard'), 'the default is ~/.config/graphyard when ~/.config/mainworks is absent');
+    mkdirSync(join(emptyHome, '.config', 'mainworks'), { recursive: true });
+    assert.equal(credentialMaskFor({}, {}).configHome, join(emptyHome, '.config', 'mainworks'), 'the default is ~/.config/mainworks when it exists');
   });
 });
 

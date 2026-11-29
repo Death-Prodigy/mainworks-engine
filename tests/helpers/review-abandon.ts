@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withDatabase } from './postgres.js';
 import { listen } from './http-server.js';
+import { apiOk } from './api.js';
 import { temporaryDirectory } from './temp-dirs.js';
 import { gitRepo } from './git-repo.js';
 import { workFixture } from './work-fixture.js';
@@ -59,10 +60,7 @@ export async function reviewAbandonHarness(name: string) {
   }
 
   const stored = async (id: string) => (await store.pool.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document as Work;
-  const mutate = async (path: string, body: unknown) => {
-    const response = await fetch(`${url}/api/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${coordinatorToken}`, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() }, body: JSON.stringify(body) });
-    const result = await response.json(); assert.ok(response.ok, JSON.stringify(result)); return result;
-  };
+  const mutate = (path: string, body: unknown) => apiOk(url, coordinatorToken, path, { method: 'POST', body });
 
   /** An item in review whose head holds one live review request. */
   async function insertReviewItem(key: string) {

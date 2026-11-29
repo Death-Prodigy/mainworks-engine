@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { databaseUrl, databaseAvailable } from './helpers/postgres.js';
 import { until } from './helpers/until.js';
+import { api } from './helpers/api.js';
 import pg from 'pg';
 
 // GY-2966: on 2026-10-27 the disk filled, Postgres crash-looped, and both servers exited on an
@@ -33,9 +34,10 @@ function startServer(databaseUrl: string) {
   return { server, port, exited, output: () => output };
 }
 
-const get = (port: number, path: string) => fetch(`http://127.0.0.1:${port}${path}`, { headers: { Authorization: `Bearer ${admin.token}` }, signal: AbortSignal.timeout(15_000) });
+const health = (port: number) => fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(15_000) });
+const status = (port: number) => api(`http://127.0.0.1:${port}`, admin.token, 'status', { signal: AbortSignal.timeout(15_000) });
 
-const ready = (port: number) => until(async () => (await get(port, '/healthz').then(response => response.json(), () => null))?.readiness, 'the server reports readiness', 60_000, 250);
+const ready = (port: number) => until(async () => (await health(port).then(response => response.json(), () => null))?.readiness, 'the server reports readiness', 60_000, 250);
 
 test('unit:server-survives-dropped-database-connections — every backend terminated with pg_terminate_backend leaves the server process running and the next request succeeds', { timeout: 120_000 }, async () => {
   const url = await databaseUrl('crash-survival');
@@ -43,7 +45,7 @@ test('unit:server-survives-dropped-database-connections — every backend termin
   const port = await started.port;
   await ready(port);
   // Hold idle connections in the pool, then drop every one of them as a crashing database does.
-  await Promise.all(Array.from({ length: 4 }, () => get(port, '/api/status')));
+  await Promise.all(Array.from({ length: 4 }, () => status(port)));
   const admin = new pg.Client({ connectionString: url });
   await admin.connect();
   const { rowCount } = await admin.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname=current_database()');
@@ -52,8 +54,8 @@ test('unit:server-survives-dropped-database-connections — every backend termin
   await new Promise(resolve => setTimeout(resolve, 2000));
   assert.equal(started.server.exitCode, null, `the server process is still running:\n${started.output()}`);
   assert.match(started.output(), /database connection lost/, 'the dropped connection is logged, not thrown');
-  const response = await get(port, '/api/status');
-  assert.equal(response.status, 200, `the next request succeeds: ${await response.clone().text()}`);
+  const response = await status(port);
+  assert.equal(response.status, 200, `the next request succeeds: ${JSON.stringify(response.body)}`);
   assert.equal(started.server.exitCode, null);
   started.server.kill();
   await started.exited;
@@ -72,7 +74,7 @@ test('unit:server-waits-for-database-at-start — a server started before its da
   const port = await started.port;
   await ready(port);
   assert.equal(exited, false);
-  assert.equal((await get(port, '/healthz')).status, 200);
+  assert.equal((await health(port)).status, 200);
   started.server.kill();
   await started.exited;
 });
