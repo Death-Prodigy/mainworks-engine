@@ -108,14 +108,18 @@ async function fixture(shared: SharedServer, phone = false) {
   // Reuse the already-loaded dashboard shell and xterm bundle across runs: switching to #work
   // unmounts MasterPage and LiveTerminal cleanly (closing the socket and disposing xterm) without
   // re-parsing the >500 KB React + xterm bundles 40 times.
-  const onShell = page.url().startsWith(url) && await page.evaluate(() => !!document.querySelector('.shell') && !document.querySelector('.notice.danger'));
+  const onShell = page.url().startsWith(url) && await page.evaluate(() => !!document.querySelector('.shell'));
   if (onShell) {
-    await page.evaluate(() => {
+    const hasNotice = await page.evaluate(() => {
       location.hash = '#work';
       (window as any).terminalStates.length = 0;
       delete (window as any).survivedDrop;
+      const notice = !!document.querySelector('.notice.danger');
+      if (notice) document.dispatchEvent(new Event('visibilitychange'));
+      return notice;
     });
     await expect(page.locator('.live-terminal')).toHaveCount(0, settled);
+    if (hasNotice) await expect(page.locator('.notice.danger')).toHaveCount(0, settled);
   } else {
     await page.goto('about:blank');
   }
