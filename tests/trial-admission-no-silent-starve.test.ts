@@ -15,10 +15,8 @@ import { verificationStep } from '../src/merge-writer/worker-verification.js';
 import { workerVerificationPump } from '../src/daemon/worker-verification.js';
 import { requestWorkerVerification } from '../src/cli/worker-verification.js';
 import { createContext } from '../src/cli/context.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { withDatabase } from './helpers/postgres.js';
-import { listen } from './helpers/http-server.js';
+import type { Engine } from '../src/engine.js';
+import { useTestStore } from './helpers/test-store.js';
 import { until } from './helpers/until.js';
 
 // GY-3332: on rexera-remote /tmp is a 15.7 GB tmpfs, under the 30 GB disk floor. Every merge and gate
@@ -26,6 +24,11 @@ import { until } from './helpers/until.js';
 // and every worker's `complete` yielded to it and hung with no output. Here the real admission
 // launcher runs against stand-in docker and df: a volume's free space is the `.avail` file in it.
 const proof = 'e2e:trial-admission-no-silent-starve';
+const operator = { id: 'operator', role: 'admin' as const, sessionKind: 'human' as const };
+const worker = { id: 'worker', role: 'worker' as const, token: 'worker-' + 'w'.repeat(32) };
+const coordinator = { id: 'host', role: 'coordinator' as const, token: 'host-' + 'h'.repeat(32) };
+let engine: Engine, url = '';
+useTestStore('starve-complete', { leaseSeconds: 600, principals: [operator, worker, coordinator], credentials: [worker, coordinator] }, ctx => { ({ engine, url } = ctx); engine.gitRunner = null; });
 const small = 15_700_000_000;
 
 const fakeDocker = (log: string) => `#!/bin/sh
@@ -114,22 +117,12 @@ test(`${proof} — a start whose load wait passes its bound fails as a trial-hos
 
 test(`${proof} — a verification start that must wait prints the reason through verify's output within seconds and keeps waiting its turn (GY-3390)`, { timeout: 120_000 }, async t => {
   const host = await machine('starve-complete');
-  const store = await withDatabase('starve-complete');
-  await store.init(); t.after(() => store.close());
   const root = await host.volume('worktree');
   (await gitRepo({ root, files: {}, message: 'fixture' })).git('branch', 'graphyard/test');
-  const engine = new Engine(store, 600, 'owner/project'); engine.gitRunner = null;
-  const operator = { id: 'operator', role: 'admin' as const, sessionKind: 'human' as const };
-  const worker = { id: 'worker', role: 'worker' as const, token: 'worker-' + 'w'.repeat(32) };
-  const coordinator = { id: 'host', role: 'coordinator' as const, token: 'host-' + 'h'.repeat(32) };
-  engine.principals = [operator, worker, coordinator];
   let work = await engine.execute(operator, 'create', null, { type: 'chore', title: 'Waits', criteria: [{ id: 'AC-1', text: 'Says why', proofs: ['unit:waits', 'e2e:fixture'] }] }, randomUUID());
   work = await engine.execute(operator, 'ready', work.id, {}, randomUUID());
   work = await engine.execute(worker, 'claim', work.id, {}, randomUUID());
   await engine.execute(worker, 'workspace', work.id, { epoch: 1, host: 'test', path: root, branch: 'graphyard/test' }, randomUUID());
-  const { url: serverUrl, close: closeServer } = await listen(server(engine, [worker, coordinator]));
-  t.after(closeServer);
-  const url = serverUrl;
   const mutate = async (path: string, body: unknown) => (await fetch(`${url}/api/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${coordinator.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
   // One slot on this machine, held by a running merge trial: the verification start must wait for it.
   const occupant = host.launch([await host.volume('merge')], host.load(trialStartOrder.merge, { cap: 1 }));

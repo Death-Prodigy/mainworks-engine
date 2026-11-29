@@ -1,19 +1,15 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import { useTestStore } from './helpers/test-store.js';
 import type { Principal } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 
 // GY-1983: the loop deploys each new main itself (GY-1982), so the release-candidate pipeline —
 // candidates, UAT, holds, soaks, seals, promotion and candidate reverts — is gone.
 
 const admin: Principal = { id: 'removal-admin', role: 'admin', sessionKind: 'human' };
 const credential = { ...admin, token: `removal-admin-${'r'.repeat(32)}` };
-let store: Store | null = null, close: (() => Promise<void>) | undefined;
-after(async () => { await close?.(); await store?.close(); });
+let url = '';
+useTestStore('server-release-routes', { repository: 'owner/removed', credentials: [credential] }, ctx => { url = ctx.url; });
 
 test('unit:retired-release-routes — `mainworks release` is no longer a command and /api/candidates answers 404', { timeout: 120_000 }, async () => {
   // No command is named release; giving up a lease is `unclaim GY-N EPOCH`.
@@ -21,9 +17,6 @@ test('unit:retired-release-routes — `mainworks release` is no longer a command
   assert.deepEqual(commands.filter(command => command.name === 'release'), []);
   assert.doesNotMatch(renderHelp(), /^ {2}release /m);
 
-  store = await withDatabase('server-release-routes'); await store.init();
-  const engine = new Engine(store, 120, 'owner/removed');
-  const { url, close: stop } = await listen(server(engine, [credential])); close = stop;
   for (const [method, path] of [['GET', 'candidates'], ['POST', 'candidates'], ['GET', 'candidates/20261018T000000Z'], ['POST', 'candidates/20261018T000000Z/promotion']]) {
     const response = await fetch(`${url}/api/${path}`, { method, headers: { Authorization: `Bearer ${credential.token}`, 'Content-Type': 'application/json', 'Idempotency-Key': `removed-${method}-${path}` }, ...(method === 'POST' ? { body: '{}' } : {}) });
     assert.equal(response.status, 404, `${method} /api/${path}`);

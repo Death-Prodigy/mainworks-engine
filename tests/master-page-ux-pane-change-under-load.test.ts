@@ -5,8 +5,7 @@ import { appendFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Duplex } from 'node:stream';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
 import { loopPanesRegistry } from '../src/model/loop-presence.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
@@ -14,12 +13,14 @@ import { bridgeTerminals } from '../src/master/terminal-bridge.js';
 import type { SessionReader, TerminalStream, terminalStream } from '../src/master/terminal-session.js';
 import type { Principal } from '../src/model.js';
 import { listen } from './helpers/http-server.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { ensureDashboardBuilt, runTests } from './helpers/run-tests.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 
 const workers = 4;
+let engine: Engine;
+useTestStore('master_ux_pane_load', {}, ctx => { engine = ctx.engine; engine.gitRunner = null; });
 const thousandLines = Array.from({ length: 1000 }, (_, i) => `earlier line ${String(i).padStart(4, '0')}\n`).join('');
 const initialMaster = () => ({ master: { agentName: 'master', pane: 'w1:master', account: 'test-account', runtime: 'codex' }, status: 'idle', gap: '' });
 
@@ -81,10 +82,6 @@ async function startSharedServers(count: number) {
   const operator: Principal = { id: 'operator', role: 'admin', sessionKind: 'human' };
   const worker: Principal = { id: 'agent-a', role: 'worker', runtime: 'claude' };
   const coordinator: Principal = { id: 'executor-a', role: 'coordinator' };
-  const store: Store = await withDatabase('master_ux_pane_load');
-  await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  engine.gitRunner = null;
   loopPanesRegistry(engine).observe({ configHome: null, session: null, host: 'host-1', running: true, master: 'w1:master' });
   const item = await lifecycle(engine, operator, { type: 'chore', title: 'Watch a worker', criteria: [{ id: 'AC-1', text: 'Proven', proofs: ['e2e:fixture'] }] }, { claim: worker });
   await engine.execute(coordinator, 'session', item.id, { id: 'worker-1', kind: 'implementation', runtime: 'claude', host: 'host-1', workspace: 'w1', agentName: 'work-claude',
@@ -152,7 +149,6 @@ async function startSharedServers(count: number) {
         slot.dropTerminals();
         await slot.close();
       }
-      await store.close();
     },
   };
 }

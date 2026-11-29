@@ -149,6 +149,9 @@ test('integration:red-batch-gate-still-trials-hotfix — when the batch gate on 
     clock = at;
     await runCycle(config, state, effects, () => clock);
     await mergeWriterIdle(state);
+    // GY-4231: runCycle starts its own batchGateStep on the pre-merge tip; let that gate flight
+    // settle so the follow-up batchGateStep below starts a fresh gate on the post-merge tip.
+    await batchGateFlights.get(state)?.gate;
     const gateStep = await batchGateStep({ state, effects, snapshot: { work: [...work], now: iso(clock) }, now: () => clock, log: () => {} });
     await gateStep?.gate;
   };

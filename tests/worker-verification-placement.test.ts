@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { runWorkerVerification } from '../src/merge-writer/worker-verification.js';
 import type { Work } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { git as gitIn, gitRepo } from './helpers/git-repo.js';
 
@@ -49,12 +51,15 @@ test('integration:placed — private container and unnested namespaces', () => {
   assert.equal(failing.record.ran[0].failed, 1);
 });
 
+const worker = { id: 'worker', role: 'worker' as const }, operator = { id: 'operator', role: 'admin' as const, sessionKind: 'human' as const };
+const credentials = [ { ...worker, token: 'worker-test-token' }, { id: 'host', role: 'coordinator' as const, token: 'host-test-token' } ];
+let store: Store, engine: Engine, url = '';
+useTestStore('worker-verification-placement', { leaseSeconds: 600, principals: [operator, ...credentials], credentials }, ctx => { ({ store, engine, url } = ctx); engine.gitRunner = null; });
+
 // Exercise the shipped route and host-loop wiring, with the client under the
 // ordinary worker mount/socket boundary. The HTTP server has no usable repo path.
 test('integration:worker-verification-placement — confined verify crosses HTTP to the host runner', { timeout: 180_000 }, async t => {
-  const [{ withDatabase }, { Engine }, { server }, { daemonEffects },
-    { readOnlyMountWrapper }, { defaultChildRun }, { randomUUID }] = await Promise.all([
-    import('./helpers/postgres.js'), import('../src/engine.js'), import('../src/server.js'),
+  const [{ daemonEffects }, { readOnlyMountWrapper }, { defaultChildRun }, { randomUUID }] = await Promise.all([
     import('../src/daemon/effects-production.js'), import('../src/master/confinement.js'), import('../src/child-runner.js'), import('node:crypto'),
   ]);
   const root = await temporaryDirectory('verification-http', process.cwd());
@@ -78,16 +83,7 @@ test('integration:placed-http', () => {
   git('add', '.'); git('commit', '-qm', 'passing');
   let pump: NodeJS.Timeout | undefined;
   t.after(() => { clearInterval(pump); });
-  const store = await withDatabase('worker-verification-placement');
-  await store.init(); t.after(() => store.close());
-  const engine = new Engine(store, 600, 'owner/project'); engine.gitRunner = null;
-  const worker = { id: 'worker', role: 'worker' as const }, operator = { id: 'operator', role: 'admin' as const, sessionKind: 'human' as const };
-  const credentials = [ { ...worker, token: 'worker-test-token' }, { id: 'host', role: 'coordinator' as const, token: 'host-test-token' } ];
-  engine.principals = [operator, ...credentials];
   let work = await lifecycle(engine, operator, { type: 'chore', title: 'Host verification', criteria: [{ id: 'AC-1', text: 'Runs privately', proofs: ['integration:placed-http', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'test', path: repository, branch: 'graphyard/verification' } });
-  const { url: serverUrl, close } = await listen(server(engine, credentials));
-  t.after(close);
-  const url = serverUrl;
   const api = async (path: string, data: unknown, token = 'host-test-token') => {
     const response = await fetch(`${url}/api/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
     const result = await response.json();

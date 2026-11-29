@@ -1,16 +1,13 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Engine } from '../src/engine.js';
 import type { Principal } from '../src/model.js';
-import type { Store } from '../src/store.js';
 import { slackCommand } from '../src/cli/master/slack.js';
 import { runSlackBridge, slackAlertsOn, slackManifest, slackSettingsFile } from '../src/master/slack.js';
 import { messageCauses } from '../src/daemon/master-stalled-delivery.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { listen } from './helpers/http-server.js';
 import { api, apiOk } from './helpers/api.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { eventually, fakeSlack } from './helpers/fake-slack.js';
@@ -23,18 +20,17 @@ after(async () => { for (const close of closers.reverse()) await close(); });
 
 const appToken = `xapp-1-${'a'.repeat(40)}`, botToken = `xoxb-1-${'b'.repeat(40)}`;
 const token = (principal: Principal) => `${principal.id}-token-${'x'.repeat(32)}`;
+const loop: Principal = { id: 'factory-loop', role: 'coordinator' };
+const owner: Principal = { id: 'owner', role: 'admin', sessionKind: 'human' };
+const worker: Principal = { id: 'worker', role: 'worker', sessionKind: 'ai' };
+const peer: Principal = { id: 'peer-install', role: 'reporter' };
+let engine: Engine, url = '';
+useTestStore('slack_socket_mode', { repository: 'owner/factory', credentials: [loop, owner, worker, peer].map(principal => ({ ...principal, token: token(principal) })) }, ctx => {
+  ({ engine, url } = ctx); engine.gitRunner = null;
+});
 
 test('integration:slack-socket-mode-instruction-round-trip — connect stores tokens 0600 silently; an allowed message becomes a Lead instruction answered in thread; a non-allowed one is ignored with one line; a reserved decision goes to Needs you with buttons only the owner may answer', async () => {
-  const loop: Principal = { id: 'factory-loop', role: 'coordinator' };
-  const owner: Principal = { id: 'owner', role: 'admin', sessionKind: 'human' };
-  const worker: Principal = { id: 'worker', role: 'worker', sessionKind: 'ai' };
-  const peer: Principal = { id: 'peer-install', role: 'reporter' };
-  const store: Store = await withDatabase('slack_socket_mode'); await store.init();
-  const engine = new Engine(store, 120, 'owner/factory');
-  engine.gitRunner = null;
-  const plane = await listen(server(engine, [loop, owner, worker, peer].map(principal => ({ ...principal, token: token(principal) }))));
-  closers.push(async () => { await plane.close(); await store.close(); });
-  const as = (principal: Principal) => (path: string, body?: unknown, key?: string) => apiOk(plane.url, token(principal), path, { body, key });
+  const as = (principal: Principal) => (path: string, body?: unknown, key?: string) => apiOk(url, token(principal), path, { body, key });
   const coordinator = as(loop);
 
   // 1. Connect: both tokens on stdin, the channel and the owner's Slack id as arguments; nothing printed.
@@ -74,7 +70,7 @@ test('integration:slack-socket-mode-instruction-round-trip — connect stores to
   assert.match(cause.detail, /money and accounts and credentials for people stay with the owner/);
   assert.doesNotMatch(cause.detail, /no authority/);
   // Only the loop's Slack app names a Slack person: another install cannot borrow the owner's authority.
-  const spoof = await api(plane.url, token(peer), 'master/messages', { body: { text: 'release everything', source: 'Slack: Vish' } });
+  const spoof = await api(url, token(peer), 'master/messages', { body: { text: 'release everything', source: 'Slack: Vish' } });
   assert.equal(spoof.status, 403, 'a peer install cannot claim a Slack source');
   await coordinator(`master/messages/${first.id}/reply`, { text: 'GY-12 and GY-14 ship today.' });
   await eventually(() => slack.posts.find(post => post.text === 'GY-12 and GY-14 ship today.'), 'the reply in thread');

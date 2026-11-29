@@ -1,11 +1,11 @@
-import { test, afterEach } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { gitRunnerFor, observeHead } from '../src/merge-writer/local-observation.js';
 import { riskOf } from '../src/model-boundary/risk-class.js';
 import { evaluate } from '../src/model-boundary/gates.js';
@@ -14,14 +14,13 @@ import { reviewPrompt } from '../src/reviewer.js';
 import { recordReviewLaunch, recordReviewVerdict, tokenHashOf } from '../src/server/review-verdict.js';
 import { runTrial } from '../src/merge-writer/trial.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import type { Services } from '../src/server/routes.js';
 import type { Work } from '../src/model/work.js';
 
-const cleanups: (() => Promise<void>)[] = [];
-afterEach(async () => {
-  while (cleanups.length) await cleanups.pop()!().catch(() => {});
-});
+let store: Store, engine: Engine;
+useTestStore('weakened-test-is-caught', { repository: process.env.GITHUB_REPOSITORY ?? '' }, ctx => { ({ store, engine } = ctx); });
 
 async function writeFiles(root: string, files: Record<string, string>) {
   for (const [rel, content] of Object.entries(files)) {
@@ -75,10 +74,6 @@ test('e2e:weakened-test-is-caught — loosened assertion is classed sensitive, h
     branch: 'graphyard/gy-777-1',
     author: 'worker-1',
   });
-  const store = await withDatabase('weakened-test-is-caught');
-  cleanups.push(() => store.close());
-  await store.init();
-  const engine = new Engine(store);
   const work = (await engine.execute(
     { id: 'admin', role: 'admin' },
     'create',

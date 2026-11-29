@@ -18,8 +18,8 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
 import { supervise } from '../src/session-watch.js';
 import { withEnv } from './helpers/env.js';
 
@@ -110,12 +110,12 @@ exit 42
   });
 });
 
+let engine: Engine;
+useTestStore('session-prep-fallback', {}, ctx => { engine = ctx.engine; });
+
 test(`${proof} — the supervisor keeps the claimed epoch and records no failed attempt while the fallback agent runs`, { timeout: 30_000 }, async () => {
-  const store = await withDatabase('session-prep-fallback');
-  await store.init();
   const directory = await temporaryDirectory('session-prep-supervisor');
   const { root } = await gitRepo({ root: join(directory, 'repo'), files: { 'base.txt': 'base' } });
-  const engine = new Engine(store, 120, 'owner/project');
   const operator = { id: 'operator', role: 'admin', sessionKind: 'human' } as const;
   const worker = { id: 'builder', role: 'worker', sessionKind: 'ai' } as const;
   let supervising: Promise<number> | undefined;
@@ -149,7 +149,7 @@ process.exitCode = await runRemoteSession({ ...${JSON.stringify(input)}, run: as
     for (let tries = 0; tries < 200 && !existsSync(started) && !ended; tries++) await new Promise(resolve => setTimeout(resolve, 25));
     assert.equal(existsSync(started), true, 'the fallback agent starts before the supervisor ends its attempt');
     assert.equal(await readFile(started, 'utf8'), String(epoch));
-    const current = (await store.list()).find(entry => entry.id === work)!;
+    const current = (await engine.store.list()).find(entry => entry.id === work)!;
     assert.equal(current.lease?.epoch, epoch);
     assert.equal(current.pipeline!.attempts.length, 1, 'no new attempt was claimed');
     assert.equal(current.pipeline!.attempts.filter(attempt => attempt.endedAt).length, 0, 'no attempt failed');
@@ -157,7 +157,6 @@ process.exitCode = await runRemoteSession({ ...${JSON.stringify(input)}, run: as
   } finally {
     if (item?.lease) await engine.execute(worker, 'release', item.id, { epoch: item.lease.epoch }, randomUUID()).catch(() => {});
     await supervising;
-    await store.close();
   }
 });
 

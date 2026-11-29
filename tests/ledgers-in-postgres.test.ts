@@ -4,12 +4,11 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { fleet, requested } from './helpers/review-fleet.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Store } from '../src/store.js';
 import { loadMasterConfig, saveProducerProfile } from '../src/master/config.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { launchReview } from './helpers/pending-review.js';
@@ -23,13 +22,13 @@ import { storedLoopState } from '../src/server/loop-state.js';
 import { advisoryLocks } from '../src/store/locks.js';
 import type { DispatchEffects } from '../src/dispatch/effects.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { listen } from './helpers/http-server.js';
 
-test('ledgers-in-postgres: first cycle migrates legacy files, resumes attempts and dispatch, and launches past 200 records', async t => {
-  const store = await withDatabase('ledgers_in_postgres'); await store.init();
-  const token = 'fixture-coordinator-token'.padEnd(40, 'x');
-  const { url, close } = await listen(server(new Engine(store, 120, 'owner/project'), [{ id: 'fixture-loop', role: 'coordinator', token }, { id: 'worker', role: 'worker', token: 'worker-token'.padEnd(40, 'x') }]));
-  t.after(async () => { await close(); await store.close(); });
+const token = 'fixture-coordinator-token'.padEnd(40, 'x');
+let store: Store, url = '', lockStore: Store;
+useTestStore('ledgers_in_postgres', { credentials: [{ id: 'fixture-loop', role: 'coordinator', token }, { id: 'worker', role: 'worker', token: 'worker-token'.padEnd(40, 'x') }] }, ctx => { ({ store, url } = ctx); });
+useTestStore('loop_state_coordination_lock', {}, ctx => { lockStore = ctx.store; });
+
+test('ledgers-in-postgres: first cycle migrates legacy files, resumes attempts and dispatch, and launches past 200 records', async () => {
   const host = await fleet({ name: 'claude-reviewer', agentName: 'reviewer', kind: 'claude', concurrency: 20 }, 'claude-reviewer');
   const configFile = join(host.root, '.graphyard/master.json');
   const stored = JSON.parse(await readFile(configFile, 'utf8'));
@@ -121,9 +120,8 @@ test('ledgers-in-postgres: first cycle migrates legacy files, resumes attempts a
   await saveProducerLedger(host.root, migratedProducers);
 });
 
-test('ledgers-in-postgres: a loop-state write never waits on the coordination lock (GY-3341)', async t => {
-  const store = await withDatabase('loop_state_coordination_lock'); await store.init();
-  t.after(async () => { await store.close(); });
+test('ledgers-in-postgres: a loop-state write never waits on the coordination lock (GY-3341)', async () => {
+  const store = lockStore;
   const cursor = emptyDispatchCursor(masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard', repository: 'owner/project', baseBranch: 'main', githubAppId: 1, hostId: 'machine-a', masterAgentName: 'gmp', workers: [] }));
   cursor.ticks = 3;
   // Another session holds the fleet advisory lock, as a slow host's coordination batches do.

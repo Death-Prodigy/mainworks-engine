@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { statfs } from 'node:fs/promises';
-import { withDatabase } from './helpers/postgres.js';
 import { useTestStore } from './helpers/test-store.js';
 import { Store, save, resolvedPayloadSql, routineSaveKinds, snapshotEvery } from '../src/store.js';
 import { compactLedger, ledgerCompactedKind, ledgerRetentionMs, configuredLedgerRetentionMs } from '../src/store/compaction.js';
@@ -23,10 +22,11 @@ setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocki
  */
 const operator: Principal = { id: 'human-operator', role: 'admin', sessionKind: 'human' };
 const worker: Principal = { id: 'implementer', role: 'worker' };
-let store: Store, engine: Engine;
+let store: Store, engine: Engine, scale: Store;
 let serial = 0;
 
 useTestStore('ledger-compaction', {}, ctx => { ({ store, engine } = ctx); });
+useTestStore('ledger-compaction-scale', {}, ctx => { scale = ctx.store; });
 
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -241,63 +241,59 @@ test('integration:ledger-compaction-completes — on a generated ledger of hundr
   // GY-3111: a candidate query over the whole ledger ordered by age ran past the statement timeout and
   // rolled back every batch. Generated here, never production data: items with a create row, then
   // segments of three whole routine rows (the first two extended by nothing) and deltas on the third.
-  const scale = await withDatabase('ledger-compaction-scale');
-  try {
-    await scale.init();
-    const itemCount = 200, segments = 6, deltas = 120;
-    await scale.pool.query(`DO $gen$ DECLARE item uuid; base bigint; rev int; doc jsonb; BEGIN
-      FOR n IN 1..${itemCount} LOOP
-        item := gen_random_uuid(); rev := 0;
-        doc := jsonb_build_object('id', item, 'key', 'GY-S' || n, 'title', 'Scale ' || n, 'type', 'chore', 'stage', 'build', 'ready', true, 'priority', 3,
-          'epoch', 1, 'evidence', '[]'::jsonb, 'criteria', jsonb_build_array(jsonb_build_object('id', 'AC-1', 'text', repeat(md5(n::text), 32))), 'revision', rev);
-        INSERT INTO work_items(id, document) VALUES(item, doc);
-        INSERT INTO events(work_id, actor, kind, payload, created_at) VALUES(item, 'graphyard', 'create', jsonb_build_object('work', doc), now() - interval '30 days');
-        FOR s IN 1..${segments} LOOP
-          FOR w IN 1..3 LOOP
-            rev := rev + 1;
-            INSERT INTO events(work_id, actor, kind, payload, created_at) VALUES(item, 'graphyard', 'reconciled', jsonb_build_object('work', doc || jsonb_build_object('revision', rev)), now() - interval '30 days') RETURNING seq INTO base;
-          END LOOP;
-          INSERT INTO events(work_id, actor, kind, payload, created_at)
-            SELECT item, 'graphyard', (ARRAY['heartbeat','reconciled','github.observed','session'])[1 + d % 4],
-              jsonb_build_object('delta', jsonb_build_object('base', base, 'revision', rev + d, 'updatedAt', '2026-10-01T00:00:00.000Z', 'lease', null, 'submission', null,
-                'ops', jsonb_build_array(jsonb_build_array(jsonb_build_array('observation'), jsonb_build_object('pass', d))))), now() - interval '30 days'
-            FROM generate_series(1, ${deltas}) d;
-          rev := rev + ${deltas};
+  const itemCount = 200, segments = 6, deltas = 120;
+  await scale.pool.query(`DO $gen$ DECLARE item uuid; base bigint; rev int; doc jsonb; BEGIN
+    FOR n IN 1..${itemCount} LOOP
+      item := gen_random_uuid(); rev := 0;
+      doc := jsonb_build_object('id', item, 'key', 'GY-S' || n, 'title', 'Scale ' || n, 'type', 'chore', 'stage', 'build', 'ready', true, 'priority', 3,
+        'epoch', 1, 'evidence', '[]'::jsonb, 'criteria', jsonb_build_array(jsonb_build_object('id', 'AC-1', 'text', repeat(md5(n::text), 32))), 'revision', rev);
+      INSERT INTO work_items(id, document) VALUES(item, doc);
+      INSERT INTO events(work_id, actor, kind, payload, created_at) VALUES(item, 'graphyard', 'create', jsonb_build_object('work', doc), now() - interval '30 days');
+      FOR s IN 1..${segments} LOOP
+        FOR w IN 1..3 LOOP
+          rev := rev + 1;
+          INSERT INTO events(work_id, actor, kind, payload, created_at) VALUES(item, 'graphyard', 'reconciled', jsonb_build_object('work', doc || jsonb_build_object('revision', rev)), now() - interval '30 days') RETURNING seq INTO base;
         END LOOP;
-      END LOOP; END $gen$`);
-    await scale.pool.query('ANALYZE events');
-    const routineRows = Number((await scale.pool.query('SELECT count(*) AS n FROM events WHERE kind <> $1', ['create'])).rows[0].n);
-    assert.ok(routineRows >= 140_000, `the generated ledger holds ${routineRows} routine rows`);
-    const fingerprint = async (onlySurviving = false) => new Map((await scale.pool.query(
-      onlySurviving
-        ? `SELECT e.seq, md5((${resolvedPayloadSql('e')})::text) AS doc FROM events e
-           WHERE e.seq IN (
-             SELECT min(seq) FROM events WHERE work_id IS NOT NULL GROUP BY work_id
-             UNION ALL
-             SELECT max(seq) FROM events WHERE work_id IS NOT NULL GROUP BY work_id
-           )`
-        : `SELECT e.seq, md5((${resolvedPayloadSql('e')})::text) AS doc FROM events e WHERE e.work_id IS NOT NULL`,
-    )).rows.map(row => [String(row.seq), row.doc as string]));
-    const before = await fingerprint(true);
+        INSERT INTO events(work_id, actor, kind, payload, created_at)
+          SELECT item, 'graphyard', (ARRAY['heartbeat','reconciled','github.observed','session'])[1 + d % 4],
+            jsonb_build_object('delta', jsonb_build_object('base', base, 'revision', rev + d, 'updatedAt', '2026-10-01T00:00:00.000Z', 'lease', null, 'submission', null,
+              'ops', jsonb_build_array(jsonb_build_array(jsonb_build_array('observation'), jsonb_build_object('pass', d))))), now() - interval '30 days'
+          FROM generate_series(1, ${deltas}) d;
+        rev := rev + ${deltas};
+      END LOOP;
+    END LOOP; END $gen$`);
+  await scale.pool.query('ANALYZE events');
+  const routineRows = Number((await scale.pool.query('SELECT count(*) AS n FROM events WHERE kind <> $1', ['create'])).rows[0].n);
+  assert.ok(routineRows >= 140_000, `the generated ledger holds ${routineRows} routine rows`);
+  const fingerprint = async (onlySurviving = false) => new Map((await scale.pool.query(
+    onlySurviving
+      ? `SELECT e.seq, md5((${resolvedPayloadSql('e')})::text) AS doc FROM events e
+         WHERE e.seq IN (
+           SELECT min(seq) FROM events WHERE work_id IS NOT NULL GROUP BY work_id
+           UNION ALL
+           SELECT max(seq) FROM events WHERE work_id IS NOT NULL GROUP BY work_id
+         )`
+      : `SELECT e.seq, md5((${resolvedPayloadSql('e')})::text) AS doc FROM events e WHERE e.work_id IS NOT NULL`,
+  )).rows.map(row => [String(row.seq), row.doc as string]));
+  const before = await fingerprint(true);
 
-    // Bounded passes of up to 20 batches each: every batch finishes inside the 5 s bound and
-    // deletes expired rows by kind and age until none remain.
-    let runs = 0, batches = 0, slowest = 0;
-    for (;;) {
-      const run = await compactLedger(scale.pool, { batches: 20, pauseMs: 0 });
-      const ms = run.slowestBatchMs ?? 0;
-      slowest = Math.max(slowest, ms); batches += run.batches; runs++;
-      assert.ok(ms < 5_000, `run ${runs} slowest batch took ${Math.round(ms)} ms`);
-      if (!run.cursor) break;
-      assert.ok(batches < 200, `the ledger settles within a bounded number of batches (slowest batch ${Math.round(slowest)} ms)`);
-    }
-    // Everything the rules allow went: each item keeps its create row and its newest save (promoted whole when its old base went).
-    const left = (await scale.pool.query('SELECT work_id, count(*)::int AS n FROM events WHERE work_id IS NOT NULL GROUP BY work_id')).rows;
-    assert.equal(left.length, itemCount);
-    assert.ok(left.every(row => row.n === 2), `each item keeps two rows: ${JSON.stringify(left.filter(row => row.n !== 2).slice(0, 5))} runs ${runs} batches ${batches}`);
-    const after = await fingerprint();
-    for (const [seq, doc] of after) assert.equal(doc, before.get(seq), `row ${seq} resolves as before`);
-  } finally { await scale.close(); }
+  // Bounded passes of up to 20 batches each: every batch finishes inside the 5 s bound and
+  // deletes expired rows by kind and age until none remain.
+  let runs = 0, batches = 0, slowest = 0;
+  for (;;) {
+    const run = await compactLedger(scale.pool, { batches: 20, pauseMs: 0 });
+    const ms = run.slowestBatchMs ?? 0;
+    slowest = Math.max(slowest, ms); batches += run.batches; runs++;
+    assert.ok(ms < 5_000, `run ${runs} slowest batch took ${Math.round(ms)} ms`);
+    if (!run.cursor) break;
+    assert.ok(batches < 200, `the ledger settles within a bounded number of batches (slowest batch ${Math.round(slowest)} ms)`);
+  }
+  // Everything the rules allow went: each item keeps its create row and its newest save (promoted whole when its old base went).
+  const left = (await scale.pool.query('SELECT work_id, count(*)::int AS n FROM events WHERE work_id IS NOT NULL GROUP BY work_id')).rows;
+  assert.equal(left.length, itemCount);
+  assert.ok(left.every(row => row.n === 2), `each item keeps two rows: ${JSON.stringify(left.filter(row => row.n !== 2).slice(0, 5))} runs ${runs} batches ${batches}`);
+  const after = await fingerprint();
+  for (const [seq, doc] of after) assert.equal(doc, before.get(seq), `row ${seq} resolves as before`);
 });
 
 test('unit:database-bound-reads-volume — the database bound is the configured size, else the database volume\'s own size when the plane can read it, else the advisory default', async () => {

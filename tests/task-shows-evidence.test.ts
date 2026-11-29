@@ -2,17 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { defaultChildRun } from '../src/child-runner.js';
 import { runTrial, slowestFile, type TrialStepReport } from '../src/merge-writer/trial.js';
 import { trialTimings } from '../src/model/task-evidence.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { listen } from './helpers/http-server.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { apiOk } from './helpers/api.js';
 import { patchEnv } from './helpers/env.js';
@@ -25,6 +22,10 @@ setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocki
 // the trial's step timings and slowest file from the merge ledger, the changed files and one file's
 // diff from the checkout, and the model the Builder's session reported beside its account's.
 const minute = 60_000, slow = 'tests/remote-shards.test.ts';
+let engine: Engine, url = '';
+useTestStore('task-shows-evidence', { credentials: [
+  { id: 'operator', role: 'admin', sessionKind: 'human', token: 'operator' }, { id: 'claude-builder-7', role: 'worker', token: 'builder' },
+  { id: 'graphyard-merge-writer', role: 'coordinator', token: 'coordinator' }] as never }, ctx => { ({ engine, url } = ctx); });
 
 test('e2e:task-shows-evidence — the control plane serves a task\'s trial timings, changed files, file diff and reported model', async () => {
   const { root: repo, head: baseTip, git } = await gitRepo({ label: 'task-evidence-repo', files: { 'shards.ts': 'export const usable = 1;\nexport const kept = 2;\n' } });
@@ -37,14 +38,9 @@ test('e2e:task-shows-evidence — the control plane serves a task\'s trial timin
   git('add', '-A'); git('commit', '-q', '-m', 'change');
   const head = git('rev-parse', 'HEAD'), mergeSha = 'c'.repeat(40);
 
-  const store: Store = await withDatabase('task-shows-evidence'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
   engine.gitRunner = gitRunnerFor(repo); engine.baseBranch = 'main';
   // The install's checkout: the root the control plane reads heads from.
   const restoreRoot = patchEnv({ GRAPHYARD_REPOSITORY_ROOT: repo });
-  const { url, close } = await listen(server(engine, [
-    { id: 'operator', role: 'admin', sessionKind: 'human', token: 'operator' }, { id: 'claude-builder-7', role: 'worker', token: 'builder' },
-    { id: 'graphyard-merge-writer', role: 'coordinator', token: 'coordinator' }] as never));
   let calls = 0;
   const call = (token: string, path: string, body?: unknown) => apiOk(url, token, path, { body, key: `evidence-${++calls}` });
   try {
@@ -121,7 +117,7 @@ test('e2e:task-shows-evidence — the control plane serves a task\'s trial timin
     await call('coordinator', 'usage', { rows: [usage('run-2', 'claude-opus-5-5', 5)] });
     assert.deepEqual((await call('operator', `costs?work=${filed.key}`)).builder, { account: 'claude-a', model: 'claude-opus-5-5', accountModel: 'claude-sonnet-5-5', differs: true });
     assert.equal('builder' in await call('operator', 'costs'), false);
-  } finally { await close(); await store.close(); restoreRoot(); }
+  } finally { restoreRoot(); }
 });
 
 test('e2e:task-shows-evidence — each test shard\'s end reports the trial\'s counts so far and its slowest file so far', async () => {

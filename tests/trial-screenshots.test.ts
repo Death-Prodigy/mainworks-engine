@@ -11,7 +11,8 @@ import { fixtureApi, fixtureStatus, fixtureWork, NOW } from '../scripts/dashboar
 import { live } from '../browser-tests/ui-board.js';
 import type { Dashboard } from '../web/pages/dashboard.js';
 import WorkDetails from '../web/pages/work-details.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Store } from '../src/store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { keptScreenshot, runTrialE2eGroup, trialScreenshotBytesMax, trialScreenshotCasesMax } from '../src/merge-writer/e2e-trial.js';
 import { commandApplication } from '../src/merge-writer/serve-head.js';
@@ -91,26 +92,25 @@ test('unit:trial-case-shots — the candidate run\'s kept screenshots are the af
 });
 
 const shot64 = (bytes: string) => Buffer.from(bytes).toString('base64');
+let store: Store;
+useTestStore('trial-screenshots', {}, ctx => { store = ctx.store; });
 
 test('integration:trial-screenshots-kept-and-served — a trial record\'s screenshots are stored one row per case, replacing the earlier trial\'s, served by case and side, and taken back past their retention', async () => {
-  const store = await withDatabase('trial-screenshots'); await store.init();
-  try {
-    const created = await store.pool.query(`INSERT INTO work_items (id, document) VALUES ('11111111-1111-4111-8111-111111111111', '{"key":"GY-3267","stage":"build"}') RETURNING id`);
-    const id = created.rows[0].id as string;
-    const keep = (shots: readonly { case: string; before?: string; after?: string }[]) => store.transaction(db => keepTrialScreenshots(db, id, shots));
-    assert.deepEqual(await keep([{ case: 'plays', after: shot64('after-png') }]), [{ case: 'plays', after: true }], 'the names the item page reads');
-    assert.deepEqual(await keep([{ case: 'plays', before: shot64('before-png'), after: shot64('after-png-2') }, { case: 'asks' }]),
-      [{ case: 'plays', before: true, after: true }], 'each fresh trial replaces the item\'s set, and an entry keeping neither side names nothing');
-    const services = { engine: { store } } as unknown as Parameters<typeof readTrialScreenshot>[0];
-    assert.equal((await readTrialScreenshot(services, id, 'plays', 'before')).toString(), 'before-png');
-    assert.equal((await readTrialScreenshot(services, 'GY-3267', 'plays', 'after')).toString(), 'after-png-2', 'the item answers by its key too');
-    await assert.rejects(() => readTrialScreenshot(services, id, 'asks', 'before'), /No such trial screenshot/);
-    // Retention: a row past its retention is taken back by the next trial's keep.
-    await store.pool.query(`UPDATE trial_case_screenshots SET recorded_at = now() - make_interval(days => $1) WHERE case_name='plays'`, [trialScreenshotRetentionDays]);
-    await keep([{ case: 'asks', after: shot64('after-asks') }]);
-    assert.equal((await store.pool.query(`SELECT count(*) AS rows FROM trial_case_screenshots WHERE work_id=$1`, [id])).rows[0].rows, '1');
-    assert.equal((await readTrialScreenshot(services, id, 'asks', 'after')).toString(), 'after-asks');
-  } finally { await store.close(); }
+  const created = await store.pool.query(`INSERT INTO work_items (id, document) VALUES ('11111111-1111-4111-8111-111111111111', '{"key":"GY-3267","stage":"build"}') RETURNING id`);
+  const id = created.rows[0].id as string;
+  const keep = (shots: readonly { case: string; before?: string; after?: string }[]) => store.transaction(db => keepTrialScreenshots(db, id, shots));
+  assert.deepEqual(await keep([{ case: 'plays', after: shot64('after-png') }]), [{ case: 'plays', after: true }], 'the names the item page reads');
+  assert.deepEqual(await keep([{ case: 'plays', before: shot64('before-png'), after: shot64('after-png-2') }, { case: 'asks' }]),
+    [{ case: 'plays', before: true, after: true }], 'each fresh trial replaces the item\'s set, and an entry keeping neither side names nothing');
+  const services = { engine: { store } } as unknown as Parameters<typeof readTrialScreenshot>[0];
+  assert.equal((await readTrialScreenshot(services, id, 'plays', 'before')).toString(), 'before-png');
+  assert.equal((await readTrialScreenshot(services, 'GY-3267', 'plays', 'after')).toString(), 'after-png-2', 'the item answers by its key too');
+  await assert.rejects(() => readTrialScreenshot(services, id, 'asks', 'before'), /No such trial screenshot/);
+  // Retention: a row past its retention is taken back by the next trial's keep.
+  await store.pool.query(`UPDATE trial_case_screenshots SET recorded_at = now() - make_interval(days => $1) WHERE case_name='plays'`, [trialScreenshotRetentionDays]);
+  await keep([{ case: 'asks', after: shot64('after-asks') }]);
+  assert.equal((await store.pool.query(`SELECT count(*) AS rows FROM trial_case_screenshots WHERE work_id=$1`, [id])).rows[0].rows, '1');
+  assert.equal((await readTrialScreenshot(services, id, 'asks', 'after')).toString(), 'after-asks');
 });
 
 test('unit:merge-record-accepts-screenshots — the trial record takes each browser case\'s before and after within the capture bound, and no more cases than the trial keeps', () => {
