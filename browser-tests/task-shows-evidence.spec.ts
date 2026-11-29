@@ -26,7 +26,7 @@ const item = {
   gates: [{ name: 'ready', passed: true, reasons: [] }, { name: 'build', passed: true, reasons: [] }, { name: 'review', passed: true, reasons: [] },
     { name: 'test', passed: false, reasons: [`trial failed: ${slow}`] }, { name: 'merge', passed: false, reasons: ['The merge writer refused this head'] }],
   pipeline: { attempts: [{ epoch: 3, owner: builder, claimedAt: at(41), endedAt: at(30), end: 'submitted' }], submittedAt: at(30), resubmittedAt: at(30), reworkRounds: 0, interventions: { blocked: 0, requirements: 0 } },
-  mergeLedger: { key: 'GY-3588', state: 'refused', head, baseTip: base, mergeSha: merge, risk: 'normal', intentAt: at(21), pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason: output }, events: 3 },
+  mergeLedger: { key: 'GY-3588', state: 'refused', head, baseTip: base, mergeSha: merge, risk: 'normal', intentAt: at(21), pushedAt: null, observedTip: null, refusal: { kind: 'merge', cause: 'trial-failed', reason: output }, events: 3 },
   sessions: [{ id: `${builder}:3`, kind: 'implementation', principal: builder, epoch: 3, runtime: 'claude', host: 'vish-msi', transcript: `run:${run}`, subject: 'GY-3588', state: 'running', observed: 'working', observedAt: at(0), startedAt: at(41), updatedAt: at(0), seenAt: at(0) }],
   createdAt: at(60), updatedAt: at(0),
 };
@@ -169,7 +169,7 @@ for (const width of [1280, 390]) {
 
 // A refusal that is not a failed trial, such as the hold of a trial that passed ahead of review, never reads as a failed trial.
 test('e2e:task-shows-evidence — a trial that passed ahead of review is not shown as failed', async ({ page }) => {
-  const held = { ...item, mergeLedger: { ...item.mergeLedger, refusal: { kind: 'merge', reason: 'trial passed ahead of review: the trial that passed is kept and the head lands once the same head is approved' } } };
+  const held = { ...item, mergeLedger: { ...item.mergeLedger, refusal: { kind: 'merge', cause: 'ahead-of-review', reason: 'trial passed ahead of review: the trial that passed is kept and the head lands once the same head is approved' } } };
   await open(page, 1280, held, { ...timings, trial: { ...timings.trial, steps: timings.trial.steps.map(step => ({ ...step, result: 'passed' })) } });
   const task = page.locator('article.item-page');
   await expect(task.locator('[data-task-state]')).not.toContainText('Test merge failed');
@@ -231,7 +231,7 @@ test('e2e:task-shows-evidence — a released task waiting for a Builder shows ho
 // A moving task past the bound says so in its header, in the words and shape its Work row uses (GY-108).
 test('e2e:task-shows-evidence — a moving task held past the bound is marked overdue in its header', async ({ page }) => {
   // A trial that passed and waits for its review: nothing failed, the task has simply been handed in for 31 minutes.
-  const late = { ...item, mergeLedger: { ...item.mergeLedger, refusal: { kind: 'merge', reason: 'trial passed ahead of review: the trial that passed is kept and the head lands once the same head is approved' } },
+  const late = { ...item, mergeLedger: { ...item.mergeLedger, refusal: { kind: 'merge', cause: 'ahead-of-review', reason: 'trial passed ahead of review: the trial that passed is kept and the head lands once the same head is approved' } },
     pipeline: { ...item.pipeline, submittedAt: at(31), resubmittedAt: at(31) } };
   await open(page, 390, late, { ...timings, trial: { ...timings.trial, steps: timings.trial.steps.map(step => ({ ...step, result: 'passed' })) } });
   const state = page.locator('article.item-page [data-task-state]');
