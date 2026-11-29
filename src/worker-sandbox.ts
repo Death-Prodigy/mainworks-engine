@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
-import { attachContainedStep } from './model/contained-step.js';
+import { attachContainedStep, type ContainedStepKind } from './model/contained-step.js';
 
 /**
  * What a worker session must be able to write, and how each runtime's sandbox is made to allow it.
@@ -177,8 +177,9 @@ export function verifyWorkerSandbox(launch: { kind?: string; args: string[]; env
   const probe = wrapper.length ? { command: wrapper[0], args: [...wrapper.slice(1), inner.command, ...inner.args] } : inner;
   const where = wrapper.length ? ` inside the coordinator confinement (${wrapper[0]})` : '';
   const probeEnv = { ...process.env, ...launch.environment };
-  const withProbe = (error: WorkerSandboxError, errorText: string) => role === 'reviewer'
-    ? attachContainedStep(error, { step: 'review', label: `${kind}-sandbox-probe`, argv: [probe.command, ...probe.args], cwd, env: probeEnv, error: errorText })
+  const stepKind: ContainedStepKind | null = role === 'reviewer' ? 'review' : role === 'producer' ? 'proof' : (!role || role === 'worker') ? 'worker' : null;
+  const withProbe = (error: WorkerSandboxError, errorText: string) => stepKind
+    ? attachContainedStep(error, { step: stepKind, label: `${kind}-sandbox-probe`, argv: [probe.command, ...probe.args], cwd, env: probeEnv, error: errorText })
     : error;
   let output: string;
   try { output = run(probe.command, probe.args, { cwd, env: probeEnv }); }

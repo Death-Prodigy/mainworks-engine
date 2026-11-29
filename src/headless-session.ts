@@ -446,7 +446,17 @@ export interface HeadlessWorker extends HeadlessAccountLaunch {
   /** GY-3405: the added host the session runs on, and the `mainworks host session … --` words that run it there in place of this machine's confinement. */
   remote?: { host: string; words: string[] };
   /** Hears a run that outlived its startup observation end, with what it printed, once its process has ended. */
-  settle?: (ended: { output: string; ok: boolean }) => Promise<unknown>;
+  settle?: (ended: { output: string; ok: boolean; containedStep?: ContainedStepInput | null }) => Promise<unknown>;
+}
+
+function stripLeadingSubsequence(argv: readonly string[], sub: readonly string[]): string[] {
+  if (!sub.length) return [...argv];
+  for (let i = 0; i <= argv.length - sub.length; i++) {
+    if (sub.every((word, offset) => argv[i + offset] === word)) {
+      return [...argv.slice(0, i), ...argv.slice(i + sub.length)];
+    }
+  }
+  return [...argv];
 }
 
 /**
@@ -457,7 +467,7 @@ export interface HeadlessWorker extends HeadlessAccountLaunch {
  * printed and whether it exited 0, so the launcher can move a spent account on before it returns. Otherwise it is listed as
  * a live session until it ends, and its log and record stay on disk after.
  */
-export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: string; ended: { output: string; ok: boolean } | null }> {
+export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: string; ended: { output: string; ok: boolean; containedStep?: ContainedStepInput | null } | null }> {
   // One-shot roles never resume; retaining their transcripts would grow on every cycle.
   const persistConversation = input.work !== 'caretaker' && input.work !== 'planner' && continuable(input.kind, input.contract);
   const launch = await prepareHeadlessRun({ ...input, ...(input.loginHome && persistConversation ? { loginHome: { ...input.loginHome, conversation: `${input.loginHome.factory ?? input.loginHome.holder}:${input.work}` } } : {}) }, input.prompt, input.directory, input.coordinatorRoot, false, input.cores);
@@ -475,7 +485,8 @@ export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: 
   writeFileSync(join(directory, sessionFile), JSON.stringify(record), { mode: 0o600 });
   const localArgv = [...(!remote && launch.loginHome ? loginHomeRunPrefix(launch.loginHome) : []), ...launch.wrapper, ...await headlessArgv({ ...launch, session: input.session, promptFile }, request, env)];
   if (remote) remote = [...remote.slice(0, -1), '--local', JSON.stringify(localArgv), '--record', join(directory, sessionFile), '--'];
-  const argv = [...input.supervisor, ...(remote ? [...remote, ...await headlessArgv({ ...launch, session: input.session, remote: true }, request, env)] : localArgv)];
+  const confinedArgv = remote ? [...remote, ...await headlessArgv({ ...launch, session: input.session, remote: true }, request, env)] : localArgv;
+  const argv = [...input.supervisor, ...confinedArgv];
   // GY-4018: the supervisor starts this fresh command line, under the same lease, when the resume cannot find its conversation.
   const fresh = input.session && input.freshPrompt ? carriedRequest(input.freshPrompt, input.role) : null;
   if (fresh && headlessPromptInput(launch.kind, fresh, launch.contract) === undefined && !headlessPromptNeedsFile(launch.kind, fresh, launch.contract)) {
@@ -483,12 +494,31 @@ export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: 
     const freshRemote = remote ? remote.map((word, index) => remote![index - 1] === '--local' ? JSON.stringify(freshLocal) : word) : undefined;
     writeFileSync(join(directory, 'fresh.json'), JSON.stringify(freshRemote ? [...freshRemote, ...await headlessArgv({ ...launch, remote: true }, fresh, env)] : freshLocal), { mode: 0o600 });
   }
+  const workerContainedStep = (error: unknown): ContainedStepInput => {
+    const raw = containedStepOf(error);
+    const errorText = error instanceof Error ? error.message : String(error);
+    if (raw) {
+      return { ...raw, step: 'worker', argv: stripLeadingSubsequence(raw.argv, input.supervisor), error: raw.error || errorText };
+    }
+    return { step: 'worker', label: launch.kind, argv: confinedArgv, cwd: input.directory, env, error: errorText };
+  };
   const stop = new AbortController(), detached = new AbortController();
   const running = input.exec(argv[0]!, argv.slice(1), { cwd: input.directory, env, timeoutMs: input.timeoutMs, signal: stop.signal, run: directory, detached: detached.signal, ...(stdin !== undefined ? { stdin } : {}) });
-  const ended = await Promise.race([running.then(() => ({ ok: true }), () => ({ ok: false })), new Promise<null>(done => setTimeout(() => done(null), input.startupMs ?? workerStartupMs).unref())]);
+  const ended = await Promise.race([
+    running.then(() => ({ ok: true as const, error: null as unknown }), (error: unknown) => ({ ok: false as const, error })),
+    new Promise<null>(done => setTimeout(() => done(null), input.startupMs ?? workerStartupMs).unref()),
+  ]);
   const printed = () => runLogTail(input.root, id) ?? '';
-  if (ended) return { id, ended: { ...ended, output: printed() } };
-  void watchWorker(record, directory, running, stop, detached).then(async () => detached.signal.aborted ? undefined : input.settle?.({ output: printed(), ok: await running.then(() => true, () => false) })).catch(() => {});
+  if (ended) {
+    const containedStep = ended.ok ? null : workerContainedStep(ended.error);
+    return { id, ended: { ok: ended.ok, output: printed(), ...(containedStep ? { containedStep } : {}) } };
+  }
+  void watchWorker(record, directory, running, stop, detached).then(async () => {
+    if (detached.signal.aborted) return;
+    const outcome = await running.then(() => ({ ok: true as const, error: null as unknown }), (error: unknown) => ({ ok: false as const, error }));
+    const containedStep = outcome.ok ? null : workerContainedStep(outcome.error);
+    await input.settle?.({ output: printed(), ok: outcome.ok, ...(containedStep ? { containedStep } : {}) });
+  }).catch(() => {});
   return { id, ended: null };
 }
 
