@@ -1,7 +1,10 @@
 // Concern: `mainworks master` intent subcommands — autonomy, promote, adopt, close — applied at once with the master's identity.
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { agentToken, intentInput, autonomySubcommands, runAutonomyCommand } from '../../master/autonomy.js';
+import { installationRoot } from '../../release.js';
 import { remainingBlockerNotice } from '../../master/unblock.js';
 import { holdNotice } from '../../model/next-action.js';
 import { listHerdrAgents } from '../../master/herdr.js';
@@ -52,8 +55,10 @@ export async function intentCommand(session: MasterSession): Promise<unknown> {
   // GY-1502: a supervised install's autonomy apply is the promotion's, behind its checks and audit.
   if (id === 'autonomy') assertPromotionRoute(master, args);
   if ((autonomySubcommands as readonly string[]).includes(id ?? '')) {
+    const runningCli = join(installationRoot, 'bin', 'graphyard.mjs');
     const result = await runAutonomyCommand(root, master, id!, args,
-      { coordinator: masterApi, readSecret: () => readSecretFromStdin(10_000), agents: listHerdrAgents, daemonLock: async () => (await readDaemonState(root, master)).lock });
+      { coordinator: masterApi, readSecret: () => readSecretFromStdin(10_000), agents: listHerdrAgents, daemonLock: async () => (await readDaemonState(root, master)).lock,
+        ...(id === 'restart' && existsSync(runningCli) ? { restartOptions: { targetCli: runningCli } } : {}) });
     print(result);
     if (id === 'release') {
       const notice = remainingBlockerNotice(result as Work);

@@ -1,17 +1,19 @@
 // Concern: restarting the master loop — through its supervising unit when one runs it (GY-1603), detached otherwise — and the loop's own exit once stopped.
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { readFile } from 'node:fs/promises';
+import { readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { localDirectory } from '../onboarding.js';
-import { loopStopTimeoutSeconds, loopUnitDirectory, loopUnitOf, type LoopSupervisorHost } from '../install/loop-unit.js';
+import { loopStopTimeoutSeconds, loopUnitDirectory, loopUnitOf, testSuiteHomeGuard, type LoopSupervisorHost } from '../install/loop-unit.js';
+import { systemdCommandLineWords } from '../install/units.js';
 import type { MasterConfig } from './profiles.js';
 import { atomicPrivateText } from '../private-file.js';
 import { defaultChildRun } from '../child-runner.js';
 import { knownGoodCli, knownGoodState } from './known-good.js';
 import { installDirectory } from '../install/secrets.js';
 import { installIdFor } from '../install/types.js';
-import { installLauncherPath } from '../install/cli-release.js';
+import { installLauncherPath, resolvedLauncher } from '../install/cli-release.js';
 
 /** `systemctl --user ARGS`, returning stdout and throwing on a failed command; through the bounded asynchronous runner, since the loop reaches this module (GY-125). */
 export type UserSystemctl = (args: string[], timeoutMs?: number) => Promise<string> | string;
@@ -20,23 +22,48 @@ const userSystemctl: UserSystemctl = (args, timeoutMs = 30_000) => defaultChildR
 type LoopLock = { pid: number; host: string; heartbeatAt: string; startedAt?: string };
 /** This install's loop unit, as systemd reports it when it starts this install's loop: its name and its main process (0 while down or between restarts). */
 export interface SupervisingUnit { unit: string; mainPid: number }
-export interface RestartOptions { timeoutMs?: number; systemctl?: UserSystemctl; host?: LoopSupervisorHost; platform?: NodeJS.Platform }
+export interface RestartOptions { timeoutMs?: number; systemctl?: UserSystemctl; host?: LoopSupervisorHost; platform?: NodeJS.Platform; targetCli?: string }
 /** This install's loop command: its configured CLI launcher and repository, whose install directory (`installDir` overrides it) may hold the known-good pin master init writes into the unit instead (GY-1529). */
 export type LoopInstall = Pick<MasterConfig, 'cliPath'> & Partial<Pick<MasterConfig, 'repository'>> & { installDir?: string };
 
 const canonical = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
+const activeUnitStates = new Set(['active', 'activating', 'reloading', 'deactivating']);
+const canEditUnitDirectory = (unitDirectory: string) => {
+  try { testSuiteHomeGuard(unitDirectory); return true; } catch { return false; }
+};
+function unitWord(value: string) {
+  if (/[\r\n\0"\\]/.test(value)) throw new Error(`The loop's CLI path cannot be written as a systemd setting: ${value}`);
+  return /\s/.test(value) ? `"${value}"` : value;
+}
+async function writeUnitFile(unitPath: string, text: string) {
+  const temporary = `${unitPath}.${randomUUID()}.tmp`;
+  await writeFile(temporary, text, { mode: 0o644, flag: 'wx' });
+  await rename(temporary, unitPath);
+}
+function resolveInstallDir(install: LoopInstall) {
+  if (install.installDir) return install.installDir;
+  if (!install.repository) return null;
+  try { return installDirectory(installIdFor(install.repository)); } catch { return null; }
+}
+function preferredCli(install: LoopInstall) {
+  const directory = resolveInstallDir(install);
+  if (directory && existsSync(installLauncherPath(directory))) return installLauncherPath(directory);
+  if (directory && knownGoodState(directory)) return knownGoodCli(directory);
+  return install.cliPath;
+}
 /**
  * The CLIs this install's unit may run: config.cliPath, the install's one stable launcher (GY-3337,
  * which starts the release the install serves), and the known-good pin master init writes instead
  * while one is promoted (loopUnitText, GY-1529). A pin that was never promoted is not this
  * install's CLI.
  */
-function installClis(install: LoopInstall) {
-  let directory = install.installDir ?? null;
-  if (!directory && install.repository) { try { directory = installDirectory(installIdFor(install.repository)); } catch { /* no install directory: the launcher alone */ } }
-  return directory
+function installClis(install: LoopInstall, targetCli?: string) {
+  const directory = resolveInstallDir(install);
+  const clis = directory
     ? [install.cliPath, ...(existsSync(installLauncherPath(directory)) ? [installLauncherPath(directory)] : []), ...(knownGoodState(directory) ? [knownGoodCli(directory)] : [])]
     : [install.cliPath];
+  if (targetCli && !clis.some(cli => canonical(cli) === canonical(targetCli))) clis.push(targetCli);
+  return clis;
 }
 /**
  * Why the unit's effective ExecStart (drop-ins applied: `{ path=… ; argv[]=NODE CLI master run ; … }`)
@@ -44,7 +71,7 @@ function installClis(install: LoopInstall) {
  * this install's CLIs (installClis) with `master run`. Any other executable or CLI — an unpromoted
  * pin included, and even one whose arguments end in `master run` — would let a restart report a new MainPID while no coordinator loop runs.
  */
-function execStartMismatch(execStart: string, install: LoopInstall): string | null {
+function execStartMismatch(execStart: string, install: LoopInstall, targetCli?: string): string | null {
   const path = /(?:^|[{;\s])path=([^;\s]+)/.exec(execStart)?.[1];
   const argv = /argv\[\]=([^;]*)/.exec(execStart)?.[1].trim().split(/\s+/).filter(Boolean) ?? [];
   const command = argv.join(' ') || '(none)';
@@ -52,7 +79,7 @@ function execStartMismatch(execStart: string, install: LoopInstall): string | nu
   const node = (file: string) => /^node(js)?(\d[\d.]*)?$/.test(basename(file));
   const foreign = [path, argv[0]].find(file => file && !node(file));
   if (foreign) return `its effective ExecStart executable ${foreign} is not node`;
-  const clis = installClis(install);
+  const clis = installClis(install, targetCli);
   if (!clis.some(cli => canonical(cli) === canonical(argv[1]))) return `its effective ExecStart runs the CLI ${argv[1]}, not this install's ${clis.join(' or ')}`;
   return null;
 }
@@ -72,8 +99,8 @@ async function unitProperties(systemctl: UserSystemctl, unit: string) {
  * none; throws when systemd cannot be asked but this checkout's unit file is installed, since
  * spawning a second, unsupervised loop beside a unit that may be running must not happen.
  */
-interface LoopUnitInspection { unit: string; mainPid: number; mismatch: string | null }
-async function inspectLoopUnit(root: string, install: LoopInstall, options: Pick<RestartOptions, 'systemctl' | 'host' | 'platform'>): Promise<LoopUnitInspection | null> {
+interface LoopUnitInspection { unit: string; mainPid: number; activeState: string; mismatch: string | null }
+async function inspectLoopUnit(root: string, install: LoopInstall, options: Pick<RestartOptions, 'systemctl' | 'host' | 'platform' | 'targetCli'>): Promise<LoopUnitInspection | null> {
   if ((options.platform ?? process.platform) !== 'linux') return null;
   const systemctl = options.systemctl ?? userSystemctl, host = options.host ?? {};
   const unit = loopUnitOf(root, loopUnitDirectory(host), host.home);
@@ -91,7 +118,7 @@ async function inspectLoopUnit(root: string, install: LoopInstall, options: Pick
   if (!directory || canonical(directory) !== canonical(root)) return null;
   // A unit whose effective command was overridden to anything but this install's `master run` is
   // not this loop's supervisor, and restarting it would report a restart while no loop runs.
-  return { unit, mainPid: Number(properties.MainPID) || 0, mismatch: execStartMismatch(properties.ExecStart ?? '', install) };
+  return { unit, mainPid: Number(properties.MainPID) || 0, activeState: properties.ActiveState ?? '', mismatch: execStartMismatch(properties.ExecStart ?? '', install, options.targetCli) };
 }
 
 /** This install's loop unit as systemd reports it, when its unit is installed for this checkout and starts this install's loop: its name, whether it is up (MainPID 0 between restarts) and its main process. */
@@ -100,9 +127,10 @@ export async function supervisingUnit(root: string, install: LoopInstall, option
   return found && !found.mismatch ? { unit: found.unit, mainPid: found.mainPid } : null;
 }
 
-/** SIGTERM PID and wait for it to exit; past the bound it is killed, as the unit's own stop would (TimeoutStopSec, then SIGKILL). */
+/** SIGTERM PID and wait for it to exit; ESRCH means it is already stopped; past the bound it is killed. */
 async function stopProcess(pid: number, timeoutMs: number) {
-  process.kill(pid, 'SIGTERM');
+  try { process.kill(pid, 'SIGTERM'); }
+  catch (error: any) { if (error?.code === 'ESRCH') return 'stopped' as const; throw error; }
   const deadline = Date.now() + timeoutMs;
   while (alive(pid)) {
     if (Date.now() > deadline) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } return 'killed' as const; }
@@ -112,27 +140,82 @@ async function stopProcess(pid: number, timeoutMs: number) {
 }
 
 /**
- * Restart this host's master loop. Under this install's unit (GY-1603, GY-3337) the restart always
- * goes through systemd — `systemctl --user restart UNIT`, which starts it when it is down — and
- * reports the unit's new MainPID; a loop holding the lock outside the unit is stopped first, or the
- * unit's new loop would be refused on the lock and crash-loop. Only where no unit of this install
- * answers — no systemd user manager, or a unit rooted in another checkout — is the running loop
- * stopped and a fresh one started detached, logging beside the config. This checkout's unit whose
- * effective ExecStart is not this install's loop (GY-1616) is stopped before that detached loop
- * starts, so its `Restart=always` cannot bring the old loop back every ten seconds to contend for
- * the lock; `mismatch` says why, with the rewrite that fixes it.
+ * Restart this host's master loop. Under this install's unit (GY-1603, GY-3337, GY-4235) the restart
+ * rewrites the unit's ExecStart to the target release when needed, reloads systemd, and restarts
+ * through `systemctl --user restart UNIT` — restoring the previous unit and leaving it running if
+ * the new one cannot start. A missing recorded process (ESRCH) is treated as already stopped. Only
+ * where no unit of this install answers — no systemd user manager, or a unit rooted in another
+ * checkout — is the running loop stopped and a fresh one started detached, logging beside the config.
  */
 export async function restartMasterLoop(root: string, config: MasterConfig, lock: LoopLock | null, options: RestartOptions = {}) {
   if (lock && lock.host !== config.hostId && Date.now() - Date.parse(lock.heartbeatAt) < 3 * config.run.intervalSeconds * 1000) throw new Error(`The master loop runs on ${lock.host} (pid ${lock.pid}); restart it on that host`);
   const timeoutMs = options.timeoutMs ?? 30_000, systemctl = options.systemctl ?? userSystemctl;
   const holder = lock && lock.host === config.hostId && alive(lock.pid) ? lock.pid : null;
   const found = await inspectLoopUnit(root, config, options);
+  const unitDirectory = loopUnitDirectory(options.host ?? {});
+  const unitPath = found ? join(unitDirectory, found.unit) : null;
+  const desiredCli = options.targetCli ?? (found?.mismatch ? preferredCli(config) : undefined);
+  let previousText: string | null = null;
+  let rewritten = false;
+  if (found && unitPath && desiredCli && canEditUnitDirectory(unitDirectory) && existsSync(unitPath)) {
+    const currentText = await readFile(unitPath, 'utf8');
+    const line = /^ExecStart=(.*)$/m.exec(currentText);
+    const words = line ? systemdCommandLineWords(line[1]!) : [];
+    const isNodeLoop = words.length === 4 && /^node(js)?(\d[\d.]*)?$/.test(basename(words[0]!)) && words[2] === 'master' && words[3] === 'run';
+    const currentLauncher = words[1] ?? '';
+    const resolvedCurrent = currentLauncher ? resolvedLauncher(currentLauncher) : null;
+    const needsRewrite = isNodeLoop && (
+      canonical(currentLauncher) !== canonical(desiredCli)
+      || (resolvedCurrent !== null && canonical(resolvedCurrent) !== canonical(desiredCli))
+    );
+    if (needsRewrite) {
+      previousText = currentText;
+      const nextText = currentText.replace(line![0], `ExecStart=${unitWord(words[0]!)} ${unitWord(desiredCli)} master run`);
+      await writeUnitFile(unitPath, nextText);
+      rewritten = true;
+      try {
+        await systemctl(['daemon-reload']);
+        const reloaded = await unitProperties(systemctl, found.unit);
+        found.mainPid = Number(reloaded.MainPID) || 0;
+        found.activeState = reloaded.ActiveState ?? found.activeState;
+        found.mismatch = execStartMismatch(reloaded.ExecStart ?? '', config, options.targetCli);
+      } catch (error) {
+        await writeUnitFile(unitPath, previousText).catch(() => {});
+        await Promise.resolve(systemctl(['daemon-reload'])).catch(() => {});
+        const reason = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim();
+        throw new Error(`Could not start ${found.unit}: ${reason}`);
+      }
+    }
+  }
   if (found && !found.mismatch) {
+    const wasActive = activeUnitStates.has(found.activeState);
     const unsupervised = holder !== null && holder !== found.mainPid ? { pid: holder, result: await stopProcess(holder, timeoutMs) } : null;
     // Blocking: systemd stops the loop (SIGTERM, SIGKILL past TimeoutStopSec) and starts the next before it returns.
-    await systemctl(['restart', found.unit], (loopStopTimeoutSeconds + 60) * 1000);
-    const started = Number((await unitProperties(systemctl, found.unit)).MainPID) || null;
-    return { supervisor: found.unit, stopped: found.mainPid || null, unsupervised, started, log: null, mismatch: null };
+    try {
+      await systemctl(['restart', found.unit], (loopStopTimeoutSeconds + 60) * 1000);
+      const after = await unitProperties(systemctl, found.unit);
+      const started = Number(after.MainPID) || null;
+      const active = activeUnitStates.has(after.ActiveState ?? '');
+      if (!active || !started) throw new Error(`${found.unit} is ${after.ActiveState || 'inactive'} after restart`);
+      return { supervisor: found.unit, stopped: found.mainPid || null, unsupervised, started, log: null, mismatch: null };
+    } catch (error) {
+      const reason = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim();
+      if (rewritten && previousText !== null && unitPath) {
+        await writeUnitFile(unitPath, previousText).catch(() => {});
+        await Promise.resolve(systemctl(['daemon-reload'])).catch(() => {});
+      }
+      if (wasActive) {
+        const current = await Promise.resolve(unitProperties(systemctl, found.unit)).catch(() => null);
+        if (!current || !activeUnitStates.has(current.ActiveState ?? '')) {
+          await Promise.resolve(systemctl(['start', found.unit], (loopStopTimeoutSeconds + 60) * 1000)).catch(() => {});
+        }
+      }
+      throw new Error(`Could not start ${found.unit}: ${reason}`);
+    }
+  }
+  if (rewritten && previousText !== null && unitPath) {
+    await writeUnitFile(unitPath, previousText).catch(() => {});
+    await Promise.resolve(systemctl(['daemon-reload'])).catch(() => {});
   }
   const mismatch = found
     ? `${found.unit} was not restarted: ${found.mismatch}; the unit was stopped first, so systemd does not bring its loop back beside the detached one (fix: mainworks master init --token-stdin --replace-supervisor rewrites it onto this install's launcher); the loop was restarted detached instead`
@@ -140,11 +223,15 @@ export async function restartMasterLoop(root: string, config: MasterConfig, lock
   if (found) await systemctl(['stop', found.unit], (loopStopTimeoutSeconds + 60) * 1000);
   let stopped: number | null = null;
   if (holder !== null) {
-    process.kill(holder, 'SIGTERM'); stopped = holder;
-    const deadline = Date.now() + timeoutMs;
-    while (alive(holder)) {
-      if (Date.now() > deadline) throw new Error(`Master loop pid ${holder} did not stop within ${Math.round(timeoutMs / 1000)} seconds; it was not restarted`);
-      await new Promise(done => setTimeout(done, 200));
+    try {
+      process.kill(holder, 'SIGTERM'); stopped = holder;
+      const deadline = Date.now() + timeoutMs;
+      while (alive(holder)) {
+        if (Date.now() > deadline) throw new Error(`Master loop pid ${holder} did not stop within ${Math.round(timeoutMs / 1000)} seconds; it was not restarted`);
+        await new Promise(done => setTimeout(done, 200));
+      }
+    } catch (error: any) {
+      if (error?.code !== 'ESRCH') throw error;
     }
   }
   const log = resolve(await localDirectory(root), 'master-run.log');
