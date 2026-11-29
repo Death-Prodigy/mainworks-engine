@@ -157,6 +157,9 @@ for (const status of ['idle', 'working']) test(`integration:master-stalled-deliv
   assert.equal(f.prompts.length, 1);
   f.advance(7);
   await f.cycle();
+  assert.equal(f.prompts.length, 1, 'second heartbeat doubles its interval');
+  f.advance(7);
+  await f.cycle();
   assert.equal(f.prompts.length, 2);
   f.work([]);
   f.advance(60);
