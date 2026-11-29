@@ -1,4 +1,4 @@
-import { createHash, type Hash } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { open, readFile, rm } from 'node:fs/promises';
 import { z } from 'zod';
@@ -82,7 +82,7 @@ const headerSchema = backupSchema.omit({ tables: true, digest: true });
 const digestHead = (header: Header) => `{"format":${JSON.stringify(header.format)},"graphyardVersion":${JSON.stringify(header.graphyardVersion)},"schemaVersion":${header.schemaVersion},"sequences":${canonical(header.sequences)},"tables":[`;
 const digestTail = (header: Header) => `],"takenAt":${JSON.stringify(header.takenAt)}}`;
 /** Rows a restore inserts per statement, and the bytes that close a chunk early. */
-const restoreChunkRows = 500, restoreChunkBytes = 8_000_000;
+const restoreChunkRows = 500, restoreChunkBytes = 1_000_000;
 
 /** Write a backup of the whole ledger to FILE (created, never overwritten) from one snapshot, a page of rows at a time. */
 export async function writeBackupFile(pool: pg.Pool, file: string) {
@@ -118,7 +118,7 @@ export async function writeBackupFile(pool: pg.Pool, file: string) {
       await db.query(`DECLARE backup_rows NO SCROLL CURSOR FOR SELECT row_to_json(t) AS row FROM ${name} t ORDER BY ${ledgerOrder[name]}`);
       let count = 0;
       for (;;) {
-        const page = (await db.query('FETCH 50 FROM backup_rows')).rows;
+        const page = (await db.query('FETCH 20 FROM backup_rows')).rows;
         if (!page.length) break;
         let lines = '';
         for (const { row } of page) { const lead = count++ ? ',' : ''; hash.update(lead + canonical(row)); lines += `${lead}${JSON.stringify(row)}\n`; }
@@ -143,7 +143,7 @@ export async function writeBackupFile(pool: pg.Pool, file: string) {
 /** A file's lines, read as the consumer asks for them: a slow restore never buffers the file. */
 async function* fileLines(file: string) {
   let rest = '';
-  for await (const chunk of createReadStream(file, { encoding: 'utf8', highWaterMark: 1 << 20 })) {
+  for await (const chunk of createReadStream(file, { encoding: 'utf8', highWaterMark: 256 << 10 })) {
     const lines = (rest + chunk).split('\n'); rest = lines.pop()!;
     yield* lines;
   }
@@ -151,34 +151,6 @@ async function* fileLines(file: string) {
 }
 
 type Chunk = { name: string; rows: unknown[] } | { name: string; count: number; json: string };
-/** The file's header and its tables' rows in chunks (every table at least one, possibly empty), digest-checked at the end when `hash` is given. */
-async function* streamedChunks(file: string, hash: Hash): AsyncGenerator<{ name: string; rows: unknown[] }, Header & { digest: string }> {
-  let header: Header | null = null, name: string | null = null, rows: unknown[] = [], bytes = 0, count = 0;
-  for await (const line of fileLines(file)) {
-    if (!header) {
-      const { tables: _tables, ...rest } = JSON.parse(`${line}]}`); void _tables;
-      header = headerSchema.parse(rest);
-      hash.update(digestHead(header));
-    } else if (line.startsWith('],"digest":')) {
-      const digest = String(JSON.parse(`{${line.slice(2)}`).digest);
-      if (`sha256:${hash.update(digestTail(header)).digest('hex')}` !== digest) throw new Error('Backup digest does not match its contents; the file is corrupt or was edited');
-      return { ...header, digest };
-    } else if (line === ']}') {
-      hash.update(']}');
-      yield { name: name!, rows }; name = null; rows = []; bytes = 0;
-    } else if (name === null) {
-      const start = /^(,?)\{"name":("[a-z_]+"),"rows":\[$/.exec(line);
-      if (!start) throw new Error('Backup file is not a backup Mainworks wrote; the file is corrupt or truncated');
-      hash.update(line); name = tableName.parse(JSON.parse(start[2])); count = 0;
-    } else {
-      const row = z.record(z.string(), z.unknown()).parse(JSON.parse(line.startsWith(',') ? line.slice(1) : line));
-      hash.update(`${count++ ? ',' : ''}${canonical(row)}`);
-      rows.push(row); bytes += line.length;
-      if (rows.length >= restoreChunkRows || bytes >= restoreChunkBytes) { yield { name, rows }; rows = []; bytes = 0; }
-    }
-  }
-  throw new Error('Backup file ends before its digest; the file is truncated');
-}
 
 /** Pass 2 of a verified streamed backup: forward each chunk's already-validated JSON lines without re-parsing and re-stringifying. */
 async function* streamedRawChunks(file: string): AsyncGenerator<{ name: string; count: number; json: string }> {
@@ -200,15 +172,36 @@ const streamed = async (file: string) => { for await (const line of fileLines(fi
 /** Verify a backup file without touching any database or holding it in memory: its digest, generation and table list, and each table's row count. */
 export async function verifyBackupFile(file: string) {
   if (!await streamed(file)) { const backup = verifyBackup(JSON.parse(await readFile(file, 'utf8'))); return { ...backup, rows: Object.fromEntries(backup.tables.map(t => [t.name, t.rows.length])) }; }
-  const chunks = streamedChunks(file, createHash('sha256')), rows: Record<string, number> = {}, seen: string[] = [];
-  for (let next = await chunks.next(); ; next = await chunks.next()) {
-    if (next.done) {
-      if (next.value.schemaVersion > schemaVersion) throw new Error(`Backup was taken at schema generation ${next.value.schemaVersion}, newer than this release supports (${schemaVersion}); restore it with the release that took it`);
-      return { ...next.value, rows };
+  const hash = createHash('sha256'), rows: Record<string, number> = {};
+  let header: Header | null = null, name: string | null = null, count = 0;
+  for await (const line of fileLines(file)) {
+    if (!header) {
+      const { tables: _tables, ...rest } = JSON.parse(`${line}]}`); void _tables;
+      header = headerSchema.parse(rest);
+      hash.update(digestHead(header));
+    } else if (line.startsWith('],"digest":')) {
+      const digest = String(JSON.parse(`{${line.slice(2)}`).digest);
+      if (`sha256:${hash.update(digestTail(header)).digest('hex')}` !== digest) throw new Error('Backup digest does not match its contents; the file is corrupt or was edited');
+      if (header.schemaVersion > schemaVersion) throw new Error(`Backup was taken at schema generation ${header.schemaVersion}, newer than this release supports (${schemaVersion}); restore it with the release that took it`);
+      return { ...header, digest, rows };
+    } else if (line === ']}') {
+      hash.update(']}');
+      name = null;
+    } else if (name === null) {
+      const start = /^(,?)\{"name":("[a-z_]+"),"rows":\[$/.exec(line);
+      if (!start) throw new Error('Backup file is not a backup Mainworks wrote; the file is corrupt or truncated');
+      hash.update(line);
+      name = tableName.parse(JSON.parse(start[2]));
+      if (name in rows) throw new Error('Backup lists a table twice');
+      rows[name] = 0;
+      count = 0;
+    } else {
+      const row = z.record(z.string(), z.unknown()).parse(JSON.parse(line.startsWith(',') ? line.slice(1) : line));
+      hash.update(`${count++ ? ',' : ''}${canonical(row)}`);
+      rows[name]++;
     }
-    if (!(next.value.name in rows)) { if (seen.includes(next.value.name)) throw new Error('Backup lists a table twice'); seen.push(next.value.name); rows[next.value.name] = 0; }
-    rows[next.value.name] += next.value.rows.length;
   }
+  throw new Error('Backup file ends before its digest; the file is truncated');
 }
 
 /** Restore a backup file into an empty, migrated database: verified first, then read again a chunk at a time. */
