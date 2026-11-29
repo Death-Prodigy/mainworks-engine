@@ -23,18 +23,33 @@ import { setting } from '../../setting.js';
 /** The commands whose work only a gate observes later: a submitted item is woken after any other. */
 const noWake = new Set<Command>(['heartbeat', 'release', 'claim', 'workspace', 'priority']);
 
+const isPathResource = (name: string) => name.includes('/') || /\.[a-z0-9]{1,5}$/.test(name);
+
 /**
- * GY-3539: an exclusive resource that names a path holds other items only when it is a file or
+ * GY-3539, GY-4214: an exclusive resource that names a path holds other items only when it is a file or
  * directory on the base branch; a path the base lacks (such as e2e/TIMINGS.md) is dropped and never blocks.
+ * When the base branch cannot be read, every path-named resource is kept and one line names the cause.
  * A plain name (staging, deploy) is a declared resource and is kept.
  */
 async function resourcesOnBase(engine: Engine, names: string[]) {
+  if (!names.some(isPathResource)) return names;
   if (engine.gitRunner === undefined) engine.gitRunner = gitRunnerFor(setting('REPOSITORY_ROOT') ?? process.cwd());
+  const baseRef = `refs/remotes/origin/${engine.baseBranch}`;
+  if (!engine.gitRunner) {
+    console.warn(`exclusive resources kept: cannot read ${baseRef}: no git checkout configured`);
+    return names;
+  }
+  const base = await engine.gitRunner(['rev-parse', '--verify', baseRef]);
+  if (base.status !== 0) {
+    const cause = base.stderr.trim().replace(/\s+/g, ' ') || `git rev-parse exited ${base.status}`;
+    console.warn(`exclusive resources kept: cannot read ${baseRef}: ${cause}`);
+    return names;
+  }
   const kept: string[] = [];
   for (const name of names) {
-    if (!name.includes('/') && !/\.[a-z0-9]{1,5}$/.test(name)) { kept.push(name); continue; }
+    if (!isPathResource(name)) { kept.push(name); continue; }
     const path = pathScope(name).path.replace(/\/$/, '');
-    if (engine.gitRunner && (await engine.gitRunner(['cat-file', '-e', `refs/remotes/origin/${engine.baseBranch}:${path}`])).status === 0) kept.push(name);
+    if ((await engine.gitRunner(['cat-file', '-e', `${baseRef}:${path}`])).status === 0) kept.push(name);
   }
   return kept;
 }

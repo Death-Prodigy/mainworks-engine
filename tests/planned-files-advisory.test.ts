@@ -65,7 +65,12 @@ useTestStore('planned-files-advisory', { leaseSeconds: 300, repository, credenti
   ({ store, engine, url } = ctx);
   cursorDirectory = await temporaryDirectory('planned-files-advisory-cursor');
   // The base branch holds src/engine.ts and nothing under e2e/TIMINGS.md.
-  engine.gitRunner = async args => ({ status: args[0] === 'cat-file' && args.at(-1) === `refs/remotes/origin/${engine.baseBranch}:src/engine.ts` ? 0 : 128, stdout: '', stderr: '' });
+  const baseRef = `refs/remotes/origin/${engine.baseBranch}`;
+  engine.gitRunner = async args => ({
+    status: (args[0] === 'rev-parse' && args.at(-1) === baseRef)
+      || (args[0] === 'cat-file' && args.at(-1) === `${baseRef}:src/engine.ts`) ? 0 : 128,
+    stdout: '', stderr: '',
+  });
   agentToken = `loop-agent-${randomUUID()}`;
   await ok(token(operator.id), 'POST', 'operator-agents', { id: loopId, displayName: 'Master loop', capabilities: [],
     scope: { repositories: [repository], workItems: ['*'] }, token: agentToken, reason: 'the loop applies its decisions under its own identity' });
