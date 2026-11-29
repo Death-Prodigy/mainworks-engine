@@ -37,7 +37,7 @@ export const masterCommands = defineCommands([
       '  lead resume                   Lift the drain: queued heavy jobs start again with all their gates',
       '  lead public-link off          Turn the install\'s public link off; only the owner turns it on',
       '  lead host-causes clear        Lift every host cause once the host is fixed: their paused retries resume',
-      '  lead repair KIND STEP REASON  Queue a typed host repair for the loop (docker-builder-prune) and rerun STEP',
+      '  lead repair KIND ...          Queue a typed host repair for the loop (docker-builder-prune STEP REASON | loop-env VAR TOOL STEP REASON)',
       '  lead update now               Take the newest verified build on the deploy watch\'s next pass,',
       '                                without waiting for a quiet moment',
       '  lead dispatch GY-N PROFILE    Invite a worker to claim ready work in a visible tab',

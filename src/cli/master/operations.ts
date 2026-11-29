@@ -62,20 +62,27 @@ export async function operationsCommand(session: MasterSession, effects: Recover
     await writeFile(hostCausesClearPath(master), `${new Date().toISOString()}\n`, { mode: 0o600 });
     return print({ cleared: true, detail: 'Retries of every host cause resume on the next dispatch tick' });
   }
-  // GY-4152: queue a typed host repair for the loop (operator-agent only); the loop runs the kind's fixed command under the image lock and reruns STEP.
+  // GY-4152, GY-4154: queue a typed host repair for the loop (operator-agent only).
   if (id === 'repair') {
-    const { kind, step, reason } = parseRepairArgs(args);
+    const parsed = parseRepairArgs(args);
     let faultFingerprint: string | null = null;
-    if (step === 'deploy-restart') {
+    if (parsed.step === 'deploy-restart') {
       const control = readControlPlaneRecord(controlPlaneRecordPath(root));
       const deploy = readDeployRecord(deployRecordPath(root));
-      faultFingerprint = faultFingerprintFor(step, control?.failedReason ?? deploy?.reason, control?.verified ?? deploy?.failed ?? null);
-    } else if (step === 'trial-image') {
+      faultFingerprint = faultFingerprintFor(parsed.step, control?.failedReason ?? deploy?.reason, control?.verified ?? deploy?.failed ?? null);
+    } else if (parsed.step === 'trial-image') {
       const state = await readDaemonState(root, master).catch(() => null);
-      faultFingerprint = faultFingerprintFor(step, state?.actions[trialImageKey]?.detail);
+      faultFingerprint = faultFingerprintFor(parsed.step, state?.actions[trialImageKey]?.detail);
     }
     const token = await agentToken(root, master, 'operatorAgent');
-    return print(await masterMutation('lead/repair', { kind, step, reason, ...(faultFingerprint ? { faultFingerprint } : {}) }, randomUUID(), token));
+    const body = {
+      kind: parsed.kind,
+      step: parsed.step,
+      reason: parsed.reason,
+      ...(parsed.kind === 'loop-env' ? { envVar: parsed.envVar, tool: parsed.tool } : {}),
+      ...(faultFingerprint ? { faultFingerprint } : {}),
+    };
+    return print(await masterMutation('lead/repair', body, randomUUID(), token));
   }
   // GY-3917: the Lead turns the public link off; only the owner turns it on, from the dashboard.
   if (id === 'public-link') {

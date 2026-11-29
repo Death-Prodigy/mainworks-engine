@@ -166,7 +166,7 @@ test('unit:ledger-compaction-preserves-reconstruction — compaction removes onl
   } finally { await db.query('ROLLBACK'); db.release(); }
 
   const batch = 3;
-  const result = await compactLedger(store.pool, { retentionMs: Date.now() - cutoff, batch, batches: 100 });
+  const result = await compactLedger(store.pool, { retentionMs: Date.now() - cutoff, batch, batches: 100, pauseMs: 0 });
   assert.ok(result.total > 0 && !result.skipped);
   const afterRows = await raw();
   const kept = new Set(afterRows.map(row => row.seq));
@@ -221,10 +221,10 @@ test('unit:ledger-compaction-preserves-reconstruction — compaction removes onl
   // The item's newest save is always kept.
   for (let n = 0; n < 3; n++) { open.lease.expiresAt = new Date(Date.now() + n).toISOString(); await write(open, 'heartbeat'); }
   const newest = (await raw(open.id)).at(-1)!.seq;
-  await compactLedger(store.pool, { retentionMs: 0, batch, batches: 100 });
+  await compactLedger(store.pool, { retentionMs: 0, batch, batches: 100, pauseMs: 0 });
   assert.ok((await raw()).some(row => row.seq === newest), 'the newest save is kept');
-  await compactLedger(store.pool, { retentionMs: 0, batch, batches: 100 });
-  const settled = await compactLedger(store.pool, { retentionMs: 0, batch, batches: 100 });
+  await compactLedger(store.pool, { retentionMs: 0, batch, batches: 100, pauseMs: 0 });
+  const settled = await compactLedger(store.pool, { retentionMs: 0, batch, batches: 100, pauseMs: 0 });
   assert.equal(settled.total, 0, 'a settled ledger compacts nothing further');
   const final = await raw();
   assert.ok(final.filter(row => row.kind === ledgerCompactedKind).length > audits.length, 'audit rows are never compacted');
@@ -271,25 +271,33 @@ test('integration:ledger-compaction-completes — on a generated ledger of hundr
     await scale.pool.query('ANALYZE events');
     const routineRows = Number((await scale.pool.query('SELECT count(*) AS n FROM events WHERE kind <> $1', ['create'])).rows[0].n);
     assert.ok(routineRows >= 140_000, `the generated ledger holds ${routineRows} routine rows`);
-    const fingerprint = async () => new Map((await scale.pool.query(`SELECT e.seq, md5((${resolvedPayloadSql('e')})::text) AS doc FROM events e WHERE e.work_id IS NOT NULL`)).rows.map(row => [String(row.seq), row.doc as string]));
-    const before = await fingerprint();
+    const fingerprint = async (onlySurviving = false) => new Map((await scale.pool.query(
+      onlySurviving
+        ? `SELECT e.seq, md5((${resolvedPayloadSql('e')})::text) AS doc FROM events e
+           WHERE e.seq IN (
+             SELECT min(seq) FROM events WHERE work_id IS NOT NULL GROUP BY work_id
+             UNION ALL
+             SELECT max(seq) FROM events WHERE work_id IS NOT NULL GROUP BY work_id
+           )`
+        : `SELECT e.seq, md5((${resolvedPayloadSql('e')})::text) AS doc FROM events e WHERE e.work_id IS NOT NULL`,
+    )).rows.map(row => [String(row.seq), row.doc as string]));
+    const before = await fingerprint(true);
 
-    // One batch per run: each finishes inside the bound and deletes expired rows by kind and age
-    // until none remain.
-    let runs = 0, slowest = 0;
+    // Bounded passes of up to 20 batches each: every batch finishes inside the 5 s bound and
+    // deletes expired rows by kind and age until none remain.
+    let runs = 0, batches = 0, slowest = 0;
     for (;;) {
-      const started = performance.now();
-      const run = await compactLedger(scale.pool, { batches: 1, pauseMs: 0 });
-      const ms = performance.now() - started;
-      slowest = Math.max(slowest, ms); runs++;
-      assert.ok(ms < 5_000, `run ${runs} took ${Math.round(ms)} ms`);
+      const run = await compactLedger(scale.pool, { batches: 20, pauseMs: 0 });
+      const ms = run.slowestBatchMs ?? 0;
+      slowest = Math.max(slowest, ms); batches += run.batches; runs++;
+      assert.ok(ms < 5_000, `run ${runs} slowest batch took ${Math.round(ms)} ms`);
       if (!run.cursor) break;
-      assert.ok(runs < 200, `the ledger settles within a bounded number of batches (slowest run ${Math.round(slowest)} ms)`);
+      assert.ok(batches < 200, `the ledger settles within a bounded number of batches (slowest batch ${Math.round(slowest)} ms)`);
     }
     // Everything the rules allow went: each item keeps its create row and its newest save (promoted whole when its old base went).
     const left = (await scale.pool.query('SELECT work_id, count(*)::int AS n FROM events WHERE work_id IS NOT NULL GROUP BY work_id')).rows;
     assert.equal(left.length, itemCount);
-    assert.ok(left.every(row => row.n === 2), `each item keeps two rows: ${JSON.stringify(left.filter(row => row.n !== 2).slice(0, 5))} runs ${runs}`);
+    assert.ok(left.every(row => row.n === 2), `each item keeps two rows: ${JSON.stringify(left.filter(row => row.n !== 2).slice(0, 5))} runs ${runs} batches ${batches}`);
     const after = await fingerprint();
     for (const [seq, doc] of after) assert.equal(doc, before.get(seq), `row ${seq} resolves as before`);
   } finally { await scale.close(); }
