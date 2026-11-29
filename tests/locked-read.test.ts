@@ -271,7 +271,11 @@ async function measure(round: string) {
   return Object.fromEntries((['claim', 'renew', 'submit', 'select'] as const).map(name => [name, median(runs.map(run => run[name]))])) as Record<'claim' | 'renew' | 'submit' | 'select', number>;
 }
 
-describe('locked-read', { concurrency: true }, () => {
+// GY-4289: keep the suite sequential. Running `locked-read:core` concurrently in the same process
+// (GY-4260) blocked the shared event loop and issued parallel bulk inserts + CREATE DATABASE calls
+// while `unit:locked-read-relative-bound` held `pg_advisory_xact_lock`, stretching two locked
+// batches past the 250 ms budget under trial load (GY-4262: 1612/1862 ms; GY-4285: 1747/2796 ms).
+describe('locked-read', { concurrency: false }, () => {
 test('unit:locked-read-relative-bound — a full reconciliation pass over 1000 items (600 delivered) holds the coordination lock within a fixed multiple of the trivial-lock baseline the host measures plus the batch budget, the opening read and every locked batch beyond a single transient outlier within the batch budget', async () => {
   const bench = await createBench('locked-read-relative');
   try {
