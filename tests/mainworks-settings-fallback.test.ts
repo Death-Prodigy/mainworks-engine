@@ -149,5 +149,10 @@ test('unit:e2e-mainworks-settings-fallback-pinned — deployProject reads UAT_UR
     assert.equal(bothAttempt.problem, null, `MAINWORKS_UAT_URL wins when both are set: ${bothAttempt.problem}`);
     assert.deepEqual(bothAttempt.runs.map(run => [run.stage, run.exitCode]), [['uat', 0], ['production', 0]]);
     assert.ok(seen.includes(`Bearer ${token('b')}`) && !seen.includes(`Bearer ${token('x')}`), 'MAINWORKS_UAT_TOKEN won over GRAPHYARD_UAT_TOKEN');
+
+    // Neither set: the problem line names the preferred MAINWORKS_UAT_URL setting.
+    const missing = await setup('');
+    const missingAttempt = await deployProject(missing.root, missing.install, sha);
+    assert.match(missingAttempt.problem ?? '', /\bMAINWORKS_UAT_URL\b/, `missing URL names MAINWORKS_UAT_URL: ${missingAttempt.problem}`);
   } finally { await close(); }
 });
