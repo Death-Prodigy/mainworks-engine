@@ -68,9 +68,9 @@ export async function stopRun(c:RunContext,state?:DaemonState,close: (pane:strin
 }
 
 /** A watchdog runs independently of certification and coordination cycle latency. */
-export async function watchBudget(signal:AbortSignal,check:()=>Promise<void>) {
+export async function watchBudget(signal:AbortSignal,check:()=>Promise<void>,intervalMs=250) {
   while(!signal.aborted) {
     await check();
-    await delay(250,undefined,{signal}).catch(error=>{if(!signal.aborted) throw error;});
+    await delay(intervalMs,undefined,{signal}).catch(error=>{if(!signal.aborted) throw error;});
   }
 }

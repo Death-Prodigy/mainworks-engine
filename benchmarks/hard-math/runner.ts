@@ -2,26 +2,20 @@ import { cp, mkdir, readFile, writeFile, chmod } from 'node:fs/promises';
 import { dirname, join, resolve, relative } from 'node:path';
 import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { loadStoredMasterConfig, readCredentialFile, atomicPrivateWrite, atomicPrivateText, applyHerdrConfig } from '../../src/master/config.js';
-import { masterConfigSchema, type MasterConfig } from '../../src/master/profiles.js';
-import { daemonEffects } from '../../src/daemon/effects-production.js';
-import { Launcher } from '../../src/daemon/cycle.js';
-import { emptyDaemonState, readDaemonState, type DaemonState } from '../../src/daemon/state.js';
-import { createdHerdrTab, isHerdrCommand, herdrSubcommand } from '../../src/master/herdr.js';
-import { runCertifiedCycle } from './cycle.js';
+import { atomicPrivateWrite, atomicPrivateText } from '../../src/private-file.js';
+import type { MasterConfig } from '../../src/master/profiles.js';
+import type { DaemonState } from '../../src/daemon/state.js';
 import { stopRun, stopImplementation, watchBudget } from './lifecycle.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MERGE_PROTOCOL } from '../../src/protocol-version.js';
 import { type ChildRun } from '../../src/child-runner.js';
 import { boundedChildRun, command, git } from './process.js';
-import { oracleDigest, oracleSource, digest, oracle } from './oracle.js';
+import { oracleDigest, oracleSource, digest, openOracle, type OracleSession } from './oracle.js';
 import { generate } from './generator.js';
 import { configSchema, validateReceipt, reviewedDeliveries, overlappingWorkers, comparison, usageSchema, type RunConfig, type Receipt } from './receipt-schema.js';
 import { components, workDescription } from './work.js';
 import { listRunDirectories, runsDirectory } from '../../src/runner/registry.js';
 import { trackedDocuments, lifecycleCounts, failureStack, receiptSession, serialReads } from './snapshot.js';
-import { sourceCapacity } from './capacity.js';
-import { routeAccounts } from './routing.js';
 import { codeRoot, benchmarkRoot, isolatedRepository, startPlane, credential, operator } from './isolation.js';
 import { verifyArtifact } from './artifact.js';
 
@@ -32,7 +26,7 @@ export interface RunContext {
   config:RunConfig; receipt:Receipt; directory:string; root:string;origin:string;install:string;
   plane:Plane;admin:string;coordinator:string;producer:string;operator:string;workers:{id:string;token:string}[];
   fixtureRuntime?:ChildRun;
-  oracleFile:string; signal:AbortSignal; panes:Set<string>; checkpoint():Promise<void>; snapshot():Promise<any[]>; certify(item:any):Promise<boolean>;
+  oracleFile:string; oracle:OracleSession; signal:AbortSignal; panes:Set<string>; checkpoint():Promise<void>; snapshot():Promise<any[]>; certify(item:any):Promise<boolean>;
 }
 async function frozenInputs() {
   const frozen=JSON.parse(await readFile(join(benchmarkRoot,'profiles/frozen-v1.json'),'utf8'));
@@ -41,12 +35,14 @@ async function frozenInputs() {
   return frozen;
 }
 async function sourceCall(config:MasterConfig,path:string) {
+  const { readCredentialFile }=await import('../../src/master/config.js');
   const token=await readCredentialFile(config.credentialFile);
   const response=await fetch(`${config.url}/api/${path}`,{headers:{Authorization:`Bearer ${token}`},signal:AbortSignal.timeout(30_000)});
   if(!response.ok) throw new Error(`Source ${path} HTTP${response.status}`);
   return response.json() as Promise<any>;
 }
 export async function realPrerequisites(source:MasterConfig,commit:string) {
+  const { readDaemonState }=await import('../../src/daemon/state.js');
   const status=await sourceCall(source,'status');
   if(status.build?.protocol!==MERGE_PROTOCOL || status.build?.commit!==commit) throw new Error('Real runs require healthy matching CLI/server commit and protocol');
   const work=await sourceCall(source,'work');
@@ -90,7 +86,7 @@ export async function execute(configInput:unknown,fixture?: (context:RunContext)
   // Never overwrite an earlier run or its failed receipt.
   await mkdir(directory,{recursive:false});
   const started=Date.now();
-  let context:RunContext|undefined,plane:Plane|undefined,master:MasterConfig|undefined,effects:ReturnType<typeof daemonEffects>|undefined,state:DaemonState|undefined,launcher:Launcher|undefined;
+  let context:RunContext|undefined,plane:Plane|undefined,oracleSession:OracleSession|undefined,master:MasterConfig|undefined,effects:any,state:DaemonState|undefined,launcher:{idle():Promise<unknown>}|undefined;
   const receipt:Receipt={version:1,id:config.id,kind:fixture?'controlled-fixture':'real-agent',mode:config.mode,configDigest:digest(JSON.stringify(config)),graphyardCommit,graphyardVersion,profileVersion:'v1',profileDigest:frozen.profileDigest,generatorDigest:frozen.generatorDigest,contractDigest:frozen.contractDigest,seed:config.seed,startingCommit:'0'.repeat(40),oracleDigest:frozen.oracleDigest,startedAt:new Date(started).toISOString(),endedAt:null,outcome:'RUNNING',reason:'Starting isolated repository and control plane',budget:config.budget,eligibleModels:config.eligibleModels,accountLimits:[],sourceCapacity:[],runtimeReceipts:[],cleanup:{complete:false,errors:[]},wallClockLimitSeconds:config.wallClockSeconds,work:[],sessions:[],overlaps:[],failures:[],artifact:null,usage:[],usageComplete:false,cost:null,costReason:'Monetary usage unavailable on these accounts; equal agent-second and wall limits do not establish monetary parity.',costBudgetProven:false,agentSeconds:0,wallClockMs:0,comparativeSelection:'untested',speedupClaim:false};
   const checkpoint=async()=>{receipt.wallClockMs=Date.now()-started;await atomicPrivateWrite(join(directory,'receipt.json'),receipt);};
   await checkpoint();await writeFile(join(directory,'config.json'),JSON.stringify(config,null,2)+'\n',{mode:0o600});
@@ -108,13 +104,6 @@ export async function execute(configInput:unknown,fixture?: (context:RunContext)
     abort.signal.throwIfAborted();
   };
   const panes=new Set<string>();
-  const capture=(program:string,args:string[],stdout:string)=>{
-    const sub=herdrSubcommand(args);
-    if(isHerdrCommand(program) && sub[0]==='tab' && sub[1]==='create') {
-      try {const parsed=JSON.parse(stdout),created=createdHerdrTab(parsed.result??parsed);panes.add(created.pane);receipt.runtimeReceipts.push({file:'created-pane',record:created});} catch {/* failure before a handle was returned */}
-    }
-  };
-  const boundedRun=boundedChildRun({deadline,signal:abort.signal,enforce,capture});
   let pendingTick:Promise<unknown>|undefined;
   let watchdog:Promise<void>|undefined,stopping=false,emergencyStop:Promise<void>|undefined;
   abort.signal.addEventListener('abort',()=>{
@@ -122,7 +111,9 @@ export async function execute(configInput:unknown,fixture?: (context:RunContext)
   },{once:true});
   let source:MasterConfig|undefined;
   try {
-    if(!fixture) {source=await loadStoredMasterConfig(config.sourceRoot);await realPrerequisites(source,graphyardCommit);
+    if(!fixture) {
+      const [{ loadStoredMasterConfig },{ sourceCapacity }]=await Promise.all([import('../../src/master/config.js'),import('./capacity.js')]);
+      source=await loadStoredMasterConfig(config.sourceRoot);await realPrerequisites(source,graphyardCommit);
       const status=await sourceCall(source,'status'),registry=await sourceCall(source,'agent-registry/document');
       try {receipt.sourceCapacity.push(sourceCapacity(status,registry,config.eligibleModels));} catch(error:any) {if(error.capacity) receipt.sourceCapacity.push(error.capacity);throw error;}
     }
@@ -138,8 +129,9 @@ export async function execute(configInput:unknown,fixture?: (context:RunContext)
     await mkdir(oracleDirectory,{recursive:false,mode:0o700});
     await cp(oracleSource,join(oracleDirectory,'verify.py'));await chmod(join(oracleDirectory,'verify.py'),0o400);
     await writeFile(join(oracleDirectory,'freeze.json'),JSON.stringify({oracleDigest:receipt.oracleDigest,python:config.oraclePython,sympy:'1.14.0',mpmath:'1.3.0'}),{mode:0o400});
+    oracleSession=openOracle(config.oraclePython,join(oracleDirectory,'verify.py'));
     const [baseline,startedPlane]=await Promise.all([
-      oracle(config.oraclePython,[{request:generate(config.seed)[2],output:{roots:[]}}],join(oracleDirectory,'verify.py'),abort.signal),
+      oracleSession.call([{request:generate(config.seed)[2],output:{roots:[]}}],abort.signal),
       startPlane(install,repository.root,[admin,coordinator,producer,...workers,...producers],graphyardCommit),
     ]);
     plane=startedPlane;
@@ -183,6 +175,7 @@ export async function execute(configInput:unknown,fixture?: (context:RunContext)
     });
     const snapshot=async(checkSource=false)=>{
       if(source && checkSource && !stopping) {
+        const { sourceCapacity }=await import('./capacity.js');
         const status=await sourceCall(source,'status'),registry=await sourceCall(source,'agent-registry/document');
         try {receipt.sourceCapacity.push(sourceCapacity(status,registry,config.eligibleModels));} catch(error:any) {if(error.capacity) receipt.sourceCapacity.push(error.capacity);throw error;}
       }
@@ -196,27 +189,38 @@ export async function execute(configInput:unknown,fixture?: (context:RunContext)
       const target=join(directory,`certify-${binding}`),scratch=join(directory,`scratch-${binding}`);
       await git(repository.root,'worktree','add','--detach','-q',target,head);
       let passed=false,reason='';
-      try {certified.set(head,await verifyArtifact({root:target,sha:head,seed:config.seed,python:config.oraclePython,oracleSource:join(oracleDirectory,'verify.py'),oracleDigest:receipt.oracleDigest,scratch,hidden:[install,repository.root,oracleDirectory,join(config.sourceRoot,'.graphyard')],signal:abort.signal}));passed=true;}
+      try {certified.set(head,await verifyArtifact({root:target,sha:head,seed:config.seed,python:config.oraclePython,oracleSource:join(oracleDirectory,'verify.py'),oracleDigest:receipt.oracleDigest,scratch,hidden:[install,repository.root,oracleDirectory,join(config.sourceRoot,'.graphyard')],signal:abort.signal,oracle:oracleSession}));passed=true;}
       catch(error){reason=String(error);receipt.failures.push({at:new Date().toISOString(),component:'integration',head,reason,stack:failureStack(error)});}
       await plane!.call(`work/${item.id}/evidence`,producer.token,{proof:'manual:certified-artifact',sha:head,baseSha:item.candidate.baseSha,policyRevision:item.policyRevision,result:passed?'pass':'fail',executed:generate(config.seed).length,skipped:0,exercise:{behaviour:'Empty-root starter solver, independently rejected before implementation',result:'fail',executed:1}});
       await checkpoint();return passed;
     };
-    context={config,receipt,directory,...repository,install,plane,admin:admin.token,coordinator:coordinator.token,producer:producer.token,operator:operatorToken,workers,oracleFile:join(oracleDirectory,'verify.py'),signal:abort.signal,panes,checkpoint,snapshot,certify};
+    context={config,receipt,directory,...repository,install,plane,admin:admin.token,coordinator:coordinator.token,producer:producer.token,operator:operatorToken,workers,oracleFile:join(oracleDirectory,'verify.py'),oracle:oracleSession,signal:abort.signal,panes,checkpoint,snapshot,certify};
     enforce();await createItems(context);
-    watchdog=watchBudget(abort.signal,async()=>{enforce();await snapshot();}).catch(error=>{limit(error instanceof Error?error:new Error(String(error)));});
+    const watchdogMs=Math.min(2000,Math.max(250,Math.floor(config.budget.maxAgentSeconds*100)));
+    watchdog=watchBudget(abort.signal,async()=>{enforce();await snapshot();},watchdogMs).catch(error=>{limit(error instanceof Error?error:new Error(String(error)));});
     if(fixture) await fixture(context);
     else {
+      const [{ applyHerdrConfig },{ daemonEffects },{ Launcher },{ emptyDaemonState },{ createdHerdrTab, isHerdrCommand, herdrSubcommand },{ runCertifiedCycle }]=await Promise.all([
+        import('../../src/master/config.js'),import('../../src/daemon/effects-production.js'),import('../../src/daemon/cycle.js'),import('../../src/daemon/state.js'),import('../../src/master/herdr.js'),import('./cycle.js'),
+      ]);
+      const capture=(program:string,args:string[],stdout:string)=>{
+        const sub=herdrSubcommand(args);
+        if(isHerdrCommand(program) && sub[0]==='tab' && sub[1]==='create') {
+          try {const parsed=JSON.parse(stdout),created=createdHerdrTab(parsed.result??parsed);panes.add(created.pane);receipt.runtimeReceipts.push({file:'created-pane',record:created});} catch {/* failure before a handle was returned */}
+        }
+      };
+      const boundedRun=boundedChildRun({deadline,signal:abort.signal,enforce,capture});
       master=await configureMaster(context,source!,producers);
       applyHerdrConfig(master);
       state=emptyDaemonState(master);launcher=new Launcher(3);
       effects=daemonEffects(repository.root,master,{coordinatorRoot:repository.root,snapshot:async()=>({work:await plane!.call('work',coordinator.token),now:new Date().toISOString()}),mutate:(path,data)=>{enforce();return plane!.call(path,coordinator.token,data);},run:boundedRun,fetcher:(input,init)=>fetch(input,{...init,signal:AbortSignal.any([abort.signal,...(init?.signal?[init.signal]:[])])})});
       const dispatchTick=effects.dispatchTick!;
-      effects.dispatchTick=snapshot=>{enforce();return pendingTick=dispatchTick(snapshot);};
+      effects.dispatchTick=(snap:any)=>{enforce();return pendingTick=dispatchTick(snap);};
       const checked=new Map<string,boolean>();
       while(true) {
         const items=await snapshot(true);
         if(reviewedDeliveries(receipt.work)) break;
-        enforce();await runCertifiedCycle({config:master,state,effects,items,finalId:receipt.work.at(-1)!.id,checked,certify,launcher,
+        enforce();await runCertifiedCycle({config:master,state,effects,items,finalId:receipt.work.at(-1)!.id,checked,certify,launcher:launcher as any,
           repair:async item=>{
             await launcher!.idle();
             const current=await plane!.call(`work/${item.id}`,coordinator.token);
@@ -237,7 +241,7 @@ export async function execute(configInput:unknown,fixture?: (context:RunContext)
     if(tip!==final.merge) throw new Error('Final artifact is not origin/main delivery');
     const delivered=join(directory,'delivered');
     if(!certified.has(tip)) await git(repository.root,'worktree','add','--detach','-q',delivered,tip);
-    receipt.artifact=certified.get(tip)??await verifyArtifact({root:delivered,sha:tip,seed:config.seed,python:config.oraclePython,oracleSource:context.oracleFile,oracleDigest:receipt.oracleDigest,scratch:join(directory,'artifact-scratch'),hidden:[install,repository.root,config.oracleDirectory,join(config.sourceRoot,'.graphyard')],signal:abort.signal});
+    receipt.artifact=certified.get(tip)??await verifyArtifact({root:delivered,sha:tip,seed:config.seed,python:config.oraclePython,oracleSource:context.oracleFile,oracleDigest:receipt.oracleDigest,scratch:join(directory,'artifact-scratch'),hidden:[install,repository.root,config.oracleDirectory,join(config.sourceRoot,'.graphyard')],signal:abort.signal,oracle:oracleSession});
     enforce();receipt.outcome='PASS';receipt.reason=fixture?'Controlled executor fixture passed isolated delivery and certification; this is not a real-agent rebuild.':'Independently verified CLI/API/UI built from the pushed final merge.';
     receipt.endedAt=new Date().toISOString();
   } catch(error) {
@@ -261,6 +265,7 @@ export async function execute(configInput:unknown,fixture?: (context:RunContext)
       for(const run of listRunDirectories(runsDirectory(context.root))) receipt.runtimeReceipts.push({file:'headless-run',...run});
       if(state) receipt.runtimeReceipts.push({file:'daemon-state',record:state});
     }
+    try {await oracleSession?.close();} catch {}
     try {await plane?.stop();} catch(error) {receipt.cleanup.errors.push(String(error));receipt.cleanup.complete=false;receipt.outcome='FAIL';receipt.reason=`Control plane cleanup failed: ${error}`;}
     receipt.endedAt=new Date().toISOString();await checkpoint();
     if(receipt.outcome==='PASS') {
@@ -270,6 +275,7 @@ export async function execute(configInput:unknown,fixture?: (context:RunContext)
   return validateReceipt(receipt);
 }
 async function configureMaster(c:RunContext,source:MasterConfig,producers:{id:string;token:string}[]) {
+  const [{ masterConfigSchema },{ routeAccounts }]=await Promise.all([import('../../src/master/profiles.js'),import('./routing.js')]);
   const registry=await sourceCall(source,'agent-registry/document');
   const roles=routeAccounts(registry,c.config.eligibleModels).map(role=>({...role,concurrency:role.name==='worker'?Math.min(role.concurrency,c.config.mode==='team'?3:1):role.concurrency}));
   for(const role of ['worker','reviewer','producer','master']) if(!roles.some(r=>r.name===role && r.concurrency>0 && r.accounts.length)) throw new Error(`No configured eligible ${role} role`);

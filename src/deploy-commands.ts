@@ -72,7 +72,7 @@ export async function runDeployCommands(input: { deploy: { uat?: string | null; 
   return { commit: input.commit, runs, problem: null };
 }
 
-/** The loop's port: the checkout's declared commands for `commit`, the install's env file, and its uat-targeted cases against GRAPHYARD_UAT_URL. */
+/** The loop's port: the checkout's declared commands for `commit`, the install's env file, and its uat-targeted cases against MAINWORKS_UAT_URL (falling back to GRAPHYARD_UAT_URL). */
 export async function deployProject(root: string, installDirectory: string, commit: string): Promise<DeployAttempt> {
   const declared = JSON.parse(readFileSync(join(root, 'graphyard.json'), 'utf8')).delivery?.deploy;
   if (declared?.adapter !== 'command') return { commit, runs: [], problem: null };

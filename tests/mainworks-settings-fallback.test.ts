@@ -69,6 +69,45 @@ test('e2e:mainworks-settings-fallback — only MAINWORKS_URL and only GRAPHYARD_
     assert.deepEqual(reads, [], 'every GRAPHYARD_* setting is read through setting()');
   } finally { await close(); } });
 
+test('unit:mainworks-settings-fallback-pinned — deployProject reads UAT_URL and UAT_TOKEN through setting() so MAINWORKS_* works and wins over GRAPHYARD_*', async () => {
+  const seen: string[] = [];
+  const { url, close } = await listen((request, response) => {
+    seen.push(String(request.headers.authorization));
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ ok: true }));
+  });
+  const sha = 'a'.repeat(40);
+  const setup = async (envLines: string) => {
+    const root = await temporaryDirectory('deploy-settings-root'), install = await temporaryDirectory('deploy-settings-install');
+    await writeFile(join(root, 'graphyard.json'), JSON.stringify({ delivery: { deploy: { adapter: 'command', uat: 'exit 0', production: 'exit 0' } } }));
+    await mkdir(join(root, 'e2e', 'cases'), { recursive: true });
+    await writeFile(join(root, 'e2e', 'cases', 'uat-ping.json'), JSON.stringify({
+      id: 'uat-ping', title: 'Ping UAT', description: 'Checks UAT health.', tags: ['api'], target: 'uat', required: true,
+      steps: [{ kind: 'http', name: 'ping', method: 'GET', path: '/healthz', status: 200 }],
+    }));
+    await writeFile(deployEnvFile(install), envLines);
+    await chmod(deployEnvFile(install), 0o600);
+    return { root, install };
+  };
+  try {
+    const onlyMainworks = await setup(`MAINWORKS_UAT_URL=${url}\nMAINWORKS_UAT_TOKEN=${token('m')}\n`);
+    const attemptNew = await deployProject(onlyMainworks.root, onlyMainworks.install, sha);
+    assert.equal(attemptNew.problem, null, `MAINWORKS_UAT_URL succeeds: ${attemptNew.problem}`);
+    assert.deepEqual(attemptNew.runs.map(run => [run.stage, run.exitCode]), [['uat', 0], ['production', 0]]);
+    assert.ok(seen.includes(`Bearer ${token('m')}`), 'MAINWORKS_UAT_TOKEN reached UAT');
+
+    const both = await setup(`MAINWORKS_UAT_URL=${url}\nGRAPHYARD_UAT_URL=http://127.0.0.1:9\nMAINWORKS_UAT_TOKEN=${token('b')}\nGRAPHYARD_UAT_TOKEN=${token('x')}\n`);
+    const attemptBoth = await deployProject(both.root, both.install, sha);
+    assert.equal(attemptBoth.problem, null, `MAINWORKS_* wins when both are set: ${attemptBoth.problem}`);
+    assert.ok(seen.includes(`Bearer ${token('b')}`) && !seen.includes(`Bearer ${token('x')}`));
+
+    const onlyLegacy = await setup(`GRAPHYARD_UAT_URL=${url}\nGRAPHYARD_UAT_TOKEN=${token('g')}\n`);
+    const attemptOld = await deployProject(onlyLegacy.root, onlyLegacy.install, sha);
+    assert.equal(attemptOld.problem, null, `GRAPHYARD_UAT_URL fallback succeeds: ${attemptOld.problem}`);
+    assert.ok(seen.includes(`Bearer ${token('g')}`), 'GRAPHYARD_UAT_TOKEN fallback reached UAT');
+  } finally { await close(); }
+});
+
 test('unit:e2e-mainworks-settings-fallback-pinned — deployProject reads UAT_URL and UAT_TOKEN through setting() so MAINWORKS_* works and wins over GRAPHYARD_*', async () => {
   const seen: string[] = [];
   const { url, close } = await listen((request, response) => {
