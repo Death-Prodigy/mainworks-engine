@@ -600,7 +600,35 @@ async function closeStep(cycle: Cycle) {
   // GY-3438: and every agent session's use against its CPU and memory caps.
   sessionUsageStep(cycle);
   // GY-3407: every host is read for the Workers page; one that does not answer reads away until it does.
-  if (cycle.effects.hostReadings) cycle.state.hosts = await cycle.effects.hostReadings(cycle.state.hosts).catch(error => { cycle.log(`[mainworks-master] the host readings failed: ${message(error)}`); return cycle.state.hosts; });
+  const previousHosts = cycle.state.hosts;
+  if (cycle.effects.hostReadings) {
+    const nextHosts = await cycle.effects.hostReadings(previousHosts).catch(error => { cycle.log(`[mainworks-master] the host readings failed: ${message(error)}`); return previousHosts; });
+    cycle.state.hosts = nextHosts.map(entry => {
+      if (!entry.older || entry.away || entry.updateError) return entry;
+      const prev = previousHosts.find(host => host.host === entry.host);
+      return prev?.updateError && prev.updateFailedAt && cycle.now() - Date.parse(prev.updateFailedAt) < 3_600_000
+        ? { ...entry, updateError: prev.updateError, updateFailedAt: prev.updateFailedAt }
+        : entry;
+    });
+  }
+  // GY-4262: refresh any build machine status marks older, once at a time while in flight.
+  if (cycle.effects.refreshHostHelper) {
+    for (const entry of cycle.state.hosts) {
+      if (entry.local || entry.away || !entry.older) continue;
+      if (entry.updateError && entry.updateFailedAt && cycle.now() - Date.parse(entry.updateFailedAt) < 3_600_000) continue;
+      cycle.launcher.submit(`host-helper-refresh:${entry.host}`, [], async () => {
+        let error: string | null = null;
+        try { error = (await cycle.effects.refreshHostHelper!(entry.host, entry.login)) ?? null; }
+        catch (thrown) { error = message(thrown); }
+        if (error) {
+          const failedAt = new Date(cycle.now()).toISOString();
+          cycle.state.hosts = cycle.state.hosts.map(host => host.host === entry.host ? { ...host, updateError: error!, updateFailedAt: failedAt } : host);
+          cycle.log(`[mainworks-master] host helper refresh failed for ${entry.host}: ${error}`);
+          await cycle.effects.persist(cycle.state).catch(() => {});
+        }
+      });
+    }
+  }
 }
 
 /**

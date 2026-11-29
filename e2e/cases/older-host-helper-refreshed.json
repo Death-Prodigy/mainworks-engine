@@ -1,0 +1,16 @@
+{
+  "id": "older-host-helper-refreshed",
+  "title": "A build machine whose host helper is older than the Lead's is refreshed by the loop and clears in status",
+  "description": "Registers a build machine running an older host helper that still speaks every current verb (so status marks it older:true). The loop refreshes the machine's helper without a person or sudo, and the next host reading clears older:true in status. A failed refresh records updateError with the command's own message and shows it in status.",
+  "tags": ["hosts"],
+  "target": "any",
+  "required": false,
+  "steps": [
+    {
+      "kind": "command",
+      "name": "the loop refreshes a build machine with an older helper and status clears its older mark",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/older-host-helper-refreshed.test.ts",
+      "timeoutSeconds": 300
+    }
+  ]
+}

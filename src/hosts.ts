@@ -493,7 +493,23 @@ async function updateHostShim(target: string, run: ChildRun, knownHosts: string,
   } catch (error: any) { return `this machine could not sign the helper: ${String(error?.message ?? error).split('\n')[0]}`; }
   const words = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', ...hostKeySshOptions(knownHosts), ...sshTarget(target), `update-shim ${createHash('sha256').update(payload).digest('hex')}`];
   try { await run('sh', ['-c', `printf %s ${shellQuote(body)} | ${words.map(shellQuote).join(' ')}`], { timeoutMs: 15_000 }); return null; }
-  catch (error: any) { return lastLine(String(error?.stderr ?? '')) || (error?.timedOut ? 'no answer within 15 seconds' : `exit ${error?.status ?? 'signal'}`); }
+  catch (error: any) { return lastLine(String(error?.stderr ?? '')) || (error?.timedOut ? 'no answer within 15 seconds' : error?.status !== undefined ? `exit ${error.status}` : lastLine(String(error?.message ?? '')) || 'exit signal'); }
+}
+
+/** GY-4262: install this Lead's host helper on a build machine whose reading marked it older; null once current, else the command's error. */
+export async function refreshHostHelper(target: string, options: { run?: ChildRun; knownHosts?: string; login?: string } = {}): Promise<string | null> {
+  const run = options.run ?? defaultChildRun;
+  const knownHosts = options.knownHosts ?? hostKnownHostsFile();
+  const probe = await probeHost(target, run, knownHosts, options.login);
+  if (!probe.ok && !('update' in probe)) return probe.reason;
+  if (probe.shim === hostShimDigest) return null;
+  const form = probe.verbs?.includes('update-shim:2') ? 'v2' : probe.verbs?.includes('update-shim:1') ? 'v1' : null;
+  if (!form) return `${target}'s helper cannot self-update: run ${hostAddCommand(target, options.login)}`;
+  const updateError = await updateHostShim(target, run, knownHosts, form);
+  if (updateError) return updateError;
+  const updated = await probeHost(target, run, knownHosts, options.login);
+  if (!updated.ok) return updated.reason;
+  return updated.shim === hostShimDigest ? null : 'it took the update but still runs the older helper';
 }
 
 /** A host's key must reach only the shim: a plain shell command run through it is refused. */
