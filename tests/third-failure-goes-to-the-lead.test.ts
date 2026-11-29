@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import type { Engine } from '../src/engine.js';
 import type { Store } from '../src/store.js';
@@ -122,8 +122,7 @@ test(`${proof} — three refusals of any cause (excluding base-moved conflicts) 
 
   // master status shows the item as 'needs the Lead: failed 3 times'.
   await writeFile(daemonStatePath(config), JSON.stringify(state));
-  const statusRoot = await temporaryDirectory('third-failure-status');
-  execFileSync('git', ['init', '-q', statusRoot]);
+  const { root: statusRoot } = await gitRepo({ label: 'third-failure-status' });
   const currentWork = await store.list();
   const status = await masterStatusReport(
     statusRoot,

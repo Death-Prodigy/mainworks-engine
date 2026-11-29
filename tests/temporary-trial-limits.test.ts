@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import { patchEnv, withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -41,10 +41,9 @@ const masterInput = { version: 1, url: 'https://graphyard.example', cliPath: pro
 
 /** An install's .graphyard/master.json, for master config to change. */
 async function install() {
-  const root = await temporaryDirectory('temporary-limits'), credentials = await temporaryDirectory('temporary-limits-credentials');
+  const { root } = await gitRepo({ label: 'temporary-limits' }), credentials = await temporaryDirectory('temporary-limits-credentials');
   const credentialFile = join(credentials, 'token');
   await writeFile(credentialFile, 'fixture-token', { mode: 0o600 });
-  execFileSync('git', ['init', '-q', root]);
   await mkdir(join(root, '.graphyard'));
   await writeFile(join(root, '.graphyard/master.json'), JSON.stringify({ ...masterInput, credentialFile }), { mode: 0o600 });
   return root;

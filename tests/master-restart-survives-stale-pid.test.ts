@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -11,6 +11,7 @@ import { systemdCommandLineWords } from '../src/install/units.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import type { InstallRecord } from '../src/install/secrets.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { listen } from './helpers/http-server.js';
 
 const repositoryRoot = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
@@ -108,7 +109,7 @@ test('integration:master-restart-survives-stale-pid — master restart survives 
   const home = await temporaryDirectory('restart-stale-home');
   const root = await temporaryDirectory('restart-stale-repo');
   const releases = await temporaryDirectory('restart-stale-releases');
-  execFileSync('git', ['init', '-q', root]);
+  await gitRepo({ root });
   await mkdir(join(root, '.graphyard'), { recursive: true });
 
   const oldSha = '9'.repeat(40);
@@ -272,7 +273,7 @@ test('integration:master-restart-survives-stale-pid — master restart survives 
   await mkdir(fakeBin, { recursive: true });
   await mkdir(cliUnitDir, { recursive: true });
   await mkdir(join(cliRepo, '.graphyard'), { recursive: true });
-  execFileSync('git', ['init', '-q', cliRepo]);
+  await gitRepo({ root: cliRepo });
 
   const cliUnit = 'graphyard-master-owner-cli.service';
   const cliUnitPath = join(cliUnitDir, cliUnit);

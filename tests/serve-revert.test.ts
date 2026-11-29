@@ -625,8 +625,7 @@ test('unit:revert-only-the-failing-item — a restart before the push starts the
 });
 
 test('unit:revert-only-the-failing-item — the production filing route sends the idempotency key it is given', async () => {
-  const root = await temporaryDirectory('serve-revert-filing-root'), outside = await temporaryDirectory('serve-revert-filing-token');
-  git(root, 'init', '-q');
+  const { root } = await gitRepo({ label: 'serve-revert-filing-root' }), outside = await temporaryDirectory('serve-revert-filing-token');
   const credentialFile = join(outside, 'operator.token');
   await writeFile(credentialFile, `${'o'.repeat(40)}\n`, { mode: 0o600 });
   const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: join(outside, 'coordinator.token'), cliPath: '/bin/graphyard',

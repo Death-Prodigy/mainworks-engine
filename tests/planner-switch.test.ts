@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { emptyDaemonState } from '../src/daemon/state.js';
@@ -14,6 +13,7 @@ import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../sr
 import { runPlanner } from '../src/master/planner.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 const proof = 'integration:planner-switch';
 const start = Date.parse('2026-11-26T06:00:00Z');
@@ -61,7 +61,7 @@ async function setupInstall() {
   const scratch = await temporaryDirectory('planner-switch');
   const root = join(scratch, 'repo');
   mkdirSync(join(root, '.graphyard'), { recursive: true });
-  execFileSync('git', ['init', '-q', '-b', 'main', root]);
+  await gitRepo({ root });
   const credentialFile = join(scratch, 'operator.token');
   writeFileSync(credentialFile, 'operator-agent-token-'.padEnd(40, 'x'));
   chmodSync(credentialFile, 0o600);

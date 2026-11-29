@@ -3,7 +3,6 @@ import { launchLegacyReview as launchReview } from './helpers/pending-review.js'
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -163,8 +162,7 @@ test('unit:review-post-control-plane-api — the binding gains mode, head, baseT
   // The launch: a control-plane head is launched without a reviewer App, writes the binding with the token, registers the launch and records only the hash.
   const root = await temporaryDirectory('review-verdict-master'), credentialDirectory = await temporaryDirectory('review-verdict-credentials');
   {
-    execFileSync('git', ['init', '-q', root]);
-    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+    (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
     const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
     await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'workspace-mainworks' }, coordinatorStatus as typeof fetch);
     await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
@@ -279,7 +277,7 @@ test('unit:review-request-names-merge-base — the reviewer request, the session
   assert.doesNotMatch(prompt, new RegExp(repo.tip), 'the base tip is in no command the request judges the diff with');
   // The launch: the session binding and the registered launch record that same base, and the
   // route registers a launch on no other base.
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: repo.root });
+  repo.git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const credentialDirectory = await temporaryDirectory('review-merge-base-credentials');
   const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(repo.root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'workspace-mainworks' }, coordinatorStatus as typeof fetch);
@@ -505,9 +503,8 @@ const herdrStub = (calls: string[][]) => (_command: string, args: string[]) => {
 const tabsOf = (calls: string[][]) => calls.filter(args => args[0] === 'tab' && args[1] === 'create');
 /** A master root with a reviewer profile and no App credential. */
 async function reviewerMaster(label: string) {
-  const root = await temporaryDirectory(label), credentials = await temporaryDirectory(`${label}-credentials`);
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', `https://github.com/${repository}.git`], { cwd: root });
+  const { root, git } = await gitRepo({ label }), credentials = await temporaryDirectory(`${label}-credentials`);
+  git('remote', 'add', 'origin', `https://github.com/${repository}.git`);
   await setupMaster(root, { url, token: tokenOf(coordinator), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'workspace-mainworks', run: { worktreeRoot: await temporaryDirectory('review-checkouts', join(process.cwd(), '.graphyard')) } });
   await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
   return { root, credentials };

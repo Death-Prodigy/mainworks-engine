@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { loadMasterConfig, masterSettingsFromArgs, saveMasterSettings } from '../src/master/config.js';
@@ -8,6 +7,7 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import { masterInit } from '../src/cli/master-init.js';
 import type { CliContext } from '../src/cli/context.js';
 import { readInstallUnits } from '../src/install/units.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 const base = { version: 1, url: 'https://graphyard.example', credentialFile: '/tmp/token', cliPath: '/tmp/graphyard.mjs',
@@ -23,7 +23,7 @@ test('unit:master-config-retired-keys — old App and merge settings load and gi
   const directory = await temporaryDirectory('retired-master-config');
   const root = join(directory, 'repo');
   await mkdir(join(root, '.graphyard'), { recursive: true });
-  execFileSync('git', ['init', '--quiet', root]);
+  await gitRepo({ root });
   const credentialFile = join(directory, 'master.token');
   await writeFile(credentialFile, 'fixture-master-token-with-no-app-credentials', { mode: 0o600 });
   const file = join(root, '.graphyard/master.json');
@@ -50,7 +50,7 @@ test('unit:config-with-removed-settings-still-loads — a master.json and a unit
   const directory = await temporaryDirectory('removed-run-settings');
   const root = join(directory, 'repo');
   await mkdir(join(root, '.graphyard'), { recursive: true });
-  execFileSync('git', ['init', '--quiet', root]);
+  await gitRepo({ root });
   const credentialFile = join(directory, 'master.token');
   await writeFile(credentialFile, 'fixture-master-token-with-removed-run-settings', { mode: 0o600 });
   const stored = { ...base, credentialFile, cliPath: resolve('bin/graphyard.mjs'), herdrWorkspace: 'wF', mergeMethod: 'squash',

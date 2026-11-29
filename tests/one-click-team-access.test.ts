@@ -1,18 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { applyTailnetCommand, readTailnet, runUp, tailscaleMissingNote, type UpDependencies } from '../src/up.js';
 import { fakeTailscale } from './helpers/fake-tailscale.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { withEnv } from './helpers/env.js';
 
 // GY-3294: one machine, many installs, one port each.
 
 async function up(root: string, port: number, machineDir: string, path: string) {
-  await mkdir(root, { recursive: true });
-  execFileSync('git', ['init', '-q'], { cwd: root });
+  await gitRepo({ root });
   const notes: string[] = [];
   return withEnv({ PATH: path }, async () => {
     const dependencies = {

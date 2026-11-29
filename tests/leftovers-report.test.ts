@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
@@ -89,8 +89,7 @@ test('unit:tests/leftovers-report.test.ts — disk readings are recursive bytes 
 
 test('unit:tests/leftovers-report.test.ts — master status shows the latest report under leftovers, read from the persisted cursor, and taking the readings removes nothing', async () => {
   const { leftoverDisk } = await leftovers();
-  const root = await temporaryDirectory('leftovers-status-root');
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+  const { root } = await gitRepo({ label: 'leftovers-status-root' });
   const credentials = await temporaryDirectory('leftovers-status-credentials');
   const credentialFile = join(credentials, 'coordinator.token');
   writeFileSync(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });

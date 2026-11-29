@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +11,7 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import { masterHarness } from '../src/master/harness.js';
 import * as supervisorModule from '../src/install/loop-unit.js';
 import { installLoopSupervisor, loopUnitText } from '../src/install/loop-unit.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { withEnv } from './helpers/env.js';
 
@@ -33,8 +33,7 @@ const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url))
 
 /** A coordinator checkout of REPOSITORY: a git repository holding the master configuration both installers read. */
 async function checkout(label: string, repository: string) {
-  const root = await temporaryDirectory(label);
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label });
   await mkdir(join(root, '.graphyard'), { recursive: true });
   await writeFile(join(root, '.graphyard/master.json'), JSON.stringify({ repository }));
   return root;
@@ -195,9 +194,8 @@ function sharedHerdr() {
 }
 test('unit:herdr-scope-per-install — the install\'s workspace scopes every inventory and close, and another install\'s matching panes are never touched', async () => {
   // Loading the master configuration scopes this process to its install's workspace.
-  const root = await temporaryDirectory('herdr-scope'), credentials = await temporaryDirectory('herdr-scope-credentials');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'herdr-scope' }), credentials = await temporaryDirectory('herdr-scope-credentials');
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'wA' }, status as typeof fetch);
   scope.scopeHerdr(null);

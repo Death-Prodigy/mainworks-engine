@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import { withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { Store } from '../src/store.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
@@ -142,8 +142,7 @@ test('unit:release-follows-the-test-queue 3 slots and 6 heads queued releases no
     assert.ok(!run10.released.includes(b.key), 'ordinary backlog stays unreleased at 10 queued');
 
     // 4) master status shows testQueue limit and current count.
-    const root = await temporaryDirectory('master-status-test-queue');
-    execFileSync('git', ['init', '-q', root]);
+    const { root } = await gitRepo({ label: 'master-status-test-queue' });
     const credDir = await temporaryDirectory('master-status-creds');
     const config = { ...makeConfig(24), credentialFile: join(credDir, 'coordinator.token') };
     await writeDaemonState(config, state5);

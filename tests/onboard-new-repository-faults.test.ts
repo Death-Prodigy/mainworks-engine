@@ -154,7 +154,7 @@ useTestStore('onboard-new-repository-faults', { leaseSeconds: 7200, repository, 
 test('e2e:onboard-new-repository-faults — master status shows one attention line quoting the refusal while the backoff stands', async () => {
   {
     const root = await temporaryDirectory('onboard-refused-status'), credentialsDir = await temporaryDirectory('onboard-refused-credentials');
-    execFileSync('git', ['init', '-q', root]);
+    await gitRepo({ root });
     const credentialFile = join(credentialsDir, 'coordinator.token');
     await writeFile(credentialFile, `coordinator-token-`.padEnd(40, 'x'), { mode: 0o600 });
     const config: MasterConfig = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository, baseBranch: 'main', githubAppId: 1234, hostId: 'rexera-remote', masterAgentName: 'graphyard-master-lumina', workers: [] }) as MasterConfig;
@@ -268,7 +268,7 @@ test('e2e:onboard-new-repository-faults — an execvp failure names the missing 
 
 test('e2e:onboard-new-repository-faults — a launch that fails the same way three times is retried with backoff and shown as one attention line', async () => {
   const root = await temporaryDirectory('onboard-launch-backoff'), credentialsDir = await temporaryDirectory('onboard-launch-credentials');
-  execFileSync('git', ['init', '-q', root]);
+  await gitRepo({ root });
   const credentialFile = join(credentialsDir, 'coordinator.token');
   await writeFile(credentialFile, `coordinator-token-`.padEnd(40, 'x'), { mode: 0o600 });
   const config: MasterConfig = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository, baseBranch: 'main', githubAppId: 1234, hostId: 'rexera-remote', masterAgentName: 'graphyard-master-lumina', workers: [] }) as MasterConfig;

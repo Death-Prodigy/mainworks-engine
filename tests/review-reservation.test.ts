@@ -1,6 +1,5 @@
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -14,6 +13,7 @@ import type { HeadlessExec } from '../src/headless-session.js';
 import type { Work } from '../src/model.js';
 import { clearRuns } from '../src/runner/registry.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { patchEnv } from './helpers/env.js';
@@ -29,8 +29,7 @@ const registerLaunch = async () => ({ launch: 'fixture-launch' });
 
 async function boundMaster() {
   const root = await temporaryDirectory('reservation'), credentialDirectory = await temporaryDirectory('reservation-credentials');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'wE' }, coordinatorStatus as typeof fetch);
   await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude', kind: 'claude', concurrency: 10 });
   return { root, cleanup: async () => { clearRuns(); } };

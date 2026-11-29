@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { ReviewSessionPending } from '../src/reviewer.js';
 import { dispatchCauses } from '../src/daemon/master-stalled-delivery.js';
 import { writeFile } from 'node:fs/promises';
@@ -61,8 +60,7 @@ function effects(item: Work, log: string[], live: boolean): DispatchEffects {
 }
 
 test('integration:pending-review-no-wake — a refused review launch waits while its pending reviewer lives in Herdr and wakes the master once that session is gone', async () => {
-  const root = await temporaryDirectory('pending-review'), secrets = await temporaryDirectory('pending-review-secrets');
-  execFileSync('git', ['init', '-q', root]);
+  const secrets = await temporaryDirectory('pending-review-secrets');
   const credentialFile = join(secrets, 'coordinator.token');
   await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
   const config = masterConfig(credentialFile);

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { spawnHeadless, startHeadlessSession, startHeadlessWorker, workerRunsDirectory } from '../src/headless-session.js';
@@ -40,8 +41,7 @@ useTestStore('project-token-costs', { credentials: [{ ...coordinator, token: coo
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
   scratch = await temporaryDirectory('project-token-costs', join(process.cwd(), '.graphyard'));
   root = await temporaryDirectory('coordinator', scratch); bin = await temporaryDirectory('bin', scratch);
-  execFileSync('git', ['-C', root, 'init', '-q', '--initial-branch=main']);
-  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/owner/project.git']);
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   await setupMaster(root, { url, token: coordinatorToken, cliPath: launcher, credentialDirectory: await temporaryDirectory('credentials', scratch), run: { worktreeRoot: await temporaryDirectory('checkouts', scratch) } });
   const host = (await loadMasterConfig(root)).hostId, account = (name: string, runtime: string, model: string, extra = {}) => ({ name, runtime, model, credential: { host, home: null }, ...extra });
   const launch = (kind: string) => ({ name: kind, launch: { kind, args: [], environment: {}, homeVariable: null, modelFlag: null, login: null, loginFile: null } });

@@ -1,9 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { setupFromZeroChecks, setupLine } from '../src/setup-from-zero.js';
 
 // GY-3325: the README prerequisites name the Node major package.json requires and how to install it per distro,
@@ -20,8 +19,7 @@ test('e2e:readme-prerequisites — the reference prerequisites name the engines 
 });
 
 test('e2e:readme-prerequisites — doctor under an older Node prints a FAIL line naming the required major', async () => {
-  const root = await temporaryDirectory('readme-prerequisites');
-  execFileSync('git', ['init', root], { stdio: 'ignore' });
+  const { root } = await gitRepo({ label: 'readme-prerequisites' });
   const doctor = (nodeVersion: string) => setupFromZeroChecks({ root, env: {}, status: null, environments: join(root, 'agents'), loopCode: null, systemctl: () => '', platform: 'linux', sandbox: () => null, nodeVersion })
     .then(checks => setupLine(checks.find(check => check.id === 'node')!));
   assert.match(await doctor(`${major - 2}.11.0`), new RegExp(`^FAIL node: Node ${major - 2}\\.11\\.0; Mainworks needs Node ${major} or newer \\(fix: install Node ${major} or newer`));

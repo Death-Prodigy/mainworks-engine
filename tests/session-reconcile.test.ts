@@ -1,7 +1,6 @@
 import { launchLegacyReview as launchReview } from './helpers/pending-review.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
@@ -10,6 +9,7 @@ import { readReviewLedger, reconcileReviews, saveReviewerProfile, type ReviewRec
 import { readProducerLedger, reconcileProducers, saveProducerLedger, type ProducerRecord } from '../src/producer.js';
 import { paneAlreadyGone } from '../src/request-settlement.js';
 import type { Work } from '../src/model.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { hostname } from 'node:os';
@@ -31,9 +31,8 @@ const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id:
 const registerLaunch = async () => ({ launch: 'fixture-launch' });
 
 async function boundMaster() {
-  const root = await temporaryDirectory('session-reconcile'), credentialDirectory = await temporaryDirectory('session-reconcile-credentials');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'session-reconcile' }), credentialDirectory = await temporaryDirectory('session-reconcile-credentials');
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'wE' }, coordinatorStatus as typeof fetch);
   await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
   return { root };

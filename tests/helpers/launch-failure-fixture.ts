@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { masterStatusReport } from '../../src/cli/master-status.js';
@@ -9,6 +8,7 @@ import { masterConfigSchema, type WorkerProfile } from '../../src/master/profile
 import { herdrSubcommand, isHerdrCommand } from '../../src/master/herdr.js';
 import type { AgentRegistry, FleetRuntime } from '../../src/model/registry.js';
 import { temporaryDirectory } from './temp-dirs.js';
+import { gitRepo } from './git-repo.js';
 import { workFixture } from './work-fixture.js';
 
 /**
@@ -50,8 +50,7 @@ export async function launchFailureFixture() {
     cycle: async (ms: number) => { now = t0 + ms; await runCycle(config, state, effects, () => now, undefined, () => {}); },
     status: async (ms: number) => {
       await writeFile(daemonStatePath(config), JSON.stringify(state));
-      const root = await temporaryDirectory('launch-failure-status');
-      execFileSync('git', ['init', '-q', root]);
+      const { root } = await gitRepo({ label: 'launch-failure-status' });
       return masterStatusReport(root, config, async () => ({ work, now: iso(ms) }), async (command, args) => isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : '') : `${'b'.repeat(40)}\n`);
     },
   };

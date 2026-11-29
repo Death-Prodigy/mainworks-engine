@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -15,6 +15,7 @@ import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 /** The Herdr transport launches real confined fixture processes; it does not simulate native state. */
 async function fixture() {
@@ -25,7 +26,7 @@ async function fixture() {
   // fixture isolated from those settings, and exercise that isolation on every host.
   await mkdir(join(scratch, '.claude'));
   await writeFile(join(scratch, '.claude', 'settings.json'), '{}');
-  execFileSync('git', ['init', '-q', root]);
+  await gitRepo({ root });
   const binary = join(root, 'bin'); await mkdir(binary);
   const runtime = fileURLToPath(new URL('fixtures/master-runtime.mjs', import.meta.url));
   for (const kind of ['claude', 'codex']) await writeFile(join(binary, kind), `#!/bin/sh\nexec '${process.execPath}' '${runtime}' "$@"\n`, { mode: 0o700 });

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { patchEnv } from './helpers/env.js';
 import { deriveNotMoving } from '../src/daemon/stall-alarm.js';
@@ -18,7 +18,7 @@ test('integration:not-moving-quiet-while-drained', async t => {
   const root = await temporaryDirectory('not-moving-drain');
   const slots = join(root, 'slots');
   patchEnv({ [slotsDirectoryVariable]: slots }, t);
-  execFileSync('git', ['init', '-q', root]);
+  await gitRepo({ root });
   const min = 60_000;
   let clock = Date.now();
   const stale = new Date(clock - 45 * min).toISOString();

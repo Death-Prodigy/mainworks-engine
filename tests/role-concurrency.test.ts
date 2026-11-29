@@ -3,7 +3,6 @@ import { startedAtOnce } from './helpers/launch-shell.js';
 
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -25,6 +24,7 @@ import { launchProducer, reconcileProducers } from '../src/producer.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
@@ -113,8 +113,8 @@ function reviewerRegistry(host: string, concurrency: number) {
  * slots from the registry, whose reviewer role runs `concurrency` sessions at once.
  */
 async function fleet(profiles: { reviewers: Record<string, unknown>[]; producers: { name: string; principal: string; agentName: string; concurrency?: number }[] }, concurrency = 1) {
-  const root = await temporaryDirectory('concurrency'), credentialDirectory = await temporaryDirectory('concurrency-credentials');
-  execFileSync('git', ['init', '-q', root]); execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'concurrency' }), credentialDirectory = await temporaryDirectory('concurrency-credentials');
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'wC' }, coordinatorStatus as typeof fetch);
   for (const profile of profiles.reviewers) await saveReviewerProfile(root, { agentArgs: ['--setting-sources', 'user'], ...profile });

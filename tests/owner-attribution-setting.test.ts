@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { configCommand } from '../src/cli/config-owner.js';
@@ -11,6 +10,7 @@ import type { MasterConfig } from '../src/master/profiles.js';
 import { servedInstall } from './helpers/served-install.js';
 import { api } from './helpers/api.js';
 import { harness } from './install-harness.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { patchEnv } from './helpers/env.js';
 
@@ -52,8 +52,7 @@ test('integration:owner-attribution-setting — install records the owner from g
     // None recorded: commits are authored Mainworks, and master status shows one attention line naming the command.
     assert.equal((await install.call('/api/owner')).body.owner, null);
     assert.equal((await install.call('/api/status')).body.owner, null);
-    const root = await temporaryDirectory('owner-attribution');
-    execFileSync('git', ['init', '-q', '-b', 'main', root]);
+    const { root } = await gitRepo({ label: 'owner-attribution' });
     const credentials = await temporaryDirectory('owner-attribution-credentials');
     const master = { url: install.base, repository: 'owner/owner_attribution', credentialFile: join(credentials, 'coordinator.token'), hostId: 'yard-box', baseBranch: 'main', workers: [], run: { intervalSeconds: 30 } } as unknown as MasterConfig;
     await writeFile(daemonStatePath(master), JSON.stringify({ version: 1, url: master.url, repository: master.repository }));

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { accountLaunch } from '../src/master/environments.js';
 import { headlessArgs } from '../src/headless-argv.js';
@@ -26,7 +26,7 @@ test('unit:pi-worker-launch-carries-its-login — a Pi worker launch carries its
   const config = join(holder, 'config'), home = join(config, 'environments', 'pi-a'), root = join(holder, 'repository'), worktree = join(root, 'assigned');
   await mkdir(home, { recursive: true }); await mkdir(worktree, { recursive: true });
   await writeFile(join(home, 'auth.json'), JSON.stringify({ zai: { type: 'api_key', key: 'fixture-key' } }), { mode: 0o600 });
-  execFileSync('git', ['init', '-q', root]);
+  await gitRepo({ root });
   const account: FleetLaunchAccount = { name: 'pi-a', kind: 'pi', home, fleet: { runtime: 'pi', contract: pi.launch, model: 'glm', modelId: 'zai/glm-5.3', session: 's-1', reason: 'fixture', role: 'worker' } };
   const launch = accountLaunch({ kind: 'pi', approvals: 'auto', agentArgs: [], environment: {} }, account, { headless: true });
   assert.equal(launch.environment.PI_CODING_AGENT_DIR, home, 'the worker starts on the account\'s registry home');

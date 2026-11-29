@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { isHerdrCommand } from '../src/master/herdr.js';
 import { useTestStore } from './helpers/test-store.js';
@@ -49,8 +49,7 @@ const snapshotRead = () => apiOk(url, token(coordinator.id), 'work-snapshot', { 
 /** `mainworks master status` over this fixture's snapshot and the loop's state, as the CLI reads it. */
 async function masterStatus(config: MasterConfig, state: DaemonState, panes: HerdrAgent[]) {
   await writeFile(daemonStatePath(config), JSON.stringify(state));
-  const root = await temporaryDirectory('planned-files-advisory-status');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'planned-files-advisory-status' });
   const run = async (command: string) => isHerdrCommand(command) ? JSON.stringify({ agents: panes }) : `${'b'.repeat(40)}\n`;
   return masterStatusReport(root, config, snapshotRead as () => Promise<any>, run);
 }

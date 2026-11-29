@@ -3,7 +3,6 @@ import { saveProducerLedger } from '../src/producer.js';
 import { saveReviewLedger } from '../src/reviewer.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +25,7 @@ import { expandTypedCommand, requestOf, roleOf, startedAtOnce } from './helpers/
 import { repositoryClaudeConfig } from '../src/harness.js';
 import { autonomyContract } from '../src/autonomy.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { recordedRuns } from './helpers/headless-runs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import type { FleetRoleName } from '../src/model/registry.js';
@@ -73,9 +73,8 @@ const requested = (overrides: Partial<Work> = {}) => {
 const ready = () => work({ stage: 'ready', lease: null, submission: null, candidate: null, observation: null, gates: [{ name: 'ready', passed: true, reasons: [] }] });
 
 async function repository() {
-  const root = await temporaryDirectory('launch-request');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'launch-request' });
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   return root;
 }
 /** A master installed in a throwaway repository, its credentials outside it, with a reviewer and a producer identity. */

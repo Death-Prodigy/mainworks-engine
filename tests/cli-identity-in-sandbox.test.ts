@@ -54,7 +54,7 @@ test('integration:cli-identity-in-sandbox — after an in-place upgrade, a CLI t
     // A managed checkout connected through the release.
     const checkout = join(base, 'project');
     await mkdir(join(checkout, '.graphyard'), { recursive: true });
-    git(checkout, 'init', '-q', '-b', 'main');
+    await gitRepo({ root: checkout });
     await writeFile(join(checkout, '.graphyard', 'connection.json'), JSON.stringify({ url, cliPath: join(release, 'bin', 'graphyard.mjs'), hostId: 'host-a', token: 't'.repeat(40) }), { mode: 0o600 });
     const env = { ...process.env, GRAPHYARD_BUILD_REVISION: old } as Record<string, string | undefined>;
     for (const name of ['GRAPHYARD_URL', 'GRAPHYARD_TOKEN', 'GRAPHYARD_TOKEN_FILE', 'GRAPHYARD_VERSION', 'GRAPHYARD_HOST_ID', 'GRAPHYARD_CLI', 'GRAPHYARD_REPOSITORY_ROOT']) delete env[name];

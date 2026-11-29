@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -16,6 +16,7 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import { workerPrompt } from '../src/master/dispatch.js';
 import { emptyProjectMemory, masterLessons, recordNoteInMemory, reconcileMasterMemory } from '../src/model/project-memory.js';
 import { readProjectMemory, recordedMasterMemory } from '../src/project-memory.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { patchEnv } from './helpers/env.js';
 
@@ -38,7 +39,7 @@ test('e2e:master-lessons — lesson add stores a lesson the next master launch p
   // A settings file directly above the checkout keeps the fixture clear of any host's Claude settings.
   await mkdir(join(scratch, '.claude'), { recursive: true });
   await writeFile(join(scratch, '.claude', 'settings.json'), '{}');
-  execFileSync('git', ['init', '-q', root]);
+  await gitRepo({ root });
   const binary = join(root, 'bin');
   await mkdir(binary, { recursive: true });
   const runtime = fileURLToPath(new URL('fixtures/master-runtime.mjs', import.meta.url));
