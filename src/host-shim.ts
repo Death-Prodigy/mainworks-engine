@@ -63,7 +63,7 @@ const sessionHours = 8;
  * changes what it does in a way a trial relies on, and add a new verb here; any other change to the
  * shim (its launcher, limits, wording) leaves this list alone, so hosts on the older shim keep taking shards.
  */
-export const hostShimVerbs = ['probe:1', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'run-shard:4', 'run-e2e:1', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1', 'shares:1'];
+export const hostShimVerbs = ['probe:1', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'run-shard:4', 'run-e2e:1', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1', 'share:2', 'shares:1'];
 /** GY-4010: `shares:1` marks a helper carrying this release's shipped shares, so the loop sends it to every host. */
 /** GY-3645: `run-check` is no trial verb: a host takes a whole check once its probe names a Compose plugin, which only a shim with the verb prints. */
 /** The verbs a merge trial uses: a host whose shim lacks any of them (and every older form the coordinator still speaks) takes no shards until prepare runs again there. */
@@ -319,12 +319,12 @@ CHECK_IMAGE = r'[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}'
 IMAGE_ID = r'sha256:[0-9a-f]{64}'
 INDEX = r'[1-9][0-9]{0,3}'
 SHAPES = {'receive-pack': [NAME, SHA], 'receive-image': [IMAGE], 'prepare-run': [NAME, SHA, r'(?:' + IMAGE + r'|' + BASE_IMAGE + r')'],
-          'run-shard': [RUN, INDEX], 'run-e2e': [RUN, INDEX], 'run-check': [RUN], 'fetch-records': [RUN, INDEX], 'clean': [RUN], 'run-session': [RUN], 'update-shim': [r'[0-9a-f]{64}'], 'share': [], 'unshare': []}
+          'run-shard': [RUN, INDEX], 'run-e2e': [RUN, INDEX], 'run-check': [RUN], 'fetch-records': [RUN, INDEX], 'clean': [RUN], 'run-session': [RUN], 'update-shim': [r'[0-9a-f]{64}'], 'share': [], 'unshare': [], 'share-key': []}
 def matches_shape(shape, values):
     return len(values) == len(shape) and all(re.fullmatch(pattern, value) for pattern, value in zip(shape, values))
 check_image_receive = verb == 'receive-image' and (matches_shape([RUN, CHECK_FILE, CHECK_IMAGE, IMAGE_ID], args) or matches_shape([RUN, CHECK_FILE, CHECK_IMAGE, IMAGE_ID, r'check'], args))
 base_image_receive = verb == 'receive-image' and (matches_shape([BASE_IMAGE], args) or matches_shape([BASE_IMAGE, IMAGE_ID], args) or matches_shape([BASE_IMAGE, IMAGE_ID, r'check'], args))
-if shared and verb in ('update-shim', 'share', 'unshare') or not check_image_receive and not base_image_receive and (verb not in SHAPES or not matches_shape(SHAPES[verb], args)):
+if shared and verb in ('update-shim', 'share', 'unshare', 'share-key') or not check_image_receive and not base_image_receive and (verb not in SHAPES or not matches_shape(SHAPES[verb], args)):
     refuse()
 mirrors, runs, check_images = os.path.join(home, '.graphyard', 'mirrors'), os.path.join(home, '.graphyard', 'runs'), os.path.join(home, '.graphyard', 'check-images')
 def quiet(*command, **options):
@@ -570,6 +570,45 @@ elif verb == 'update-shim':
     with tempfile.NamedTemporaryFile(dir=os.path.dirname(own), delete=False) as file:
         file.write(content)
     os.replace(file.name, own)
+elif verb == 'share-key':
+    signature, signed, content = sys.stdin.buffer.read(8192).partition(b'-----END SSH SIGNATURE-----\\n')
+    if not signed:
+        sys.exit('graphyard-host-shim refuses the key: no key this host was prepared with signed it')
+    own = os.environ['MAINWORKS_SHIM']
+    signers = os.environ.get('MAINWORKS_SIGNERS') or own + '.signers'
+    if not os.path.isfile(signers) and os.path.isfile('/etc/ssh/graphyard_helper_signers'):
+        signers = '/etc/ssh/graphyard_helper_signers'
+    if not os.path.isfile(signers):
+        sys.exit('this helper has no trusted signer: run mainworks host add USER@HOST once')
+    with tempfile.NamedTemporaryFile() as sig_file:
+        sig_file.write(signature + signed)
+        sig_file.flush()
+        verified = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', signers, '-I', 'mainworks-helper', '-n', 'mainworks-helper', '-s', sig_file.name],
+                                  input=content, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if verified.returncode != 0 or b'Good "mainworks-helper" signature' not in verified.stdout:
+        sys.exit('graphyard-host-shim refuses the key: no key this host was prepared with signed it')
+    try:
+        key_text = content.decode('utf8')
+    except UnicodeDecodeError:
+        sys.exit('graphyard-host-shim refuses: not one ssh-ed25519 public key line')
+    found = re.fullmatch(r'(ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})( [A-Za-z0-9@._+-]{1,100})?\\n?', key_text)
+    if not found:
+        sys.exit('graphyard-host-shim refuses: not one ssh-ed25519 public key line')
+    key, ssh = found.group(1), os.path.join(os.path.expanduser('~'), '.ssh')
+    keys = os.path.join(ssh, 'authorized_keys')
+    lines = open(keys).read().splitlines() if os.path.exists(keys) else []
+    holds = lambda line: (' ' + key + ' ') in (line + ' ')
+    if not any(holds(line) and ' --home ' not in line for line in lines):
+        lines = [line for line in lines if line and not (holds(line) and ' --home ' in line)]
+        helper = re.match(r'graphyard-host-shim(?:-[0-9a-f]{64})?', os.path.basename(own)).group(0)
+        state = os.path.join(os.path.expanduser('~'), '.graphyard', 'installs', hashlib.sha256(key.encode()).hexdigest()[:12])
+        os.makedirs(state, exist_ok=True)
+        lines.append('restrict,command="' + helper + ' --home ' + state + '" ' + key + (found.group(2) or ''))
+        os.makedirs(ssh, mode=0o700, exist_ok=True)
+        with tempfile.NamedTemporaryFile('w', dir=ssh, delete=False) as file:
+            file.write(''.join(line + '\\n' for line in lines))
+        os.chmod(file.name, 0o600)
+        os.replace(file.name, keys)
 elif verb in ('share', 'unshare'):
     found = re.fullmatch(r'(ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})( [A-Za-z0-9@._+-]{1,100})?\\n?', sys.stdin.read(4096))
     if not found:
@@ -895,7 +934,7 @@ ${hostProbeScript.split('\n').map(line => `    ${line}`).join('\n')}
     case "$(id -un)@$(uname -n | cut -d. -f1)" in gy-compute@${Object.keys(shippedShares).join('|gy-compute@')}) run_verbs "$@" ;; esac
     [ ! -f "$HOME/.graphyard/shares.json" ] || run_verbs "$@"
     ;;
-  receive-pack\\ *|receive-image\\ *|prepare-run\\ *|run-shard\\ *|run-e2e\\ *|run-check\\ *|fetch-records\\ *|clean\\ *|run-session\\ *|update-shim\\ *|share|unshare)
+  receive-pack\\ *|receive-image\\ *|prepare-run\\ *|run-shard\\ *|run-e2e\\ *|run-check\\ *|fetch-records\\ *|clean\\ *|run-session\\ *|update-shim\\ *|share|unshare|share-key)
     # The verbs that take arguments, validated and run in Python.
     run_verbs "$@" ;;
   *) refuse ;;
