@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import { readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { databaseUrl as createDatabaseUrl } from './helpers/postgres.js';
+import { until } from './helpers/until.js';
 import { composeAdapter, type AdapterContext, type AdapterObservation } from '../src/install/adapters.js';
 import type { InstallRecord } from '../src/install/secrets.js';
 import { cliChangesOf, liveEffects, resolveTarget, runUpgrade, upgradePlan, type UpgradeInputs } from '../src/cli/upgrade.js';
@@ -84,13 +85,12 @@ function localDocker(port: number) {
 
 /** The served /healthz release, once the server answers. */
 async function servedHealth(port: number) {
-  for (let attempt = 0; attempt < 600; attempt++) {
+  return until(async () => {
     try {
       const body = await (await fetch(`http://127.0.0.1:${port}/healthz`)).json() as { version: string; commit: string | null };
       return { version: body.version, commit: body.commit };
-    } catch { await new Promise(resolve => setTimeout(resolve, 100)); }
-  }
-  throw new Error(`the server on ${port} never answered /healthz`);
+    } catch { return null; }
+  }, `the server on ${port} answers /healthz`, 60_000, 100);
 }
 
 /**

@@ -12,6 +12,7 @@ import { trialAheadOfReviewReason } from '../src/model/merge-queue.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Observation, Work } from '../src/model/work.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { until } from './helpers/until.js';
 
 const start = Date.parse('2030-05-01T00:00:00Z');
 const iso = (at: number) => new Date(at).toISOString();
@@ -63,7 +64,7 @@ async function world(verdict = pass) {
   };
   const step = () => mergeWriterStep({ state, effects: { mergeWriter: reads, persist: async () => {}, rework: async () => {} }, now: () => start, snapshot: { work }, performed: [] } as unknown as Cycle);
   await step();
-  for (let n = 0; !running && n < 100; n++) await new Promise(resolve => setTimeout(resolve, 5));
+  await until(() => running, 'the first trial starts running', 500, 5);
   assert.ok(running);
   work.push(ready);
   const head = ready.candidate!.sha, mergeSha = sha(`merge:${head}`);

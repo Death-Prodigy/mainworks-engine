@@ -9,6 +9,7 @@ import { runDaemon } from '../src/daemon/run.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 // The loop waits out its interval only when nothing happened: an event another actor writes to the
 // ledger (a submission, a verdict, an unblock, a release) starts the next cycle within one poll.
@@ -43,7 +44,7 @@ test('integration:loop-wakes-on-event — a submission wakes a loop on a long in
     await delay(500);
     assert.equal(cycles.length, 1, 'the loop\'s own events never wake it');
     ledger.push({ seq: 3, actor: 'worker-a' }, { seq: 4, actor: 'reviewer-b' }, { seq: 5, actor: 'master' });
-    await delay(1_000);
+    await until(() => cycles.length >= 2, 'submission burst wakes the loop', 1_000);
     assert.equal(cycles.length, 2, 'a burst of submissions and verdicts is one cycle');
     await delay(800);
   });

@@ -2,6 +2,7 @@ import { headlessStartupMs, type HeadlessExec } from '../src/headless-session.js
 import { loopStateClient, loopStateContext } from '../src/loop-state.js';
 import { clearRuns } from '../src/runner/registry.js';
 import { launchReview } from './helpers/pending-review.js';
+import { until } from './helpers/until.js';
 
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
@@ -264,8 +265,10 @@ test('unit:one-reviewer-per-request — the cycle step and the dispatcher launch
       if (!concurrent) { concurrent = { ...record, key: 'GY-115', id: randomUUID(), state: 'pending', launching: true, pane: null, requestedAt: new Date().toISOString() }; void updateReviewLedger(master.root, current => { current.reviews.push(concurrent!); }); }
       return null;
     } });
-    await new Promise(done => setTimeout(done, 200));
-    const after = await readReviewLedger(master.root);
+    const after = await until(async () => {
+      const ledger = await readReviewLedger(master.root);
+      return ledger.reviews.some(entry => entry.id === concurrent?.id) ? ledger : null;
+    }, 'concurrent review reservation is saved', 200, 10);
     assert.equal(after.reviews.find(entry => entry.id === stale.id)?.state, 'failed');
     assert.match(after.reviews.find(entry => entry.id === stale.id)!.resolution!, /never confirmed its runtime started/);
     assert.ok(reconciled.changed >= 1);

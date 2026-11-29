@@ -17,6 +17,7 @@ import { defaultChildRun } from '../src/child-runner.js';
 import { trialAffordableFiles, trialMerge } from '../src/merge-writer/trial.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { until } from './helpers/until.js';
 
 // GY-3159: a merge trial in progress when the loop restarts onto a new release reaches its own
 // verdict. The restart leaves each detached trial run alive; the next loop adopts it — the run's
@@ -116,9 +117,6 @@ function loop(world: World, state: DaemonState, adopt: boolean, clock: number) {
   return async () => { clock += 1000; await mergeWriterStep({ state, effects, now: () => clock, snapshot: { work: world.snapshot(), now: iso(clock) }, performed: [] } as unknown as Cycle); };
 }
 
-/** Waits until `what` holds, for the flight's own microtasks to reach it. */
-const waitFor = async (what: () => boolean, ms = 5_000) => { for (let waited = 0; !what() && waited < ms; waited += 5) await new Promise(resolve => setTimeout(resolve, 5)); };
-
 // GY-3614: the merge writer caps its trials by the host's free memory unless its reads name the host,
 // so on a loaded gate host the cap fell to one trial and the wait for both heads' runs timed out.
 test('unit:trial-survives-loop-restart-pinned — the restart scenario names its own host memory, so a host short of memory never caps it to one trial', async () => {
@@ -133,7 +131,7 @@ test('unit:trial-survives-loop-restart — a trial in progress when the loop res
   let clock = start;
   const stepOne = loop(world, first, false, clock);
   await stepOne();
-  await waitFor(() => world.runs.size === 2);
+  await until(() => world.runs.size === 2, 'both detached trial runs launch', 5_000, 5);
   assert.deepEqual([...world.runs.keys()].sort(), ['GY-1', 'GY-2'], 'each head launched one detached trial run');
   assert.ok(first.mergeWriter.inFlights?.every(entry => entry.run), 'each in-flight entry carries its run, so the restart leaves it findable');
 
@@ -176,7 +174,7 @@ test('unit:trial-survives-loop-restart — a restart that leaves no watchable ru
   const first = emptyDaemonState(config);
   let clock = start;
   await loop(world, first, false, clock)();
-  await waitFor(() => world.runs.has('GY-1'));
+  await until(() => world.runs.has('GY-1'), 'GY-1 detached trial run launches', 5_000, 5);
   assert.ok(world.runs.has('GY-1'));
 
   // The run died with the loop: nothing to adopt.

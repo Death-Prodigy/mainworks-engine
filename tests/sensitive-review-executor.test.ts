@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import type { Principal, Work } from '../src/model.js';
@@ -114,12 +115,10 @@ async function insert(work: Work) {
 }
 
 async function settled(key: string) {
-  for (let tries = 0; tries < 400; tries++) {
+  return until(async () => {
     const record = (await readReviewLedger(root)).reviews.findLast(entry => entry.key === key);
-    if (record && !liveRun(record.agentName) && (record.verdict || record.state !== 'pending')) return record;
-    await new Promise(resolve => setTimeout(resolve, 25));
-  }
-  assert.fail(`the review of ${key} did not settle`);
+    return record && !liveRun(record.agentName) && (record.verdict || record.state !== 'pending') ? record : null;
+  }, `the review of ${key} settles`, 10_000, 25);
 }
 const reviewerAccount = async (key: string) => (await registry.snapshot(hostId)).sessions.filter(session => session.role === 'reviewer' && session.work === key).at(-1)?.account;
 

@@ -10,6 +10,7 @@ import { verifyBackupFile } from '../src/backup.js';
 import { freePort } from '../src/cli/test-isolation.js';
 import { liveEffects, renderPlan, runUpgrade, schemaAt, upgradePlan, type UpgradeInputs } from '../src/cli/upgrade.js';
 import type { InstallRecord } from '../src/install/secrets.js';
+import { until } from './helpers/until.js';
 import { checkoutRelease, imageRepository, schemaVersion } from '../src/release.js';
 import { Store } from '../src/store.js';
 import { databaseUrl } from './helpers/postgres.js';
@@ -237,13 +238,12 @@ exit 0
       },
     });
     await writeFile(pidFile, String(initialServer.pid));
-    for (let attempt = 0; attempt < 600; attempt++) {
+    await until(async () => {
       try {
         const body = await (await fetch(`${url}/healthz`, { headers: { connection: 'close' } })).json() as { commit?: string };
-        if (body.commit === older.revision) break;
-      } catch {}
-      await new Promise(r => setTimeout(r, 100));
-    }
+        return body.commit === older.revision;
+      } catch { return false; }
+    }, `the server answers /healthz at ${older.revision}`, 60_000, 100);
 
     // 3. Plan and run the full upgrade through liveEffects with no stubbed steps.
     const inputs: UpgradeInputs = {

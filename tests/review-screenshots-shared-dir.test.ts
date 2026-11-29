@@ -9,6 +9,7 @@ import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import type { Store } from '../src/store.js';
@@ -91,12 +92,7 @@ function sandboxedReviewer() {
   return { exec, runs };
 }
 const settledRecord = async (id: string) => {
-  for (let tries = 0; tries < 400; tries++) {
-    const record = (await readReviewLedger(root)).reviews.find(entry => entry.id === id && !liveRun(entry.agentName) && (entry.verdict || entry.state !== 'pending'));
-    if (record) return record;
-    await new Promise(resolve => setTimeout(resolve, 25));
-  }
-  return assert.fail('timed out waiting for the review run to end');
+  return until(async () => (await readReviewLedger(root)).reviews.find(entry => entry.id === id && !liveRun(entry.agentName) && (entry.verdict || entry.state !== 'pending')), 'the review run ends', 10_000, 25);
 };
 
 test('integration:review-screenshots-shared-dir — a screenshot saved in the directory the request names posts with the verdict; an unreadable path outside it is still refused', async () => {

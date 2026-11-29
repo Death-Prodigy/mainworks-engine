@@ -15,6 +15,7 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import type { DaemonState } from '../src/daemon/state.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { until } from './helpers/until.js';
 
 // GY-3159, end to end: the real merge writer's flight launches its trial as a real detached `node`
 // child (its own session, its verdict in its own directory under the coordinator checkout). The
@@ -64,7 +65,7 @@ test('e2e:pipeline-trial-survives-restart — a merge trial in progress when the
   // Loop one: the flight starts and its trial launches detached, still running when the loop restarts.
   const first = emptyDaemonState(config), firstReads = readsOf();
   await step(first, firstReads);
-  for (let waited = 0; !launched.length && waited < 30_000; waited += 20) await new Promise(resolve => setTimeout(resolve, 20));
+  await until(() => launched.length > 0, 'the flight launches its detached trial run', 30_000, 20);
   assert.equal(launched.length, 1, 'the flight launched exactly one detached trial run');
   assert.ok(first.mergeWriter.inFlights?.every(entry => entry.run), 'the run is on the persisted in-flight entry the restart carries');
   // The loop restarts: its watcher dies with the process; the run itself keeps running.

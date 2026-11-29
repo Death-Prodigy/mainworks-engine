@@ -11,6 +11,7 @@ import { mergeRecordKinds, type MergePorts, type MergeRecordEvent } from '../src
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Observation, Work } from '../src/model/work.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { until } from './helpers/until.js';
 
 // GY-3099: a merge trial carrying a head that is refused or replaced while it runs is cancelled the
 // next cycle. GY-3120: each head trials alone, so the heads beside it are never cancelled.
@@ -77,7 +78,7 @@ test('unit:merge-trial-cancels-on-refusal — a running trial whose head gets a 
   const work = [item('GY-1', 30), item('GY-2', 20), item('GY-3', 10)];
   const made = harness(work, 'GY-2');
   await made.step();
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await until(() => made.trials.length === 3, 'all three trials start', 20, 1);
   assert.deepEqual(made.trials.map(entry => entry.heads).sort(), [['GY-1'], ['GY-2'], ['GY-3']], 'each head is trialled alone, all at once');
   const hung = made.trials.find(entry => entry.heads[0] === 'GY-2')!;
   assert.ok(hung.signal && !hung.signal.aborted);

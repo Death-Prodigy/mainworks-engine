@@ -10,6 +10,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { adoptTrialRun, launchTrialRun, stopTrialRun, trialRunsDirectory, type TrialRunSpec } from '../src/merge-writer/trial-run.js';
 import { runFiles } from '../src/runner/pi.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 
 // GY-3159: the detached trial run itself. A real `node` child of the running code runs the merge
 // trial exactly as the loop's own trial port would, records each step as it reaches it, and writes
@@ -33,7 +34,7 @@ test('unit:trial-run-detached — a merge trial launched as a detached run recor
   const runsRoot = trialRunsDirectory(fixture.root);
   const steps: string[] = [];
   const handle = launchTrialRun({ runsRoot, spec: specOf(fixture), pollMs: 100 });
-  for (let waited = 0; !existsSync(join(handle.directory, 'spec.json')) && waited < 10_000; waited += 20) await new Promise(resolve => setTimeout(resolve, 20));
+  await until(() => existsSync(join(handle.directory, 'spec.json')), 'trial run writes spec.json', 10_000, 20);
   const verdict = await handle.trial(step => steps.push(step));
   assert.equal(verdict.build, 'pass', JSON.stringify(verdict));
   assert.ok(steps.includes('checkout'), `the watcher reported the run's own steps: ${steps.join(', ')}`);
@@ -64,7 +65,7 @@ test('unit:trial-run-detached — a run still alive when its loop restarts is wa
   assert.ok(adopted, 'a run whose process is alive is adopted and watched again');
   const seen: string[] = [], timings: [string, number][] = [];
   const watching = adopted!.trial(step => seen.push(step), (step, durationMs) => timings.push([step, durationMs]));
-  for (let waited = 0; !seen.length && waited < 5_000; waited += 10) await new Promise(resolve => setTimeout(resolve, 10));
+  await until(() => seen.length > 0, 'adopting watcher reports current step', 5_000, 10);
   assert.deepEqual(seen, ['install'], 'the adopting watcher reports where the run is now, not the steps already past');
   assert.deepEqual(timings, [], 'a past timing is not replayed either');
   await writeFile(join(directory, 'steps.jsonl'), `${JSON.stringify({ step: 'tests', at: spec.startedAt })}\n${JSON.stringify({ timing: 'tests', durationMs: 9 })}\n`, { flag: 'a' });
@@ -88,9 +89,9 @@ test('unit:trial-run-detached — a run whose process is gone without a verdict 
 
   // A live run nobody will read is stopped, and its reason is recorded beside it.
   const handle = launchTrialRun({ runsRoot, spec: specOf(fixture), pollMs: 100 });
-  for (let waited = 0; !existsSync(join(handle.directory, 'spec.json')) && waited < 10_000; waited += 20) await new Promise(resolve => setTimeout(resolve, 20));
+  await until(() => existsSync(join(handle.directory, 'spec.json')), 'trial run writes spec.json', 10_000, 20);
   await stopTrialRun({ directory: handle.directory });
-  for (let waited = 0; !existsSync(runFiles(handle.directory).stopped) && waited < 10_000; waited += 20) await new Promise(resolve => setTimeout(resolve, 20));
+  await until(() => existsSync(runFiles(handle.directory).stopped), 'stopped trial writes stopped marker', 10_000, 20);
   assert.deepEqual(JSON.parse(readFileSync(runFiles(handle.directory).stopped, 'utf8')), { reason: 'cancelled', detail: 'the head it trials no longer awaits its merge' });
   await assert.rejects(handle.trial(), /The trial was cancelled/, 'the watcher of a stopped run settles cancelled at once');
 });

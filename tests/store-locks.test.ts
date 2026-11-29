@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
 import { databaseUrl } from './helpers/postgres.js';
+import { until } from './helpers/until.js';
 import { advisoryLocks, Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
@@ -104,12 +105,7 @@ test('integration:migration-backup-locks-separate — a migration and a backup p
     assert.ok(refused, 'a second migration does not run beside the first');
     assert.match(refused.message, new RegExp(`waiting for the migration advisory lock pg_advisory_xact_lock\\(${advisoryLocks.migration}\\)`));
     const waiting = blocked.init({ lockTimeoutMs: 10_000 });
-    let observed = false;
-    for (let attempt = 0; attempt < 100 && !observed; attempt++) {
-      observed = Number((await live.pool.query("SELECT count(*) AS n FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory' AND NOT granted AND objid=$1", [advisoryLocks.migration])).rows[0].n) === 1;
-      if (!observed) await delay(20);
-    }
-    assert.ok(observed, 'the second migration queues on the migration lock');
+    await until(async () => Number((await live.pool.query("SELECT count(*) AS n FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory' AND NOT granted AND objid=$1", [advisoryLocks.migration])).rows[0].n) === 1, 'the second migration queues on the migration lock', 2_000, 20);
     await migrating.release();
     await within(10_000, waiting, 'the queued migration');
     assert.equal(await blocked.schema(), schemaVersion);
@@ -127,12 +123,7 @@ test('GY-257 — a restore excludes a write in flight on the target: it waits fo
   let committed = false;
   try {
     const restoring = restoreBackup(target.pool, backup).then(() => null, (error: Error) => error);
-    let waiting = false;
-    for (let attempt = 0; attempt < 100 && !waiting; attempt++) {
-      waiting = Number((await target.pool.query("SELECT count(*) AS n FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='relation' AND mode='ExclusiveLock' AND NOT granted AND relation='work_items'::regclass")).rows[0].n) === 1;
-      if (!waiting) await delay(20);
-    }
-    assert.ok(waiting, 'the restore waits for the write in flight');
+    await until(async () => Number((await target.pool.query("SELECT count(*) AS n FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='relation' AND mode='ExclusiveLock' AND NOT granted AND relation='work_items'::regclass")).rows[0].n) === 1, 'the restore waits for the write in flight', 2_000, 20);
     await writer.db.query("INSERT INTO work_items(id, document) VALUES($1, jsonb_build_object('id', $2::text, 'key', 'GY-9', 'stage', 'build'))", [id, id]);
     await writer.db.query('COMMIT'); committed = true; await writer.db.end();
     const refused = await within(5_000, restoring, 'the restore');
@@ -153,12 +144,7 @@ test('GY-443 — a restore that deadlocks with a writer holding a later ledger t
   let committed = false;
   try {
     const restoring = restoreBackup(target.pool, backup).then(() => null, (error: Error & { code?: string }) => error);
-    let waiting = false;
-    for (let attempt = 0; attempt < 100 && !waiting; attempt++) {
-      waiting = Number((await target.pool.query("SELECT count(*) AS n FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='relation' AND mode='ExclusiveLock' AND NOT granted AND relation='events'::regclass")).rows[0].n) === 1;
-      if (!waiting) await delay(20);
-    }
-    assert.ok(waiting, 'the restore holds work_items and waits for events');
+    await until(async () => Number((await target.pool.query("SELECT count(*) AS n FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='relation' AND mode='ExclusiveLock' AND NOT granted AND relation='events'::regclass")).rows[0].n) === 1, 'the restore holds work_items and waits for events', 2_000, 20);
     await within(10_000, writer.db.query("INSERT INTO work_items(id, document) VALUES($1, jsonb_build_object('id', $2::text, 'key', 'GY-9', 'stage', 'build'))", [id, id]), 'the writer');
     await writer.db.query('COMMIT'); committed = true; await writer.db.end();
     const refused = await within(10_000, restoring, 'the restore');
@@ -324,13 +310,12 @@ test('integration:index-matches-documents — the index equals the documents aft
     // read with full reads on either side of it that agree, so all three saw one state.
     const revisions = (body: { work: Work[] }) => body.work.map(item => item.revision).join();
     let view!: { body: any; bytes: number }, seen!: { text: string; rows: any[] }[], full!: { body: any; bytes: number };
-    for (let attempt = 0; attempt < 20; attempt++) {
+    await until(async () => {
       const before = await read();
       ({ result: view, seen } = await spyQueries(board, () => read({ [coordinationViewHeader]: 'coordination' })));
       full = await read();
-      if (revisions(before.body) === revisions(full.body) && revisions(view.body) === revisions(full.body)) break;
-      await delay(500);
-    }
+      return revisions(before.body) === revisions(full.body) && revisions(view.body) === revisions(full.body);
+    }, 'coordination and full snapshots agree on one state', 10_000, 500);
     assert.equal(view.body.work.length, BOARD_ITEMS);
     // GY-1824: every settled delivery's summary carries its recorded serving release (the
     // deployment observation the executor records), ~170 bytes per settled row that smoke-policy

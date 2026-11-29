@@ -18,6 +18,7 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import { writeDaemonState, readDaemonState } from '../src/daemon/state.js';
 import { timedMergePorts } from '../src/daemon/trial-timings.js';
 import { defaultChildRun } from '../src/child-runner.js';
+import { until } from './helpers/until.js';
 import { firstParentHolds, runTrial, trialCheckoutPrefix, trialMerge } from '../src/merge-writer/trial.js';
 import { mergeRecordKinds, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { Cycle } from '../src/daemon/cycle.js';
@@ -121,7 +122,7 @@ test('unit:merge-trial-step-and-elapsed-reported — a trial advancing between s
   const made = harness();
   const { state, step } = made;
   await step();
-  while (!made.report) await new Promise(resolve => setTimeout(resolve, 1));
+  await until(() => made.report, 'trial reports its step callback', 10_000, 1);
   // The trial advances: install, build, then the tests — the whole test step outlasting the stall
   // bound while the steps keep advancing inside it.
   made.report!('install');
@@ -153,7 +154,7 @@ test('unit:merge-trial-step-and-elapsed-reported — a trial whose process exits
   const made = harness();
   const { step } = made;
   await step();
-  while (!made.report) await new Promise(resolve => setTimeout(resolve, 1));
+  await until(() => made.report, 'trial reports its step callback', 10_000, 1);
   made.report!('checkout');
   made.advance(3 * minute);
   made.report!('tests: test');
@@ -275,9 +276,9 @@ test('unit:trial-checkout-starts-promptly — the trial\'s checkout step starts 
 test('integration:trial-step-timings — finished steps survive the flight and medians retain only the last 20 trials', async () => {
   const made = harness();
   await made.step();
-  while (!made.report) await new Promise(resolve => setTimeout(resolve, 1));
-  made.report('install'); made.advance(100);
-  made.report('build'); made.advance(300);
+  await until(() => made.report, 'trial reports its step callback', 10_000, 1);
+  made.report!('install'); made.advance(100);
+  made.report!('build'); made.advance(300);
   made.finish!(); await mergeWriterIdle(made.state); await made.step();
   assert.equal(made.state.mergeWriter.inFlight, null);
   const first = made.state.mergeWriter.trials![0]!;

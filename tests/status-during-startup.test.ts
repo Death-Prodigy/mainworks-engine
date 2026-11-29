@@ -7,6 +7,7 @@ import { databaseUrl as createDatabaseUrl } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { api } from './helpers/api.js';
+import { until } from './helpers/until.js';
 import { main } from '../src/server/main.js';
 import { ProductionWatch } from '../src/production-watch.js';
 import { masterStatus } from '../src/cli/master-status.js';
@@ -61,7 +62,7 @@ test('integration:status-during-startup — master status says starting with no 
       assert.equal(snapshot.body.starting, true);
 
       release();
-      for (let i = 0; i < 200 && !instance.isReady(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+      await until(() => instance.isReady(), 'server finishes startup', 2_000, 10);
       assert.equal(instance.isReady(), true);
       const ready = await masterStatus(root, config, masterApi, run) as any;
       assert.equal(ready.starting, undefined);
@@ -94,7 +95,7 @@ test('integration:status-during-restart-starting — master status says starting
   let release = () => {};
   let second: Awaited<ReturnType<typeof main>> | null = null;
   try {
-    for (let i = 0; i < 200 && !first.isReady(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    await until(() => first.isReady(), 'first server finishes startup', 2_000, 10);
     assert.equal(first.isReady(), true);
     const beforeRestart = await masterStatus(root, config, masterApi, run) as any;
     assert.equal(beforeRestart.starting, undefined);
@@ -121,7 +122,7 @@ test('integration:status-during-restart-starting — master status says starting
 
     // Once startup completes, master status returns the board again.
     release();
-    for (let i = 0; i < 200 && !second.isReady(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    await until(() => second!.isReady(), 'restarted server finishes startup', 2_000, 10);
     assert.equal(second.isReady(), true);
     const afterRestart = await masterStatus(root, config, masterApi, run) as any;
     assert.equal(afterRestart.starting, undefined);

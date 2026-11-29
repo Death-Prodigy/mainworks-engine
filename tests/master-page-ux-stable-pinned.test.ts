@@ -6,6 +6,7 @@ import { saveMasterState } from '../browser-tests/master-state.js';
 import { terminalSessionReader } from '../src/master/terminal-session.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 // GY-3752: e2e:master-page-ux failed one run in 40 at an exact reconnect count. The spec rewrote the
 // Lead's daemon state file in place while the terminal stream re-reads it every second; a read that
@@ -77,8 +78,7 @@ test('unit:master-page-ux-stable-pinned — slot reset stops an in-flight herdr 
   );
 
   // Wait for the initial attach and for the second refresh() to be paused inside session().
-  const deadline = Date.now() + 2_000;
-  while (!releaseSecondPoll && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+  await until(() => releaseSecondPoll, 'second refresh poll enters the injected session() seam', 2_000, 5);
   assert.ok(releaseSecondPoll, 'second refresh poll entered the injected session() seam');
 
   const linesBeforeReset = lines.length;

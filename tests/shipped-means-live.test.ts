@@ -8,6 +8,7 @@ import { shippedCounts } from '../src/model/board.js';
 import type { Work } from '../src/model/work.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { listen } from './helpers/http-server.js';
+import { until } from './helpers/until.js';
 
 // GY-3452: shipped means live. Of the week's merges, only those the live commit contains are
 // shipped; the rest are waiting to go live. An install that deploys elsewhere (lumina-investor on
@@ -47,11 +48,10 @@ test('integration:shipped-means-live — shipped counts only merges the live com
     // The host deploys the newest merge; the next poll a minute on asks again in the background,
     // and once it answers that merge becomes shipped.
     body = `${main}\n`;
-    let deployed = await liveRelease(root, null, main, work, read, { now: now + 61_000 });
-    for (let n = 0; n < 100 && deployed?.commit !== main; n++) {
-      await new Promise(resolve => setTimeout(resolve, 20));
-      deployed = await liveRelease(root, null, main, work, read, { now: now + 61_000 });
-    }
+    const deployed = await until(async () => {
+      const current = await liveRelease(root, null, main, work, read, { now: now + 61_000 });
+      return current?.commit === main ? current : null;
+    }, 'live release reports main', 2_000, 20);
     assert.deepEqual(deployed, { commit: main, waiting: [] });
     assert.deepEqual(keys(shippedCounts(work, deployed, now)), { shipped: ['GY-1', 'GY-2', 'GY-3'], waiting: [] });
   } finally { await close(); }

@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { sessionLaunch } from '../src/runner/pi.js';
 import { sessionScopes, sessionSlice } from '../src/session-share.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 // GY-3438: the kernel's fair sharing of real session scopes, measured from their cgroup cpu.stat.
 // It needs a systemd user manager to start scopes, which a merge trial's container lacks: there it
@@ -23,9 +24,7 @@ async function liveSession(name: string, script: string) {
   let refused = '';
   child.on('error', error => { refused += error.message; });
   child.stderr!.on('data', chunk => { refused += chunk; });
-  let started = false;
-  for (let tries = 0; tries < 50 && !started; tries++) { started = await readFile(join(cgroup, 'cpu.stat'), 'utf8').then(() => true, () => false); if (!started) await delay(100); }
-  assert.ok(started, `systemd-run started no scope ${unit}: ${refused.trim() || 'no error printed'}`);
+  await until(() => readFile(join(cgroup, 'cpu.stat'), 'utf8').then(() => true, () => false), `systemd-run starts scope ${unit}: ${refused.trim() || 'no error printed'}`, 5_000, 100);
   return {
     unit, cgroup,
     file: (name: string) => readFile(join(cgroup, name), 'utf8').then(text => text.trim()),

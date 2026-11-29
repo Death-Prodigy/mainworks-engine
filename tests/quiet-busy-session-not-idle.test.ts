@@ -8,6 +8,7 @@ import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { supervise } from '../src/session-watch.js';
 
 const minute = 60_000;
@@ -37,7 +38,7 @@ async function run(script: string, ticks: number, ready: (worktree: string, log:
     for (const entry of tasks) if (!soonest || entry[1].at < soonest[1].at) soonest = entry;
     if (!soonest) { await delay(1); continue; }
     const [id, task] = soonest;
-    if (task.every === minute) while (!done && !ready(worktree, log)) await delay(5);
+    if (task.every === minute) await until(() => done || ready(worktree, log), 'session produces observable activity', 60_000, 5);
     current = task.at;
     if (task.every !== null) task.at = current + task.every; else tasks.delete(id);
     task.fn();

@@ -9,6 +9,7 @@ import { verificationRequest, verificationRequestTimeoutMs } from '../src/cli/ve
 import { useTestStore } from './helpers/test-store.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { apiOk } from './helpers/api.js';
+import { until } from './helpers/until.js';
 
 const operator = { id: 'operator', role: 'admin' as const, sessionKind: 'human' as const };
 const worker = { id: 'worker', role: 'worker' as const, token: 'worker-test-token' };
@@ -46,11 +47,10 @@ test('unit:server-keeps-long-verification-open — a simulated verification past
       assert.equal(response.status, 200, JSON.stringify(value));
       return { value, error: null };
     }, error => ({ value: null, error }));
-  let jobs: any[] = [];
-  for (let i = 0; i < 100 && !jobs.length; i++) {
-    jobs = await api('worker-verifications/take', { host: 'test' });
-    if (!jobs.length) await delay(10);
-  }
+  const jobs = await until(async () => {
+    const taken = await api('worker-verifications/take', { host: 'test' });
+    return taken.length ? taken : null;
+  }, 'worker verification job is queued and taken', 1_000, 10);
   assert.equal(jobs.length, 1);
   await delay(400); // 400 simulated seconds, beyond the old cutoff.
   const result = { record: { key: work.key, head, clean: true, at: new Date().toISOString(), ran: [], outstanding: [] },
