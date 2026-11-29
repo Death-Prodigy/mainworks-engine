@@ -115,7 +115,7 @@ async function startSharedServers(count: number) {
     const startBridge = async () => {
       bridgeStopping?.abort();
       bridgeStopping = new AbortController();
-      await new Promise<void>(done => bridgeTerminals(url, 'test-coordinator', bridgeStopping!.signal, done, readSession, undefined, 50, openStream));
+      await new Promise<void>(done => bridgeTerminals(url, 'test-coordinator', bridgeStopping!.signal, done, readSession, undefined, 20, openStream));
     };
     await startBridge();
     slots.push({
@@ -125,7 +125,6 @@ async function startSharedServers(count: number) {
       reset: async (nextLogFile: string) => {
         for (const socket of sockets) socket.destroy();
         logFile = nextLogFile;
-        await startBridge();
       },
     });
   }

@@ -17,11 +17,20 @@ const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encodi
 // GY-3630: a compute machine's trial container runs as a user that does not own the checkout, and git's
 // transport refuses to clone a repository another user owns (GY-3597). The clone line becomes a checkout
 // that borrows this checkout's objects instead, one command per line so `sh -e` stops on its failure.
+// GY-4260: `npm run build` runs `tsc --noEmit` (~25 s) before the emit steps; the trial's `typecheck`
+// check already runs `tsc --noEmit` on this head, so run only the emit steps of `scripts.build`.
+const typecheckPrefix = 'node --import tsx tests/helpers/run-tests.ts --typecheck && ';
+function emitBuildCommand() {
+  const build = (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts?: { build?: string } }).scripts?.build ?? '';
+  assert.ok(build.startsWith(typecheckPrefix), `package.json scripts.build starts with ${typecheckPrefix}`);
+  return `PATH="$PWD/node_modules/.bin:$PATH" ${build.slice(typecheckPrefix.length)}`;
+}
 function quickStartScript(lines: string[]) {
   const objects = git('rev-parse', '--path-format=absolute', '--git-path', 'objects'), head = git('rev-parse', 'HEAD');
+  const build = emitBuildCommand();
   return lines.map(line => line
     .replace(`git clone ${url} && cd mainworks`, ['git init -q mainworks', 'cd mainworks', `echo ${JSON.stringify(objects)} > .git/objects/info/alternates`, `git checkout -q --detach ${head}`].join('\n'))
-    .replace(/^npm ci && npm run build$/, `ln -s ${JSON.stringify(join(root, 'node_modules'))} node_modules\nnpm run build`)
+    .replace(/^npm ci && npm run build$/, `ln -s ${JSON.stringify(join(root, 'node_modules'))} node_modules\n${build}`)
     .replace(/^npm ci$/, `ln -s ${JSON.stringify(join(root, 'node_modules'))} node_modules`)
     .replace(/ up --repo OWNER\/NAME$/, ' up --help')).join('\n');
 }
