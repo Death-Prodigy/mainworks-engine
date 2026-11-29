@@ -17,13 +17,13 @@ const baseSha = 'b'.repeat(40);
 
 function makeItem(overrides: Partial<Work> = {}): Work {
   return {
-    id: 'item-1',
+    id: '40103791-2471-49a1-94e4-f69a8f37469a',
     key: 'GY-2',
     title: 'Idle factory test item',
     stage: 'ready',
     ready: true,
     epoch: 0,
-    revision: 1,
+    revision: 1000,
     policyRevision: 1,
     type: 'feature',
     priority: 2,
@@ -125,6 +125,7 @@ test('integration:idle-factory-lead-heartbeat-backs-off — held item sleeps for
   // Releasing the hold produces one immediate wake.
   f.setWork([makeItem({ hold: undefined, holdReason: undefined, heldBy: undefined, ready: true })]);
   await f.cycle();
+  f.restart();
   assert.equal(f.wakes.length, 1, 'releasing the hold must produce one immediate wake');
   assert.equal(f.state.master.lastWake?.heartbeat, false, 'releasing a hold is a real wake cause, not a heartbeat');
 

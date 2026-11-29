@@ -1155,9 +1155,9 @@ async function masterSession(cycle: Cycle, open: Work[]) {
   const previouslyHeld = new Set(state.master.heldIds);
   const lifted = movable.filter(item => previouslyHeld.has(item.id));
   const liftedCauses: MasterCause[] = lifted.map(item => ({
-    key: `unheld:${item.id}`,
+    key: `unheld:${item.id.slice(0, 50)}`,
     detail: `${item.key}: hold or external block lifted; item can move again`,
-    digest: `${item.id}:${item.revision}`,
+    digest: String(item.revision),
   }));
   // GY-3345: and each unanswered message another install's Master sent this one. An unreadable list
   // keeps the messages already delivered, so none is delivered twice.
