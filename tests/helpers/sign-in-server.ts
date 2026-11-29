@@ -1,6 +1,6 @@
 import { Store } from '../../src/store.js';
 import { Engine } from '../../src/engine.js';
-import { server } from '../../src/server.js';
+import { server } from '../../src/server/index.js';
 
 const store = new Store(process.argv[2]!);
 const engine = new Engine(store, 120, 'owner/project');
