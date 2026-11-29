@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { batchLimit, maxMergeWriterParallel } from '../master/merge-writer-settings.js';
+import { boundDetail } from './text.js';
 /** How many queued heads, how many refusals, how many pending rework requests and how many trial-timeout records `state.mergeWriter` keeps. */
 export const mergeWriterKeptQueue = 50, mergeWriterKeptRefusals = 20, mergeWriterKeptReworks = 50, mergeWriterKeptTimeouts = 50;
 /** GY-2079: the trial timeouts a head is refused to rework after, counted only on trials where another queued head passed since the head's previous timeout (a timeout alone measures the host, not the merge). */
@@ -94,3 +95,45 @@ export const mergeWriterStateSchema = z.object({
 }).strict();
 export type MergeWriterState = z.infer<typeof mergeWriterStateSchema>;
 export const emptyMergeWriterState = (): MergeWriterState => mergeWriterStateSchema.parse({});
+
+const cut = <T extends string | null | undefined>(value: T, max: number): T => (typeof value === 'string' && value.length > max ? boundDetail(value, max) : value) as T;
+
+/** Clamp every bounded free-text field of `state.mergeWriter` in place with an ellipsis so a long display label never fails a cycle's persist (GY-4212). */
+export function boundMergeWriterState(writer: MergeWriterState): MergeWriterState {
+  for (const entry of writer.queue) if (entry.waiting !== undefined) entry.waiting = cut(entry.waiting, 500);
+  if (writer.inFlight) {
+    if (writer.inFlight.step !== undefined) writer.inFlight.step = cut(writer.inFlight.step, 100);
+    if (writer.inFlight.host !== undefined) writer.inFlight.host = cut(writer.inFlight.host, 200);
+    if (writer.inFlight.revert) {
+      writer.inFlight.revert.failingCase = cut(writer.inFlight.revert.failingCase, 500);
+      writer.inFlight.revert.failingStep = cut(writer.inFlight.revert.failingStep, 2000);
+      writer.inFlight.revert.failingReason = cut(writer.inFlight.revert.failingReason, 2000);
+    }
+  }
+  for (const entry of writer.inFlights ?? []) {
+    entry.step = cut(entry.step, 100);
+    if (entry.host !== undefined) entry.host = cut(entry.host, 200);
+  }
+  for (const entry of writer.refusals) entry.reason = cut(entry.reason, 2000);
+  for (const entry of writer.reworks) {
+    entry.reason = cut(entry.reason, 2000);
+    entry.lastError = cut(entry.lastError, 2000);
+  }
+  if (writer.progress) writer.progress.what = cut(writer.progress.what, 2000);
+  for (const entry of writer.timeouts ?? []) entry.reason = cut(entry.reason, 2000);
+  if (writer.pushHold) {
+    writer.pushHold.reason = cut(writer.pushHold.reason, 500);
+    writer.pushHold.held = writer.pushHold.held.slice(0, 100).map(entry => cut(entry, 200));
+  }
+  for (const entry of writer.unconfirmed ?? []) entry.lastError = cut(entry.lastError, 2000);
+  if (writer.serveRevert) {
+    for (const entry of writer.serveRevert.reverts) {
+      entry.failingCase = cut(entry.failingCase, 500);
+      entry.failingStep = cut(entry.failingStep, 2000);
+      entry.failingReason = cut(entry.failingReason, 2000);
+    }
+    if (writer.serveRevert.held) writer.serveRevert.held.reason = cut(writer.serveRevert.held.reason, 2000);
+    if (writer.serveRevert.retry) writer.serveRevert.retry.reason = cut(writer.serveRevert.retry.reason, 2000);
+  }
+  return writer;
+}
