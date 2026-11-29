@@ -7,6 +7,8 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
+import type { ChildRun } from './child-runner.js';
+import { readHosts, shareHostKeySigned, sshEd25519PublicKeyPattern, type ClusterJoinResult } from './hosts.js';
 import { loginFiles } from './remote-session.js';
 
 // Only resumable runtime state travels with a work item; login files stay under the account lease.
@@ -193,6 +195,11 @@ export interface LoginHomeServerOptions {
   bind?: string;
   port?: number;
   leaseTtlMs?: number;
+  /** GY-4244: build-machine list and signing context for joining sibling Lead machines without sudo. */
+  hostsFile?: string;
+  knownHosts?: string;
+  configHome?: string;
+  run?: ChildRun;
 }
 
 function bearerMatches(header: string | undefined, expected: string): boolean {
@@ -260,8 +267,35 @@ export async function startLoginHomeServer(options: LoginHomeServerOptions) {
       return sendJson(res, 401, { error: 'Unauthorized' });
     }
     try {
+      if (req.method === 'GET' && req.url === '/hosts') {
+        noteFactory(req.headers['x-mainworks-factory']);
+        const hosts = await readHosts(options.hostsFile);
+        return sendJson(res, 200, { ok: true, host: options.host, hosts });
+      }
       const body = await readJsonBody(req);
       const now = Date.now();
+
+      if (req.method === 'POST' && req.url === '/hosts/join') {
+        const publicKey = String(body.publicKey ?? '').trim();
+        if (!sshEd25519PublicKeyPattern.test(publicKey)) {
+          return sendJson(res, 400, { error: 'publicKey must be one ssh-ed25519 public key line' });
+        }
+        noteFactory(body.factory ?? req.headers['x-mainworks-factory']);
+        const hosts = await readHosts(options.hostsFile);
+        const requested = Array.isArray(body.targets) ? new Set(body.targets.filter((target: unknown): target is string => typeof target === 'string')) : null;
+        const targets = requested ? hosts.filter(entry => requested.has(entry.target)) : hosts;
+        const knownHosts = options.knownHosts ?? (options.hostsFile ? join(dirname(options.hostsFile), 'known_hosts') : undefined);
+        const results: ClusterJoinResult[] = [];
+        for (const entry of targets) {
+          try {
+            await shareHostKeySigned(entry.target, publicKey, { run: options.run, knownHosts, configHome: options.configHome });
+            results.push({ target: entry.target, added: true });
+          } catch (error) {
+            results.push({ target: entry.target, added: false, error: error instanceof Error ? error.message : String(error) });
+          }
+        }
+        return sendJson(res, 200, { ok: true, host: options.host, hosts, results });
+      }
 
       if (req.method === 'POST' && req.url === '/lend') {
         const account = String(body.account ?? '').trim();
