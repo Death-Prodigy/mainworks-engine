@@ -95,6 +95,8 @@ export const schemaGenerations: readonly (string | null)[] = [
   'sha256:337ae3fdb7748d4f34cf13ddf1fb870de591bf5d82bc476a411a0483aeaf9fe9',
   // GY-4132: the events trigger lets compaction promote or re-base delta rows when deleting expired whole saves.
   'sha256:ade3c62b42bcf0e04117fd0ae5a10d9250bb5d07a5de9367919ab46581001723',
+  // GY-4284: ledger_compaction_cursor stores structured progress so compaction resumes across restarts.
+  'sha256:e6c9166525a256774a1b16102dfed833f75a12e9dcf3ccadb7baf3180fbe5284',
 ];
 /** The schema generation the code in this process expects: its table definitions' place in the lineage. */
 export const schemaVersion = schemaGenerations.length - 1;
