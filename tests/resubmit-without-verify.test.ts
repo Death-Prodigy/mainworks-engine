@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
@@ -24,6 +25,8 @@ setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocki
 // the recorded finished head at once and the merge trial decides. Here every heavy-job slot is
 // held, and one cycle still submits the head a blocked worker named, with no verification run.
 const proof = 'integration:resubmit-without-verify';
+let store: Store, engine: Engine;
+useTestStore('resubmit-without-verify', { leaseSeconds: 600 }, ctx => { ({ store, engine } = ctx); });
 
 test(`${proof} — with every heavy-job slot held, the loop submits a recorded finished head in the same cycle`, { timeout: 60_000 }, async t => {
   const base = await realpath(await temporaryDirectory('resubmit-without-verify'));
@@ -35,9 +38,6 @@ test(`${proof} — with every heavy-job slot held, the loop submits a recorded f
   await writeFile(join(worktree, 'src', 'store', 'finished.ts'), 'export const finished = 1;\n'); git(worktree, 'add', 'src/store/finished.ts'); git(worktree, 'commit', '-q', '-m', 'finished change');
   const head = git(worktree, 'rev-parse', 'HEAD');
 
-  const store = await withDatabase('resubmit-without-verify');
-  await store.init(); t.after(() => store.close());
-  const engine = new Engine(store, 600, 'owner/project');
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
   const operator: Principal = { id: 'operator', role: 'admin' }, worker: Principal = { id: 'worker', role: 'worker' }, coordinator: Principal = { id: 'loop', role: 'coordinator' };
   let work = await lifecycle(engine, operator, { type: 'bug', title: 'Finished hotfix', criteria: [{ id: 'AC-1', text: 'Submitted at once', proofs: [proof, 'e2e:resubmit-without-verify'] }] }, { claim: worker, workspace: { host: 'test', path: worktree, branch } });

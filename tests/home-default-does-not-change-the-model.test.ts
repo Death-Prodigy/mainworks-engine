@@ -5,9 +5,9 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { builderFixture } from './helpers/builder-fixture.js';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { dispatchWork } from '../src/master/dispatch.js';
 import { reworkWorktreePath } from '../src/cli/workspace-worktree.js';
@@ -24,8 +24,10 @@ import type { Principal, Work } from '../src/model.js';
 
 const proof = 'e2e:home-default-does-not-change-the-model';
 const registered = 'claude-opus-5', homeDefault = 'claude-fable-5-2';
+let engine: Engine;
+useTestStore('home-default-model', { leaseSeconds: 600 }, ctx => { engine = ctx.engine; });
 
-test(`${proof} — a worker start and its rework continue run the registered model, not the login's default`, { timeout: 120_000 }, async t => {
+test(`${proof} — a worker start and its rework continue run the registered model, not the login's default`, { timeout: 120_000 }, async () => {
   const yard = await builderFixture('home-default-model', { modelFlag: null, args: ['--dangerously-skip-permissions'] });
   // The stub runtime answers on the model its --model names, or on its home's default when none is named.
   const outputs: string[] = [];
@@ -43,9 +45,6 @@ test(`${proof} — a worker start and its rework continue run the registered mod
   git(yard.root, 'add', 'README.md'); git(yard.root, 'commit', '-q', '-m', 'base');
   git(yard.root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
 
-  const store = await withDatabase('home-default-model');
-  await store.init(); t.after(() => store.close());
-  const engine = new Engine(store, 600, 'owner/project');
   engine.gitRunner = gitRunnerFor(yard.root); engine.baseBranch = 'main';
   const operator: Principal = { id: 'operator', role: 'admin' }, worker: Principal = { id: yard.profile.principal, role: 'worker' };
   const run = (actor: Principal, command: string, id: string | null, data: unknown) => engine.execute(actor, command as never, id, data, randomUUID());

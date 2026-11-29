@@ -13,6 +13,11 @@ import { receiptSession } from '../benchmarks/hard-math/snapshot.js';
 import { emptyRegistry } from '../src/model/registry.js';
 import { overlappingWorkers, comparison, receiptSchema, validateReceipt, reviewedDeliveries } from '../benchmarks/hard-math/receipt-schema.js';
 import { api } from './helpers/api.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
+
+let apiEngine: Engine;
+useTestStore('hard-math-api', { repository: 'scratch/hard-math' }, ctx => { apiEngine = ctx.engine; });
 
 test('hard math cleanup stops only run-owned master, item and headless sessions and releases leases',async()=>{
   const root=await temporaryDirectory('hard-math-cleanup'),directory=join(runsDirectory(root),'proof');
@@ -156,19 +161,18 @@ test('hard math snapshots read authoritative tracked documents for marked and ma
 });
 
 test('hard math real API creates/releases the frozen plan with revisions, binds worker sessions and cleans active epochs',async()=>{
-  const [{withDatabase},{Store},{Engine},{server},{createItems},{operator,credential},policy]=await Promise.all([
-    import('./helpers/postgres.js'),import('../src/store.js'),import('../src/engine.js'),import('../src/server.js'),
+  const [{server},{createItems},{operator,credential},policy]=await Promise.all([
+    import('../src/server.js'),
     import('../benchmarks/hard-math/runner.js'),import('../benchmarks/hard-math/isolation.js'),import('../src/model-boundary/repository-policy.js'),
   ]);
   const root=await temporaryDirectory('hard-math-api');
   const previousPolicy=policy.repositoryPolicy();
   policy.setRepositoryPolicy({...previousPolicy,e2e:{pendingOutcomes:'non-blocking',serve:{command:'true',url:'http://127.0.0.1:9',readySeconds:1}}});
-  let store:InstanceType<typeof Store>|undefined,close:(() => Promise<void>)|undefined;
+  let close:(() => Promise<void>)|undefined;
   try {
-    store=await withDatabase('hard-math-api');await store.init();
     const admin=credential('api-admin','admin'),coordinator=credential('api-coordinator','coordinator'),producer=credential('api-proof','producer',['unit:workbench-contract','manual:certified-artifact']);
     const workers=[0,1,2].map(i=>credential(`api-worker-${i}`,'worker'));
-    const endpoint = await listen(server(new Engine(store,120,'scratch/hard-math'),[admin,coordinator,producer,...workers]));
+    const endpoint = await listen(server(apiEngine,[admin,coordinator,producer,...workers]));
     const { url } = endpoint; close = endpoint.close;
     const call=async(path:string,token:string,body?:unknown)=>{
       const result=await api(url,token,path,{body});if(result.status>=300) throw new Error(`${result.status}: ${JSON.stringify(result.body)}`);return result.body;
@@ -201,7 +205,7 @@ test('hard math real API creates/releases the frozen plan with revisions, binds 
     }
   } finally {
     await close?.();
-    await store?.close();policy.setRepositoryPolicy(previousPolicy);
+    policy.setRepositoryPolicy(previousPolicy);
   }
 });
 

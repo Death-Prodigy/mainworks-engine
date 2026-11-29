@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { assertDispatchable } from '../src/master/dispatch.js';
 import { itemLine } from '../src/cli/master-status.js';
@@ -23,8 +23,10 @@ import type { Principal, Work } from '../src/model.js';
 // used and completes on it.
 
 const proof = 'integration:rework-after-resubmit';
+let engine: Engine;
+useTestStore('rework-after-resubmit', { leaseSeconds: 600 }, ctx => { engine = ctx.engine; });
 
-test(`${proof} — the rework of a resubmitted head reserves the candidate's branch, and a worker completes on it`, { timeout: 120_000 }, async t => {
+test(`${proof} — the rework of a resubmitted head reserves the candidate's branch, and a worker completes on it`, { timeout: 120_000 }, async () => {
   const base = await realpath(await temporaryDirectory('rework-after-resubmit'));
   const { root: checkout } = await gitRepo({ root: join(base, 'checkout'), files: { 'README.md': '# Fixture\n' }, origin: true }), branch = 'graphyard/gy-1-1';
   const attempt = join(checkout, '.graphyard', 'worktrees', 'GY-1-1'), rework = join(checkout, '.graphyard', 'worktrees', 'GY-1-3');
@@ -39,9 +41,6 @@ test(`${proof} — the rework of a resubmitted head reserves the candidate's bra
   };
   const head = await commit(attempt, 'src/store/finished.ts', 'export const finished = 1;\n', 'the finished head');
 
-  const store = await withDatabase('rework-after-resubmit');
-  await store.init(); t.after(() => store.close());
-  const engine = new Engine(store, 600, 'owner/project');
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
   const operator: Principal = { id: 'operator', role: 'admin' }, worker: Principal = { id: 'worker', role: 'worker' }, loop: Principal = { id: 'loop', role: 'coordinator' };
   const run = (actor: Principal, command: string, id: string | null, data: unknown) => engine.execute(actor, command as never, id, data, randomUUID());

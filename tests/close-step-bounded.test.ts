@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { save } from '../src/store.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
+import { save, type Store } from '../src/store.js';
 import { runCycle, stepTimeoutMs } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
@@ -12,12 +12,11 @@ import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/rep
 
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
+let store: Store, engine: Engine;
+useTestStore('close-step-bounded', {}, ctx => { ({ store, engine } = ctx); });
+
 test('e2e:close-step-bounded — one hung and one failed close do not strand ten finished sessions', { timeout: 150_000 }, async () => {
-  const store = await withDatabase('close-step-bounded');
-  await store.init();
-  try {
-    const engine = new Engine(store, 120, 'owner/project');
-    const operator = { id: 'operator', role: 'admin', sessionKind: 'human' } as const;
+  const operator = { id: 'operator', role: 'admin', sessionKind: 'human' } as const;
     const coordinator = { id: 'loop', role: 'coordinator', sessionKind: 'ai' } as const;
     const item = await engine.execute(operator, 'create', null, { title: 'Ended sessions', type: 'chore', criteria: [{ id: 'AC-1', text: 'Close sessions', proofs: ['e2e:close-step-bounded'] }] }, randomUUID());
     // Seed an ended attempt's handles; subsequent session writes use the real engine and history.
@@ -58,5 +57,4 @@ test('e2e:close-step-bounded — one hung and one failed close do not strand ten
     for (let index = 0; index < 12; index++) assert.equal(calls.filter(pane => pane === `pane-${index}`).length, index < 2 ? 2 : 1);
     const history = await store.events(item.id);
     assert.equal(history.filter(event => event.kind === 'session').length, 12, 'finished handles are durably recorded exactly once');
-  } finally { await store.close(); }
 });

@@ -1,22 +1,20 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { hostGitTrust } from './helpers/git-trust.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Store } from '../src/store.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { intentCommand } from '../src/cli/master/intent.js';
 import type { MasterSession } from '../src/cli/master/session.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import type { Principal } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 // GY-3344: a reporter identity lets another install's Master file items and message this install's
@@ -29,14 +27,10 @@ const token = (principal: Principal) => `${principal.id}-token-${'x'.repeat(32)}
 const cli = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const exec = promisify(execFile);
 const criteria = [{ id: 'AC-1', text: 'Huck reports a Mainworks fault', proofs: ['e2e:reporter-filed'] }];
-let close = async () => {};
-after(() => close());
+let store: Store, url = '';
+useTestStore('reporter-identity', { credentials: [coordinator, operator, reporter].map(principal => ({ ...principal, token: token(principal) })) }, ctx => { ({ store, url } = ctx); });
 
 test('e2e:reporter-identity — a reporter files an item and messages the Master with a URL and token file, and is refused everything else', async () => {
-  const store = await withDatabase('reporter-identity'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  const { url, close: closeHttp } = await listen(server(engine, [coordinator, operator, reporter].map(principal => ({ ...principal, token: token(principal) }))));
-  close = async () => { await closeHttp(); await store.close(); };
   const api = (path: string, body?: unknown, as = operator) => apiOk(url, token(as), path, { body });
 
   // This install's coordinator checkout, for master status.

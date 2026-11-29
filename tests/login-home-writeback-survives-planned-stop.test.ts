@@ -3,10 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { listen } from './helpers/http-server.js';
+import { useTestStore } from './helpers/test-store.js';
 import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { selectFleetSession } from '../src/fleet.js';
@@ -24,6 +21,8 @@ const tokens = new Map<string, string>([
   ['operator', `operator-${'w'.repeat(40)}`],
   ['master', `master-${'w'.repeat(40)}`],
 ]);
+let planeUrl = '';
+useTestStore('login-home-stop', { credentials: [{ ...operator, token: tokens.get('operator')! }, { ...coordinator, token: tokens.get('master')! }] }, ctx => { planeUrl = ctx.url; });
 
 async function waitFor(predicate: () => boolean, timeoutMs = 15_000, label = 'condition'): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -39,8 +38,6 @@ test(`${proof} — stopping the Lead while a session refreshes still writes the 
   const hostAHome = join(dir, 'host-a-claude');
   const hostBRoot = join(dir, 'host-b-root');
   const worktree = join(dir, 'worktree');
-  const store = await withDatabase('login-home-stop');
-  let closePlane: (() => Promise<void>) | undefined;
   let closeLoginHome: (() => Promise<void>) | undefined;
 
   try {
@@ -52,14 +49,7 @@ test(`${proof} — stopping the Lead while a session refreshes still writes the 
     const credPath = join(hostAHome, '.credentials.json');
     await writeFile(credPath, v1Body, { mode: 0o600 });
 
-    await store.init();
-    const engine = new Engine(store, 120, 'owner/project');
-    const plane = await listen(server(engine, [
-      { ...operator, token: tokens.get('operator')! },
-      { ...coordinator, token: tokens.get('master')! },
-    ]));
-    closePlane = plane.close;
-
+    const plane = { url: planeUrl };
     const ok = (path: string, actor: Principal, body?: unknown) =>
       apiOk(plane.url, tokens.get(actor.id)!, path, { body });
 
@@ -188,7 +178,5 @@ writeFileSync(join(home, '.credentials.json'), ${JSON.stringify(v2Body)}, { mode
     assert.equal(existsSync(memoryHome), false, 'ephemeral in-memory login home was removed');
   } finally {
     await closeLoginHome?.();
-    await closePlane?.();
-    await store.close();
   }
 });

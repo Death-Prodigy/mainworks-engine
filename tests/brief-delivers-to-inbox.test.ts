@@ -5,10 +5,9 @@ import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
 import type { Principal } from '../src/model.js';
-import type { Store } from '../src/store.js';
 import { ensureTokens, installDirectory, plannedPrincipals, prepareInstallDirectory, tokenFile, Vault, writeInstallRecord } from '../src/install/secrets.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { caretakerInboxDirectory } from '../src/master/caretaker.js';
@@ -16,7 +15,7 @@ import { credentialMaskFor, masterCredentialMask, readOnlyMountWrapper } from '.
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { listen } from './helpers/http-server.js';
@@ -29,6 +28,8 @@ const runCli = (args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }
     .then(({ stdout, stderr }) => ({ status: 0, stdout, stderr }), (error: any) => ({ status: error.code ?? 1, stdout: String(error.stdout ?? ''), stderr: String(error.stderr ?? '') }));
 const closers: (() => Promise<void>)[] = [];
 after(async () => { for (const close of closers.reverse()) await close(); });
+let engine: Engine;
+useTestStore('brief_delivers_to_inbox', { repository: 'owner/factory' }, ctx => { engine = ctx.engine; });
 
 test('integration:brief-delivers-to-inbox — install creates inbox readable by Lead and caretaker, mainworks brief copies file (refusing > 1 MB) and sends one Lead input naming it', async () => {
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
@@ -54,10 +55,8 @@ test('integration:brief-delivers-to-inbox — install creates inbox readable by 
   const coordinator = principals.find(p => p.role === 'coordinator')!;
   const serverPrincipals: (Principal & { token: string })[] = principals.map(p => ({ id: p.id, role: p.role, ...(p.sessionKind ? { sessionKind: p.sessionKind } : {}), token: tokens.get(p.id)! }));
 
-  const store: Store = await withDatabase('brief_delivers_to_inbox');
-  await store.init();
-  const plane = await listen(server(new Engine(store, 120, 'owner/factory'), serverPrincipals));
-  closers.push(async () => { await plane.close(); await store.close(); });
+  const plane = await listen(server(engine, serverPrincipals));
+  closers.push(() => plane.close());
 
   await writeInstallRecord(dir, {
     version: 1, installId, repository: 'owner/factory', provider: 'local', selfContained: true,

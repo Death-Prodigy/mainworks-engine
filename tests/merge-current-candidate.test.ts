@@ -6,12 +6,11 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
@@ -21,23 +20,20 @@ import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { defaultRepositoryPolicy } from '../src/model/repository-policy.js';
 import { setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import type { Principal, Work } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { apiOk } from './helpers/api.js';
 
 const operator: Principal = { id: 'operator', role: 'admin' };
 const worker: Principal = { id: 'worker', role: 'worker' };
 const coordinator: Principal = { id: 'coordinator', role: 'coordinator' };
+const token = 'fixture-coordinator-' + 'x'.repeat(32);
+let store: Store, engine: Engine, url = '';
+useTestStore('merge-current-candidate', { repository: 'owner/proofs', credentials: [{ ...coordinator, token }] }, ctx => { ({ store, engine, url } = ctx); });
 
 test('integration:merge-current-candidate — typed rework and replacement ownership stop pending trials; unchanged candidates land', { timeout: 600_000 }, async () => {
   const root = await temporaryDirectory('current-candidate');
   const servePort = await freePort();
-  let store: Store | undefined, close: (() => Promise<void>) | undefined;
-  try {
-    store = await withDatabase('merge-current-candidate'); await store.init();
-    const engine = new Engine(store, 120, 'owner/proofs');
-    const token = 'fixture-coordinator-' + 'x'.repeat(32);
-    const { url, close: stop } = await listen(server(engine, [{ ...coordinator, token }])); close = stop;
+  {
     setRepositoryPolicy({ ...defaultRepositoryPolicy, e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
     let branchNumber = 0;
     for (const mode of ['pending', 'unchanged', 'review-held'] as const) {
@@ -181,4 +177,4 @@ test('unit:declared', () => assert.ok(!(fs.existsSync('change-0.txt') && fs.exis
       }
 
     }
-  } finally { await close?.(); if (store) await store.close(); } });
+  } });

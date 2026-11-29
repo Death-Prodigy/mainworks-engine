@@ -1,11 +1,11 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Store } from '../src/store.js';
+import type { Store } from '../src/store.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { recordObservedExhaustion, selectAccount, readEnvironmentLog } from '../src/master/environments.js';
@@ -15,9 +15,9 @@ import { listen } from './helpers/http-server.js';
 
 const actor = { id: 'executor', role: 'coordinator' as const }, hostId = 'registry-test-host';
 let store: Store, registry: AgentRegistry, root: string;
-before(async () => {
+useTestStore('registry-slot-authority', {}, async ctx => {
   root = await temporaryDirectory('registry-slot-authority');
-  store = await withDatabase('registry-slot-authority'); await store.init();
+  store = ctx.store;
   registry = new AgentRegistry(store);
   await registry.mutate(actor, 'apply', {
     runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'), models: [{ name: 'opus', id: 'opus' }],
@@ -25,7 +25,6 @@ before(async () => {
     roles: [{ name: 'worker', accounts: ['account-a', 'account-b'], concurrency: 1 }], reason: 'slot test',
   }, randomUUID());
 });
-after(async () => { await store?.close(); });
 const client = (): FleetClient => ({
   document: () => registry.document(actor),
   select: request => registry.select(actor, request, randomUUID()) as ReturnType<FleetClient['select']>,

@@ -8,29 +8,26 @@ import { promisify } from 'node:util';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { createContext } from '../src/cli/context.js';
-import { Engine } from '../src/engine.js';
-import { Store } from '../src/store.js';
-import { server } from '../src/server.js';
+import type { Store } from '../src/store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 const exec = promisify(execFile);
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const close = (http: Server) => new Promise<void>(resolve => { http.close(() => resolve()); http.closeAllConnections(); });
 const portOf = (http: Server) => (http.address() as { port: number }).port;
+const restartToken = 'restart-test-token-'.padEnd(40, 'x');
+let store: Store, upstream = '';
+useTestStore('cli-waits-out-plane-restart', { leaseSeconds: 300, repository: 'owner/restart', credentials: [{ id: 'restart-operator', role: 'admin', sessionKind: 'human', token: restartToken }] }, ctx => { store = ctx.store; upstream = ctx.url; });
 
 test('integration:cli-waits-out-plane-restart — CLI survives refusal during restart and replays a committed mutation exactly once after reset', async () => {
   const cwd = await temporaryDirectory('cli-restart');
 
-  let store: Store | undefined, plane: Server | undefined, proxy: Server | undefined;
+  let proxy: Server | undefined;
   let restart: Promise<void> | undefined;
   try {
-    store = await withDatabase('cli-waits-out-plane-restart'); await store.init();
-    const token = 'restart-test-token-'.padEnd(40, 'x');
-    plane = server(new Engine(store, 300, 'owner/restart'), [{ id: 'restart-operator', role: 'admin', sessionKind: 'human', token }]);
-    await listen(plane);
-    const upstream = `http://127.0.0.1:${portOf(plane)}`;
+    const token = restartToken;
     const posts: { key: string | undefined; body: string }[] = [];
     let interruptRead = true;
     proxy = createServer(async (req, res) => {
@@ -73,8 +70,6 @@ test('integration:cli-waits-out-plane-restart — CLI survives refusal during re
   } finally {
     await restart;
     if (proxy) await close(proxy);
-    if (plane) await close(plane);
-    await store?.close();
   }
 });
 

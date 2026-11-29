@@ -1,4 +1,4 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -7,11 +7,8 @@ import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import type { Store } from '../src/store.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { Launcher, runCycle } from '../src/daemon/cycle.js';
 import { caretakerIntervalMs, caretakerStep, type CaretakerOutcome } from '../src/daemon/caretaker.js';
@@ -26,7 +23,6 @@ import { boardFromStatus } from '../src/model/board.js';
 import WorkPage from '../web/pages/work.js';
 import type { Dashboard } from '../web/pages/dashboard.js';
 import type { Principal, Work } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 import { api, apiOk } from './helpers/api.js';
 
 const exec = promisify(execFile);
@@ -94,17 +90,15 @@ test('unit:caretaker-checklist-is-complete — the one prompt file holds all six
     assert.ok(!named.some(entry => entry.split(' ').includes(forbidden.split(' ')[0]!) && !entry.startsWith('caretaker')), `the prompt never names ${forbidden}`);
 });
 
-let store: Store | undefined, close: (() => Promise<void>) | undefined;
-after(async () => { await close?.(); await store?.close(); });
+const careOperator: Principal = { id: 'care-operator', role: 'admin', sessionKind: 'human' };
+const careCoordinator: Principal = { id: 'care-loop', role: 'coordinator', sessionKind: 'ai' };
+const careCredentials = [careOperator, careCoordinator].map(principal => ({ ...principal, token: `care-${principal.id}-${'x'.repeat(32)}` }));
+let careUrl = '';
+useTestStore('caretaker-report-on-home', { leaseSeconds: 7200, repository: 'owner/caretaker', credentials: careCredentials }, ctx => { careUrl = ctx.url; });
 
 test('e2e:caretaker-report-on-home — a caretaker pass makes a held account that answers available, reports, Home shows the away host and its token cannot revise requirements', async () => {
-  const operator: Principal = { id: 'care-operator', role: 'admin', sessionKind: 'human' };
-  const coordinator: Principal = { id: 'care-loop', role: 'coordinator', sessionKind: 'ai' };
-  const credentials = [operator, coordinator].map(principal => ({ ...principal, token: `care-${principal.id}-${'x'.repeat(32)}` }));
-  const token = (actor: Principal) => credentials.find(entry => entry.id === actor.id)!.token;
-  store = await withDatabase('caretaker-report-on-home');
-  await store.init();
-  const { url, close: stop } = await listen(server(new Engine(store, 7200, 'owner/caretaker'), credentials)); close = stop;
+  const operator = careOperator, coordinator = careCoordinator, url = careUrl;
+  const token = (actor: Principal) => careCredentials.find(entry => entry.id === actor.id)!.token;
   const call = (bearer: string, path: string, body?: unknown, headers: Record<string, string> = {}) => api(url, bearer, path, { body, headers });
   const ok = (bearer: string, path: string, body?: unknown, headers?: Record<string, string>) => apiOk(url, bearer, path, { body, headers });
 

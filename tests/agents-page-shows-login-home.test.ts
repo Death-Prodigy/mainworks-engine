@@ -5,14 +5,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { emptyRegistry, fleetView, foldObservations, proposedRuntimes, type AgentRegistry } from '../src/model/registry.js';
 import { ConnectWizard, FleetOverview } from '../web/pages/fleet.js';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { listen } from './helpers/http-server.js';
+import { useTestStore } from './helpers/test-store.js';
 import { api } from './helpers/api.js';
 
 const LOGIN_HOME = 'login-host-a';
 const OTHER_HOST = 'lead-host-b';
+const adminToken = `owner-${'t'.repeat(40)}`;
+let url = '';
+useTestStore('gy-4087-connect-login-home', { credentials: [{ id: 'owner', role: 'admin', token: adminToken }] }, ctx => { url = ctx.url; });
 const now = Date.parse('2026-11-28T12:00:00Z');
 const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString();
 
@@ -134,27 +134,17 @@ test('e2e:agents-page-shows-login-home — Settings → Agents shows login home 
   assert.match(wizardHtml, new RegExp(`<option value="${LOGIN_HOME}"[^>]*selected[^>]*>${LOGIN_HOME} \\(login home\\)</option>`), `ConnectWizard selects login home by default: ${wizardHtml}`);
 
   // Server POST /api/agent-registry/connect defaults host to the configured login home when host is omitted.
-  const store = await withDatabase('gy-4087-connect-login-home');
-  await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  const adminToken = `owner-${'t'.repeat(40)}`;
-  const { url, close } = await listen(server(engine, [{ id: 'owner', role: 'admin', token: adminToken }]));
-  try {
-    const setRes = await api(url, adminToken, 'agent-registry/login-home', {
-      body: { host: LOGIN_HOME, target: 'http://100.64.0.1:4395', reason: 'set login home' },
-    });
-    assert.equal(setRes.status, 200);
+  const setRes = await api(url, adminToken, 'agent-registry/login-home', {
+    body: { host: LOGIN_HOME, target: 'http://100.64.0.1:4395', reason: 'set login home' },
+  });
+  assert.equal(setRes.status, 200);
 
-    const connectRes = await api(url, adminToken, 'agent-registry/connect', {
-      body: { provider: 'claude', reason: 'sign in at login home' },
-    });
-    assert.equal(connectRes.status, 200, `connect without host should succeed using login home, got ${connectRes.status}: ${JSON.stringify(connectRes.body)}`);
-    const created = connectRes.body as { host: string; provider: string; state: string };
-    assert.equal(created.host, LOGIN_HOME, 'connect request targets the login home');
-    assert.equal(created.provider, 'claude');
-    assert.equal(created.state, 'pending');
-  } finally {
-    await close();
-    await store.close();
-  }
+  const connectRes = await api(url, adminToken, 'agent-registry/connect', {
+    body: { provider: 'claude', reason: 'sign in at login home' },
+  });
+  assert.equal(connectRes.status, 200, `connect without host should succeed using login home, got ${connectRes.status}: ${JSON.stringify(connectRes.body)}`);
+  const created = connectRes.body as { host: string; provider: string; state: string };
+  assert.equal(created.host, LOGIN_HOME, 'connect request targets the login home');
+  assert.equal(created.provider, 'claude');
+  assert.equal(created.state, 'pending');
 });

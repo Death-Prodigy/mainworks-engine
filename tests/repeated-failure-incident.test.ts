@@ -1,21 +1,18 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Store } from '../src/store.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { groupRepeatedFailures, incidentsFromStatus, normaliseFailureLine, repeatedFailureGroups } from '../src/model/incidents.js';
 import { HomeStatus } from '../web/components/home.js';
 import type { Principal, Work } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 // GY-3626: the same failure in three sessions within 30 minutes is one incident,
@@ -153,14 +150,10 @@ test('unit:repeated-failure-is-one-incident — removes item keys, hashes, temp 
 
 const operator: Principal = { id: 'operator', role: 'admin' };
 const token = `operator-${'r'.repeat(32)}`;
-let store: Store | undefined, close: (() => Promise<void>) | undefined;
-
-after(async () => { await close?.(); if (store) await store.close(); });
+let store: Store, url = '';
+useTestStore('repeated-failure-incident', { repository: 'owner/game', credentials: [{ ...operator, token }] }, ctx => { ({ store, url } = ctx); });
 
 test('e2e:repeated-failure-incident — three ended sessions with the same error produce one Home card and one attention line, and none after 30 minutes', async () => {
-  store = await withDatabase('repeated-failure-incident');
-  await store.init();
-  const { url, close: stop } = await listen(server(new Engine(store, 120, 'owner/game'), [{ ...operator, token }])); close = stop;
   const api = (path: string, body?: unknown) => apiOk(url, token, path, { body });
   const hashes = [['a1b2', 'c3d4'], ['e5f6', '7890'], ['12ab', '34cd']] as const;
   const items: Work[] = [];

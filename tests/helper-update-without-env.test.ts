@@ -8,12 +8,15 @@ import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { hostShimDigest, hostShimScript } from '../src/host-shim.js';
 import { helperSigningKeyFile, readHostReadings } from '../src/hosts.js';
-import { encodeLoopHosts, loopHosts } from '../src/model/loop-presence.js';
+import { encodeLoopHosts, loopHosts, loopHostsHeader, loopPresenceHeader, loopSupervisionHeader } from '../src/model/loop-presence.js';
 import { shardHosts } from './helpers/shard-hosts.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { listen } from './helpers/http-server.js';
+import { useTestStore } from './helpers/test-store.js';
 
 const proof = 'integration:helper-update-without-env e2e:helper-update-without-env';
+const loopToken = 'helper-update-loop-token-xxxxxxxxxxxxxxxx';
+let serverUrl = '';
+useTestStore('helper-update-without-env', { repository: 'fixture/helpers', credentials: [{ id: 'loop', role: 'coordinator', sessionKind: 'ai', token: loopToken }] }, ctx => { ctx.engine.gitRunner = null; serverUrl = ctx.url; });
 
 test(`${proof} — the shipped helper under the previous launcher updates without optional settings and remains signed-only`, async t => {
   patchEnv({ GRAPHYARD_CONFIG_HOME: await temporaryDirectory('missing-signers-config') }, t);
@@ -54,25 +57,14 @@ exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" SSH_ORIGINAL_COMMAND="$SSH_ORIGIN
     assert.equal(await readFile(own, 'utf8'), hostShimScript);
     // A running install's next loop sees an older helper lacking a verb (GY-3952) and sends the next signed helper.
     await writeFile(own, installed.replace(hostShimDigest, 'a'.repeat(64)).replace(' receive-image:4', ''));
-    const [{ withDatabase }, { Engine }, { server }, presence] = await Promise.all([
-      import('./helpers/postgres.js'), import('../src/engine.js'), import('../src/server.js'), import('../src/model/loop-presence.js'),
-    ]);
-    const store = await withDatabase('helper-update-without-env');
-    await store.init();
-    t.after(() => store.close());
-    const engine = new Engine(store, 120, 'fixture/helpers');
-    engine.gitRunner = null;
-    const token = 'helper-update-loop-token-xxxxxxxxxxxxxxxx';
-    const { url: serverUrl, close } = await listen(server(engine, [{ id: 'loop', role: 'coordinator', sessionKind: 'ai', token }]));
-    t.after(close);
-    const url = serverUrl;
+    const token = loopToken, url = serverUrl;
     const readings = await readHostReadings([], { file, run, local: 'here', update: true });
     const reading = loopHosts(encodeLoopHosts(readings))!.find(entry => entry.host === target)!;
     assert.equal(reading.away, false, readings.find(entry => entry.host === target)?.reason);
     assert.equal(reading.older, undefined);
     const published = await fetch(`${url}/api/work-snapshot`, { headers: {
-      Authorization: `Bearer ${token}`, [presence.loopPresenceHeader]: '15',
-      [presence.loopSupervisionHeader]: 'autonomous', [presence.loopHostsHeader]: encodeLoopHosts(readings),
+      Authorization: `Bearer ${token}`, [loopPresenceHeader]: '15',
+      [loopSupervisionHeader]: 'autonomous', [loopHostsHeader]: encodeLoopHosts(readings),
     } });
     assert.equal(published.status, 200);
     const status = await (await fetch(`${url}/api/status`, { headers: { Authorization: `Bearer ${token}` } })).json() as { hosts: Array<{ host: string; away: boolean; older?: boolean }> };

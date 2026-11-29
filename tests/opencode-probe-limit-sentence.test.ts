@@ -1,13 +1,12 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Engine } from '../src/engine.js';
 import { checkAccountLive } from '../src/fleet.js';
 import { hostAccountsVariable, recordHostAccountCheck } from '../src/host-accounts.js';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
@@ -16,16 +15,15 @@ import type { Principal } from '../src/model.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { emptyRegistry, proposedRuntimes } from '../src/model/registry.js';
 import { smokeRegistryAccount } from '../src/runner/roles.js';
-import { server } from '../src/server.js';
-import type { Store } from '../src/store.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 const exec = promisify(execFile);
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-const stores: Store[] = [];
-const servers: (() => Promise<void>)[] = [];
-after(async () => { for (const stop of servers) await stop(); for (const store of stores) await store.close(); });
+const ocOperator: Principal = { id: 'oc-operator', role: 'admin', sessionKind: 'human' };
+const ocCoordinator: Principal = { id: 'oc-loop', role: 'coordinator', sessionKind: 'ai' };
+const ocCredentials = [ocOperator, ocCoordinator].map(principal => ({ ...principal, token: `oc-${principal.id}-${'x'.repeat(32)}` }));
+let ocUrl = '';
+useTestStore('opencode-caretaker-probe', { leaseSeconds: 7200, repository: 'owner/opencode-probe', credentials: ocCredentials }, ctx => { ocUrl = ctx.url; });
 
 // GY-3819 / GY-3823: OpenCode ends a spent Z.AI account's run with "Model unavailable" (often on
 // exit 0); the provider's limit sentence is elsewhere in the run's error output: an earlier event,
@@ -82,15 +80,8 @@ test('e2e:opencode-probe-limit-sentence — a model that is really missing is br
 
 test('e2e:opencode-probe-limit-sentence — caretaker registry account probe records Z.AI exhaustion on exit 0 with --print-logs and keeps a missing model broken', async () => {
   process.env[hostAccountsVariable] = await temporaryDirectory('opencode-caretaker-probe-host');
-  const operator: Principal = { id: 'oc-operator', role: 'admin', sessionKind: 'human' };
-  const coordinator: Principal = { id: 'oc-loop', role: 'coordinator', sessionKind: 'ai' };
-  const credentials = [operator, coordinator].map(principal => ({ ...principal, token: `oc-${principal.id}-${'x'.repeat(32)}` }));
-  const token = (actor: Principal) => credentials.find(entry => entry.id === actor.id)!.token;
-  const store = await withDatabase('opencode-caretaker-probe');
-  stores.push(store);
-  await store.init();
-  const { url, close } = await listen(server(new Engine(store, 7200, 'owner/opencode-probe'), credentials));
-  servers.push(close);
+  const operator = ocOperator, coordinator = ocCoordinator, url = ocUrl;
+  const token = (actor: Principal) => ocCredentials.find(entry => entry.id === actor.id)!.token;
   const ok = (bearer: string, path: string, body?: unknown) => apiOk(url, bearer, path, { body });
 
   const credDir = await temporaryDirectory('opencode-caretaker-creds');

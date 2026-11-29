@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Store } from '../src/store.js';
 import { expireEvents, expiringKinds, ledgerCompactedKind } from '../src/store/compaction.js';
 
 /**
@@ -46,10 +47,10 @@ test('unit:event-retention-touches-only-unread-kinds — the retention names exa
   }
 });
 
-test('integration:event-retention-keeps-item-history — on a seeded ledger the retention removes only the named kinds and only rows past the window, in small audited batches, and the table shrinks', async t => {
-  const store = await withDatabase('event-retention');
-  t.after(() => store.close());
-  await store.init();
+let store: Store;
+useTestStore('event-retention', {}, ctx => { store = ctx.store; });
+
+test('integration:event-retention-keeps-item-history — on a seeded ledger the retention removes only the named kinds and only rows past the window, in small audited batches, and the table shrinks', async () => {
   const work = randomUUID();
   await store.pool.query('INSERT INTO work_items(id, document) VALUES($1, $2)', [work, JSON.stringify({ id: work, key: 'GY-1', stage: 'build' })]);
   const seed = (kind: string, rows: number, daysAgo: number, item: string | null = null) => store.pool.query(`INSERT INTO events(work_id, actor, kind, payload, created_at)

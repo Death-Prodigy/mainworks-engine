@@ -6,14 +6,11 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 import { withEnv } from './helpers/env.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { mergeWriterSettings } from '../src/master/merge-writer-settings.js';
@@ -29,17 +26,11 @@ import { defaultChildRun } from '../src/child-runner.js';
 
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const execFileAsync = promisify(execFile);
+const admin = 'move-admin-'.padEnd(40, 'a'), token = 'move-coordinator-'.padEnd(40, 'x');
+let url = '';
+useTestStore('moved_install_target', { credentials: [{ id: 'operator', role: 'admin', sessionKind: 'human', token: admin }, { id: 'coordinator', role: 'coordinator', token }] }, ctx => { url = ctx.url; });
 
-test('integration:moved-install-pushes-updates-and-deploys-on-target — a moved install into a ~/.config/mainworks target pushes with its deploy key, runs its deploy unit, and builds an update release', async t => {
-  const store = await withDatabase('moved_install_target');
-  await store.init();
-  const admin = 'move-admin-'.padEnd(40, 'a'), token = 'move-coordinator-'.padEnd(40, 'x');
-  const { url, close } = await listen(server(new Engine(store, 120, 'owner/project'), [
-    { id: 'operator', role: 'admin', sessionKind: 'human', token: admin },
-    { id: 'coordinator', role: 'coordinator', token },
-  ]));
-  t.after(async () => { await close(); await store.close(); });
-
+test('integration:moved-install-pushes-updates-and-deploys-on-target — a moved install into a ~/.config/mainworks target pushes with its deploy key, runs its deploy unit, and builds an update release', async () => {
   const scratch = await temporaryDirectory('moved-install-target');
 
   const sourceHome = join(scratch, 'home');

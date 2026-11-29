@@ -13,6 +13,10 @@ import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
 import { gateChecks } from '../src/batch-gate.js';
 import { freePort } from '../src/cli/test-isolation.js';
 import { listen } from './helpers/http-server.js';
+import { useTestStore } from './helpers/test-store.js';
+
+let mainworksUrl = '';
+useTestStore('real_app_mainworks', { repository: 'cryptob1/graphyard', credentials: [{ id: 'fixture-operator', role: 'admin', sessionKind: 'human', token: 'fixture-operator-token' }] }, ctx => { mainworksUrl = ctx.url; });
 
 test('integration:real-app-onboarding — main declares a real app and feature map; batch and deploy reach its features', async () => {
   const { root } = await gitRepo({ label: 'real-app-onboarding' });
@@ -53,17 +57,11 @@ test('integration:real-app-onboarding — main declares a real app and feature m
 });
 
 test('integration:real-app-onboarding — Mainworks maps its real dashboard and APIs', async () => {
-  const { withDatabase } = await import('./helpers/postgres.js');
-  const { Engine } = await import('../src/engine.js');
-  const { server } = await import('../src/server.js');
   const { featureMapCase } = await import('../src/app-feature-check.js');
   const { runCases } = await import('../src/e2e/runner.js');
   const { parseRepositoryConfig } = await import('../src/model-boundary/documentation.js');
   const { readFile } = await import('node:fs/promises');
   assert.ok(parseRepositoryConfig(await readFile('graphyard.json', 'utf8')).featureMap?.length, 'the installer accepts the feature map');
-  const store = await withDatabase('real_app_mainworks');
-  await store.init();
-  const { url, close } = await listen(server(new Engine(store, 120, 'cryptob1/graphyard'), [{ id: 'fixture-operator', role: 'admin', sessionKind: 'human', token: 'fixture-operator-token' }]));
   // The server serves the dashboard from ./dist; a trial that has not built it gets a stand-in page.
   const repo = process.cwd(), served = await temporaryDirectory('real-app-dist');
   const { mkdir } = await import('node:fs/promises');
@@ -73,7 +71,7 @@ test('integration:real-app-onboarding — Mainworks maps its real dashboard and 
   try {
     const mapped = featureMapCase(repo);
     assert.ok(mapped.definition.steps.length >= 5, 'the product features are mapped, not just readiness');
-    const report = await runCases([mapped], { root: repo, url: url, token: 'fixture-operator-token' });
+    const report = await runCases([mapped], { root: repo, url: mainworksUrl, token: 'fixture-operator-token' });
     assert.equal(report.cases[0].verdict, 'passed', JSON.stringify(report.cases[0].failingStep));
-  } finally { process.chdir(repo); await close(); }
+  } finally { process.chdir(repo); }
 });

@@ -8,10 +8,7 @@ import { join, resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { startHeadlessWorker } from '../src/headless-session.js';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { listen } from './helpers/http-server.js';
+import { useTestStore } from './helpers/test-store.js';
 import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
@@ -35,13 +32,13 @@ const tokens = new Map<string, string>([
   ['operator', `operator-${'t'.repeat(40)}`],
   ['master', `master-${'t'.repeat(40)}`],
 ]);
+let planeUrl = '';
+useTestStore('login-home', { credentials: [{ ...operator, token: tokens.get('operator')! }, { ...coordinator, token: tokens.get('master')! }] }, ctx => { planeUrl = ctx.url; });
 
 test(`${proof} — host B dispatches local and build-machine sessions borrowing host A login in memory without --home from B disk, refreshed tokens land only on A, one refresh lease at a time, and host A down reads login home unreachable`, async () => {
   const dir = await temporaryDirectory('login-home');
   const hostAHome = join(dir, 'host-a-claude');
   const hostBDir = join(dir, 'host-b-disk');
-  const store = await withDatabase('login-home');
-  let closePlane: (() => Promise<void>) | undefined;
   let closeLoginHome: (() => Promise<void>) | undefined;
 
   try {
@@ -50,14 +47,7 @@ test(`${proof} — host B dispatches local and build-machine sessions borrowing 
     const v1Body = JSON.stringify({ claudeAiOauth: { accessToken: 'access-v1', refreshToken: 'refresh-v1' } });
     await writeFile(join(hostAHome, '.credentials.json'), v1Body, { mode: 0o600 });
 
-    await store.init();
-    const engine = new Engine(store, 120, 'owner/project');
-    const plane = await listen(server(engine, [
-      { ...operator, token: tokens.get('operator')! },
-      { ...coordinator, token: tokens.get('master')! },
-    ]));
-    closePlane = plane.close;
-
+    const plane = { url: planeUrl };
     const ok = (path: string, actor: Principal, body?: unknown) =>
       apiOk(plane.url, tokens.get(actor.id)!, path, { body });
 
@@ -375,8 +365,6 @@ test(`${proof} — host B dispatches local and build-machine sessions borrowing 
     assert.ok(doc.accounts.some(a => a.name === 'claude-a'), 'account remains in registry document');
   } finally {
     await closeLoginHome?.();
-    await closePlane?.();
-    await store.close();
   }
 });
 

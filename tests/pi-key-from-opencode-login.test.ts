@@ -1,13 +1,10 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import type { Store } from '../src/store.js';
 import type { Principal } from '../src/model.js';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { checkAccountLive } from '../src/fleet.js';
@@ -17,16 +14,17 @@ import { emptyRegistry, proposedRuntimes, type AgentRegistry } from '../src/mode
 import { smokeRegistryAccount } from '../src/runner/roles.js';
 import { registryCommand } from '../src/cli/master-registry.js';
 import { shellQuote } from '../src/shell-quote.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 // GY-3829: a Pi account set up against an OpenCode account reads its Z.AI key from the file
 // OpenCode login actually writes, both on live account check and on role set; when the key command
 // answers nothing, both report the file path it read.
 
-const stores: Store[] = [];
-const servers: (() => Promise<void>)[] = [];
-after(async () => { for (const stop of servers) await stop(); for (const store of stores) await store.close(); });
+const e2eOperator: Principal = { id: 'e2e-operator', role: 'admin', sessionKind: 'human' };
+const e2eCoordinator: Principal = { id: 'e2e-coord', role: 'coordinator', sessionKind: 'ai' };
+const e2eCredentials = [e2eOperator, e2eCoordinator].map(p => ({ ...p, token: `e2e-${p.id}-${'x'.repeat(32)}` }));
+let e2eUrl = '';
+useTestStore('e2e-pi-key-from-opencode-login', { leaseSeconds: 7200, repository: 'owner/e2e-pi-key', credentials: e2eCredentials }, ctx => { e2eUrl = ctx.url; });
 
 function writeStubPi(binDir: string, name: string, mode: 'ok' | 'exhausted', expectedKey: string) {
   const file = join(binDir, `${name}.cjs`);
@@ -158,15 +156,8 @@ test('e2e:pi-key-from-opencode-login — on a running test install a Pi account 
 
   const piOk = writeStubPi(bin, 'pi-ok-e2e', 'ok', key);
 
-  const operator: Principal = { id: 'e2e-operator', role: 'admin', sessionKind: 'human' };
-  const coordinator: Principal = { id: 'e2e-coord', role: 'coordinator', sessionKind: 'ai' };
-  const credentials = [operator, coordinator].map(p => ({ ...p, token: `e2e-${p.id}-${'x'.repeat(32)}` }));
-  const token = (actor: Principal) => credentials.find(entry => entry.id === actor.id)!.token;
-  const store = await withDatabase('e2e-pi-key-from-opencode-login');
-  stores.push(store);
-  await store.init();
-  const { url, close } = await listen(server(new Engine(store, 7200, 'owner/e2e-pi-key'), credentials));
-  servers.push(close);
+  const operator = e2eOperator, coordinator = e2eCoordinator, url = e2eUrl;
+  const token = (actor: Principal) => e2eCredentials.find(entry => entry.id === actor.id)!.token;
 
   const apiCall = (bearer: string, path: string, body?: unknown) => apiOk(url, bearer, path, { body });
 

@@ -1,11 +1,10 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import type { Principal } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -90,8 +89,8 @@ test('unit:mode-parity-github-snapshot — under the github merger the fixture\'
 
 const operator: Principal = { id: 'human-operator', role: 'admin', sessionKind: 'human' };
 const worker: Principal = { id: 'implementer', role: 'worker' };
-let store: Store | undefined, fixtureRoot: string | undefined;
-after(async () => { if (store) await store.close(); });
+let engine: Engine, fixtureRoot: string | undefined;
+useTestStore('mode-parity', {}, ctx => { engine = ctx.engine; });
 
 /** A coordinator-like checkout whose base holds src/app.ts and src/other.ts, and a worker head in its object store that changes both. */
 async function checkoutWithHead(root: string, branch: string) {
@@ -110,8 +109,6 @@ async function checkoutWithHead(root: string, branch: string) {
 test('unit:mode-parity-github-snapshot — the engine\'s own submit of the fixture: under the control-plane merger it accepts the head the shared object store holds', async () => {
   fixtureRoot = await realpath(await temporaryDirectory('mode-parity'));
 
-  store = await withDatabase('mode-parity'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
   engine.baseBranch = 'main';
   const assigned = (branch: string) => lifecycle(engine, operator, { type: 'chore',  title: 'parity fixture', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works', 'e2e:fixture'] }] }, { claim: worker, pull: true, workspace: { host: 'test', path: `/w/${branch}`, branch } });
 

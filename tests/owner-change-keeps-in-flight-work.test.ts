@@ -5,7 +5,8 @@ import { writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import { dispatchWork } from '../src/master/dispatch.js';
 import { setupMaster } from '../src/master/config.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
@@ -14,7 +15,7 @@ import { mergeSubject, trialMerge } from '../src/merge-writer/trial.js';
 import { completePreflight } from '../src/cli/complete.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { recordedRuns } from './helpers/headless-runs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -39,11 +40,11 @@ async function repository(label: string) {
   return { root, git };
 }
 
+let store: Store, engine: Engine;
+useTestStore('owner-change-in-flight', {}, ctx => { ({ store, engine } = ctx); });
+
 test('integration:owner-change-keeps-in-flight-work-completable — the claim records the owner; after a change, old, new, mixed and default authors complete, a third is refused, the merge carries the current owner', { timeout: 120_000 }, async () => {
-  const store = await withDatabase('owner-change-in-flight');
-  await store.init();
   try {
-    const engine = new Engine(store, 120, 'owner/project');
     const operator = { id: 'operator', role: 'admin', sessionKind: 'human' } as const, worker = { id: 'worker-a', role: 'worker', sessionKind: 'ai' } as const;
     const setOwner = (owner: { name: string; email: string }) => store.pool.query('INSERT INTO events(work_id,actor,kind,payload) VALUES(NULL,$1,$2,$3)', ['operator', 'owner.set', JSON.stringify(owner)]);
     await setOwner(ada);
@@ -89,7 +90,7 @@ test('integration:owner-change-keeps-in-flight-work-completable — the claim re
     const merged = await trialMerge(async (args, env) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', env: { ...clean(), ...env } }), { head, baseTip: git(['rev-parse', 'refs/remotes/origin/main']), subject: mergeSubject({ key: 'GY-90', title: 'Keep work' } as Work) });
     assert.ok('mergeSha' in merged);
     assert.equal(git(['show', '-s', '--format=%an <%ae>', merged.mergeSha]), 'Grace Hopper (Mainworks) <grace@example.com>');
-  } finally { recordLoopOwner(null); await store.close(); }
+  } finally { recordLoopOwner(null); }
 });
 
 test('integration:running-session-picks-up-the-new-owner — a session launched before the owner changed authors its next commit with the new owner, without a restart', async t => {

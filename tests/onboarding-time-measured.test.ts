@@ -10,7 +10,8 @@ import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
 import { defaultChildRun } from '../src/child-runner.js';
 import { measureOnboarding } from '../src/onboarding-scratch.js';
 import { onboardingCase, runOnboardingTime, type OnboardingRun } from '../src/onboarding-time.js';
-import { withDatabase } from './helpers/postgres.js';
+import type { Store } from '../src/store.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 
@@ -25,18 +26,17 @@ const diagnosed = async (onboarding: OnboardingRun, record: GateRecord = bootstr
   return { record, failed, filed };
 };
 
+let store: Store;
+useTestStore('onboarding_time', {}, ctx => { store = ctx.store; });
+
 test(`${own} — a scratch install connects a fixture repository, starts its first task from first run and records the minutes to its first merge`, async () => {
-  const store = await withDatabase('onboarding_time');
-  await store.init();
-  try {
-    const measured = await measureOnboarding(store, { scratch: await temporaryDirectory('onboarding-time'), commit });
-    assert.equal(measured.result, 'passed', JSON.stringify(measured));
-    assert.deepEqual(measured.handFixes, []);
-    assert.ok(measured.minutes >= 0 && measured.minutes < 15, `minutes ${measured.minutes}`);
-    const [task] = await store.list();
-    assert.equal(task!.stage, 'done', 'the first task merged');
-    assert.ok(task!.delivery?.mergedAt);
-  } finally { await store.close(); }
+  const measured = await measureOnboarding(store, { scratch: await temporaryDirectory('onboarding-time'), commit });
+  assert.equal(measured.result, 'passed', JSON.stringify(measured));
+  assert.deepEqual(measured.handFixes, []);
+  assert.ok(measured.minutes >= 0 && measured.minutes < 15, `minutes ${measured.minutes}`);
+  const [task] = await store.list();
+  assert.equal(task!.stage, 'done', 'the first task merged');
+  assert.ok(task!.delivery?.mergedAt);
 });
 
 test(`${own} — master status shows the last run's minutes, result and date; a run over 15 minutes or needing a hand fix files an item`, async () => {

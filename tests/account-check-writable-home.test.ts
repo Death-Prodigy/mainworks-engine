@@ -1,15 +1,12 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import type { Store } from '../src/store.js';
 import type { Principal } from '../src/model.js';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { checkAccountLive } from '../src/fleet.js';
@@ -21,7 +18,6 @@ import { registryCommand } from '../src/cli/master-registry.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { masterCredentialMask, sessionMountNamespaceWorks } from '../src/master/confinement.js';
 import { masterSessionConfinement } from '../src/master/launch.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 import { patchEnv } from './helpers/env.js';
 
@@ -29,9 +25,11 @@ import { patchEnv } from './helpers/env.js';
 // can create, returning a login verdict (available, exhausted or not logged in) instead of a check
 // environment fault.
 
-const stores: Store[] = [];
-const servers: (() => Promise<void>)[] = [];
-after(async () => { for (const stop of servers) await stop(); for (const store of stores) await store.close(); });
+const e2eOperator: Principal = { id: 'e2e-operator', role: 'admin', sessionKind: 'human' };
+const e2eCoordinator: Principal = { id: 'e2e-coord', role: 'coordinator', sessionKind: 'ai' };
+const e2eCredentials = [e2eOperator, e2eCoordinator].map(p => ({ ...p, token: `e2e-${p.id}-${'x'.repeat(32)}` }));
+let e2eUrl = '';
+useTestStore('e2e-account-check-writable-home', { leaseSeconds: 7200, repository: 'owner/e2e-agy-check', credentials: e2eCredentials }, ctx => { e2eUrl = ctx.url; });
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -295,15 +293,8 @@ test('e2e:account-check-writable-home — on a running test install an agy accou
   chmodSync(fixedAgyPath, 0o500);
   chmodSync(agyHome, 0o500);
 
-  const operator: Principal = { id: 'e2e-operator', role: 'admin', sessionKind: 'human' };
-  const coordinator: Principal = { id: 'e2e-coord', role: 'coordinator', sessionKind: 'ai' };
-  const credentials = [operator, coordinator].map(p => ({ ...p, token: `e2e-${p.id}-${'x'.repeat(32)}` }));
-  const token = (actor: Principal) => credentials.find(entry => entry.id === actor.id)!.token;
-  const store = await withDatabase('e2e-account-check-writable-home');
-  stores.push(store);
-  await store.init();
-  const { url, close } = await listen(server(new Engine(store, 7200, 'owner/e2e-agy-check'), credentials));
-  servers.push(close);
+  const token = (actor: Principal) => e2eCredentials.find(entry => entry.id === actor.id)!.token;
+  const url = e2eUrl;
 
   const apiCall = (bearer: string, path: string, body?: unknown) => apiOk(url, bearer, path, { body });
 
@@ -313,7 +304,7 @@ test('e2e:account-check-writable-home — on a running test install an agy accou
     launch: { kind: 'agy', args: [], environment: {}, homeVariable: 'AGY_CONFIG_DIR', modelFlag: '--model', login: null, loginFile: null },
   });
   agyRuntime.launch.kind = 'agy';
-  await apiCall(token(operator), 'agent-registry/apply', {
+  await apiCall(token(e2eOperator), 'agent-registry/apply', {
     runtimes: [agyRuntime],
     models: [{ name: 'agy-default', id: 'gemini-3-pro' }],
     accounts: [{ name: 'agy', runtime: 'agy', model: 'agy-default', credential: { host: 'e2e-host', home: agyHome } }],
@@ -322,7 +313,7 @@ test('e2e:account-check-writable-home — on a running test install an agy accou
   });
 
   const credFile = join(base, 'coordinator.token');
-  writeFileSync(credFile, `${token(coordinator)}\n`, { mode: 0o600 });
+  writeFileSync(credFile, `${token(e2eCoordinator)}\n`, { mode: 0o600 });
   const cfg: MasterConfig = masterConfigSchema.parse({
     version: 1,
     url,
@@ -339,16 +330,16 @@ test('e2e:account-check-writable-home — on a running test install an agy accou
   const restoreEnv = patchEnv({ TMPDIR: tmp });
   try {
     const checkApi = {
-      read: (path: string) => apiCall(token(coordinator), path),
-      write: (path: string, data: unknown) => apiCall(token(coordinator), path, data),
+      read: (path: string) => apiCall(token(e2eCoordinator), path),
+      write: (path: string, data: unknown) => apiCall(token(e2eCoordinator), path, data),
     };
     const line = await registryCommand(cfg, ['account', 'check', 'agy'], checkApi, {
       smoke: target => smokeRegistryAccount(target, { command: agyOk, timeoutMs: 10_000 }),
     });
     assert.equal(line, 'agy passed its live check', `expected passing check line, got: ${String(line)}`);
 
-    const status = await masterStatusReport(root, cfg, path => apiCall(token(coordinator), path), async () => '');
-    const fleet = await apiCall(token(coordinator), 'agent-registry?host=e2e-host');
+    const status = await masterStatusReport(root, cfg, path => apiCall(token(e2eCoordinator), path), async () => '');
+    const fleet = await apiCall(token(e2eCoordinator), 'agent-registry?host=e2e-host');
     const agyView = fleet.accounts.find((entry: any) => entry.name === 'agy');
     assert.ok(agyView, 'registry view includes the agy account');
     assert.equal(agyView.quota, 'available', `agy account should be available, got: ${JSON.stringify(agyView)}`);
