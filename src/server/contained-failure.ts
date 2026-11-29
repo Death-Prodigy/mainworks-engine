@@ -38,7 +38,6 @@ export async function recordContainedFailure(services: Services, actor: Principa
     return { recorded: true, key: work!.key, failure: entry };
   }, { coordinationLock: false, itemLock: id });
 }
-
 /**
  * GY-4153: clears a recorded contained-step failure on a work item once a repair rerun passes.
  */
@@ -48,8 +47,11 @@ export async function clearContainedFailureRecord(services: Services, actor: Pri
   return services.engine.store.transaction(async (db, now) => {
     const work = await itemDocument(db, id);
     demand(work, 'Work item not found', 404);
+    const before = work!.containedFailures?.length ?? 0;
     work!.containedFailures = clearContainedFailures(work!.containedFailures, data.step);
-    await save(db, work!, actor.id, 'contained-step.cleared', now, { step: data.step ?? null });
+    if ((work!.containedFailures?.length ?? 0) !== before) {
+      await save(db, work!, actor.id, 'contained-step.cleared', now, { step: data.step ?? null });
+    }
     return { cleared: true, key: work!.key };
   }, { coordinationLock: false, itemLock: id });
 }

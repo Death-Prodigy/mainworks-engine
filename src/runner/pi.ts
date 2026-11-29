@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import type { Run, RunEvent, RunFailure, RunOptions, RunResult, Runner } from './types.js';
 import { stateDirectory } from '../install/layout.js';
+import { unwrappedLaunchArgv, type ContainedStepInput } from '../model/contained-step.js';
 
 /**
  * The Pi implementation of the runner (GY-169). It launches `pi --mode json` in the given
@@ -244,7 +245,7 @@ export function piRunner(configured: PiRunnerOptions = {}): Runner {
       const startedAt = new Date().toISOString();
       const meta: RunMeta = { version: 1, id, command, pid: null, identity: null, containment: 'setsid', unit: null, startedAt, timeoutMs: options.timeoutMs, exitGraceMs: grace,
         ...(scratch ? { launcher: { pid: process.pid, identity: processIdentity(process.pid) } } : {}) };
-      let failure: string | null = null, child: ChildProcess | null = null;
+      let failure: string | null = null, child: ChildProcess | null = null, containedStep: Omit<ContainedStepInput, 'step' | 'error'> | undefined;
       try {
         if (scratch) sweepScratchRuns(dirname(directory));
         mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -255,6 +256,15 @@ export function piRunner(configured: PiRunnerOptions = {}): Runner {
         // A scratch run (triage, diagnosis) is no agent session: it bounds itself and takes no share.
         const launch = scratch ? detachedLaunch(directory, id, command, argv, containment, confinement, (options.timeoutMs + grace) / 1000 + scratchBoundMarginSeconds)
           : sessionLaunch(directory, id, command, argv, containment, confinement);
+        const confinedArgs = confinement.length ? confinedRuntimeArgs(command, argv) : argv;
+        const innerCommand = confinement.length ? confinement[0]! : command;
+        const innerArgs = confinement.length ? [...confinement.slice(1), command, ...confinedArgs] : confinedArgs;
+        containedStep = {
+          label: command,
+          argv: unwrappedLaunchArgv([launch.file, ...launch.args], innerCommand, innerArgs),
+          cwd: options.cwd,
+          env: environment,
+        };
         // Detached: the run leads its own session and process group, holds no pipe to this process
         // (stdin is closed, so nothing can wait on a person), and is not waited on by it.
         child = (configured.spawn ?? spawn)(launch.file, launch.args, { cwd: options.cwd, env: environment, stdio: ['ignore', 'ignore', 'ignore'], detached: true });
@@ -265,7 +275,7 @@ export function piRunner(configured: PiRunnerOptions = {}): Runner {
       } catch (error) {
         failure = `${command} could not be started: ${error instanceof Error ? error.message : String(error)}`;
       }
-      return watchRun<T>(directory, meta, options, { pollMs: configured.pollMs, scratch, failure: () => failure, child, secrets: visibleValues({ ...configured.environment, ...options.env }) });
+      return watchRun<T>(directory, meta, options, { pollMs: configured.pollMs, scratch, failure: () => failure, child, secrets: visibleValues({ ...configured.environment, ...options.env }), containedStep });
     },
     adopt<T>(directory: string, options: Omit<RunOptions<T>, 'cwd' | 'env' | 'runs'>): Run<T> {
       const meta = readRunMeta(directory);
@@ -356,7 +366,7 @@ export function cancelScratchRuns(reason = 'the process that started it is stopp
  * records one, its bound, and its process. The run started here or in a process that has since
  * restarted — the directory holds everything either needs, so both watch it the same way.
  */
-function watchRun<T>(directory: string, meta: RunMeta, options: Pick<RunOptions<T>, 'tool' | 'validate' | 'timeoutMs'>, watch: { pollMs?: number; scratch: boolean; failure: () => string | null; child: ChildProcess | null; secrets?: Iterable<string> }): Run<T> {
+function watchRun<T>(directory: string, meta: RunMeta, options: Pick<RunOptions<T>, 'tool' | 'validate' | 'timeoutMs'>, watch: { pollMs?: number; scratch: boolean; failure: () => string | null; child: ChildProcess | null; secrets?: Iterable<string>; containedStep?: Omit<ContainedStepInput, 'step' | 'error'> }): Run<T> {
   const files = runFiles(directory), events: RunEvent[] = [], listeners = new Set<(event: RunEvent) => void>();
   const accepted: T[] = [];
   let invalid: string | null = null, lastError: string | null = null, cancelled: string | null = null, timedOut = false, settledAt: number | null = null, stopSent = false;
@@ -468,7 +478,7 @@ function watchRun<T>(directory: string, meta: RunMeta, options: Pick<RunOptions<
   };
   if (watch.scratch) { hookScratchExit(); scratchRuns.set(meta.id, { meta, directory, cancel }); }
   return {
-    id: meta.id, directory: watch.scratch ? undefined : directory, events,
+    id: meta.id, directory: watch.scratch ? undefined : directory, ...(watch.containedStep ? { containedStep: watch.containedStep } : {}), events,
     onEvent(listener) { for (const event of [...events]) listener(event); listeners.add(listener); return () => { listeners.delete(listener); }; },
     cancel,
     detach() { if (done) return; detached = true; clearInterval(timer); listeners.clear(); },

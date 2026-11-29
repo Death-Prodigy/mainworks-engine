@@ -188,7 +188,7 @@ test('a tampered, truncated or newer-schema backup refuses, and a newer-schema d
   const newer = new Store(url('newer')); await newer.init();
   await newer.pool.query("INSERT INTO graphyard_schema(version, graphyard_version) VALUES($1, '9.9.9')", [schemaVersion + 1]);
   await assert.rejects(newer.init(), /newer than this release supports/);
-  await assert.rejects(createBackup(newer.pool), /differs from this release/);
+  await assert.rejects(createBackup(newer.pool), /newer than this release supports/);
   await source.close(); await newer.close();
 });
 

@@ -28,7 +28,7 @@ try {
     proofs: spec.proofs, e2eProofs: spec.e2eProofs, ...(spec.checkProofs?.length ? { checkProofs: spec.checkProofs } : {}), proofFiles: [],
     discoverProofFiles: options => proofTestFiles(defaultChildRun, spec.root, spec.mergeSha, spec.proofs, options),
     timeoutMs: spec.timeoutMs, key: spec.key, ...(spec.reproduce ? { reproduce: true } : {}), hidden: spec.hidden,
-    ...(spec.baseTip ? { baseTip: spec.baseTip } : {}), ...(spec.cores ? { cores: spec.cores } : {}), ...(spec.selectorApproved ? { selectorApproved: true } : {}),
+    ...(spec.baseTip ? { baseTip: spec.baseTip } : {}), ...(spec.cores ? { cores: spec.cores } : {}), ...(spec.selectorApproved ? { selectorApproved: true } : {}), ...(spec.trialHost ? { trialHost: spec.trialHost } : {}),
     onStep: (step, report) => void record({ step, at: new Date().toISOString(), ...report }),
     onTiming: (step, durationMs) => void record({ timing: step, durationMs }),
     onLog: line => void record({ log: line }),

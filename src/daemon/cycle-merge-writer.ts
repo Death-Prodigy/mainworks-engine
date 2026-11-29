@@ -26,7 +26,8 @@ import { awaitsMerge } from '../model/merge-queue.js';
 import { itemPreviewStep, type ItemPreviewPorts, type LivePreview } from '../merge-writer/preview.js';
 import type { PreviewCaseRun } from '../merge-writer/served-previews.js';
 import { relandItemFor, relandTitle, runServeRevert, type RelandInput } from '../merge-writer/serve-revert.js';
-import { slotsDirectoryVariable, testMergeLabel, waitStep, withHeavyJob } from '../master/verification-slots.js';
+import { remoteTrialSlots, slotsDirectoryVariable, testMergeLabel, waitStep, withHeavyJob, withTrialHeavyJob } from '../master/verification-slots.js';
+import { machineName } from '../model/machine-load.js';
 import { adoptTrialRun, finishedTrialRun, launchTrialRun, stopTrialRun, trialRunsDirectory, type TrialRunHandle, type TrialRunRequest } from '../merge-writer/trial-run.js';
 import { loadProjectDelivery } from '../model-boundary/project-applications.js';
 import { standingBaseFailure } from '../merge-writer/base-failure-hold.js';
@@ -117,8 +118,10 @@ const output = (error: unknown) => { const failed = error as { stdout?: unknown;
  * detached — is one heavy job of the host: it waits here for a slot of the budget every Mainworks
  * project on the host shares, naming the holders as its step, before anything of it starts.
  */
-export const heavyTrial = <T>(key: string, onStep: ((step: string) => void) | undefined, signal: AbortSignal | undefined, trial: () => Promise<T>, until?: AbortSignal, gate?: boolean) =>
-  withHeavyJob(testMergeLabel(key), trial, { onWait: () => onStep?.(waitStep(setting(slotsDirectoryVariable)!)), signal, until, reserved: gate });
+export const heavyTrial = <T>(key: string, onStep: ((step: string) => void) | undefined, signal: AbortSignal | undefined, trial: (host?: string) => Promise<T>, until?: AbortSignal, gate?: boolean) =>
+  gate
+    ? withHeavyJob(testMergeLabel(key), () => trial(undefined), { onWait: () => onStep?.(waitStep(setting(slotsDirectoryVariable)!)), signal, until, reserved: true })
+    : withTrialHeavyJob(testMergeLabel(key), trial, { onWait: () => onStep?.(waitStep(setting(slotsDirectoryVariable)!)), signal, until });
 
 /** GY-4070: the loop's cursor, on which these reads count the GitHub API calls they make; `sleep` is how a slowed observation poll waits. */
 export interface GithubCallsOptions { state: Pick<DaemonState, 'github'>; sleep?: (ms: number) => Promise<void> }
@@ -182,7 +185,7 @@ export function mergeWriterReads(config: Pick<MasterConfig, 'baseBranch' | 'run'
       // Discovered inside each retried attempt (GY-1832), so a git grep that fails or times out is timed and retried like the trial's other reads.
       const discoverProofFiles = (runOptions: { timeoutMs?: number }) => proofTestFiles(run, root, mergeSha, proofs, runOptions);
       const selectorApproved = 'observation' in item && (!!exactApproval(item as Work) || !!carriedApproval(item as Work));
-      return heavyTrial(item.key, onStep, signal, () => (options.trial ?? runMergeTrial)({ root, base: options.base, caches: true, mergeSha, changedFiles: files, proofs, e2eProofs: e2eProofsOf(item), checkProofs: checkProofsOf(item), proofFiles: [], discoverProofFiles, ...(item.environments ? { e2eOrigins: item.environments } : {}), key: item.key, reproduce: item.type !== 'chore', run, environment: options.environment, hidden, ...(baseTip ? { baseTip } : {}), ...(selectorApproved ? { selectorApproved: true } : {}), ...(onStep ? { onStep } : {}), ...(onTiming ? { onTiming } : {}), ...(signal ? { signal } : {}),
+      return heavyTrial(item.key, onStep, signal, trialHost => (options.trial ?? runMergeTrial)({ root, base: options.base, caches: true, mergeSha, changedFiles: files, proofs, e2eProofs: e2eProofsOf(item), checkProofs: checkProofsOf(item), proofFiles: [], discoverProofFiles, ...(item.environments ? { e2eOrigins: item.environments } : {}), key: item.key, reproduce: item.type !== 'chore', run, environment: options.environment, hidden, ...(baseTip ? { baseTip } : {}), ...(selectorApproved ? { selectorApproved: true } : {}), ...(trialHost ? { trialHost } : {}), ...(onStep ? { onStep } : {}), ...(onTiming ? { onTiming } : {}), ...(signal ? { signal } : {}),
         ...trialShareAllowance(share, timeoutMs) }));
     },
     // GY-1902: an item citing a case bound to a declared static application is previewed from the coordinator checkout, its record written through the merge-record route.
@@ -850,7 +853,7 @@ function awaitRun(state: DaemonState, handle: TrialRunHandle, ...watch: Paramete
 function mergeFlightTrials(reads: MergeWriterReads, state: DaemonState, persist: () => Promise<void>, adopted?: Map<string, TrialRunHandle>, log?: (line: string) => void): MergePorts {
   const launch = reads.launchTrialRun;
   const onLog = log ? (line: string) => log(`[mainworks-master] ${line}`) : undefined;
-  return { ...reads, adoptedTrial: key => adopted?.has(key) ?? false, trial: (mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal, timeoutMs) => heavyTrial(item.key, onStep, signal, async () => {
+  return { ...reads, adoptedTrial: key => adopted?.has(key) ?? false, trial: (mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal, timeoutMs) => heavyTrial(item.key, onStep, signal, async trialHost => {
     share = Math.max(1, flightSlots(state) + batchGateBusySlots(state));
     // GY-3921: the deadline follows the configured trials at once, never what else happens to run at launch.
     timeoutMs ??= trialShareAllowance(reads.parallel).timeoutMs;
@@ -864,10 +867,10 @@ function mergeFlightTrials(reads: MergeWriterReads, state: DaemonState, persist:
     const selectorApproved = 'observation' in item && (!!exactApproval(item as Work) || !!carriedApproval(item as Work));
     const launched = launch({ key: item.key, head: heads?.[0]?.head ?? mergeSha, mergeSha,
       baseTip: baseTip?.toLowerCase() ?? null, changedFiles: [...files], proofs: criterionProofs(item), e2eProofs: e2eProofsOf(item), checkProofs: checkProofsOf(item),
-      reproduce: item.type !== 'chore', cores: null, ...(selectorApproved ? { selectorApproved: true } : {}), ...trialShareAllowance(share, timeoutMs, reads.cores), ...(share === 1 && reads.cores ? { cores: reads.cores } : {}) });
+      reproduce: item.type !== 'chore', cores: null, ...(selectorApproved ? { selectorApproved: true } : {}), ...(trialHost ? { trialHost } : {}), ...trialShareAllowance(share, timeoutMs, reads.cores), ...(share === 1 && reads.cores ? { cores: reads.cores } : {}) });
     // The run's directory is persisted on the in-flight entry before its verdict can land, so a restart after it adopts the run.
     const entry = state.mergeWriter.inFlights?.find(candidate => candidate.key === item.key);
-    if (entry) { entry.run = { directory: launched.directory, mergeSha }; await persist().catch(() => {}); }
+    if (entry) { entry.host = trialHost ? machineName(trialHost) : 'this machine'; entry.run = { directory: launched.directory, mergeSha }; await persist().catch(() => {}); }
     return awaitRun(state, launched, onStep, onTiming, signal, onLog);
   }) };
 }
@@ -1209,13 +1212,16 @@ export async function mergeWriterStep(cycle: Cycle) {
   // GY-3401: at the CPU temperature limit, half the cap; the figures ride the CPU reading to master status and the Workers page.
   // GY-3446: a temporary trialCap the master set lowers it until it expires.
   // GY-3531: the batch gate's run takes a host slot (CPU and memory) but never one of trialCap, which counts the merge writer's own trials.
-  const hostCap = trialSlotCount(reads.cores ?? availableParallelism(), reads.parallel ?? 1, await trialAffordableFiles(reads.memory));
+  const localCap = trialSlotCount(reads.cores ?? availableParallelism(), reads.parallel ?? 1, await trialAffordableFiles(reads.memory));
+  const remoteCap = remoteTrialSlots(heavyJobsDirectory());
+  const hostCap = localCap + remoteCap;
   const fullCap = Math.min(hostCap, standingLimit(cycle.config?.run.trialCap, cycle.now()) ?? Infinity);
-  if (state.cpuPressure) state.cpuPressure.trialCap = { now: trialCapNow(state, fullCap), full: fullCap };
-  const mergeCap = trialCapNow(state, fullCap), hostNow = trialCapNow(state, hostCap);
+  const hostNow = trialCapNow(state, localCap) + remoteCap;
+  const nowCap = Math.min(fullCap, hostNow);
+  if (state.cpuPressure) state.cpuPressure.trialCap = { now: nowCap, full: fullCap };
   // GY-4166: while a release check runs, merge trials keep at least half of the trial slots (when the host has at least two).
-  const mergeFloor = hostNow >= 2 ? Math.ceil(mergeCap / 2) : 0;
-  const parallel = Math.min(mergeCap, Math.max(mergeFloor, hostNow - batchGateBusySlots(state)));
+  const mergeFloor = hostNow >= 2 ? Math.ceil(nowCap / 2) : 0;
+  const parallel = Math.min(nowCap, Math.max(mergeFloor, hostNow - batchGateBusySlots(state)));
   // GY-4159: when the batch gate failed naming no failing test, keep one slot open for hotfixes and
   // batch-gate-repaired items so a busy gate/diagnostics slot cannot starve the repair.
   const gateRedRecord = reads.gate ? readGateRecord(gateRecordPath(reads.gate.root)) : null;

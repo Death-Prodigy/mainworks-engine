@@ -43,6 +43,12 @@ RUN npm install --global agent-browser@0.43.0
 RUN arch=$(dpkg --print-architecture | sed 's/amd64/x64/') && mkdir -p /opt/cursor-agent \
     && curl -fsSL "https://downloads.cursor.com/lab/2026.11.22-e9042b2/linux/${arch}/agent-cli-package.tar.gz" | tar --strip-components=1 -xzf - -C /opt/cursor-agent \
     && ln -s /opt/cursor-agent/cursor-agent /usr/local/bin/cursor-agent && ln -s /opt/cursor-agent/cursor-agent /usr/local/bin/agent
+# GY-4176: pinned gitleaks for merge-trial secret scans on build machines (matches src/merge-writer/secret-scan.ts).
+RUN curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz \
+    && echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks \
+    && chmod 0755 /usr/local/bin/gitleaks \
+    && rm -f /tmp/gitleaks.tar.gz
 # Independent exact-math producer dependencies, immutable to the unprivileged trial.
 COPY benchmarks/hard-math/oracle/requirements.txt /opt/hard-math-requirements.txt
 RUN python3 -m venv /opt/graphyard-hard-math-oracle \

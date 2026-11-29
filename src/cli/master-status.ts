@@ -20,7 +20,7 @@ import { heatReading } from '../merge-writer/trial-load.js';
 import { overloadAlarm, overloaded, sessionFigures } from '../session-share.js';
 import { profileHealth, repeatedLaunchFailures } from '../daemon/sessions.js';
 import { unlaunchableLine, unlaunchableNext, workerAccounts, workersAllowed } from '../master/worker-pool.js';
-import { fixedHeavyJobLimit, heavyDrainLine, heavyJobBudget, heavyJobLimit, heavyJobsDirectory, imbalanceLine, liveSlots, readHeavyDrain, readMachines, readStrictCap, shardsOnHost, slotHolders } from '../master/verification-slots.js';
+import { fixedHeavyJobLimit, heavyDrainLine, heavyJobBudget, heavyJobLimit, heavyJobsDirectory, imbalanceLine, liveSlots, readHeavyDrain, readMachines, readStrictCap, shardsOnHost, slotHolders, trialPlacementLines } from '../master/verification-slots.js';
 import { budgetLine, fallbackLine, machineLine } from '../model/machine-load.js';
 import { lastHostFallbacks } from '../merge-writer/trial-run.js';
 import { standingLimit } from '../master/profiles.js';
@@ -250,9 +250,9 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     return [{ subject: item.key, text: `${item.key}'s product review could not run on ${review.sha.slice(0, 12)}: ${(review.findings.split('\n')[0] ?? '').slice(0, 300)}; another eligible reviewer is tried, and the item never returns to its worker for this`,
       next: repro ? `Reproduce with: ${repro}` : 'Fix what the review names (its GRAPHYARD_URL, the Mainworks CLI, or a browser tool on the reviewer\'s PATH), or route product review to a runtime that has them' }];
   });
-  // GY-4120: a failed contained product review that has no could-not-run line surfaces one with its repro command.
+  // GY-4120, GY-4158: a failed contained step (review, proof or worker) without a could-not-run review line surfaces one with its repro command.
   const containedFailureAttention = open.flatMap(item => activeContainedFailures(item).flatMap(entry => {
-    if (entry.step !== 'review' || couldNotRunReviewKeys.has(item.key)) return [];
+    if (entry.step === 'review' && couldNotRunReviewKeys.has(item.key)) return [];
     const head = entry.sha ?? item.candidate?.sha ?? null;
     return [{
       subject: item.key,
@@ -366,7 +366,10 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     heavyDrain: drain,
     // GY-3447: who holds the host's heavy-job slots (trials, gates, whole suites, deploy builds) and the limit they share.
     // GY-3528: the budget across this machine and every ready host, and each machine's load, one line each; GY-3704: with its last check fallback.
-    heavyJobs: { limit: heavyJobLimit(heavyJobsDirectory()), budget: budgetLine(heavyJobBudget(heavyJobsDirectory()).machines), machines: hostFallbackLines(root), holders: slotHolders(heavyJobsDirectory(), await liveSlots(heavyJobsDirectory())), heatFallbacksLastHour: heatFallbacksInLastHour(readHeatFallbacks(root), now) },
+    heavyJobs: await (async () => {
+      const live = await liveSlots(heavyJobsDirectory());
+      return { limit: heavyJobLimit(heavyJobsDirectory()), budget: budgetLine(heavyJobBudget(heavyJobsDirectory()).machines), machines: hostFallbackLines(root), trials: trialPlacementLines(heavyJobsDirectory(), live), holders: slotHolders(heavyJobsDirectory(), live), heatFallbacksLastHour: heatFallbacksInLastHour(readHeatFallbacks(root), now) };
+    })(),
     // GY-3694: heads waiting for or running a merge trial against twice the available trial slots (local heavy-job limit plus ready hosts).
     testQueue: testQueueStatus(open, state?.mergeWriter, state?.hosts, now),
     // GY-3446: the temporary limits standing now, each with the time it reverts to the default; null once expired or never set.

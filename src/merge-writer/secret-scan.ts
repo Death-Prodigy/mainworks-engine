@@ -36,6 +36,8 @@ export interface SecretScanInput {
   cacheDirectory: string;
   /** The tip the change merges onto: only the commits after it are scanned. */
   baseTip?: string;
+  /** GY-4176: the commit to scan up to; defaults to `HEAD`. */
+  head?: string;
   run: ChildRun;
   /** Download the archive; tests substitute a fake. */
   download?: (url: string) => Promise<Buffer>;
@@ -51,8 +53,8 @@ export interface SecretScanInput {
  * The argv the trial runs the scan with, redacted, with the repository's ignore file when it has one: the
  * commits the change adds (`baseTip..HEAD`, GY-3171), or HEAD's whole history when no base tip is named.
  */
-export const secretScanArgv = (worktree: string, binary = 'gitleaks', ignore = existsSync(join(worktree, gitleaksIgnorePath)), baseTip?: string) =>
-  [binary, 'git', '--redact', `--log-opts=${baseTip ? `${baseTip}..HEAD` : 'HEAD'}`, ...(ignore ? ['--gitleaks-ignore-path', join(worktree, gitleaksIgnorePath)] : []), worktree];
+export const secretScanArgv = (worktree: string, binary = 'gitleaks', ignore = existsSync(join(worktree, gitleaksIgnorePath)), baseTip?: string, head = 'HEAD') =>
+  [binary, 'git', '--redact', `--log-opts=${baseTip ? `${baseTip}..${head}` : head}`, ...(ignore ? ['--gitleaks-ignore-path', join(worktree, gitleaksIgnorePath)] : []), worktree];
 
 /** Obtain the pinned binary in `cacheDirectory` once: a later trial finds it there and downloads nothing. */
 async function pinnedBinary(input: SecretScanInput, timeoutMs: number): Promise<string> {
@@ -93,7 +95,7 @@ export async function runSecretScan(input: SecretScanInput): Promise<SecretScanR
   let binary: string;
   try { binary = await pinnedBinary(input, timeoutMs); }
   catch (error) { return { ok: false, unavailable: true, detail: `secret scan unavailable: ${error instanceof Error ? error.message : String(error)}` }; }
-  const [command, ...args] = secretScanArgv(input.worktree, binary, undefined, input.baseTip);
+  const [command, ...args] = secretScanArgv(input.worktree, binary, undefined, input.baseTip, input.head);
   try {
     await input.run(command!, args, { cwd: input.worktree, timeoutMs });
     return { ok: true };

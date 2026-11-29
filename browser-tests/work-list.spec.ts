@@ -39,6 +39,7 @@ async function open(page: Page, width: number, options?: { request?: boolean }) 
   await page.setViewportSize({ width, height: 900 });
   const now = Date.now(), work = tasks(now, options);
   await page.clock.install({ time: now });
+  await page.clock.setFixedTime(now);
   await page.clock.pauseAt(now);
   const seen = { status: 0, snapshot: 0, board: 0 };
   let settleInitialPoll!: () => void;
