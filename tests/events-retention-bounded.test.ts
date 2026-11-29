@@ -18,8 +18,8 @@ import { api } from './helpers/api.js';
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
 /**
- * GY-3342: events retention is cheap and the events table stays small. On a multi-batch seeded ledger
- * one retention pass deletes in bounded batches, every statement it runs stays under a fixed
+ * GY-3342: events retention is cheap and the events table stays small. On a ledger of 200,000
+ * events one retention pass deletes in bounded batches, every statement it runs stays under a fixed
  * bound, /healthz and /api/events keep answering while it runs, only rows inside the retention rule
  * remain, and the seeded kinds store small rows (loop bookkeeping names ids, not whole records).
  */
@@ -33,7 +33,7 @@ const statementBoundMs = 2_000, readBoundMs = 2_000, rowBytes = { heartbeat: 600
 const token = 'operator-' + 'a'.repeat(32);
 const sha = (c: string) => c.repeat(40);
 
-test('e2e:events-retention-bounded — one retention pass over a multi-batch ledger deletes in bounded batches with short statements while healthz and /api/events answer, and keeps only rows inside the retention rule', async t => {
+test('e2e:events-retention-bounded — one retention pass over 200,000 events deletes in bounded batches with short statements while healthz and /api/events answer, and keeps only rows inside the retention rule', async t => {
   const url = await databaseUrl('events-retention');
   const store = new Store(url); await store.init();
   const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = null;
@@ -61,11 +61,9 @@ test('e2e:events-retention-bounded — one retention pass over a multi-batch led
   const loopPayload = await sample('loop-state.saved'), heartbeatPayload = await sample('heartbeat');
   assert.ok(heartbeatPayload.delta, 'a routine save stores a delta');
 
-  // Seed enough events in bulk to exercise multiple full 2,000-row batches of both heartbeat (4 batches)
-  // and loop-state.saved (3 batches) while keeping index plans and concurrent reads active:
-  // 80 items with a create row, 100 old heartbeats and one recent; 6,000 old loop-state saves and 2,000 recent ones.
-  const items = 80, oldBeats = 100, oldLoop = 6_000, recentLoop = 2_000;
-  const minSeeded = items * (oldBeats + 2) + oldLoop + recentLoop;
+  // 200,000 events, each a copy of its writer's row, seeded in two bulk statements: 400 items with a create row,
+  // 300 old heartbeats and one recent; 70,000 old loop-state saves and 10,000 recent ones.
+  const items = 400, oldBeats = 300, oldLoop = 70_000, recentLoop = 10_000;
   const itemIds = Array.from({ length: items }, () => randomUUID());
   await store.pool.query(`WITH seeded AS (
       INSERT INTO work_items(id, document)
@@ -90,7 +88,7 @@ test('e2e:events-retention-bounded — one retention pass over a multi-batch led
     FROM generate_series(1, $2::int + $3::int) d`, [JSON.stringify(loopPayload), oldLoop, recentLoop]);
   await store.pool.query('ANALYZE events');
   const total = Number((await store.pool.query('SELECT count(*) AS n FROM events')).rows[0].n);
-  assert.ok(total >= minSeeded, `the seeded ledger holds ${total} events`);
+  assert.ok(total >= 200_000, `the seeded ledger holds ${total} events`);
 
   // The average stored row of each seeded kind stays small.
   const sizes = (await store.pool.query(`SELECT kind, avg(pg_column_size(e.*))::int AS bytes FROM events e WHERE kind = ANY($1::text[]) GROUP BY kind`, [Object.keys(rowBytes)])).rows;
@@ -132,7 +130,7 @@ test('e2e:events-retention-bounded — one retention pass over a multi-batch led
   const started = performance.now();
   let runs = 0;
   try {
-    for (let run = await compactLedger(timed); runs++, run.cursor !== 0; run = await compactLedger(timed)) assert.ok(runs < 50, 'one pass finishes');
+    for (let run = await compactLedger(timed, { pauseMs: 0 }); runs++, run.cursor !== 0; run = await compactLedger(timed, { pauseMs: 0 })) assert.ok(runs < 50, 'one pass finishes');
   } finally { running = false; await reader; }
   const passMs = performance.now() - started;
 
