@@ -169,7 +169,7 @@ export function redeployArguments(record: InstallRecord, image: string, sourceRo
   return ['--repo', record.repository, '--provider', record.provider,
     '--base-branch', record.baseBranch, ...(record.service ? ['--server-name', record.service] : []), ...(record.domain ? ['--domain', record.domain] : []),
     ...(record.deployment?.port ? ['--port', String(record.deployment.port)] : []), '--review-policy', 'agent', ...mode, '--image', image,
-    ...(record.pushAuth ? ['--push-auth', 'gh'] : []), ...(sourceRoot ? ['--source-root', shellWord(sourceRoot)] : []), '--apply'];
+    ...(record.pushAuth ? ['--push-auth', 'gh'] : []), ...(sourceRoot ? ['--source-root', sourceRoot] : []), '--apply'];
 }
 
 function observeOnlyConflicts(values: Record<string, string | boolean | string[] | undefined>, provider: string) {
