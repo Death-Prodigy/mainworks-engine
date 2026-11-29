@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { demand } from '../../model.js';
 import {
-  disallowedLoopEnvVarMessage, invalidLoopEnvToolMessage, isLoopEnvVar, isRepairKind, isRepairStep, isValidLoopEnvTool,
+  disallowedLoopEnvVarMessage, invalidLoopEnvToolMessage, isLoopEnvVar, isRepairKind, isRepairStepFor, isValidLoopEnvTool,
   leadRepairEvent, leadRepairRequestEvent, unknownRepairKindMessage, unknownRepairStepMessage,
   type LeadRepairEventDetails, type LoopEnvVar, type QueuedLeadRepair,
 } from '../../model/lead-repair.js';
@@ -72,7 +72,7 @@ export const leadRepairRoutes = defineRoutes('lead-repair', [
       }
       const input = requestSchema.parse(raw);
       demand(isRepairKind(input.kind), unknownRepairKindMessage(input.kind), 400);
-      demand(isRepairStep(input.step), unknownRepairStepMessage(input.step), 400);
+      demand(isRepairStepFor(input.kind, input.step), unknownRepairStepMessage(input.step, input.kind), 400);
       let envVar: LoopEnvVar | undefined;
       let tool: string | undefined;
       if (input.kind === 'loop-env') {

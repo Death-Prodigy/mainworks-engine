@@ -7,7 +7,9 @@ import { existsSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { dataDirectory } from '../install/worktree-root.js';
 import { sessionName } from '../session-name.js';
-import type { Work } from '../model.js';
+import { observationWindowHold, type Work } from '../model/work.js';
+import { parkedOnHuman } from '../model/human-request.js';
+import { formatDuration } from '../model/duration.js';
 import type { MasterConfig, WorkerProfile } from '../master/profiles.js';
 import { workersAllowed } from '../master/worker-pool.js';
 import { assertDispatchable, HeadlessWorkerExit, workerRunHandle, type WorkerRun } from '../master/dispatch.js';
@@ -18,7 +20,7 @@ import { detectRuntimeExhaustion } from '../master/runtime-prompt.js';
 import { dispatchSort, inPipeline, resourceConflicts, sharedPlannedTestFiles, sharedResources } from '../coordination.js';
 import { capacityRefusal } from '../fleet.js';
 import type { CoordinationRounds } from '../server/work-view.js';
-import { masterCauses, masterCausePrompt, messageCauses, notMovingWakeRepeatMs, unclaimedAttention } from './master-stalled-delivery.js';
+import { masterCauses, masterCausePrompt, messageCauses, notMovingWakeRepeatMs, unclaimedAttention, type MasterCause } from './master-stalled-delivery.js';
 import { accountNames, advanceFailureRuns, diagnosisSection, failureHeld, normalizeFailureReason, repeatingItems } from './repeated-failure.js';
 import { reworkCapHeld, reworkCapLabel } from '../model/rework-ground.js';
 import { captureConversation } from '../master/conversation.js';
@@ -26,7 +28,7 @@ import { masterHandover } from '../master/master-session.js';
 import { herdrWorkspaceOf } from '../master/herdr.js';
 import { launchGraceMs, liveSessions } from '../model/registry-sessions.js';
 import { paneAlreadyGone } from '../request-settlement.js';
-import { actionDetailMax, actionLine, cycleMetricsSchema, emptyMasterSession, type DaemonAction, type DaemonActionKind, type DaemonState, message, pruneDaemonState, storeAction, touchStanding } from './state.js';
+import { actionDetailMax, actionLine, cycleMetricsSchema, emptyMasterSession, type DaemonAction, type DaemonActionKind, type DaemonState, type MasterSessionState, message, pruneDaemonState, storeAction, touchStanding } from './state.js';
 import { basename } from 'node:path';
 import { dispatchKey, reconcilePendingActions } from './reconcile.js';
 import { neededRework, reworkKey } from './rework.js';
@@ -1107,6 +1109,38 @@ async function failCanary(cycle: Cycle, runtime: string, error: string, spent?: 
   await note(cycle, `runtime-canary:${runtime}`, 'judgement', canary.work, 'failed', `The canary of ${runtime} ${canary.version} failed, so ${runtime} stays on its pinned version: ${error}`);
 }
 
+/** GY-4194: maximum backed-off heartbeat interval (8 hours). */
+export const maxHeartbeatMinutes = 8 * 60;
+
+/** GY-4194: whether an open item can move inside the factory (not held, not waiting on an external/human release or unfinished dependency). */
+export function canMoveForHeartbeat(item: Work, all: readonly Work[], now: number): boolean {
+  if (item.stage === 'done') return false;
+  if (item.hold) return false;
+  if (parkedOnHuman(item)) return false;
+  if ((item.agentRequests ?? []).some(request => request.state === 'open' && (!!request.humanDecision || request.decider?.kind === 'human'))) return false;
+  if (observationWindowHold(item, new Date(now))) return false;
+  if (item.dependencies?.some(id => { const dep = all.find(entry => entry.id === id); return dep !== undefined && dep.stage !== 'done'; })) return false;
+  return true;
+}
+
+/** GY-4194: backed-off heartbeat interval in minutes — base * 2^streak, capped at 8 hours. */
+export function heartbeatIntervalMinutes(baseMinutes = 30, streak = 0): number {
+  const cap = Math.max(baseMinutes, maxHeartbeatMinutes);
+  return Math.min(cap, baseMinutes * 2 ** Math.min(streak, 10));
+}
+
+/** GY-4194: one-line status summary of the next Lead heartbeat. */
+export function nextHeartbeatLine(master: MasterSessionState, open: readonly Work[], baseMinutes: number | undefined, now: number): string {
+  const movable = open.filter(item => canMoveForHeartbeat(item, open, now));
+  if (!movable.length) return 'Paused (no movable work)';
+  const since = Date.parse(master.lastWake?.at ?? master.startedAt ?? '');
+  if (!Number.isFinite(since)) return 'None (no Lead session)';
+  const interval = heartbeatIntervalMinutes(baseMinutes ?? 30, master.heartbeatStreak);
+  const nextAt = since + interval * 60_000;
+  if (nextAt <= now) return `Due now (interval ${formatDuration(interval)})`;
+  return `${new Date(nextAt).toISOString()} (in ${formatDuration(Math.ceil((nextAt - now) / 60_000))}, interval ${formatDuration(interval)})`;
+}
+
 /** The loop's master: launched when absent, adopted when visible, woken once per changed shared-base cause.
  *  A pane that has stopped on its provider's usage or session limit is not a working master (GY-2949): the
  *  loop judges the pane's recent output with the same limit-notice reader workers use, holds the account
@@ -1116,11 +1150,20 @@ async function masterSession(cycle: Cycle, open: Work[]) {
   const { config, state, effects, herdr } = cycle;
   const sessions = effects.masterSession;
   if (!sessions || !herdr.available) return;
+  const movable = open.filter(item => canMoveForHeartbeat(item, open, cycle.now()));
+  const unmovableIds = open.filter(item => !canMoveForHeartbeat(item, open, cycle.now())).map(item => item.id);
+  const previouslyHeld = new Set(state.master.heldIds);
+  const lifted = movable.filter(item => previouslyHeld.has(item.id));
+  const liftedCauses: MasterCause[] = lifted.map(item => ({
+    key: `unheld:${item.id.slice(0, 50)}`,
+    detail: `${item.key}: hold or external block lifted; item can move again`,
+    digest: String(item.revision),
+  }));
   // GY-3345: and each unanswered message another install's Master sent this one. An unreadable list
   // keeps the messages already delivered, so none is delivered twice.
   const messages = config.forPerson ? [] : await Promise.resolve(effects.masterMessages?.() ?? []).catch(() => null);
   const notMoving = config.forPerson ? [] : (await Promise.resolve(effects.flow?.() ?? null).catch(() => null))?.notMoving ?? [];
-  const causes = [...masterCauses(open, state.actions, state.failureRuns, cycle.now(), notMoving, { heavy: !!readHeavyDrain(heavyJobsDirectory()), builders: cycle.buildersPaused, checks: cycle.snapshot.workerVerifications?.filter(job => job.state === 'queued' && job.host === config.hostId).map(job => job.key) }), ...(await sessions.pendingCauses?.(open) ?? []), ...messageCauses(messages ?? [], config.cliPath, config.peers?.map(peer => peer.name) ?? [])];
+  const causes = [...masterCauses(open, state.actions, state.failureRuns, cycle.now(), notMoving, { heavy: !!readHeavyDrain(heavyJobsDirectory()), builders: cycle.buildersPaused, checks: cycle.snapshot.workerVerifications?.filter(job => job.state === 'queued' && job.host === config.hostId).map(job => job.key) }), ...liftedCauses, ...(await sessions.pendingCauses?.(open) ?? []), ...messageCauses(messages ?? [], config.cliPath, config.peers?.map(peer => peer.name) ?? [])];
   const current = new Set(causes.map(cause => cause.key));
   if (!messages) for (const key of Object.keys(state.master.subjects)) if (key.startsWith('message:')) current.add(key);
   // A retrial temporarily replaces its refusal with an intent. Keep the same base's wake
@@ -1182,8 +1225,13 @@ async function masterSession(cycle: Cycle, open: Work[]) {
   });
   const target = handle.pane_id ?? state.master.pane ?? handle.name;
   const since = Date.parse(state.master.lastWake?.at ?? state.master.startedAt ?? cycle.snapshot.now);
-  const heartbeat = !changed.length && open.length > 0 && cycle.now() - since >= (config.run.masterHeartbeatMinutes ?? 30) * 60_000;
-  if ((!changed.length && !heartbeat) || !target || !sessions.wake) return;
+  const intervalMs = heartbeatIntervalMinutes(config.run.masterHeartbeatMinutes ?? 30, state.master.heartbeatStreak) * 60_000;
+  const heartbeat = !changed.length && movable.length > 0 && cycle.now() - since >= intervalMs;
+  if ((!changed.length && !heartbeat) || !target || !sessions.wake) {
+    if (!lifted.length) state.master.heldIds = unmovableIds;
+    if (!movable.length) state.master.heartbeatStreak = 0;
+    return;
+  }
   const prompt = changed.length ? masterCausePrompt(changed) : `Mainworks coordinator heartbeat: open in-scope work remains. Continue from node ${config.cliPath} master status, diagnose stalled work and advance typed agent actions with every gate intact. Act without asking for routine human approval.`;
   const key = config.forPerson ? `master:wake:${config.forPerson}` : 'master:wake';
   cycle.launcher.submit(key, [], async sink => {
@@ -1195,6 +1243,8 @@ async function masterSession(cycle: Cycle, open: Work[]) {
         if (cause.repeatMs) state.master.subjectWakes[cause.key] = at;
       }
       state.master.lastWake = { at, causes: changed.map(cause => cause.key).slice(0, 20), heartbeat };
+      state.master.heartbeatStreak = heartbeat ? state.master.heartbeatStreak + 1 : 0;
+      state.master.heldIds = unmovableIds;
       sink.push(await record(state, key, { kind: 'wake', work: null, principal: null, state: 'done', detail: prompt, attempts: 1, cycle: state.cycle }, cycle.now(), effects.persist));
     } catch (error) { sink.push(await record(state, key, { kind: 'wake', work: null, principal: null, state: 'failed', detail: `Could not wake the master: ${message(error)}`, attempts: (state.actions[key]?.attempts ?? 0) + 1, cycle: state.cycle }, cycle.now(), effects.persist)); }
   });
@@ -1289,7 +1339,9 @@ function submitMasterLaunch(cycle: Cycle, open: Work[], recoveryError?: string, 
             ...Object.fromEntries(Object.entries(state.master.subjectWakes).filter(([key, sentAt]) => key.startsWith('not-moving:') && cycle.now() - Date.parse(sentAt) < notMovingWakeRepeatMs)),
             ...Object.fromEntries(causes.filter(cause => cause.repeatMs).map(cause => [cause.key, at])),
           },
-          lastWake: causes.length ? { at, causes: causes.map(cause => cause.key).slice(0, 20), heartbeat: false } : null };
+          lastWake: causes.length ? { at, causes: causes.map(cause => cause.key).slice(0, 20), heartbeat: false } : null,
+          heartbeatStreak: 0,
+          heldIds: open.filter(item => !canMoveForHeartbeat(item, open, cycle.now())).map(item => item.id) };
         if (pendingFailover) {
           sink.push(await record(state, failoverKey, { kind: 'failover', work: null, principal: null, state: 'done', detail: pendingFailover.detail, attempts: pendingFailover.count, cycle: state.cycle }, cycle.now(), effects.persist));
         }
