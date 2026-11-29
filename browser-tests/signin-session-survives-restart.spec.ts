@@ -1,6 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { signInDatabase } from '../tests/helpers/sign-in-database';
-import { signInProcess } from '../tests/helpers/sign-in-process';
+import { signInDatabase, signInProcess } from '../tests/helpers/sign-in-process';
 
 test('e2e:signin-session-survives-restart — login link remains signed in after server restart and sign-out revokes it', async ({ page }) => {
   // The GY-3306 revert restored every sibling's budget but this spec's was lost in it: booting
