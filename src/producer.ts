@@ -37,7 +37,7 @@ import { liveInstallGuidance, liveInstallProof, liveInstallRequiredEnv, liveInst
 import { runRecordSchema, type RunRecord, type Runner } from './runner/types.js';
 import { projectMemoryDigest, type ProjectMemory } from './model/project-memory.js';
 import { readProjectMemory } from './project-memory.js';
-import { postContainedStepFailure } from './contained-failure-client.js';
+import { clearContainedStepFailure, postContainedStepFailure } from './contained-failure-client.js';
 import { containedStepOf } from './model/contained-step.js';
 
 /**
@@ -587,6 +587,8 @@ async function launchHeadlessProducer(root: string, config: MasterConfig, work: 
   const settled = started.settled.then(async run => {
     if (run.result && !run.result.ok && run.result.reason !== 'cancelled' && started.run.containedStep) {
       await postContainedStepFailure(config, work, { ...started.run.containedStep, step: 'proof', sha: binding.sha, error: run.result.detail }, dependencies.fetcher).catch(() => {});
+    } else if (run.result?.ok && work.containedFailures?.some(entry => entry.step === 'proof')) {
+      await clearContainedStepFailure(config, work, 'proof', dependencies.fetcher).catch(() => {});
     }
     await registry?.release(`the headless producer run for ${binding.key} ended`, runOutcome(run));
     return run;

@@ -24,7 +24,7 @@ import { repinPath, type CanaryOffer } from '../model/registry.js';
 import { criteriaListing, featureCaseRule, reviewStandards } from '../review-prompt.js';
 import { launcherCoordinatorRoot, preservePartialWork, prepareConfinedGitPaths, sessionConfinement } from './launch.js';
 import { continuable, defaultHeadlessExec, HeadlessConfigurationError, liveSessionHosts, runSessionId, startHeadlessWorker, type HeadlessExec } from '../headless-session.js';
-import { postContainedStepFailure } from '../contained-failure-client.js';
+import { clearContainedStepFailure, postContainedStepFailure } from '../contained-failure-client.js';
 import { attachContainedStep, containedStepOf, type ContainedStepInput } from '../model/contained-step.js';
 import { remoteSessionHost } from '../remote-session.js';
 import { readAttemptLaunch } from './session-resume.js';
@@ -288,6 +288,9 @@ export async function dispatchWork(root: string, work: Work, profile: WorkerProf
       ...(result.resumedFrom ? { resumedFrom: result.resumedFrom } : {}), ...(fresh ? { fresh } : {}) }), { mode: 0o600 }).catch(() => {});
     // A start on the account clears its own run of consecutive start failures.
     if (chosen.account) await clearAccountStartFailures(config, chosen.account.name).catch(() => {});
+    if (work.containedFailures?.some(entry => entry.step === 'worker') || lastContainedStep) {
+      await clearContainedStepFailure(config, work, 'worker').catch(() => {});
+    }
     break;
   }
   const concurrent = concurrentOverlap(work, allWork, Date.parse(observedAt));

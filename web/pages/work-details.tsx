@@ -359,7 +359,7 @@ export default function WorkDetails({ item, work, status, token, observedAt, job
     {(() => {
       const failures = activeContainedFailures(item);
       if (!failures.length) return null;
-      const heading = failures.length === 1 ? `${containedStepLabel[failures[0]!.step]} failure` : 'Contained step failures';
+      const heading = failures.length === 1 ? `${containedStepLabel[failures[0]!.step]} failure` : 'Runs that failed';
       return <section className="panel" aria-label={heading} data-contained-failures>
         <h2>{heading}</h2>
         {failures.map(failure => {

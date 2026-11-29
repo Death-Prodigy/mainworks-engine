@@ -27,7 +27,7 @@ import { activeContainedFailures, type ContainedStepFailure } from '../src/model
 const repository = 'owner/project';
 const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const worker: Principal = { id: 'graphyard-claude-1', role: 'worker' };
-const producer: Principal = { id: 'prover-1', role: 'producer' };
+const producer: Principal = { id: 'prover-1', role: 'producer', proofs: ['unit:*'] };
 const credentials = [coordinator, worker, producer].map(principal => ({ ...principal, token: `${principal.id}-token-${'x'.repeat(32)}` }));
 const tokenOf = (principal: Principal) => credentials.find(credential => credential.id === principal.id)!.token;
 
@@ -291,6 +291,34 @@ process.exit(res.status ?? 1);
   assert.match(workerLog, /stand-in worker bwrap failure: runtime exploded inside confinement/);
   const workerRuns = (await readFile(workerMarker, 'utf8')).trim().split('\n');
   assert.ok(workerRuns.length >= 2, `Expected stand-in worker bwrap to run initially and again via repro, got ${workerRuns.length}`);
+
+  // ---- Part 3: Later success on the same head clears each failure so errors never stay false ----
+  const evidenceRes = await api(url, tokenOf(producer), `work/${proofWork.id}/evidence`, {
+    body: { proof: 'unit:demo', sha: headSha, baseSha, policyRevision: proofWork.policyRevision, result: 'pass', executed: 1, skipped: 0 },
+  });
+  assert.equal(evidenceRes.status, 200, `Expected trusted proof evidence to be accepted: ${JSON.stringify(evidenceRes.body)}`);
+  const clearedProofWork = (await api(url, tokenOf(coordinator), `work/${proofWork.key}`)).body as Work & { containedFailures?: ContainedStepFailure[] };
+  assert.equal(activeContainedFailures(clearedProofWork).length, 0, 'Expected proof failure to clear once trusted evidence is accepted on the same head');
+
+  let finishWorker!: () => void;
+  const workerLifetime = new Promise<void>(resolve => { finishWorker = resolve; });
+  await withEnv({ PATH: `${binDir}:${process.env.PATH ?? ''}` }, async () => {
+    await dispatchWork(root, fetchedWorkerWork, workerProfile, {
+      coordinatorRoot: root,
+      headless: async () => { await workerLifetime; return ''; },
+      startupMs: 40,
+      probe: workerRegistry.probe,
+      prepare: async () => ({ path: worktreeDir, base: baseSha, branch: 'graphyard/gy-4159-2', epoch: 2 }),
+      release: async () => {},
+    });
+  });
+  finishWorker();
+  const clearedWorkerWork = (await api(url, tokenOf(coordinator), `work/${workerWork.key}`)).body as Work & { containedFailures?: ContainedStepFailure[] };
+  assert.equal(activeContainedFailures(clearedWorkerWork).length, 0, 'Expected worker failure to clear once a later launch starts and outlives its startup window');
+
+  const statusAfter = await masterStatusReport(root, config, masterApi);
+  assert.ok(!statusAfter.attention.some(entry => entry.subject === proofWork.key && entry.next.includes('mainworks repro proof')), 'Expected master status to drop cleared proof failure');
+  assert.ok(!statusAfter.attention.some(entry => entry.subject === workerWork.key && entry.next.includes('mainworks repro worker')), 'Expected master status to drop cleared worker failure');
 
   // Verify piRunner under systemd containment records systemd-run (without --unit) + bwrap, never /bin/sh.
   const systemdRunDir = await temporaryDirectory('repro-systemd-proof');
