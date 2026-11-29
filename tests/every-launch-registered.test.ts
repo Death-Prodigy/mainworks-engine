@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -41,8 +41,7 @@ const mutate = async (path: string, body: unknown) => { const [, id, command] = 
 
 /** A checkout the real launchers accept: master.json and its credentials, each 0600, outside it. */
 async function host() {
-  const root = await temporaryDirectory('launch-root'), secrets = await temporaryDirectory('launch-secrets');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'launch-root' }), secrets = await temporaryDirectory('launch-secrets');
   const credential = async (name: string) => { const file = join(secrets, `${name}.token`); await writeFile(file, `${name}-token-`.padEnd(48, 'x'), { mode: 0o600 }); return file; };
   const master: MasterConfig = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: await credential('coordinator'), cliPath: launcher,
     repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', herdrWorkspace: 'wA',

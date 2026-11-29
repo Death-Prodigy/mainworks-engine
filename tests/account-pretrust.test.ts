@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -101,7 +101,7 @@ test('integration:account-pretrust — creating or logging in an agent environme
     await writeFile(join(createdClaude.home, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'test@example.com' } }));
     const coordToken = join(credDir, 'coordinator.token');
     await writeFile(coordToken, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-    execFileSync('git', ['init', '-q', checkoutB]);
+    await gitRepo({ root: checkoutB });
     await mkdir(join(checkoutB, '.graphyard'), { recursive: true });
     await writeFile(join(checkoutB, '.graphyard', 'master.json'), JSON.stringify(masterConfigSchema.parse({
       version: 1, url: 'https://graphyard.example', credentialFile: coordToken, cliPath: resolve('bin/graphyard.mjs'),

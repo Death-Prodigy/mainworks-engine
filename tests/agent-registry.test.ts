@@ -2,7 +2,7 @@ import { launchReview } from './helpers/pending-review.js';
 import { after } from 'node:test';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -94,7 +94,7 @@ function network(byToken: Record<string, { five: number; seven: number; fiveRese
 /** A master installation bound to the test control plane; its master.json names no runtime account at all. */
 async function master(workers: { name: string; principal: string; kind: string; agentArgs?: string[] }[] = []) {
   const root = await temporaryDirectory('repo', scratch), credentialDirectory = await temporaryDirectory('credentials', scratch);
-  execFileSync('git', ['init', '-q', root]); execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const bound = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(root, { url, token: tokens.get('master')!, cliPath: launcher, credentialDirectory, hostId: HOST, herdrWorkspace: 'workspace-mainworks' }, bound as typeof fetch);
   await mkdir(join(credentialDirectory, 'workers'), { recursive: true, mode: 0o700 });

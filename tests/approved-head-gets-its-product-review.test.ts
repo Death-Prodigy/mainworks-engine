@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
@@ -40,10 +40,9 @@ function codeApprovedFeature(key: string): Work {
 }
 
 test('unit:approved-head-gets-its-product-review — a code-approved head owing a product review asks for the product review and the next dispatch tick launches it', async () => {
-  const host = await temporaryDirectory('approved-head-product-review');
+  const { root: host, git } = await gitRepo({ label: 'approved-head-product-review' });
   const credentialDirectory = await temporaryDirectory('approved-head-product-credentials');
-  execFileSync('git', ['init', '-q', host]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: host });
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(host, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'wP' }, status as typeof fetch);
   await saveReviewerProfile(host, { name: 'product-reviewer', agentName: 'product-reviewer', kind: 'claude' });

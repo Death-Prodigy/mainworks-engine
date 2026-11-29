@@ -15,6 +15,7 @@ import { launchProducer, producerPrompt, readProducerLedger } from '../src/produ
 import { bounded, dispatchFailureReasonLimit, emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { expandTypedCommand, typedRuntime } from './helpers/launch-shell.js';
@@ -68,9 +69,8 @@ const requested = () => {
 
 /** A master installed in a throwaway repository with one Claude producer profile, its credential outside it. */
 async function installed() {
-  const root = await temporaryDirectory('launch-delivery'), credentials = await temporaryDirectory('launch-delivery-credentials');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'launch-delivery' }), credentials = await temporaryDirectory('launch-delivery-credentials');
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'w1V' }, coordinatorStatus as typeof fetch);
   const credential = join(credentials, 'producer.token'); await writeFile(credential, 'producer-token-'.padEnd(40, 'x'), { mode: 0o600 });
   await saveProducerProfile(root, { name: 'claude-producer', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', credentialFile: credential, concurrency: 1, agentArgs: ['--setting-sources', 'user'] }, producerVerify);

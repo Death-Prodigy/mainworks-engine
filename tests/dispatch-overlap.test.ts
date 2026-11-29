@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { fileURLToPath } from 'node:url';
 import { concurrentOverlap, exclusionPaths } from '../src/coordination.js';
 import { assertDispatchable, dispatchWork } from '../src/master/dispatch.js';
@@ -89,8 +89,8 @@ test('unit:optimistic-dispatch — two items overlapping on the same files both 
   assert.deepEqual(loop.log, ['GY-190→one', 'GY-191→two'], 'overlapping items are dispatched together, never held');
 
   // The launcher dispatches over the overlap without any override, and records it.
-  const root = await temporaryDirectory('optimistic'); const credentialDirectory = await temporaryDirectory('optimistic-credentials');
-  execFileSync('git', ['init', '-q', root]); execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'optimistic' }), credentialDirectory = await temporaryDirectory('optimistic-credentials');
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const credential = join(credentialDirectory, 'worker.token'); await writeFile(credential, workerToken, { mode: 0o600 });
   await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory }, (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch);
   const profile: WorkerProfile = { name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {} };

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,9 +28,8 @@ const herdr = (workspaces: string[]) => async (_command: string, args: string[])
 
 /** A checkout whose .graphyard/master.json names the Herdr workspace WORKSPACE. */
 async function installed(workspace: string) {
-  const root = await temporaryDirectory('herdr-workspace'), credentials = await temporaryDirectory('herdr-workspace-credentials');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'herdr-workspace' }), credentials = await temporaryDirectory('herdr-workspace-credentials');
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const credentialFile = join(credentials, 'coordinator.token');
   await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
   await mkdir(join(root, '.graphyard'), { recursive: true });

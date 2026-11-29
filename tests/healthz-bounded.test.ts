@@ -2,13 +2,10 @@ import { describe, test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { execFile } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { mkdir } from 'node:fs/promises';
-import { promisify } from 'node:util';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { healthCheckQueryGraceMs, healthCheckWaitMs, healthRoutes, repositoryRootCause } from '../src/server/routes/health.js';
-
-const execFileAsync = promisify(execFile);
 
 // On a fresh process the reconciliation step can hold every pooled connection for minutes; an
 // unbounded SELECT 1 then failed the deploy's health check. The probe is bounded like the resource checks.
@@ -113,7 +110,7 @@ test('unit:healthz-unreadable-repository-root — a GRAPHYARD_REPOSITORY_ROOT th
     try { return fn(); } finally { restore(); }
   };
   const missing = join(scratch, 'reclaimed-worktree'), plain = join(scratch, 'plain'), checkout = join(scratch, 'checkout');
-    await Promise.all([mkdir(plain), execFileAsync('git', ['init', '-q', checkout])]);
+    await Promise.all([mkdir(plain), gitRepo({ root: checkout })]);
     assert.equal(await repositoryRootCause(missing), `repository root ${missing} (GRAPHYARD_REPOSITORY_ROOT) is missing; submitted heads cannot be observed`);
     assert.equal(await repositoryRootCause(plain), `repository root ${plain} (GRAPHYARD_REPOSITORY_ROOT) is not a readable Git work tree; submitted heads cannot be observed`);
     assert.equal(await repositoryRootCause(checkout), null);

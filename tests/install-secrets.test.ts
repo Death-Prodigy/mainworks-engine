@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { assertOutsideRepository, ensureTokens, fingerprint, generateToken, installDirectory, plannedPrincipals, prepareInstallDirectory, principalsVariable, readInstallRecord, tokenFile, workerPrincipals, writeInstallRecord, Vault } from '../src/install/secrets.js';
@@ -99,8 +99,7 @@ test('the vault redacts every generated secret and refuses to emit one', () => {
 
 test('the installation record round-trips without credentials and refuses a directory inside the repository', async () => {
   const home = await scratch();
-  const root = await scratch();
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'secrets' });
   await writeFile(join(root, 'package.json'), '{}');
   assert.throws(() => assertOutsideRepository(resolve(root, '.graphyard/install'), root), /inside the managed repository/);
   assert.throws(() => assertOutsideRepository(resolve(root), root), /inside the managed repository/);

@@ -1,6 +1,6 @@
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,8 +60,7 @@ function effects(item: Work, log: string[]): DispatchEffects {
 }
 
 test('unit:dispatch-no-bot-wait — a head approved by the control-plane reviewer is dispatched to the next step on the same tick with no bot wait, and a dispatch cursor carrying botReviewers still loads', async () => {
-  const root = await temporaryDirectory('no-bot-wait'), secrets = await temporaryDirectory('no-bot-wait-secrets');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'no-bot-wait' }), secrets = await temporaryDirectory('no-bot-wait-secrets');
   const credentialFile = join(secrets, 'coordinator.token');
   await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
   const config = masterConfig(credentialFile);

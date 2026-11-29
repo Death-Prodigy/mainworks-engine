@@ -10,6 +10,7 @@ import { setupRepository } from '../src/repository-setup.js';
 import { setupMaster, loadMasterConfig, reresolveHerdrWorkspace } from '../src/master/config.js';
 import { startMaster } from '../src/master/harness.js';
 import { liveHerdrWorkspace, scopeHerdr, listHerdrAgents } from '../src/master/herdr.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
 
@@ -55,10 +56,9 @@ test('two installations bind, start their masters and recover independently on o
     const roots: string[] = [];
     const workspaces: string[] = [];
     for (const name of ['alpha', 'beta']) {
-      const root = await temporaryDirectory(name), credentials = await temporaryDirectory(`${name}-credentials`);
+      const { root, git } = await gitRepo({ label: name }), credentials = await temporaryDirectory(`${name}-credentials`);
       roots.push(root);
-      execFileSync('git', ['init', '-q', root]);
-      execFileSync('git', ['remote', 'add', 'origin', `https://github.com/acme/${name}.git`], { cwd: root });
+      git('remote', 'add', 'origin', `https://github.com/acme/${name}.git`);
       const release = join(home, name);
       await mkdir(join(release, 'bin'), { recursive: true });
       await copyFile(launcher, join(release, 'bin/graphyard.mjs'));

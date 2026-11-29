@@ -1,6 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { chmod, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -50,16 +50,6 @@ async function captureStdout(fn: () => Promise<unknown>): Promise<string> {
   return lines.join('\n');
 }
 
-function initGitRepo(root: string) {
-  const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], {
-    encoding: 'utf8',
-    env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' },
-  }).trim();
-  git('init', '-q', '-b', 'main');
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  return git;
-}
-
 test('integration:contained-proof-worker-repro — fails a stand-in contained proof run and worker launch, records masked confined commands on the item, and reruns each through repro', async () => {
   const root = await temporaryDirectory('repro-proof-worker-repo');
   const credsDir = await temporaryDirectory('repro-proof-worker-creds');
@@ -107,11 +97,8 @@ const res = spawnSync(process.argv[sep + 1], process.argv.slice(sep + 2), { stdi
 process.exit(res.status ?? 1);
 `, 'utf8');
 
-  const git = initGitRepo(root);
-  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0' }), 'utf8');
-  git('add', '.');
-  git('commit', '-q', '-m', 'base');
-  const baseSha = git('rev-parse', 'HEAD');
+  const { git, head: baseSha } = await gitRepo({ root, files: { 'package.json': JSON.stringify({ name: 'demo', version: '1.0.0' }) } });
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   git('update-ref', 'refs/remotes/origin/main', baseSha);
   await writeFile(join(root, 'feature.txt'), 'change\n', 'utf8');
   git('add', '.');
@@ -120,10 +107,8 @@ process.exit(res.status ?? 1);
   git('checkout', '-q', baseSha);
 
   // Also initialize the assigned worktree directory for the worker launch.
-  const wtGit = initGitRepo(worktreeDir);
-  await writeFile(join(worktreeDir, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0' }), 'utf8');
-  wtGit('add', '.');
-  wtGit('commit', '-q', '-m', 'base');
+  const { git: wtGit } = await gitRepo({ root: worktreeDir, files: { 'package.json': JSON.stringify({ name: 'demo', version: '1.0.0' }) } });
+  wtGit('remote', 'add', 'origin', 'https://github.com/owner/project.git');
 
   const statusFetch = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository, baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(root, { url, token: tokenOf(coordinator), cliPath: fakeCli, credentialDirectory: credsDir, herdrWorkspace: 'w1' }, statusFetch as typeof fetch);

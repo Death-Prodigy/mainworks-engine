@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -56,8 +56,7 @@ test('e2e:flow-numbers-shown — /api/flow and master status read 75% first pass
   const directory = await temporaryDirectory('flow-numbers-shown');
   const config = masterConfigSchema.parse({ version: 1, url, repository: 'owner/game', credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main',
     githubAppId: 1234, masterAgentName: 'master', workers: [], run: { masterHeartbeatMinutes: 240 } });
-  const root = await temporaryDirectory('flow-numbers-shown-root');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'flow-numbers-shown-root' });
   const report = await masterStatusReport(root, config, api, async (command, args) => isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : '') : `${'b'.repeat(40)}\n`);
   assert.deepEqual(Object.keys(report.flow!).sort(), ['24h', '6h', '7d', 'onboarding']);
   assert.equal(report.flow!['24h'].firstPassYield, 0.75);

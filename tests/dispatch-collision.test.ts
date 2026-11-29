@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -43,8 +43,8 @@ function fakeClaims(root: string) {
 }
 
 async function installation() {
-  const root = await temporaryDirectory('dispatch-collision'); const credentials = await temporaryDirectory('dispatch-collision-credentials');
-  execFileSync('git', ['init', '-q', root]); execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'dispatch-collision' }), credentials = await temporaryDirectory('dispatch-collision-credentials');
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const credential = join(credentials, 'worker.token'); await writeFile(credential, workerToken, { mode: 0o600 });
   const coordinator = join(credentials, 'coordinator.token'); await writeFile(coordinator, coordinatorToken, { mode: 0o600 });
   await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory: credentials }, (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch);

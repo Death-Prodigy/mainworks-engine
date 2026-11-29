@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { emptyDaemonState, daemonStatePath, type DaemonState } from '../src/daemon/state.js';
@@ -158,8 +158,7 @@ async function fixture(options: {
 
 async function status(config: MasterConfig, state: DaemonState, work: Work[]) {
   await writeFile(daemonStatePath(config), JSON.stringify(state));
-  const root = await temporaryDirectory('empty-board-status');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'empty-board-status' });
   const run = async (command: string, args: string[]) =>
     isHerdrCommand(command)
       ? herdrSubcommand(args)[1] === 'list'

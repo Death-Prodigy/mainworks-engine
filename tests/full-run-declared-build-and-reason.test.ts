@@ -18,6 +18,7 @@ import type { ChildRun } from '../src/child-runner.js';
 import { runTrialAttempt } from '../src/merge-writer/trial.js';
 import type { TrialE2eCase } from '../src/merge-writer/e2e-trial.js';
 import type { Work } from '../src/model.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { writePnpmWorkspace } from './helpers/pnpm-workspace-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -25,9 +26,6 @@ import { workFixture } from './helpers/work-fixture.js';
 const repoRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const shardScript = join(repoRoot, 'scripts', 'e2e-shard.mjs');
 const tsxLoader = join(repoRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs');
-
-const gitIn = (cwd: string, ...args: string[]) =>
-  execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 const asWork = (item: FaultItem, key: string): Work => workFixture({
   id: `work-${key}`, key, title: item.title, description: item.description, type: item.type, priority: item.priority,
@@ -44,7 +42,7 @@ const freePort = () => new Promise<number>((resolvePort, reject) => {
   });
 });
 
-function createPnpmTurboRepo(dir: string, options: { declareBuild?: boolean; servePort: number }) {
+async function createPnpmTurboRepo(dir: string, options: { declareBuild?: boolean; servePort: number }) {
   const preMerge = [
     ...(options.declareBuild ? [{ check: 'build', command: 'pnpm exec turbo run build --filter=one', source: 'script', reason: 'Build only package one' }] : []),
     { check: 'test', command: 'node -e 0', source: 'script', reason: 'fixture' },
@@ -75,12 +73,10 @@ createServer((_req, res) => { res.writeHead(200); res.end('ok'); }).listen(${por
       steps: [{ kind: 'command', name: 'pass', run: 'exit 0', timeoutSeconds: 10 }],
     }),
   });
-  gitIn(dir, 'init', '-q', '-b', 'main');
-  gitIn(dir, 'config', 'user.email', 'test@example.com');
-  gitIn(dir, 'config', 'user.name', 'Test');
-  gitIn(dir, 'add', '.');
-  gitIn(dir, 'commit', '-q', '-m', 'init pnpm turbo workspace');
-  return gitIn(dir, 'rev-parse', 'HEAD');
+  const { git } = await gitRepo({ root: dir });
+  git('add', '.');
+  git('commit', '-q', '-m', 'init pnpm turbo workspace');
+  return git('rev-parse', 'HEAD');
 }
 
 function writeFakeNpm(binDir: string, logFile: string) {
@@ -140,7 +136,7 @@ test('integration:full-run-declared-build-and-reason — pnpm turbo workspace ru
   // 1. Declared filtered build in graphyard.json runs in both trial (full run) and e2e-shard,
   //    avoiding the stand-in root build that fails silently.
   const declaredRepo = join(root, 'declared-repo');
-  const declaredHead = createPnpmTurboRepo(declaredRepo, { declareBuild: true, servePort: await freePort() });
+  const declaredHead = await createPnpmTurboRepo(declaredRepo, { declareBuild: true, servePort: await freePort() });
 
   const trialBuildCalls: string[][] = [];
   const trialRun: ChildRun = async (command, args, options) => {
@@ -172,7 +168,7 @@ test('integration:full-run-declared-build-and-reason — pnpm turbo workspace ru
   // 2. Failing build keeps a non-empty reason with exit code/signal and last output lines (never empty).
   // 2a. Fallback (no declared build) hits the silent root build -> non-empty reason naming exit 1.
   const fallbackRepo = join(root, 'fallback-repo');
-  const fallbackHead = createPnpmTurboRepo(fallbackRepo, { declareBuild: false, servePort: await freePort() });
+  const fallbackHead = await createPnpmTurboRepo(fallbackRepo, { declareBuild: false, servePort: await freePort() });
   const fallbackTrialBase = await temporaryDirectory('full-run-fallback-trial', root);
   const fallbackTrialVerdict = await runTrialAttempt({
     root: fallbackRepo, base: fallbackTrialBase, mergeSha: fallbackHead, baseTip: fallbackHead,

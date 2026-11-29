@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { configuredGeneratedFiles, parseGeneratedFiles } from '../src/generated-files.js';
 import { generatedFilesAssignment, generatedFilesVariable } from '../src/install/generated-files.js';
 import { applyProposal, scanProposal } from '../src/repository-setup.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 // GY-77 AC-1 / AC-2: the installers derive GRAPHYARD_GENERATED_FILES from the managed
 // repository's generated-file manifest and set it beside GRAPHYARD_PRINCIPALS, and the documented
@@ -36,9 +36,8 @@ const ordersApi = {
 };
 
 async function fixtureRepo(files: Record<string, string> = {}) {
-  const root = await temporaryDirectory('generated-files');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:owner/repo.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'generated-files' });
+  git('remote', 'add', 'origin', 'git@github.com:owner/repo.git');
   for (const [path, content] of Object.entries(files)) {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), content);

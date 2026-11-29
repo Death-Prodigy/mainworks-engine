@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,9 +45,8 @@ function usage(byToken: Record<string, { five: number; seven: number }>): Enviro
 }
 
 async function repository(name: string) {
-  const root = await temporaryDirectory(`install-credentials-${name.replace('/', '-')}`);
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', `https://github.com/${name}.git`]);
+  const { root, git } = await gitRepo({ label: `install-credentials-${name.replace('/', '-')}` });
+  git('remote', 'add', 'origin', `https://github.com/${name}.git`);
   return root;
 }
 

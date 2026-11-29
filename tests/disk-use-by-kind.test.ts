@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,8 +20,7 @@ const GB = 1_000_000_000;
 const unreachable = async () => { throw new TypeError('fetch failed'); };
 
 async function makeInstall(label: string) {
-  const root = await temporaryDirectory(`${label}-root`);
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+  const { root } = await gitRepo({ label: `${label}-root` });
   const credentials = await temporaryDirectory(`${label}-credentials`);
   const credentialFile = join(credentials, 'coordinator.token');
   writeFileSync(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });

@@ -1,6 +1,6 @@
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,8 +35,7 @@ function requested(key: string): Work {
 }
 
 test('e2e:launch-probe-backoff — a reviewer profile failing its launch probe twice is skipped for the next profile on the next cycle, and master status names it with its cause', async () => {
-  const root = await temporaryDirectory('launch-probe-backoff'), credentials = await temporaryDirectory('launch-probe-backoff-credentials');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'launch-probe-backoff' }), credentials = await temporaryDirectory('launch-probe-backoff-credentials');
   const credentialFile = join(credentials, 'coordinator.token'); await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
   const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', hostId: 'huck-host', masterAgentName: 'graphyard-master-project',
     run: { reviewerProfile: 'codex-reviewer' },

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -70,8 +70,7 @@ test('unit:host-accepts-shards-by-free-cores — with idle hosts of 24 and 32 co
 });
 
 test('unit:host-accepts-shards-by-free-cores — master status shows each host\'s shards beside its busy cores, and one attention line once this machine is overloaded while a host sits half free for 5 minutes', { timeout: 60_000 }, async () => {
-  const root = await temporaryDirectory('shards-by-free-cores-status'), directory = await heavyDirectory('shards-by-free-cores-status-data');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'shards-by-free-cores-status' }), directory = await heavyDirectory('shards-by-free-cores-status-data');
   mkdirSync(join(root, '.graphyard'));
   const credentialFile = join(root, 'token');
   writeFileSync(credentialFile, 'fixture-token', { mode: 0o600 });

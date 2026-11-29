@@ -1,10 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { applyProposal, managedInstructions, scanProposal } from '../src/repository-setup.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-2240: the managed AGENTS.md block once embedded the install's control-plane URL, so every
 // deploy's refresh step (`init --scan` then `init --scan --apply` with the install URL) rewrote the
@@ -18,9 +17,8 @@ test('unit:agents-block-refresh-is-url-independent — the managed AGENTS.md blo
   assert.doesNotMatch(block, /https?:\/\//, 'the block repository setup renders carries no URL');
   assert.match(block, /ignored\n`\.graphyard\/connection\.json` names the control plane/, 'the block points at the ignored connection file for machine-specific settings');
 
-  const root = await temporaryDirectory('agents-block-no-url');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:owner/repo.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'agents-block-no-url' });
+  git('remote', 'add', 'origin', 'git@github.com:owner/repo.git');
   await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'fixture', scripts: { test: 'node --version', typecheck: 'node --version' } }));
   await writeFile(join(root, 'AGENTS.md'), block);
 

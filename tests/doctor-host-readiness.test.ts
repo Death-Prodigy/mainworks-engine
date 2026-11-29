@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { git, gitRepo } from './helpers/git-repo.js';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -11,15 +11,14 @@ import { remoteFetchProbe } from '../src/master/worktrees.js';
 // GY-3351: doctor checks, on a temporary home, every registry account's runtime executable and PATH
 // entries on this host, the Herdr plugin and one git ls-remote of origin — one line with the fix each.
 const executable = async (file: string, body = '#!/bin/sh\n') => { await writeFile(file, body); await chmod(file, 0o755); };
-const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore' });
 
 async function host(pluginEnabled: boolean, remote: string) {
   const home = await temporaryDirectory('doctor-host-readiness');
   const bin = join(home, 'bin'), empty = join(home, 'empty'), root = join(home, 'checkout');
-  await mkdir(bin); await mkdir(empty); await mkdir(root);
+  await mkdir(bin); await mkdir(empty);
   await executable(join(bin, 'claude'));
   await executable(join(bin, 'herdr'), `#!/bin/sh\necho '{"plugins":[${pluginEnabled ? '{"plugin_id":"graphyard","enabled":true}' : ''}]}'\n`);
-  git(root, 'init', '-q'); git(root, 'remote', 'add', 'origin', remote);
+  (await gitRepo({ root })).git('remote', 'add', 'origin', remote);
   return { home, bin, empty, root };
 }
 

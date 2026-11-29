@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,10 +16,9 @@ import { patchEnv } from './helpers/env.js';
 // GY-3242: after `master registry account remove a`, `master environments --apply` takes a out of
 // every launch profile, deletes a profile left with no account and reports both changes.
 test('e2e:environments-drop-removed-account — environments --apply drops a removed registry account from every profile', async t => {
-  const root = await temporaryDirectory('drop-account'), credentials = await temporaryDirectory('drop-account-credentials'), environments = await temporaryDirectory('drop-account-envs');
+  const { root, git } = await gitRepo({ label: 'drop-account' }), credentials = await temporaryDirectory('drop-account-credentials'), environments = await temporaryDirectory('drop-account-envs');
   patchEnv({ GRAPHYARD_AGENT_ENVIRONMENTS: environments }, t);
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), credentialDirectory: credentials, herdrWorkspace: 'workspace-mainworks' }, status as typeof fetch);
   await saveReviewerProfile(root, { name: 'review-pair', agentName: 'review-pair', kind: 'claude', accounts: ['a', 'b'] });

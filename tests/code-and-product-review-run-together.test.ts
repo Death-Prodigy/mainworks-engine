@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
@@ -83,10 +83,9 @@ function featureItem(key: string, files = ['src/store/pools.ts', 'src/web/board.
 
 
 async function masterFixture(label: string) {
-  const host = await temporaryDirectory(`${label}-host`);
+  const { root: host, git } = await gitRepo({ label: `${label}-host` });
   const credentialDirectory = await temporaryDirectory(`${label}-creds`);
-  execFileSync('git', ['init', '-q', host]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: host });
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository, baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(host, { url, token: tokenOf(coordinator), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'w1' }, status as typeof fetch);
   await saveReviewerProfile(host, { name: 'reviewer-1', agentName: 'review-claude-1', kind: 'claude', concurrency: 4 });

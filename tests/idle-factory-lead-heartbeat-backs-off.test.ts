@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { emptyDaemonState, daemonStateSchema, daemonStatePath } from '../src/daemon/state.js';
@@ -78,8 +78,7 @@ async function createFixture(initialWork: Work[]) {
       launch: async () => { assert.fail('master is already visible'); },
     },
   };
-  const root = await temporaryDirectory('idle-heartbeat-status');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'idle-heartbeat-status' });
 
   return {
     config,

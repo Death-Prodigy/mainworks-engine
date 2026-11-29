@@ -5,6 +5,7 @@ import { mkdir, readlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { spawnHeadless, startHeadlessSession } from '../src/headless-session.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 for (const sandbox of [false, true]) test(`e2e:headless-pinned-binary — reviews execute the runtime pin${sandbox ? ' inside the sandbox' : ''}, never the host shim`, async () => {
@@ -14,8 +15,8 @@ for (const sandbox of [false, true]) test(`e2e:headless-pinned-binary — review
   const base = await temporaryDirectory('headless-pinned-binary', parent);
   const root = join(base, 'coordinator'), directory = join(base, 'session');
   const pinned = join(base, 'pinned'), shims = join(base, 'shims');
-  for (const path of [root, directory, pinned, shims]) await mkdir(path);
-  execFileSync('git', ['init', '-q', root]);
+  for (const path of [directory, pinned, shims]) await mkdir(path);
+  await gitRepo({ root });
   const hostNamespace = await readlink('/proc/self/ns/mnt');
   for (const command of ['cursor-agent', 'pi']) {
     await writeFile(join(pinned, command), `#!/bin/sh\nprintf '{"binary":"${command}","namespace":"%s"}\\n' "$(readlink /proc/self/ns/mnt)"\n`, { mode: 0o755 });

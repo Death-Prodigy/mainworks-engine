@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { emptyDaemonState, daemonStatePath, type DaemonState } from '../src/daemon/state.js';
@@ -11,7 +11,6 @@ import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import type { WorkerProfile } from '../src/master/profiles.js';
 import { coordinatorToken, pipelineWorld } from './helpers/pipeline-world.js';
 import { apiOk } from './helpers/api.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3778: on a running test install with no open items and free builder slots, master status shows
 // the empty-board alarm and the loop wakes the Lead.
@@ -73,8 +72,7 @@ test('e2e:empty-board-wakes-lead — running test install with no open items and
     );
 
     await writeFile(daemonStatePath(config), JSON.stringify(state));
-    const root = await temporaryDirectory('empty-board-e2e-status');
-    execFileSync('git', ['init', '-q', root]);
+    const { root } = await gitRepo({ label: 'empty-board-e2e-status' });
     const report = await masterStatusReport(
       root,
       config,

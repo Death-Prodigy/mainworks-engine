@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,8 +26,7 @@ test('integration:isolated-trial-runtime-config — nested durable scratch exclu
   await writeFile(join(runtimeHome, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'fixture-only', refreshToken: 'fixture-refresh', expiresAt: Date.now() + 3_600_000 } }), { mode: 0o600 });
   const root = await temporaryDirectory('repository', trial);
   const credentials = await temporaryDirectory('credentials', trial);
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   await withEnv({ HOME: home }, async () => {
     await setupMaster(root, { url: 'https://graphyard.example', token: 'fixture-token-'.padEnd(40, 'x'), cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), credentialDirectory: credentials, herdrWorkspace: 'fixture' },
       (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch);

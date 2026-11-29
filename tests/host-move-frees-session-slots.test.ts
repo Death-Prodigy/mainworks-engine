@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
@@ -118,8 +118,7 @@ test(`${proof} — one loop cycle on host 'new' ends the master and worker sessi
 
   // master status, read a few cycles later: the master slot its own current session holds is no stop.
   await writeFile(daemonStatePath(config), JSON.stringify(state));
-  const root = await temporaryDirectory('host-move-status');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'host-move-status' });
   const later = new Date(Date.now() + 10 * 60_000).toISOString();
   const statusApi = async (path: string) => path === 'work-snapshot' ? { ...await coordinationSnapshot(), now: later } : api(token(coordinator.id), path);
   const run = async (command: string, args: string[]) => isHerdrCommand(command)

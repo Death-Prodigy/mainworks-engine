@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -91,8 +92,7 @@ function effects(config: MasterConfig, herdr: { agents: HerdrAgent[] }, reading:
 /** `mainworks master status` over this fixture's snapshot and daemon state, as the CLI reads it. */
 async function status(config: MasterConfig, state: DaemonState) {
   await writeFile(daemonStatePath(config), JSON.stringify(state));
-  const root = await temporaryDirectory('heat-never-holds-status');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'heat-never-holds-status' });
   const run = async (command: string, args: string[]) =>
     isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : 'Coordinating work.') : `${'b'.repeat(40)}\n`;
   return masterStatusReport(root, config, coordinationSnapshot as () => Promise<any>, run);

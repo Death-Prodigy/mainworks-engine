@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -47,8 +47,7 @@ test('e2e:heat-limit-laptop — with a fixture hwmon reporting package 95C and c
   await mergeWriterStep({ state, effects, now, snapshot, performed: [] } as unknown as Cycle);
 
   await writeFile(daemonStatePath(config), JSON.stringify(state));
-  const root = await temporaryDirectory('heat-limit-laptop-root');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'heat-limit-laptop-root' });
   const run = async (command: string, args: string[]) => isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : '') : `${'b'.repeat(40)}\n`;
   const report = await masterStatusReport(root, config, async path => { if (path === 'work-snapshot') return snapshot; throw Object.assign(new Error('absent'), { status: 404 }); }, run);
   assert.equal(report.cpuPressure?.celsius, 96, 'the reading is the hottest package or core sensor, not the cooler one master status once showed');

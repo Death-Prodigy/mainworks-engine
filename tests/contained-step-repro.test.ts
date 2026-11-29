@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { gitRepo } from './helpers/git-repo.js';
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -70,15 +70,15 @@ exit 1
   await chmod(fakeBrowser, 0o755);
 
   // Initialize a git repo with a base commit and a candidate head that changes package-lock.json and declares e2e.serve.
-  const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' } }).trim();
-  git('init', '-q', '-b', 'main');
+  const { git, head: baseSha } = await gitRepo({
+    root,
+    files: {
+      'package.json': JSON.stringify({ name: 'demo', version: '1.0.0', scripts: { build: 'true' } }),
+      'package-lock.json': JSON.stringify({ name: 'demo', lockfileVersion: 3, packages: {} }),
+      'graphyard.json': JSON.stringify({ e2e: { serve: { command: 'node -e "setTimeout(()=>{},1000)"', url: 'http://127.0.0.1:49999/healthz', readySeconds: 2 } } }),
+    },
+  });
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0', scripts: { build: 'true' } }), 'utf8');
-  await writeFile(join(root, 'package-lock.json'), JSON.stringify({ name: 'demo', lockfileVersion: 3, packages: {} }), 'utf8');
-  await writeFile(join(root, 'graphyard.json'), JSON.stringify({ e2e: { serve: { command: 'node -e "setTimeout(()=>{},1000)"', url: 'http://127.0.0.1:49999/healthz', readySeconds: 2 } } }), 'utf8');
-  git('add', '.');
-  git('commit', '-q', '-m', 'base');
-  const baseSha = git('rev-parse', 'HEAD');
   git('update-ref', 'refs/remotes/origin/main', baseSha);
 
   // Head commit changes package-lock.json so shareDependencies skips and triggers containedInstall (bwrap ... npm ci).
@@ -286,8 +286,7 @@ test('integration:contained-step-repro — enforces coordinator/admin auth, reje
   assert.ok(!json.includes('pass123'), 'Password in URL must be masked');
 
   // Verify master status surfaces an attention line with the repro command for the review failure.
-  execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main']);
-  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/owner/project.git']);
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const statusFetch = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository, baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(root, { url, token: tokenOf(coordinator), cliPath: '/bin/true', credentialDirectory: credsDir, herdrWorkspace: 'w1' }, statusFetch as typeof fetch);
   const config = await loadMasterConfig(root);
