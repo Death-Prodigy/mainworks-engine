@@ -89,8 +89,13 @@ export function upgradePlan(inputs: UpgradeInputs): UpgradePlan {
     { id: 'health', title: `Check that /healthz answers healthy at ${target.version}`, command: `GET ${inputs.url ?? 'GRAPHYARD_URL'}/healthz` },
   ];
   const migrates = target.schema !== null && databaseSchema !== null && target.schema > databaseSchema;
-  return { from: inputs.current, to: target, databaseSchema, steps, rollback: rollbackCommand(inputs.current, cliRoot), cliChanges: inputs.cliChanges,
-    rollforward: migrates ? `the server migrates the database from generation ${databaseSchema} to ${target.schema} when it redeploys, and ${inputs.current.version} refuses it after that: fix the failing step and rerun mainworks upgrade --to ${target.version}, or restore ${inputs.backupFile} with mainworks db restore into an empty database migrated by ${inputs.current.version} before rolling back` : null };
+  const currentSchema = databaseSchema !== null ? revisionSchema(cliRoot, inputs.current.revision) : null;
+  const behind = currentSchema !== null && databaseSchema !== null && databaseSchema < currentSchema;
+  const databaseRelease = behind ? releaseAtSchema(cliRoot, inputs.current.revision, databaseSchema) : null;
+  const previous = behind && databaseRelease ? databaseRelease : inputs.current;
+  const restoreRelease = behind ? (databaseRelease?.version ?? `a release at schema generation ${databaseSchema}`) : inputs.current.version;
+  return { from: inputs.current, to: target, databaseSchema, steps, rollback: rollbackCommand(previous, cliRoot), cliChanges: inputs.cliChanges,
+    rollforward: migrates ? `the server migrates the database from generation ${databaseSchema} to ${target.schema} when it redeploys, and ${restoreRelease} refuses it after that: fix the failing step and rerun mainworks upgrade --to ${target.version}, or restore ${inputs.backupFile} with mainworks db restore into an empty database migrated by ${restoreRelease} before rolling back` : null };
 }
 
 export interface UpgradeEffects {
@@ -147,6 +152,21 @@ export function schemaAt(source: string): number | null {
 function revisionSchema(cliRoot: string, revision: string): number | null {
   for (const file of ['src/store/schema-lineage.ts', 'src/release.ts']) {
     try { return schemaAt(git(cliRoot, 'show', `${revision}:${file}`)); } catch { /* the older layout may not have this file */ }
+  }
+  return null;
+}
+
+/** The latest release in `cliRoot` before `fromRevision` at schema generation `generation`, or null when history does not reach it. */
+function releaseAtSchema(cliRoot: string, fromRevision: string, generation: number): Release | null {
+  let commits: string[];
+  try { commits = git(cliRoot, 'log', '--format=%H', fromRevision, '--', 'src/store/schema-lineage.ts', 'src/release.ts').split('\n').filter(Boolean); }
+  catch { return null; }
+  for (const commit of commits) {
+    let parent: string;
+    try { parent = git(cliRoot, 'rev-parse', '--verify', '--quiet', `${commit}^`); } catch { continue; }
+    if (revisionSchema(cliRoot, parent) !== generation) continue;
+    const { version, revision } = releaseOfCommit(cliRoot, parent);
+    return { version, revision, released: datedVersionPattern.test(version) };
   }
   return null;
 }
@@ -219,14 +239,14 @@ export function liveEffects(inputs: UpgradeInputs, recordFile: string, fetchHeal
       if (step.id === 'backup') {
         const databaseUrl = inputs.databaseUrl === undefined ? process.env.DATABASE_URL : inputs.databaseUrl;
         if (!databaseUrl) throw new Error('Set DATABASE_URL to the Mainworks database so the upgrade can back it up before the server migrates it');
-        // The CLI checkout's own code, not yet moved: the release that matches the database.
+        // Back up with this CLI's code, which backs up any generation at or below its own and records it.
         await mkdir(resolve(inputs.backupFile, '..'), { recursive: true });
-        const launcher = join(inputs.cliRoot, 'bin', 'graphyard.mjs');
-        const argv = existsSync(launcher) && existsSync(join(inputs.cliRoot, 'dist', 'cli.mjs'))
+        const launcher = join(installationRoot, 'bin', 'graphyard.mjs');
+        const argv = existsSync(launcher) && existsSync(join(installationRoot, 'dist', 'cli.mjs'))
           ? [launcher, 'db', 'backup', inputs.backupFile]
-          : ['--import', createRequire(join(inputs.cliRoot, 'package.json')).resolve('tsx'), join(inputs.cliRoot, 'src', 'cli.ts'), 'db', 'backup', inputs.backupFile];
+          : ['--import', createRequire(join(installationRoot, 'package.json')).resolve('tsx'), join(installationRoot, 'src', 'cli.ts'), 'db', 'backup', inputs.backupFile];
         const run = await new Promise<{ status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>(done =>
-          execFile(process.execPath, argv, { cwd: inputs.cliRoot, encoding: 'utf8', maxBuffer: 64_000_000, env: { ...process.env, DATABASE_URL: databaseUrl } },
+          execFile(process.execPath, argv, { cwd: installationRoot, encoding: 'utf8', maxBuffer: 64_000_000, env: { ...process.env, DATABASE_URL: databaseUrl } },
             (error, stdout, stderr) => done({ status: error ? (typeof error.code === 'number' ? error.code : 1) : 0, signal: (error as NodeJS.ErrnoException & { signal?: NodeJS.Signals } | null)?.signal ?? null, stdout: String(stdout), stderr: String(stderr) })));
         if (run.status !== 0) throw new Error((run.stderr || run.stdout).trim().split('\n').at(-1) || `the backup exited ${run.status ?? run.signal}`);
       } else if (step.id === 'health') {
