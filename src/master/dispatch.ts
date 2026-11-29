@@ -34,7 +34,7 @@ import { runTranscript } from '../model/sessions.js';
 import { detectHeadlessExhaustion } from './runtime-prompt.js';
 import { detectLoggedOut } from './logged-out.js';
 import { cycleBaseTip, dependencyDirectories, failureText, preservedWorkNote, shareDependencies, type SharedDependencies } from './worktrees.js';
-import { humanOnlyDecisions, installWorkerHarness, prepareSessionHarness, sandboxFailureRule, sessionSlotsGrant, submissionPolicyRule } from './harness.js';
+import { installWorkerHarness, prepareSessionHarness, sandboxFailureRule, sessionSlotsGrant, submissionPolicyRule } from './harness.js';
 import { withVerificationPath } from './verification-slots.js';
 import { holdRepeatedLimitAccount, repeatedLimitAccount } from './launch-account.js';
 import { dispatchedFile, DispatchReservedError } from './dispatch-reservation.js';
@@ -561,7 +561,7 @@ export function workerPrompt(
   const memoryDigest = projectMemoryDigest(memory, 'worker', { baseSha: baseSha ?? undefined });
   const standards = reviewStandards(work), criteria = criteriaListing(work.criteria, work.scenarioRequirements);
   return `Implement ${work.key}: ${work.title}. ${workerLeadSection(work)}Done when every criterion below holds on a commit on your assigned branch, submitted with node ${config.cliPath} complete ${work.key} ${epoch} --head as your last action; on lease loss, stop (node ${config.cliPath} guide complete). `
-    + `Run node ${config.cliPath} status ${work.key} before editing, node ${config.cliPath} ask ${work.key} QUESTION to investigate, and never weaken criteria. Write the bound proof first and see it fail without the change. `
+    + `Run node ${config.cliPath} status ${work.key} before editing, node ${config.cliPath} ask ${work.key} QUESTION to investigate, and never weaken criteria. Write the bound proof first and see it fail without the change. Trace every caller, sibling path, consumer and fallback of what you change; test the real entrypoint. `
     + attemptBoundSection(config.run, work, epoch)
     + installed
     + (memoryDigest || '')
@@ -581,7 +581,7 @@ export function workerPrompt(
     + (work.messages?.some(message => !message.acknowledged) ? `Unread messages from the master (your next sync ${work.key} acknowledges them): ${work.messages.filter(message => !message.acknowledged).map(message => `[${message.at} ${message.by}] ${message.text}`).join(' ')} ` : '')
     // GY-1726: a follow-up whose reading cannot exist yet waits for it rather than escalating.
     + (work.criteria?.some(criterion => criterion.proofs.some(servingReleaseProof)) ? `If the observation this item owes cannot exist yet (its window has not elapsed on the serving release), do not record a blocker: defer it with node ${config.cliPath} defer ${work.key} ${epoch} NOT-BEFORE REASON (NOT-BEFORE is the ISO instant the reading can first exist, at most 30 days away), which ends your lease and holds dispatch until then, then stop. ` : '')
-    + `Park a human-only decision (${humanOnlyDecisions.join('; ')}) with node ${config.cliPath} park ${work.key} ${epoch} and stop; guide park names the fields. `
+    + `Park a human-only decision with node ${config.cliPath} park ${work.key} ${epoch} and stop (see guide park). `
     // GY-3166: the criteria the reviewers judge; review self prints the rest of their standards.
     + (work.criteria?.length ? `Criteria: ${criteria.listed}. ${criteria.proofs ? `Proof bindings: ${criteria.proofs}. ${featureCaseRule}` : ''}` : '')
     // GY-3489: the one pre-submit list; GY-1987: review self judges the diff by the reviewer's standard, so a blocking finding costs a push, not a review round.
@@ -599,7 +599,7 @@ function attemptBoundSection(run: MasterConfig['run'] | undefined, work: Partial
   const claimedAt = (work.lastAssignment?.epoch === epoch ? work.lastAssignment.claimedAt : null) ?? work.pipeline?.attempts?.find(attempt => attempt.epoch === epoch)?.claimedAt ?? null;
   if (!claimedAt || !Number.isFinite(Date.parse(claimedAt))) return '';
   const claimed = Date.parse(claimedAt);
-  return `Your session ends at ${new Date(claimed + attemptBoundMs(run)).toISOString()} and extends while your worktree commits or changes files; nothing runs past ${new Date(claimed + attemptCeilingMs(run)).toISOString()}; commit forward often, and a successor receives your diff. `;
+  return `Your session ends at ${new Date(claimed + attemptBoundMs(run)).toISOString()} (extends on worktree edits/commits; nothing runs past ${new Date(claimed + attemptCeilingMs(run)).toISOString()}); commit forward often, and a successor receives your diff. `;
 }
 
 /** What the previous attempt left for this one: the work an exhausted session had not committed, and a human's answer. */
