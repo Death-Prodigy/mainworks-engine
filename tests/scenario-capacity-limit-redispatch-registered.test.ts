@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
 import { useTestStore } from './helpers/test-store.js';
 import type { Store } from '../src/store.js';
 import type { Principal, Work } from '../src/model.js';
@@ -144,65 +143,65 @@ test('unit:scenario-capacity-limit-redispatch-registered — revision 1 ships in
   assert.deepEqual(revised, { id, revision: 2, change: 'revised' });
 });
 
+let emptyStore: Store;
+useTestStore('scenario-capacity-limit-redispatch-registered', {}, ctx => { emptyStore = ctx.store; });
 test('unit:scenario-capacity-limit-redispatch-registered — recordCaseRun materializes a shipped revision when the table is still empty', async () => {
   const id = capacityLimitRedispatchScenario;
 
-  const store = await withDatabase('scenario-capacity-limit-redispatch-registered');
-  try {
-    await store.init();
-    assert.equal((await store.pool.query('SELECT 1 FROM scenarios WHERE id=$1', [id])).rowCount, 0);
-    const run = await recordCaseRun(store, operator, id, {
-      revision: 1,
-      runId: `capacity-redispatch-empty-${randomUUID()}`,
-      baseUrl: 'http://127.0.0.1:9',
-      sha: null,
-      environment: 'any',
-      durationMs: 1,
-      outcome: 'pass',
-      executed: 1,
-      failingStep: null,
-    });
-    assert.equal(run.scenarioRevision, 1);
-    assert.equal((await store.pool.query('SELECT revision FROM scenarios WHERE id=$1', [id])).rows[0].revision, 1,
-      'recordCaseRun materializes revision 1 before looking it up');
-    assert.equal((await store.pool.query(
-      "SELECT count(*)::int AS n FROM events WHERE kind='scenario.defined' AND payload->'scenario'->>'id'=$1",
-      [id],
-    )).rows[0].n, 1, 'materializing appends scenario.defined');
-  } finally { await store.close(); } });
+  const store = emptyStore;
+  assert.equal((await store.pool.query('SELECT 1 FROM scenarios WHERE id=$1', [id])).rowCount, 0);
+  const run = await recordCaseRun(store, operator, id, {
+    revision: 1,
+    runId: `capacity-redispatch-empty-${randomUUID()}`,
+    baseUrl: 'http://127.0.0.1:9',
+    sha: null,
+    environment: 'any',
+    durationMs: 1,
+    outcome: 'pass',
+    executed: 1,
+    failingStep: null,
+  });
+  assert.equal(run.scenarioRevision, 1);
+  assert.equal((await store.pool.query('SELECT revision FROM scenarios WHERE id=$1', [id])).rows[0].revision, 1,
+    'recordCaseRun materializes revision 1 before looking it up');
+  assert.equal((await store.pool.query(
+    "SELECT count(*)::int AS n FROM events WHERE kind='scenario.defined' AND payload->'scenario'->>'id'=$1",
+    [id],
+  )).rows[0].n, 1, 'materializing appends scenario.defined');
+});
 
+let listingStore: Store;
+useTestStore('scenario-capacity-limit-redispatch-registered', {}, ctx => { listingStore = ctx.store; });
 test('unit:scenario-capacity-limit-redispatch-registered — listing materializes through one transaction: a failed scenario.defined rolls the revision back', async () => {
   const id = capacityLimitRedispatchScenario;
   // Offset 16: free in the reserved 200-port window (177 collides with event-ledger-delta).
 
-  const store = await withDatabase('scenario-capacity-limit-redispatch-registered');
-  try {
-    await store.init();
-    assert.equal((await store.pool.query('SELECT 1 FROM scenarios WHERE id=$1', [id])).rowCount, 0);
-    await assert.rejects(
-      store.transaction(async db => {
-        const original = db.query.bind(db);
-        db.query = ((sql: string | { text: string }, params?: unknown[]) => {
-          const text = typeof sql === 'string' ? sql : sql.text;
-          if (text.startsWith('INSERT INTO events(')) return Promise.reject(new Error('forced scenario.defined failure'));
-          return original(sql as string, params);
-        }) as typeof db.query;
-        await ensureShippedScenarios(db);
-      }),
-      /forced scenario\.defined failure/,
-    );
-    assert.equal((await store.pool.query('SELECT 1 FROM scenarios WHERE id=$1', [id])).rowCount, 0,
-      'a failed event write must not leave a durable scenario row');
-    assert.equal((await store.pool.query(
-      "SELECT count(*)::int AS n FROM events WHERE kind='scenario.defined' AND payload->'scenario'->>'id'=$1",
-      [id],
-    )).rows[0].n, 0, 'the failed append leaves no scenario.defined either');
-    // A later listing retries the same path and lands both writes together.
-    const listed = await scenarios(store);
-    assert.ok(listed.some(entry => entry.id === id && entry.revision === 1));
-    assert.equal((await store.pool.query('SELECT revision FROM scenarios WHERE id=$1', [id])).rows[0].revision, 1);
-    assert.equal((await store.pool.query(
-      "SELECT count(*)::int AS n FROM events WHERE kind='scenario.defined' AND payload->'scenario'->>'id'=$1",
-      [id],
-    )).rows[0].n, 1);
-  } finally { await store.close(); } });
+  const store = listingStore;
+  assert.equal((await store.pool.query('SELECT 1 FROM scenarios WHERE id=$1', [id])).rowCount, 0);
+  await assert.rejects(
+    store.transaction(async db => {
+      const original = db.query.bind(db);
+      db.query = ((sql: string | { text: string }, params?: unknown[]) => {
+        const text = typeof sql === 'string' ? sql : sql.text;
+        if (text.startsWith('INSERT INTO events(')) return Promise.reject(new Error('forced scenario.defined failure'));
+        return original(sql as string, params);
+      }) as typeof db.query;
+      await ensureShippedScenarios(db);
+    }),
+    /forced scenario\.defined failure/,
+  );
+  assert.equal((await store.pool.query('SELECT 1 FROM scenarios WHERE id=$1', [id])).rowCount, 0,
+    'a failed event write must not leave a durable scenario row');
+  assert.equal((await store.pool.query(
+    "SELECT count(*)::int AS n FROM events WHERE kind='scenario.defined' AND payload->'scenario'->>'id'=$1",
+    [id],
+  )).rows[0].n, 0, 'the failed append leaves no scenario.defined either');
+  // A later listing retries the same path and lands both writes together.
+  const listed = await scenarios(store);
+  assert.ok(listed.some(entry => entry.id === id && entry.revision === 1));
+  assert.equal((await store.pool.query('SELECT revision FROM scenarios WHERE id=$1', [id])).rows[0].revision, 1);
+  assert.equal((await store.pool.query(
+    "SELECT count(*)::int AS n FROM events WHERE kind='scenario.defined' AND payload->'scenario'->>'id'=$1",
+    [id],
+  )).rows[0].n, 1);
+});

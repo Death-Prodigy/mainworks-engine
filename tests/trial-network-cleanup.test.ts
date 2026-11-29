@@ -16,14 +16,12 @@ import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { apiOk } from './helpers/api.js';
 
@@ -159,6 +157,9 @@ test('e2e:trial-network-cleanup — the leftovers sweep removes a preview-trial 
 const operator: Principal = { id: 'operator', role: 'admin' };
 const worker: Principal = { id: 'worker', role: 'worker' };
 const coordinator: Principal = { id: 'coordinator', role: 'coordinator' };
+const token = 'fixture-coordinator-' + 'x'.repeat(32);
+let store: Store, engine: Engine, url = '';
+useTestStore('trial-network-cleanup', { repository: 'owner/proofs', credentials: [{ ...coordinator, token }] }, ctx => { ({ store, engine, url } = ctx); });
 
 test('e2e:trial-network-cleanup — a trial whose network Docker refuses for spent address pools records a trial-host fault naming the preview networks; the head stays queued, not reworked', { timeout: 300_000 }, async () => {
   const docker = await stubDocker();
@@ -171,44 +172,37 @@ test('e2e:trial-network-cleanup — a trial whose network Docker refuses for spe
   const head = git(root, 'rev-parse', 'HEAD');
   git(root, 'checkout', '-q', '--detach', base);
   const trials: Parameters<MergePorts['record']>[1][] = [];
-  let store: Store | undefined, close: (() => Promise<void>) | undefined;
-  try {
-    store = await withDatabase('trial-network-cleanup'); await store.init();
-    const engine = new Engine(store, 120, 'owner/proofs');
-    engine.gitRunner = gitRunnerFor(root); engine.baseBranch = 'main';
-    const token = 'fixture-coordinator-' + 'x'.repeat(32);
-    const { url, close: stop } = await listen(server(engine, [{ ...coordinator, token }])); close = stop;
-    let work = await lifecycle(engine, operator, { type: 'chore', title: 'query', criteria: [{ id: 'AC-1', text: 'Queries', proofs: ['unit:queries', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'fixture', path: root, branch: 'graphyard/gy-1-1' }, submit: { head } });
-    const ports: MergePorts = {
-      baseBranch: 'main', now: Date.now,
-      fetch: async () => base,
-      merge: async headSha => {
-        const merged = await trialMerge(async args => git(root, ...args), { head: headSha, baseTip: base });
-        assert.ok('mergeSha' in merged);
-        return { mergeSha: merged.mergeSha, files: ['query.mjs'] };
-      },
-      trial: async mergeSha => runTrial({ root, base: await temporaryDirectory('trial-network-pool-root', tmpdir()), mergeSha, baseTip: base, changedFiles: ['query.mjs'], key: 'GY-19',
-        timeoutMs: 60_000, environment: { PATH: docker.path }, run: checkRun('pass'), services: stubbed(docker) }) as never,
-      push: async () => { throw new Error('a trial-host fault never pushes'); },
-      holds: async () => false,
-      record: async (item, event) => {
-        if (event.kind === 'trial') trials.push(event);
-        await apiOk(url, token, `work/${item.id}/merge-record`, { body: event });
-      },
-    };
-    const failed = await mergeOne(ports, work).then(() => null, (error: unknown) => error);
-    assert.ok(failed instanceof TrialNetworkPoolError, `a trial-host fault, not a red verdict: ${String(failed)}`);
-    assert.equal(trialNetworkPoolFault(failed), '30', 'the fault names the preview networks on the host');
-    assert.equal(trialNetworkPoolFault(new Error(failed.message)), '30', 'the count survives the detached run\'s process boundary as its message');
-    const recorded = trials.at(-1) as { outcome?: string; reason?: string } | undefined;
-    assert.equal(recorded?.outcome, 'host-failure', 'the trial records no verdict on the head');
-    assert.match(recorded?.reason ?? '', /^Trial-host fault: Docker could not create the trial's network \(all predefined address pools have been fully subnetted\)/);
-    const current: Work = (await store.workDocument(work.id))!;
-    assert.equal(current.reworkRequested, false, 'no new head is asked for');
-    assert.equal(trialRefusalHeld(current.candidate, current.mergeLedger), null, 'the head is not refused as a failed trial');
-    assert.notEqual(current.mergeLedger?.state, 'refused');
-    assert.equal(current.blocker, null, 'nothing parks the item');
-  } finally { await close?.(); if (store) await store.close(); }
+  engine.gitRunner = gitRunnerFor(root); engine.baseBranch = 'main';
+  let work = await lifecycle(engine, operator, { type: 'chore', title: 'query', criteria: [{ id: 'AC-1', text: 'Queries', proofs: ['unit:queries', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'fixture', path: root, branch: 'graphyard/gy-1-1' }, submit: { head } });
+  const ports: MergePorts = {
+    baseBranch: 'main', now: Date.now,
+    fetch: async () => base,
+    merge: async headSha => {
+      const merged = await trialMerge(async args => git(root, ...args), { head: headSha, baseTip: base });
+      assert.ok('mergeSha' in merged);
+      return { mergeSha: merged.mergeSha, files: ['query.mjs'] };
+    },
+    trial: async mergeSha => runTrial({ root, base: await temporaryDirectory('trial-network-pool-root', tmpdir()), mergeSha, baseTip: base, changedFiles: ['query.mjs'], key: 'GY-19',
+      timeoutMs: 60_000, environment: { PATH: docker.path }, run: checkRun('pass'), services: stubbed(docker) }) as never,
+    push: async () => { throw new Error('a trial-host fault never pushes'); },
+    holds: async () => false,
+    record: async (item, event) => {
+      if (event.kind === 'trial') trials.push(event);
+      await apiOk(url, token, `work/${item.id}/merge-record`, { body: event });
+    },
+  };
+  const failed = await mergeOne(ports, work).then(() => null, (error: unknown) => error);
+  assert.ok(failed instanceof TrialNetworkPoolError, `a trial-host fault, not a red verdict: ${String(failed)}`);
+  assert.equal(trialNetworkPoolFault(failed), '30', 'the fault names the preview networks on the host');
+  assert.equal(trialNetworkPoolFault(new Error(failed.message)), '30', 'the count survives the detached run\'s process boundary as its message');
+  const recorded = trials.at(-1) as { outcome?: string; reason?: string } | undefined;
+  assert.equal(recorded?.outcome, 'host-failure', 'the trial records no verdict on the head');
+  assert.match(recorded?.reason ?? '', /^Trial-host fault: Docker could not create the trial's network \(all predefined address pools have been fully subnetted\)/);
+  const current: Work = (await store.workDocument(work.id))!;
+  assert.equal(current.reworkRequested, false, 'no new head is asked for');
+  assert.equal(trialRefusalHeld(current.candidate, current.mergeLedger), null, 'the head is not refused as a failed trial');
+  assert.notEqual(current.mergeLedger?.state, 'refused');
+  assert.equal(current.blocker, null, 'nothing parks the item');
 
   const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
     repository: 'owner/hwd-backend', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-hwd', workers: [] });

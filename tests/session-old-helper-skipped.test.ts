@@ -16,8 +16,8 @@ import type { MasterConfig } from '../src/master/profiles.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
 import { supervise } from '../src/session-watch.js';
 
 // GY-4062: the incident of 2026-11-27 21:42Z. GY-4051 epochs 4 and 5 were placed on a test machine
@@ -137,11 +137,11 @@ for (const [exit, ended] of [[0, 'exits 0'], [255, 'is dropped by its host']] as
     if (exit === 255) assert.match(printed, /The session on gy-compute@silent-exit ended: the host dropped, so the attempt ends and the item returns to the queue/);
   });
 
+let engine: Engine;
+useTestStore('session-old-helper', {}, ctx => { engine = ctx.engine; });
+
 test(`${proof} — the supervisor keeps the claimed epoch and records no failed attempt while the fallback agent runs`, { timeout: 30_000 }, async () => {
-  const store = await withDatabase('session-old-helper');
-  await store.init();
   const { directory, root, file, bin } = await silentHost();
-  const engine = new Engine(store, 120, 'owner/project');
   const operator = { id: 'operator', role: 'admin', sessionKind: 'human' } as const;
   const worker = { id: 'builder', role: 'worker', sessionKind: 'ai' } as const;
   let supervising: Promise<number> | undefined;
@@ -174,7 +174,7 @@ process.exitCode = await runRemoteSession({ ...${JSON.stringify(input)}, run: ${
     for (let tries = 0; tries < 200 && !existsSync(started) && !ended; tries++) await new Promise(resolve => setTimeout(resolve, 25));
     assert.equal(existsSync(started), true, 'the fallback agent starts before the supervisor ends its attempt');
     assert.equal(await readFile(started, 'utf8'), String(epoch));
-    const current = (await store.list()).find(entry => entry.id === work)!;
+    const current = (await engine.store.list()).find(entry => entry.id === work)!;
     assert.equal(current.lease?.epoch, epoch);
     assert.equal(current.pipeline!.attempts.length, 1, 'no new attempt was claimed');
     assert.equal(current.pipeline!.attempts.filter(attempt => attempt.endedAt).length, 0, 'no attempt failed');
@@ -183,7 +183,6 @@ process.exitCode = await runRemoteSession({ ...${JSON.stringify(input)}, run: ${
     restorePath();
     if (item?.lease) await engine.execute(worker, 'release', item.id, { epoch: item.lease.epoch }, randomUUID()).catch(() => {});
     await supervising;
-    await store.close();
   }
 });
 

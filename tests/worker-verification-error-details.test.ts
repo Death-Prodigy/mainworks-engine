@@ -4,9 +4,9 @@ import { mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import { createContext } from '../src/cli/context.js';
 import { completeCommand } from '../src/cli/complete.js';
 import { verifyCommand } from '../src/cli/verify.js';
@@ -17,10 +17,15 @@ import type { WorkerVerificationResult } from '../src/cli/worker-verification.js
 import type { WorkerVerificationInput } from '../src/merge-writer/worker-verification.js';
 import type { Principal, Work } from '../src/model.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { listen } from './helpers/http-server.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { api } from './helpers/api.js';
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
+
+const operator: Principal = { id: 'operator', role: 'admin' };
+const worker = { id: 'worker', role: 'worker' as const, token: 'worker-' + 'w'.repeat(32) };
+const coordinator = { id: 'host', role: 'coordinator' as const, token: 'host-' + 'h'.repeat(32) };
+let store: Store, engine: Engine, url = '';
+useTestStore('worker-verification-error-details', { leaseSeconds: 600, principals: [operator, worker, coordinator], credentials: [worker, coordinator] }, ctx => { ({ store, engine, url } = ctx); });
 
 // GY-3506: a failing confined verification step must preserve its exit status/signal and masked
 // stdout/stderr before normal cleanup deletes its temporary allocation, and expose those details
@@ -85,20 +90,9 @@ test('e2e:worker-verification-error-details — forced runner failure surfaces e
   await writeFile(join(worktree, 'src', 'feature.ts'), 'export const fixed = true;\n'); git(worktree, 'add', 'src/feature.ts'); git(worktree, 'commit', '-q', '-m', 'change\n\nAC-1 — met: diagnostics wired');
   const head = git(worktree, 'rev-parse', 'HEAD');
 
-  const store = await withDatabase('worker-verification-error-details');
-  await store.init(); t.after(() => store.close());
-  const engine = new Engine(store, 600, 'owner/project');
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
-  const operator: Principal = { id: 'operator', role: 'admin' };
-  const worker = { id: 'worker', role: 'worker' as const, token: 'worker-' + 'w'.repeat(32) };
-  const coordinator = { id: 'host', role: 'coordinator' as const, token: 'host-' + 'h'.repeat(32) };
-  engine.principals = [operator, worker, coordinator];
   const proof = 'integration:worker-verification-error-details';
   let work = await lifecycle(engine, operator, { type: 'bug', title: 'Verification diagnostics', criteria: [{ id: 'AC-1', text: 'Diagnostics', proofs: [proof, 'e2e:worker-verification-error-details'] }] }, { claim: worker, workspace: { host: 'test', path: worktree, branch: 'graphyard/gy-1-1' } });
-
-  const { url: serverUrl, close } = await listen(server(engine, [worker, coordinator]));
-  t.after(close);
-  const url = serverUrl;
   const mutate = async (path: string, body: unknown) => (await api(url, coordinator.token, path, { body })).body;
 
   let mode: 'crash' | 'proof-fail' | 'proof-pass' = 'crash';

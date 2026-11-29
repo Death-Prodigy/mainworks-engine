@@ -13,6 +13,8 @@ import { runWorkerCheck } from '../src/merge-writer/worker-check.js';
 import { workerVerificationPump } from '../src/daemon/worker-verification.js';
 import { listen } from './helpers/http-server.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
 
 // GY-3283: a confined worker runs its item's declared preMerge check, with the check's Compose
 // services, on its own head through `mainworks check NAME`; the host loop runs it as the trial does.
@@ -21,11 +23,13 @@ import { lifecycle } from './helpers/work-lifecycle.js';
 // (nested bubblewrap cannot start inside the trial); the worker runs under the session mount boundary
 // where bubblewrap can start, and checks it reaches no Docker socket either way.
 const cli = new URL('../bin/graphyard.mjs', import.meta.url).pathname;
+const worker = { id: 'worker', role: 'worker' as const }, operator = { id: 'operator', role: 'admin' as const, sessionKind: 'human' as const };
+const credentials = [{ ...worker, token: 'worker-test-token' }, { id: 'other-worker', role: 'worker' as const, token: 'other-test-token' }, { id: 'host', role: 'coordinator' as const, token: 'host-test-token' }];
+let engine: Engine, url = '';
+useTestStore('worker-runs-declared-check', { leaseSeconds: 600, principals: [operator, ...credentials], credentials }, ctx => { ({ engine, url } = ctx); engine.gitRunner = null; });
 
 test('e2e:worker-runs-declared-check — a leased worker gets its declared check\'s output and pass/fail from the host, a worker without the lease is refused, and the worker reaches no Docker socket', { timeout: 300_000 }, async t => {
-  const [{ withDatabase }, { Engine }, { server }, { readOnlyMountWrapper }] = await Promise.all([
-    import('./helpers/postgres.js'), import('../src/engine.js'), import('../src/server.js'), import('../src/master/confinement.js'),
-  ]);
+  const { readOnlyMountWrapper } = await import('../src/master/confinement.js');
   const { port } = await listen(createServer(socket => socket.once('data', query => socket.end(/no_such_table/.test(String(query)) ? 'ERROR: relation "no_such_table" does not exist\n' : '[{"answer":1}]\n'))), t);
   const execPath = process.execPath, hostPath = process.env.PATH!;
   t.after(() => { process.execPath = execPath; });
@@ -46,12 +50,6 @@ const lookup = dns.lookup;
 dns.lookup = (host, options, callback) => lookup(host === 'db' ? '127.0.0.1' : host, options, callback);
 `);
 
-  const store = await withDatabase('worker-runs-declared-check');
-  await store.init(); t.after(() => store.close());
-  const engine = new Engine(store, 600, 'owner/project'); engine.gitRunner = null;
-  const worker = { id: 'worker', role: 'worker' as const }, operator = { id: 'operator', role: 'admin' as const, sessionKind: 'human' as const };
-  const credentials = [{ ...worker, token: 'worker-test-token' }, { id: 'other-worker', role: 'worker' as const, token: 'other-test-token' }, { id: 'host', role: 'coordinator' as const, token: 'host-test-token' }];
-  engine.principals = [operator, ...credentials];
   let work = await lifecycle(engine, operator, { type: 'feature', title: 'Declared check', criteria: [{ id: 'AC-1', text: 'Queries db', proofs: ['e2e:fixture'] }] }, { claim: worker });
 
   // The coordinator checkout, and the worker's assigned worktree on graphyard/<key>-<epoch>.
@@ -76,9 +74,6 @@ socket.write(${JSON.stringify(sql)});
   git(repository, 'add', '-A'); git(repository, 'commit', '-qm', 'a check with a postgres service');
   work = await engine.execute(worker, 'workspace', work.id, { epoch: 1, host: 'test', path: repository, branch }, randomUUID());
 
-  const { url: serverUrl, close } = await listen(server(engine, credentials));
-  t.after(close);
-  const url = serverUrl;
   const mutate = async (path: string, data: unknown) => {
     const response = await fetch(`${url}/api/${path}`, { method: 'POST', headers: { Authorization: 'Bearer host-test-token', 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
     const result = await response.json();

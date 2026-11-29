@@ -10,14 +10,12 @@ import { runTrial, trialMerge, readOnlyPath, trialAttempts, trialTemporaryVariab
 import { mergeOne, type MergePorts } from '../src/merge-writer/executor.js';
 import { awaitsMerge, readOnlyTrialBlocker } from '../src/model/merge-queue.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { apiOk } from './helpers/api.js';
 
@@ -167,6 +165,9 @@ test('integration:turbo-writable-cache — a read-only failure writing past the 
 const operator: Principal = { id: 'operator', role: 'admin' };
 const worker: Principal = { id: 'worker', role: 'worker' };
 const coordinator: Principal = { id: 'coordinator', role: 'coordinator' };
+const token = 'fixture-coordinator-' + 'x'.repeat(32);
+let store: Store, engine: Engine, url = '';
+useTestStore('turbo-writable-cache', { repository: 'owner/proofs', credentials: [{ ...coordinator, token }] }, ctx => { ({ store, engine, url } = ctx); });
 
 test('integration:turbo-writable-cache — a build step failing with \'Read-only file system\' records one blocker naming the path and does not send the item back for a new head', { timeout: 600_000 }, async () => {
   // Turbo's own report wraps the path across lines; the blocker names it whole.
@@ -174,43 +175,37 @@ test('integration:turbo-writable-cache — a build step failing with \'Read-only
   const root = await temporaryDirectory('turbo-read-only', tmpdir());
   // The failing step names a path in its own checkout, as turbo naming `<checkout>/.turbo/cache` does.
   const { base, head } = await repository(root, { 'apps/one/build.mjs': `console.error("Error: EROFS: read-only file system, mkdir '" + process.cwd() + "/.turbo/cache'");\nprocess.exit(1);\n` });
-  let store: Store | undefined, close: (() => Promise<void>) | undefined;
-  try {
-    store = await withDatabase('turbo-writable-cache'); await store.init();
-    const engine = new Engine(store, 120, 'owner/proofs');
-    engine.gitRunner = gitRunnerFor(root); engine.baseBranch = 'main';
-    const token = 'fixture-coordinator-' + 'x'.repeat(32);
-    const { url, close: stop } = await listen(server(engine, [{ ...coordinator, token }])); close = stop;
-    let work = await lifecycle(engine, operator, { type: 'chore', title: 'turbo app', criteria: [{ id: 'AC-1', text: 'Builds', proofs: ['unit:builds', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'fixture', path: root, branch: 'graphyard/gy-1-1' }, submit: { head } });
-    let trials = 0;
-    const ports: MergePorts = {
-      baseBranch: 'main', now: Date.now,
-      fetch: async () => base,
-      merge: async headSha => {
-        const merged = await trialMerge(async args => git(root, ...args), { head: headSha, baseTip: base });
-        assert.ok('mergeSha' in merged);
-        return { mergeSha: merged.mergeSha, files: git(root, 'diff', '--name-only', base, head).split('\n').filter(Boolean) };
-      },
-      trial: async () => { trials++; return trialOf(root, base, head, 1) as never; },
-      push: async () => { throw new Error('a read-only build never pushes'); },
-      holds: async () => false,
-      record: async (item, event) => {
-        await apiOk(url, token, `work/${item.id}/merge-record`, { body: event });
-      },
-    };
-    const failed = await mergeOne(ports, work).then(() => null, (error: unknown) => error);
-    assert.ok(failed instanceof TrialReadOnlyError, String(failed));
-    assert.ok(failed.path.endsWith('/.turbo/cache'), failed.path);
-    assert.equal(trials, 1);
-    let current: Work = (await store.workDocument(work.id))!;
-    assert.ok(current.blocker?.startsWith(readOnlyTrialBlocker), String(current.blocker));
-    assert.ok(current.blocker!.includes('/.turbo/cache'), current.blocker!);
-    assert.equal(current.reworkRequested, false, 'no new head is asked for');
-    assert.equal(awaitsMerge(current, { [current.key]: current.mergeLedger! }, Date.now()), false, 'the queue holds the head while the blocker stands');
-    // A repeated record keeps the one blocker.
-    const blocker = current.blocker;
-    await ports.record(current, { kind: 'trial', head, baseTip: base, mergeSha: current.mergeLedger!.mergeSha!, outcome: 'host-failure', phase: 'build', reason: failed.message.slice(0, 900), phases: { install: 0, build: 0, selection: 0, tests: 0 }, attempts: trialAttempts(failed), durationMs: 0 });
-    current = (await store.workDocument(work.id))!;
-    assert.equal(current.blocker, blocker);
-    assert.equal(current.reworkRequested, false);
-  } finally { await close?.(); if (store) await store.close(); } });
+  engine.gitRunner = gitRunnerFor(root); engine.baseBranch = 'main';
+  let work = await lifecycle(engine, operator, { type: 'chore', title: 'turbo app', criteria: [{ id: 'AC-1', text: 'Builds', proofs: ['unit:builds', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'fixture', path: root, branch: 'graphyard/gy-1-1' }, submit: { head } });
+  let trials = 0;
+  const ports: MergePorts = {
+    baseBranch: 'main', now: Date.now,
+    fetch: async () => base,
+    merge: async headSha => {
+      const merged = await trialMerge(async args => git(root, ...args), { head: headSha, baseTip: base });
+      assert.ok('mergeSha' in merged);
+      return { mergeSha: merged.mergeSha, files: git(root, 'diff', '--name-only', base, head).split('\n').filter(Boolean) };
+    },
+    trial: async () => { trials++; return trialOf(root, base, head, 1) as never; },
+    push: async () => { throw new Error('a read-only build never pushes'); },
+    holds: async () => false,
+    record: async (item, event) => {
+      await apiOk(url, token, `work/${item.id}/merge-record`, { body: event });
+    },
+  };
+  const failed = await mergeOne(ports, work).then(() => null, (error: unknown) => error);
+  assert.ok(failed instanceof TrialReadOnlyError, String(failed));
+  assert.ok(failed.path.endsWith('/.turbo/cache'), failed.path);
+  assert.equal(trials, 1);
+  let current: Work = (await store.workDocument(work.id))!;
+  assert.ok(current.blocker?.startsWith(readOnlyTrialBlocker), String(current.blocker));
+  assert.ok(current.blocker!.includes('/.turbo/cache'), current.blocker!);
+  assert.equal(current.reworkRequested, false, 'no new head is asked for');
+  assert.equal(awaitsMerge(current, { [current.key]: current.mergeLedger! }, Date.now()), false, 'the queue holds the head while the blocker stands');
+  // A repeated record keeps the one blocker.
+  const blocker = current.blocker;
+  await ports.record(current, { kind: 'trial', head, baseTip: base, mergeSha: current.mergeLedger!.mergeSha!, outcome: 'host-failure', phase: 'build', reason: failed.message.slice(0, 900), phases: { install: 0, build: 0, selection: 0, tests: 0 }, attempts: trialAttempts(failed), durationMs: 0 });
+  current = (await store.workDocument(work.id))!;
+  assert.equal(current.blocker, blocker);
+  assert.equal(current.reworkRequested, false);
+});

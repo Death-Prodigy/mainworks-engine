@@ -7,15 +7,14 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Duplex } from 'node:stream';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
 import { loopPanesRegistry } from '../src/model/loop-presence.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { bridgeTerminals } from '../src/master/terminal-bridge.js';
 import type { SessionReader, TerminalStream, terminalStream } from '../src/master/terminal-session.js';
 import type { Principal } from '../src/model.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { ensureDashboardBuilt, runTests } from './helpers/run-tests.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
@@ -91,6 +90,9 @@ function inProcessHerdrStream(stateFile: string, getLogFile: () => string): type
   };
 }
 
+let engine: Engine;
+useTestStore('master_ux', {}, ctx => { engine = ctx.engine; engine.gitRunner = null; });
+
 /**
  * GY-3856: start one shared Postgres database + Engine and `count` isolated HTTP/bridge slots
  * in-process so 8 Playwright workers do not each fork `tsx` and migrate their own database.
@@ -100,10 +102,6 @@ async function startSharedMasterUxServers(count: number) {
   const operator: Principal = { id: 'operator', role: 'admin', sessionKind: 'human' };
   const worker: Principal = { id: 'agent-a', role: 'worker', runtime: 'claude' };
   const coordinator: Principal = { id: 'executor-a', role: 'coordinator' };
-  const store: Store = await withDatabase('master_ux');
-  await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  engine.gitRunner = null;
   loopPanesRegistry(engine).observe({ configHome: null, session: null, host: 'host-1', running: true, master: 'w1:master' });
   let item = await lifecycle(engine, operator, { type: 'chore', title: 'Watch a worker', criteria: [{ id: 'AC-1', text: 'Proven', proofs: ['e2e:fixture'] }] }, { claim: worker });
   await engine.execute(coordinator, 'session', item.id, { id: 'worker-1', kind: 'implementation', runtime: 'claude', host: 'host-1', workspace: 'w1', agentName: 'work-claude',
@@ -171,7 +169,6 @@ async function startSharedMasterUxServers(count: number) {
         slot.dropTerminals();
         await slot.close();
       }
-      await store.close();
     },
   };
 }

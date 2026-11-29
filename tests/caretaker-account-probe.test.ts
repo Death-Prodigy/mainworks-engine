@@ -1,4 +1,4 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -6,11 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import type { Store } from '../src/store.js';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { runCaretaker } from '../src/master/caretaker.js';
 import { caretakerPrompt } from '../src/master/caretaker-prompt.js';
@@ -20,7 +17,6 @@ import { parseProbeFailure } from '../src/model/account-quota.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { emptyRegistry, proposedRuntimes } from '../src/model/registry.js';
 import type { Principal } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 const exec = promisify(execFile);
@@ -35,20 +31,15 @@ const heldCheck = (home: string) => recordHostAccountCheck(home, {
   quota: { loggedIn: true, state: 'exhausted', usage: [], resetsAt: new Date(Date.now() + 86_400_000).toISOString(), reason: 'held', since: new Date().toISOString() },
 });
 
-const stores: Store[] = [];
-const servers: (() => Promise<void>)[] = [];
-after(async () => { for (const stop of servers) await stop(); for (const store of stores) await store.close(); });
+const operator: Principal = { id: 'care-operator', role: 'admin', sessionKind: 'human' };
+const coordinator: Principal = { id: 'care-loop', role: 'coordinator', sessionKind: 'ai' };
+const credentials = [operator, coordinator].map(principal => ({ ...principal, token: `care-${principal.id}-${'x'.repeat(32)}` }));
+const token = (actor: Principal) => credentials.find(entry => entry.id === actor.id)!.token;
+const urls: Record<string, string> = {};
+for (const label of ['caretaker-probe-int', 'caretaker-probe-e2e']) useTestStore(label, { leaseSeconds: 7200, repository: 'owner/caretaker', credentials }, ctx => { urls[label] = ctx.url; });
 
 async function startFixtureControlPlane(label: string) {
-  const operator: Principal = { id: 'care-operator', role: 'admin', sessionKind: 'human' };
-  const coordinator: Principal = { id: 'care-loop', role: 'coordinator', sessionKind: 'ai' };
-  const credentials = [operator, coordinator].map(principal => ({ ...principal, token: `care-${principal.id}-${'x'.repeat(32)}` }));
-  const token = (actor: Principal) => credentials.find(entry => entry.id === actor.id)!.token;
-  const store = await withDatabase(label);
-  stores.push(store);
-  await store.init();
-  const { url, close } = await listen(server(new Engine(store, 7200, 'owner/caretaker'), credentials));
-  servers.push(close);
+  const url = urls[label]!;
   const ok = (bearer: string, path: string, body?: unknown) => apiOk(url, bearer, path, { body });
   const credDir = await temporaryDirectory(`${label}-creds`);
   const credentialFile = join(credDir, 'coordinator.token');

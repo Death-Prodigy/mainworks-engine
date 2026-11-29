@@ -10,20 +10,22 @@ import { accountSchema, modelSchema, runtimeSchema, roleSchema, selectionRequest
 import { registryCommand } from '../src/cli/master-registry.js';
 import { masterConfigSchema, forwardTolerant } from '../src/master/profiles.js';
 import { loadStoredMasterConfig, saveMasterSettings } from '../src/master/config.js';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 
 const retired = ['approver', 'escalation-handler', 'diagnostician', 'doctor', 'acceptance', 'planner'];
 const base = { version: 1, url: 'https://graphyard.example', credentialFile: '/outside/token', cliPath: resolve('bin/graphyard.mjs'), repository: 'owner/project', baseBranch: 'main', hostId: 'fixture', masterAgentName: 'master' };
-const admin = { id: 'fixture-admin', role: 'admin' as const };
+const admin = { id: 'fixture-admin', role: 'admin' as const }, worker = { id: 'ordinary-worker', role: 'worker' as const };
+let store: Engine['store'], engine: Engine;
+useTestStore('retired-roles', {}, ctx => { store = ctx.store; });
+useTestStore('retired-escalation', {}, ctx => { engine = ctx.engine; });
 
-test('e2e:retired-roles-dropped — legacy registry migrates once on a successful CLI mutation, with audit and live reservations retained', async t => {
-  const store = await withDatabase('retired-roles'); await store.init(); t.after(() => store.close());
+test('e2e:retired-roles-dropped — legacy registry migrates once on a successful CLI mutation, with audit and live reservations retained', async () => {
   const api = new AgentRegistry(store), now = new Date().toISOString();
   const legacy = { ...emptyRegistry(), runtimes: [runtimeSchema.parse({ name: 'claude', launch: { kind: 'claude' } })], models: [modelSchema.parse({ name: 'default' })],
     accounts: [{ ...accountSchema.parse({ name: 'legacy', runtime: 'claude', model: 'default', credential: { host: 'fixture' }, maxSessions: 1 }), quota: { ...unobservedQuota, loggedIn: true } }], roles: ['worker', 'reviewer', 'producer', 'master', ...retired].map(name => ({ name, accounts: ['legacy'], concurrency: 1 })),
@@ -93,11 +95,9 @@ test('e2e:retired-roles-dropped — every retired setting accepts arbitrary lega
   }
 });
 
-test('e2e:retired-roles-dropped — an ordinary worker blocker reaches the registered master once with its typed next action', async t => {
+test('e2e:retired-roles-dropped — an ordinary worker blocker reaches the registered master once with its typed next action', async () => {
   setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
-  const store = await withDatabase('retired-escalation'); await store.init(); t.after(() => store.close());
-  const engine = new Engine(store, 120, 'owner/project'), worker = { id: 'ordinary-worker', role: 'worker' as const };
-  let item = await lifecycle(engine, admin, { title: 'Fixture implementation', type: 'chore', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['e2e:retired-roles-dropped'] }] }, { claim: worker });
+    let item = await lifecycle(engine, admin, { title: 'Fixture implementation', type: 'chore', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['e2e:retired-roles-dropped'] }] }, { claim: worker });
   const reason = 'Fixture dependency is unavailable';
   item = await engine.execute(worker, 'blocked', item.id, { epoch: item.epoch, reason }, randomUUID());
   const config = masterConfigSchema.parse(base), state = emptyDaemonState(config), prompts: string[] = [];
@@ -110,5 +110,5 @@ test('e2e:retired-roles-dropped — an ordinary worker blocker reaches the regis
   for (const text of [item.key, reason, `master unblock ${item.key} REASON`]) assert.ok(prompts[0].includes(text), text);
   await runCycle(config, state, effects);
   assert.equal(prompts.length, 1, 'unchanged next cycle does not wake again');
-  assert.deepEqual((await readRegistry(store.pool)).sessions, [], 'no retired selection or launch');
+  assert.deepEqual((await readRegistry(engine.store.pool)).sessions, [], 'no retired selection or launch');
 });
