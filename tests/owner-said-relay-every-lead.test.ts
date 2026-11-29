@@ -95,14 +95,15 @@ test('integration:owner-said-relay-every-lead — every Lead identity relays wit
   assert.equal(saved.humanRequests[0].answer.outcome, 'declined');
 
   // 3. operator-agent and ai admin Lead identities also work with --owner-said=WORDS.
+  const ownerSaidEq = (words: string) => `--owner-said=${words}`;
   const third = await parkWork('Operator-agent relays with equals form');
-  await runCli(leadOperatorAgent, 'answer', third.work.key, '--owner-said=Ship it now', 'Approved by owner');
+  await runCli(leadOperatorAgent, 'answer', third.work.key, ownerSaidEq('Ship it now'), 'Approved by owner');
   saved = await read(`work/${third.work.id}`);
   assert.equal(saved.humanRequests[0].answer.by, leadOperatorAgent.id);
   assert.equal(saved.humanRequests[0].answer.ownerSaid, 'Ship it now');
 
   const fourth = await parkWork('AI admin relays with equals form');
-  await runCli(leadAiAdmin, 'answer', fourth.work.key, '--owner-said=Prioritize this first', 'Owner prioritized');
+  await runCli(leadAiAdmin, 'answer', fourth.work.key, ownerSaidEq('Prioritize this first'), 'Owner prioritized');
   saved = await read(`work/${fourth.work.id}`);
   assert.equal(saved.humanRequests[0].answer.by, leadAiAdmin.id);
   assert.equal(saved.humanRequests[0].answer.ownerSaid, 'Prioritize this first');
