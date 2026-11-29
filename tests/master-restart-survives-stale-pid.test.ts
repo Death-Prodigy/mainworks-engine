@@ -100,7 +100,7 @@ async function releaseTree(base: string, sha: string) {
   await mkdir(join(tree, 'bin'), { recursive: true });
   await mkdir(join(tree, '.graphyard'), { recursive: true });
   await writeFile(join(tree, 'bin', 'graphyard.mjs'), '#!/usr/bin/env node\n');
-  await writeFile(join(tree, '.graphyard', 'cli-commit'), `${sha}\n`);
+  await writeFile(join(tree, '.graphyard', 'cli-ready'), `${sha}\n`);
   return { root: tree, launcher: join(tree, 'bin', 'graphyard.mjs') };
 }
 
