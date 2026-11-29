@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ContainedStepInput } from '../model/contained-step.js';
 
 /**
  * The headless runner (GY-169). The approver and the proof producer only need a structured
@@ -61,6 +62,8 @@ export interface Run<T> {
   readonly id: string;
   /** The run's directory on disk, when it has one: its output, its exit and its registry entry. */
   readonly directory?: string;
+  /** GY-4158: the unwrapped confined launch command and environment, recorded when the run fails. */
+  readonly containedStep?: Omit<ContainedStepInput, 'step' | 'error'>;
   /** Every event so far, oldest first. */
   readonly events: readonly RunEvent[];
   /** Streams every event: the ones already seen, then each as it arrives. Returns the unsubscribe. */

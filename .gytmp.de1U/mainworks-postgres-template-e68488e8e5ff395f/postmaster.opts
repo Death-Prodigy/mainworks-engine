@@ -1,1 +1,0 @@
-/home/node/deps/node_modules/@embedded-postgres/linux-x64/native/bin/postgres "-D" "/home/vish/code/graphyard/.graphyard/worktrees/GY-4201-1/.gytmp.de1U/mainworks-postgres-template-e68488e8e5ff395f.37940-b65df6de" "-p" "15438" "-c" "listen_addresses=127.0.0.1" "-c" "unix_socket_directories="

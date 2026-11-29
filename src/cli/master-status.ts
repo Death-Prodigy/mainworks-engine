@@ -250,9 +250,9 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     return [{ subject: item.key, text: `${item.key}'s product review could not run on ${review.sha.slice(0, 12)}: ${(review.findings.split('\n')[0] ?? '').slice(0, 300)}; another eligible reviewer is tried, and the item never returns to its worker for this`,
       next: repro ? `Reproduce with: ${repro}` : 'Fix what the review names (its GRAPHYARD_URL, the Mainworks CLI, or a browser tool on the reviewer\'s PATH), or route product review to a runtime that has them' }];
   });
-  // GY-4120: a failed contained product review that has no could-not-run line surfaces one with its repro command.
+  // GY-4120, GY-4158: a failed contained step (review, proof or worker) without a could-not-run review line surfaces one with its repro command.
   const containedFailureAttention = open.flatMap(item => activeContainedFailures(item).flatMap(entry => {
-    if (entry.step !== 'review' || couldNotRunReviewKeys.has(item.key)) return [];
+    if (entry.step === 'review' && couldNotRunReviewKeys.has(item.key)) return [];
     const head = entry.sha ?? item.candidate?.sha ?? null;
     return [{
       subject: item.key,
