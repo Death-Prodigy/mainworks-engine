@@ -1,11 +1,9 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import type { Store } from '../src/store.js';
 import type { Work } from '../src/model.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -15,7 +13,6 @@ import { itemLedger, masterStatusReport } from '../src/cli/master-status.js';
 import { eventHistorySql, parseEventHistoryQuery } from '../src/events-history.js';
 import { explainAnalyzeBuffers } from './helpers/query-plan.js';
 import { appendSave, eventStageSql } from '../src/store/snapshot-delta.js';
-import { listen } from './helpers/http-server.js';
 import { api, apiOk } from './helpers/api.js';
 
 // GY-3766: the events history's stage mode resolved every delta row's whole document just to read its stage. A delta
@@ -25,16 +22,15 @@ const coordinatorToken = `coordinator-${'c'.repeat(32)}`;
 const stages = ['ready', 'build', 'review', 'test', 'acceptance', 'merge'];
 const ITEMS = 50, ROWS = 800, KB = 180, EVERY = 100;
 const start = Date.parse('2026-11-20T00:00:00Z');
-let store: Store, close: (() => Promise<void>) | undefined, url: string, templateId: string;
+let store: Store, url: string, templateId: string;
 const items: { id: string; key: string; rows: number; legacy: boolean }[] = [];
 const stageAt = (r: number) => stages[Math.floor((r - 1) / EVERY) % stages.length];
 const minuteAt = (r: number) => new Date(start + r * 60_000).toISOString();
 const read = (path: string) => apiOk(url, adminToken, path, { headers: { 'X-Mainworks-Command': 'master status' }, signal: AbortSignal.timeout(120_000) });
 
-before(async () => {
-  store = await withDatabase('event-stage-stored'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ id: 'operator', role: 'admin', sessionKind: 'human', token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }])));
+useTestStore('event-stage-stored', { credentials: [{ id: 'operator', role: 'admin', sessionKind: 'human', token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   templateId = (await api(url, adminToken, 'work', { body: { title: 'Template', why: 'Its document seeds the ledger.', simplest: 'Read it.', type: 'feature', criteria: [{ id: 'AC-1', text: 'It works', proofs: ['e2e:fixture'] }] } })).body.id;
   await store.pool.query('ALTER TABLE events SET UNLOGGED');
   // Each item: 800 rows on a 180 KB document, a full snapshot opening each run of EVERY rows with the next stage and
@@ -61,7 +57,6 @@ before(async () => {
   await store.pool.query('ANALYZE events');
 });
 
-after(async () => { await close?.(); await store?.close(); });
 
 test('integration:event-stage-stored — a delta row written by appendSave carries the stage, and the stage read of 50 items with 800-row delta chains on 180 KB documents answers in under 1 s with unchanged stages', { timeout: 600_000 }, async () => {
   // appendSave writes the item's stage beside its delta.

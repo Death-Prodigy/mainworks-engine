@@ -1,14 +1,13 @@
 import './helpers/temp-dirs.js';
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
-import { listen } from './helpers/http-server.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
@@ -20,7 +19,6 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import type { Principal, Work } from '../src/model.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { completionBody } from '../src/cli/complete.js';
 import { defaultChildRun } from '../src/child-runner.js';
@@ -319,7 +317,7 @@ const worker: Principal = { id: 'implementer', role: 'worker' };
 const credentials = [admin, coordinator, worker].map(principal => ({ ...principal, token: `${principal.id}-token-${'x'.repeat(32)}` }));
 const token = (principal: Principal) => credentials.find(credential => credential.id === principal.id)!.token;
 
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, engine: Engine, url: string;
 let fixtureRoot: string, origin: string, checkout: string, worktreeBase: string, realBaseTip: string;
 const realHeads: Record<number, string> = {};
 
@@ -331,7 +329,8 @@ async function commitFile(cwd: string, path: string, text: string, message: stri
   return git(cwd, 'rev-parse', 'HEAD');
 }
 
-before(async () => {
+useTestStore('lost-reply-integration', { repository, credentials }, async ctx => {
+  ({ store, engine, url } = ctx);
   fixtureRoot = await realpath(await temporaryDirectory('lost-reply-integration'));
   origin = join(fixtureRoot, 'origin.git');
   checkout = join(fixtureRoot, 'checkout');
@@ -350,19 +349,11 @@ before(async () => {
     git(checkout, 'worktree', 'add', '-q', '-b', `graphyard/gy-${n}-1`, worktree, realBaseTip);
     realHeads[n] = await commitFile(worktree, file, `export const value = ${n};\n`, `change ${n}`);
   }
-  store = await withDatabase('lost-reply-integration');
-  await store.init();
-  engine = new Engine(store, 120, repository);
   engine.gitRunner = gitRunnerFor(checkout);
   engine.baseBranch = 'main';
-  ({ url, close } = await listen(server(engine, credentials)));
 });
 
-after(async () => {
-  await close?.();
-  if (store) await store.close();
-  if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true });
-});
+after(async () => { if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true }); });
 
 async function apiRequest(credential: string, path: string, body?: unknown, key: string = randomUUID(), method = 'POST') {
   const response = await fetch(`${url}/api/${path}`, {

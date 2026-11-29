@@ -20,6 +20,7 @@ import { server } from '../src/server.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { workerRunsDirectory } from '../src/headless-session.js';
 import { processIdentity, runFiles } from '../src/runner/pi.js';
+import { supervise } from '../src/session-watch.js';
 import { installInFlight } from '../src/cli/upgrade.js';
 import { controlPlaneRecordPath, controlPlaneSummary, deployOnce, deployRecordPath, readControlPlaneRecord, writeControlPlaneRecord } from '../src/deploy-watch.js';
 import { loopStateContext } from '../src/loop-state.js';
@@ -207,4 +208,107 @@ test('e2e:builder-survives-update — restarts the control plane mid-item and as
     if (http) await close();
     await store.close();
   }
+});
+
+// GY-4177: reproduce both halves of the control-plane restart race deterministically via supervise's
+// clock seam — (1) a renewal tick landing inside the safety margin while the plane is unreachable,
+// and (2) a retry waking at deadline - margin whose unreachable rejection takes > 1 ms.
+test('unit:builder-survives-update-pinned — watch enters the unreachable retry window instead of killing the builder when renewal lands inside or at the safety margin', async () => {
+  const leaseMs = 3_000;
+  const freshLease = () => {
+    const at = Date.now();
+    return { updatedAt: new Date(at).toISOString(), lease: { epoch: 1, expiresAt: new Date(at + leaseMs).toISOString() } };
+  };
+  const runScenario = async (label: string, intervalMs: number, onRenew: (attempt: number, clock: { setTimeout: (fn: () => void, ms?: number) => unknown }) => Promise<{ updatedAt: string; lease: { epoch: number; expiresAt: string } }>) => {
+    const dir = await temporaryDirectory(label);
+    const doneMarker = join(dir, 'done');
+    let current = 0, nextId = 1;
+    const tasks = new Map<number, { at: number; every: number | null; fn: () => void }>();
+    const add = (fn: () => void, ms = 0, every: number | null = null) => {
+      const id = nextId++;
+      tasks.set(id, { at: current + Math.max(0, ms), every, fn });
+      return id;
+    };
+    const remove = (id: unknown) => { tasks.delete(Number(id)); };
+    const clock = {
+      now: () => current,
+      setTimeout: (fn: () => void, ms?: number) => add(fn, ms),
+      clearTimeout: remove,
+      setInterval: (fn: () => void, ms?: number) => add(fn, ms, Math.max(1, ms ?? 0)),
+      clearInterval: remove,
+    };
+
+    let calls = 0, settled = false, settledCode: number | undefined;
+    const supervising = supervise(
+      process.execPath,
+      ['-e', `const fs = require('node:fs'); setInterval(() => { if (fs.existsSync(${JSON.stringify(doneMarker)})) process.exit(0); }, 20);`],
+      1,
+      () => onRenew(++calls, clock),
+      { intervalMs, retryMs: 1_000, retryMaxMs: 1_000, graceMs: 50, clock, session: {} },
+    );
+    void supervising.then(code => { settled = true; settledCode = code; }, () => { settled = true; });
+
+    const pump = async (until: () => boolean) => {
+      while (!settled && !until()) {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        if (settled || until()) break;
+        let soonest: [number, { at: number; every: number | null; fn: () => void }] | undefined;
+        for (const entry of tasks) if (!soonest || entry[1].at < soonest[1].at) soonest = entry;
+        if (!soonest) { await delay(1); continue; }
+        const [id, task] = soonest;
+        current = task.at;
+        if (task.every !== null) task.at = current + task.every; else tasks.delete(id);
+        task.fn();
+      }
+    };
+
+    // Wait until the simulated clock passes 8 s (5 s past the 3 s lease expiry).
+    await pump(() => current >= 8_000);
+    assert.equal(settled, false, `${label}: watch killed builder during control-plane restart (exit code ${settledCode})`);
+
+    // Signal the stub builder to exit cleanly and pump until supervise finishes.
+    await writeFile(doneMarker, 'done');
+    const finishDeadline = Date.now() + 10_000;
+    while (!settled) {
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      if (settled) break;
+      let soonest: [number, { at: number; every: number | null; fn: () => void }] | undefined;
+      for (const entry of tasks) if (!soonest || entry[1].at < soonest[1].at) soonest = entry;
+      if (soonest && soonest[1].at <= current + 100) {
+        const [id, task] = soonest;
+        current = task.at;
+        if (task.every !== null) task.at = current + task.every; else tasks.delete(id);
+        task.fn();
+      } else {
+        if (Date.now() > finishDeadline) assert.fail(`${label}: supervise did not finish after builder exited`);
+        await delay(5);
+      }
+    }
+    assert.equal(await supervising, 0, `${label}: builder exited cleanly`);
+  };
+
+  // Case 1: first renewal tick after launch lands at t = 2_500 ms (inside the 750 ms safety margin
+  // of a 3_000 ms lease) while the control plane is unreachable.
+  let recovered1 = false;
+  await runScenario('margin-entry-unreachable', 2_500, async attempt => {
+    if (attempt === 1) return freshLease();
+    if (attempt <= 4) throw new TypeError('fetch failed');
+    recovered1 = true;
+    return freshLease();
+  });
+  assert.equal(recovered1, true, 'case 1 recovered after control plane came back');
+
+  // Case 2: attempt 0 hangs until attemptBound (750 ms), sleeps until retryUntil (2_250 ms), and
+  // attempt 1 fails with ECONNREFUSED after 5 ms — previously masked by a 1 ms attempt bound.
+  let recovered2 = false;
+  await runScenario('retry-boundary-unreachable', 1_000, async (attempt, clock) => {
+    if (attempt === 1) return freshLease();
+    if (attempt === 2) return new Promise(() => {}); // hangs past attemptBound (750 ms)
+    if (attempt <= 5) {
+      return new Promise((_, reject) => { clock.setTimeout(() => reject(new TypeError('fetch failed')), 5); });
+    }
+    recovered2 = true;
+    return freshLease();
+  });
+  assert.equal(recovered2, true, 'case 2 recovered after control plane came back');
 });

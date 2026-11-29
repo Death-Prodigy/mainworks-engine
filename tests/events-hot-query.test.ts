@@ -1,15 +1,12 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { save, type Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { readRegistry } from '../src/agent-registry.js';
 import { compactLedger } from '../src/store/compaction.js';
 import type { Work } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 /**
@@ -22,7 +19,7 @@ import { apiOk } from './helpers/api.js';
  * and the pages and item history read the same before and after a retention pass.
  */
 const token = 'operator-' + 'a'.repeat(32);
-let store: Store, close: (() => Promise<void>) | undefined, base: string, itemId: string;
+let store: Store, base: string, itemId: string;
 const families = ['agent-registry.', 'connect-account.', 'team-access.'];
 // Every events statement the reads under test send, as the database receives it. Installed before
 // the store connects: each connection's query wrapper (store/statements.ts) binds the prototype's.
@@ -45,11 +42,9 @@ const pages = async () => ({
   history: await call(`events?work=${itemId}&routine=include&limit=500`),
 });
 
-before(async () => {
-  store = await withDatabase('events-hot-query'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = null;
-  ({ url: base, close } = await listen(server(engine, [{ id: 'operator', role: 'admin', sessionKind: 'human', token }])));
-
+useTestStore('events-hot-query', { credentials: [{ id: 'operator', role: 'admin', sessionKind: 'human', token }] }, async ctx => {
+  ({ store, url: base } = ctx);
+  ctx.engine.gitRunner = null;
   // 200,000 old loop bookkeeping rows (work_id NULL), the bulk of an unowned ledger.
   await store.pool.query(`INSERT INTO events(actor, kind, payload, created_at)
     SELECT 'fixture-coordinator', 'loop-state.saved', '{"ids":["x"]}', now() - interval '30 days' + d * interval '1 millisecond' FROM generate_series(1, 200000) d`);
@@ -82,7 +77,6 @@ before(async () => {
   await store.pool.query('ANALYZE events');
 });
 
-after(async () => { await close?.(); await store.close(); });
 
 test('integration:events-hot-query — the install-wide record reads (agent registry, connect requests, team access) go through an index, never a sequential scan of events, and return the rows the kind LIKE returned', async () => {
   recording = true;

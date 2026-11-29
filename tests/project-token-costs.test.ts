@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
@@ -9,20 +9,17 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { AgentRegistry } from '../src/agent-registry.js';
-import { Engine } from '../src/engine.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { spawnHeadless, startHeadlessSession, startHeadlessWorker, workerRunsDirectory } from '../src/headless-session.js';
 import { collectUsage } from '../src/usage-capture.js';
 import { costReport, type CostSummary } from '../src/model/token-costs.js';
 import type { Principal } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
-import { server } from '../src/server.js';
 import { Store } from '../src/store.js';
 import { CostsView, ItemCostsView } from '../web/pages/costs.js';
-import { listen } from './helpers/http-server.js';
 import { until } from './helpers/until.js';
 
 // GY-3289: a fixture install whose stub runtimes report usage the way the real ones do — a Codex
@@ -34,12 +31,11 @@ const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const coordinatorToken = `coordinator-token-${'x'.repeat(32)}`;
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const exec = promisify(execFile);
-let store: Store, close: (() => Promise<void>) | undefined, url: string, root: string, scratch: string, bin: string;
+let store: Store, url: string, root: string, scratch: string, bin: string;
 
-before(async () => {
-  store = await withDatabase('project-token-costs'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ ...coordinator, token: coordinatorToken }])));
+useTestStore('project-token-costs', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
   scratch = await temporaryDirectory('project-token-costs', join(process.cwd(), '.graphyard'));
   root = await temporaryDirectory('coordinator', scratch); bin = await temporaryDirectory('bin', scratch);
@@ -58,7 +54,6 @@ before(async () => {
     accounts: [account('codex-api', 'codex', 'gpt'), account('claude-max', 'claude', 'opus', { plan: 'Claude Max', monthlyFee: 200 }), account('claude-api', 'claude', 'opus'), account('muse-sub', 'muse', 'ember')],
     roles: [], reason: 'token cost fixture' }, randomUUID());
 });
-after(async () => { await close?.(); if (store) await store.close(); });
 
 const stub = (name: string, lines: unknown[]) => writeFile(join(bin, name), `#!${process.execPath}\nfor (const line of ${JSON.stringify(lines.map(line => typeof line === 'string' ? line : JSON.stringify(line)))}) console.log(line);\n`, { mode: 0o755 });
 const costs = async (query = ''): Promise<CostSummary> => (await fetch(`${url}/api/costs${query}`, { headers: { Authorization: `Bearer ${coordinatorToken}` } })).json() as Promise<CostSummary>;

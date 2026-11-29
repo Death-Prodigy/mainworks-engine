@@ -1,13 +1,10 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import type { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { itemLedger, slowQueryAttention } from '../src/cli/master-status.js';
 import { deliverySpeed, type MergedItem } from '../src/pipeline-speed.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 // GY-3762: master status reads the whole ledger of the last 50 merged items, all at once, every few minutes. It
@@ -19,7 +16,7 @@ const stages = ['ready', 'build', 'review', 'test', 'acceptance', 'merge'];
 const EVERY = 20, ROUTINE = 200_000;
 const shapes = [...Array.from({ length: 3 }, () => ({ rows: 800, kb: 180 })), ...Array.from({ length: 47 }, () => ({ rows: 150, kb: 15 }))];
 const start = Date.parse('2026-11-20T00:00:00Z');
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 let items: { id: string; key: string; rows: number }[] = [];
 
 const api = (headers: Record<string, string> = {}) => (path: string) => apiOk(url, adminToken, path, { headers, signal: AbortSignal.timeout(120_000) });
@@ -27,10 +24,9 @@ const api = (headers: Record<string, string> = {}) => (path: string) => apiOk(ur
 const stageAt = (r: number) => stages[Math.floor((r - 1) / EVERY) % stages.length];
 const minuteAt = (r: number) => new Date(start + r * 60_000).toISOString();
 
-before(async () => {
-  store = await withDatabase('events-history-live-fast'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ id: 'operator', role: 'admin', sessionKind: 'human', token: adminToken }])));
+useTestStore('events-history-live-fast', { credentials: [{ id: 'operator', role: 'admin', sessionKind: 'human', token: adminToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   const { id: templateId } = await apiOk(url, adminToken, 'work', { body: { title: 'Template', why: 'Its document seeds the ledger.', simplest: 'Read it.', type: 'feature', criteria: [{ id: 'AC-1', text: 'It works', proofs: ['e2e:fixture'] }] } }) as { id: string };
   await store.pool.query('ALTER TABLE events SET UNLOGGED');
   // Each item: a `ready` full snapshot, then runs of EVERY rows, a full snapshot opening each with the next stage and
@@ -58,7 +54,6 @@ before(async () => {
   await store.pool.query('ANALYZE events');
 });
 
-after(async () => { await close?.(); await store?.close(); });
 
 test('integration:events-history-live-fast — master status\'s ledger reads of 50 merged items answer in under 3 s each on a live-shaped ledger with unchanged results, and a slow query names its caller', { timeout: 600_000 }, async () => {
   const read = api({ 'X-Mainworks-Command': 'master status' });

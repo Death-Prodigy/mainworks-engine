@@ -1,9 +1,7 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -13,7 +11,6 @@ import { type HerdrAgent } from '../src/master/herdr.js';
 import type { Principal, Work } from '../src/model.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { listen } from './helpers/http-server.js';
 import { api, apiOk } from './helpers/api.js';
 
 // Every filed fixture owes an E2E proof and the serve declaration its trial needs.
@@ -34,7 +31,7 @@ const token = (id: string) => credentials.find(credential => credential.id === i
 /** The loop's own operator-agent credential, issued to the control plane as an installation would. */
 let agentToken: string;
 
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 
 const call = (bearer: string, method: 'GET' | 'POST', path: string, body?: unknown, headers: Record<string, string> = {}) => api(url, bearer, path, { method, body, headers });
 const ok = (bearer: string, method: 'GET' | 'POST', path: string, body?: unknown, headers: Record<string, string> = {}) => apiOk(url, bearer, path, { method, body, headers });
@@ -68,17 +65,13 @@ const masterConfig = (): MasterConfig => masterConfigSchema.parse({
   workers: [profile('one', workerA.id), profile('two', workerB.id)],
 });
 
-before(async () => {
-  store = await withDatabase('loop-releases-backlog-to-concurrency');
-  await store.init();
-  engine = new Engine(store, 300, repository);
-  ({ url, close } = await listen(server(engine, credentials)));
+useTestStore('loop-releases-backlog-to-concurrency', { leaseSeconds: 300, repository, credentials }, async ctx => {
+  ({ store, url } = ctx);
   // The loop's own identity: the operator-agent the master onboarding provisions, with its issued credential.
   agentToken = `loop-agent-${randomUUID()}`;
   await ok(token(operator.id), 'POST', 'operator-agents', { id: loopId, displayName: 'Master loop', capabilities: [],
     scope: { repositories: [repository], workItems: ['*'] }, token: agentToken, reason: 'the loop applies its decisions under its own identity' });
 });
-after(async () => { await close?.(); await store?.close(); });
 
 test('unit:loop-releases-backlog-to-concurrency — one cycle at concurrency 2 releases the priority-1 and the independent priority-2 item and leaves the dependent one, the dependent one goes in the first cycle after its dependency is done and a slot is free, and a parked item never releases', async () => {
   await store.pool.query('TRUNCATE work_items, events, receipts, jobs CASCADE');

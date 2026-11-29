@@ -1,4 +1,4 @@
-import { after, before } from 'node:test';
+import { after } from 'node:test';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -6,19 +6,16 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
-import { Engine } from '../src/engine.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { launchReview, readReviewLedger, saveReviewerProfile } from '../src/reviewer.js';
 import { liveRun } from '../src/runner/registry.js';
 import { spawnHeadless, startHeadlessSession } from '../src/headless-session.js';
 import type { Principal, Work } from '../src/model.js';
-import { server } from '../src/server.js';
 import { Store } from '../src/store.js';
-import { listen } from './helpers/http-server.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { until } from './helpers/until.js';
 
@@ -31,7 +28,7 @@ const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
 const reviewer = 'review-opencode-1';
 const now = () => new Date().toISOString();
 
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 let scratch: string, root: string, bin: string, credentials: string, home: string, base: string, head: string;
 
 // A stub runtime that records its argv, and the prompt it got: the argument after its print flag
@@ -50,12 +47,9 @@ if (process.env.REVIEW_HEAD) console.log(JSON.stringify({ verdict: 'APPROVE', bo
 else console.log(JSON.stringify(seen));
 `;
 
-before(async () => {
-  store = await withDatabase('headless-large-prompt-all-runtimes'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ ...coordinator, token: coordinatorToken }])));
-
+useTestStore('headless-large-prompt-all-runtimes', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
   scratch = await temporaryDirectory('large-prompt-all', join(process.cwd(), '.graphyard'));
   root = await temporaryDirectory('coordinator', scratch);
@@ -69,7 +63,6 @@ before(async () => {
   await writeFile(join(bin, 'claude'), stub(`last === '-p' || last === 'json' || last === undefined`), { mode: 0o755 });
   await writeFile(join(bin, 'opencode'), stub(`!last || last.startsWith('-') || last === 'json' || last === 'run'`), { mode: 0o755 });
   await writeFile(join(bin, 'codex'), stub(`last === '-'`), { mode: 0o755 });
-
   const { git } = await gitRepo({ root });
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const lines = Array.from({ length: 2400 }, (_, i) => `export const graphyardSymbol_${i} = "graphyard-value-${i}-${'a'.repeat(40)}";`).join('\n') + '\n';
@@ -83,11 +76,10 @@ before(async () => {
   git('add', 'a-marker.ts', 'sweep.ts'); git('commit', '-qm', 'rename sweep');
   head = git('rev-parse', 'HEAD');
   git('checkout', '-q', base);
-
   await setupMaster(root, { url, token: coordinatorToken, cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'w', run: { worktreeRoot: await temporaryDirectory('checkouts', scratch) } });
 });
 
-after(async () => { await close?.(); if (store) await store.close(); if (scratch) await rm(scratch, { recursive: true, force: true }); });
+after(async () => { if (scratch) await rm(scratch, { recursive: true, force: true }); });
 
 const stored = async (id: string) => (await store.pool.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document as Work;
 const insert = async (work: Work) => { await store.pool.query('INSERT INTO work_items(id, document) VALUES ($1,$2)', [work.id, JSON.stringify(work)]); return work; };

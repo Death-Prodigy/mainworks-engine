@@ -1,20 +1,17 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
 import { forgetFlow } from '../src/server/flow.js';
-import { server } from '../src/server.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { Principal } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 import { FlowLine } from '../web/pages/work.js';
 
@@ -24,18 +21,13 @@ const admin: Principal = { id: 'operator', role: 'admin' };
 const adminToken = `operator-${'t'.repeat(32)}`;
 const coordinatorToken = `coordinator-${'c'.repeat(32)}`;
 const repository = 'owner/onboarded';
-let store: Store, close: (() => Promise<void>) | undefined, url: string, repoRoot: string;
+let store: Store, url: string, repoRoot: string;
 
-before(async () => {
+useTestStore('flow-shows-onboarding-time', { repository, credentials: [{ ...admin, token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }] }, async ctx => {
+  ({ store, url } = ctx);
   ({ root: repoRoot } = await gitRepo({ label: 'flow-onboarding-repo', files: { 'base.txt': 'base\n' }, message: 'add base.txt' }));
-  store = await withDatabase('flow-shows-onboarding-time'); await store.init();
-  ({ url, close } = await listen(server(new Engine(store, 120, repository), [{ ...admin, token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }])));
 });
 
-after(async () => {
-  await close?.();
-  if (store) await store.close();
-});
 
 const call = (token: string, path: string, body?: unknown) => apiOk(url, token, path, { body, signal: AbortSignal.timeout(30_000) });
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();

@@ -1,18 +1,16 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import { planAsRows, withDatabase } from './helpers/postgres.js';
+import { planAsRows } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { explainAnalyzeBuffers } from './helpers/query-plan.js';
 import type { Store } from '../src/store.js';
 import { coordinationDocumentSql, coordinationRelevance, coordinationTail, coordinationTrimSql, detoasted } from '../src/store/coordination-sql.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { workDocumentSql } from '../src/store/bounded-snapshot.js';
 import { eventHistorySql, parseEventHistoryQuery, routineEventKinds } from '../src/events-history.js';
 import { boundedHistoryRead, historyReadSlots } from '../src/server/history-reads.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
-import { listen } from './helpers/http-server.js';
 import { api } from './helpers/api.js';
 
 // GY-3757: on an install with history, watching one item — `status GY-N`, the item page — took the
@@ -20,7 +18,7 @@ import { api } from './helpers/api.js';
 // once, and the loop's own snapshot read still answers while thirty readers watch one item.
 const adminToken = `operator-${'a'.repeat(32)}`, coordinatorToken = `coordinator-${'c'.repeat(32)}`;
 const ITEMS = 2000, EVENTS = 50_000, ITEM_ROWS = 3000;
-let store: Store, close: (() => Promise<void>) | undefined, url: string, id: string, key: string;
+let store: Store, url: string, id: string, key: string;
 
 const coordinationLiveSql = `SELECT d.number, x.document, ${coordinationTrimSql('x.document', coordinationTail)} AS trimmed
   FROM (SELECT w.number, ${detoasted('w.document')} AS document FROM work_items w WHERE NOT EXISTS (SELECT 1 FROM work_index i WHERE i.id = w.id AND i.settled) OFFSET 0) d
@@ -34,10 +32,9 @@ const get = async (token: string, path: string, headers: Record<string, string> 
   return { body, age: response.headers.get('age') };
 };
 
-before(async () => {
-  store = await withDatabase('item-status-read-is-indexed-and-bounded'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ id: 'operator', role: 'admin', sessionKind: 'human', token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }])));
+useTestStore('item-status-read-is-indexed-and-bounded', { credentials: [{ id: 'operator', role: 'admin', sessionKind: 'human', token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   ({ id, key } = (await api(url, adminToken, 'work', { body: { title: 'Watched item', why: 'Many readers watch it.', simplest: 'Read it.', type: 'feature', criteria: [{ id: 'AC-1', text: 'It works', proofs: ['e2e:fixture'] }] } })).body as { id: string; key: string });
   // A long-lived document carrying evidence, as status reads it.
   // Kept at 20 kB so the test process's own JSON work never stalls the server it shares an event loop with.
@@ -60,7 +57,6 @@ before(async () => {
   await planAsRows(store.pool, 'events', 2_000_000);
 });
 
-after(async () => { await close?.(); await store?.close(); });
 
 test('integration:item-status-read-is-indexed-and-bounded — status GY-N and the item page answer from indexes with bounded rows and buffers planned as on two million events, with the rows of the plain query; four history reads at once, later ones get the last answer with its age, and the loop snapshot still answers', { timeout: 600_000 }, async () => {
   assert.ok(Number((await store.pool.query('SELECT count(*) FROM events')).rows[0].count) >= EVENTS);

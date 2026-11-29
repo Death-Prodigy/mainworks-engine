@@ -1,12 +1,10 @@
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import type { Work } from '../src/model.js';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
@@ -16,7 +14,6 @@ import { type DaemonEffects } from '../src/daemon/effects.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
 import { loopPresenceHeader } from '../src/model/loop-presence.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { listen } from './helpers/http-server.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3341: a slow host must not make the loop's own supervisor kill it while it still progresses,
@@ -30,7 +27,7 @@ const iso = (at: number) => new Date(at).toISOString();
 const started = Date.now();
 const sha = (seed: string, pad = 'a') => `${seed}`.padEnd(40, pad);
 
-let store: Store; let close: (() => Promise<void>) | undefined; let origin: string; let directory: string;
+let store: Store; let origin: string; let directory: string;
 let config: MasterConfig;
 
 /** A settled done item: delivered long ago, its histories carrying the marker only its whole document holds. */
@@ -59,8 +56,8 @@ function openItem(index: number, dependencies: string[] = []): Work {
     candidate: stage === 'ready' ? null : { sha: head, baseSha: sha('base'), pr: 2000 + index, branch: `graphyard/gy-${index + 900}-1`, author: 'worker-a' } });
 }
 
-before(async () => {
-  store = await withDatabase('loop-cycle-cost'); await store.init();
+useTestStore('loop-cycle-cost', { credentials: [{ id: 'coordinator', role: 'coordinator', token: coordinatorToken }] }, async ctx => {
+  ({ store, url: origin } = ctx);
   const done = Array.from({ length: DONE }, (_, index) => doneItem(index));
   // One done item merged inside the recent-changes window, which the loop's read keeps for the project memory.
   (done[1]!.delivery as { mergedAt: string }).mergedAt = iso(started - 2 * 3_600_000);
@@ -72,13 +69,12 @@ before(async () => {
     if (item.stage !== 'done') await store.pool.query('INSERT INTO jobs(work_id) VALUES($1)', [item.id]);
   };
   for (const item of [...done, ...open]) await insert(item);
-  ({ url: origin, close } = await listen(server(new Engine(store, 120, 'owner/project'), [{ id: 'coordinator', role: 'coordinator', token: coordinatorToken }])));
   directory = await temporaryDirectory('loop-cycle-cost');
   const credentialFile = join(directory, 'coordinator.token'); await writeFile(credentialFile, coordinatorToken, { mode: 0o600 });
   config = masterConfigSchema.parse({ version: 1, url: origin, credentialFile, cliPath: process.execPath, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
 });
 
-after(async () => { await close?.(); if (store) await store.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
+after(async () => { if (directory) await rm(directory, { recursive: true, force: true }); });
 
 /** The loop's own read: the coordination view, named to the control plane as the live loop's poll. */
 async function loopSnapshot() {
