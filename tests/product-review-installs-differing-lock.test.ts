@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
@@ -6,22 +6,19 @@ import { promisify } from 'node:util';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { proposedRuntimes } from '../src/model/registry.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import type { Store } from '../src/store.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import type { Principal, Work } from '../src/model.js';
 import { launchReview, readReviewLedger, saveReviewerProfile } from '../src/reviewer.js';
 import { liveRun } from '../src/runner/registry.js';
 import { npmCiEnvironment } from '../src/cli/test-isolation.js';
 import type { HeadlessExec } from '../src/headless-session.js';
-import { listen } from './helpers/http-server.js';
 import { until } from './helpers/until.js';
 
 // GY-3579: a head whose package-lock.json differs from the repository checkout's cannot share that
@@ -32,14 +29,12 @@ const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
 const now = () => new Date().toISOString();
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const servePort = 4396;
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 let root: string, credentials: string, base: string, matching: string, differing: string, broken: string;
 
-before(async () => {
-  store = await withDatabase('product-review-installs-differing-lock'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ ...coordinator, token: coordinatorToken }])));
+useTestStore('product-review-installs-differing-lock', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   root = await temporaryDirectory('product-review-differing-lock-root'); credentials = await temporaryDirectory('product-review-differing-lock-credentials');
   const browserBin = await temporaryDirectory('product-review-differing-lock-browser');
   await writeFile(join(browserBin, 'agent-browser'), '#!/bin/sh\necho browser\n', { mode: 0o755 });
@@ -89,10 +84,6 @@ createServer((request, response) => {
     roles: [{ name: 'reviewer', accounts: ['product-claude-account'], concurrency: 8, policy: {} }], reason: 'fixture' }, randomUUID());
   await saveReviewerProfile(root, { name: 'product-claude', agentName: 'product-claude-1', kind: 'claude', agentArgs: [], accounts: ['product-claude-account'] });
   process.env.PATH = `${browserBin}:${process.env.PATH ?? ''}`;
-});
-after(async () => {
-  await close?.();
-  if (store) await store.close();
 });
 
 function productItem(key: string, head: string): Work {

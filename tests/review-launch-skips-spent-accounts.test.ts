@@ -1,4 +1,3 @@
-import { after, before } from 'node:test';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -6,13 +5,12 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { type MasterConfig } from '../src/master/profiles.js';
 import type { Principal, Work } from '../src/model.js';
@@ -25,7 +23,6 @@ import { renewReviewRequest } from '../src/server/review-verdict.js';
 import { pendingHeadless } from './helpers/pending-review.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { endRun } from '../src/runner/registry.js';
-import { listen } from './helpers/http-server.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
 import { apiOk } from './helpers/api.js';
@@ -34,14 +31,12 @@ const dropRun = (name: string) => endRun(name, { ok: false, reason: 'exit', deta
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, registry: AgentRegistry, url: string;
+let store: Store, engine: Engine, registry: AgentRegistry, url: string;
 let root: string, scratch: string, base: string, head: string, hostId: string;
 
-before(async () => {
-  store = await withDatabase('review-launch-skips-spent'); await store.init();
-  engine = new Engine(store, 120, 'owner/project');
+useTestStore('review-launch-skips-spent', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
+  ({ store, engine, url } = ctx);
   engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ ...coordinator, token: coordinatorToken }])));
   const { git, ...repo } = await gitRepo({ label: 'review-skips-spent-root', files: { 'README.md': 'Spec.\n' } }); root = repo.root; base = repo.head;
   scratch = await temporaryDirectory('review-skips-spent-scratch');
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
@@ -55,8 +50,6 @@ before(async () => {
   hostId = (await loadMasterConfig(root)).hostId;
   registry = new AgentRegistry(store);
 });
-
-after(async () => { await close?.(); if (store) await store.close(); });
 
 const gitRun = (command: string, args: string[], options?: { cwd?: string }) => {
   if (command === 'git') return execFileSync(command, args, { encoding: 'utf8', cwd: options?.cwd });

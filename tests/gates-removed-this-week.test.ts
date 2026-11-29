@@ -1,12 +1,9 @@
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { bootstrapGate, gateRecordPath, writeGateRecord } from '../src/batch-gate.js';
 import { lessonsToCode } from '../src/daemon/lessons-to-code.js';
 import { lessonCommand } from '../src/master/lessons.js';
@@ -14,7 +11,6 @@ import { readProjectMemory, writeProjectMemory } from '../src/project-memory.js'
 import { masterLessons } from '../src/model/project-memory.js';
 import type { Principal, Work } from '../src/model.js';
 import TopBar from '../web/components/top-bar';
-import { listen } from './helpers/http-server.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { api, apiOk } from './helpers/api.js';
 
@@ -24,18 +20,17 @@ import { api, apiOk } from './helpers/api.js';
 
 const operator: Principal = { id: 'operator', role: 'admin' };
 const token = `operator-${'t'.repeat(32)}`;
-let store: Store, close: (() => Promise<void>) | undefined, url: string, root: string;
+let url: string, root: string;
 // The item the loop files carries an e2e proof, so the policy in force says how a head is served for
 // it; the policy is read once per process, and nothing reads it ahead of this line.
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
-before(async () => {
+useTestStore('gates-removed-this-week', { repository: 'owner/game', credentials: [{ ...operator, token }] }, async ctx => {
   root = await temporaryDirectory('gates-removed-root');
   process.env.GRAPHYARD_REPOSITORY_ROOT = root;
-  store = await withDatabase('gates-removed-this-week'); await store.init();
-  ({ url, close } = await listen(server(new Engine(store, 120, 'owner/game'), [{ ...operator, token }])));
+  ({ url } = ctx);
 });
-after(async () => { await close?.(); if (store) await store.close(); delete process.env.GRAPHYARD_REPOSITORY_ROOT; });
+after(() => { delete process.env.GRAPHYARD_REPOSITORY_ROOT; });
 
 const call = (path: string, body?: unknown) => apiOk(url, token, path, { body });
 const header = (status: unknown, work: Work[], opened: string[] = []) =>

@@ -1,11 +1,10 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { Store } from '../src/store.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { evaluate } from '../src/model-boundary/gates.js';
 import { attestationExercise } from '../src/master/autonomy.js';
@@ -31,7 +30,7 @@ const master = { id: 'graphyard-master-docs-operator', role: 'operator-agent', s
   scope: { repositories: [repository], workItems: ['*'] } } as unknown as Principal;
 
 const id = () => randomUUID();
-let store: Store, engine: Engine, fixtureRoot: string, checkout: string;
+let engine: Engine, fixtureRoot: string, checkout: string;
 
 async function commit(cwd: string, files: Record<string, string>, message: string) {
   for (const [path, text] of Object.entries(files)) {
@@ -42,15 +41,13 @@ async function commit(cwd: string, files: Record<string, string>, message: strin
   return git(cwd, 'rev-parse', 'HEAD');
 }
 
-before(async () => {
+useTestStore('docs-attestation-follows-content', { repository }, async ctx => {
   fixtureRoot = await realpath(await temporaryDirectory('docs-attestation-follows-content'));
   ({ root: checkout } = await gitRepo({ root: join(fixtureRoot, 'checkout'), files: { 'src/feature.ts': 'export const feature = 1;\n', 'docs/guide.md': '# Guide\n' }, origin: true }));
-  store = await withDatabase('docs-attestation-follows-content'); await store.init();
-  engine = new Engine(store, 120, repository);
+  ({ engine } = ctx);
   engine.operatorAuthorizer = async (_db, _now, actor) => actor;
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
 });
-after(async () => { if (store) await store.close(); });
 
 /** A worktree on its own branch off main, holding one change to the feature and the guide. */
 async function branch(name: string, guide: string) {

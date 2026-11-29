@@ -1,11 +1,10 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { Store } from '../src/store.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { evaluate } from '../src/model-boundary/gates.js';
 import { attestationExercise } from '../src/master/autonomy.js';
@@ -30,7 +29,7 @@ const master = { id: 'graphyard-master-attest-operator', role: 'operator-agent',
   scope: { repositories: [repository], workItems: ['*'] } } as unknown as Principal;
 
 const id = () => randomUUID();
-let store: Store, engine: Engine, fixtureRoot: string, checkout: string, head: string, base: string;
+let engine: Engine, fixtureRoot: string, checkout: string, head: string, base: string;
 
 async function commit(cwd: string, path: string, text: string, message: string) {
   await mkdir(join(cwd, path, '..'), { recursive: true });
@@ -38,19 +37,17 @@ async function commit(cwd: string, path: string, text: string, message: string) 
   return git(cwd, 'rev-parse', 'HEAD');
 }
 
-before(async () => {
+useTestStore('manual-attest-survives-base', { repository }, async ctx => {
   fixtureRoot = await realpath(await temporaryDirectory('manual-attest-survives-base'));
   ({ root: checkout } = await gitRepo({ root: join(fixtureRoot, 'checkout'), files: { 'src/store/attested.ts': 'export const attested = 1;\n' }, origin: true }));
   base = git(checkout, 'rev-parse', 'refs/remotes/origin/main');
   const worktree = join(checkout, '.graphyard', 'worktrees', 'GY-1-1');
   git(checkout, 'worktree', 'add', '-q', '-b', 'graphyard/gy-1-1', worktree);
   head = await commit(worktree, 'src/store/attested.ts', 'export const attested = 2;\n', 'the change');
-  store = await withDatabase('manual-attest-survives-base'); await store.init();
-  engine = new Engine(store, 120, repository);
+  ({ engine } = ctx);
   engine.operatorAuthorizer = async (_db, _now, actor) => actor;
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
 });
-after(async () => { if (store) await store.close(); });
 
 /** A submitted head the master attested on its first base, with the trial's e2e pass on that base. */
 async function attested(branch: string): Promise<Work> {

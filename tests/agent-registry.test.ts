@@ -1,5 +1,5 @@
 import { launchReview } from './helpers/pending-review.js';
-import { after, before } from 'node:test';
+import { after } from 'node:test';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -9,10 +9,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { withDatabase } from './helpers/postgres.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Store } from '../src/store.js';
 import { apiRoutes } from '../src/server/index.js';
 import { ledgerTables } from '../src/store/schema.js';
 import { AgentRegistry, readRegistry } from '../src/agent-registry.js';
@@ -34,7 +32,6 @@ import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { dispatchKey } from '../src/daemon/reconcile.js';
-import { listen } from './helpers/http-server.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { api, apiOk } from './helpers/api.js';
 // Time-bomb allowance (GY-1694): the 2026-09-20 at/now/resetsAt trio is the fixed clock handed to fleetView, chooseSession and sessionEnded; Date.now() only builds relative expiries and reset times.
@@ -50,19 +47,15 @@ const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url))
 const hour = 3_600_000, future = (ms = hour) => new Date(Date.now() + ms).toISOString();
 const HOST = 'build-host-1';
 
-let store: Store, engine: Engine;
-let close: (() => Promise<void>) | undefined, url: string, scratch: string;
+let store: Store, url: string, scratch: string;
 
 const inheritedCodexHome = process.env.CODEX_HOME;
-before(async () => {
+useTestStore('agent-registry', { credentials: principals.map(p => ({ ...p, token: tokens.get(p.id)! })) }, async ctx => {
   delete process.env.CODEX_HOME;
   scratch = await temporaryDirectory('registry');
-
-  store = await withDatabase('agent-registry'); await store.init();
-  engine = new Engine(store, 120, 'owner/project');
-  ({ url, close } = await listen(server(engine, principals.map(p => ({ ...p, token: tokens.get(p.id)! })))));
+  ({ store, url } = ctx);
 });
-after(async () => { if (inheritedCodexHome !== undefined) process.env.CODEX_HOME = inheritedCodexHome; await close?.(); if (store) await store.close(); });
+after(() => { if (inheritedCodexHome !== undefined) process.env.CODEX_HOME = inheritedCodexHome; });
 
 const call = (path: string, actor: Principal, data?: unknown, key?: string) => api(url, tokens.get(actor.id)!, path, { body: data, key });
 const ok = (path: string, actor: Principal, data?: unknown) => apiOk(url, tokens.get(actor.id)!, path, { body: data });

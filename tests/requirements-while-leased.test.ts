@@ -1,11 +1,11 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import type { Principal } from '../src/model.js';
 import { syncWork } from '../src/cli/workspace.js';
@@ -36,14 +36,12 @@ async function commit(cwd: string, path: string, text: string, message: string) 
   return git(cwd, 'rev-parse', 'HEAD');
 }
 
-before(async () => {
+useTestStore('requirements-while-leased', { repository }, async ctx => {
   fixtureRoot = await realpath(await temporaryDirectory('requirements-while-leased'));
   ({ root: checkout } = await gitRepo({ root: join(fixtureRoot, 'checkout'), files: { 'README.md': '# Fixture\n' }, origin: true }));
-  store = await withDatabase('requirements-while-leased'); await store.init();
-  engine = new Engine(store, 120, repository);
+  ({ store, engine } = ctx);
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
 });
-after(async () => { if (store) await store.close(); });
 
 const initial = [{ id: 'AC-1', text: 'The first criteria text', proofs: ['unit:requirements-while-leased', 'e2e:fixture'] }];
 const revised = [

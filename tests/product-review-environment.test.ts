@@ -1,18 +1,16 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { proposedRuntimes } from '../src/model/registry.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import type { Store } from '../src/store.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import type { Principal, Work } from '../src/model.js';
 import { launchReview, readReviewLedger, reviewPrompt, headlessReviewAnswer, productTrialEvidence } from '../src/reviewer.js';
@@ -28,7 +26,6 @@ import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { dispatchEffects } from '../src/dispatch/effects.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { listen } from './helpers/http-server.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { until } from './helpers/until.js';
 import { apiOk } from './helpers/api.js';
@@ -46,15 +43,13 @@ const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
 const now = () => new Date().toISOString();
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const servePort = 4397;
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 let root: string, credentials: string, browserBin: string, toolPath: string;
 let base: string, headA: string, headB: string;
 
-before(async () => {
-  store = await withDatabase('product-review-environment'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ ...coordinator, token: coordinatorToken }])));
+useTestStore('product-review-environment', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   // A master over a real repository: a base, a head with no app to serve, and one whose own
   // graphyard.json declares the e2e.serve command that serves it.
   root = await temporaryDirectory('product-review-environment-root'); credentials = await temporaryDirectory('product-review-environment-credentials');
@@ -100,10 +95,6 @@ createServer((request, response) => {
   // The browser tool every product review walks with, on this process's PATH: the launch's own
   // preflight resolves it there, the same way the host's would.
   process.env.PATH = `${browserBin}:${process.env.PATH ?? ''}`;
-});
-after(async () => {
-  await close?.();
-  if (store) await store.close();
 });
 
 const stored = async (id: string) => (await store.pool.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document as Work;

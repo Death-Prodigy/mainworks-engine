@@ -1,10 +1,10 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
@@ -13,8 +13,8 @@ import { runMergeTrial, type MergeTrialRun } from '../src/merge-writer/executor.
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
-import { Engine } from '../src/engine.js';
-import { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import { completionBody } from '../src/cli/complete.js';
 import type { Principal, Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -53,7 +53,7 @@ async function commit(cwd: string, path: string, text: string, message: string) 
   return git(cwd, 'rev-parse', 'HEAD');
 }
 
-before(async () => {
+useTestStore('control-plane-local-head-trial', { repository }, async ctx => {
   fixtureRoot = await realpath(await temporaryDirectory('control-plane-local-head'));
   checkout = join(fixtureRoot, 'checkout'); worktreeBase = join(fixtureRoot, 'managed');
   branch = 'graphyard/gy-2010-1';
@@ -67,11 +67,9 @@ before(async () => {
   head = await commit(worktree, 'src/app.ts', 'export const app = 2;\n', 'change');
   assert.equal(git(origin, 'for-each-ref', '--format=%(refname)', 'refs/heads').trim(), 'refs/heads/main', 'origin holds only the base branch');
 
-  store = await withDatabase('control-plane-local-head-trial'); await store.init();
-  engine = new Engine(store, 120, repository);
+  ({ store, engine } = ctx);
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
 });
-after(async () => { if (store) await store.close(); });
 
 async function submittedItem(): Promise<Work> {
   let w = await engine.execute(admin, 'create', null, { type: 'chore',  title: 'Local head trial', criteria: [{ id: 'AC-1', text: 'Behaves', proofs: ['unit:app-works', 'e2e:fixture'] }] }, randomUUID());

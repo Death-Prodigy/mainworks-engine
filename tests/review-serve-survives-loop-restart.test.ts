@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -7,20 +7,17 @@ import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { proposedRuntimes } from '../src/model/registry.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import type { Store } from '../src/store.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import type { Principal, Work } from '../src/model.js';
 import { readReviewLedger, saveReviewerProfile } from '../src/reviewer.js';
 import { startReviewServe } from '../src/review-serve.js';
 import { EventEmitter } from 'node:events';
-import { listen } from './helpers/http-server.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
 import { until } from './helpers/until.js';
@@ -36,16 +33,13 @@ const now = () => new Date().toISOString();
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const declaredPort = 4419, declaredUrl = `http://127.0.0.1:${declaredPort}/healthz`;
 
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 let root: string, credentials: string, browserBin: string, helperDir: string;
 let base: string, head: string;
 
-before(async () => {
-  store = await withDatabase('review-serve-survives-loop-restart');
-  await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ ...coordinator, token: coordinatorToken }])));
+useTestStore('review-serve-survives-loop-restart', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
 
   ({ root, head: base } = await gitRepo({ label: 'review-serve-restart-root', files: { 'README.md': 'project\n' } }));
   credentials = await temporaryDirectory('review-serve-restart-credentials');
@@ -87,11 +81,6 @@ srv.listen(port, '127.0.0.1', () => {
     reason: 'fixture',
   }, randomUUID());
   await saveReviewerProfile(root, { name: 'product-claude', agentName: 'product-claude-1', kind: 'claude', agentArgs: [], accounts: ['product-claude-account'] });
-});
-
-after(async () => {
-  await close?.();
-  if (store) await store.close();
 });
 
 async function productItem(key: string): Promise<Work> {

@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
@@ -7,14 +7,12 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { proposedRuntimes } from '../src/model/registry.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import type { Store } from '../src/store.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import type { Principal, Work } from '../src/model.js';
 import { saveReviewerProfile } from '../src/reviewer.js';
@@ -26,7 +24,6 @@ import { runDispatchTick } from '../src/dispatch/tick.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { dispatchEffects } from '../src/dispatch/effects.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { listen } from './helpers/http-server.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { until } from './helpers/until.js';
 import { apiOk } from './helpers/api.js';
@@ -41,16 +38,14 @@ const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
 const now = () => new Date().toISOString();
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 let root: string, credentials: string, stubBin: string, installs: string;
 let base: string, head: string;
 const originalHome = process.env.HOME, originalData = process.env.XDG_DATA_HOME, originalPath = process.env.PATH;
 
-before(async () => {
-  store = await withDatabase('product-review-browser-provisioned'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ ...coordinator, token: coordinatorToken }])));
+useTestStore('product-review-browser-provisioned', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   root = await temporaryDirectory('browser-provisioned-root'); credentials = await temporaryDirectory('browser-provisioned-credentials');
   const { git, head: tip } = await gitRepo({ root, files: { 'README.md': 'Base.\n' } });
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
@@ -87,11 +82,9 @@ chmod 755 "$prefix/node_modules/.bin/agent-browser"
   process.env.PATH = [stubBin, ...hostPath].join(delimiter);
   delete process.env.XDG_DATA_HOME;
 });
-after(async () => {
+after(() => {
   process.env.PATH = originalPath; process.env.HOME = originalHome;
   if (originalData !== undefined) process.env.XDG_DATA_HOME = originalData;
-  await close?.();
-  if (store) await store.close();
 });
 
 const stored = async (id: string) => (await store.pool.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document as Work;

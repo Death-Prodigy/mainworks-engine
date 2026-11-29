@@ -1,12 +1,12 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { withDatabase } from './helpers/postgres.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { processControlPlaneJob } from '../src/server/control-plane-observation.js';
 import { observationWorkers } from '../src/server/main.js';
@@ -38,15 +38,13 @@ async function commit(cwd: string, path: string, text: string, message: string) 
   await writeFile(join(cwd, path), text); git(cwd, 'add', '--', path); git(cwd, 'commit', '-q', '-m', message);
   return git(cwd, 'rev-parse', 'HEAD');
 }
-before(async () => {
+useTestStore('soak-control-plane-observation', {}, async ctx => {
   fixtureRoot = await realpath(await temporaryDirectory('soak-control-plane-observation'));
   checkout = (await gitRepo({ root: join(fixtureRoot, 'checkout'), files: { 'README.md': '# Fixture\n' }, origin: true })).root;
 
-  store = await withDatabase('soak-control-plane-observation'); await store.init();
-  engine = new Engine(store, 120, 'owner/project');
+  ({ store, engine } = ctx);
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
 });
-after(async () => { if (store) await store.close(); });
 
 /** An item claimed by the worker on its own linked worktree, with one commit there. */
 async function claimed(n: number, file = `src/item-${n}.ts`) {

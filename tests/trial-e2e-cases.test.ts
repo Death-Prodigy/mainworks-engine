@@ -1,15 +1,14 @@
-import { after, before, describe, test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import { evaluateLandability } from '../src/model-boundary/landability.js';
 import { runMergeTrial, trialFailureReason } from '../src/merge-writer/executor.js';
 import { trialMerge } from '../src/merge-writer/trial.js';
@@ -46,7 +45,7 @@ const coordinator: Principal = { id: 'coordinator', role: 'coordinator' };
 const principals = [operator, worker, coordinator];
 const tokens = new Map(principals.map(entry => [entry.id, `${entry.id}-${'t'.repeat(32)}`]));
 
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, engine: Engine, url: string;
 let fixtureRoot: string, root: string, base: string, baseTip: string, head: string, branch: string;
 
 const write = (path: string, content: string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), content); };
@@ -61,11 +60,9 @@ async function commitFiles(files: Record<string, string>) {
   return next;
 }
 
-before(async () => {
+useTestStore('trial-e2e-cases', { credentials: principals.map(entry => ({ ...entry, token: tokens.get(entry.id)! })) }, async ctx => {
   setRepositoryPolicy({ ...defaultRepositoryPolicy, e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: serveUrl, readySeconds: 1 } } });
-
-  store = await withDatabase('trial-e2e-cases'); await store.init();
-  engine = new Engine(store, 120, 'owner/project');
+  ({ store, engine, url } = ctx);
 
   fixtureRoot = await temporaryDirectory('trial-e2e-fixture', tmpdir());
   root = join(fixtureRoot, 'repo');
@@ -83,9 +80,7 @@ before(async () => {
 
   engine.gitRunner = gitRunnerFor(root);
   engine.baseBranch = 'main';
-  ({ url, close } = await listen(server(engine, principals.map(entry => ({ ...entry, token: tokens.get(entry.id)! })))));
 });
-after(async () => { await close?.(); if (store) await store.close(); });
 
 const gitOfRoot = (args: readonly string[]) => defaultChildRun('git', ['-C', root, ...args]);
 

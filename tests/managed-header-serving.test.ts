@@ -1,17 +1,13 @@
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { withDatabase } from './helpers/postgres.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import { useTestStore } from './helpers/test-store.js';
 import { deployRecordPath } from '../src/deploy-watch.js';
 import type { Principal } from '../src/model.js';
 import { ReleaseLine } from '../web/components/top-bar.js';
-import { listen } from './helpers/http-server.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 
 // GY-2964: the dashboard header of a managed install names the managed repository's own serving —
@@ -23,7 +19,7 @@ const game = 'owner/openworld', plane = 'f'.repeat(40);
 const operator: Principal = { id: 'operator', role: 'admin' };
 const tokens = new Map([[operator.id, `operator-${'t'.repeat(32)}`]]);
 
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string, root: string;
+let url: string, root: string;
 let tipB = '', main = '';
 
 /** One commit on main; returns its sha. */
@@ -37,19 +33,16 @@ const writeDeploy = async (record: Record<string, unknown>) => {
   await writeFile(deployRecordPath(root), JSON.stringify({ failed: null, reason: null, ...record }));
 };
 
-before(async () => {
+// The control plane's own build identity, which is never the managed repository's serving commit.
+useTestStore('managed-header-serving', { repository: game, credentials: [{ ...operator, token: tokens.get(operator.id)! }], serverOptions: { env: { GRAPHYARD_BUILD_SHA: plane } } }, async ctx => {
   // The shared checkout the header reads main's tip and the deploy record from.
   ({ root } = await gitRepo({ label: 'managed-header-root', files: { 'game.txt': 'the game\n' }, message: 'the game' }));
   tipB = await commit('second');
   main = await commit('third');
   process.env.GRAPHYARD_REPOSITORY_ROOT = root;
-
-  store = await withDatabase('managed-header-serving'); await store.init();
-  engine = new Engine(store, 120, game);
-  // The control plane's own build identity, which is never the managed repository's serving commit.
-  ({ url, close } = await listen(server(engine, [{ ...operator, token: tokens.get(operator.id)! }], { env: { GRAPHYARD_BUILD_SHA: plane } })));
+  ({ url } = ctx);
 });
-after(async () => { await close?.(); if (store) await store.close(); delete process.env.GRAPHYARD_REPOSITORY_ROOT; });
+after(() => { delete process.env.GRAPHYARD_REPOSITORY_ROOT; });
 
 const api = async (path: string) => {
   const response = await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${tokens.get(operator.id)}` } });

@@ -1,21 +1,18 @@
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
-import { listen } from './helpers/http-server.js';
 import { until } from './helpers/until.js';
 import { dockerCreates, git, shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { proposedRuntimes } from '../src/model/registry.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import type { Store } from '../src/store.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { coolSessionHost, setHostSessions } from '../src/hosts.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
@@ -45,7 +42,7 @@ const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
 const now = () => new Date().toISOString();
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 let hosts: ShardHostsFixture, hostsFile: string, root: string, base: string, head: string, depHead: string, gate: string;
 const previous = { PATH: process.env.PATH, HOME: process.env.HOME };
 
@@ -66,11 +63,9 @@ const key = /GY-\\d+/.exec(request)[0];
 const idle: ChildRun = async (command, args, options) => String(await defaultChildRun(command, args, options)).replace(/^cores \d+$/m, 'cores 8').replace(/^load \S+$/m, 'load 0.00').replace(/^temp.*$/gm, '');
 const placement = (kind: string) => remoteSessionHost(kind, () => liveSessionHosts(root), idle, hostsFile);
 
-before(async () => {
-  store = await withDatabase('reviews-run-on-a-build-machine'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project');
-  engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ ...coordinator, token: coordinatorToken }])));
+useTestStore('reviews-run-on-a-build-machine', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   hosts = await shardHosts('reviews-on-host', ['reviewhost'], { [image]: `sha256:${'4131'.repeat(16)}` });
   await mkdir(hosts.state('reviewhost'), { recursive: true });
   await writeFile(join(hosts.state('reviewhost'), 'read-only-root'), '');
@@ -123,11 +118,9 @@ createServer((request, response) => { response.writeHead(200, { 'content-type': 
     roles: [{ name: 'reviewer', accounts: ['review-claude-account'], concurrency: 8, policy: {} }], reason: 'fixture' }, randomUUID());
   await saveReviewerProfile(root, { name: 'review-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: [], accounts: ['review-claude-account'] });
 });
-after(async () => {
+after(() => {
   clearRuns();
   Object.assign(process.env, previous);
-  await close?.();
-  if (store) await store.close();
 });
 
 async function item(key: string, options: { sha?: string; criteriaText?: string } = {}): Promise<Work> {

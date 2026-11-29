@@ -1,21 +1,19 @@
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { bootstrapGate, gateRecordPath, writeGateRecord } from '../src/batch-gate.js';
 import type { Principal, Work } from '../src/model.js';
 import { MatrixView, TestsView, type MatrixFilter } from '../web/pages/tests.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { listen } from './helpers/http-server.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 
 // The item this test files carries an e2e proof, so the policy in force says how a head is served for
@@ -29,12 +27,11 @@ setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocki
 const operator: Principal = { id: 'operator', role: 'admin' };
 const token = `operator-${'t'.repeat(32)}`;
 const repository = 'owner/shop';
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string, checkout: string;
+let store: Store, engine: Engine, url: string, checkout: string;
 const previousRoot = process.env.GRAPHYARD_REPOSITORY_ROOT;
 
-before(async () => {
-  store = await withDatabase('tests-page-matrix'); await store.init();
-  engine = new Engine(store, 120, repository);
+useTestStore('tests-page-matrix', { repository, credentials: [{ ...operator, token }] }, async ctx => {
+  ({ store, engine, url } = ctx);
   // The served main holds both case files; the batch gate's record sits in the same checkout.
   checkout = await temporaryDirectory('tests-page-matrix-main');
   await mkdir(join(checkout, 'e2e/cases'), { recursive: true });
@@ -42,12 +39,9 @@ before(async () => {
   (await gitRepo({ root: checkout, files: {}, message: 'main' })).git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   engine.gitRunner = gitRunnerFor(checkout);
   process.env.GRAPHYARD_REPOSITORY_ROOT = checkout;
-  ({ url, close } = await listen(server(engine, [{ ...operator, token }])));
 });
-after(async () => {
+after(() => {
   if (previousRoot === undefined) delete process.env.GRAPHYARD_REPOSITORY_ROOT; else process.env.GRAPHYARD_REPOSITORY_ROOT = previousRoot;
-  await close?.();
-  if (store) await store.close();
 });
 
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, '\'').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();

@@ -1,11 +1,12 @@
 import { listen } from './helpers/http-server.js';
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { Store, storeConnectionTimeoutMs, storeStatementTimeoutMs } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
@@ -31,7 +32,7 @@ const ITEMS = 100, OBSERVATIONS_PER_ITEM = 40, HEADS_PER_ITEM = 12;
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const coordinatorToken = 'c'.repeat(40);
 
-let store: Store; let close: (() => Promise<void>) | undefined; let origin: string; let directory: string;
+let store: Store; let origin: string; let directory: string;
 let config: MasterConfig;
 
 const sha = (item: number, head: number) => `${item.toString(16).padStart(4, '0')}${head.toString(16).padStart(4, '0')}`.padEnd(40, 'a');
@@ -69,8 +70,8 @@ function ledgerItem(index: number, now: Date): Work {
   return work;
 }
 
-before(async () => {
-  store = await withDatabase('work-snapshot-latency'); await store.init();
+useTestStore('work-snapshot-latency', { credentials: [{ id: 'coordinator', role: 'coordinator', token: coordinatorToken }] }, async ctx => {
+  ({ store, url: origin } = ctx);
   // The hot-path ledger is a database of its own: seeded beside this one, so the file waits for the longer seed, not both.
   const hot = hotPaths();
   const now = new Date();
@@ -85,7 +86,6 @@ before(async () => {
   const parts = 4, perPart = OBSERVATIONS_PER_ITEM / parts;
   await Promise.all(Array.from({ length: parts }, (_, part) => store.pool.query(`INSERT INTO events(work_id,actor,kind,payload) SELECT id,'github','github.observed',jsonb_build_object('work',document,'details',jsonb_build_object('observation',n)) FROM work_items, generate_series($1::int,$2::int) AS n`, [part * perPart + 1, (part + 1) * perPart])));
   for (let round = 0; round < 5; round++) await store.pool.query("UPDATE work_items SET document=jsonb_set(document,'{revision}',to_jsonb((document->>'revision')::int+1))");
-  ({ url: origin, close } = await listen(server(new Engine(store, 120, 'owner/project'), [{ id: 'coordinator', role: 'coordinator', token: coordinatorToken }])));
   directory = await temporaryDirectory('snapshot-master');
   const credentialFile = join(directory, 'coordinator.token'); await writeFile(credentialFile, coordinatorToken, { mode: 0o600 });
   config = masterConfigSchema.parse({ version: 1, url: origin, credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
@@ -94,8 +94,6 @@ before(async () => {
 after(async () => {
   await closeHot?.();
   if (hotStore) await hotStore.close();
-  await close?.();
-  if (store) await store.close();
 });
 
 async function read(path: string, headers: Record<string, string> = {}) {

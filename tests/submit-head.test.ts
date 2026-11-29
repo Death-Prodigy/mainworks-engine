@@ -1,11 +1,11 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import { renewalFaultEvent } from '../src/engine/leases.js';
 import { operatorAgentRoutes } from '../src/server/routes/operator-agents.js';
 import { matchRoute } from '../src/server/routes.js';
@@ -45,7 +45,7 @@ async function commit(cwd: string, path: string, text: string, message: string) 
   await writeFile(join(cwd, path), text); git(cwd, 'add', '--', path); git(cwd, 'commit', '-q', '-m', message);
   return git(cwd, 'rev-parse', 'HEAD');
 }
-before(async () => {
+useTestStore('submit-head', { repository }, async ctx => {
   fixtureRoot = await realpath(await temporaryDirectory('submit-head'));
   checkout = join(fixtureRoot, 'checkout');
   const { head: first } = await gitRepo({ root: checkout, origin: true, files: { 'README.md': '# Fixture\n' } });
@@ -61,11 +61,9 @@ before(async () => {
   git(checkout, 'worktree', 'add', '-q', '-b', 'graphyard/gy-2-1', stale, first);
   staleHead = await commit(stale, 'src/other.ts', 'export const other = 1;\n', 'stale');
 
-  store = await withDatabase('submit-head'); await store.init();
-  engine = new Engine(store, 120, repository);
+  ({ store, engine } = ctx);
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
 });
-after(async () => { if (store) await store.close(); });
 
 /** An item claimed by the worker with its workspace registered on `branch`, ready to submit. */
 const assigned = (n: number, branch = `graphyard/gy-${n}-1`) => lifecycle(engine, operator, { type: 'chore',  title: `Head submission ${n}`, criteria: [{ id: 'AC-1', text: 'Behaves', proofs: ['integration:claim-safety', 'e2e:fixture'] }] }, { claim: worker, pull: true, workspace: { host: 'test', path: `/tmp/head-${n}`, branch } });

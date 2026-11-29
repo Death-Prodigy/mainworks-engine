@@ -1,17 +1,14 @@
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { runCaretaker, serveCaretakerRequests } from '../src/master/caretaker.js';
@@ -36,23 +33,20 @@ const workerA: Principal = { id: 'worker-a', role: 'worker', sessionKind: 'ai' }
 const credentials = [operator, coordinator, workerA].map(principal => ({ ...principal, token: `cd-${principal.id}-${'x'.repeat(32)}` }));
 const token = (id: string) => credentials.find(credential => credential.id === id)!.token;
 
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string, root: string, checkout: string, config: MasterConfig;
+let engine: Engine, url: string, root: string, checkout: string, config: MasterConfig;
 let previousHostAccountsVar: string | undefined;
 
 const call = (bearer: string, method: 'GET' | 'POST', path: string, body?: unknown) => apiOk(url, bearer, path, { method, body });
 const eventsFor = (id: string) => call(token(operator.id), 'GET', `events?work=${id}&view=rows&order=asc`) as Promise<Array<{ kind: string; actor: string; payload: any }>>;
 
-before(async () => {
+useTestStore('caretaker-dispatch', { leaseSeconds: 300, repository, credentials }, async ctx => {
   previousHostAccountsVar = process.env[hostAccountsVariable];
   root = await realpath(await temporaryDirectory('caretaker-dispatch'));
   process.env[hostAccountsVariable] = join(root, 'host-accounts');
   ({ root: checkout } = await gitRepo({ root: join(root, 'checkout'), files: { 'README.md': '# Fixture\n' }, origin: true }));
-  store = await withDatabase('caretaker-dispatch');
-  await store.init();
-  engine = new Engine(store, 300, repository);
+  ({ engine, url } = ctx);
   engine.gitRunner = gitRunnerFor(checkout);
   engine.baseBranch = 'main';
-  ({ url, close } = await listen(server(engine, credentials)));
 
   const credDir = join(root, 'creds');
   await mkdir(credDir, { recursive: true });
@@ -90,11 +84,9 @@ before(async () => {
   });
 });
 
-after(async () => {
+after(() => {
   if (previousHostAccountsVar === undefined) delete process.env[hostAccountsVariable];
   else process.env[hostAccountsVariable] = previousHostAccountsVar;
-  await close?.();
-  await store?.close();
 });
 
 test('integration:caretaker-dispatch-starts-or-refuses — caretaker dispatch prints and records refusals on the item, and starts an attempt when dispatchable', async () => {

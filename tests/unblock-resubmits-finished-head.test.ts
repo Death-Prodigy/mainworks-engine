@@ -1,13 +1,13 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
@@ -48,13 +48,12 @@ async function commit(cwd: string, path: string, text: string, message: string) 
 }
 
 let config: ReturnType<typeof masterConfigSchema.parse>;
-before(async () => {
+useTestStore('unblock-resubmits-finished-head', {}, async ctx => {
   fixtureRoot = await realpath(await temporaryDirectory('unblock-resubmits'));
   ({ root: checkout } = await gitRepo({ root: join(fixtureRoot, 'checkout'), files: { 'README.md': '# Fixture\n' }, origin: true }));
   baseTip = git(checkout, 'rev-parse', 'refs/remotes/origin/main');
 
-  store = await withDatabase('unblock-resubmits-finished-head'); await store.init();
-  engine = new Engine(store, 120, 'owner/project');
+  ({ store, engine } = ctx);
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
   config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', repository: 'owner/project',
     credentialFile: join(fixtureRoot, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main',
@@ -64,7 +63,6 @@ before(async () => {
     workers: [{ name: 'worker-1', principal: 'graphyard-worker-1', agentName: 'gy-worker-1', mode: 'launch', kind: 'codex', credentialFile: join(fixtureRoot, 'worker-1.token') }],
     run: { masterHeartbeatMinutes: 240 } });
 });
-after(async () => { if (store) await store.close(); });
 
 /** An item claimed by the worker with its workspace registered on a real worktree of its own branch. */
 async function assigned(n: number): Promise<Work> {

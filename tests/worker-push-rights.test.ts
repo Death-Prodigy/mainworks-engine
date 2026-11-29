@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -6,11 +6,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import { harnessDecision } from './helpers/harness-decision.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { sessionHarnessPlan, workerHarnessPlan } from '../src/master/harness.js';
@@ -20,7 +19,6 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3037: the fixtures here file items, and every item owes an e2e proof; they declare the serve one needs.
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { listen } from './helpers/http-server.js';
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
 // GY-128: the recovery the control plane authorizes for an ejected or contaminated tip — reset
@@ -94,16 +92,11 @@ test('unit:worker-may-force-with-lease-its-own-branch — the worker restores it
 const operator: Principal = { id: 'push-rights-operator', role: 'admin', sessionKind: 'human' };
 const worker: Principal = { id: 'push-rights-worker', role: 'worker', sessionKind: 'ai' };
 const credentials = [operator, worker].map(principal => ({ ...principal, token: `push-rights-${principal.id}-${'x'.repeat(32)}` }));
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string, scratch: string;
-before(async () => {
+let store: Store, engine: Engine, url: string, scratch: string;
+useTestStore('worker-push-rights', { repository: 'owner/push-rights', principals: [operator, worker], credentials }, async ctx => {
   scratch = await temporaryDirectory('push-rights');
-
-  store = await withDatabase('worker-push-rights'); await store.init();
-  engine = new Engine(store, 120, 'owner/push-rights');
-  engine.principals = [operator, worker];
-  ({ url, close } = await listen(server(engine, credentials)));
+  ({ store, engine, url } = ctx);
 });
-after(async () => { await close?.(); if (store) await store.close(); });
 
 const identity = { GIT_AUTHOR_NAME: 'Push Rights', GIT_AUTHOR_EMAIL: 'push-rights@example.invalid', GIT_COMMITTER_NAME: 'Push Rights', GIT_COMMITTER_EMAIL: 'push-rights@example.invalid' };
 const commit = (cwd: string, file: string, text: string, message: string) => { writeFileSync(join(cwd, file), `${text}\n`); git(cwd, 'add', '--', file); git(cwd, 'commit', '-q', '-m', message); };

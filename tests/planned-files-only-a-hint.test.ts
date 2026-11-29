@@ -1,12 +1,12 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
@@ -35,7 +35,7 @@ async function commit(cwd: string, path: string, text: string, message: string) 
   await writeFile(join(cwd, path), text); git(cwd, 'add', '--', path); git(cwd, 'commit', '-q', '-m', message);
   return git(cwd, 'rev-parse', 'HEAD');
 }
-before(async () => {
+useTestStore('planned-files-only-a-hint', {}, async ctx => {
   root = await realpath(await temporaryDirectory('planned-files-hint'));
   const { root: checkout } = await gitRepo({ root: join(root, 'checkout'), origin: true, files: { 'src/planned.ts': 'export const planned = 1;\n' } });
   const worktree = join(checkout, '.graphyard', 'worktrees', 'GY-1-1');
@@ -44,11 +44,9 @@ before(async () => {
   await commit(worktree, 'src/elsewhere.ts', 'export const elsewhere = 1;\n', 'outside the plan');
   head = await commit(worktree, 'docs/unplanned.md', '# Unplanned\n', 'docs outside the plan');
 
-  store = await withDatabase('planned-files-only-a-hint'); await store.init();
-  engine = new Engine(store, 120, 'owner/project');
+  ({ store, engine } = ctx);
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
 });
-after(async () => { if (store) await store.close(); });
 
 const retired = ['scopeRequest', 'carriedScopeRequest', 'heldGroundings', 'scopeDecision', 'parent', 'children', 'researchBrief', 'decomposition', 'split', 'research', 'triage', 'pendingFollowUps', 'blockerProbe'];
 const events = async (id: string) => (await store.pool.query('SELECT kind FROM events WHERE work_id=$1', [id])).rows.map(row => row.kind as string);
