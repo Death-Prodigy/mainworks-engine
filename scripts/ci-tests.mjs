@@ -93,7 +93,12 @@ function walk(root, directory) {
  * the directory, not each file in it. `files` is the set of tracked files; `directories` maps a
  * directory to the files under it.
  */
-export function fileEdges(file, text, files, directories) {
+function buildPathPattern(files) {
+  const roots = [...new Set([...files].map(path => path.split('/')[0]))].filter(name => name !== '.' && name.length > 1).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(`(?<![\\w@.-])((?:\\.{1,2}/)*)((?:${roots.join('|')})(?:/[\\w.@-]+)*/?)(?![\\w@-])`, 'g');
+}
+
+export function fileEdges(file, text, files, directories, pathPattern = buildPathPattern(files)) {
   const data = new Set(), directory = posix.dirname(file);
   // Only a test or a test helper reads paths as data; a directory is data only of a file that lists
   // directories, and elsewhere a named directory is a fixture or a scope pattern.
@@ -111,8 +116,6 @@ export function fileEdges(file, text, files, directories) {
   const imports = new Set([...shape.imports]);
   if (!reads) return { imports, shape, data };
   // Paths named in a statement's strings, relative to the file or to the repository root.
-  const roots = [...new Set([...files].map(path => path.split('/')[0]))].filter(name => name !== '.' && name.length > 1).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const pathPattern = new RegExp(`(?<![\\w@.-])((?:\\.{1,2}/)*)((?:${roots.join('|')})(?:/[\\w.@-]+)*/?)(?![\\w@-])`, 'g');
   for (const statement of shape.statements.flatMap(statement => [statement, ...statement.members])) {
     statement.data = new Set(); statement.listed = new Set();
     const named = new Set();
@@ -249,16 +252,17 @@ export function moduleShape(file, text, resolveSpecifier) {
  * `map.texts` each test file's text, for placing a file the map does not hold.
  */
 export function dependencyMap(root = repositoryRoot, tests = listTestFiles(root)) {
+  const push = (into, key, value) => { let list = into.get(key); if (!list) { list = []; into.set(key, list); } list.push(value); };
   const tracked = trackedFiles(root).filter(file => existsSync(join(root, file)));
-  const files = new Set(tracked), directories = new Map();
+  const files = new Set(tracked), directories = new Map(), pathPattern = buildPathPattern(files);
   for (const file of tracked) {
     const parts = file.split('/');
-    for (let at = 1; at < parts.length; at++) { const directory = parts.slice(0, at).join('/'); directories.set(directory, [...(directories.get(directory) ?? []), file]); }
+    for (let at = 1; at < parts.length; at++) push(directories, parts.slice(0, at).join('/'), file);
   }
   const none = { imports: new Set(), shape: null, data: new Set() }, edgeCache = new Map(), texts = new Map();
   const text = file => { if (!texts.has(file)) texts.set(file, readFileSync(join(root, file), 'utf8')); return texts.get(file); };
   const edgesOf = file => {
-    if (!edgeCache.has(file)) edgeCache.set(file, codeExtension.test(file) && files.has(file) ? fileEdges(file, text(file), files, directories) : none);
+    if (!edgeCache.has(file)) edgeCache.set(file, codeExtension.test(file) && files.has(file) ? fileEdges(file, text(file), files, directories, pathPattern) : none);
     return edgeCache.get(file);
   };
   // Whether `name` is exported by `file`, itself or through its `export *`.
@@ -269,19 +273,35 @@ export function dependencyMap(root = repositoryRoot, tests = listTestFiles(root)
     return shape.exports.has(name) || shape.stars.some(target => provides(target, name, seen));
   };
   const reach = test => {
-    // Each module with the names asked of it so far (`null`: all); a module asked for new names is resolved again.
-    const asked = new Map([[test, null]]), modules = [[test, null]], statements = [], done = new Set(), read = new Set(), listed = new Set(), used = new Map(), props = new Set();
+    // Each module with the names asked of it so far (`null`: all); only newly asked names are queued.
+    const asked = new Map([[test, null]]), modules = [[test, null, true]], statements = [], done = new Map(), read = new Set(), listed = new Set(), used = new Map(), props = new Set();
     let methods = [];
     const ask = (file, names) => {
+      const had = asked.has(file);
+      if (!had) { asked.set(file, names === null ? null : new Set(names)); modules.push([file, names, true]); return; }
       const before = asked.get(file);
-      if (asked.has(file) && (before === null || (names && [...names].every(name => before.has(name))))) return;
-      const merged = !asked.has(file) ? names : before === null || names === null ? null : new Set([...before, ...names]);
-      asked.set(file, merged); modules.push([file, merged]);
+      if (before === null) return;
+      if (names === null) { asked.set(file, null); modules.push([file, null, false]); return; }
+      let added = null;
+      for (const name of names) if (!before.has(name)) { before.add(name); (added ??= []).push(name); }
+      if (added) modules.push([file, added, false]);
     };
-    const askBinding = ({ target, name }) => ask(target, name === null ? null : new Set([name]));
-    const want = (file, at) => { const key = `${file}\0${at}`; if (!done.has(key)) { done.add(key); statements.push([file, at]); } };
+    const askSingle = (file, name) => {
+      const had = asked.has(file);
+      if (!had) { asked.set(file, name === null ? null : new Set([name])); modules.push([file, name === null ? null : [name], true]); return; }
+      const before = asked.get(file);
+      if (before === null) return;
+      if (name === null) { asked.set(file, null); modules.push([file, null, false]); return; }
+      if (!before.has(name)) { before.add(name); modules.push([file, [name], false]); }
+    };
+    const askBinding = ({ target, name }) => askSingle(target, name);
+    const want = (file, at) => {
+      let seen = done.get(file);
+      if (!seen) { seen = new Set(); done.set(file, seen); }
+      if (!seen.has(at)) { seen.add(at); statements.push([file, at]); }
+    };
     const take = (file, shape, part) => {
-      for (const name of part.declares) used.set(file, (used.get(file) ?? new Set()).add(name));
+      for (const name of part.declares) { let set = used.get(file); if (!set) { set = new Set(); used.set(file, set); } set.add(name); }
       for (const { target, name } of part.loads) ask(target, name);
       for (const target of part.data ?? []) (part.listed.has(target) ? listed : read).add(target);
       for (const name of part.props) props.add(name);
@@ -289,24 +309,39 @@ export function dependencyMap(root = repositoryRoot, tests = listTestFiles(root)
     };
     for (;;) {
       if (modules.length) {
-        const [file, names] = modules.pop(), { shape } = edgesOf(file);
+        const [file, names, first] = modules.pop(), { shape } = edgesOf(file);
         if (!shape) continue;
-        for (const target of shape.loads) ask(target, new Set());
-        for (const at of shape.effects) want(file, at);
-        if (names === null) { shape.statements.forEach((_, at) => want(file, at)); for (const target of shape.stars) ask(target, null); }
-        for (const [name, entry] of shape.exports) {
-          if (names !== null && !names.has(name)) continue;
-          if (entry.local) for (const at of shape.declaring.get(entry.local) ?? []) want(file, at); else askBinding(entry);
+        if (first) {
+          for (const target of shape.loads) ask(target, []);
+          for (const at of shape.effects) want(file, at);
         }
-        if (names !== null) for (const name of names) if (!shape.exports.has(name)) for (const target of shape.stars) if (provides(target, name)) ask(target, new Set([name]));
+        if (names === null) {
+          for (let at = 0; at < shape.statements.length; at++) want(file, at);
+          for (const target of shape.stars) askSingle(target, null);
+          for (const [, entry] of shape.exports) {
+            if (entry.local) for (const at of shape.declaring.get(entry.local) ?? []) want(file, at);
+            else askBinding(entry);
+          }
+        } else {
+          for (const name of names) {
+            const entry = shape.exports.get(name);
+            if (entry) {
+              if (entry.local) for (const at of shape.declaring.get(entry.local) ?? []) want(file, at);
+              else askBinding(entry);
+            } else {
+              for (const target of shape.stars) if (provides(target, name)) askSingle(target, name);
+            }
+          }
+        }
       } else if (statements.length) {
         const [file, at] = statements.pop(), { shape } = edgesOf(file), statement = shape.statements[at];
         take(file, shape, statement);
         for (const member of statement.members) methods.push([file, shape, member]);
       } else {
-        const ready = methods.filter(([, , member]) => props.has(member.name));
+        const ready = [], remaining = [];
+        for (const entry of methods) (props.has(entry[2].name) ? ready : remaining).push(entry);
         if (!ready.length) break;
-        methods = methods.filter(entry => !ready.includes(entry));
+        methods = remaining;
         for (const [file, shape, member] of ready) take(file, shape, member);
       }
     }
@@ -316,24 +351,28 @@ export function dependencyMap(root = repositoryRoot, tests = listTestFiles(root)
   const map = new Map(), declarations = new Map(), readers = new Map(), listers = new Map();
   for (const test of tests) {
     const { files: reached, read, used, listed } = reach(test);
-    for (const file of [...reached, ...listed]) map.set(file, [...(map.get(file) ?? []), test]);
-    for (const file of listed) listers.set(file, [...(listers.get(file) ?? []), test]);
-    for (const file of read) readers.set(file, [...(readers.get(file) ?? []), test]);
+    for (const file of reached) push(map, file, test);
+    for (const file of listed) { push(map, file, test); push(listers, file, test); }
+    for (const file of read) push(readers, file, test);
     for (const [file, names] of used) {
-      if (!declarations.has(file)) declarations.set(file, new Map());
-      for (const name of names) declarations.get(file).set(name, [...(declarations.get(file).get(name) ?? []), test]);
+      let byName = declarations.get(file);
+      if (!byName) { byName = new Map(); declarations.set(file, byName); }
+      for (const name of names) push(byName, name, test);
     }
   }
   map.declarations = declarations; map.readers = readers; map.listers = listers;
   // GY-3750: per file, the tests importing each exported name (`*`: the whole module), directly or through re-exports.
-  map.importers = new Map();
+  const importerSets = new Map();
   const imported = (test, target, name, seen = new Set()) => {
     const key = `${target}\0${name}`, shape = edgesOf(target).shape;
     if (seen.has(key)) return;
     seen.add(key);
-    if (!map.importers.has(target)) map.importers.set(target, new Map());
-    const names = map.importers.get(target), at = name ?? '*';
-    names.set(at, [...new Set([...(names.get(at) ?? []), test])]);
+    let names = importerSets.get(target);
+    if (!names) { names = new Map(); importerSets.set(target, names); }
+    const at = name ?? '*';
+    let set = names.get(at);
+    if (!set) { set = new Set(); names.set(at, set); }
+    set.add(test);
     if (!shape) return;
     if (name === null) { for (const [, entry] of shape.exports) if (!entry.local) imported(test, entry.target, entry.name, seen); for (const star of shape.stars) imported(test, star, null, seen); return; }
     const entry = shape.exports.get(name);
@@ -346,8 +385,10 @@ export function dependencyMap(root = repositoryRoot, tests = listTestFiles(root)
     for (const { target, name } of shape.bindings.values()) imported(test, target, name);
     for (const statement of shape.statements) for (const { target, name } of statement.loads) for (const each of name === null ? [null] : [...name]) imported(test, target, each);
   }
+  map.importers = new Map();
+  for (const [target, names] of importerSets) map.importers.set(target, new Map([...names].map(([at, set]) => [at, [...set]])));
   map.reverse = new Map();
-  for (const file of tracked) for (const next of edgesOf(file).imports) map.reverse.set(next, [...(map.reverse.get(next) ?? []), file]);
+  for (const file of tracked) for (const next of edgesOf(file).imports) push(map.reverse, next, file);
   map.texts = new Map(tests.filter(test => files.has(test)).map(test => [test, text(test)]));
   return map;
 }

@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
@@ -47,23 +47,43 @@ let eventsFile: string;
 let gateFile: string;
 const previous = { image: process.env.GRAPHYARD_TRIAL_IMAGE, slots: process.env[slotsDirectoryVariable] };
 
-const fakeGitleaksScript = (where: string) => `#!/usr/bin/env node
-import { appendFileSync } from 'node:fs';
-appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ step: 'scan', where: ${JSON.stringify(where)}, args: process.argv.slice(2) }) + '\\n');
-process.exit(0);
+const fakeGitleaksScript = (where: string, logFile = eventsFile) => `#!/bin/sh
+printf '{"step":"scan","where":%s}\\n' ${JSON.stringify(JSON.stringify(where))} >> ${JSON.stringify(logFile)}
+exit 0
 `;
 
-const fakeNpxScript = (where: string) => `#!/usr/bin/env node
-import { appendFileSync, writeFileSync } from 'node:fs';
-const args = process.argv.slice(2);
-const outArg = args.find(arg => arg.startsWith('--outputFile='));
-appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ step: 'proof-runner', where: ${JSON.stringify(where)}, args }) + '\\n');
-if (outArg) {
-  const report = outArg.slice('--outputFile='.length);
-  writeFileSync(report, '<testsuite name="vitest"><testcase name="unit:remote-proof passes on host"/></testsuite>\\n');
-}
-process.exit(0);
+const fakeNpmScript = () => `#!/bin/sh
+if [ "$1" = "run" ] && [ "$2" = "build" ]; then
+  exec node scripts/build.mjs
+fi
+exit 0
 `;
+
+const fakeNpxScript = (where: string, logFile = eventsFile) => `#!/bin/sh
+printf '{"step":"proof-runner","where":%s}\\n' ${JSON.stringify(JSON.stringify(where))} >> ${JSON.stringify(logFile)}
+for arg in "$@"; do
+  case "$arg" in
+    --outputFile=*)
+      printf '<testsuite name="vitest"><testcase name="unit:remote-proof passes on host"/></testsuite>\\n' > "\${arg#--outputFile=}"
+      ;;
+  esac
+done
+exit 0
+`;
+
+async function seedHostBins(fixture: ShardHostsFixture, names: readonly string[], logFile: string) {
+  for (const name of names) {
+    for (const [file, body] of [
+      ['gitleaks', fakeGitleaksScript(name, logFile)],
+      ['npm', fakeNpmScript()],
+      ['npx', fakeNpxScript(name, logFile)],
+    ] as const) {
+      const bin = join(fixture.root, 'hosts', name, 'bin', file);
+      await writeFile(bin, body, { mode: 0o755 });
+      await chmod(bin, 0o755);
+    }
+  }
+}
 
 async function seedLocalGitleaks(base: string) {
   const dir = secretScanCacheDirectory(base);
@@ -79,14 +99,7 @@ before(async () => {
   eventsFile = join(hosts.root, 'events.jsonl');
   gateFile = join(hosts.root, 'release-trials');
   mkdirSync(slots, { recursive: true });
-  for (const name of ['host-a', 'host-b']) {
-    const bin = join(hosts.root, 'hosts', name, 'bin', 'gitleaks');
-    await writeFile(bin, fakeGitleaksScript(name), { mode: 0o755 });
-    await chmod(bin, 0o755);
-    const npx = join(hosts.root, 'hosts', name, 'bin', 'npx');
-    await writeFile(npx, fakeNpxScript(name), { mode: 0o755 });
-    await chmod(npx, 0o755);
-  }
+  await seedHostBins(hosts, ['host-a', 'host-b'], eventsFile);
   process.env[slotsDirectoryVariable] = slots;
   process.env.GRAPHYARD_TRIAL_IMAGE = image;
 });
@@ -100,29 +113,49 @@ after(() => {
 
 const whereScript = `const where = process.cwd().match(/\\/hosts\\/([^/]+)\\/home\\//)?.[1] ?? 'here';`;
 
-const buildScript = (key: string) => `import { appendFileSync, writeFileSync } from 'node:fs';
+const buildScript = (key: string, logFile = eventsFile) => `import { appendFileSync, writeFileSync } from 'node:fs';
 ${whereScript}
-appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ key: ${JSON.stringify(key)}, step: 'build', where }) + '\\n');
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ key: ${JSON.stringify(key)}, step: 'build', where }) + '\\n');
 writeFileSync('built.marker', 'built-on-' + where + '\\n');
 `;
 
-const testScript = (key: string) => `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+const testScript = (key: string, logFile = eventsFile, gate: string | null = gateFile) => `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 const at = name => process.argv[process.argv.indexOf(name) + 1];
 ${whereScript}
 const built = existsSync('built.marker') ? readFileSync('built.marker', 'utf8').trim() : 'missing';
-if (existsSync(${JSON.stringify(`${gateFile}.wait`)})) {
-  appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ key: ${JSON.stringify(key)}, step: 'in-flight', where, built }) + '\\n');
-  while (!existsSync(${JSON.stringify(gateFile)})) await new Promise(done => setTimeout(done, 40));
-}
+${gate ? `if (existsSync(${JSON.stringify(`${gate}.wait`)})) {
+  appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ key: ${JSON.stringify(key)}, step: 'in-flight', where, built }) + '\\n');
+  while (!existsSync(${JSON.stringify(gate)})) await new Promise(done => setTimeout(done, 15));
+}` : ''}
 for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(Boolean)) {
-  appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ key: ${JSON.stringify(key)}, step: 'test', file, where, built }) + '\\n');
+  appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ key: ${JSON.stringify(key)}, step: 'test', file, where, built }) + '\\n');
   appendFileSync(at('--durations'), JSON.stringify({ file, passed: true, durationMs: 1 }) + '\\n');
   console.log('ok ' + file + ' on ' + where);
 }
 `;
 
-const makeRun = (selectedFiles: string[]): ChildRun => async (command, args, options) => {
-  const env = { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}` };
+const makeCachedRead = (run: ChildRun) => {
+  const cache = new Map<string, Promise<Awaited<ReturnType<typeof readShardHosts>>>>();
+  return async (named: readonly string[]) => {
+    const key = named.join(',');
+    let pending = cache.get(key);
+    if (!pending) {
+      pending = readShardHosts(named, run, 6);
+      cache.set(key, pending);
+    }
+    return (await pending).map(reading => ({
+      ...reading,
+      cores: 6,
+      busy: 0,
+      steal: 0,
+      celsius: 50,
+      away: false,
+    }));
+  };
+};
+
+const makeRun = (selectedFiles: string[], fixture: ShardHostsFixture = hosts): ChildRun => async (command, args, options) => {
+  const env = { ...process.env, ...options?.env, PATH: `${fixture.bin}:${process.env.PATH}`, ...(command === 'sh' ? { GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' } : {}) };
   if (command === 'npm' && args[0] === 'run' && args[1] === 'build') {
     return defaultChildRun('node', ['scripts/build.mjs'], { ...options, env, wrapper: undefined });
   }
@@ -155,6 +188,8 @@ async function makeTrialRepo(label: string, key: string) {
   });
 }
 
+describe('merge-trials-run-whole-on-build-machines', { concurrency: true }, () => {
+describe('slot-bound whole-trial scenarios', () => {
 test('integration:merge-trials-run-whole-on-build-machines — two host fixtures and a Lead machine with one slot run three trials at once (two on hosts, one local), status shows where each runs in one line, and no free host runs locally', { timeout: 600_000 }, async () => {
   writeMachines(slots, machinesTwoHosts(false));
   assert.equal(totalTrialBudget(slots), 3, 'budget is 1 Lead slot + 1 host-a slot + 1 host-b slot = 3');
@@ -173,15 +208,61 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
 
   const files = ['tests/a.test.ts', 'tests/b.test.ts'];
   const run = makeRun(files);
-  const read = async (named: readonly string[]) =>
-    (await readShardHosts(named, run, 6)).map((reading, index) => ({
-      ...reading,
-      cores: 6,
-      busy: 0,
-      steal: 0,
-      celsius: 50,
-      away: false,
-    }));
+  const read = makeCachedRead(run);
+
+  // A trial that runs whole on a build machine with no Lead checkout counts uncounted proofs
+  // against the merge commit's tree on the build machine that ran it. Runs in parallel with
+  // the slot-bound scenarios above using its own isolated host fixture and slot directory.
+  const vitestCheck = (async () => {
+    const vitestHosts = await shardHosts('whole-trial-vitest-hosts', ['host-a', 'host-b'], { [image]: `sha256:${'4176'.repeat(16)}` });
+    const vitestEvents = join(vitestHosts.root, 'events.jsonl');
+    const vitestSlots = join(vitestHosts.root, 'heavy-jobs');
+    mkdirSync(vitestSlots, { recursive: true });
+    writeMachines(vitestSlots, machinesTwoHosts(false));
+    await seedHostBins(vitestHosts, ['host-a', 'host-b'], vitestEvents);
+    const vitestRepo = await shardRepository('whole-trial-vitest', [], {
+      'package.json': JSON.stringify({
+        name: 'whole-trial-vitest',
+        type: 'module',
+        devDependencies: { vitest: '^3.0.0' },
+        scripts: { build: 'node scripts/build.mjs', test: 'node scripts/tests.mjs' },
+      }),
+      'scripts/select.mjs': 'console.log("tests/proof.test.ts");\n',
+      'scripts/build.mjs': buildScript('GY-PROOF', vitestEvents),
+      'scripts/tests.mjs': testScript('GY-PROOF', vitestEvents, null),
+      'tests/proof.test.ts': 'test("unit:remote-proof passes on host", () => equal(1, 1));\n',
+    });
+    const vitestBase = await temporaryDirectory('whole-base-vitest');
+    const vitestRun = makeRun(['tests/proof.test.ts'], vitestHosts);
+    const vitestRead = makeCachedRead(vitestRun);
+    let countedProofs: Record<string, RunnerCount> = {};
+    const taken = await tryTakeHostTrialSlot(vitestSlots, testMergeLabel('GY-PROOF'));
+    assert.ok(taken?.host, 'vitest trial is placed on a build host');
+    let verdict;
+    try {
+      verdict = await runTrial({
+        root: vitestRepo.root,
+        base: vitestBase,
+        mergeSha: vitestRepo.sha,
+        changedFiles: ['src/index.ts'],
+        timeoutMs: 240_000,
+        key: 'GY-PROOF',
+        run: vitestRun,
+        cores: 6,
+        trialHost: taken.host,
+        countProofs: async checkout => { countedProofs = await countByRunner({ ...checkout, proofs: ['unit:remote-proof'] }); },
+        remote: { hosts: ['gy-compute@host-a', 'gy-compute@host-b'], read: vitestRead },
+      });
+    } finally {
+      taken.release();
+    }
+    assert.equal(verdict.build, 'pass', verdict.logTail);
+    assert.deepEqual(countedProofs['unit:remote-proof'], { executed: 1, failed: 0, skipped: 0, files: ['tests/proof.test.ts'] });
+    const proofEvents = (await readFile(vitestEvents, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { step: string; where: string });
+    const vitestHost = taken.host.replace(/^.*@/, '');
+    assert.ok(proofEvents.some(ev => ev.step === 'proof-runner' && ev.where === vitestHost), `proof runner ran on ${vitestHost}: ${JSON.stringify(proofEvents)}`);
+  })();
+  vitestCheck.catch(() => {});
 
   await rm(eventsFile, { force: true });
   await writeFile(`${gateFile}.wait`, '');
@@ -223,7 +304,7 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
         : [];
       const inFlight = lines.filter(entry => entry.step === 'in-flight');
       if (new Set(inFlight.map(entry => entry.key)).size === 3) break;
-      await new Promise(done => setTimeout(done, 100));
+      await new Promise(done => setTimeout(done, 25));
     }
 
     const holders = slotHolders(slots);
@@ -358,7 +439,7 @@ const at = name => process.argv[process.argv.indexOf(name) + 1];
 ${whereScript}
 if (where !== 'here' && existsSync(${JSON.stringify(`${mixedGate}.wait`)})) {
   appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ key: 'GY-MIXED', step: 'remote-in-flight', where }) + '\\n');
-  while (!existsSync(${JSON.stringify(mixedGate)})) await new Promise(done => setTimeout(done, 40));
+  while (!existsSync(${JSON.stringify(mixedGate)})) await new Promise(done => setTimeout(done, 15));
 }
 for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(Boolean)) {
   appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ key: 'GY-MIXED', step: 'test', file, where }) + '\\n');
@@ -408,13 +489,13 @@ for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(
         : [];
       const remoteInFlight = lines.some(ev => ev.key === 'GY-MIXED' && ev.step === 'remote-in-flight');
       if (remoteInFlight && !leadReleased) {
-        await new Promise(done => setTimeout(done, 150));
+        await new Promise(done => setTimeout(done, 30));
         leadBlocker.release();
         leadReleased = true;
       }
       const localDone = lines.some(ev => ev.key === 'GY-MIXED' && ev.step === 'test' && ev.file === 'tests/local-docker.test.ts' && ev.where === 'here');
       if (remoteInFlight && localDone && slotHolders(slots).every(holder => holder.host && holder.host !== 'this machine')) break;
-      await new Promise(done => setTimeout(done, 100));
+      await new Promise(done => setTimeout(done, 25));
     }
     const holdersMidTrial = slotHolders(slots);
     assert.equal(holdersMidTrial.filter(holder => !holder.host || holder.host === 'this machine').length, 0,
@@ -452,47 +533,7 @@ for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(
     `mixed trial timings never billed the test phase to Lead install/build/wait: ${JSON.stringify(mixedTimings)}`);
   assert.deepEqual(slotHolders(slots), [], 'all slots released after mixed trial');
 
-  // A trial that runs whole on a build machine with no Lead checkout counts uncounted proofs
-  // against the merge commit's tree on the build machine that ran it.
-  const vitestRepo = await shardRepository('whole-trial-vitest', [], {
-    'package.json': JSON.stringify({
-      name: 'whole-trial-vitest',
-      type: 'module',
-      devDependencies: { vitest: '^3.0.0' },
-      scripts: { build: 'node scripts/build.mjs', test: 'node scripts/tests.mjs' },
-    }),
-    'scripts/select.mjs': 'console.log("tests/proof.test.ts");\n',
-    'scripts/build.mjs': buildScript('GY-PROOF'),
-    'scripts/tests.mjs': testScript('GY-PROOF'),
-    'tests/proof.test.ts': 'test("unit:remote-proof passes on host", () => equal(1, 1));\n',
-  });
-  const vitestBase = await temporaryDirectory('whole-base-vitest');
-  await rm(eventsFile, { force: true });
-  let countedProofs: Record<string, RunnerCount> = {};
-  const vitestResult = await withTrialHeavyJob(testMergeLabel('GY-PROOF'), async trialHost => {
-    assert.ok(trialHost, 'vitest trial is placed on a build host');
-    return {
-      trialHost,
-      verdict: await runTrial({
-        root: vitestRepo.root,
-        base: vitestBase,
-        mergeSha: vitestRepo.sha,
-        changedFiles: ['src/index.ts'],
-        timeoutMs: 240_000,
-        key: 'GY-PROOF',
-        run: makeRun(['tests/proof.test.ts']),
-        cores: 6,
-        trialHost,
-        countProofs: async checkout => { countedProofs = await countByRunner({ ...checkout, proofs: ['unit:remote-proof'] }); },
-        remote: { hosts: ['gy-compute@host-a', 'gy-compute@host-b'], read },
-      }),
-    };
-  });
-  assert.equal(vitestResult.verdict.build, 'pass', vitestResult.verdict.logTail);
-  assert.deepEqual(countedProofs['unit:remote-proof'], { executed: 1, failed: 0, skipped: 0, files: ['tests/proof.test.ts'] });
-  const proofEvents = (await readFile(eventsFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { step: string; where: string });
-  const vitestHost = vitestResult.trialHost.replace(/^.*@/, '');
-  assert.ok(proofEvents.some(ev => ev.step === 'proof-runner' && ev.where === vitestHost), `proof runner ran on ${vitestHost}: ${JSON.stringify(proofEvents)}`);
+  await vitestCheck;
 });
 
 test('GY-4176: batch gate keeps reserved local slot and host slot accounting includes shards', async () => {
@@ -534,9 +575,12 @@ test('GY-4176: batch gate keeps reserved local slot and host slot accounting inc
     shardHeld.release();
   }
 });
+});
 
 test('GY-4176: remote trials use the same test-result cache and check E2E hostability from git without local checkout', { timeout: 300_000 }, async () => {
-  writeMachines(slots, machinesTwoHosts(false));
+  const cacheHosts = await shardHosts('whole-trial-cache-hosts', ['host-a'], { [image]: `sha256:${'4176'.repeat(16)}` });
+  const cacheEvents = join(cacheHosts.root, 'events.jsonl');
+  await seedHostBins(cacheHosts, ['host-a'], cacheEvents);
   const repo = await shardRepository('whole-trial-cache', [], {
     'package.json': JSON.stringify({
       name: 'whole-trial-cache',
@@ -550,8 +594,8 @@ test('GY-4176: remote trials use the same test-result cache and check E2E hostab
     }),
     'e2e/cases/smoke.json': JSON.stringify({ id: 'smoke', title: 'Smoke', description: 'Smoke check', tags: ['api'], target: 'any', required: false, steps: [{ kind: 'command', name: 'ok', run: 'node -e "process.exit(0)"' }] }),
     'scripts/select.mjs': 'console.log("tests/a.test.ts\\ntests/b.test.ts");\n',
-    'scripts/build.mjs': buildScript('GY-CACHE'),
-    'scripts/tests.mjs': testScript('GY-CACHE'),
+    'scripts/build.mjs': buildScript('GY-CACHE', cacheEvents),
+    'scripts/tests.mjs': testScript('GY-CACHE', cacheEvents, null),
     'tests/a.test.ts': 'test("cache a", () => equal(1 + 1, 2));\n',
     'tests/b.test.ts': 'test("cache b", () => equal(2 + 2, 4));\n',
   });
@@ -566,22 +610,13 @@ test('GY-4176: remote trials use the same test-result cache and check E2E hostab
   );
 
   // hostableTrialCase works from git without a local worktree.
-  const run = makeRun(files);
+  const run = makeRun(files, cacheHosts);
   const gitShow = (path: string) => Promise.resolve().then(() => run('git', ['-C', repo.root, 'show', `${repo.sha}:${path}`])).then(String);
   assert.equal(await hostableTrialCase('', 'smoke', gitShow), true, 'hostableTrialCase reads from git without local worktree');
 
   // First remote trial populates the test-result cache; second remote trial skips both cached files.
   const base = await temporaryDirectory('whole-cache-base');
-  const read = async (named: readonly string[]) =>
-    (await readShardHosts(named, run, 6)).map(reading => ({
-      ...reading,
-      cores: 6,
-      busy: 0,
-      steal: 0,
-      celsius: 50,
-      away: false,
-    }));
-  await rm(eventsFile, { force: true });
+  const read = makeCachedRead(run);
   const first = await runTrial({
     root: repo.root,
     base,
@@ -642,4 +677,5 @@ test('integration:merge-trials-run-whole-on-build-machines — nested trial cont
     assert.ok(spec.mounts.some(([source, target]) => source === real && target === hop), `expected intermediate symlink target ${hop} in container mounts`);
     assert.ok(spec.mounts.some(([source, target]) => source === real && target === real), `expected real target ${real} in container mounts`);
   }
+});
 });
