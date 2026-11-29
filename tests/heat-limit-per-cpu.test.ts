@@ -3,13 +3,17 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { hostShimScript, hostShimVerbs, missingTrialVerbs } from '../src/host-shim.js';
 import { parseHostProbe, readHostReadings } from '../src/hosts.js';
+import { encodeLoopHosts, loopHosts } from '../src/model/loop-presence.js';
 import { machineLine } from '../src/model/machine-load.js';
 import { readShardHosts, rereadHotHosts, remoteShardSummary, underHeatLimit } from '../src/merge-writer/remote-shards.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { trialHotCelsius, trialStartOrder, type TrialLoad } from '../src/merge-writer/trial-load.js';
+import WorkersPage from '../web/pages/workers.js';
 import { fixtureShim, shardHosts } from './helpers/shard-hosts.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
@@ -191,6 +195,16 @@ SSH_ORIGINAL_COMMAND="$last" exec "$shim"
   const summary = remoteShardSummary([{ at: '2026-11-29T00:00:00.000Z', host: 'vishrog', shards: 2, remote: 2, wallMs: 1000, queuedWhileIdle: 0, celsius: 70, hosts: [] }], loopReadings)!;
   assert.equal(summary.hosts.find(h => h.name === 'gy-compute@amd')?.limit, 92);
   assert.equal(summary.hosts.find(h => h.name === 'gy-compute@capped')?.limit, 80);
+
+  // Workers page shows each machine's heat limit while keeping the Temperature column as a plain reading.
+  const page = renderToStaticMarkup(createElement(WorkersPage, {
+    work: [], observedAt: new Date().toISOString(), setSelected: () => {}, setView: () => {}, token: 'fixture',
+    status: { hosts: loopHosts(encodeLoopHosts([amdLoop, cappedLoop])) },
+  } as never));
+  assert.match(page, /data-host="gy-compute@amd"[^]*?data-host-limit="true"[^>]*>Heat limit 92°C</);
+  assert.match(page, /data-host="gy-compute@amd"[^]*?data-label="Temperature">88°C</);
+  assert.match(page, /data-host="gy-compute@capped"[^]*?data-host-limit="true"[^>]*>Heat limit 80°C</);
+  assert.match(page, /data-host="gy-compute@capped"[^]*?data-label="Temperature">82°C</);
 
   // Real shim run-shard entrypoint: amd (k10temp Tctl 88C) starts, capped (override 80C at 82C) waits naming sensor, reading and limit.
   const prepareFakeRun = async (host: string) => {
