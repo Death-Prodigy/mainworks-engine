@@ -1,15 +1,5 @@
 import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-
-const execFileAsync = promisify(execFile);
-const repoRoot = fileURLToPath(new URL('..', import.meta.url));
-const lockedReadTest = fileURLToPath(new URL('./locked-read.test.ts', import.meta.url));
+import { runRelativeBound } from './helpers/locked-read-stall.js';
 
 /**
  * GY-4181: unit:locked-read-relative-bound failed in GY-4138's merge trial on 2cb4cc88fa31 with
@@ -28,47 +18,5 @@ const lockedReadTest = fileURLToPath(new URL('./locked-read.test.ts', import.met
  * alongside the deterministic per-batch work assertions.
  */
 test('unit:locked-read-pinned — a single transient 958 ms stall on one commit transaction does not fail unit:locked-read-relative-bound', { timeout: 120_000 }, async () => {
-  const dir = await temporaryDirectory('locked-read-pinned');
-  const seamPath = join(dir, 'inject-stall.mjs');
-  const pgUrl = pathToFileURL(join(repoRoot, 'node_modules/pg/esm/index.mjs')).href;
-  await writeFile(seamPath, `
-import pg from ${JSON.stringify(pgUrl)};
-let offsetMs = 0;
-const originalNow = performance.now.bind(performance);
-performance.now = () => originalNow() + offsetMs;
-
-let commitLocks = 0;
-const originalQuery = pg.Client.prototype.query;
-pg.Client.prototype.query = function (...args) {
-  const sql = typeof args[0] === 'string' ? args[0] : args[0]?.text;
-  const result = originalQuery.apply(this, args);
-  if (sql === 'SET LOCAL lock_timeout TO DEFAULT' && ++commitLocks === 5) {
-    return Promise.resolve(result).then(value => {
-      offsetMs += 958;
-      return value;
-    });
-  }
-  return result;
-};
-`, 'utf8');
-
-  const { NODE_TEST_CONTEXT: _ignored, ...childEnv } = process.env;
-  try {
-    const { stdout, stderr } = await execFileAsync(
-      process.execPath,
-      [
-        '--import', pathToFileURL(seamPath).href,
-        '--import', 'tsx',
-        '--test',
-        '--test-name-pattern=^(unit:locked-transactions-read-bounded|unit:lock-hold-bounded-by-open-items|unit:locked-read-relative-bound)',
-        lockedReadTest,
-      ],
-      { cwd: repoRoot, env: childEnv, maxBuffer: 10 * 1024 * 1024 },
-    );
-    assert.match(stdout + stderr, /pass 3/);
-  } catch (error) {
-    const err = error as { stdout?: string; stderr?: string; message?: string };
-    assert.fail(`unit:locked-read-relative-bound failed under a single injected 958 ms stall:\n${err.stdout ?? ''}\n${err.stderr ?? ''}\n${err.message ?? ''}`);
-  } finally {
-  }
+  await runRelativeBound('locked-read-pinned');
 });
