@@ -14,6 +14,7 @@ import type { ProjectDelivery } from '../src/project-applications.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import type { ChildRun } from '../src/child-runner.js';
+import { until } from './helpers/until.js';
 import type { StaticBuildShell } from '../src/release-project.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -162,7 +163,7 @@ class World {
   async settle() {
     // While the server is unavailable nothing it owes can settle: only the previews opening are awaited.
     const busy = () => (this.unavailable() ? 0 : this.retrying.size + this.awaiting.size) + this.inFlight.size;
-    for (let waited = 0; busy() && waited < 30_000; waited += 5) await new Promise(accept => setTimeout(accept, 5));
+    await until(() => !busy(), 'every preview settles', 30_000, 5);
     assert.equal(busy(), 0, 'every preview settles');
   }
 }

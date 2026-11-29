@@ -10,6 +10,7 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { until } from './helpers/until.js';
 
 // GY-3921: a trial's time limit follows the configured trials at once, never what else happens to be
 // running when it starts: at parallelism 2, a trial launched alone and one launched beside it get the same limit.
@@ -44,12 +45,11 @@ test('unit:trial-limit-does-not-depend-on-what-else-runs — at parallelism 2 a 
   const state = emptyDaemonState(config);
   let clock = start;
   const cycle = async (work: Work[]) => { clock += 60_000; await mergeWriterStep({ state, effects: { mergeWriter: reads, persist: async () => {}, rework: async () => {} }, now: () => clock, snapshot: { work, now: iso(clock) }, performed: [] } as unknown as Cycle); };
-  const waitFor = async (count: number) => { for (let waited = 0; launched.length < count && waited < 5_000; waited += 5) await new Promise(resolve => setTimeout(resolve, 5)); };
 
   await cycle([due(1)]);
-  await waitFor(1);
+  await until(() => launched.length >= 1, 'first trial launches', 5_000, 5);
   await cycle([due(1), due(2)]);
-  await waitFor(2);
+  await until(() => launched.length >= 2, 'second trial launches beside the first', 5_000, 5);
   assert.deepEqual(launched.map(spec => spec.key), ['GY-1', 'GY-2'], 'GY-1 starts alone, GY-2 beside it');
   assert.equal(launched[1]!.timeoutMs, launched[0]!.timeoutMs, 'the limit is the same alone and beside another trial');
 });

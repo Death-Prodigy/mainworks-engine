@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import { patchEnv, withEnv } from './helpers/env.js';
+import { until } from './helpers/until.js';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -171,7 +172,7 @@ process.exitCode = await runRemoteSession({ ...${JSON.stringify(input)}, run: ${
       } } });
     let ended = false;
     void supervising.then(() => { ended = true; });
-    for (let tries = 0; tries < 200 && !existsSync(started) && !ended; tries++) await new Promise(resolve => setTimeout(resolve, 25));
+    await until(() => existsSync(started) || ended, 'the fallback agent starts or supervision ends', 5_000, 25);
     assert.equal(existsSync(started), true, 'the fallback agent starts before the supervisor ends its attempt');
     assert.equal(await readFile(started, 'utf8'), String(epoch));
     const current = (await engine.store.list()).find(entry => entry.id === work)!;

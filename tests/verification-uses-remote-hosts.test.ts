@@ -10,6 +10,7 @@ import { readRemoteShardRuns, readShardHosts, remoteShardSummary } from '../src/
 import { runTrial } from '../src/merge-writer/trial.js';
 import { runWorkerCheck } from '../src/merge-writer/worker-check.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 
 // GY-3526: a worker's host-run test check held a host heavy-job slot (under a strict cap) for its
@@ -88,7 +89,7 @@ test('e2e:verification-uses-remote-hosts — master status shows a worker verifi
   await writeFile(`${go}.wait`, ''); await rm(go, { force: true });
   const running = verification('verification-beside-trial', plain);
   try {
-    while (!existsSync(join(hosts.home('host-a'), '.graphyard', 'runs')) && !existsSync(join(hosts.home('host-b'), '.graphyard', 'runs'))) await new Promise(done => setTimeout(done, 50));
+    await until(() => existsSync(join(hosts.home('host-a'), '.graphyard', 'runs')) || existsSync(join(hosts.home('host-b'), '.graphyard', 'runs')), 'a remote host starts its verification shard', 60_000, 50);
     await new Promise(done => setTimeout(done, 500));
     // While its shards run on the hosts, the strict cap's one slot is free: a merge trial starts at once (on a cool CPU reading).
     assert.deepEqual(slotHolders(slots), [], 'the worker verification holds no slot while its shards run elsewhere');

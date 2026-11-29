@@ -11,6 +11,7 @@ import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { spawnHeadless } from '../src/headless-session.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
@@ -147,11 +148,10 @@ test('e2e:review-moves-off-spent-account — marks first reviewer exhausted afte
 
   // Wait for the headless reviewer to finish and post its verdict.
   let record: Awaited<ReturnType<typeof readReviewLedger>>['reviews'][number] | undefined;
-  for (let i = 0; i < 400; i++) {
-    record = (await readReviewLedger(root)).reviews.find(r => r.key === 'GY-9601');
-    if (record && !liveRun(record.agentName) && (record.verdict || record.state !== 'pending')) break;
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
+  record = await until(async () => {
+    const entry = (await readReviewLedger(root)).reviews.find(r => r.key === 'GY-9601');
+    return entry && !liveRun(entry.agentName) && (entry.verdict || entry.state !== 'pending') ? entry : null;
+  }, 'review of GY-9601 settles', 20_000, 50);
   assert.equal(record?.verdict?.state, 'APPROVED', 'the review verdict is posted');
   const ran = (await readFile(join(scratch, 'ran'), 'utf8').catch(() => '')).split('\n').filter(Boolean);
   assert.deepEqual(ran, [homeB], 'claude-a never ran; claude-b ran and posted the verdict');

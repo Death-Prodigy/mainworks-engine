@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
@@ -102,7 +103,7 @@ test('e2e:role-account-builds — master.json names no worker profile; the stub 
   // The worker session that claimed it runs on the stub account, the first of the role.
   const session = (await registry.document(coordinator)).sessions.find(entry => entry.role === 'worker' && entry.work === 'GY-9900');
   assert.equal(session?.account, 'stub-a', actions);
-  for (let tries = 0; tries < 600 && !(await readFile(join(homes.get('stub-a')!, 'starts'), 'utf8').catch(() => '')).includes('GY-9900'); tries++) await new Promise(resolve => setTimeout(resolve, 50));
+  await until(async () => (await readFile(join(homes.get('stub-a')!, 'starts'), 'utf8').catch(() => '')).includes('GY-9900'), 'stub-a runtime starts for GY-9900', 30_000, 50);
   assert.match(await readFile(join(homes.get('stub-a')!, 'starts'), 'utf8'), /GY-9900/, 'the stub runtime started for the item');
   assert.equal(await readFile(join(homes.get('other-b')!, 'starts'), 'utf8').catch(() => ''), '', 'the account second in the role did not start');
   const config = await loadMasterConfig(root);
@@ -110,6 +111,6 @@ test('e2e:role-account-builds — master.json names no worker profile; the stub 
   assert.ok(config.workers.every(profile => profile.minted && profile.kind === undefined), 'every profile is the loop\'s own and names no runtime');
   assert.match(actions, /Dispatched GY-9900 to stub-a \(stub-a\)/, 'the dispatch line names the account that builds');
 
-  for (let tries = 0; tries < 600 && liveRuns().some(entry => entry.role === 'worker'); tries++) await new Promise(resolve => setTimeout(resolve, 50));
+  await until(() => !liveRuns().some(entry => entry.role === 'worker'), 'worker run finishes', 30_000, 50);
   assert.equal((await item()).submission?.epoch, 1, 'the stub account submitted its head');
 });

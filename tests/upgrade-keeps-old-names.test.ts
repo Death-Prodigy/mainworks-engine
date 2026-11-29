@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 import { apiOk } from './helpers/api.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -163,7 +164,7 @@ esac
     assert.deepEqual([status.key, status.epoch], ['GY-9911', 1]);
 
     await writeFile(join(runtimeHome, 'release-GY-9911'), '');
-    for (let tries = 0; tries < 600 && running().length; tries++) await new Promise(resolve => setTimeout(resolve, 50));
+    await until(() => !running().length, 'all worker runs stop', 30_000, 50);
     assert.deepEqual(running(), []);
   });
 });

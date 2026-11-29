@@ -10,6 +10,7 @@ import { freePort } from '../src/cli/test-isolation.js';
 import { liveEffects, runUpgrade, schemaAt, upgradeFailure, upgradePlan, type UpgradeInputs } from '../src/cli/upgrade.js';
 import type { InstallRecord } from '../src/install/secrets.js';
 import { checkoutRelease, schemaVersion } from '../src/release.js';
+import { until } from './helpers/until.js';
 import { Store } from '../src/store.js';
 import { databaseUrl } from './helpers/postgres.js';
 import { git as gitIn, gitRepo } from './helpers/git-repo.js';
@@ -94,14 +95,12 @@ test('integration:upgrade-across-schema-generations — upgrade from an older sc
         GRAPHYARD_PRINCIPALS: JSON.stringify([{ id: 'admin', role: 'admin', token: 'a'.repeat(32) }]),
       },
     });
-    for (let attempt = 0; attempt < 600; attempt++) {
+    await until(async () => {
       try {
         const body = await (await fetch(`${url}/healthz`)).json() as { commit?: string };
-        if (body.commit === commit) return;
-      } catch {}
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    throw new Error(`the server never answered /healthz at ${commit}`);
+        return body.commit === commit;
+      } catch { return false; }
+    }, `the server answers /healthz at ${commit}`, 60_000, 100);
   };
 
   try {

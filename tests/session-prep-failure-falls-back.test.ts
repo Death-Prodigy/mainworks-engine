@@ -7,6 +7,7 @@ import { runRemoteSession, remoteSessionHost } from '../src/remote-session.js';
 import { readHostReadings, sessionCooldown } from '../src/hosts.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -146,7 +147,7 @@ process.exitCode = await runRemoteSession({ ...${JSON.stringify(input)}, run: as
       } } });
     let ended = false;
     void supervising.then(() => { ended = true; });
-    for (let tries = 0; tries < 200 && !existsSync(started) && !ended; tries++) await new Promise(resolve => setTimeout(resolve, 25));
+    await until(() => existsSync(started) || ended, 'the fallback agent starts or supervision ends', 5_000, 25);
     assert.equal(existsSync(started), true, 'the fallback agent starts before the supervisor ends its attempt');
     assert.equal(await readFile(started, 'utf8'), String(epoch));
     const current = (await engine.store.list()).find(entry => entry.id === work)!;

@@ -12,6 +12,7 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { until } from './helpers/until.js';
 
 // GY-3672: with every trial slot taken by a batch of compatible heads (GY-3625), the merge writer holds
 // more in-flight heads than the parallel limit; its state must still save on every cycle, one entry per head.
@@ -59,7 +60,7 @@ test('integration:merge-writer-batched-inflights-save — parallel limit full of
   const cycle = async () => { clock += 60_000; await mergeWriterStep({ state, effects: { mergeWriter: reads, persist, rework: async () => {} }, now: () => clock, snapshot: { work: snapshot(), now: iso(clock) }, performed: [] } as unknown as Cycle); await persist(); };
 
   await cycle();
-  for (let waited = 0; held.length < maxMergeWriterParallel && waited < 5_000; waited += 5) await new Promise(resolve => setTimeout(resolve, 5));
+  await until(() => held.length >= maxMergeWriterParallel, 'every trial slot runs one batch', 5_000, 5);
   assert.equal(held.length, maxMergeWriterParallel, 'every trial slot runs one batch');
   const inFlights = state.mergeWriter.inFlights ?? [];
   assert.ok(inFlights.length > maxMergeWriterParallel, `${inFlights.length} heads in flight`);

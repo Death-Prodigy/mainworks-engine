@@ -5,13 +5,13 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { composeBounds, composePreviewConfig, composeProjectName } from '../src/compose-preview.js';
 import { allowedCpus } from '../src/reserved-cpus.js';
 import { detachedLaunch, runContainment, runFiles, sessionLaunch } from '../src/runner/pi.js';
 import { supervise, systemdContainment } from '../src/session-watch.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { withEnv } from './helpers/env.js';
 
 // GY-4006: with MAINWORKS_RESERVED_CPUS set, everything Mainworks starts on the host stays off those
@@ -135,10 +135,10 @@ test(`${proof} — a session scope and a trial scope report AllowedCPUs without 
     let error = '', allowed = '';
     child.stderr!.on('data', chunk => { error += chunk; });
     try {
-      for (let attempt = 0; attempt < 50 && !allowed && child.exitCode === null; attempt++) {
+      await until(() => {
         try { allowed = execFileSync('systemctl', ['--user', 'show', command.unit!, '--property=AllowedCPUs', '--value'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch {}
-        if (!allowed) await delay(100);
-      }
+        return Boolean(allowed) || child.exitCode !== null;
+      }, `${name} scope reports AllowedCPUs`, 5_000, 100);
       assert.deepEqual(cpus(allowed), others(), `${name} scope reports AllowedCPUs ${allowed || 'none'}: ${error.trim()}`);
     } finally {
       try { execFileSync('systemctl', ['--user', 'stop', command.unit!], { stdio: 'ignore' }); } catch {}

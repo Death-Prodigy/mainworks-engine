@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { trialHotCelsius, trialStartOrder } from '../src/merge-writer/trial-load.js';
 
@@ -28,10 +29,7 @@ async function host(label: string, sensor: { name: string; celsius: number; crit
   child.stderr!.on('data', chunk => { said += chunk; });
   const started = async () => (await readFile(log, 'utf8').catch(() => '')).includes(' start ');
   try {
-    for (let waited = 0; !(await started()) && !said.includes('waiting'); waited += 50) {
-      assert.ok(waited < 15_000, 'the launcher either starts or says it waits');
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
+    await until(async () => (await started()) || said.includes('waiting'), 'the launcher either starts or says it waits', 15_000, 50);
     return { started: await started(), said };
   } finally {
     if (child.exitCode === null) { const gone = new Promise(resolve => child.once('close', resolve)); child.kill('SIGTERM'); await gone; }

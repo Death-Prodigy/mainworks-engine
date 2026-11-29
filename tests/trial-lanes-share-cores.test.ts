@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { withDatabase } from './helpers/postgres.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { runTrial, trialAffordableFiles, trialShardBreadth } from '../src/merge-writer/trial.js';
@@ -109,7 +110,7 @@ for (const withGate of [false, true]) test(`e2e:trial-lanes-share-cores — ${wi
     assert.equal(busyTrialSlots(state), withGate ? 1 : 0, 'the batch gate is counted');
     const expected = withGate ? 1 : 6;
     await mergeWriterStep(cycle);
-    for (let i = 0; started < expected && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    await until(() => started >= expected, 'queued candidates start', 1_000, 10);
     assert.equal(started, expected, 'queued candidates fit the CPU and memory bound including the gate');
     await mergeWriterStep(cycle);
     assert.equal(started, expected, 'another cycle cannot overfill the slots');
