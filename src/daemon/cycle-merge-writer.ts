@@ -26,7 +26,6 @@ import { awaitsMerge } from '../model/merge-queue.js';
 import { itemPreviewStep, type ItemPreviewPorts, type LivePreview } from '../merge-writer/preview.js';
 import type { PreviewCaseRun } from '../merge-writer/served-previews.js';
 import { relandItemFor, relandTitle, runServeRevert, type RelandInput } from '../merge-writer/serve-revert.js';
-import { moveTouches } from '../merge-writer/stale-trial.js';
 import { slotsDirectoryVariable, testMergeLabel, waitStep, withHeavyJob } from '../master/verification-slots.js';
 import { adoptTrialRun, finishedTrialRun, launchTrialRun, stopTrialRun, trialRunsDirectory, type TrialRunHandle, type TrialRunRequest } from '../merge-writer/trial-run.js';
 import { loadProjectDelivery } from '../model-boundary/project-applications.js';
@@ -189,8 +188,8 @@ export function mergeWriterReads(config: Pick<MasterConfig, 'baseBranch' | 'run'
     // GY-1902: an item citing a case bound to a declared static application is previewed from the coordinator checkout, its record written through the merge-record route.
     itemPreviews: { root, base: options.base, timeoutMs: trialTimeoutMinutes * 60_000, run, hostEnvironment: options.environment, now: options.now,
       delivery: () => loadProjectDelivery(options.environment ?? process.env, root), baseTip: tip, record: (item, preview, site) => options.record(item, previewRecordEvent(preview, site)), ...options.itemPreviews },
-    // GY-3881: whether the commits that moved the tip after a trial touch what the head's files import.
-    moveTouches: (from, to, files, at) => moveTouches(args => git(...args), from, to, files, at),
+    // GY-4170: acquire the host heavy slot before fetching main so each trial starts on main's tip observed at trial start.
+    withTrialSlot: (key, job, onStep, _heads, signal) => heavyTrial(key, onStep, signal, job),
     // Only git's own stale-lease wording is a rejection the executor re-reads the tip for; a remote's refusal (a branch rule, a hook) or a transport failure is thrown as it came, with git's stderr in the message (GY-2940).
     push: async (mergeSha, baseTip) => {
       await counted('other', tokenRemote);
@@ -318,14 +317,19 @@ function nameFlight(state: DaemonState) {
  * every head it carried is settled as failed before it was recorded and stays queued.
  */
 function cancellableTrials(ports: MergeWriterReads, trials: Set<RunningTrial>): MergeWriterReads {
-  return { ...ports, trial: (mergeSha, files, item, baseTip, onStep, onTiming, heads, share) => {
+  const wrap = <T>(heads: { key: string; head: string }[] | undefined, call: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     const running: RunningTrial = { heads: heads ?? [], controller: new AbortController() }, signal = running.controller.signal;
     trials.add(running);
     const cancelled = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
-    const trial = Promise.resolve(ports.trial(mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal));
-    trial.catch(() => {});
-    return Promise.race([trial, cancelled]).finally(() => trials.delete(running));
-  } };
+    const run = Promise.resolve(call(signal));
+    run.catch(() => {});
+    return Promise.race([run, cancelled]).finally(() => trials.delete(running));
+  };
+  return {
+    ...ports,
+    ...(ports.withTrialSlot ? { withTrialSlot: (key, job, onStep, heads) => wrap(heads, signal => ports.withTrialSlot!(key, job, onStep, heads, signal)) } : {}),
+    trial: (mergeSha, files, item, baseTip, onStep, onTiming, heads, share) => wrap(heads, signal => ports.trial(mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal)),
+  };
 }
 /** GY-3099: why a running trial carrying `key`'s `head` no longer counts: the item is gone, was returned for rework, was held, or carries a new head. */
 function carriedHeadStale(work: readonly Work[], key: string, head: string): string | null {
