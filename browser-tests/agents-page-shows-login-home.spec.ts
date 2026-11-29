@@ -116,7 +116,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await main.locator('[data-pick-provider="claude"]').click();
     await expect(main.locator('[data-connect-wizard] select[name="host"]')).toHaveValue(LOGIN_HOME);
     await main.locator('[data-connect-submit]').click();
-    expect(posted.some(entry => entry.path === '/api/agent-registry/connect' && entry.body.host === LOGIN_HOME)).toBe(true);
+    await expect.poll(() => posted.some(entry => entry.path === '/api/agent-registry/connect' && entry.body.host === LOGIN_HOME)).toBe(true);
 
     // Advanced -> Set login home form uses generic placeholders and has no manual factories field.
     const advanced = main.locator('details.advanced');
