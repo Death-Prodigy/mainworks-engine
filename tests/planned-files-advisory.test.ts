@@ -45,7 +45,7 @@ const update = (id: string, patch: Record<string, unknown>) => store.pool.query(
 
 const profile = (name: string, principal: string): WorkerProfile =>
   ({ name, principal, agentName: `agent-${name}`, mode: 'launch', kind: 'claude', credentialFile: `/srv/credentials/${name}.token`, agentArgs: [], approvals: 'auto', environment: {} } as WorkerProfile);
-const snapshotRead = async () => (await fetch(`${url}/api/work-snapshot`, { headers: { Authorization: `Bearer ${token(coordinator.id)}`, [coordinationViewHeader]: 'coordination' } })).json() as Promise<{ work: Work[]; now: string }>;
+const snapshotRead = () => apiOk(url, token(coordinator.id), 'work-snapshot', { headers: { [coordinationViewHeader]: 'coordination' } }) as Promise<{ work: Work[]; now: string }>;
 /** `mainworks master status` over this fixture's snapshot and the loop's state, as the CLI reads it. */
 async function masterStatus(config: MasterConfig, state: DaemonState, panes: HerdrAgent[]) {
   await writeFile(daemonStatePath(config), JSON.stringify(state));

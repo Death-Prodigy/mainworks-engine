@@ -162,7 +162,7 @@ export function loopReads(where: Where, options: { gate: boolean; attribute?: bo
     hold: async work => mergeCandidateHoldCause((await where.snapshot()).find(item => item.id === work.id), work),
     holdOpening: async work => mergeOpeningHold((await where.snapshot()).find(item => item.id === work.id), work),
     // The trial reports a verdict at once: a failure is not re-run or attributed on the base, unless `attribute` asks for production's rerun (GY-3735).
-    trial: input => runMergeTrial({ ...input, retries: 0, attribute: options.attribute ?? false }),
+    trial: input => runMergeTrial({ ...input, retries: 0, attribute: options.attribute ?? false, secretScan: false, remote: { hosts: [] } }),
     record: (work, event) => post(where.url, coordinatorToken, `work/${work.id}/merge-record`, event, randomUUID()),
   });
   const trial: MergeWriterReads['trial'] = async (mergeSha, ...rest) => {
@@ -211,7 +211,7 @@ export async function cycleUntil(loop: Omit<ReturnType<typeof pipelineLoop>, 're
     const refused = loop.lastSnapshot.find(item => item.mergeLedger?.state === 'refused' && item.mergeLedger.refusal?.cause !== 'ahead-of-review');
     if (refused) throw new Error(`${what}: ${refused.key} was refused: ${refused.mergeLedger!.refusal?.reason}`);
     return false;
-  }, what, deadlineMs, 300);
+  }, what, deadlineMs, 50);
 }
 
 /**

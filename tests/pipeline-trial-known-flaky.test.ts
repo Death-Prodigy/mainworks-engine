@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { adminToken, cycleUntil, pipelineWorld, worldLoop } from './helpers/pipeline-world.js';
+import { apiOk } from './helpers/api.js';
 
 // GY-3545, GY-3881: the real loop's merge writer over a real trial. With an open "Flaky check on main"
 // item for tests/flaky.test.cjs, a candidate that breaks that test while the base tip passes it is
@@ -14,10 +15,8 @@ test('e2e:trial-known-flaky — a candidate that breaks a test with an open flak
     'tests/flaky.test.cjs': flakyTest,
   });
   try {
-    const filed = await fetch(`${world.url}/api/work`, { method: 'POST', headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'flake:test:tests/flaky.test.cjs' },
-      body: JSON.stringify({ title: 'Flaky check on main: test:tests/flaky.test.cjs', why: 'w', simplest: 's', type: 'bug', criteria: [{ id: 'AC-1', text: 'Deterministic', proofs: ['unit:flaky-pinned', 'e2e:fixture'] }] }) });
-    const flaky = (await filed.json()) as { key: string; id: string };
-    assert.ok(filed.ok, JSON.stringify(flaky));
+    const flaky = await apiOk(world.url, adminToken, 'work', { key: 'flake:test:tests/flaky.test.cjs',
+      body: { title: 'Flaky check on main: test:tests/flaky.test.cjs', why: 'w', simplest: 's', type: 'bug', criteria: [{ id: 'AC-1', text: 'Deterministic', proofs: ['unit:flaky-pinned', 'e2e:fixture'] }] } }) as { key: string; id: string };
 
     const change = await world.submit('A change the flaky test fails on', { broken: 'yes\n' });
     const loop = worldLoop(world, { gate: false });

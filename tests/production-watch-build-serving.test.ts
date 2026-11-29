@@ -8,6 +8,7 @@ import { server } from '../src/server.js';
 import { type Store as StoreType } from '../src/store.js';
 import type { Principal, Work } from '../src/model.js';
 import { listen } from './helpers/http-server.js';
+import { api, apiOk } from './helpers/api.js';
 
 let store: StoreType, engine: Engine;
 useTestStore('production-watch-build-serving', { repository: 'owner/history' }, ctx => { ({ store, engine } = ctx); });
@@ -94,9 +95,7 @@ test('unit:production-watch-build-serving — the watch observes the serving com
     try {
       assert.equal((await store.pool.query("SELECT count(*)::int AS count FROM events WHERE kind='production.environment'")).rows[0].count, 0);
       const readStatus = async (serving = sha(4), source = 'provider') => {
-        const response = await fetch(`${url}/api/status`, { headers: { Authorization: `Bearer ${credential.token}` } });
-        assert.equal(response.status, 200);
-        const status = await response.json() as { production: { serving: string | null; servingSource: string | null; observedAt: string | null }; productionEnvironment: string };
+        const status = await apiOk(url, credential.token, 'status') as { production: { serving: string | null; servingSource: string | null; observedAt: string | null }; productionEnvironment: string };
         assert.equal(status.production.serving, serving, 'the watch records what production serves in status');
         assert.equal(status.production.servingSource, source);
         assert.ok(status.production.observedAt, 'the watch reports when it last looked');
@@ -104,10 +103,7 @@ test('unit:production-watch-build-serving — the watch observes the serving com
         assert.notEqual(status.productionEnvironment, 'legacy-production');
       };
       await readStatus();
-      const removedRoute = await fetch(`${url}/api/production-environment`, {
-        method: 'POST', headers: { Authorization: `Bearer ${credential.token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ environment: 'legacy-production' }),
-      });
+      const removedRoute = await api(url, credential.token, 'production-environment', { body: { environment: 'legacy-production' } });
       assert.equal(removedRoute.status, 404, 'the retired environment publication route is not served');
       assert.equal((await store.pool.query("SELECT count(*)::int AS count FROM events WHERE kind='production.environment'")).rows[0].count, 0, 'the retired route writes no environment ledger value');
       // An old installation may retain the ledger value the deleted route once wrote.
@@ -117,9 +113,7 @@ test('unit:production-watch-build-serving — the watch observes the serving com
         candidate: 'legacy-candidate', promotion: { environment: 'production', releaseId: 'legacy-release', sourceSha: sha(2), artifact: 'sha256:legacy', at: new Date(T0).toISOString(), by: 'graphyard' },
       })]);
       await readStatus();
-      const delivery = await fetch(`${url}/api/delivery`, { headers: { Authorization: `Bearer ${credential.token}` } });
-      assert.equal(delivery.status, 200);
-      assert.deepEqual((await delivery.json()).environments, [], 'historical candidate promotions do not manufacture delivery environments or expected releases');
+      assert.deepEqual((await apiOk(url, credential.token, 'delivery')).environments, [], 'historical candidate promotions do not manufacture delivery environments or expected releases');
       // Losing the provider record falls back to the running build, even with conflicting history.
       deployments.length = 0;
       await watch.tick(true);

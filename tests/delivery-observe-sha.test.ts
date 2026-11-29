@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { useTestStore } from './helpers/test-store.js';
+import { api, apiOk } from './helpers/api.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import { Validation } from '../src/validation.js';
@@ -45,7 +46,7 @@ useTestStore('delivery-observe-sha', { repository: 'test/repository', credential
 const id = () => randomUUID();
 const reload = async (w: Work) => (await engine.store.workItem(w.id))!;
 const sha = (label: string) => label.repeat(40).slice(0, 40);
-const post = (actor: Principal, path: string, body: unknown, key = id()) => fetch(`${url}${path}`, { method: 'POST', headers: { authorization: `Bearer ${token(actor)}`, 'content-type': 'application/json', 'idempotency-key': key }, body: JSON.stringify(body) });
+const post = (actor: Principal, path: string, body: unknown, key = id()) => api(url, token(actor), path, { body, key });
 const observation = (observed: string, overrides: Record<string, unknown> = {}) => ({ environment: production, sha: observed, services: ['api', 'web'], observedAt: new Date().toISOString(), ...overrides });
 /** Smoke-required policy, so the label names how far production has carried the merge. */
 const smoked = (w: Work): Work => ({ ...w, policy: { ...w.policy, deploySmoke: true } });
@@ -76,9 +77,9 @@ test('unit:delivery-observe-sha — a producer sha observation is idempotent and
 
   // Every non-producer credential is refused, and nothing is recorded or marked.
   for (const actor of [reader, worker, operator]) {
-    const refused = await post(actor, '/api/delivery/observe-sha', observation(exact.delivery!.mergeSha));
+    const refused = await post(actor, 'delivery/observe-sha', observation(exact.delivery!.mergeSha));
     assert.equal(refused.status, 403, `${actor.role} is refused`);
-    assert.match(await refused.text(), /A producer credential is required to record a deployment observation by commit/);
+    assert.match(JSON.stringify(refused.body), /A producer credential is required to record a deployment observation by commit/);
   }
   // A non-production environment, or a stale revision of production, never moves the production deployment record.
   await assert.rejects(delivery.observeSha(observer, observation(exact.delivery!.mergeSha, { environment: uat }), id()), /Only the production environment \('production'\) records a deployment by commit; 'uat' is not it/);
@@ -91,9 +92,7 @@ test('unit:delivery-observe-sha — a producer sha observation is idempotent and
 
   // Over HTTP, any producer credential records it — an ordinary proof collector with no observer registration or lease.
   // With no GitHub configured, containment is equality alone: only the exact merge is marked.
-  const response = await post(ci, '/api/delivery/observe-sha', observation(exact.delivery!.mergeSha));
-  assert.equal(response.status, 200, await response.clone().text());
-  const exactResult = await response.json();
+  const exactResult = await apiOk(url, token(ci), 'delivery/observe-sha', { body: observation(exact.delivery!.mergeSha) });
   assert.deepEqual(exactResult.deployed, [exact.key]);
   assert.equal((await reload(exact)).delivery!.deployment!.covers, 'exact');
   assert.equal((await reload(ancestor)).delivery!.deployment, undefined, 'an unconfirmed ancestry is left awaiting deployment');
@@ -196,12 +195,8 @@ test('unit:delivery-observe-sha — a request does bounded provider work and con
   // selection. Status and observe-sha both use configuration, so that history cannot strand delivery.
   const upgraded = await delivered(sha('0'));
   await store.pool.query('INSERT INTO events(work_id,actor,kind,payload) VALUES(NULL,$1,$2,$3)', [operator.id, 'production.environment', JSON.stringify({ environment: 'legacy-production' })]);
-  const status = await fetch(`${url}/api/status`, { headers: { authorization: `Bearer ${token(reader)}` } });
-  assert.equal(status.status, 200);
-  assert.equal((await status.json()).productionEnvironment, production.id);
-  const response = await post(observer, '/api/delivery/observe-sha', observation(upgraded.delivery!.mergeSha, { environment: { ...production, revision: 2 } }));
-  assert.equal(response.status, 200, await response.clone().text());
-  assert.deepEqual((await response.json()).deployed, [upgraded.key]);
+  assert.equal((await apiOk(url, token(reader), 'status')).productionEnvironment, production.id);
+  assert.deepEqual((await apiOk(url, token(observer), 'delivery/observe-sha', { body: observation(upgraded.delivery!.mergeSha, { environment: { ...production, revision: 2 } }) })).deployed, [upgraded.key]);
   assert.equal((await reload(upgraded)).delivery!.deployment!.sha, upgraded.delivery!.mergeSha);
   await assert.rejects(delivery.observeSha(observer, observation(sha('f'), { environment: uat }), id()), /Only the production environment \('production'\) records a deployment by commit; 'uat' is not it/);
 });

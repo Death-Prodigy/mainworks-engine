@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
+import { api } from './helpers/api.js';
 import { fleet, requested } from './helpers/review-fleet.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -114,7 +115,7 @@ test('ledgers-in-postgres: first cycle migrates legacy files, resumes attempts a
   await Promise.all(Array.from({ length: 200 }, (_, i) => saveProducerLedger(host.root, { version: 1, producers: [{ ...producers[0], id: randomUUID(), agentName: `concurrent-${i}` }] })));
   assert.equal((await readProducerLedger(host.root)).producers.length, 402);
   const scope = (await store.pool.query('SELECT scope FROM loop_state LIMIT 1')).rows[0].scope;
-  const refused = await fetch(`${url}/api/loop-state/${scope}/reviews`, { method: 'POST', headers: { Authorization: `Bearer ${'worker-token'.padEnd(40, 'x')}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ records: [newer] }) });
+  const refused = await api(url, 'worker-token'.padEnd(40, 'x'), `loop-state/${scope}/reviews`, { body: { records: [newer] } });
   assert.equal(refused.status, 403);
   assert.ok(Number((await store.pool.query("SELECT count(*) FROM events WHERE kind LIKE 'loop-state.%' AND actor='fixture-loop'")).rows[0].count) > 200);
   await saveProducerLedger(host.root, migratedProducers);

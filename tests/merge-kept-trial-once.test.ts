@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mergeWriterIdle, mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import { coordinatorToken, cycleUntil, loopReads, pipelineWorld, rollout, worldLoop } from './helpers/pipeline-world.js';
 import { until } from './helpers/until.js';
+import { apiOk } from './helpers/api.js';
 
 // GY-3205: a head's trial passes ahead of review and its flight settles as kept after the cycle's
 // snapshot was read, so that snapshot still shows the flight's intent open. The same cycle's
@@ -15,12 +16,7 @@ test('e2e:merge-kept-trial-once — a trial that passes ahead of review, settled
   const world = await pipelineWorld('merge-kept-trial-once');
   try {
     await rollout(world);
-    const post = async (token: string, path: string, body: unknown, key: string) => {
-      const response = await fetch(`${world.url}/api/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify(body) });
-      const text = await response.text();
-      if (!response.ok) throw new Error(`Mainworks refused ${path} (${response.status}): ${text}`);
-      return JSON.parse(text);
-    };
+    const post = (token: string, path: string, body: unknown, key: string) => apiOk(world.url, token, path, { body, key });
     const current = async () => (await world.work()).find(entry => entry.key === item.key)!;
     // A sensitive delta (the generic policy's Dockerfile rule): its review gate holds until an exact approval of this head.
     const item = await world.submit('Container image', { Dockerfile: 'FROM scratch\n' }, { unreviewed: true });
