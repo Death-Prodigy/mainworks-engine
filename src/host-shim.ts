@@ -33,7 +33,7 @@
 import { createHash } from 'node:crypto';
 import { trialLauncher } from './merge-writer/trial-container.js';
 import { trialAppArmorProfile } from './merge-writer/trial-apparmor.js';
-import { cpuSensorNames, defaultDiskFloorGb, minimumTrialContainers, trialHotCelsius, trialPressureBoundSeconds, trialStartOrder } from './merge-writer/trial-load.js';
+import { cpuSensorNames, defaultDiskFloorGb, minimumTrialContainers, trialFaultLine, trialHotCelsius, trialPressureBoundSeconds, trialStartOrder } from './merge-writer/trial-load.js';
 
 /** GY-4008: the CPU's sysfs directory; the fixture points it elsewhere. */
 export const cpuSysfs = '${GRAPHYARD_CPU_SYSFS:-/sys/devices/system/cpu}';
@@ -313,16 +313,18 @@ NAME = r'[A-Za-z0-9][A-Za-z0-9._-]{0,99}'
 SHA = r'[0-9a-f]{40}(?:[0-9a-f]{24})?'
 RUN = r'trial-[A-Za-z0-9_]{6,40}'
 IMAGE = ${JSON.stringify(warmImagePattern.source.slice(1, -1))}
+BASE_IMAGE = r'(?:[a-z0-9.-]+(?::\\d+)?/)?(?:[a-z0-9._-]+/)*(?:mainworks-trial|mainworks-trial-repo):[A-Za-z0-9._-]{1,128}'
 CHECK_FILE = r'[A-Za-z0-9._][A-Za-z0-9._/-]{0,199}'
 CHECK_IMAGE = r'[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}'
 IMAGE_ID = r'sha256:[0-9a-f]{64}'
 INDEX = r'[1-9][0-9]{0,3}'
-SHAPES = {'receive-pack': [NAME, SHA], 'receive-image': [IMAGE], 'prepare-run': [NAME, SHA, IMAGE],
+SHAPES = {'receive-pack': [NAME, SHA], 'receive-image': [IMAGE], 'prepare-run': [NAME, SHA, r'(?:' + IMAGE + r'|' + BASE_IMAGE + r')'],
           'run-shard': [RUN, INDEX], 'run-e2e': [RUN, INDEX], 'run-check': [RUN], 'fetch-records': [RUN, INDEX], 'clean': [RUN], 'run-session': [RUN], 'update-shim': [r'[0-9a-f]{64}'], 'share': [], 'unshare': []}
 def matches_shape(shape, values):
     return len(values) == len(shape) and all(re.fullmatch(pattern, value) for pattern, value in zip(shape, values))
 check_image_receive = verb == 'receive-image' and (matches_shape([RUN, CHECK_FILE, CHECK_IMAGE, IMAGE_ID], args) or matches_shape([RUN, CHECK_FILE, CHECK_IMAGE, IMAGE_ID, r'check'], args))
-if shared and verb in ('update-shim', 'share', 'unshare') or not check_image_receive and (verb not in SHAPES or not matches_shape(SHAPES[verb], args)):
+base_image_receive = verb == 'receive-image' and (matches_shape([BASE_IMAGE], args) or matches_shape([BASE_IMAGE, IMAGE_ID], args) or matches_shape([BASE_IMAGE, IMAGE_ID, r'check'], args))
+if shared and verb in ('update-shim', 'share', 'unshare') or not check_image_receive and not base_image_receive and (verb not in SHAPES or not matches_shape(SHAPES[verb], args)):
     refuse()
 mirrors, runs, check_images = os.path.join(home, '.graphyard', 'mirrors'), os.path.join(home, '.graphyard', 'runs'), os.path.join(home, '.graphyard', 'check-images')
 def quiet(*command, **options):
@@ -333,7 +335,7 @@ def has_image(image):
 named = os.path.join(home, '.graphyard', 'warm-named')
 def name_image(image):
     os.makedirs(named, exist_ok=True)
-    open(os.path.join(named, image.replace(':', '_')), 'w').close()
+    open(os.path.join(named, image.replace(':', '_').replace('/', '_')), 'w').close()
 def image_id(image):
     result = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', image], capture_output=True, text=True)
     return result.stdout.strip() if result.returncode == 0 else ''
@@ -441,6 +443,33 @@ elif verb == 'receive-image' and check_image_receive:
     if image_id(args[2]) != expected_id:
         subprocess.check_call(['docker', 'tag', expected_id, args[2]], stdout=subprocess.DEVNULL)
     record_check_image(expected_id, args[2])
+elif verb == 'receive-image' and base_image_receive:
+    before = image_id(args[0])
+    expected_id = args[1] if len(args) >= 2 else None
+    if shared and expected_id and before not in ('', expected_id):
+        refuse()
+    if len(args) == 3:
+        if has_image(expected_id):
+            if before != expected_id:
+                subprocess.check_call(['docker', 'tag', expected_id, args[0]], stdout=subprocess.DEVNULL)
+            name_image(args[0])
+            print('have')
+        else:
+            print('need-image')
+        sys.exit(0)
+    subprocess.check_call(['docker', 'load', '-q'], stdout=subprocess.DEVNULL)
+    if expected_id:
+        if not has_image(expected_id):
+            sys.exit('graphyard-host-shim: the image stream does not hold ' + args[0])
+        if image_id(args[0]) != expected_id:
+            subprocess.check_call(['docker', 'tag', expected_id, args[0]], stdout=subprocess.DEVNULL)
+    else:
+        if not has_image(args[0]):
+            sys.exit('graphyard-host-shim: the image stream does not hold ' + args[0])
+        if shared and before and image_id(args[0]) != before:
+            quiet('docker', 'tag', before, args[0])
+            refuse()
+    name_image(args[0])
 elif verb == 'receive-image':
     before = image_id(args[0])
     subprocess.check_call(['docker', 'load', '-q'], stdout=subprocess.DEVNULL)
@@ -453,13 +482,24 @@ elif verb == 'receive-image':
     os.makedirs(owned, exist_ok=True)
     open(os.path.join(owned, args[0].replace(':', '_')), 'w').close()
     name_image(args[0])
-    # GY-3952: an older warm image of this trial image and lockfile goes only when this install alone loaded it and no run named it for an hour.
+    # GY-3952, GY-4160: an older warm image of this trial image and lockfile goes only when this install alone loaded it, no active run names it, and no run named it for an hour.
     family = args[0].rsplit('-', 1)[0] + '-'
     states = {os.path.realpath(state) for state in [os.path.join(home, '.graphyard'), os.path.join(os.path.expanduser('~'), '.graphyard')] + glob.glob(os.path.join(os.path.expanduser('~'), '.graphyard', 'installs', '*', '.graphyard'))}
     others = [os.path.join(state, 'images') for state in states if state != os.path.realpath(os.path.join(home, '.graphyard'))]
+    active_run_images = set()
+    for state in states:
+        rdir = os.path.join(state, 'runs')
+        if os.path.isdir(rdir):
+            for entry in os.listdir(rdir):
+                img_file = os.path.join(rdir, entry, 'image')
+                if os.path.isfile(img_file):
+                    try:
+                        active_run_images.add(open(img_file).read().strip())
+                    except OSError:
+                        pass
     for image in subprocess.run(['docker', 'images', 'graphyard-warm', '--format', '{{.Repository}}:{{.Tag}}'], capture_output=True, text=True).stdout.split():
         marker = image.replace(':', '_')
-        if image == args[0] or not image.startswith(family) or not os.path.exists(os.path.join(owned, marker)) or any(os.path.exists(os.path.join(store, marker)) for store in others):
+        if image == args[0] or image in active_run_images or not image.startswith(family) or not os.path.exists(os.path.join(owned, marker)) or any(os.path.exists(os.path.join(store, marker)) for store in others):
             continue
         if time.time() - max(os.path.getmtime(path) for path in [os.path.join(owned, marker)] + [os.path.join(state, 'warm-named', marker) for state in states] if os.path.exists(path)) < 3600:
             continue
@@ -492,7 +532,7 @@ elif verb == 'prepare-run':
     subprocess.check_call(['git', 'clone', '-q', '--local', '--no-hardlinks', '--no-checkout', mirror, checkout])
     subprocess.check_call(['git', '-C', checkout, '-c', 'advice.detachedHead=false', 'checkout', '-q', '--detach', args[1]])
     parts = args[2].split(':', 1)[1].split('-')
-    if parts[1] != 'none' and not os.path.lexists(os.path.join(checkout, 'node_modules')):
+    if args[2].startswith('graphyard-warm:') and len(parts) > 1 and parts[1] != 'none' and not os.path.lexists(os.path.join(checkout, 'node_modules')):
         os.symlink('/home/node/deps/node_modules', os.path.join(checkout, 'node_modules'))
     with open(os.path.join(run, 'image'), 'w') as file:
         file.write(args[2])
@@ -591,8 +631,11 @@ elif verb == 'run-session':
     create += ['--mount', 'type=bind,src=' + os.path.join(run, 'repo') + ',dst=' + cwd]
     for key, value in sorted(env.items()):
         create += ['--env', key + '=' + value]
+    run_image = open(os.path.join(run, 'image')).read().strip()
+    if not has_image(run_image):
+        sys.exit('${trialFaultLine}missing image ' + run_image)
     # The session stops at its deadline on its own, even when no shim or guardian is left to remove it.
-    create += ['--entrypoint', '/usr/bin/timeout', open(os.path.join(run, 'image')).read().strip(), '--kill-after=10', '${sessionHours}h'] + argv
+    create += ['--entrypoint', '/usr/bin/timeout', run_image, '--kill-after=10', '${sessionHours}h'] + argv
     # A container of this name already live (a retried session) is left alone: no guardian is started for a container this call did not create.
     if not quiet(*create):
         release_shares(held_share)
@@ -654,12 +697,15 @@ else:
     if verb in ('run-shard', 'run-e2e', 'run-check'):
         name_image(open(os.path.join(run, 'image')).read().strip())
     def launch(network, command, variables={}, held_share=None, **options):
+        run_image = open(os.path.join(run, 'image')).read().strip()
+        if not has_image(run_image):
+            sys.exit('${trialFaultLine}missing image ' + run_image)
         # The CPUs this process may use, as the probe's nproc counts them: a shim kept off some of the host's CPUs (GY-4006) clamps a shard to the rest.
         cores = len(os.sched_getaffinity(0))
         cap = held_share['totals']['containers'] if held_share else max(2, max(${minimumTrialContainers}, cores // 2))
         slots_dir = os.path.join(base_home, '.gy', 'trial-slots')
         memory = next((int(line.split()[1]) for line in open('/proc/meminfo') if line.startswith('MemTotal:')), 4 << 20) // 1024 // cap
-        spec = {'image': open(os.path.join(run, 'image')).read().strip(), 'mounts': [[run, run, False]], 'network': network,
+        spec = {'image': run_image, 'mounts': [[run, run, False]], 'network': network,
                 'deadline': min(deadline, int(time.time() * 1000) + 3 * 3600 * 1000), 'docker': os.environ['DOCKER_HOST'], 'user': '1000:0',
                 'limits': {'cpus': max(1, min(cpus, cores)), 'memory': '%dm' % max(512, memory), 'pids': 4096},
                 'apparmor': '${trialAppArmorProfile}' if 'apparmor' in subprocess.run(['docker', 'info', '--format', '{{json .SecurityOptions}}'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout else None,
@@ -730,7 +776,10 @@ else:
                     continue
                 removed = True
                 rec_id = record.get('id')
-                for tag in record.get('names') or []:
+                tags = record.get('names') or []
+                if any(re.fullmatch(BASE_IMAGE, tag) or re.fullmatch(IMAGE, tag) for tag in tags):
+                    continue
+                for tag in tags:
                     if rec_id and image_id(tag) == rec_id and not quiet('docker', 'image', 'rm', tag):
                         removed = False
                 if rec_id and has_image(rec_id) and not quiet('docker', 'image', 'rm', rec_id):
