@@ -8,7 +8,7 @@
 // dependency key are the same. GY-3639: every trial consults it, whatever else the change touches.
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, utimesSync } from 'node:fs';
 import { cp, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join, posix, resolve } from 'node:path';
 
@@ -22,10 +22,13 @@ export const dependencyImagesDirectory = (cacheRoot: string) => resolve(cacheRoo
 /** How many dependency images stay: a lockfile change commits a new one and the oldest goes. */
 const keptDependencyImages = 3;
 
-/** The committed node_modules for `key`, or null when none is committed yet. */
+/** The committed node_modules for `key`, or null when none is committed yet. Reuse marks it newest, so a later commit's eviction never removes an image a running trial links to (GY-4203). */
 export function warmDependencies(cacheRoot: string, key: string): string | null {
-  const modules = join(dependencyImagesDirectory(cacheRoot), key, 'node_modules');
-  return existsSync(modules) ? modules : null;
+  const image = join(dependencyImagesDirectory(cacheRoot), key), modules = join(image, 'node_modules');
+  if (!existsSync(modules)) return null;
+  const now = new Date();
+  utimesSync(image, now, now);
+  return modules;
 }
 
 /** Commit an installed node_modules under `key` (copied, then renamed into place whole), keeping the newest few. */
@@ -39,9 +42,11 @@ export async function commitDependencies(cacheRoot: string, key: string, nodeMod
     await rename(staging, target).catch(() => {}); // another trial committed the same key first
   } finally { await rm(staging, { recursive: true, force: true }); }
   const entries = await Promise.all((await readdir(directory)).map(async name => ({ name, at: (await stat(join(directory, name))).mtimeMs })));
-  // A copy a killed trial left half-staged goes after an hour; of the committed images the newest few stay.
-  const stale = entries.filter(entry => entry.name.startsWith('.staging-') && entry.at < Date.now() - 3_600_000);
-  const old = entries.filter(entry => !entry.name.startsWith('.')).sort((a, b) => b.at - a.at).slice(keptDependencyImages);
+  // A copy a killed trial left half-staged goes after an hour; of the committed images the newest few
+  // stay, and so does any a trial committed or reused within the hour: its node_modules may link there (GY-4203).
+  const hourAgo = Date.now() - 3_600_000;
+  const stale = entries.filter(entry => entry.name.startsWith('.staging-') && entry.at < hourAgo);
+  const old = entries.filter(entry => !entry.name.startsWith('.')).sort((a, b) => b.at - a.at).slice(keptDependencyImages).filter(entry => entry.at < hourAgo);
   for (const entry of [...stale, ...old]) await rm(join(directory, entry.name), { recursive: true, force: true });
 }
 
