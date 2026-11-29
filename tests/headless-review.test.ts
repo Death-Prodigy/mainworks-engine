@@ -13,7 +13,8 @@ import { Store } from '../src/store.js';
 import type { Principal, Work } from '../src/model.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { observedExhaustions } from '../src/master/environments.js';
-import { launchReview, readReviewLedger, reconcileReviews, saveReviewerProfile, unpostedVerdict } from '../src/reviewer.js';
+import { launchReview, readReviewLedger, reconcileReviews, saveReviewerProfile } from '../src/reviewer.js';
+import { lostRun } from '../src/producer.js';
 import { reviewBindingFile } from '../src/review-post.js';
 import { liveRun } from '../src/runner/registry.js';
 import { realRuntimeBinary } from '../src/runtime-binary.js';
@@ -151,15 +152,15 @@ test('integration:headless-review — a malformed answer is run once more with t
   assert.deepEqual([review!.reviewer, review!.state, review!.blocking], [reviewer, 'CHANGES_REQUESTED', ['feature.ts:1 — the flag is never read']]);
   await reconcileReviews(root, config, { run, work: [await stored(work.id)], agents: [] });
 
-  // An answer that never parses: the record fails as a session that finished without its verdict.
+  // An answer that never parses: the record fails as a lost session, stopped without its verdict (GY-4256).
   const silent = await insert(reviewItem('GY-9103'));
   const broken = runtime(['{"verdict": "MAYBE"}']);
   const first = await launchReview(root, silent, 'reviewer-claude', [], now(), { run, headless: broken.exec, requestId: 'headless-request-3' });
   const failed = await settled(first.review);
   assert.equal(broken.runs.length, 2);
   assert.equal(failed.state, 'failed');
-  assert.match(failed.resolution!, unpostedVerdict, 'the dispatcher relaunches it at once, as an unanswered session');
-  assert.match(failed.resolution!, /headless claude: no answer accepted after 2 runs: its JSON answer does not match: verdict/);
+  assert.ok(lostRun(failed), 'the dispatcher relaunches it at once, as a lost session');
+  assert.match(failed.resolution!, /stopped without a verdict on [0-9a-f]{12} \(claude: no answer accepted after 2 runs: its JSON answer does not match: verdict/);
   assert.deepEqual((await stored(silent.id)).observation!.reviews, [], 'nothing was posted');
   // The request's next attempt launches a fresh run.
   const retry = runtime(['{"verdict": "APPROVE", "body": "Reviewed head against base. AC-1 met.", "findings": []}']);

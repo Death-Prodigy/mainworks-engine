@@ -676,8 +676,9 @@ export async function settleHeadlessReview(root: string, context: HeadlessReview
       const entry = ledger.reviews.find(candidate => candidate.id === context.id);
       if (entry?.state !== 'pending' || entry.verdict) return;
       if (typeof outcome !== 'string') { if (outcome.reviewId !== null) entry.verdict = { state: verdictStateOf(outcome.event), reviewer: context.reviewer, reviewId: outcome.reviewId, submittedAt: now().toISOString() }; return; }
+      // GY-4256: a run that stopped without a verdict is a lost session: the next dispatch tick relaunches it at once on another reviewer profile.
       await closeReviewSession(root, entry, { run: dependencies.run, now }, { state: 'failed', force: true,
-        resolution: `the reviewer session finished (headless ${context.kind}: ${outcome}) without posting a verdict on ${context.sha.slice(0, 12)}`.slice(0, 900) });
+        resolution: `${lostRunReason}: the reviewer headless run (${entry.agentName}${entry.account ? ` on ${entry.account}` : ''}) stopped without a verdict on ${context.sha.slice(0, 12)} (${context.kind}: ${outcome}); it is relaunched at once on another reviewer profile`.slice(0, 900) });
     });
   } finally {
     if (context.serve) await stopReviewServe(context.serve);
