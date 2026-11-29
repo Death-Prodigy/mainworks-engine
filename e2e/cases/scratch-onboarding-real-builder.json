@@ -1,7 +1,7 @@
 {
   "id": "scratch-onboarding-real-builder",
-  "title": "The daily scratch onboarding run times one real Builder from install to first merged change",
-  "description": "Beside the stand-in run, the daily scratch onboarding run installs a fresh scratch repository, files one one-line item, lets one worker-role Builder account implement it in one run, merges it, and lead status shows the minutes from install start to that merge, or the first step that failed and its sentence.",
+  "title": "The daily scratch onboarding run times one real Builder implementing a small function and unit test through the merge trial",
+  "description": "Beside the stand-in one-line run, the daily scratch onboarding run installs a fresh scratch repository, files an item asking for one small function and one unit test, lets one worker-role Builder account implement it in one run, runs that test in the merge trial, merges it, and lead status shows the minutes from install start to that merge, or the first step that failed and its sentence.",
   "tags": ["onboarding", "diagnostics"],
   "target": "any",
   "required": false,
