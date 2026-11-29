@@ -1,17 +1,17 @@
 import { spawn } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { mkdir, readFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
 import { trialConfinement, trialEnvironment } from '../../src/merge-writer/trial.js';
 import { freePort } from '../../src/cli/test-isolation.js';
 import { command } from './process.js';
 import { generate } from './generator.js';
-import { oracle } from './oracle.js';
+import { oracle, type OracleSession } from './oracle.js';
 import { verifyDisplayedRoots } from './display.js';
 import type { Receipt } from './receipt-schema.js';
 
 /** All artifact code executes behind the ordinary credential-free trial boundary. */
-export async function verifyArtifact(input:{root:string;sha:string;seed:number;python:string;oracleSource:string;oracleDigest:string;scratch:string;hidden:string[];signal?:AbortSignal}):Promise<NonNullable<Receipt['artifact']>> {
+export async function verifyArtifact(input:{root:string;sha:string;seed:number;python:string;oracleSource:string;oracleDigest:string;scratch:string;hidden:string[];signal?:AbortSignal;oracle?:OracleSession}):Promise<NonNullable<Receipt['artifact']>> {
   // An exact-oracle rejection stops the served contract checks that run beside it.
   const rejected=new AbortController();input={...input,signal:AbortSignal.any([rejected.signal,...(input.signal?[input.signal]:[])])};
   input.signal?.throwIfAborted();
@@ -20,13 +20,16 @@ export async function verifyArtifact(input:{root:string;sha:string;seed:number;p
   const wrapper=trialConfinement([...input.hidden,dirname(dirname(resolve(input.python)))],[input.root,input.scratch]);
   const env={...trialEnvironment(process.env),HOME:input.scratch,TMPDIR:input.scratch};
   const run=(args:string[],stdin='')=>command(wrapper[0],[...wrapper.slice(1),process.execPath,...args],{cwd:input.root,input:stdin,env,includeStdout:true,signal:input.signal});
-  await command(wrapper[0],[...wrapper.slice(1),'npm','run','build'],{cwd:input.root,env,includeStdout:true,signal:input.signal});
+  const buildScript=JSON.parse(await readFile(join(input.root,'package.json'),'utf8')).scripts?.build;
+  if(buildScript) await command(wrapper[0],[...wrapper.slice(1),'/bin/sh','-c',buildScript],{cwd:input.root,env,includeStdout:true,signal:input.signal});
+  else await command(wrapper[0],[...wrapper.slice(1),'npm','run','build'],{cwd:input.root,env,includeStdout:true,signal:input.signal});
   const samples=generate(input.seed), requests=samples.map(({coefficients,precisionBits})=>({coefficients,precisionBits}));
   const cli=await run(['src/cli.mjs'],requests.map(r=>JSON.stringify(r)).join('\n')+'\n');
   const answers=cli.stdout.trim().split('\n').map(line=>JSON.parse(line));
   if(answers.length!==requests.length) throw new Error('CLI omitted results');
   // The exact oracle judges the CLI answers while the rest of the contract runs against them; its rejection stays the reported reason.
-  const certified=oracle(input.python,requests.map((request,i)=>({request,output:answers[i]})),input.oracleSource,input.signal).then(checks=>{
+  const oracleInputs=requests.map((request,i)=>({request,output:answers[i]}));
+  const certified=(input.oracle?input.oracle.call(oracleInputs,input.signal,{failFast:true}):oracle(input.python,oracleInputs,input.oracleSource,input.signal)).then(checks=>{
     if(checks.some(check=>!check.pass)) throw new Error(`CLI exact oracle rejected: ${JSON.stringify(checks)}`);
   }).catch(error=>{rejected.abort(error);throw error;});
   const contract=(async()=>{
