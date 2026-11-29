@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -100,10 +99,9 @@ test('integration:expired-worker-real-snapshot-handoff — a supervisor-ended un
     return { work: snap.work, now: snap.now };
   };
   const mutate = async (path: string, data: unknown, requestId?: string) => {
-    const response = await fetch(`${url}/api/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token(coordinator)}`, 'Content-Type': 'application/json', 'Idempotency-Key': requestId ?? randomUUID() }, body: JSON.stringify(data) });
-    const text = await response.text();
-    if (!response.ok) throw new Error(`${path} refused (${response.status}): ${text.slice(0, 200)}`);
-    try { return JSON.parse(text); } catch { return undefined; }
+    const result = await api(url, token(coordinator), path, { body: data, key: requestId });
+    if (result.status >= 300) throw new Error(`${path} refused (${result.status}): ${JSON.stringify(result.body).slice(0, 200)}`);
+    return result.body ?? undefined;
   };
   const real = daemonEffects(install, config, { snapshot, mutate });
   const effects: DaemonEffects = {

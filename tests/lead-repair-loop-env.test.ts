@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
+import { api as callApi } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { controlPlaneRecordPath, deployRecordPath, readControlPlaneRecord, readDeployRecord, writeControlPlaneRecord } from '../src/deploy-watch.js';
 import { trialImageKey } from '../src/daemon/cycle-merge-writer.js';
@@ -29,18 +29,7 @@ const credentials = [
   { id: 'reader-1', role: 'reader' as const, token: 'reader-1-token' },
 ];
 
-async function api(baseUrl: string, path: string, token: string, body?: unknown) {
-  const res = await fetch(`${baseUrl}/api/${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(body === undefined ? {} : { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() }),
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const json = await res.json();
-  return { status: res.status, body: json };
-}
+const api = (baseUrl: string, path: string, token: string, body?: unknown) => callApi(baseUrl, token, path, { body });
 
 let baseUrl = '';
 useTestStore('lead-repair-loop-env', { leaseSeconds: 300, repository: 'owner/repo', credentials }, async ctx => {

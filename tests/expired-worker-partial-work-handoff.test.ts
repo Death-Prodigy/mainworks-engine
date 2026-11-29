@@ -86,9 +86,7 @@ test('integration:expired-worker-partial-work-handoff — a worker attempt ended
   // The host's CPU and disk read nothing (GY-3373): a hot or full trial host must not hold this redispatch.
   const closed: string[] = [], launched: { key: string; epoch: number }[] = [];
   const snapshot = async () => {
-    const response = await fetch(`${url}/api/work-snapshot`, { headers: { Authorization: `Bearer ${token(coordinator)}`, 'X-Graphyard-View': 'coordination' } });
-    assert.equal(response.status, 200);
-    const snap = await response.json() as { work: Work[]; now: string };
+    const snap = await apiOk(url, token(coordinator), 'work-snapshot', { headers: { 'X-Graphyard-View': 'coordination' } }) as { work: Work[]; now: string };
     return { work: snap.work, now: snap.now };
   };
   const mutate = async (path: string, data: unknown, requestId?: string) => {

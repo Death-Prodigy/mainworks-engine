@@ -15,6 +15,7 @@ import { runPlanner } from '../src/master/planner.js';
 import { loadStoredMasterConfig } from '../src/master/config.js';
 import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
 import { adminToken, coordinatorToken, pipelineWorld } from './helpers/pipeline-world.js';
+import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3890: on a running test install with planner=off and an empty board for an hour,
@@ -34,19 +35,17 @@ test('e2e:planner-switch — running test install with planner=off and an empty 
     } as unknown as WorkerProfile));
 
     const operatorAgentToken = `planner-switch-operator-${'z'.repeat(32)}`;
-    const provisioned = await fetch(`${world.url}/api/operator-agents`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'e2e-planner-switch-operator' },
-      body: JSON.stringify({
+    await apiOk(world.url, adminToken, 'operator-agents', {
+      key: 'e2e-planner-switch-operator',
+      body: {
         id: 'master-operator-agent',
         displayName: 'Master Operator Agent',
         capabilities: [],
         scope: { repositories: [world.config.repository], workItems: ['*'] },
         token: operatorAgentToken,
         reason: 'Provision the master operator-agent identity for the planner-switch e2e test',
-      }),
+      },
     });
-    assert.ok(provisioned.ok, `provision operator-agent (${provisioned.status}): ${await provisioned.text()}`);
 
     const credentialsDir = await temporaryDirectory('planner-switch-creds');
     const operatorCredentialFile = join(credentialsDir, 'operator-agent.token');
@@ -81,19 +80,7 @@ test('e2e:planner-switch — running test install with planner=off and an empty 
     } as never);
     const config = await loadStoredMasterConfig(installRoot);
 
-    const masterApi = async (path: string, body?: unknown) => {
-      const response = await fetch(`${world.url}/api/${path}`, {
-        method: body === undefined ? 'GET' : 'POST',
-        headers: {
-          Authorization: `Bearer ${body === undefined ? coordinatorToken : operatorAgentToken}`,
-          ...(body === undefined ? {} : { 'Content-Type': 'application/json', 'Idempotency-Key': `e2e-${Math.random()}` }),
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
-      const text = await response.text();
-      if (!response.ok) throw Object.assign(new Error(text), { status: response.status });
-      return JSON.parse(text);
-    };
+    const masterApi = (path: string, body?: unknown) => apiOk(world.url, body === undefined ? coordinatorToken : operatorAgentToken, path, { body });
 
     const startTime = Date.now();
     let now = startTime;

@@ -21,7 +21,7 @@ import { defaultRepositoryPolicy } from '../src/model/repository-policy.js';
 import { setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import type { Principal, Work } from '../src/model.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
-import { apiOk } from './helpers/api.js';
+import { api, apiOk } from './helpers/api.js';
 
 const operator: Principal = { id: 'operator', role: 'admin' };
 const worker: Principal = { id: 'worker', role: 'worker' };
@@ -140,9 +140,8 @@ test('unit:declared', () => assert.ok(!(fs.existsSync('change-0.txt') && fs.exis
           replacement = await engine.execute(worker, 'claim', target.id, {}, randomUUID());
           assert.ok(replacement.lease);
           // A native caller that lacks the fresh read still cannot open an intent under rework.
-          const denied = await fetch(`${url}/api/work/${target.id}/merge-record`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
-            body: JSON.stringify({ kind: 'intent', head: target.candidate!.sha, baseTip, mergeSha: target.candidate!.sha, risk: 'normal', at: new Date().toISOString() }) });
-          assert.equal(denied.status, 409, await denied.text());
+          const denied = await api(url, token, `work/${target.id}/merge-record`, { body: { kind: 'intent', head: target.candidate!.sha, baseTip, mergeSha: target.candidate!.sha, risk: 'normal', at: new Date().toISOString() } });
+          assert.equal(denied.status, 409, JSON.stringify(denied.body));
         } else {
           await reads.record(target, { kind: 'trial-step', head: target.candidate!.sha, step: 'tests', at: new Date().toISOString() });
           const current: Work = (await store.workDocument(target.id))!;

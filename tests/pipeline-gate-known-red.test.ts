@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord } from '../src/batch-gate.js';
 import { deployRecordPath, readDeployRecord } from '../src/deploy-watch.js';
 import { adminToken, commandCase, cycleUntil, deployPass, git, pipelineWorld, repository, worldLoop } from './helpers/pipeline-world.js';
+import { apiOk } from './helpers/api.js';
 
 // GY-3152 AC-2 (GY-3147): the real loop's batch gate over real trials. An E2E case only the whole
 // catalog runs, red on the verified commit and on the tip, is filed as known red: nothing is
@@ -24,9 +25,8 @@ test('e2e:pipeline-gate-known-red — a catalog-only case red before the batch i
     assert.ok(gate().filed?.['diagnostic:e2e:red-case'], 'the diagnostics filed the red case');
 
     // The known-red filing's key was filed before with other wording, so the plane refuses it (409).
-    const earlier = await fetch(`${world.url}/api/work`, { method: 'POST', headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'known-red:e2e:red-case' },
-      body: JSON.stringify({ title: 'Earlier wording of the red case', why: 'w', simplest: 's', type: 'bug', criteria: [{ id: 'AC-1', text: 'Fixed', proofs: ['unit:red-case-pinned', 'e2e:create-work-item'] }] }) });
-    assert.ok(earlier.ok, await earlier.text());
+    await apiOk(world.url, adminToken, 'work', { key: 'known-red:e2e:red-case',
+      body: { title: 'Earlier wording of the red case', why: 'w', simplest: 's', type: 'bug', criteria: [{ id: 'AC-1', text: 'Fixed', proofs: ['unit:red-case-pinned', 'e2e:create-work-item'] }] } });
 
     const benign = await world.submit('A benign change', { 'benign.txt': 'benign\n' });
     await cycleUntil(loop, `${benign.key} lands and the gate verifies it`, async () => (await world.work()).find(item => item.id === benign.id)?.stage === 'done' && gate().verified === world.main());
