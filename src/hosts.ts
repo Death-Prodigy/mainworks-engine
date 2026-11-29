@@ -512,11 +512,11 @@ async function prepareOverSsh(target: string, script: string, knownHosts: string
  * when its helper already answers this machine's key), else prepare it over SSH — only from a terminal, where
  * sudo can ask — and record gy-compute@HOST.
  */
-export async function addHost(target: string, options: { file?: string; knownHosts?: string; run?: ChildRun; terminal?: boolean; publicKey?: string } = {}) {
+export async function addHost(target: string, options: { file?: string; knownHosts?: string; run?: ChildRun; terminal?: boolean; publicKey?: string; factory?: string } = {}) {
   const file = options.file ?? hostsFile(), run = options.run ?? defaultChildRun;
   const knownHosts = options.knownHosts ?? (options.file ? join(dirname(options.file), 'known_hosts') : hostKnownHostsFile());
   if (target.length > 300 || !hostTargetPattern.test(target)) throw new Error(`Name the host as USER@HOST, USER@HOST:PORT or an ssh-config alias, for example ${hostUser}@omarchypc:${computePort}: got ${JSON.stringify(target)}`);
-  if (['root', hostUser].includes(await loginUser(target, run))) return recordHost(target, file, run, knownHosts);
+  if (['root', hostUser].includes(await loginUser(target, run))) return recordHost(target, file, run, knownHosts, true, undefined, options.factory);
   const existing = await readHosts(file);
   const login = await resolveLoginTarget(target, { run });
   const host = targetHost(login);
@@ -530,7 +530,7 @@ export async function addHost(target: string, options: { file?: string; knownHos
   const candidates = [...new Set([...(inCluster ? [inCluster.target] : []), `${hostUser}@${host}`, `${hostUser}@${host}:${computePort}`, target])];
   const probes = await Promise.all(candidates.map(candidate => probeHost(candidate, run, knownHosts, loginTarget)));
   const current = candidates.find((_, index) => { const probe = probes[index]!; return probe.ok && probe.shim === hostShimDigest && !probe.migrated; });
-  if (current) return { ...(await recordHost(current, file, run, knownHosts, false, loginTarget)), target: current, prepared: true };
+  if (current) return { ...(await recordHost(current, file, run, knownHosts, false, loginTarget, options.factory)), target: current, prepared: true };
   const updatableIndex = candidates.findIndex((_, index) => { const probe = probes[index]!; return 'shim' in probe && probe.shim !== hostShimDigest && Boolean(probe.verbs?.includes('update-shim:2') || probe.verbs?.includes('update-shim:1')); });
   if (updatableIndex >= 0) {
     const updatable = candidates[updatableIndex]!, probed = probes[updatableIndex]!;
@@ -538,14 +538,14 @@ export async function addHost(target: string, options: { file?: string; knownHos
     const updateError = await updateHostShim(updatable, run, knownHosts, form);
     if (!updateError) {
       const updated = await probeHost(updatable, run, knownHosts, loginTarget);
-      if (updated.ok && updated.shim === hostShimDigest) return { ...(await recordHost(updatable, file, run, knownHosts, false, loginTarget)), target: updatable, prepared: false };
+      if (updated.ok && updated.shim === hostShimDigest) return { ...(await recordHost(updatable, file, run, knownHosts, false, loginTarget, options.factory)), target: updatable, prepared: false };
     }
   }
   if (!(options.terminal ?? (process.stdin.isTTY && process.stdout.isTTY))) throw new Error(`Run this in a terminal: mainworks host add ${loginTarget}`);
   const output = await prepareOverSsh(loginTarget, hostPrepareScript(options.publicKey ?? await localPublicKey()), knownHosts);
   const port = /host add \S+?:(\d+)\s*$/m.exec(output)?.[1];
   const compute = `${hostUser}@${host}${port ? `:${port}` : ''}`;
-  return { ...(await recordHost(compute, file, run, knownHosts, false, loginTarget)), target: compute, prepared: false };
+  return { ...(await recordHost(compute, file, run, knownHosts, false, loginTarget, options.factory)), target: compute, prepared: false };
 }
 
 /** GY-4009: the SSH host keys `target` answers with (ssh -G resolves an alias and its port); empty when none is read. */
@@ -556,12 +556,15 @@ async function hostKeys(target: string, run: ChildRun) {
 }
 
 /** Check a gy-compute target answers only through the shim, as neither root nor the docker group, and record it. */
-async function recordHost(target: string, file: string, run: ChildRun, knownHosts: string, checkOperator = true, login?: string) {
+async function recordHost(target: string, file: string, run: ChildRun, knownHosts: string, checkOperator = true, login?: string, factory?: string) {
   const hosts = await readHosts(file);
   const existing = hosts.find(host => host.target === target);
   if (existing) {
-    if (login && existing.login !== login) {
-      const updated = hosts.map(host => host.target === target ? { ...host, login } : host);
+    const nextFactories = mergeFactories(existing.factories, factory);
+    const loginChanged = Boolean(login && existing.login !== login);
+    const factoriesChanged = nextFactories.length !== (existing.factories?.length ?? 0);
+    if (loginChanged || factoriesChanged) {
+      const updated = hosts.map(host => host.target === target ? { ...host, ...(login ? { login } : {}), ...(nextFactories.length ? { factories: nextFactories } : {}) } : host);
       await writeHosts(file, updated);
       return { added: false, target, hosts: updated };
     }
@@ -571,7 +574,15 @@ async function recordHost(target: string, file: string, run: ChildRun, knownHost
   if (hosts.length) {
     const [keys, ...others] = await Promise.all([target, ...hosts.map(host => host.target)].map(name => hostKeys(name, run)));
     const matched = hosts.find((_, index) => [...others[index]!].some(key => keys!.has(key)));
-    if (matched) return { added: false, target, matched: matched.target, hosts };
+    if (matched) {
+      const nextFactories = mergeFactories(matched.factories, factory);
+      if (nextFactories.length !== (matched.factories?.length ?? 0)) {
+        const updated = hosts.map(host => host.target === matched.target ? { ...host, factories: nextFactories } : host);
+        await writeHosts(file, updated);
+        return { added: false, target, matched: matched.target, hosts: updated };
+      }
+      return { added: false, target, matched: matched.target, hosts };
+    }
   }
   const refuse = (reason: string) => { throw new Error(`${target} was not added: ${reason}`); };
   const shell = await opensPlainShell(target, run, knownHosts);
@@ -581,7 +592,8 @@ async function recordHost(target: string, file: string, run: ChildRun, knownHost
   if (!probe.ok) refuse(probe.reason);
   if (probe.ok && probe.uid === 0) refuse(`it logs in as root; run ${hostAddCommand(target, login)}, which creates the unprivileged ${hostUser} user`);
   if (probe.ok && probe.groups.includes('docker')) refuse(`${target.split('@')[0]} is in the docker group, which is root on that host; run ${hostAddCommand(target, login)} for ${hostUser} with rootless Docker`);
-  const next = [...hosts, { target, addedAt: new Date().toISOString(), ...(login ? { login } : {}) }];
+  const factories = mergeFactories(factory);
+  const next = [...hosts, { target, addedAt: new Date().toISOString(), ...(login ? { login } : {}), ...(factories.length ? { factories } : {}) }];
   await writeHosts(file, next);
   return { added: true, target, hosts: next, probe: probe.ok ? probe : null, operator: checkOperator ? await operatorLogin(target, run, userInfo().username, knownHosts) : null };
 }
@@ -635,9 +647,27 @@ const lacksHelperVerbs = (probe: Awaited<ReturnType<typeof probeHost>>) =>
  * GY-3780: with `update` (the loop), a host whose shim speaks update-shim takes this release's and is read again, GY-3952: only when
  * it lacks a verb this release speaks, so installs at different releases sharing a coordinator address leave each other's helper alone; GY-3896: one whose update fails keeps its readiness and carries the reason.
  */
-export async function readHostReadings(previous: HostReading[], options: { file?: string; knownHosts?: string; run?: ChildRun; local?: string; update?: boolean } = {}): Promise<HostReading[]> {
+export async function readHostReadings(previous: HostReading[], options: { file?: string; knownHosts?: string; run?: ChildRun; local?: string; update?: boolean; factory?: string } = {}): Promise<HostReading[]> {
   const knownHosts = options.knownHosts ?? (options.file ? join(dirname(options.file), 'known_hosts') : hostKnownHostsFile());
-  const records: (HostRecord | null)[] = [null, ...(await readHosts(options.file).catch(() => []))];
+  let listed = await readHosts(options.file).catch(() => []);
+  // GY-4245: record this factory on the shared build-machine list when it reads the listed machines.
+  const factory = options.factory?.trim();
+  if (factory && listed.length) {
+    let changed = false;
+    const updated = listed.map(host => {
+      const merged = mergeFactories(host.factories, factory);
+      if (merged.length !== (host.factories?.length ?? 0)) {
+        changed = true;
+        return { ...host, factories: merged };
+      }
+      return host;
+    });
+    if (changed) {
+      listed = updated;
+      await writeHosts(options.file ?? hostsFile(), updated).catch(() => {});
+    }
+  }
+  const records: (HostRecord | null)[] = [null, ...listed];
   return Promise.all(records.map(async record => {
     const target = record?.target ?? null;
     const host = target ?? options.local ?? hostname();

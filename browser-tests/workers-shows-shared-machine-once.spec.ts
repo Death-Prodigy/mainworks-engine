@@ -39,13 +39,13 @@ async function prepareAndRead(label: string) {
   await mkdir(join(hosts.root, 'config', 'machine'), { recursive: true });
   const file = join(hosts.root, 'config', 'machine', 'hosts.json');
   await writeFile(file, JSON.stringify([
-    { target: 'gy-compute@shared-box', addedAt: '2026-11-28T00:00:00.000Z', factory: 'factory-alpha' },
-    { target: 'gy-compute@shared-box', addedAt: '2026-11-28T01:00:00.000Z', factory: 'factory-beta' },
+    { target: 'gy-compute@shared-box', addedAt: '2026-11-28T00:00:00.000Z' },
   ]));
   const run = (command: string, args: string[], options: Parameters<typeof defaultChildRun>[2] = {}) =>
     defaultChildRun(command, args, { ...options, env: { ...process.env, PATH: `${hosts.bin}:${process.env.PATH}` } });
-  const first = await readHostReadings([], { file, run, local: 'vishrog' });
-  return readHostReadings(first, { file, run, local: 'vishrog' });
+  // Two real factories read the shared machine list; each records itself on the listed machine.
+  const first = await readHostReadings([], { file, run, local: 'vishrog', factory: 'factory-alpha' });
+  return readHostReadings(first, { file, run, local: 'vishrog', factory: 'factory-beta' });
 }
 
 async function seedLoopRead(url: string, readings: HostReading[]) {

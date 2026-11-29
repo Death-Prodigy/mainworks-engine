@@ -21,7 +21,7 @@ import { overloadAlarm, overloaded, sessionFigures } from '../session-share.js';
 import { profileHealth, repeatedLaunchFailures } from '../daemon/sessions.js';
 import { unlaunchableLine, unlaunchableNext, workerAccounts, workersAllowed } from '../master/worker-pool.js';
 import { fixedHeavyJobLimit, heavyDrainLine, heavyJobBudget, heavyJobLimit, heavyJobsDirectory, imbalanceLine, liveSlots, readHeavyDrain, readMachines, readStrictCap, shardsOnHost, slotHolders, trialPlacementLines } from '../master/verification-slots.js';
-import { budgetLine, fallbackLine, machineLine, machineName, mergeFactories } from '../model/machine-load.js';
+import { budgetLine, fallbackLine, machineLine, machineName, mergeFactories, stripHostAdd } from '../model/machine-load.js';
 import { lastHostFallbacks } from '../merge-writer/trial-run.js';
 import { standingLimit } from '../master/profiles.js';
 import { attemptBoundSummary } from '../master/attempt-bound.js';
@@ -457,8 +457,12 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     sessions,
     // GY-3405: the latest sessions that ran on an added host, running or ended: which item, where, and how it stands.
     remoteSessions: remoteWorkerRuns(root).slice(0, 10),
-    // GY-4004: builder sessions running on each host open to sessions, of its room, and on this machine; GY-4062: why one opened to sessions takes none, as the loop last read it.
-    builderSessions: builderSessionCounts(runningWorkerPlaces(root), await Promise.all(listedHosts.map(async host => ({ ...host, sessionCooldown: await sessionCooldown(host.target), takesNone: stateHosts.find(reading => reading.host === host.target)?.takesNone })))),
+    // GY-4004: builder sessions running on each host open to sessions, of its room, and on this machine; GY-4062: why one opened to sessions takes none, as the loop last read it; GY-4245: drop host add prompts for listed machines.
+    builderSessions: builderSessionCounts(runningWorkerPlaces(root), await Promise.all(listedHosts.map(async host => {
+      const rawTakesNone = stateHosts.find(reading => machineName(reading.host) === machineName(host.target))?.takesNone;
+      const takesNone = rawTakesNone ? stripHostAdd(rawTakesNone) : undefined;
+      return { ...host, sessionCooldown: await sessionCooldown(host.target), ...(takesNone ? { takesNone } : {}) };
+    }))),
     // GY-4131: each review running now and where: its build machine, or null on this machine.
     reviewSessions: runningReviewPlaces(root),
     freeWorkers: health.filter(entry => entry.healthy).map(entry => entry.profile.name),
