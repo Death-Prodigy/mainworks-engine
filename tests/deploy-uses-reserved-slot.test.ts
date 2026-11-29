@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, symlink, writeFile } from 'node:fs/promises';
@@ -11,6 +11,7 @@ import { pinKnownGood } from '../src/master/known-good.js';
 import { acquireVerificationSlot, declarationSlot, gateSlot, heldSlots, requestHeavyDrain, slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3450 (AC-4): on 2026-11-17 the deploy build of 3b9606c4, verified 19:52Z, waited 30 minutes
 // behind merge trials GY-3448, GY-3447 and others. The deploy build and restart of a gate-verified
@@ -18,22 +19,15 @@ import { gitRepo } from './helpers/git-repo.js';
 
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
 const modules = resolve(createRequire(import.meta.url).resolve('tsx'), '../../..');
-const saved = { slots: process.env[slotsDirectoryVariable], home: process.env.GRAPHYARD_CONFIG_HOME, database: process.env.DATABASE_URL };
-after(() => {
-  for (const [name, value] of [[slotsDirectoryVariable, saved.slots], ['GRAPHYARD_CONFIG_HOME', saved.home], ['DATABASE_URL', saved.database]] as const)
-    if (value === undefined) delete process.env[name]; else process.env[name] = value;
-});
 
 /** Runs `job` with a 3-second deadline: a deploy step that waits for an ordinary slot never finishes. */
 const promptly = <T>(what: string, job: Promise<T>) => Promise.race([job, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`${what} waited behind item work`)), 3_000))]);
 
-test('integration:deploy-uses-reserved-slot — with both ordinary slots held by a merge trial and a worker verification and a drain set, the deploy build, the restart and the coordinator pin build run at once in the reserved slot', { timeout: 60_000 }, async () => {
+test('integration:deploy-uses-reserved-slot — with both ordinary slots held by a merge trial and a worker verification and a drain set, the deploy build, the restart and the coordinator pin build run at once in the reserved slot', { timeout: 60_000 }, async t => {
   const base = await temporaryDirectory('deploy-reserved-slot');
   const slots = join(base, 'heavy-jobs'), home = join(base, 'config'), cli = join(base, 'cli');
   await mkdir(slots, { recursive: true }); await writeFile(join(slots, 'limit'), '2\n');
-  process.env[slotsDirectoryVariable] = slots;
-  process.env.GRAPHYARD_CONFIG_HOME = home;
-  delete process.env.DATABASE_URL;
+  patchEnv({ [slotsDirectoryVariable]: slots, GRAPHYARD_CONFIG_HOME: home, DATABASE_URL: undefined }, t);
   await mkdir(join(home, 'owner-project'), { recursive: true });
   await writeFile(join(home, 'owner-project', 'install.json'), JSON.stringify({ version: 1, installId: 'owner-project', repository: 'owner/project', provider: 'compose', baseBranch: 'main', createdAt: 'now', updatedAt: 'now' }));
   const { head: commit } = await gitRepo({ root: cli, message: 'verified', files: { 'package.json': '{}', '.gitignore': 'node_modules/\n.graphyard/\n' } });

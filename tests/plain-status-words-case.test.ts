@@ -8,6 +8,7 @@ import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import pg from 'pg';
 import { databaseUrl } from './helpers/postgres.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { Store } from '../src/store.js';
@@ -47,7 +48,7 @@ async function runCase(runs: number) {
   const operator: Principal = { id: 'e2e-operator', role: 'admin' }, token = `trial-${randomUUID()}`;
   const { root } = await gitRepo({ label: 'plain-status-words-root', message: 'fixture', files: { 'README.md': 'plain status words\n' } });
   let close: (() => Promise<void>) | undefined, store: Store | null = null;
-  process.env.GRAPHYARD_REPOSITORY_ROOT = root;
+  const restoreEnv = patchEnv({ GRAPHYARD_REPOSITORY_ROOT: root });
   try {
     // One database, migrated by the store the case's seed step then writes to, as the trial's
     // e2e-serve runtime hands the case a clone of the migrated template.
@@ -78,7 +79,7 @@ async function runCase(runs: number) {
       if (outcome?.verdict !== 'passed') break;
     }
     return verdicts;
-  } finally { delete process.env.GRAPHYARD_REPOSITORY_ROOT; await close?.(); if (store) await store.close(); } }
+  } finally { restoreEnv(); await close?.(); if (store) await store.close(); } }
 
 test('unit:plain-status-words-case — the Work page shows In review and Live and verified for the seeded items', { timeout: 300_000 }, async () => {
   assert.deepEqual(await runCase(1), ['passed']);

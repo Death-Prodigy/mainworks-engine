@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -13,6 +13,7 @@ import { declarationSlot, heldSlots, slotsDirectoryVariable } from '../src/maste
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { until } from './helpers/until.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3800: at 18:34Z and 19:58Z on 2026-11-24 a gate rerun was stopped for the per-file timeout,
 // and the gate sat "probing" while merge trials held every ordinary host slot: the probe on the
@@ -25,19 +26,17 @@ const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT
 const passing = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], e2e: [] } as unknown as MergeTrialRun;
 const failingTest = { ...passing, tests: { passed: 0, failed: ['f1.ts'], files: 1 } } as unknown as MergeTrialRun;
 
-const previous = process.env[slotsDirectoryVariable];
-after(() => { if (previous === undefined) delete process.env[slotsDirectoryVariable]; else process.env[slotsDirectoryVariable] = previous; });
 const holders = (directory: string) => heldSlots(directory).filter(entry => entry.slot < declarationSlot).map(entry => entry.owner?.label);
 
 type Check = { call: number; commit: string; stopped: boolean };
 
 /** A gate on main's one merge whose rerun of a failing test file never ends, with one host slot a merge trial holds throughout. */
-async function gateWithHangingFile() {
+async function gateWithHangingFile(t: TestContext) {
   const base = await temporaryDirectory('gate-moves-after-file-timeout-');
   const slots = join(base, 'heavy-jobs');
   await mkdir(slots, { recursive: true });
   await writeFile(join(slots, 'limit'), '1\n');
-  process.env[slotsDirectoryVariable] = slots;
+  patchEnv({ [slotsDirectoryVariable]: slots }, t);
   const coordinator = join(base, 'coordinator');
   const { root: pusher, origin } = await gitRepo({ root: join(base, 'pusher'), origin: true, files: { 'graphyard.json': '{}' } });
   const verified = git(pusher, 'rev-parse', 'HEAD');

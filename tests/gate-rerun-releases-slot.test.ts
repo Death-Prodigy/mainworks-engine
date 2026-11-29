@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -12,6 +12,7 @@ import { declarationSlot, heldSlots, slotsDirectoryVariable } from '../src/maste
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { until } from './helpers/until.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3606: a gate timed out while its failed check was being rerun, and the rerun's heavy-job slot
 // was still held an hour later. A gate run that records timeout leaves no holder and no running test.
@@ -23,8 +24,6 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const passing = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], e2e: [] } as unknown as MergeTrialRun;
 const failing = { ...passing, build: 'fail' } as unknown as MergeTrialRun;
 
-const previous = process.env[slotsDirectoryVariable];
-after(() => { if (previous === undefined) delete process.env[slotsDirectoryVariable]; else process.env[slotsDirectoryVariable] = previous; });
 const holders = (directory: string) => heldSlots(directory).filter(entry => entry.slot < declarationSlot).map(entry => entry.owner?.label);
 
 /** One test process per check run, live until its signal or its run's cancel stops it. */
@@ -35,12 +34,12 @@ type Check = { call: number; commit: string; signal?: AbortSignal; stopped: bool
  * detached, each after a trial image build (`image`); its probes on the verified commit trial in
  * process under their own hold, as the merge writer's do. `verdict` answers each check, or hangs.
  */
-async function world(label: string, options: { image?: (call: number) => Promise<void>; verdict: (check: Check) => Promise<MergeTrialRun> | null }) {
+async function world(t: TestContext, label: string, options: { image?: (call: number) => Promise<void>; verdict: (check: Check) => Promise<MergeTrialRun> | null }) {
   const base = await temporaryDirectory(label);
   const slots = join(base, 'heavy-jobs');
   await mkdir(slots, { recursive: true });
   await writeFile(join(slots, 'limit'), '1\n');
-  process.env[slotsDirectoryVariable] = slots;
+  patchEnv({ [slotsDirectoryVariable]: slots }, t);
   const coordinator = join(base, 'coordinator');
   const { root: pusher, origin, head: verified } = await gitRepo({ root: join(base, 'pusher'), files: { 'graphyard.json': '{}' }, origin: true });
   await writeFile(join(pusher, 'f1.ts'), 'ok\n');
@@ -90,10 +89,10 @@ async function world(label: string, options: { image?: (call: number) => Promise
 const failingTest = { ...passing, tests: { passed: 0, failed: ['f1.ts'], files: 1 } } as unknown as MergeTrialRun;
 const running = (checks: Check[]) => checks.filter(entry => !entry.stopped).map(entry => entry.call);
 
-test('integration:gate-rerun-releases-slot — a gate that times out while rerunning or probing a failed check leaves no heavy-job holder and no running test of that run, and the next run starts at once', { timeout: 60_000 }, async () => {
+test('integration:gate-rerun-releases-slot — a gate that times out while rerunning or probing a failed check leaves no heavy-job holder and no running test of that run, and the next run starts at once', { timeout: 60_000 }, async t => {
   // The build fails, and its rerun runs past the gate's bound; the retry on main passes.
   {
-    const yard = await world('gate-rerun-slot', { verdict: entry => entry.call === 1 ? Promise.resolve(failing) : entry.call === 2 ? null : Promise.resolve(passing) });
+    const yard = await world(t, 'gate-rerun-slot', { verdict: entry => entry.call === 1 ? Promise.resolve(failing) : entry.call === 2 ? null : Promise.resolve(passing) });
     const flight = (await batchGateStep(yard.cycle))!.gate!;
     await until(() => yard.checks.length === 2, 'the gate reruns its failed build', 15_000);
     assert.deepEqual(holders(yard.slots), ['test merge batch-gate'], 'the rerun holds the slot');
@@ -107,7 +106,7 @@ test('integration:gate-rerun-releases-slot — a gate that times out while rerun
 
   // A test fails twice, and its probe on the verified commit runs past the gate's bound.
   {
-    const yard = await world('gate-probe-slot', { verdict: entry => entry.commit === yard.verified ? null : Promise.resolve(entry.call <= 2 ? failingTest : passing) });
+    const yard = await world(t, 'gate-probe-slot', { verdict: entry => entry.commit === yard.verified ? null : Promise.resolve(entry.call <= 2 ? failingTest : passing) });
     const flight = (await batchGateStep(yard.cycle))!.gate!;
     await until(() => yard.checks.some(entry => entry.commit === yard.verified), 'the gate probes the failed test on the verified commit', 15_000);
     assert.deepEqual(holders(yard.slots), ['test merge batch-gate'], 'the probe holds a slot');
@@ -124,7 +123,7 @@ test('integration:gate-rerun-releases-slot — a gate that times out while rerun
   {
     let finishImage!: () => void;
     const hung = new Promise<void>(resolve => { finishImage = resolve; });
-    const yard = await world('gate-rerun-image', { image: call => call === 2 ? hung : Promise.resolve(), verdict: entry => Promise.resolve(entry.call === 1 ? failing : passing) });
+    const yard = await world(t, 'gate-rerun-image', { image: call => call === 2 ? hung : Promise.resolve(), verdict: entry => Promise.resolve(entry.call === 1 ? failing : passing) });
     const flight = (await batchGateStep(yard.cycle))!.gate!;
     await until(() => yard.images() === 2, 'the gate\'s rerun builds the trial image', 15_000);
     assert.deepEqual(holders(yard.slots), ['test merge batch-gate'], 'the rerun holds the slot');

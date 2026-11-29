@@ -10,6 +10,7 @@ import { outdatedShimAttention, readRemoteShardRuns, readShardHosts, remoteShard
 import { runTrial } from '../src/merge-writer/trial.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { dockerCreates, shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3476 AC-1: a merge trial with one added host whose installed graphyard-host-shim is older than this
 // release (its probe prints another digest and, GY-3517, lacks a verb the trial uses). That host gets no shard, every shard runs here with the
@@ -20,8 +21,7 @@ const proof = 'e2e:host-shim-outdated';
 const image = 'mainworks-trial:shim-outdated';
 const target = 'gy-compute@stale';
 const files = Array.from({ length: 6 }, (_, index) => `tests/plain-${index}.test.ts`);
-let hosts: ShardHostsFixture, repository: { root: string; sha: string }, answers: string;
-const previous = process.env.GRAPHYARD_TRIAL_IMAGE;
+let hosts: ShardHostsFixture, repository: { root: string; sha: string }, answers: string, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await shardHosts('host-shim-outdated', ['stale'], { [image]: `sha256:${'5e1a'.repeat(16)}` });
@@ -36,9 +36,9 @@ for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(
 }
 `;
   repository = await shardRepository('host-shim-outdated-repo', [], { 'scripts/tests.mjs': runner, ...Object.fromEntries(files.map(file => [file, 'test("adds", () => equal(1 + 1, 2))\n'])) });
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
+  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image });
 });
-after(() => { if (previous === undefined) delete process.env.GRAPHYARD_TRIAL_IMAGE; else process.env.GRAPHYARD_TRIAL_IMAGE = previous; });
+after(() => restoreEnv?.());
 
 const run: ChildRun = async (command, args, options) => {
   if (command === 'npm') return '';

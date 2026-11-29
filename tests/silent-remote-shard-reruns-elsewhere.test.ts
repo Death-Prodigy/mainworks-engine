@@ -1,4 +1,5 @@
 import { after, before, test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
@@ -15,19 +16,15 @@ import { shardHosts, shardRepository, type ShardHostsFixture } from './helpers/s
 // busy or printing is never dropped however long it runs.
 
 const image = 'mainworks-trial:silent-shard';
-let hosts: ShardHostsFixture, answers: string, files: string[] = [];
-const previousImage = process.env.GRAPHYARD_TRIAL_IMAGE;
+let hosts: ShardHostsFixture, answers: string, files: string[] = [], restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await shardHosts('silent-remote-shard', ['host-a', 'host-b'], { [image]: `sha256:${'4198'.repeat(16)}` });
   answers = join(hosts.root, 'answers.jsonl');
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
+  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image });
 });
 
-after(() => {
-  if (previousImage === undefined) delete process.env.GRAPHYARD_TRIAL_IMAGE;
-  else process.env.GRAPHYARD_TRIAL_IMAGE = previousImage;
-});
+after(() => restoreEnv?.());
 
 const run: ChildRun = async (command, args, options) => {
   if (command === 'npm') return '';

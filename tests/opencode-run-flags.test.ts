@@ -1,9 +1,10 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { withEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { headlessArgv } from '../src/headless-argv.js';
 import { opencodeAuthList, opencodeModels } from '../src/master/runtimes.js';
@@ -37,7 +38,6 @@ esac
 }
 const withStandalone = await opencode('with', true), without = await opencode('without', false);
 const path = process.env.PATH;
-after(() => { process.env.PATH = path; });
 const on = (bin: string) => ({ ...process.env, PATH: `${bin}:${path}` });
 const run = async (argv: string[], env: NodeJS.ProcessEnv) => (await promisify(execFile)(argv[0]!, argv.slice(1), { env })).stdout;
 
@@ -55,10 +55,12 @@ test('integration:opencode-run-flags — the headless opencode launch passes --s
 
 test('integration:opencode-run-flags — auth list and models probes work with and without --standalone support', async () => {
   const home = await temporaryDirectory('home', scratch);
-  process.env.PATH = `${withStandalone}:${path}`;
-  assert.match(await opencodeAuthList(home), /^standalone=1 Z\.AI/);
-  assert.match(await opencodeModels(home), /^standalone=1 zai-coding-plan\/glm-5\.3/);
-  process.env.PATH = `${without}:${path}`;
-  assert.match(await opencodeAuthList(home), /^standalone= Z\.AI/);
-  assert.match(await opencodeModels(home), /^standalone= zai-coding-plan\/glm-5\.3/);
+  await withEnv({ PATH: `${withStandalone}:${path}` }, async () => {
+    assert.match(await opencodeAuthList(home), /^standalone=1 Z\.AI/);
+    assert.match(await opencodeModels(home), /^standalone=1 zai-coding-plan\/glm-5\.3/);
+  });
+  await withEnv({ PATH: `${without}:${path}` }, async () => {
+    assert.match(await opencodeAuthList(home), /^standalone= Z\.AI/);
+    assert.match(await opencodeModels(home), /^standalone= zai-coding-plan\/glm-5\.3/);
+  });
 });

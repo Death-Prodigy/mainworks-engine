@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withDatabase } from './helpers/postgres.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { Store } from '../src/store.js';
@@ -33,7 +34,7 @@ async function runLinkCase(source: string) {
   const { root } = await gitRepo({ label: 'served-app-link-root', message: 'the fixture app', files: { 'served.txt': 'the fixture app the record claims is served\n' } });
   await mkdir(join(root, 'scripts')); await copyFile(join(source, 'scripts', 'e2e-serve-record.mjs'), join(root, 'scripts', 'e2e-serve-record.mjs'));
   let close: (() => Promise<void>) | undefined, store: Store | null = null;
-  process.env.GRAPHYARD_REPOSITORY_ROOT = root;
+  const restoreEnv = patchEnv({ GRAPHYARD_REPOSITORY_ROOT: root });
   try {
     store = await withDatabase('served-app-link-case'); await store.init();
     const engine = new Engine(store, 120, '');
@@ -46,7 +47,7 @@ async function runLinkCase(source: string) {
       .run(origin, null);
     const outcome = (report as E2eReport | null)?.cases.find(entry => entry.id === 'served-app-link');
     assert.equal(outcome?.verdict, 'passed', JSON.stringify(outcome?.failingStep ?? outcome));
-  } finally { delete process.env.GRAPHYARD_REPOSITORY_ROOT; await close?.(); if (store) await store.close(); } }
+  } finally { restoreEnv(); await close?.(); if (store) await store.close(); } }
 
 test('unit:served-app-link-case — the served head reports the declared serve over the API and the dashboard links it', { timeout: 300_000 }, async () => {
   await runLinkCase(process.cwd());

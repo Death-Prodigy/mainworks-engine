@@ -8,6 +8,7 @@ import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { chooseSession, emptyRegistry, foldObservations, proposedRuntimes } from '../src/model/registry.js';
 import { detectLoggedOut } from '../src/master/logged-out.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { withEnv } from './helpers/env.js';
 
 // GY-3414: on lumina-investor cursor-a held cli-config.json and claude-c .credentials.json, yet
 // reviewer selection read both as not logged in, and muse's error naming its missing login file was
@@ -41,11 +42,10 @@ test('integration:account-readiness-probes — a claude account with .credential
 test('integration:account-readiness-probes — a home a confined session masks reads unknown there, never logged out', async () => {
   const home = join(scratch, 'claude-masked'); await mkdir(home);
   assert.equal((await observe('claude-masked', 'claude', home)).loggedIn, false, 'outside confinement an empty home is logged out');
-  process.env.GRAPHYARD_CONFINEMENT = 'master';
-  try {
+  await withEnv({ GRAPHYARD_CONFINEMENT: 'master' }, async () => {
     assert.equal((await observe('claude-masked', 'claude', home)).loggedIn, null);
     assert.equal((await observe('cursor-masked', 'cursor', home)).loggedIn, null);
-  } finally { delete process.env.GRAPHYARD_CONFINEMENT; }
+  });
 });
 
 test('integration:account-readiness-probes — muse whose login file is missing is held not logged in, naming the path it uses', async () => {

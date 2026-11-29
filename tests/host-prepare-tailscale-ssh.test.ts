@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fakeHosts } from './helpers/fake-hosts.js';
+import { patchEnv } from './helpers/env.js';
 import { main } from '../src/cli/index.js';
 
 // GY-3440: where a host's port 22 is Tailscale SSH (auth none, so authorized_keys and the shim are
@@ -15,8 +16,7 @@ import { main } from '../src/cli/index.js';
 
 const proof = 'integration:host-prepare-tailscale-ssh';
 const me = userInfo().username;
-let hosts: Awaited<ReturnType<typeof fakeHosts>>, config: string;
-const saved = { PATH: process.env.PATH, HOME: process.env.HOME, GRAPHYARD_CONFIG_HOME: process.env.GRAPHYARD_CONFIG_HOME };
+let hosts: Awaited<ReturnType<typeof fakeHosts>>, config: string, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await fakeHosts('host-prepare-tailscale-ssh', [{ name: 'desk', tailscale: true }, { name: 'box' }, { name: '127.0.0.1', tailscale: true }]);
@@ -24,9 +24,9 @@ before(async () => {
   const home = join(hosts.root, 'operator');
   await mkdir(join(home, '.ssh'), { recursive: true });
   await writeFile(join(home, '.ssh', 'config'), 'Host desk-compute\n  HostName desk\n  User gy-compute\n  Port 2222\n\nHost local-compute\n  HostName 127.0.0.1\n  User gy-compute\n  Port 2222\n');
-  Object.assign(process.env, { PATH: `${hosts.bin}:${saved.PATH}`, HOME: home, GRAPHYARD_CONFIG_HOME: config });
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, HOME: home, GRAPHYARD_CONFIG_HOME: config });
 });
-after(() => { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+after(() => restoreEnv?.());
 
 const recorded = async () => JSON.parse(await readFile(join(config, 'machine', 'hosts.json'), 'utf8').catch(() => '[]')).map((host: { target: string }) => host.target);
 const output = async (argv: string[]) => {

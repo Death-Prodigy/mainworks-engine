@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -7,6 +7,7 @@ import { heavyTrial } from '../src/daemon/cycle-merge-writer.js';
 import { declarationSlot, heldSlots, slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { trialFileTimeoutMs } from '../src/merge-writer/trial-load.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3659: a gate's verified-commit probe that hangs in setup (checkout, install, build) never
 // reaches its test runner, so GY-3620's per-file timeout never started and the probe sat holding
@@ -18,21 +19,15 @@ const verified = 'a'.repeat(40), tip = 'b'.repeat(40), check = 'test:tests/hang-
 /** The gate's clock runs 200 times faster than the wall: 1 s is 3m20s, the 45-minute bound 13.5 s. */
 const speed = 200;
 
-const previousSlots = process.env[slotsDirectoryVariable];
-after(() => {
-  if (previousSlots === undefined) delete process.env[slotsDirectoryVariable];
-  else process.env[slotsDirectoryVariable] = previousSlots;
-});
-
 const holders = (directory: string) => heldSlots(directory).filter(entry => entry.slot < declarationSlot).map(entry => entry.owner?.label);
 
 /** One gate whose tip fails `check` twice and whose verified-commit probe hangs in setup forever. */
-async function gateWithHangingProbeSetup(probeCheck = check) {
+async function gateWithHangingProbeSetup(t: TestContext, probeCheck = check) {
   const base = await temporaryDirectory('gate-probe-setup-bounded-');
   const slots = join(base, 'heavy-jobs');
   await mkdir(slots, { recursive: true });
   await writeFile(join(slots, 'limit'), '1\n');
-  process.env[slotsDirectoryVariable] = slots;
+  patchEnv({ [slotsDirectoryVariable]: slots }, t);
 
   const started = Date.now(), steps: string[] = [];
   let tipRuns = 0, probeAborted = false, slotsDuringProbe: (string | undefined)[] = [], slotsAfterProbe: (string | undefined)[] = [];
@@ -76,8 +71,8 @@ async function gateWithHangingProbeSetup(probeCheck = check) {
   }
 }
 
-test('integration:gate-probe-setup-bounded — a verified-commit probe whose setup never reaches its test runner is stopped at the per-step bound, releases its heavy-job slot, counts as failed, and the gate settles', { timeout: 60_000 }, async () => {
-  const { outcome, steps, probeAborted, slotsDuringProbe, slotsAfterProbe, wallMs } = await gateWithHangingProbeSetup();
+test('integration:gate-probe-setup-bounded — a verified-commit probe whose setup never reaches its test runner is stopped at the per-step bound, releases its heavy-job slot, counts as failed, and the gate settles', { timeout: 60_000 }, async t => {
+  const { outcome, steps, probeAborted, slotsDuringProbe, slotsAfterProbe, wallMs } = await gateWithHangingProbeSetup(t);
   assert.notEqual(outcome.outcome, 'timeout', `the hanging probe setup timed out the whole gate instead of stopping at ${trialFileTimeoutMs} ms`);
   assert.deepEqual(steps, ['main', 'rerun', 'probe'], 'the gate ran main, rerun, and the verified-commit probe');
   assert.equal(probeAborted, true, 'the hanging probe setup was stopped via its abort signal');
@@ -88,9 +83,9 @@ test('integration:gate-probe-setup-bounded — a verified-commit probe whose set
   assert.ok(wallMs * speed < 2 * trialFileTimeoutMs + 60_000, `probe setup stopped near its five-minute bound, not after ${Math.round(wallMs * speed / 60_000)} gate minutes`);
 });
 
-test('integration:gate-probe-setup-bounded — a verified-commit probe for a catalog-only e2e case whose setup never reaches its test runner is also stopped and counted as failed', { timeout: 60_000 }, async () => {
+test('integration:gate-probe-setup-bounded — a verified-commit probe for a catalog-only e2e case whose setup never reaches its test runner is also stopped and counted as failed', { timeout: 60_000 }, async t => {
   const e2e = 'e2e:catalog-case';
-  const { outcome, steps, probeAborted, slotsAfterProbe, wallMs } = await gateWithHangingProbeSetup(e2e);
+  const { outcome, steps, probeAborted, slotsAfterProbe, wallMs } = await gateWithHangingProbeSetup(t, e2e);
   assert.notEqual(outcome.outcome, 'timeout', `the hanging e2e probe setup timed out the whole gate: ${JSON.stringify(outcome)}`);
   assert.deepEqual(steps, ['main', 'rerun', 'probe']);
   assert.equal(probeAborted, true);
@@ -100,7 +95,7 @@ test('integration:gate-probe-setup-bounded — a verified-commit probe for a cat
   assert.ok(wallMs * speed < 2 * trialFileTimeoutMs + 60_000);
 });
 
-test('e2e:gate-probe-setup-bounded — a gate whose probe setup hangs reaches an outcome other than timeout', { timeout: 60_000 }, async () => {
-  const { outcome } = await gateWithHangingProbeSetup();
+test('e2e:gate-probe-setup-bounded — a gate whose probe setup hangs reaches an outcome other than timeout', { timeout: 60_000 }, async t => {
+  const { outcome } = await gateWithHangingProbeSetup(t);
   assert.notEqual(outcome.outcome, 'timeout');
 });

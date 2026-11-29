@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -120,7 +121,7 @@ test(`${proof} — an E2E command step in the trial runs under the same confinem
   } finally { await session.close(); }
 });
 
-test(`${proof} — a background process one agent-step invocation starts is still alive for the next invocation of the same confined session, and close ends it`, { timeout: 60_000 }, async () => {
+test(`${proof} — a background process one agent-step invocation starts is still alive for the next invocation of the same confined session, and close ends it`, { timeout: 60_000 }, async t => {
   const host = await temporaryDirectory('trial-credential-agent', tmpdir());
   const key = join(host, '.config', 'graphyard', 'owner-project', 'deploy-key');
   mkdirSync(dirname(key), { recursive: true });
@@ -130,7 +131,7 @@ test(`${proof} — a background process one agent-step invocation starts is stil
   const wrapper = trialConfinement(trialHiddenPaths(key, { GRAPHYARD_CONFIG_HOME: join(host, '.config', 'graphyard') }), [checkout]);
   // The host carries the caller's credential-free environment. Landlock may additionally deny
   // reading PID 1's environment across the sandbox boundary.
-  process.env.COORDINATOR_SENTINEL = 'coordinator-secret';
+  patchEnv({ COORDINATOR_SENTINEL: 'coordinator-secret' }, t);
   const session = confinedSession([...wrapper, '/bin/sh', '-c', 'env > "$1/host.env"; shift; exec "$@"', 'host', checkout], { ...env, HOST_SENTINEL: 'trial-env' });
   try {
     // An agent leg's `open` daemonizes a browser that must outlive the invocation: this is that
@@ -145,7 +146,7 @@ test(`${proof} — a background process one agent-step invocation starts is stil
     assert.match(next.output, /HOST_SENTINEL=trial-env|\/proc\/1\/environ: Permission denied/, 'PID 1 exposes only the trial environment or refuses the read');
     assert.doesNotMatch(next.output, /coordinator-secret/, 'the host never carries this process\'s own environment, or /proc/1/environ leaks it');
     assert.doesNotMatch(next.output, /fixture-deploy-key/, 'the masks still hold across the session');
-  } finally { await session.close(); delete process.env.COORDINATOR_SENTINEL; }
+  } finally { await session.close(); }
   // close ends the namespace: the heartbeat stops. A stamp that stands still for a second is a dead process.
   const beat = () => statSync(join(checkout, 'heartbeat')).mtimeMs;
   let last = beat(), still = 0;

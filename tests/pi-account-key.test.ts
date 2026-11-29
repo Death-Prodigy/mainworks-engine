@@ -1,6 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,8 +33,8 @@ const coordinatorStatus = (async () => new Response(JSON.stringify({ actor: { id
 const durable: FilesystemProbe = async path => ({ probed: path, volatile: null, freeBytes: 200e9 });
 const scratch = await realpath(await temporaryDirectory('pi-key'));
 // A key in the test's own environment would reach every run it starts, so the keyless case is keyless.
-const inherited = process.env.ZAI_API_KEY; delete process.env.ZAI_API_KEY;
-after(async () => { clearRuns(); if (inherited !== undefined) process.env.ZAI_API_KEY = inherited; });
+const restoreKey = patchEnv({ ZAI_API_KEY: undefined });
+after(() => { clearRuns(); restoreKey(); });
 
 /**
  * The control plane's registry in memory, through the same pure functions the server runs, with its
@@ -93,8 +94,8 @@ if (smoke) { out({ type: 'message_end', message: { role: 'assistant', content: [
 out({ type: 'agent_settled' });
 `);
   await writeFile(join(bin, 'pi'), `#!/bin/sh\nexec '${process.execPath}' '${join(bin, 'fake-pi.mjs')}' "$@"\n`); await chmod(join(bin, 'pi'), 0o755);
-  const path = process.env.PATH; process.env.PATH = `${bin}${delimiter}${path}`;
-  return { record, restore: () => { process.env.PATH = path; }, runs: async () => (await readFile(record, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) };
+  const restore = patchEnv({ PATH: `${bin}${delimiter}${process.env.PATH}` });
+  return { record, restore, runs: async () => (await readFile(record, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) };
 }
 
 /** A Pi login home: Pi's own auth.json is empty, as in the incident, and the key lives in `zai.key`. */

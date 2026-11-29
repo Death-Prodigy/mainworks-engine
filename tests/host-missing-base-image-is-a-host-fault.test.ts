@@ -1,4 +1,4 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -17,22 +17,16 @@ import { ensureTrialImage } from '../src/install/trial-image.js';
 import { fakeTransport } from '../src/install/transport.js';
 import { shardHosts, shardRepository } from './helpers/shard-hosts.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { patchEnv } from './helpers/env.js';
 
 const proof = 'integration:host-missing-base-image-is-a-host-fault';
 
-const savedConfigHome = process.env.GRAPHYARD_CONFIG_HOME;
-const savedTrialImage = process.env.GRAPHYARD_TRIAL_IMAGE;
-after(() => {
-  if (savedConfigHome === undefined) delete process.env.GRAPHYARD_CONFIG_HOME; else process.env.GRAPHYARD_CONFIG_HOME = savedConfigHome;
-  if (savedTrialImage === undefined) delete process.env.GRAPHYARD_TRIAL_IMAGE; else process.env.GRAPHYARD_TRIAL_IMAGE = savedTrialImage;
-});
-
-test(`${proof} — two host fixtures, one without the base image: trial passes via the other host, missing-image host is benched, status names host and image in one line, and no attempt is charged`, { timeout: 120_000 }, async () => {
+test(`${proof} — two host fixtures, one without the base image: trial passes via the other host, missing-image host is benched, status names host and image in one line, and no attempt is charged`, { timeout: 120_000 }, async t => {
   const baseImage = 'mainworks-trial:gy-4160';
   const baseDigest = `sha256:${'4160'.repeat(16)}`;
   const hosts = await shardHosts('gy-4160-hosts', ['broken', 'healthy'], { [baseImage]: baseDigest });
   const configHome = await temporaryDirectory('gy-4160-config');
-  process.env.GRAPHYARD_CONFIG_HOME = configHome;
+  patchEnv({ GRAPHYARD_CONFIG_HOME: configHome }, t);
   const hostsFile = join(configHome, 'machine', 'hosts.json');
   await mkdir(join(configHome, 'machine'), { recursive: true });
   await writeFile(hostsFile, JSON.stringify([
@@ -155,7 +149,7 @@ test(`${proof} — two host fixtures, one without the base image: trial passes v
   assert.doesNotMatch(leadAttention[0]!.text, /\n/);
 });
 
-test(`${proof} — image and build-cache reclaim never removes the current trial base image or warm images named by running or queued trials`, async () => {
+test(`${proof} — image and build-cache reclaim never removes the current trial base image or warm images named by running or queued trials`, async t => {
   const warmInUse = await temporaryDirectory('gy-4160-reclaim-in-use');
   const currentDigest = 'f47775432f94';
   const currentId = `sha256:${currentDigest}${'0'.repeat(52)}`;
@@ -165,7 +159,7 @@ test(`${proof} — image and build-cache reclaim never removes the current trial
   const staleTrial = 'graphyard-trial:old-tag';
   await writeFile(join(warmInUse, `${runningWarm.slice('graphyard-warm:'.length)}.${process.pid}.run1`), '');
 
-  process.env.GRAPHYARD_TRIAL_IMAGE = 'ghcr.io/cryptob1/mainworks-trial:v2026';
+  patchEnv({ GRAPHYARD_TRIAL_IMAGE: 'ghcr.io/cryptob1/mainworks-trial:v2026' }, t);
   const current = trialImage();
   const images = new Map<string, string>([
     [current, currentId],
@@ -206,9 +200,8 @@ test(`${proof} — image and build-cache reclaim never removes the current trial
   assert.equal(images.has(staleTrial), false, 'stale trial image is still reclaimed');
 });
 
-test(`${proof} — a base image tag whose content is gone is untagged and rebuilt by ensureTrialImage before the trial's build step reruns and passes`, async () => {
-  delete process.env.GRAPHYARD_TRIAL_IMAGE;
-  process.env.GRAPHYARD_CONFIG_HOME = await temporaryDirectory('gy-4160-broken-tag-config');
+test(`${proof} — a base image tag whose content is gone is untagged and rebuilt by ensureTrialImage before the trial's build step reruns and passes`, async t => {
+  patchEnv({ GRAPHYARD_TRIAL_IMAGE: undefined, GRAPHYARD_CONFIG_HOME: await temporaryDirectory('gy-4160-broken-tag-config') }, t);
   const root = await temporaryDirectory('gy-4160-broken-tag');
   // Docker as on 2026-11-28: inspect passes for the tag, every create fails, until it is untagged and loaded again.
   let usable = false, untagged = false, builds = 0;

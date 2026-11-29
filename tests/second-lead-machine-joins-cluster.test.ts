@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -12,7 +12,7 @@ import { readShardHosts } from '../src/merge-writer/remote-shards.js';
 import { runTrial } from '../src/merge-writer/trial.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { remoteSessionHost, runRemoteSession } from '../src/remote-session.js';
-import { withEnv } from './helpers/env.js';
+import { patchEnv, withEnv } from './helpers/env.js';
 import { fakeHosts } from './helpers/fake-hosts.js';
 import { dockerCreates, fixtureShim, git, shardHosts, shardRepository } from './helpers/shard-hosts.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -26,29 +26,17 @@ const keyA = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK8q6YQk2xPpQ0n3Wl1m8VbR0bNfH2
 const keyB = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHTV6f52ARa/vlYRkS8yKc4Chbk2xf06bI6Tny1m2lZq lead-b';
 const blobB = keyB.split(' ')[1]!;
 
-const saved = {
-  PATH: process.env.PATH,
-  FAKE_SSH_KEY: process.env.FAKE_SSH_KEY,
-  GRAPHYARD_CONFIG_HOME: process.env.GRAPHYARD_CONFIG_HOME,
-  GRAPHYARD_TRIAL_IMAGE: process.env.GRAPHYARD_TRIAL_IMAGE,
-  [slotsDirectoryVariable]: process.env[slotsDirectoryVariable],
-};
+const basePath = process.env.PATH;
 
 let dir: string;
 before(async () => { dir = await temporaryDirectory('second-lead-joins'); });
-after(() => {
-  for (const [name, value] of Object.entries(saved)) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
-});
 
 const asKey = <T>(key: string | undefined, act: () => Promise<T>) => withEnv({ FAKE_SSH_KEY: key }, act);
 
 const signWith = (text: string, keyFile: string) =>
   execFileSync('ssh-keygen', ['-Y', 'sign', '-q', '-f', keyFile, '-n', 'mainworks-helper'], { input: text, encoding: 'utf8' });
 
-test(`${proof} — second Lead machine discovers prepared build machines and adds its key via one signed helper request with no sudo`, async () => {
+test(`${proof} — second Lead machine discovers prepared build machines and adds its key via one signed helper request with no sudo`, async t => {
   const configA = join(dir, 'lead-a-config');
   const configB = join(dir, 'lead-b-config');
   const hostsFileA = join(configA, 'machine', 'hosts.json');
@@ -59,16 +47,16 @@ test(`${proof} — second Lead machine discovers prepared build machines and add
   await mkdir(loginHomeDir, { recursive: true, mode: 0o700 });
 
   // Prepare the build machine once from Lead machine A (recording A's helper signing key).
-  process.env.GRAPHYARD_CONFIG_HOME = configA;
+  patchEnv({ GRAPHYARD_CONFIG_HOME: configA }, t);
   helperSigner(configA);
   const hosts = await fakeHosts('second-lead-fake', [{ name: 'box' }]);
   const runA: ChildRun = (command, args, options) => defaultChildRun(command, args, {
     ...options,
-    env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${saved.PATH}`, GRAPHYARD_CONFIG_HOME: configA },
+    env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${basePath}`, GRAPHYARD_CONFIG_HOME: configA },
   });
   const runB: ChildRun = (command, args, options) => defaultChildRun(command, args, {
     ...options,
-    env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${saved.PATH}`, GRAPHYARD_CONFIG_HOME: configB, FAKE_SSH_KEY: keyB },
+    env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${basePath}`, GRAPHYARD_CONFIG_HOME: configB, FAKE_SSH_KEY: keyB },
   });
 
   // Lead A records box and opens it to 2 sessions.
@@ -86,7 +74,7 @@ test(`${proof} — second Lead machine discovers prepared build machines and add
   const callBox = (verb: string, input: string, key?: string) => spawnSync(join(hosts.bin, 'ssh'), ['gy-compute@box', verb], {
     input,
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${hosts.bin}:${saved.PATH}`, ...(key ? { FAKE_SSH_KEY: key } : {}) },
+    env: { ...process.env, PATH: `${hosts.bin}:${basePath}`, ...(key ? { FAKE_SSH_KEY: key } : {}) },
   });
   const unsigned = callBox('share-key', `${keyB}\n`);
   assert.equal(unsigned.status, 1, 'unsigned share-key is refused');
@@ -219,7 +207,7 @@ test(`${proof} — second Lead machine discovers prepared build machines and add
   }
 });
 
-test(`${proof} — after joining, Lead B runs both trial shards and a Builder session on the build machine`, { timeout: 300_000 }, async () => {
+test(`${proof} — after joining, Lead B runs both trial shards and a Builder session on the build machine`, { timeout: 300_000 }, async t => {
   const image = 'mainworks-trial:second-lead-join';
   const target = 'gy-compute@box';
   const files = ['tests/plain-0.test.ts', 'tests/plain-1.test.ts'];
@@ -230,7 +218,7 @@ test(`${proof} — after joining, Lead B runs both trial shards and a Builder se
   const hostsFileB = join(configB, 'machine', 'hosts.json');
   const knownHostsB = join(configB, 'machine', 'known_hosts');
 
-  process.env.GRAPHYARD_CONFIG_HOME = configA;
+  patchEnv({ GRAPHYARD_CONFIG_HOME: configA }, t);
   helperSigner(configA);
   const shards = await shardHosts('second-lead-run', ['box'], { [image]: `sha256:${'4244'.repeat(16)}` });
   await mkdir(join(shards.home('box'), '.ssh'), { recursive: true });
@@ -245,7 +233,7 @@ test(`${proof} — after joining, Lead B runs both trial shards and a Builder se
 
   const runA: ChildRun = (command, args, options) => defaultChildRun(command, args, {
     ...options,
-    env: { ...process.env, ...options?.env, PATH: `${shards.bin}:${saved.PATH}`, GRAPHYARD_CONFIG_HOME: configA },
+    env: { ...process.env, ...options?.env, PATH: `${shards.bin}:${basePath}`, GRAPHYARD_CONFIG_HOME: configA },
   });
   const tokenFile = join(dir, 'run-login-home.token');
   const { token } = ensureLoginHomeTokenFile(tokenFile);
@@ -259,6 +247,7 @@ test(`${proof} — after joining, Lead B runs both trial shards and a Builder se
     run: runA,
   });
 
+  let restoreEnv: (() => void) | undefined;
   try {
     // Lead B joins the cluster through Lead A.
     const joined = await syncClusterHosts({
@@ -288,16 +277,18 @@ git add work.txt && git commit -qm "lead B builder work"
     git(repository.root, 'commit', '-qm', 'add runtime');
     const headSha = git(repository.root, 'rev-parse', 'HEAD');
 
-    process.env.PATH = `${shards.bin}:${saved.PATH}`;
-    process.env.GRAPHYARD_CONFIG_HOME = configB;
-    process.env.GRAPHYARD_TRIAL_IMAGE = image;
-    process.env[slotsDirectoryVariable] = join(shards.root, 'slots');
+    restoreEnv = patchEnv({
+      PATH: `${shards.bin}:${basePath}`,
+      GRAPHYARD_CONFIG_HOME: configB,
+      GRAPHYARD_TRIAL_IMAGE: image,
+      [slotsDirectoryVariable]: join(shards.root, 'slots'),
+    });
     const runB: ChildRun = async (command, args, options) => {
       if (command === 'npm') return '';
       if (command === 'node' && args[0] === 'scripts/select.mjs') return files.join('\n');
       return defaultChildRun(command, args, {
         ...options,
-        env: { ...process.env, ...options?.env, PATH: `${shards.bin}:${saved.PATH}`, GRAPHYARD_CONFIG_HOME: configB, FAKE_SSH_KEY: keyB },
+        env: { ...process.env, ...options?.env, PATH: `${shards.bin}:${basePath}`, GRAPHYARD_CONFIG_HOME: configB, FAKE_SSH_KEY: keyB },
         ...(command === 'node' ? { wrapper: undefined } : {}),
       });
     };
@@ -373,6 +364,7 @@ git add work.txt && git commit -qm "lead B builder work"
     assert.ok((await dockerCreates(shards.state('box'))).length > createsBeforeBuilder, 'Builder container ran on box');
     assert.equal(git(worktree, 'log', '-1', '--format=%s'), 'lead B builder work', 'Builder commit from box landed in Lead B worktree');
   } finally {
+    restoreEnv?.();
     await server.close();
   }
 });

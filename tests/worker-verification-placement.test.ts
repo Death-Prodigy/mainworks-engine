@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -92,9 +93,7 @@ test('integration:placed-http', () => {
   // config it is handed must resolve one — a stub without run.worktreeRoot makes every take throw.
   const effects = daemonEffects(coordinator, { hostId: 'test', run: { worktreeRoot: coordinator } } as any, { snapshot: async () => ({ work: [], now: new Date().toISOString() }), mutate: api });
   pump = setInterval(() => { void effects.snapshot().catch(() => {}); }, 50);
-  const previous = process.env.GRAPHYARD_REPOSITORY_ROOT;
-  process.env.GRAPHYARD_REPOSITORY_ROOT = '/server-private/repo-does-not-exist-on-host';
-  t.after(() => { if (previous === undefined) delete process.env.GRAPHYARD_REPOSITORY_ROOT; else process.env.GRAPHYARD_REPOSITORY_ROOT = previous; });
+  patchEnv({ GRAPHYARD_REPOSITORY_ROOT: '/server-private/repo-does-not-exist-on-host' }, t);
   const script = join(root, 'client.mjs');
   await writeFile(script, `
 import assert from 'node:assert/strict'; import { createConnection } from 'node:net';

@@ -10,6 +10,7 @@ import { addHost, probeHost, shareHost } from '../src/hosts.js';
 import { readShardHosts } from '../src/merge-writer/remote-shards.js';
 import { runTrial } from '../src/merge-writer/trial.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
+import { patchEnv, withEnv } from './helpers/env.js';
 import { fakeHosts } from './helpers/fake-hosts.js';
 import { dockerCreates, shardHosts, shardRepository } from './helpers/shard-hosts.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -22,18 +23,14 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 const proof = 'integration:second-install-joins-a-host-without-root';
 const keyB = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHTV6f52ARa/vlYRkS8yKc4Chbk2xf06bI6Tny1m2lZq install-b';
 const blob = keyB.split(' ')[1]!;
-const saved = { PATH: process.env.PATH, FAKE_SSH_KEY: process.env.FAKE_SSH_KEY, GRAPHYARD_CONFIG_HOME: process.env.GRAPHYARD_CONFIG_HOME, GRAPHYARD_TRIAL_IMAGE: process.env.GRAPHYARD_TRIAL_IMAGE, [slotsDirectoryVariable]: process.env[slotsDirectoryVariable] };
-let hosts: Awaited<ReturnType<typeof fakeHosts>>;
+let hosts: Awaited<ReturnType<typeof fakeHosts>>, restoreEnv: (() => void) | undefined;
 before(async () => {
   hosts = await fakeHosts('second-install-joins', [{ name: 'box' }]);
-  Object.assign(process.env, { PATH: `${hosts.bin}:${saved.PATH}`, GRAPHYARD_CONFIG_HOME: join(hosts.root, 'config') });
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: join(hosts.root, 'config') });
 });
-after(() => { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+after(() => restoreEnv?.());
 
-const as = async <T>(key: string | undefined, act: () => Promise<T>) => {
-  if (key) process.env.FAKE_SSH_KEY = key; else delete process.env.FAKE_SSH_KEY;
-  try { return await act(); } finally { delete process.env.FAKE_SSH_KEY; }
-};
+const as = <T>(key: string | undefined, act: () => Promise<T>) => withEnv({ FAKE_SSH_KEY: key }, act);
 const output = async (argv: string[]) => {
   const lines: string[] = [], log = console.log;
   console.log = (...parts: unknown[]) => { lines.push(parts.join(' ')); };
@@ -74,13 +71,12 @@ test(`${proof} — share binds the key to the same helper with its own state dir
   assert.ok(!trialVerbs.includes('share:1'), 'share is no trial verb: older hosts keep taking shards');
 });
 
-test(`${proof} — a shard run by the second install lands in its own state directory`, { timeout: 300_000 }, async () => {
+test(`${proof} — a shard run by the second install lands in its own state directory`, { timeout: 300_000 }, async t => {
   const image = 'mainworks-trial:second-install', target = 'gy-compute@box';
   const files = Array.from({ length: 2 }, (_, index) => `tests/plain-${index}.test.ts`);
   const shards = await shardHosts('second-install-shard', ['box'], { [image]: `sha256:${'3834'.repeat(16)}` });
   const repository = await shardRepository('second-install-shard-repo', files, Object.fromEntries(files.map(name => [name, 'test("adds", () => {})\n'])));
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
-  process.env[slotsDirectoryVariable] = join(shards.root, 'slots');
+  patchEnv({ GRAPHYARD_TRIAL_IMAGE: image, [slotsDirectoryVariable]: join(shards.root, 'slots') }, t);
   const run: ChildRun = async (command, args, options) => {
     if (command === 'npm') return '';
     if (command === 'node' && args[0] === 'scripts/select.mjs') return files.join('\n');

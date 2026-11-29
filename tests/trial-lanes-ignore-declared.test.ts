@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -57,14 +58,15 @@ async function otherRun(directory: string, files: number) {
   return async () => { const closed = once(child, 'close'); child.kill('SIGKILL'); await closed; };
 }
 
-test('unit:tests/trial-lanes-ignore-declared.test.ts — with 36 GiB available of 62 GiB and other runs declaring 60 suite files, the trial budget is memory-only and 9 shards on 8 cores run in 8 lanes', { timeout: 120_000 }, async () => {
+test('unit:tests/trial-lanes-ignore-declared.test.ts — with 36 GiB available of 62 GiB and other runs declaring 60 suite files, the trial budget is memory-only and 9 shards on 8 cores run in 8 lanes', { timeout: 120_000 }, async t => {
   // (36 GiB − max(10% of 62 GiB, 4 GiB) − 1 GiB) / 0.75 GiB a file.
   const budget = await trialAffordableFiles(memory);
   assert.equal(budget, Math.floor((36 - 6.2 - 1) / 0.75));
   assert.deepEqual(trialShardBreadth(8, 9, budget), { lanes: 8, breadth: 1 });
   // The trial itself, while another run holds 60 declared files on the slots it reads: still 8 lanes.
   const fixture = await repository();
-  const slots = process.env[slotsDirectoryVariable] = join(fixture.base, 'heavy-jobs');
+  const slots = join(fixture.base, 'heavy-jobs');
+  patchEnv({ [slotsDirectoryVariable]: slots }, t);
   const stop = await otherRun(slots, 60);
   try {
     assert.equal(await othersDeclaredFiles(slots), 60);
@@ -73,7 +75,7 @@ test('unit:tests/trial-lanes-ignore-declared.test.ts — with 36 GiB available o
       cores: 8, groupSize: 1, memory, environment: { PATH: process.env.PATH! }, onTiming: step => timings.push(step) });
     assert.deepEqual(verdict.tests, { passed: 9, failed: [], files: 9 }, verdict.logTail);
     assert.deepEqual(timings.filter(step => /lanes/.test(step)), ['tests: 8 lanes, breadth 1']);
-  } finally { await stop(); delete process.env[slotsDirectoryVariable]; }
+  } finally { await stop(); }
 });
 
 test('unit:tests/trial-lanes-ignore-declared.test.ts — a trial\'s steps.jsonl carries one timing entry naming its lanes and breadth', { timeout: 120_000 }, async () => {

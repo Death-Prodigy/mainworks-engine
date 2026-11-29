@@ -7,6 +7,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { gitRepo } from './helpers/git-repo.js';
@@ -33,7 +34,7 @@ const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
 const now = () => new Date().toISOString();
 let store: Store, registry: AgentRegistry, hostId: string, url: string;
-let root: string, scratch: string, base: string, head: string, homeA: string, homeB: string, previousPath: string | undefined;
+let root: string, scratch: string, base: string, head: string, homeA: string, homeB: string, restoreEnv: (() => void) | undefined;
 
 useTestStore('review-moves-off-spent', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
   ({ store, url } = ctx);
@@ -82,8 +83,7 @@ console.log(JSON.stringify({
   findings: [],
 }));
 `, { mode: 0o755 });
-  previousPath = process.env.PATH;
-  process.env.PATH = `${bin}${delimiter}${previousPath}`;
+  restoreEnv = patchEnv({ PATH: `${bin}${delimiter}${process.env.PATH}` });
   registry = new AgentRegistry(store);
   await registry.mutate(coordinator, 'apply', {
     runtimes: proposedRuntimes.filter(r => r.name === 'claude'),
@@ -99,7 +99,7 @@ console.log(JSON.stringify({
   await saveReviewerProfile(root, { name: 'review-claude-a', agentName: 'review-claude-a', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
 });
 
-after(() => { process.env.PATH = previousPath; });
+after(() => restoreEnv?.());
 
 const gitRun = (command: string, args: string[], options?: { cwd?: string }) => {
   if (command === 'git') return execFileSync(command, args, { encoding: 'utf8', cwd: options?.cwd });

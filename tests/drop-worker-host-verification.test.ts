@@ -24,6 +24,7 @@ import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/rep
 import { verificationQueue } from '../src/server/worker-verification-queue.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { apiOk } from './helpers/api.js';
+import { patchEnv } from './helpers/env.js';
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
 const operator = { id: 'operator', role: 'admin' as const };
@@ -59,12 +60,7 @@ for (const proof of ['integration:drop-worker-host-verification', 'e2e:drop-work
     const api = (path: string, body?: unknown, token = coordinator.token, requestId: string = randomUUID()) => apiOk(url, token, path, { body, key: requestId });
     const config = masterConfigSchema.parse({ version: 1, repository: 'owner/project', baseBranch: 'main', url, credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'test', masterAgentName: 'fixture', workers: [], run: { mergeWriter: { deployKeyFile: join(root, 'unused-key') } } });
     const status = () => masterStatusReport(root, config, path => api(path), async () => { throw new Error('no runtime in fixture'); });
-    const previousSlots = process.env[slotsDirectoryVariable], previousHeld = process.env[heldVariable];
-    process.env[slotsDirectoryVariable] = slots; delete process.env[heldVariable];
-    t.after(() => {
-      if (previousSlots === undefined) delete process.env[slotsDirectoryVariable]; else process.env[slotsDirectoryVariable] = previousSlots;
-      if (previousHeld === undefined) delete process.env[heldVariable]; else process.env[heldVariable] = previousHeld;
-    });
+    patchEnv({ [slotsDirectoryVariable]: slots, [heldVariable]: undefined }, t);
     const holders: Awaited<ReturnType<typeof acquireVerificationSlot>>[] = [];
     for (let n = 0; n < 3; n++) holders.push(await acquireVerificationSlot({ directory: slots, label: `occupied ${n}`, ...(n === 2 ? { reserved: true } : {}) }));
     t.after(() => { for (const holder of holders) holder.release(); });

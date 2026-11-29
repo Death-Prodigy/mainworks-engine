@@ -8,6 +8,7 @@ import { readHostReadings, type HostReading } from '../src/hosts.js';
 import { heavyJobBudget, writeMachines } from '../src/master/verification-slots.js';
 import { outdatedShimAttention, readShardHosts } from '../src/merge-writer/remote-shards.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3896 AC-1: a host whose probe offers every trial verb is ready whatever its helper's release and
 // whatever an update attempt did. A failed update is one attention line naming the host and the reason,
@@ -18,14 +19,14 @@ const target = 'gy-compute@msi';
 const probeText = (digest: string) => [`shim ${digest}`, `verbs ${hostShimVerbs.filter(verb => verb !== 'receive-image:4').join(' ')}`, 'user 1001 gy-compute', 'compose 2.fixture', 'cores 12', 'load 1.0', 'cpu 100 0 100 800 0 0 0 0 0 0', 'runs 0', ''].join('\n');
 
 let config: string, file: string;
-const saved = process.env.GRAPHYARD_CONFIG_HOME;
+let restoreEnv: (() => void) | undefined;
 before(async () => {
   config = await temporaryDirectory('failed-helper-update-config');
-  process.env.GRAPHYARD_CONFIG_HOME = config;
+  restoreEnv = patchEnv({ GRAPHYARD_CONFIG_HOME: config });
   file = join(config, 'hosts.json');
   await writeFile(file, JSON.stringify([{ target, addedAt: '2026-11-20T00:00:00.000Z', login: 'vish@msi' }]));
 });
-after(() => { if (saved === undefined) delete process.env.GRAPHYARD_CONFIG_HOME; else process.env.GRAPHYARD_CONFIG_HOME = saved; });
+after(() => restoreEnv?.());
 
 /** A host on an older helper that speaks every trial verb but lacks receive-image:4 (GY-3952); its update fails as `failure` says. */
 const fakeHost = (failure: 'raises' | 'keeps-old') => {

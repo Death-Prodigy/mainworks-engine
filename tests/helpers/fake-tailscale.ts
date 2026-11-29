@@ -1,5 +1,6 @@
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { patchEnv } from './env.js';
 
 const fakeNode = { ID: 'nFAKE123CNTRL', DNSName: 'yard.tail-test.ts.net.', TailscaleIPs: ['100.64.0.7', 'fd7a::7'], Online: true };
 
@@ -47,7 +48,5 @@ process.exit(1);
 
 /** Puts BIN first on this process's PATH, as the host loop finds `tailscale`; returns the restore. */
 export function onPath(bin: string) {
-  const previous = process.env.PATH;
-  process.env.PATH = `${bin}:${previous}`;
-  return () => { process.env.PATH = previous; };
+  return patchEnv({ PATH: `${bin}:${process.env.PATH}` });
 }

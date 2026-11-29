@@ -7,6 +7,7 @@ import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { catalogHosts, readShardHosts, type HostReading, type ShardSshSession } from '../src/merge-writer/remote-shards.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 
@@ -20,7 +21,7 @@ const image = 'mainworks-trial:off-tmpfs';
 const tmpfsHost = 'gy-compute@tmpfs', plainHost = 'gy-compute@plain';
 const run: ChildRun = (command, args, options) => defaultChildRun(command, args, command === 'sh'
   ? { ...options, env: { ...process.env, ...options?.env, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' } } : options);
-let hosts: ShardHostsFixture, saved: Record<string, string | undefined>;
+let hosts: ShardHostsFixture, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await shardHosts('remote-shard-checkout-off-tmpfs', ['tmpfs', 'plain'], { [image]: `sha256:${'4111'.repeat(16)}` });
@@ -38,10 +39,9 @@ before(async () => {
   const config = await temporaryDirectory('remote-shard-off-tmpfs-config');
   await mkdir(join(config, 'machine'), { recursive: true });
   await writeFile(join(config, 'machine', 'hosts.json'), JSON.stringify([tmpfsHost, plainHost].map(target => ({ target, addedAt: '2026-11-27T00:00:00.000Z' }))));
-  saved = { PATH: process.env.PATH, GRAPHYARD_CONFIG_HOME: process.env.GRAPHYARD_CONFIG_HOME, GRAPHYARD_TRIAL_IMAGE: process.env.GRAPHYARD_TRIAL_IMAGE };
-  Object.assign(process.env, { PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: config, GRAPHYARD_TRIAL_IMAGE: image });
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: config, GRAPHYARD_TRIAL_IMAGE: image });
 });
-after(() => { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+after(() => restoreEnv?.());
 
 /** A catalog of the two cases, read as the diagnostics read it; the local lane only records what it ran. */
 const diagnostics = (sha: string, readings: readonly HostReading[], local: string[], placed: Record<string, string[]>) => ({

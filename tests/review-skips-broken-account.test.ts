@@ -7,6 +7,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
@@ -31,7 +32,7 @@ const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
 const reviewer = 'review-mixed-1';
 const now = () => new Date().toISOString();
 let store: Store, registry: AgentRegistry, hostId: string;
-let root: string, scratch: string, base: string, head: string, working: string, previousPath: string | undefined;
+let root: string, scratch: string, base: string, head: string, working: string, restoreEnv: (() => void) | undefined;
 
 useTestStore('review-skips-broken', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
   ({ store } = ctx); const { url } = ctx;
@@ -63,8 +64,7 @@ const { appendFileSync } = require('node:fs');
 appendFileSync(${JSON.stringify(join(scratch, 'answered'))}, (process.env.CLAUDE_CONFIG_DIR ?? '') + '\\n');
 console.log('{"verdict": "APPROVE", "body": "Reviewed head ${head} against base ${base}. AC-1 met: feature.ts sets the flag.", "findings": []}');
 `, { mode: 0o755 });
-  previousPath = process.env.PATH;
-  process.env.PATH = `${bin}${delimiter}${previousPath}`;
+  restoreEnv = patchEnv({ PATH: `${bin}${delimiter}${process.env.PATH}` });
   registry = new AgentRegistry(store);
   await registry.mutate(coordinator, 'apply', { runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude' || runtime.name === 'muse'),
     models: [{ name: 'opus', id: 'opus' }, { name: 'meta', id: 'meta-default' }],
@@ -72,7 +72,7 @@ console.log('{"verdict": "APPROVE", "body": "Reviewed head ${head} against base 
     roles: [{ name: 'reviewer', accounts: ['claude-a', 'muse'], concurrency: 4, policy: { args: ['--setting-sources', 'user'] } }], reason: 'a claude and a muse reviewer, muse without credentials' }, randomUUID());
   await saveReviewerProfile(root, { name: 'reviewer-mixed', agentName: reviewer, kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
 });
-after(() => { process.env.PATH = previousPath; });
+after(() => restoreEnv?.());
 
 const insert = async (work: Work) => { await store.pool.query('INSERT INTO work_items(id, document) VALUES ($1,$2)', [work.id, JSON.stringify(work)]); return work; };
 function reviewItem(key: string): Work {
