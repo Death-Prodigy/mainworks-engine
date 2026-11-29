@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
@@ -89,7 +89,7 @@ ${['darwin-64', 'darwin-arm64', 'linux-64', 'linux-arm64', 'windows-64', 'window
 `;
 /** A pnpm + turbo workspace: one app building after the shared package it depends on. */
 const turboWorkspace: Record<string, string> = {
-  'package.json': JSON.stringify({ name: 'workspace', private: true, packageManager: 'pnpm@10.34.9', scripts: { test: 'node -e 0' }, devDependencies: { turbo: '2.11.10' } }, null, 2),
+  'package.json': JSON.stringify({ name: 'workspace', private: true, packageManager: 'pnpm@10.34.9', devDependencies: { turbo: '2.11.10' } }, null, 2),
   'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n',
   'pnpm-lock.yaml': lockfile,
   'turbo.json': JSON.stringify({ tasks: { build: { dependsOn: ['^build'], outputs: ['dist/**'] } } }),
@@ -100,12 +100,18 @@ const turboWorkspace: Record<string, string> = {
   'packages/shared/build.mjs': build,
   'e2e/cases/fixture.json': JSON.stringify({ id: 'fixture', title: 'Fixture', target: 'any', required: false, steps: [{ kind: 'command', name: 'builds', run: 'node --eval 0' }] }),
 };
+/** A minimal npm workspace for read-only build-failure cases that do not exercise pnpm or turbo. */
+const minimalWorkspace: Record<string, string> = {
+  'package.json': JSON.stringify({ name: 'ro-fixture', private: true, scripts: { build: 'node build.mjs', test: 'node -e 0' } }, null, 2),
+  'build.mjs': 'process.exit(0);\n',
+  'e2e/cases/fixture.json': turboWorkspace['e2e/cases/fixture.json']!,
+};
 const write = async (root: string, files: Record<string, string>) => {
   for (const [path, content] of Object.entries(files)) { await mkdir(dirname(join(root, path)), { recursive: true }); await writeFile(join(root, path), content); }
 };
-/** A repository at `root` whose base holds the workspace and whose head applies `change`; answers both commits. */
-async function repository(root: string, change: Record<string, string>) {
-  const { head: base } = await gitRepo({ root, files: turboWorkspace });
+/** A repository at `root` whose base holds `files` (the turbo workspace by default) and whose head applies `change`; answers both commits. */
+async function repository(root: string, change: Record<string, string>, files: Record<string, string> = turboWorkspace) {
+  const { head: base } = await gitRepo({ root, files });
   git(root, 'checkout', '-q', '-b', 'graphyard/gy-1-1');
   await write(root, change);
   git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'change');
@@ -119,10 +125,14 @@ const trialOf = async (root: string, base: string, head: string, retries = 0, ch
   return runTrial({
     root, base: await temporaryDirectory('turbo-writable-cache-root', tmpdir()), mergeSha: merged.mergeSha, baseTip: base,
     changedFiles: git(root, 'diff', '--name-only', base, head).split('\n').filter(Boolean),
-    timeoutMs: 300_000, environment: { PATH: process.env.PATH! }, run: childRun, retries,
+    timeoutMs: 300_000, environment: { PATH: process.env.PATH! }, run: childRun, retries, secretScan: false, remote: { hosts: [] },
   });
 };
 
+const cacheWarm = existsSync(join(sharedCache, 'pnpm-store')) && existsSync(join(sharedCache, '_npx'));
+let warmed = cacheWarm;
+
+describe('turbo-writable-cache', { concurrency: cacheWarm }, () => {
 test('integration:turbo-writable-cache — a turbo workspace whose checkout root is read-only builds in the merge trial with turbo\'s cache under the run\'s scratch, leaving no .turbo in the checkout', async () => {
   // Worker verification and the local complete rerun take the same variables for their scratch.
   assert.equal(trialTemporaryVariables('/scratch/t').TURBO_CACHE_DIR, '/scratch/t/turbo');
@@ -133,6 +143,7 @@ test('integration:turbo-writable-cache — a turbo workspace whose checkout root
   try {
     const trial = await trialOf(root, base, head);
     assert.equal(trial.build, 'pass', trial.logTail);
+    warmed = true;
     assert.match(trial.logTail, /turbo run build/);
     assert.equal(existsSync(join(root, '.turbo')), false, 'turbo wrote no cache into the read-only checkout');
   } finally { await chmod(root, 0o755); }
@@ -143,8 +154,11 @@ test('unit:turbo-writable-cache-pinned — once a host has fetched pnpm and turb
   // registry and a slow fetch on a loaded host failed the case. The store now lives in the host's cache.
   const root = await temporaryDirectory('turbo-writable-cache-offline', tmpdir());
   const { base, head } = await repository(root, { 'apps/one/build.mjs': `// changed\n${build}` });
-  const warm = await trialOf(root, base, head);
-  assert.equal(warm.build, 'pass', warm.logTail);
+  if (!warmed) {
+    const warm = await trialOf(root, base, head);
+    assert.equal(warm.build, 'pass', warm.logTail);
+    warmed = true;
+  }
   const offline = await trialOf(root, base, head, 0, runWith({ npm_config_proxy: 'http://127.0.0.1:9/', npm_config_https_proxy: 'http://127.0.0.1:9/' }));
   assert.equal(offline.build, 'pass', offline.logTail);
   assert.match(offline.logTail, /turbo run build/);
@@ -155,7 +169,7 @@ test('integration:turbo-writable-cache — a read-only failure writing past the 
   // GY-1565: the parent of the trial's temporary directory is read-only on purpose, so a step writing
   // past its granted directories fails with EROFS naming that parent — the head's own failure, and it
   // keeps its verdict instead of parking the item behind a host blocker.
-  const { base, head } = await repository(root, { 'apps/one/build.mjs': `import { dirname } from 'node:path';\nconsole.error("Error: EROFS: read-only file system, open '" + dirname(process.env.TMPDIR!) + "/package.json'");\nprocess.exit(1);\n` });
+  const { base, head } = await repository(root, { 'build.mjs': `import { dirname } from 'node:path';\nconsole.error("Error: EROFS: read-only file system, open '" + dirname(process.env.TMPDIR!) + "/package.json'");\nprocess.exit(1);\n` }, minimalWorkspace);
   const verdict = await trialOf(root, base, head);
   assert.equal(verdict.build, 'fail', verdict.logTail);
   assert.deepEqual(verdict.tests, { passed: 0, failed: [], files: 0 }, 'no test runs after a failed build');
@@ -174,7 +188,7 @@ test('integration:turbo-writable-cache — a build step failing with \'Read-only
   assert.equal(readOnlyPath('  x IO error: failed to create directory `/home/vish/code/huck-\n  | graphyard/.turbo/cache`\n  `-> Read-only file system (os error 30)\n'), '/home/vish/code/huck-graphyard/.turbo/cache');
   const root = await temporaryDirectory('turbo-read-only', tmpdir());
   // The failing step names a path in its own checkout, as turbo naming `<checkout>/.turbo/cache` does.
-  const { base, head } = await repository(root, { 'apps/one/build.mjs': `console.error("Error: EROFS: read-only file system, mkdir '" + process.cwd() + "/.turbo/cache'");\nprocess.exit(1);\n` });
+  const { base, head } = await repository(root, { 'build.mjs': `console.error("Error: EROFS: read-only file system, mkdir '" + process.cwd() + "/.turbo/cache'");\nprocess.exit(1);\n` }, minimalWorkspace);
   engine.gitRunner = gitRunnerFor(root); engine.baseBranch = 'main';
   let work = await lifecycle(engine, operator, { type: 'chore', title: 'turbo app', criteria: [{ id: 'AC-1', text: 'Builds', proofs: ['unit:builds', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'fixture', path: root, branch: 'graphyard/gy-1-1' }, submit: { head } });
   let trials = 0;
@@ -208,4 +222,5 @@ test('integration:turbo-writable-cache — a build step failing with \'Read-only
   current = (await store.workDocument(work.id))!;
   assert.equal(current.blocker, blocker);
   assert.equal(current.reworkRequested, false);
+});
 });
