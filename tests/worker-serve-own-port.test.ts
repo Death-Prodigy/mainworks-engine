@@ -12,6 +12,7 @@ import { trialEnvironment } from '../src/merge-writer/trial.js';
 import { clearRuns } from '../src/runner/registry.js';
 import { freePort } from '../src/serve-app.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 // GY-3584: a worker session serving its head for its own browser tests held 127.0.0.1:4391, the
 // address graphyard.json declares, so a product review serving another item there failed with
@@ -52,8 +53,7 @@ test('integration:worker-serve-own-port — a worker session\'s e2e serve binds 
     assert.match(port ?? '', /^\d+$/, 'the worker session carries GRAPHYARD_E2E_SERVE_PORT');
     assert.notEqual(port, '4391', 'never the declared port');
     served = `http://127.0.0.1:${port}/healthz?ready`;
-    const deadline = Date.now() + serve.readySeconds * 1000;
-    while (!await answers(served) && Date.now() < deadline) await new Promise(accept => setTimeout(accept, 500));
+    await until(() => answers(served), `the worker's e2e serve answers on port ${port}`, serve.readySeconds * 1000, 500);
     assert.ok(await answers(served), `the worker's e2e serve answered on its own port ${port}: ${output.slice(-2000)}`);
 
     // A product review of another item serves its head on the declared address while the worker's serve runs.

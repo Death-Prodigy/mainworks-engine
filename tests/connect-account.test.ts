@@ -5,6 +5,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useTestStore } from './helpers/test-store.js';
@@ -234,11 +235,10 @@ test('unit:subscription-login-relayed — the provider login runs on the host, i
   await ok('agent-registry/connect', operator, { host: HOST, provider: 'chatgpt', reason: 'Connect the ChatGPT subscription' });
   const working = runWorker();
   // While the login still waits on the operator, the URL and code are already on the card.
-  let pending: ConnectView | undefined;
-  for (const deadline = Date.now() + 10_000; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 25))) {
-    pending = (await connectViews()).find(entry => entry.provider === 'chatgpt');
-    if (pending?.state === 'waiting-login' && pending.url && pending.code) break;
-  }
+  const pending = await until(async () => {
+    const view = (await connectViews()).find(entry => entry.provider === 'chatgpt');
+    return view?.state === 'waiting-login' && view.url && view.code ? view : null;
+  }, 'chatgpt connect waits on login with URL and code', 10_000, 25);
   assert.equal(pending?.state, 'waiting-login', 'the connect waits on the operator\'s sign-in');
   assert.equal(pending!.url, 'https://example.com/device', 'the sign-in URL reaches the UI while the login is pending');
   assert.equal(pending!.code, 'ABCD-1234', 'the code reaches the UI while the login is pending');
@@ -285,11 +285,10 @@ test('unit:subscription-login-relayed — a Claude sign-in runs `claude auth log
   // Too early: nothing is waiting for a code yet.
   assert.equal((await call(`agent-registry/connect/${requested.id}/answer`, operator, { sealed: await sealForHost(publicKey, 'fixture-code#fixture-state') })).status, 409, 'a code is refused before the login asks for one');
   const working = runWorker();
-  let pending: ConnectView | undefined;
-  for (const deadline = Date.now() + 10_000; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 25))) {
-    pending = (await connectViews()).find(entry => entry.id === requested.id);
-    if (pending?.state === 'waiting-login' && pending.url) break;
-  }
+  const pending = await until(async () => {
+    const view = (await connectViews()).find(entry => entry.id === requested.id);
+    return view?.state === 'waiting-login' && view.url ? view : null;
+  }, 'claude connect waits on login with URL', 10_000, 25);
   assert.equal(pending?.state, 'waiting-login', 'the Claude sign-in waits on the operator');
   assert.equal(pending!.url, 'https://claude.example/oauth/authorize?code=true&client_id=fixture&state=fixture-state', 'the sign-in URL reaches the UI');
   assert.equal(pending!.code, null, 'prose around the URL is never read as a code');
@@ -321,9 +320,7 @@ test('connect sign-in — a wrong pasted code fails the connect with the login\'
   const publicKey = hosts.find((entry: { host: string }) => entry.host === HOST)?.publicKey!;
   const requested = await ok('agent-registry/connect', operator, { host: HOST, provider: 'claude', reason: 'Connect a second Claude subscription' });
   const working = runWorker();
-  for (const deadline = Date.now() + 10_000; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 25))) {
-    if ((await connectViews()).find(entry => entry.id === requested.id)?.state === 'waiting-login') break;
-  }
+  await until(async () => (await connectViews()).find(entry => entry.id === requested.id)?.state === 'waiting-login', 'second claude connect waits on login', 10_000, 25);
   await ok(`agent-registry/connect/${requested.id}/answer`, operator, { sealed: await sealForHost(publicKey, 'wrong-code') });
   const reports = await working;
   assert.equal(reports[0].state, 'failed');

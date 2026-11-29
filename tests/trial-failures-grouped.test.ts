@@ -7,6 +7,7 @@ import { flowNumbers } from '../src/flow-numbers.js';
 import { flowItems } from '../src/server/flow.js';
 import { FlowLine } from '../web/pages/work.js';
 import { adminToken, pipelineWorld, worldLoop } from './helpers/pipeline-world.js';
+import { until } from './helpers/until.js';
 
 // GY-3867 / GY-3870: the flow numbers list the five test files that most often failed a merge trial
 // without passing on its rerun, with the latest occurrence's first failing assertion line and when it last failed (GY-4069).
@@ -51,13 +52,11 @@ test('e2e:trial-failures-grouped — with one failed trial, master status lists 
     const change = await where.submit('A change whose new test always fails', {
       'tests/broken.test.cjs': `const { test } = require('node:test');\ntest('tests/broken.test.cjs fails', () => { throw new Error('the change is broken'); });\n` });
     const loop = worldLoop(where, { gate: false, attribute: true });
-    for (const start = Date.now(); ;) {
+    await until(async () => {
       await loop.cycle();
       const item = (await where.work()).find(work => work.id === change.id);
-      if (item?.reworkRequested || item?.mergeLedger?.state === 'refused') break;
-      assert.ok(Date.now() - start < 180_000, `${change.key} was not sent back: ${loop.lines.slice(-20).join('\n')}`);
-      await new Promise(resolve => setTimeout(resolve, 300));
-    }
+      return item?.reworkRequested || item?.mergeLedger?.state === 'refused';
+    }, `${change.key} is sent back`, 180_000, 300);
     const status = await masterStatusReport(where.root, where.config, async path => {
       if (path !== 'flow') return { work: await where.work(), now: new Date().toISOString() };
       const response = await fetch(`${where.url}/api/flow`, { headers: { Authorization: `Bearer ${adminToken}` } });

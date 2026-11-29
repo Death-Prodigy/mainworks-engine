@@ -9,6 +9,7 @@ import { loopStateContext, type LoopStateKind } from '../src/loop-state.js';
 import { mainworksRepository } from '../src/scenarios.js';
 import { deployPorts } from './helpers/deploy-ports.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 const a = 'a'.repeat(40), b = 'b'.repeat(40);
 const settle = (ms: number) => new Promise(done => setTimeout(done, ms));
@@ -39,18 +40,14 @@ test('e2e:consumer-update-waits-for-quiet — a newer verified build waits while
     try {
       // Publish a newer verified build while the review runs: several passes restart nothing.
       upstream = b;
-      for (const start = Date.now(); !readControlPlaneRecord(controlPlaneRecordPath(root))?.waiting; await settle(20)) {
-        if (Date.now() - start > 10_000) assert.fail('the watch never recorded the waiting build');
-      }
+      await until(() => readControlPlaneRecord(controlPlaneRecordPath(root))?.waiting, 'the watch records the waiting build', 10_000);
       await settle(300);
       assert.deepEqual(restarts, [], 'no restart while the review runs');
       assert.match(controlPlaneSummary(readControlPlaneRecord(controlPlaneRecordPath(root)), Date.now())?.waiting ?? '', new RegExp(`^update to ${b.slice(0, 12)} waits: a review is running, last update 1\\d\\d minutes ago$`));
 
       // The review ends: the next quiet pass serves the newer build.
       review.state = 'completed';
-      for (const start = Date.now(); readDeployRecord(file)?.tip !== b; await settle(20)) {
-        if (Date.now() - start > 10_000) assert.fail(`the watch never served ${b.slice(0, 12)} after the review ended`);
-      }
+      await until(() => readDeployRecord(file)?.tip === b, `the watch serves ${b.slice(0, 12)} after the review ends`, 10_000);
       assert.deepEqual(restarts, [b]);
       assert.equal(readControlPlaneRecord(controlPlaneRecordPath(root))?.waiting, null);
     } finally {

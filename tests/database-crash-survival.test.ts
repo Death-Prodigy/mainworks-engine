@@ -2,6 +2,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { databaseUrl, databaseAvailable } from './helpers/postgres.js';
+import { until } from './helpers/until.js';
 import pg from 'pg';
 
 // GY-2966: on 2026-10-27 the disk filled, Postgres crash-looped, and both servers exited on an
@@ -34,13 +35,7 @@ function startServer(databaseUrl: string) {
 
 const get = (port: number, path: string) => fetch(`http://127.0.0.1:${port}${path}`, { headers: { Authorization: `Bearer ${admin.token}` }, signal: AbortSignal.timeout(15_000) });
 
-async function ready(port: number) {
-  for (const started = Date.now(); Date.now() - started < 60_000; await new Promise(resolve => setTimeout(resolve, 250))) {
-    const health = await get(port, '/healthz').then(response => response.json(), () => null);
-    if (health?.readiness) return;
-  }
-  throw new Error('the server never reported readiness');
-}
+const ready = (port: number) => until(async () => (await get(port, '/healthz').then(response => response.json(), () => null))?.readiness, 'the server reports readiness', 60_000, 250);
 
 test('unit:server-survives-dropped-database-connections — every backend terminated with pg_terminate_backend leaves the server process running and the next request succeeds', { timeout: 120_000 }, async () => {
   const url = await databaseUrl('crash-survival');

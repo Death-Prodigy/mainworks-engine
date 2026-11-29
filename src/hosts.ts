@@ -16,11 +16,13 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { homedir, hostname, userInfo } from 'node:os';
 import { defaultChildRun, type ChildRun } from './child-runner.js';
 import { atomicPrivateWrite } from './private-file.js';
+import { standardConfigPair } from './install/layout.js';
 import { configHome } from './install/secrets.js';
+import { setting } from './setting.js';
 import { cpuSensorNames } from './merge-writer/trial-load.js';
 import { cpuStatTotals, stealPercent } from './daemon/cpu-pressure.js';
 import { cpuSysfs, hasSharedTrialSlots, hostProbeScript, hostShimDigest, hostShimScript, hostShimScriptWithSigner, missingHelperVerbs, missingTrialVerbs, probeShimVerbs, supportsNetworkedE2e, trialVerbs } from './host-shim.js';
@@ -39,10 +41,30 @@ export interface HostRecord { target: string; addedAt: string; sessions?: number
 /** GY-3517: `at` is when this probe read the host; `update` marks one away only because its shim lacks a trial verb. */
 export interface HostReading { sessionCooldown?: SessionCooldown; /** GY-4160: benched after a missing-image or pull-denied fault. */ bench?: HostBench; /** GY-4062: why a host opened to sessions takes none while its helper lacks run-session; it keeps taking test shards. */ takesNone?: string; host: string; local?: boolean; at?: string; away: boolean; /** GY-3601: when an away host stopped answering. */ since?: string; update?: boolean; /** GY-3780: why it did not take this release's helper; GY-3896: when, so the loop retries at most hourly. */ updateError?: string; updateFailedAt?: string; /** GY-3744: its helper's digest is not this release's. */ older?: boolean; /** GY-4150: its helper still counts trial slots per install instead of in gy-compute's shared pool. */ perInstallPool?: boolean; /** GY-4140: its helper has no run-e2e, so e2e cases run on this machine; it keeps taking test shards. */ e2eLocal?: boolean; /** GY-3891: updated through update-shim:1 without sudo; the root-installed helper is still the previous one. */ migrated?: boolean; /** GY-3836: the owner's login target (`USER@HOST`) for hints. */ login?: string; reason?: string; cores: number | null; celsius: number | null; steal: number | null; runs: number | null; /** GY-3528: cores busy (the 1-minute load). */ busy?: number | null; /** GY-4008: turbo or boost is off; absent on a CPU with neither. */ turboOff?: boolean; stat?: { total: number; steal: number } | null; /** GY-4010: this install's share on the host when shares.json is present. */ share?: HostShareProbe | null }
 
-/** Machine-wide, beside the machine-share link (team-access.ts): every install's loop on this machine reads the same hosts. */
-export const hostsFile = (home = configHome()) => join(home, 'machine', 'hosts.json');
-/** GY-3698: compute host keys live beside hosts.json in the machine folder, so a confined master with no ~/.ssh records and verifies them. */
-export const hostKnownHostsFile = (home = configHome()) => join(home, 'machine', 'known_hosts');
+/**
+ * GY-4243: one machine directory per owner, shared by every factory on this machine whether under
+ * ~/.config/mainworks or ~/.config/graphyard (or MAINWORKS_CLUSTER_HOME across machines).
+ */
+export function ownerMachineDirectory(home?: string): string {
+  if (!home) {
+    const cluster = setting('CLUSTER_HOME');
+    if (cluster) return resolve(cluster);
+  }
+  const base = home ? resolve(home) : configHome();
+  const pair = standardConfigPair(base);
+  if (pair) {
+    const legacy = join(pair.legacy, 'machine');
+    const mainworks = join(pair.mainworks, 'machine');
+    if (existsSync(join(legacy, 'hosts.json')) || existsSync(join(legacy, 'helper-signing-key'))) return legacy;
+    if (existsSync(join(mainworks, 'hosts.json')) || existsSync(join(mainworks, 'helper-signing-key'))) return mainworks;
+    return mainworks;
+  }
+  return join(base, 'machine');
+}
+/** Machine-wide, beside the machine-share link (team-access.ts): every factory of this owner reads the same hosts. */
+export const hostsFile = (home?: string) => join(ownerMachineDirectory(home), 'hosts.json');
+/** GY-3698: compute host keys live beside hosts.json in the owner machine folder, so a confined master with no ~/.ssh records and verifies them. */
+export const hostKnownHostsFile = (home?: string) => join(ownerMachineDirectory(home), 'known_hosts');
 /** Session placement failures survive CLI exits and coordinator restarts, without changing shard readiness. */
 export interface SessionCooldown { reason: string; until: string }
 const sessionCooldownFile = (target: string, file = hostsFile()) => join(dirname(file), `session-cooldown-${createHash('sha256').update(target).digest('hex')}.json`);
@@ -83,17 +105,53 @@ const hostTargetPattern = /^(?:[a-z_][a-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*(?::\
 const computePort = 2222;
 export const hostUser = 'gy-compute';
 
-export async function readHosts(file = hostsFile()): Promise<HostRecord[]> {
-  const text = await readFile(file, 'utf8').catch(() => '[]');
-  const parsed = JSON.parse(text) as unknown;
-  return Array.isArray(parsed) ? parsed.filter((entry): entry is HostRecord => typeof entry?.target === 'string') : [];
+const parseHostRecords = (text: string): HostRecord[] => {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is HostRecord => typeof entry?.target === 'string') : [];
+  } catch { return []; }
+};
+function deduplicateHostRecords(records: HostRecord[]): HostRecord[] {
+  const byTarget = new Map<string, HostRecord>();
+  for (const entry of records) {
+    const prev = byTarget.get(entry.target);
+    if (!prev) {
+      byTarget.set(entry.target, { ...entry });
+    } else {
+      const sessions = prev.sessions ?? entry.sessions;
+      const login = prev.login ?? entry.login;
+      byTarget.set(entry.target, { ...prev, ...(sessions !== undefined ? { sessions } : {}), ...(login ? { login } : {}) });
+    }
+  }
+  return [...byTarget.values()];
 }
-const writeHosts = async (file: string, hosts: HostRecord[]) => { if (!existsSync(dirname(file))) await mkdir(dirname(file), { recursive: true }); await writeFile(file, JSON.stringify(hosts, null, 2) + '\n'); };
+function siblingHostsFile(file: string): string | null {
+  const resolved = resolve(file);
+  if (basename(dirname(resolved)) !== 'machine') return null;
+  const pair = standardConfigPair(dirname(dirname(resolved)));
+  if (!pair) return null;
+  const sibling = join(dirname(dirname(resolved)) === pair.mainworks ? pair.legacy : pair.mainworks, 'machine', basename(resolved));
+  return sibling !== resolved ? sibling : null;
+}
+export async function readHosts(file = hostsFile()): Promise<HostRecord[]> {
+  const resolved = resolve(file);
+  const sibling = siblingHostsFile(resolved);
+  const files = sibling && existsSync(sibling) ? [resolved, sibling] : [resolved];
+  const lists = await Promise.all(files.map(path => readFile(path, 'utf8').then(parseHostRecords, () => [])));
+  return deduplicateHostRecords(lists.flat());
+}
+const writeHosts = async (file: string, hosts: HostRecord[]) => {
+  const payload = JSON.stringify(deduplicateHostRecords(hosts), null, 2) + '\n';
+  if (!existsSync(dirname(file))) await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, payload);
+  const sibling = siblingHostsFile(file);
+  if (sibling && existsSync(sibling)) await writeFile(sibling, payload);
+};
 
-/** GY-3879: the key this machine signs helper updates with, beside hosts.json; never the SSH login key, so the login alone runs only the helper. */
-export const helperSigningKeyFile = (home = configHome()) => join(home, 'machine', 'helper-signing-key');
+/** GY-3879, GY-4243: the key this owner signs helper updates with, beside hosts.json; never the SSH login key, so the login alone runs only the helper. */
+export const helperSigningKeyFile = (home?: string) => join(ownerMachineDirectory(home), 'helper-signing-key');
 /** The signing key's public half (TYPE BODY), read from the key, which is created on first use. */
-export function helperSigner(home = configHome()) {
+export function helperSigner(home?: string) {
   const file = helperSigningKeyFile(home);
   if (!existsSync(file)) {
     mkdirSync(dirname(file), { recursive: true });
@@ -109,7 +167,7 @@ export function helperSigner(home = configHome()) {
   return execFileSync('ssh-keygen', ['-y', '-f', file], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(/\s+/).slice(0, 2).join(' ');
 }
 /** An SSH signature of `text` the host's helper verifies against the signers prepare recorded there. */
-const signHelper = (text: string, home = configHome()) => execFileSync('ssh-keygen', ['-Y', 'sign', '-q', '-f', helperSigningKeyFile(home), '-n', 'mainworks-helper'], { input: text, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
+const signHelper = (text: string, home?: string) => execFileSync('ssh-keygen', ['-Y', 'sign', '-q', '-f', helperSigningKeyFile(home), '-n', 'mainworks-helper'], { input: text, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
 
 /** GY-3419, GY-3879: run as gy-compute with its home and the host's Docker version: fetch the static rootless extras and slirp4netns into that home unless a copy is there, and print the setup tool's path. */
 const fetchRootlessExtras = String.raw`set -eu
@@ -456,9 +514,14 @@ export async function addHost(target: string, options: { file?: string; knownHos
   const existing = await readHosts(file);
   const login = await resolveLoginTarget(target, { run });
   const host = targetHost(login);
-  const recorded = existing.find(entry => entry.login && (entry.target === target || targetHost(entry.target) === targetHost(target) || targetHost(entry.target) === host))?.login;
-  const loginTarget = recorded ?? login;
-  const candidates = [...new Set([`${hostUser}@${host}`, `${hostUser}@${host}:${computePort}`, target])];
+  const inCluster = existing.find(entry =>
+    entry.target === target
+    || targetHost(entry.target) === targetHost(target)
+    || targetHost(entry.target) === host
+    || entry.login === login
+    || (entry.login ? targetHost(entry.login) === host : false));
+  const loginTarget = inCluster?.login ?? login;
+  const candidates = [...new Set([...(inCluster ? [inCluster.target] : []), `${hostUser}@${host}`, `${hostUser}@${host}:${computePort}`, target])];
   const probes = await Promise.all(candidates.map(candidate => probeHost(candidate, run, knownHosts, loginTarget)));
   const current = candidates.find((_, index) => { const probe = probes[index]!; return probe.ok && probe.shim === hostShimDigest && !probe.migrated; });
   if (current) return { ...(await recordHost(current, file, run, knownHosts, false, loginTarget)), target: current, prepared: true };

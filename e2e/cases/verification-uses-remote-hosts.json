@@ -11,6 +11,12 @@
   "steps": [
     {
       "kind": "command",
+      "name": "Prepare one host fixture once from factory A, then run factory B's trial, builder placement, helper/signer update, host add and remove with no sudo (GY-4243)",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/one-machine-every-factory-no-repeat-setup.test.ts",
+      "timeoutSeconds": 300
+    },
+    {
+      "kind": "command",
       "name": "Add a fake host with one command that prepares it over SSH, add it again under another name and see one entry, let a second coordinator join it by share, and let a second Lead machine discover it and join via one signed helper request with no sudo",
       "run": "node --import tsx tests/helpers/run-tests.ts tests/host-add-prepares-and-registers-in-one-command.test.ts tests/second-install-joins-a-host-without-root.test.ts tests/second-lead-machine-joins-cluster.test.ts tests/host-add-same-machine-other-name.test.ts",
       "timeoutSeconds": 600

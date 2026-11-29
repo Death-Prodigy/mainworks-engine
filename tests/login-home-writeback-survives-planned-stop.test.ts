@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { selectFleetSession } from '../src/fleet.js';
 import { startHeadlessWorker, spawnHeadless, workerRunsDirectory } from '../src/headless-session.js';
 import { liveRun } from '../src/runner/registry.js';
@@ -24,14 +25,7 @@ const tokens = new Map<string, string>([
 let planeUrl = '';
 useTestStore('login-home-stop', { credentials: [{ ...operator, token: tokens.get('operator')! }, { ...coordinator, token: tokens.get('master')! }] }, ctx => { planeUrl = ctx.url; });
 
-async function waitFor(predicate: () => boolean, timeoutMs = 15_000, label = 'condition'): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise(r => setTimeout(r, 50));
-  }
-  throw new Error(`Timed out waiting for ${label}`);
-}
+const waitFor = (predicate: () => boolean, timeoutMs = 15_000, label = 'condition') => until(predicate, label, timeoutMs, 50);
 
 test(`${proof} — stopping the Lead while a session refreshes still writes the refreshed token back to the login home and frees the lease`, async () => {
   const dir = await temporaryDirectory('login-home-stop');

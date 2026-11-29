@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
-import { setTimeout as delay } from 'node:timers/promises';
 import { detachedLaunch } from '../src/runner/pi.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 // GY-4006: the launch words these tests pin are the ones with no reserved CPUs, whatever the host reserves.
 delete process.env.MAINWORKS_RESERVED_CPUS; delete process.env.GRAPHYARD_RESERVED_CPUS;
 
@@ -53,10 +53,10 @@ async function launch(command: string, args: string[]) {
   child.unref();
   const sid = child.pid!;
   // The shell, the watchdog subshell, its sleep and the run itself.
-  for (let i = 0; i < 100 && sessionMembers(sid).length < 4; i++) await delay(20);
+  await until(() => sessionMembers(sid).length >= 4, `session ${sid} has all four members`, 2_000);
   const exit = async () => {
-    for (let i = 0; i < 200 && !existsSync(`${directory}/exit`); i++) await delay(25);
-    return existsSync(`${directory}/exit`) ? readFileSync(`${directory}/exit`, 'utf8').trim() : null;
+    await until(() => existsSync(`${directory}/exit`), `exit file appears in ${directory}`, 5_000, 25);
+    return readFileSync(`${directory}/exit`, 'utf8').trim();
   };
   return { directory, sid, exit };
 }
@@ -68,7 +68,7 @@ async function drained(sid: number, withinMs: number) {
   // Empty on three reads in a row: a process mid-exec can drop out of a /proc scan.
   const started = Date.now();
   let empty = 0;
-  while (empty < 3 && Date.now() - started < withinMs) { empty = sessionMembers(sid).length ? 0 : empty + 1; await delay(40); }
+  await until(() => { empty = sessionMembers(sid).length ? 0 : empty + 1; return empty >= 3; }, `session ${sid} drains`, withinMs, 40);
   return { left: sessionMembers(sid), tookMs: Date.now() - started };
 }
 const cleanup = (sid: number) => { for (const member of sessionMembers(sid)) try { process.kill(member.pid, 'SIGKILL'); } catch { /* gone */ } };

@@ -1,6 +1,7 @@
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { databaseUrl as createDatabaseUrl } from './helpers/postgres.js';
+import { until } from './helpers/until.js';
 import { main, refusedBeforeReady } from '../src/server/main.js';
 import { Delivery } from '../src/delivery.js';
 import { ProductionWatch } from '../src/production-watch.js';
@@ -37,7 +38,7 @@ test('server serves liveness during initialization and gates mutations until pro
       assert.equal(refusedBeforeReady('POST', '/api/work/GY-1/complete'), true);
       assert.equal((await fetch(`${url}/api/work`, { method: 'POST' })).status, 503);
       release();
-      for (let i = 0; i < 100 && !instance.isReady(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+      await until(() => instance.isReady(), 'server becomes ready', 1_000, 10);
       assert.equal(instance.isReady(), true);
       assert.equal((await fetch(`${url}/healthz?ready`)).status, 200);
     } finally { release(); await instance.close(); }
@@ -53,8 +54,7 @@ test('unit:server-startup-readiness — routes and the reconciliation tick share
     try {
       assert.equal(instance.validation, instance.http.services.validation);
       assert.equal(instance.http.services.delivery.validation, instance.validation);
-      const deadline = Date.now() + 10_000;
-      while (!deliveries.size && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+      await until(() => deliveries.size > 0, 'reconciliation tick runs Delivery.sweep', 10_000);
       assert.deepEqual([...deliveries], [instance.http.services.delivery]);
     } finally { await instance.close(); }
   } finally { Delivery.prototype.sweep = originalSweep; }

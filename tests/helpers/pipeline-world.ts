@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listen } from './http-server.js';
 import { deployPorts } from './deploy-ports.js';
+import { until } from './until.js';
 import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord, type GateRecord } from '../../src/batch-gate.js';
 import { fileFlakyCheck } from '../../src/daemon/control-plane.js';
 import { defaultChildRun, type ChildRun } from '../../src/child-runner.js';
@@ -161,7 +162,7 @@ export function loopReads(where: Where, options: { gate: boolean; attribute?: bo
     hold: async work => mergeCandidateHoldCause((await where.snapshot()).find(item => item.id === work.id), work),
     holdOpening: async work => mergeOpeningHold((await where.snapshot()).find(item => item.id === work.id), work),
     // The trial reports a verdict at once: a failure is not re-run or attributed on the base, unless `attribute` asks for production's rerun (GY-3735).
-    trial: input => runMergeTrial({ ...input, retries: 0, attribute: options.attribute ?? false }),
+    trial: input => runMergeTrial({ ...input, retries: 0, attribute: options.attribute ?? false, secretScan: false, remote: { hosts: [] } }),
     record: (work, event) => post(where.url, coordinatorToken, `work/${work.id}/merge-record`, event, randomUUID()),
   });
   const trial: MergeWriterReads['trial'] = async (mergeSha, ...rest) => {
@@ -201,20 +202,16 @@ export function pipelineLoop(where: Where, options: { gate: boolean; attribute?:
 
 /** Runs `loop`'s cycles until `done` answers true, or fails naming `what` and the loop's journal. */
 export async function cycleUntil(loop: Omit<ReturnType<typeof pipelineLoop>, 'reworks'>, what: string, done: () => boolean | Promise<boolean>, deadlineMs = 90_000) {
-  for (const start = Date.now(); ;) {
+  await until(async () => {
     await loop.cycle();
-    if (await done()) return;
+    if (await done()) return true;
     // A head the merge writer refused never lands: fail now, naming why. GY-3164: the settle that
     // keeps a passing trial for its head's review (`trial passed ahead of review`) is a head waiting
     // for approval, not a failed landing — its head lands once the same head is approved.
     const refused = loop.lastSnapshot.find(item => item.mergeLedger?.state === 'refused' && item.mergeLedger.refusal?.cause !== 'ahead-of-review');
     if (refused) throw new Error(`${what}: ${refused.key} was refused: ${refused.mergeLedger!.refusal?.reason}`);
-    if (Date.now() - start > deadlineMs) {
-      const actions = Object.entries(loop.state.actions).slice(-15).map(([key, action]) => `${key} ${action.state}: ${action.detail ?? ''}`);
-      throw new Error(`${what} did not happen within ${deadlineMs} ms\n${[...loop.lines.slice(-30), ...actions].join('\n')}`);
-    }
-    await new Promise(resolve => setTimeout(resolve, 300));
-  }
+    return false;
+  }, what, deadlineMs, 50);
 }
 
 /**

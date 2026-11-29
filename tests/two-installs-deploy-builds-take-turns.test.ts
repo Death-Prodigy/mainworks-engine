@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { controlPlaneRecordPath, deployOnce, deployRecordPath, readControlPlaneRecord, readDeployRecord, type DeployWatchPorts } from '../src/deploy-watch.js';
 import { deployPorts } from './helpers/deploy-ports.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 const a = 'a'.repeat(40), b = 'b'.repeat(40);
 // GY-4052: the image lock lives in this file's own lock root, so a real deploy, a trial image build or another test holding the host's lock never decides which install builds first.
@@ -42,17 +43,13 @@ function install(name: string, root: string, restart: () => Promise<void>): Depl
 test('integration:two-installs-deploy-builds-take-turns — two installs whose deploy builds start one second apart both serve the new commit, the second waiting for the first', { timeout: 60_000 }, async () => {
   const fake = builder(2500);
   const [coreRoot, huckRoot] = await Promise.all([temporaryDirectory('take-turns-core'), temporaryDirectory('take-turns-huck')]);
-  const waits: string[] = [];
   const core = deployOnce(deployRecordPath(coreRoot), install('core', coreRoot, () => fake.build('core')), () => {}, null);
   await delay(1000);
   const huck = deployOnce(deployRecordPath(huckRoot), install('hello-huck-huck', huckRoot, async () => {
     assert.equal(readControlPlaneRecord(controlPlaneRecordPath(huckRoot))?.waiting, null, 'waiting clears before this install starts its own build');
     await fake.build('hello-huck-huck');
   }), () => {}, null);
-  for (let at = Date.now(); Date.now() - at < 2000 && !waits.length; await delay(50)) {
-    const waiting = readControlPlaneRecord(controlPlaneRecordPath(huckRoot))?.waiting?.reason;
-    if (waiting) waits.push(waiting);
-  }
+  const waits = [await until(() => readControlPlaneRecord(controlPlaneRecordPath(huckRoot))?.waiting?.reason, 'the second install records its build wait', 2_000, 50)];
   assert.deepEqual(await Promise.all([core, huck]), ['deployed', 'deployed'], 'both installs deploy the new commit');
   assert.deepEqual([readDeployRecord(deployRecordPath(coreRoot))?.tip, readDeployRecord(deployRecordPath(huckRoot))?.tip], [b, b]);
   assert.deepEqual(fake.spans.map(span => span.install), ['core', 'hello-huck-huck'], 'core builds first, then hello-huck-huck');

@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import type { ChildRun } from '../src/child-runner.js';
 import { stopOrphanTrialContainers } from '../src/daemon/disk-headroom.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
@@ -49,10 +50,7 @@ async function launched(base: string, deadline?: number) {
   const [program, ...words] = trialContainerLaunch({ image: 'mainworks-trial:local', mounts: [], network: 'none', deadline });
   const child = spawn(program!, [...words, 'sleep', '600'], { cwd: base, env: { PATH: `${bin}:/usr/bin:/bin` }, stdio: 'ignore' });
   const calls = async () => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter(Boolean);
-  for (let waited = 0; !(await calls()).some(line => line.includes(' start ')); waited += 50) {
-    assert.ok(waited < 10_000, 'the launcher starts its container');
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
+  await until(async () => (await calls()).some(line => line.includes(' start ')), 'the launcher starts its container', 10_000, 50);
   return { child, calls };
 }
 
