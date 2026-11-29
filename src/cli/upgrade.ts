@@ -2,7 +2,7 @@
 // executors, and the managed repository's generated files to one dated release, in order.
 import { heldLocksVariable, imageLock, withHostLock } from '../host-lock.js';
 import { createRequire } from 'node:module';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -241,8 +241,13 @@ export function liveEffects(inputs: UpgradeInputs, recordFile: string, fetchHeal
         if (!databaseUrl) throw new Error('Set DATABASE_URL to the Mainworks database so the upgrade can back it up before the server migrates it');
         // Back up with this CLI's code, which backs up any generation at or below its own and records it.
         await mkdir(resolve(inputs.backupFile, '..'), { recursive: true });
-        const loader = createRequire(join(installationRoot, 'package.json')).resolve('tsx');
-        const run = spawnSync(process.execPath, ['--import', loader, join(installationRoot, 'src', 'cli.ts'), 'db', 'backup', inputs.backupFile], { cwd: installationRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DATABASE_URL: databaseUrl } });
+        const launcher = join(installationRoot, 'bin', 'graphyard.mjs');
+        const argv = existsSync(launcher) && existsSync(join(installationRoot, 'dist', 'cli.mjs'))
+          ? [launcher, 'db', 'backup', inputs.backupFile]
+          : ['--import', createRequire(join(installationRoot, 'package.json')).resolve('tsx'), join(installationRoot, 'src', 'cli.ts'), 'db', 'backup', inputs.backupFile];
+        const run = await new Promise<{ status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>(done =>
+          execFile(process.execPath, argv, { cwd: installationRoot, encoding: 'utf8', maxBuffer: 64_000_000, env: { ...process.env, DATABASE_URL: databaseUrl } },
+            (error, stdout, stderr) => done({ status: error ? (typeof error.code === 'number' ? error.code : 1) : 0, signal: (error as NodeJS.ErrnoException & { signal?: NodeJS.Signals } | null)?.signal ?? null, stdout: String(stdout), stderr: String(stderr) })));
         if (run.status !== 0) throw new Error((run.stderr || run.stdout).trim().split('\n').at(-1) || `the backup exited ${run.status ?? run.signal}`);
       } else if (step.id === 'health') {
         if (!inputs.url) throw new Error('Set GRAPHYARD_URL so the upgrade can read /healthz');
