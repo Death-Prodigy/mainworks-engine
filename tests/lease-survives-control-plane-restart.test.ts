@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { withDatabase } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
@@ -110,9 +111,7 @@ test('unit:lease-survives-control-plane-restart — stops a stub server past lea
     void supervising.then(() => { settled = true; }, () => { settled = true; });
 
     // Wait for initial renewal so the builder is running mid-session.
-    for (const start = Date.now(); renewals < 1 && !settled; await delay(50)) {
-      if (Date.now() - start > 10_000) assert.fail('initial renewal never landed');
-    }
+    await until(() => renewals >= 1 || settled, 'initial renewal lands', 10_000, 50);
     assert.equal(settled, false, 'builder is running before downtime');
 
     // Stop the stub server for 6 seconds mid-session (3x the 2s lease, well past expiry).
@@ -132,9 +131,7 @@ test('unit:lease-survives-control-plane-restart — stops a stub server past lea
 
     // Wait for a renewal to succeed after restart.
     const beforeRecovery = renewals;
-    for (const start = Date.now(); renewals <= beforeRecovery && !settled; await delay(100)) {
-      if (Date.now() - start > 15_000) assert.fail('renewal did not recover after server restarted');
-    }
+    await until(() => renewals > beforeRecovery || settled, 'renewal recovers after server restart', 15_000, 100);
     assert.equal(settled, false, 'builder is still running after renewal recovered');
 
     // Signal the stub builder to submit on the same epoch.
@@ -227,9 +224,7 @@ test('unit:lease-survives-control-plane-restart — renewal is still refused whe
     // Stay in 503 well past the 1s lease deadline.
     await delay(1_500);
     mode = 'ok';
-    for (const start = Date.now(); !recovered; await delay(30)) {
-      if (Date.now() - start > 5_000) assert.fail('did not recover from 503');
-    }
+    await until(() => recovered, 'renewal recovers from 503', 5_000, 30);
     await writeFile(marker, 'done');
     assert.equal(await supervising, 0, 'builder survived 503 past lease expiry and exited cleanly');
   } finally {

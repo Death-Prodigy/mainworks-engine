@@ -8,6 +8,7 @@ import pg from 'pg';
 import { databaseUrl } from './helpers/postgres.js';
 import { Store } from '../src/store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { Engine, RenewalFault } from '../src/engine.js';
 import { renewalFaultEvent } from '../src/engine/leases.js';
 import { server } from '../src/server.js';
@@ -220,8 +221,7 @@ test('unit:server-fault-keeps-lease — the supervisor keeps renewing through a 
     return { updatedAt: new Date().toISOString(), lease: { epoch: 1, expiresAt: new Date(Date.now() + leaseMs).toISOString() } };
   }, { intervalMs: 100, retryMs: 50, retryMaxMs: 150, safetyMarginMs: 300, graceMs: 50, session: {} });
   let settled = false; void supervising.then(() => { settled = true; }, () => { settled = true; });
-  const until = performance.now() + 10_000;
-  while (!renewedAfterDeadline && !settled && performance.now() < until) await delay(20);
+  await until(() => renewedAfterDeadline || settled, 'renewal retries past the original deadline', 10_000);
   await delay(200);
   assert.equal(settled, false, 'the worker was not stopped at its local deadline');
   assert.ok(renewedAfterDeadline, `renewal was retried past the original ${leaseMs} ms deadline and succeeded (${calls} calls)`);

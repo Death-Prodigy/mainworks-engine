@@ -6,6 +6,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import type { Store } from '../src/store.js';
 import type { Engine } from '../src/engine.js';
 import type { Principal } from '../src/model.js';
@@ -46,14 +47,12 @@ test('unit:mainworks-repo-serves-its-head-for-e2e — the declared serve command
     let output = '';
     child.stdout.on('data', chunk => { output += chunk; }); child.stderr.on('data', chunk => { output += chunk; });
     const descendantsGone = Promise.all([whenClosed(child.stdout), whenClosed(child.stderr)]);
-    const answered = (async () => {
-      const deadline = Date.now() + serve.readySeconds * 1000;
-      while (Date.now() < deadline && child.exitCode === null) {
-        if (await fetch(url, { signal: AbortSignal.timeout(2_000) }).then(response => response.ok, () => false)) return true;
-        await new Promise(accept => setTimeout(accept, 100));
-      }
-      return false;
-    })();
+    const answered = until(
+      async () => child.exitCode !== null || await fetch(url, { signal: AbortSignal.timeout(2_000) }).then(response => response.ok, () => false),
+      `${url} answers`,
+      serve.readySeconds * 1000,
+      100,
+    ).then(() => child.exitCode === null, () => false);
     // Wait for the serving process to finish cleanup (not the shell's exit).
     const stop = async () => {
       process.kill(-child.pid!, 'SIGTERM');

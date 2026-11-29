@@ -10,6 +10,7 @@ import type { Provider } from '../src/install/types.js';
 import { ensureDeployKey } from '../src/install/deploy-key.js';
 import { stopServersUnder } from '../src/postgres-stop.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 export const REPOSITORY = 'owner/project';
 /** The Mainworks source every harness install builds from: this checkout, never the managed repository, at a fixed commit. */
@@ -119,12 +120,9 @@ async function stopPid(pidFile: string, timeoutMs = 60_000) {
   catch (error: any) { if (error.code === 'ENOENT') return; throw error; }
   if (!Number.isInteger(pid) || pid <= 0) return;
   try { process.kill(pid, 'SIGTERM'); } catch (error: any) { if (error.code === 'ESRCH') return; throw error; }
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try { process.kill(pid, 0); } catch (error: any) { if (error.code === 'ESRCH') return; throw error; }
-    await new Promise(accept => setTimeout(accept, 25));
-  }
-  throw new Error(`Process ${pid} from ${pidFile} did not exit within ${timeoutMs}ms`);
+  await until(() => {
+    try { process.kill(pid, 0); return false; } catch (error: any) { if (error.code === 'ESRCH') return true; throw error; }
+  }, `process ${pid} from ${pidFile} exits`, timeoutMs, 25);
 }
 
 export async function harness(options: HarnessOptions): Promise<Harness> {
