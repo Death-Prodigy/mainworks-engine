@@ -7,6 +7,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join, resolve } from 'node:path';
 import { terminalStream } from '../src/master/terminal-session.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 /** A screen that fills its container: the pane's last column is at the right edge, its rows fill the height. */
 const filled: FillSample = { right: 0.2, bottom: 0.3, drawnRows: 24, rows: 24, documentScrolls: false };
@@ -62,7 +63,7 @@ that is just leaving asks once more and sizes the pane to its page, instead of w
     exit: reason => { throw new Error(reason); },
   }, undefined, null);
   try {
-    for (const deadline = Date.now() + 8_000; !widths.length && Date.now() < deadline;) await new Promise(done => setTimeout(done, 50));
+    await until(() => widths.length > 0, 'terminal stream emits a frame width', 8_000, 50);
     assert.deepEqual(widths, [100], 'the pane is drawn at the viewer\'s 100 columns, not watched at its 70-column layout');
   } finally {
     await stream.end(); leaving.kill(); restoreEnv();
@@ -86,7 +87,7 @@ test('unit:master-terminal-fills-page-pinned — stream.end() waits for the deta
     exit: reason => { throw new Error(reason); },
   }, undefined, null);
   try {
-    for (const deadline = Date.now() + 8_000; !framed && Date.now() < deadline;) await new Promise(done => setTimeout(done, 20));
+    await until(() => framed, 'terminal stream emits a frame', 8_000);
     assert.equal(framed, true, 'the terminal stream opened and drew a frame');
     await stream.end();
     const log = await readFile(join(site, 'herdr.log'), 'utf8');

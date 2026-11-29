@@ -4,6 +4,7 @@ import { chmod, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { terminalStream } from '../src/master/terminal-session.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 test(`unit:test-browser-tests-master-page-paste-spec-ts-pinned — a read-only viewer's control request refused by the operator's stream
 falls back to watching, even when herdr exits before its refusal line is read, instead of refusing the viewer outright`, async () => {
@@ -26,7 +27,7 @@ echo '${frame}'; exec cat >/dev/null
     exit: reason => { exits.push(reason); },
   }, undefined, null);
   try {
-    for (const deadline = Date.now() + 8_000; !frames.length && !exits.length && Date.now() < deadline;) await new Promise(done => setTimeout(done, 50));
+    await until(() => frames.length > 0 || exits.length > 0, 'terminal stream emits a frame or exits', 8_000, 50);
     assert.deepEqual(exits, [], 'the refusal is a cue to watch, not a failure');
     assert.equal(frames.length, 1, 'the viewer watches the pane');
   } finally {

@@ -28,6 +28,7 @@ import { heavyTrial } from '../src/daemon/cycle-merge-writer.js';
 import { hostableTrialCase, readShardHosts } from '../src/merge-writer/remote-shards.js';
 import { countByRunner, type RunnerCount } from '../src/proof-runner.js';
 import { testResultKeys, testResultKeysFromGit } from '../src/merge-writer/trial-caches.js';
+import { until } from './helpers/until.js';
 import { trialContainerWords } from '../src/merge-writer/trial-container.js';
 import { runTrial } from '../src/merge-writer/trial.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
@@ -297,15 +298,12 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
   let statusLines: string[] = [];
   try {
     // Wait until all three trials are simultaneously in-flight inside their test step.
-    const deadline = Date.now() + 120_000;
-    while (Date.now() < deadline) {
+    await until(async () => {
       const lines = existsSync(eventsFile)
         ? (await readFile(eventsFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { key: string; step: string; where: string; built?: string })
         : [];
-      const inFlight = lines.filter(entry => entry.step === 'in-flight');
-      if (new Set(inFlight.map(entry => entry.key)).size === 3) break;
-      await new Promise(done => setTimeout(done, 25));
-    }
+      return new Set(lines.filter(entry => entry.step === 'in-flight').map(entry => entry.key)).size === 3;
+    }, 'all three trials are simultaneously in flight', 120_000, 25);
 
     const holders = slotHolders(slots);
     assert.equal(holders.length, 3, `all three trials hold slots simultaneously: ${JSON.stringify(holders)}`);
@@ -482,8 +480,7 @@ for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(
     };
   });
   try {
-    const deadline = Date.now() + 60_000;
-    while (Date.now() < deadline) {
+    await until(async () => {
       const lines = existsSync(eventsFile)
         ? (await readFile(eventsFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { key?: string; step: string; file?: string; where: string })
         : [];
@@ -494,9 +491,8 @@ for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(
         leadReleased = true;
       }
       const localDone = lines.some(ev => ev.key === 'GY-MIXED' && ev.step === 'test' && ev.file === 'tests/local-docker.test.ts' && ev.where === 'here');
-      if (remoteInFlight && localDone && slotHolders(slots).every(holder => holder.host && holder.host !== 'this machine')) break;
-      await new Promise(done => setTimeout(done, 25));
-    }
+      return remoteInFlight && localDone && slotHolders(slots).every(holder => holder.host && holder.host !== 'this machine');
+    }, 'GY-MIXED finishes its local test and releases the Lead slot while remote shards stay in flight', 60_000, 25);
     const holdersMidTrial = slotHolders(slots);
     assert.equal(holdersMidTrial.filter(holder => !holder.host || holder.host === 'this machine').length, 0,
       `Lead slot is released once the local-only test finishes even while remote shards are still in-flight: ${JSON.stringify(holdersMidTrial)}`);

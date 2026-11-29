@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { gateRecordPath, readGateRecord } from '../src/batch-gate.js';
 import { deployRecordPath, readDeployRecord } from '../src/deploy-watch.js';
 import { commandCase, cycleUntil, deployPass, pipelineWorld, rollout, worldLoop } from './helpers/pipeline-world.js';
+import { until } from './helpers/until.js';
 
 // GY-3152 AC-3 (GY-3135): a loop process gating main is killed mid-run, as a deploy's restart
 // replaces it. The next loop adopts the batch it finds in main-gate.json — the same candidate tip,
@@ -25,13 +26,7 @@ test('e2e:pipeline-gate-restart — a gate run in flight when the loop process i
   try {
     await rollout(world);
     const landed = await world.submit('A change the first loop lands', { 'first.txt': 'first\n' });
-    for (const start = Date.now(); !(gate()?.inFlight?.step?.startsWith('running') && gate()?.inFlight?.tip === world.main() && world.main() !== world.base);) {
-      if (Date.now() - start > 120_000) {
-        const ledgers = (await world.work()).map(item => `${item.key} ${item.stage} ${item.mergeLedger?.state ?? 'no ledger'}: ${item.mergeLedger?.refusal?.reason ?? ''}`);
-        throw new Error(`the first loop never started gating ${landed.key}'s landing\n${ledgers.join('\n')}\ngate: ${JSON.stringify(gate())}\n${output.slice(-4000)}`);
-      }
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
+    await until(() => gate()?.inFlight?.step?.startsWith('running') && gate()?.inFlight?.tip === world.main() && world.main() !== world.base, `the first loop starts gating ${landed.key}'s landing`, 120_000, 100);
     const cut = gate()!.inFlight!;
     // The loop process is replaced: killed with its trial, its gate run unsettled.
     process.kill(-first.pid!, 'SIGKILL');
