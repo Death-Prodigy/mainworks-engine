@@ -88,6 +88,8 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
   // Gates to control when A (GY-1), D (GY-4), E (GY-5) trials finish.
   const gates = { 'GY-1': deferred(), 'GY-4': deferred(), 'GY-5': deferred() };
   const startedTrials = new Set<string>();
+  const allThreeStarted = deferred();
+  const aStepLost = deferred();
   let lostOnce = false;
   let now = start;
 
@@ -111,6 +113,7 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
 
     if (item.key === 'GY-1' && event.kind === 'trial-step' && !lostOnce) {
       lostOnce = true;
+      aStepLost.resolve();
       sent.push({ key: rKey, workKey: item.key, kind: event.kind, answer: 'lost' });
       throw new Error('socket hang up');
     }
@@ -132,6 +135,7 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
     merge: async (head, tip) => ({ mergeSha: sha(`merge:${head}:${tip}`), files: ['src/shared.ts'] }),
     trial: async (_mergeSha, _files, item, _baseTip, onStep) => {
       startedTrials.add(item.key);
+      if (startedTrials.size === 3) allThreeStarted.resolve();
       if (item.key === 'GY-1') onStep?.('tests');
       await gates[item.key as keyof typeof gates].promise;
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 100, logTail: 'ok', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
@@ -157,9 +161,8 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
   // Cycle 1: A (GY-1), D (GY-4), E (GY-5) start trials concurrently (shared file prevents batching).
   await runCycle(config, state, effects, () => now);
   // Wait until all 3 trials have entered and A's progress reply has been lost.
-  for (let i = 0; i < 100 && (!lostOnce || !state.mergeWriter.unconfirmed?.length || startedTrials.size < 3); i++) {
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
+  await Promise.race([Promise.all([allThreeStarted.promise, aStepLost.promise]), mergeWriterIdle(state)]);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(startedTrials.size, 3, 'A, D, and E are all running trials');
   assert.equal(state.mergeWriter.unconfirmed?.length, 1, 'A has one unconfirmed progress write');
   assert.equal(state.mergeWriter.unconfirmed![0]!.key, 'GY-1');
@@ -202,6 +205,7 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
   });
 
   const aGate = deferred(), cGate = deferred();
+  const aStepFailed = deferred(), cEntered = deferred();
   let cStarted = false;
   let aWriteFailing = true;
   const aRecordOrder: string[] = [];
@@ -209,6 +213,7 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
   const record2: MergePorts['record'] = async (item, event) => {
     if (item.key === 'GY-11') {
       if (event.kind === 'trial-step' && aWriteFailing) {
+        aStepFailed.resolve();
         throw new Error('503 service unavailable\nupstream timeout');
       }
       aRecordOrder.push(`${item.mergeAttempt?.write}:${event.kind}`);
@@ -235,7 +240,7 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
     merge: async (head, tip) => ({ mergeSha: sha(`merge:${head}:${tip}`), files: ['src/x.ts'] }),
     trial: async (_mergeSha, _files, item, _baseTip, onStep) => {
       if (item.key === 'GY-11') { onStep?.('tests'); await aGate.promise; }
-      else if (item.key === 'GY-13') { cStarted = true; await cGate.promise; }
+      else if (item.key === 'GY-13') { cStarted = true; cEntered.resolve(); await cGate.promise; }
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 100, logTail: 'ok', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
     },
     push: async (mergeSha, baseTip) => {
@@ -256,7 +261,8 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
 
   // Start A (GY-11), its trial-step fails and joins unconfirmed.
   await runCycle(config, state2, effects2, () => now2);
-  for (let i = 0; i < 100 && !state2.mergeWriter.unconfirmed?.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  await Promise.race([aStepFailed.promise, mergeWriterIdle(state2)]);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(state2.mergeWriter.unconfirmed?.length, 1);
 
   // Release A's trial so A wants to send its `trial` write right now; it MUST wait for its unconfirmed `trial-step` replay!
@@ -274,7 +280,7 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
   // C starts while A's write is STILL failing!
   now2 += 60_000;
   await runCycle(config, state2, effects2, () => now2);
-  for (let i = 0; i < 100 && !cStarted; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  await Promise.race([cEntered.promise, mergeWriterIdle(state2)]);
   assert.equal(cStarted, true, 'C still starts while A write keeps failing');
   assert.ok(!aRecordOrder.some(entry => entry.endsWith(':trial')), 'A next write still waits while its replay keeps failing');
 
@@ -390,6 +396,8 @@ test('integration:dropped-record-reply-does-not-stall-other-items — dropping t
   let droppedOnce = false;
   const trial1Gate = deferred();
   const trial2Gate = deferred();
+  const w1StepDropped = deferred();
+  const trial2Entered = deferred();
   let trial2Started = false;
 
   const recordWithDrop: MergePorts['record'] = async (work, event) => {
@@ -398,6 +406,7 @@ test('integration:dropped-record-reply-does-not-stall-other-items — dropping t
     // Drop the reply AFTER the server committed w1's trial-step write!
     if (work.id === w1.id && event.kind === 'trial-step' && !droppedOnce) {
       droppedOnce = true;
+      w1StepDropped.resolve();
       throw new Error('socket hang up');
     }
     return answer.body;
@@ -419,6 +428,7 @@ test('integration:dropped-record-reply-does-not-stall-other-items — dropping t
         await trial1Gate.promise;
       } else {
         trial2Started = true;
+        trial2Entered.resolve();
         await trial2Gate.promise;
       }
       return {
@@ -455,9 +465,8 @@ test('integration:dropped-record-reply-does-not-stall-other-items — dropping t
   const state = emptyDaemonState(fixtureConfig);
   // Cycle 1: start w1's trial; its trial-step reply is dropped after the server commits it.
   await runCycle(fixtureConfig, state, effects, () => now);
-  for (let i = 0; i < 100 && (!droppedOnce || !state.mergeWriter.unconfirmed?.length); i++) {
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
+  await Promise.race([w1StepDropped.promise, mergeWriterIdle(state)]);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(droppedOnce, true, 'w1 trial-step reply was dropped');
   assert.equal(state.mergeWriter.unconfirmed?.length, 1, 'w1 unconfirmed write is queued for replay');
 
@@ -469,9 +478,7 @@ test('integration:dropped-record-reply-does-not-stall-other-items — dropping t
   includeW2 = true;
   now += 20_000;
   await runCycle(fixtureConfig, state, effects, () => now);
-  for (let i = 0; i < 100 && !trial2Started; i++) {
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
+  await Promise.race([trial2Entered.promise, mergeWriterIdle(state)]);
   assert.equal(trial2Started, true, 'w2 trial started concurrently without stalling on w1');
   assert.equal(state.mergeWriter.unconfirmed, undefined, 'dropped write replayed while trials are running');
 
