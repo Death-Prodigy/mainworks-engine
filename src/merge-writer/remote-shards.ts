@@ -23,6 +23,7 @@ import { loadCase, parseCase } from '../e2e/case.js';
 import { localEnvironment } from '../app-environments.js';
 import { featureMapCaseId } from '../app-feature-check.js';
 import { machineName, mergeFactories, stripHostAdd } from '../model/machine-load.js';
+import { isMissingSignersUpdateError } from '../model/loop-presence.js';
 
 /** One host's reading: cores, cores busy (1-minute load), the share of CPU stolen, and its hottest CPU sensor against the heat limit. */
 export interface HostReading { name: string; cores: number; busy: number; steal: number; celsius: number | null; limit: number; /** GY-4255: sensor name and label reported by the host probe. */ sensor?: string; /** GY-4255: explicit per-host heat limit override from hosts.json. */ hotCelsiusOverride?: number; away: boolean; reason?: string; /** GY-3645: its shim runs a check's Compose services. */ compose?: boolean; /** GY-4111: its probe says the confined runtime sandbox works there. */ sandbox?: boolean; /** GY-3804: the verbs this host's shim probe listed, so trials choose v1 or v2 calls per host. */ verbs?: readonly string[]; /** GY-4010: per-install share on the host when shares.json exists. */ share?: HostShareProbe | null }
@@ -972,8 +973,18 @@ export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 
       return [{ subject: `host ${probe.host}`, text: `${probe.host} takes no trial shards: its graphyard-host-shim is older than this release`, next: isListed ? `Update the helper on ${key}` : `Run ${hostAddCommand(probe.host, probe.login)}` }];
     }
     // GY-3896: a failed update never takes a ready host out; one line names it and the reason.
+    // GY-4278: a missing-signers error can never self-update; ask the owner once for host add instead of retrying hourly.
     if (!probe.away && probe.updateError) {
-      return [{ subject: `host ${probe.host}`, text: `${probe.host} keeps taking shards${probe.perInstallPool ? ' with the old per-install trial-slots pool' : ''} but did not take this release's helper: ${probe.updateError}`, next: isListed ? `Fix the helper update error on ${key}; the loop retries hourly` : `Run ${hostAddCommand(probe.host, probe.login)}` }];
+      const needsOwnerAdd = isMissingSignersUpdateError(probe.updateError);
+      return [{
+        subject: `host ${probe.host}`,
+        text: `${probe.host} keeps taking shards${probe.perInstallPool ? ' with the old per-install trial-slots pool' : ''} but did not take this release's helper: ${probe.updateError}`,
+        next: needsOwnerAdd
+          ? `Run mainworks host add ${hostLoginTarget(probe.host, probe.login)} once (sudo asked once)`
+          : isListed
+            ? `Fix the helper update error on ${key}; the loop retries hourly`
+            : `Run ${hostAddCommand(probe.host, probe.login)}`,
+      }];
     }
     // GY-3744: a ready host on another release's helper keeps taking shards; one line says how to update it. GY-4150: note per-install trial-slots pool; GY-4140: note when e2e cases run here.
     if (!probe.away && (probe.older || probe.perInstallPool)) {

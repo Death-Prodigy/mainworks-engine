@@ -4,6 +4,7 @@ import { formatDuration } from '../../src/model/duration';
 import { shortShas } from '../../src/model/format';
 import { answerableHumanProof } from '../../src/model/human-proof';
 import { humanAsk } from '../../src/model/human-ask';
+import { hostsNeedingOwnerAdd } from '../../src/model/loop-presence';
 import type { Dashboard } from './dashboard';
 import { EmptyState, PageHeader } from '../components/page-layout';
 import { hostsNeedingUpdate, hostUpdateCommand } from '../components/top-bar';
@@ -39,7 +40,9 @@ export default function HumanRequestsPage({ work, status, observedAt, action, bu
   const growth: string | null = typeof status?.setup?.workerGrowth === 'string' ? status.setup.workerGrowth : null;
   // GY-3517: compute machines whose host helper is too old for this release take no trial work until their owner updates them.
   const outdated = hostsNeedingUpdate(status);
-  const open = requests.length + (growth ? 1 : 0) + (outdated.length ? 1 : 0);
+  // GY-4278: build machines whose old helper cannot self-update (missing MAINWORKS_SIGNERS) need one host add with sudo.
+  const ownerAdds = hostsNeedingOwnerAdd(status?.hosts);
+  const open = requests.length + (growth ? 1 : 0) + (outdated.length ? 1 : 0) + ownerAdds.length;
   return <>
     <PageHeader title="Needs you" fact={open ? `${open} ${open === 1 ? 'action waits' : 'actions wait'} on you.` : 'Nothing is waiting on you.'}>
       Only you decide goals and priorities, money and accounts, and sign-ins for people; the Lead decides the rest.</PageHeader>
@@ -47,7 +50,9 @@ export default function HumanRequestsPage({ work, status, observedAt, action, bu
     {growth && <div className="card human-request" data-worker-growth><div className="card-top"><strong>Worker pool cannot grow</strong></div><p>{growth}</p></div>}
     {outdated.length > 0 && <div className="card human-request" data-host-update-request><div className="card-top"><strong>Compute machines need an update</strong></div>
       <p>{outdated.join(', ')} {outdated.length === 1 ? 'takes' : 'take'} no trial work until updated. In a terminal here, run {outdated.map(host => hostUpdateCommand(host)).join(', ')}.</p></div>}
-    {requests.length === 0 ? !growth && !outdated.length && <EmptyState title="All clear.">Goals, money, accounts and credentials for people come here when an item needs one of them.</EmptyState>
+    {ownerAdds.map(entry => <div key={entry.machine} className="card human-request" data-host-owner-add={entry.machine}><div className="card-top"><strong>Update {entry.machine}&rsquo;s host helper</strong></div>
+      <p>{entry.machine} runs an old helper that cannot self-update. Run <span className="mono">{entry.command}</span> once (sudo asked once).</p></div>)}
+    {requests.length === 0 ? !growth && !outdated.length && !ownerAdds.length && <EmptyState title="All clear.">Goals, money, accounts and credentials for people come here when an item needs one of them.</EmptyState>
       : <div className="cards">{requests.map(row => <RequestCard key={row.request.id} row={row} refusal={refusalFor(row)} busy={busy} open={() => setSelected(row.id)} signIn={signOut}
         answer={(text, post) => action(row.id, row.answer.post.command, { ...post, [row.answer.post.field]: text })} send={body => action(row.id, row.answer.post.command, body)}/>)}</div>}
     {work.flatMap(item => (item.humanProofs ?? []).filter(check => check.answer?.ownerSaid).map(check => <section className="panel" key={check.id}>

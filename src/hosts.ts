@@ -29,6 +29,7 @@ import { cpuSysfs, hasSharedTrialSlots, hostProbeScript, hostShimDigest, hostShi
 import { trialAppArmorProfilePath, trialAppArmorProfileText } from './merge-writer/trial-apparmor.js';
 import { shellQuote } from './install/transport.js';
 import { machineName, mergeFactories } from './model/machine-load.js';
+import { isMissingSignersUpdateError } from './model/loop-presence.js';
 
 /** GY-4010: this install's share on a shared compute host, reported by its helper when ~/.graphyard/shares.json exists. */
 export interface HostShareProbe {
@@ -857,8 +858,9 @@ export async function readHostReadings(previous: HostReading[], options: { file?
       ? (probe.verbs?.includes('update-shim:2') ? 'v2' : probe.verbs?.includes('update-shim:1') ? 'v1' : null)
       : null;
     // GY-3896: a failed update is retried at most once an hour and never changes whether the host is ready.
+    // GY-4278: a missing-signers error can never self-update; stop retrying until the helper reports the current version.
     if (options.update && target && updateForm) {
-      if (was?.updateError && was.updateFailedAt && Date.now() - Date.parse(was.updateFailedAt) < 3_600_000) ({ updateError, updateFailedAt } = was);
+      if (was?.updateError && (isMissingSignersUpdateError(was.updateError) || (was.updateFailedAt && Date.now() - Date.parse(was.updateFailedAt) < 3_600_000))) ({ updateError, updateFailedAt } = was);
       else {
         updateError = await updateHostShim(target, options.run ?? defaultChildRun, knownHosts, updateForm) ?? undefined;
         if (!updateError) {
@@ -883,7 +885,7 @@ export async function readHostReadings(previous: HostReading[], options: { file?
     const perInstallPool = Boolean(target && !hasSharedTrialSlots(probe));
     const migrated = Boolean(target && probe.migrated);
     const e2eLocal = Boolean(target && !supportsNetworkedE2e(probeShimVerbs(probe)));
-    if (target && (older || perInstallPool || migrated) && !login) login = await resolveLoginTarget(target, { run: options.run });
+    if (target && (older || perInstallPool || migrated || updateError) && !login) login = await resolveLoginTarget(target, { run: options.run });
     // GY-4062: a host opened to sessions whose helper lacks run-session takes none, and status says why; it keeps taking test shards.
     const takesNone = record?.sessions && target ? sessionHelperReason(target, probe, login) : null;
     const limit = typeof record?.hotCelsius === 'number' && Number.isFinite(record.hotCelsius) ? record.hotCelsius : probe.limit;

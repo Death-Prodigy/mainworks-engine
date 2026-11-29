@@ -10,6 +10,7 @@ import { hasMergedWork } from '../../src/model/first-run';
 import FirstRunPage from './first-run';
 import { hostsNeedingUpdate, hostUpdateCommand } from '../components/top-bar';
 import { machineName } from '../../src/model/machine-load';
+import { hostsNeedingOwnerAdd } from '../../src/model/loop-presence';
 import FirstTimeChecklist from '../components/home-checklist';
 
 /**
@@ -45,9 +46,11 @@ export default function HomePage(dashboard: Dashboard) {
   const admin = status?.actor?.role === 'admin';
   // GY-3827: each test machine whose helper is older than this release waits on its owner's one-time prepare.
   const outdated = hostsNeedingUpdate(status);
+  // GY-4278: each build machine whose old helper cannot self-update (missing MAINWORKS_SIGNERS) needs one host add with sudo.
+  const ownerAdds = hostsNeedingOwnerAdd(status?.hosts);
   const local = Array.isArray(status?.hosts) ? status.hosts.find((host: { local?: unknown; host?: unknown }) => host?.local === true && typeof host.host === 'string')?.host : undefined;
   const coordinator = local ? machineName(local) : 'the main machine';
-  const needs = requests.length + outdated.length;
+  const needs = requests.length + outdated.length + ownerAdds.length;
   const fact = work.length === 0 ? 'The yard is quiet.' : summarySentence(counts);
 
   return <>
@@ -59,6 +62,10 @@ export default function HomePage(dashboard: Dashboard) {
         <strong>{machineName(host)}</strong>
         <span>Takes no test work until a one-time update; updating it moves test work off {coordinator}.</span>
         <span>In a terminal here, run <span className="mono">{hostUpdateCommand(host)}</span>.</span>
+      </li>)}{ownerAdds.map(entry => <li key={`owner-add:${entry.machine}`} data-host-owner-add={entry.machine}>
+        <strong>{entry.machine}</strong>
+        <span>Old helper cannot self-update.</span>
+        <span>Run <span className="mono">{entry.command}</span> once (sudo asked once).</span>
       </li>)}{requests.slice(0, 5).map(row => <li key={row.request.id}>
         <strong>{row.title}</strong>
         <span>{humanAsk(row.request)}</span>
