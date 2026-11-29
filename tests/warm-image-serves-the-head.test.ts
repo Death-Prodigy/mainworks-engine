@@ -1,4 +1,5 @@
 import { after, before, test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -29,18 +30,14 @@ const source = fileURLToPath(new URL('..', import.meta.url));
 const image = 'graphyard-trial:warm-head-fixture';
 const digest = `sha256:${'3627'.repeat(16)}`;
 const box = 'gy-compute@box';
-let hosts: ShardHostsFixture;
-const previousNodeModules = process.env.GRAPHYARD_STANDIN_NODE_MODULES;
+let hosts: ShardHostsFixture, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await shardHosts('warm-image-serves-the-head', ['box'], { [image]: digest });
-  process.env.GRAPHYARD_STANDIN_NODE_MODULES = join(source, 'node_modules');
+  restoreEnv = patchEnv({ GRAPHYARD_STANDIN_NODE_MODULES: join(source, 'node_modules') });
 });
 
-after(() => {
-  if (previousNodeModules === undefined) delete process.env.GRAPHYARD_STANDIN_NODE_MODULES;
-  else process.env.GRAPHYARD_STANDIN_NODE_MODULES = previousNodeModules;
-});
+after(() => restoreEnv?.());
 
 const runWithHosts: ChildRun = (command, args, options) =>
   defaultChildRun(command, args, {

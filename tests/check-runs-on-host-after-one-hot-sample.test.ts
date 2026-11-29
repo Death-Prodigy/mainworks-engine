@@ -10,6 +10,7 @@ import type { startCheckServices } from '../src/compose-preview.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { dockerCalls, shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 import { freePort } from './helpers/http-server.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3948 AC-1: a declared check with a host whose first probe is hot and second is cool runs on
 // that host; a host hot on both probes falls back to this machine with both values in the reason
@@ -30,7 +31,7 @@ let port: number;
 let ran: string;
 let sensor: string;
 let sampleWaits: string;
-const previousImage = process.env.GRAPHYARD_TRIAL_IMAGE;
+after(patchEnv({ GRAPHYARD_TRIAL_IMAGE: image }));
 
 before(async () => {
   hosts = await shardHosts('gy-3948-check-host', ['box'], { [image]: `sha256:${'3948'.repeat(16)}` });
@@ -69,12 +70,6 @@ connect({ host, port }).once('connect', () => {
 }).once('error', error => { console.error('no postgres: ' + error.message); process.exit(1); });
 `,
   });
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
-});
-
-after(() => {
-  if (previousImage === undefined) delete process.env.GRAPHYARD_TRIAL_IMAGE;
-  else process.env.GRAPHYARD_TRIAL_IMAGE = previousImage;
 });
 
 async function runCheckWithTemperatures(sequence: number[]) {

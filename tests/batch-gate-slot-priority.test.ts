@@ -1,4 +1,4 @@
-import { after, test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -15,6 +15,7 @@ import { acquireVerificationSlot, projectVariable, slotsDirectoryVariable } from
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { until } from './helpers/until.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3803: the batch gate takes the next freed heavy-job slot ahead of merge trials, and a batch
 // gate whose run fails as slowed by heat reruns only its failed files on the next cycle.
@@ -27,13 +28,6 @@ const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const passing = { build: 'pass', tests: { passed: 2, failed: [], files: 2 }, durationMs: 1, logTail: '', files: [], proofs: {}, e2e: [] } as unknown as MergeTrialRun;
 
-const previousSlots = process.env[slotsDirectoryVariable];
-const previousProject = process.env[projectVariable];
-after(() => {
-  if (previousSlots === undefined) delete process.env[slotsDirectoryVariable]; else process.env[slotsDirectoryVariable] = previousSlots;
-  if (previousProject === undefined) delete process.env[projectVariable]; else process.env[projectVariable] = previousProject;
-});
-
 // GY-3808: every slot held, the deploy path's reserved one by a deploy, so the batch gate queues for
 // an ordinary slot. Not a strict cap: under one each acquisition reads the host's CPU sensors and
 // waits as long as the host runs hot, so the test hung on a hot merge-trial host.
@@ -44,13 +38,12 @@ async function holdEverySlot(slots: string) {
   return { held1, release: () => { for (const slot of [deploy, held1, held2]) slot.release(); } };
 }
 
-async function repoWorld(label: string, onLaunch: (request: { key: string; mergeSha: string; changedFiles: string[]; proofs: string[]; e2eProofs: string[] }) => Promise<MergeTrialRun>) {
+async function repoWorld(label: string, t: TestContext, onLaunch: (request: { key: string; mergeSha: string; changedFiles: string[]; proofs: string[]; e2eProofs: string[] }) => Promise<MergeTrialRun>) {
   const base = await temporaryDirectory(label);
   const slots = join(base, 'heavy-jobs');
   await mkdir(slots, { recursive: true });
   await writeFile(join(slots, 'limit'), '2\n');
-  process.env[slotsDirectoryVariable] = slots;
-  process.env[projectVariable] = repository;
+  patchEnv({ [slotsDirectoryVariable]: slots, [projectVariable]: repository }, t);
   const pusher = join(base, 'pusher'), coordinator = join(base, 'coordinator');
   const { origin, head: verified } = await gitRepo({ root: pusher, label: 'pusher', files: { 'graphyard.json': '{}' }, origin: true });
   await writeFile(join(pusher, 'src-a.ts'), 'export const a = 1;\n');
@@ -84,13 +77,13 @@ async function repoWorld(label: string, onLaunch: (request: { key: string; merge
   return { base, slots, file, verified, tip, state, cycle };
 }
 
-test('e2e:batch-gate-slot-priority — with every heavy-job slot held by merge trials and a batch gate waiting, the first freed slot goes to the batch gate and no new merge trial starts before it; a heat-slowed batch gate reruns only its failed files on the next cycle and verifies when they pass', { timeout: 120_000 }, async () => {
+test('e2e:batch-gate-slot-priority — with every heavy-job slot held by merge trials and a batch gate waiting, the first freed slot goes to the batch gate and no new merge trial starts before it; a heat-slowed batch gate reruns only its failed files on the next cycle and verifies when they pass', { timeout: 120_000 }, async t => {
   // Part 1: every heavy-job slot held by merge trials (and the reserved one by a deploy, so the batch
   // gate shares the queue), another project's merge trial and a same-project merge trial waiting too:
   // when a slot frees, the batch gate takes it first and no new merge trial starts before it.
   {
     const order: string[] = [];
-    const yard = await repoWorld('gate-slot-priority', async () => {
+    const yard = await repoWorld('gate-slot-priority', t, async () => {
       order.push('batch-gate');
       return passing;
     });
@@ -127,7 +120,7 @@ test('e2e:batch-gate-slot-priority — with every heavy-job slot held by merge t
   {
     const launches: { changedFiles: string[]; proofs: string[]; e2eProofs: string[] }[] = [];
     const failedFiles = ['tests/slow-one.test.ts', 'tests/slow-two.test.ts'];
-    const yard = await repoWorld('gate-heat-rerun', async request => {
+    const yard = await repoWorld('gate-heat-rerun', t, async request => {
       launches.push({ changedFiles: [...request.changedFiles], proofs: [...request.proofs], e2eProofs: [...request.e2eProofs] });
       if (launches.length === 1) throw new TrialHeatError('tests', 65, failedFiles);
       return passing;

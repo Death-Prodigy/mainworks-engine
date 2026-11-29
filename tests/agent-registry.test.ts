@@ -34,6 +34,7 @@ import { type DaemonEffects } from '../src/daemon/effects.js';
 import { dispatchKey } from '../src/daemon/reconcile.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { api, apiOk } from './helpers/api.js';
+import { patchEnv } from './helpers/env.js';
 // Time-bomb allowance (GY-1694): the 2026-09-20 at/now/resetsAt trio is the fixed clock handed to fleetView, chooseSession and sessionEnded; Date.now() only builds relative expiries and reset times.
 
 const operator: Principal = { id: 'operator', role: 'admin' };
@@ -49,13 +50,11 @@ const HOST = 'build-host-1';
 
 let store: Store, url: string, scratch: string;
 
-const inheritedCodexHome = process.env.CODEX_HOME;
+after(patchEnv({ CODEX_HOME: undefined }));
 useTestStore('agent-registry', { credentials: principals.map(p => ({ ...p, token: tokens.get(p.id)! })) }, async ctx => {
-  delete process.env.CODEX_HOME;
   scratch = await temporaryDirectory('registry');
   ({ store, url } = ctx);
 });
-after(() => { if (inheritedCodexHome !== undefined) process.env.CODEX_HOME = inheritedCodexHome; });
 
 const call = (path: string, actor: Principal, data?: unknown, key?: string) => api(url, tokens.get(actor.id)!, path, { body: data, key });
 const ok = (path: string, actor: Principal, data?: unknown) => apiOk(url, tokens.get(actor.id)!, path, { body: data });
@@ -530,9 +529,7 @@ test('integration:registry-setup-proposal — setup discovers the logged-in CLIs
   const directory = await temporaryDirectory('environments', scratch), home = await temporaryDirectory('home', scratch);
   // opencode keeps its login under XDG_DATA_HOME, which a host may set outside `home`; pin it to
   // the isolated home so discovery sees only the logins this test created.
-  const hostDataHome = process.env.XDG_DATA_HOME;
-  t.after(() => { if (hostDataHome === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = hostDataHome; });
-  process.env.XDG_DATA_HOME = join(home, '.local/share');
+  patchEnv({ XDG_DATA_HOME: join(home, '.local/share') }, t);
   const isolated = await login(directory, 'claude-b', 'claude'); await login(directory, 'claude-c', null); const codexHome = await login(directory, 'codex-a', 'codex');
   await login(home, '.claude', 'claude');
   const logins = await discoverHostLogins({ directory, home, executables: name => name === 'muse' });

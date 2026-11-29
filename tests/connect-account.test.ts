@@ -18,6 +18,7 @@ import type { Principal } from '../src/model.js';
 import { sealForHost } from '../web/seal.js';
 import { ConnectCard, default as FleetPage, type ConnectView } from '../web/pages/fleet.js';
 import { api, apiOk } from './helpers/api.js';
+import { patchEnv } from './helpers/env.js';
 
 const operator: Principal = { id: 'operator', role: 'admin' };
 const coordinator: Principal = { id: 'master', role: 'coordinator' };
@@ -28,7 +29,7 @@ const HOST = 'connect-host-1';
 const KEY = `fixture-${randomUUID()}`;
 
 let store: Store, url: string, scratch: string, bin: string;
-let originalPath = '';
+let restorePath: (() => void) | undefined;
 
 useTestStore('connect-account', { credentials: principals.map(p => ({ ...p, token: tokens.get(p.id)! })) }, async ctx => {
   scratch = await temporaryDirectory('connect');
@@ -71,8 +72,7 @@ useTestStore('connect-account', { credentials: principals.map(p => ({ ...p, toke
     'exit 0',
     '',
   ].join('\n'), { mode: 0o755 });
-  originalPath = process.env.PATH ?? '';
-  process.env.PATH = `${bin}:${originalPath}`;
+  restorePath = patchEnv({ PATH: `${bin}:${process.env.PATH ?? ''}` });
   await writeFile(join(scratch, 'master.token'), tokens.get(coordinator.id)!, { mode: 0o600 });
   // The coordinator checkout's own configuration, as the host's executor finds it: the research
   // append lands here, never in the repository this test runs from.
@@ -84,7 +84,7 @@ useTestStore('connect-account', { credentials: principals.map(p => ({ ...p, toke
   await runWorker();
 });
 
-after(() => { process.env.PATH = originalPath; });
+after(() => restorePath?.());
 
 const call = (path: string, actor: Principal, data?: unknown) => api(url, tokens.get(actor.id)!, path, { body: data });
 const ok = (path: string, actor: Principal, data?: unknown) => apiOk(url, tokens.get(actor.id)!, path, { body: data });

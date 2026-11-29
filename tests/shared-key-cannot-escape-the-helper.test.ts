@@ -1,4 +1,5 @@
 import { after, before, test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -21,19 +22,18 @@ const keyA = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK8q6YQk2xPpQ0n3Wl1m8VbR0bNfH2
 const keyB = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHTV6f52ARa/vlYRkS8yKc4Chbk2xf06bI6Tny1m2lZq install-b';
 const keyC = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBm0e7y1Qw3cV2n8Zk4Lr6Tp9Xs5Hd1Fg7Jk3Mn2Pq8R install-c';
 const target = 'gy-compute@box';
-let hosts: ShardHostsFixture, keys: string, config: string;
-const saved = process.env.GRAPHYARD_CONFIG_HOME;
+let hosts: ShardHostsFixture, keys: string, config: string, restoreEnv: (() => void) | undefined;
 before(async () => {
   hosts = await shardHosts('shared-key-escape', ['box'], {});
   config = await temporaryDirectory('shared-key-escape-config');
-  process.env.GRAPHYARD_CONFIG_HOME = config;
+  restoreEnv = patchEnv({ GRAPHYARD_CONFIG_HOME: config });
   keys = join(hosts.home('box'), '.ssh', 'authorized_keys');
   await mkdir(join(hosts.home('box'), '.ssh'), { recursive: true });
   await writeFile(keys, `restrict,command="graphyard-host-shim" ${keyA}\n`);
   // What prepare records root-owned: this machine's signing key.
   await writeFile(hosts.shim, fixtureShim(hostShimScript, hosts.root));
 });
-after(() => { if (saved === undefined) delete process.env.GRAPHYARD_CONFIG_HOME; else process.env.GRAPHYARD_CONFIG_HOME = saved; });
+after(() => restoreEnv?.());
 
 const run: ChildRun = (command, args, options) => defaultChildRun(command, args, { ...options, env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}` } });
 /** One call through ssh as the install holding `key` (the owner's when absent). */

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { patchEnv } from './helpers/env.js';
 import { deriveNotMoving } from '../src/daemon/stall-alarm.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -16,9 +17,7 @@ import { isHerdrCommand } from '../src/master/herdr.js';
 test('integration:not-moving-quiet-while-drained', async t => {
   const root = await temporaryDirectory('not-moving-drain');
   const slots = join(root, 'slots');
-  const previous = process.env[slotsDirectoryVariable];
-  process.env[slotsDirectoryVariable] = slots;
-  t.after(() => { if (previous === undefined) delete process.env[slotsDirectoryVariable]; else process.env[slotsDirectoryVariable] = previous; });
+  patchEnv({ [slotsDirectoryVariable]: slots }, t);
   execFileSync('git', ['init', '-q', root]);
   const min = 60_000;
   let clock = Date.now();

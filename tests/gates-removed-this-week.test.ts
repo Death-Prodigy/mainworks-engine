@@ -13,6 +13,7 @@ import type { Principal, Work } from '../src/model.js';
 import TopBar from '../web/components/top-bar';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { api, apiOk } from './helpers/api.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3399: after a lesson-to-code item is delivered and its lesson removed, the dashboard header
 // shows gates removed this week beside reverts this week, each count linking to its items — read
@@ -20,17 +21,17 @@ import { api, apiOk } from './helpers/api.js';
 
 const operator: Principal = { id: 'operator', role: 'admin' };
 const token = `operator-${'t'.repeat(32)}`;
-let url: string, root: string;
+let url: string, root: string, restoreEnv: (() => void) | undefined;
 // The item the loop files carries an e2e proof, so the policy in force says how a head is served for
 // it; the policy is read once per process, and nothing reads it ahead of this line.
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
 useTestStore('gates-removed-this-week', { repository: 'owner/game', credentials: [{ ...operator, token }] }, async ctx => {
   root = await temporaryDirectory('gates-removed-root');
-  process.env.GRAPHYARD_REPOSITORY_ROOT = root;
+  restoreEnv = patchEnv({ GRAPHYARD_REPOSITORY_ROOT: root });
   ({ url } = ctx);
 });
-after(() => { delete process.env.GRAPHYARD_REPOSITORY_ROOT; });
+after(() => restoreEnv?.());
 
 const call = (path: string, body?: unknown) => apiOk(url, token, path, { body });
 const header = (status: unknown, work: Work[], opened: string[] = []) =>

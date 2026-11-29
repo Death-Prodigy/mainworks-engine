@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { registryCommand } from '../src/cli/master-registry.js';
 import { accountLaunch } from '../src/master/environments.js';
 import { emptyRegistry } from '../src/model/registry.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 /**
@@ -30,10 +31,7 @@ test('unit:registry-propose-pins-runtime-path — registry propose resolves a mi
   await script(join(install, 'opencode'), 'echo installed-opencode');
   await mkdir(join(directory, 'opencode-a', 'opencode'), { recursive: true });
   await writeFile(join(directory, 'opencode-a', 'opencode', 'auth.json'), JSON.stringify({ anthropic: { type: 'api', key: 'k' } }));
-  const saved = { PATH: process.env.PATH, XDG_DATA_HOME: process.env.XDG_DATA_HOME };
-  t.after(() => { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
-  process.env.PATH = `${shims}:${tools}:/usr/bin:/bin`;
-  process.env.XDG_DATA_HOME = join(home, '.local/share');
+  patchEnv({ PATH: `${shims}:${tools}:/usr/bin:/bin`, XDG_DATA_HOME: join(home, '.local/share') }, t);
   assert.throws(() => execFileSync('opencode', [], { stdio: 'pipe' }), 'the shim alone fails with no mise pin');
 
   const preview = await registryCommand({ hostId: 'agent-host-1' }, ['propose', '--directory', directory],

@@ -1,4 +1,5 @@
 import { after, test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -28,8 +29,7 @@ setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocki
 const operator: Principal = { id: 'operator', role: 'admin' };
 const token = `operator-${'t'.repeat(32)}`;
 const repository = 'owner/shop';
-let store: Store, engine: Engine, url: string, checkout: string;
-const previousRoot = process.env.GRAPHYARD_REPOSITORY_ROOT;
+let store: Store, engine: Engine, url: string, checkout: string, restoreEnv: (() => void) | undefined;
 
 useTestStore('tests-page-matrix', { repository, credentials: [{ ...operator, token }] }, async ctx => {
   ({ store, engine, url } = ctx);
@@ -39,11 +39,9 @@ useTestStore('tests-page-matrix', { repository, credentials: [{ ...operator, tok
   for (const id of ['case-a', 'case-b']) await writeFile(join(checkout, `e2e/cases/${id}.json`), '{}');
   (await gitRepo({ root: checkout, files: {}, message: 'main' })).git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   engine.gitRunner = gitRunnerFor(checkout);
-  process.env.GRAPHYARD_REPOSITORY_ROOT = checkout;
+  restoreEnv = patchEnv({ GRAPHYARD_REPOSITORY_ROOT: checkout });
 });
-after(() => {
-  if (previousRoot === undefined) delete process.env.GRAPHYARD_REPOSITORY_ROOT; else process.env.GRAPHYARD_REPOSITORY_ROOT = previousRoot;
-});
+after(() => restoreEnv?.());
 
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, '\'').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 const noop = () => {};

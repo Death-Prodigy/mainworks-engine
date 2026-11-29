@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { patchEnv } from './helpers/env.js';
 import { checkAgentEnvironment } from '../src/master/environments.js';
 import { opencodeAuthList } from '../src/master/runtimes.js';
 
@@ -20,9 +21,7 @@ await writeFile(join(bin, 'opencode'), `#!/bin/sh
 echo "$* XDG_DATA_HOME=$XDG_DATA_HOME" >> ${JSON.stringify(calls)}
 if [ -e "$XDG_DATA_HOME/opencode/taken" ]; then echo 'Z.AI Coding Plan  API key  stored'; else echo 'No authenticated integrations'; fi
 `, { mode: 0o755 });
-const path = process.env.PATH;
-process.env.PATH = `${bin}:${path}`;
-after(() => { process.env.PATH = path; });
+after(patchEnv({ PATH: `${bin}:${process.env.PATH}` }));
 
 async function home(name: string, taken: boolean) {
   const directory = join(scratch, name);

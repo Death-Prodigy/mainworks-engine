@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { withEnv } from './helpers/env.js';
+import { patchEnv, withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -72,9 +72,7 @@ test('e2e:setup-long-path-and-onboarding-push — a 1,500-character PATH applies
   await mkdir(install, { recursive: true });
   const path = pathOfLength(1500);
   assert.equal(path.length, 1500);
-  const saved = process.env.PATH;
-  process.env.PATH = path;
-  t.after(() => { process.env.PATH = saved; });
+  patchEnv({ PATH: path }, t);
   const applied = await fixtureLoginsOnly(() => registryCommand({ hostId: 'agent-host-1' }, ['propose', '--directory', agents, '--apply'], registryApi(), { home, executables: () => false, install: () => install })) as any;
   assert.equal(applied.applied, true, `the proposal applies on a host with a 1,500-character PATH: ${applied.next ?? ''}`);
   const runtime = applied.registry.runtimes.find((entry: any) => entry.name === 'claude');
@@ -91,9 +89,7 @@ test('e2e:setup-long-path-and-onboarding-push — a 9,000-character PATH is refu
   // The pinned launch value is the install directory plus the host PATH, so the host PATH is set
   // to what makes the stored value exactly 9,000 characters — the value the AC refuses.
   const path = pathOfLength(9000 - install.length - 1);
-  const saved = process.env.PATH;
-  process.env.PATH = path;
-  t.after(() => { process.env.PATH = saved; });
+  patchEnv({ PATH: path }, t);
   await assert.rejects(
     () => fixtureLoginsOnly(() => registryCommand({ hostId: 'agent-host-1' }, ['propose', '--directory', agents, '--apply'], registryApi(), { home, executables: () => false, install: () => install })),
     /PATH is 9000 characters.*limited to 8000/s,
@@ -120,10 +116,7 @@ test('e2e:setup-long-path-and-onboarding-push — the onboarding branch push lan
   const servedBefore = (await door.accesses()).length;
   // The operator's environment carries no key of their own: only the install's credential, on the
   // PATH the door's ssh wrapper rides, pushes the branch.
-  const savedPath = process.env.PATH, savedConfigHome = process.env.GRAPHYARD_CONFIG_HOME;
-  process.env.PATH = `${door.bin}:${process.env.PATH}`;
-  process.env.GRAPHYARD_CONFIG_HOME = configHome;
-  t.after(() => { process.env.PATH = savedPath; if (savedConfigHome === undefined) delete process.env.GRAPHYARD_CONFIG_HOME; else process.env.GRAPHYARD_CONFIG_HOME = savedConfigHome; });
+  patchEnv({ PATH: `${door.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: configHome }, t);
   const run = (program: string, args: string[], env?: Record<string, string>) => program === 'gh'
     ? 'main\n'
     : execFileSync(program, args, { cwd: checkout, encoding: 'utf8', env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });

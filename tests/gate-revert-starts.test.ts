@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -11,6 +11,7 @@ import { declarationSlot, heldSlots, slotsDirectoryVariable } from '../src/maste
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3802: on 2026-11-24 the gate's revert of GY-3627 held a host heavy-job slot for over 25 minutes
 // and never created its trial; nothing deployed. A gate revert now starts its trial within its
@@ -21,8 +22,6 @@ const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT
 const passing = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {}, e2e: [] } as unknown as MergeTrialRun;
 const culprit = { id: 'w2', key: 'GY-2', title: 'change', description: 'change', type: 'feature', priority: 2, criteria: [{ id: 'AC-1', text: 'works', proofs: ['unit:works'] }], mergeLedger: null } as unknown as Work;
 
-const previous = process.env[slotsDirectoryVariable];
-after(() => { if (previous === undefined) delete process.env[slotsDirectoryVariable]; else process.env[slotsDirectoryVariable] = previous; });
 const holders = (directory: string) => heldSlots(directory).filter(entry => entry.slot < declarationSlot).map(entry => entry.owner?.label);
 
 /**
@@ -30,11 +29,11 @@ const holders = (directory: string) => heldSlots(directory).filter(entry => entr
  * heavy-job budget of one, and the real gate ports over that checkout. Every revert trial takes the
  * slot through the loop's own `heavyTrial`; `trial(call)` is what it does once it has the slot.
  */
-async function world(label: string, trial: (call: number, onStep?: (step: string) => void) => Promise<MergeTrialRun>) {
+async function world(t: TestContext, label: string, trial: (call: number, onStep?: (step: string) => void) => Promise<MergeTrialRun>) {
   const base = await temporaryDirectory(label), slots = join(base, 'heavy-jobs');
   await mkdir(slots, { recursive: true });
   await writeFile(join(slots, 'limit'), '1\n');
-  process.env[slotsDirectoryVariable] = slots;
+  patchEnv({ [slotsDirectoryVariable]: slots }, t);
   const coordinator = join(base, 'coordinator');
   const { root: pusher, origin } = await gitRepo({ root: join(base, 'pusher'), origin: true, files: { 'graphyard.json': '{}' } });
   const verified = git(pusher, 'rev-parse', 'HEAD');
@@ -68,8 +67,8 @@ async function world(label: string, trial: (call: number, onStep?: (step: string
 /** A trial that took its slot and never gets past creating its checkout, deaf to every signal. */
 const neverStarts = () => new Promise<MergeTrialRun>(() => {});
 
-test('integration:gate-revert-starts — a gate revert whose trial cannot start gives its heavy-job slot back within its start bound and the gate step text says what it waited on', { timeout: 30_000 }, async () => {
-  const yard = await world('gate-revert-stuck', neverStarts);
+test('integration:gate-revert-starts — a gate revert whose trial cannot start gives its heavy-job slot back within its start bound and the gate step text says what it waited on', { timeout: 30_000 }, async t => {
+  const yard = await world(t, 'gate-revert-stuck', neverStarts);
   const began = Date.now();
   const outcome = await yard.gate();
   const tookMs = Date.now() - began;
@@ -82,8 +81,8 @@ test('integration:gate-revert-starts — a gate revert whose trial cannot start 
   assert.equal(git(yard.origin, 'rev-parse', 'main'), yard.tip, 'nothing was pushed');
 });
 
-test('e2e:gate-revert-starts — a gate revert of a seeded culprit whose first trial cannot start reaches reverted on the next gate run, with no loop restart', { timeout: 60_000 }, async () => {
-  const yard = await world('gate-revert-e2e', async (call, onStep) => {
+test('e2e:gate-revert-starts — a gate revert of a seeded culprit whose first trial cannot start reaches reverted on the next gate run, with no loop restart', { timeout: 60_000 }, async t => {
+  const yard = await world(t, 'gate-revert-e2e', async (call, onStep) => {
     if (call === 1) return neverStarts();
     onStep?.('install');
     return passing;

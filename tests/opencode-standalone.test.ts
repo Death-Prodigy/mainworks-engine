@@ -2,6 +2,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { checkAccountLive, pinRuntime, proposeFleet } from '../src/fleet.js';
 import { headlessArgv } from '../src/headless-argv.js';
@@ -19,19 +20,17 @@ for a in "$@"; do [ "$a" = --help ] && { echo '  --standalone    Run with a priv
 echo "$*" >> ${calls}
 echo OK
 `, { mode: 0o755 });
-const path = process.env.PATH;
-process.env.PATH = `${scratch}:${path}`;
-after(() => { process.env.PATH = path; });
+after(patchEnv({ PATH: `${scratch}:${process.env.PATH}` }));
 const opencode = proposedRuntimes.find(runtime => runtime.name === 'opencode')!;
 
-test('unit:opencode-launches-are-standalone — the interactive launch, the one-task launch, auth list, models and the live check each carry --standalone once', async () => {
+test('unit:opencode-launches-are-standalone — the interactive launch, the one-task launch, auth list, models and the live check each carry --standalone once', async t => {
   const standalone = (args: readonly string[]) => args.filter(arg => arg === '--standalone').length;
   const interactive = accountLaunch({ kind: 'opencode', approvals: 'auto', agentArgs: [], environment: {} }, null);
   assert.equal(standalone(interactive.args), 1, `interactive: ${interactive.args.join(' ')}`);
   const oneTask = await headlessArgv({ kind: 'opencode', args: interactive.args }, 'REQUEST', process.env);
   assert.equal(standalone(oneTask), 1, `one-task: ${oneTask.join(' ')}`);
   const home = await temporaryDirectory('home', scratch);
-  process.env[hostAccountsVariable] = await temporaryDirectory('host', scratch);
+  patchEnv({ [hostAccountsVariable]: await temporaryDirectory('host', scratch) }, t);
   await opencodeAuthList(home);
   await opencodeModels(home);
   const account = { name: 'opencode-b', runtime: 'opencode', model: 'glm-5.3', enabled: true, credential: { host: 'host', home }, quota: {} } as unknown as FleetAccount;

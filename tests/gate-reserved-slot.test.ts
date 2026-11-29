@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -16,6 +16,7 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { until } from './helpers/until.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3450: the gate on e27e5826 ran four times with zero check results: its checks queued for the
 // host's two heavy-job slots behind item merge trials and worker verifications, and a drain stopped
@@ -30,17 +31,15 @@ const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const passing = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {}, e2e: [] } as unknown as MergeTrialRun;
 
-const previous = process.env[slotsDirectoryVariable];
-after(() => { if (previous === undefined) delete process.env[slotsDirectoryVariable]; else process.env[slotsDirectoryVariable] = previous; });
 const holders = (directory: string) => heldSlots(directory).filter(entry => entry.slot < declarationSlot).map(entry => entry.owner?.label).sort();
 
 /** A main with a verified base and one merge past it, a host budget of two in the test's own directory, and a loop whose gate launches its checks detached. */
-async function world(label: string, verdict: () => Promise<MergeTrialRun> = async () => passing) {
+async function world(t: TestContext, label: string, verdict: () => Promise<MergeTrialRun> = async () => passing) {
   const base = await temporaryDirectory(label);
   const slots = join(base, 'heavy-jobs');
   await mkdir(slots, { recursive: true });
   await writeFile(join(slots, 'limit'), '2\n');
-  process.env[slotsDirectoryVariable] = slots;
+  patchEnv({ [slotsDirectoryVariable]: slots }, t);
   const coordinator = join(base, 'coordinator');
   const { root: pusher, origin } = await gitRepo({ root: join(base, 'pusher'), origin: true, files: { 'graphyard.json': '{}' } });
   const verified = git(pusher, 'rev-parse', 'HEAD');
@@ -78,11 +77,11 @@ function itemJob(key: string) {
   return { started: () => started, finish: () => { finish(); return done; } };
 }
 
-test('integration:gate-reserved-slot — with both ordinary slots held by item work, the gate check starts at once in the reserved slot under a drain; item work never takes the reserved slot; a gate whose checks have not started in 5 minutes raises the stall alarm naming the holders', { timeout: 120_000 }, async () => {
+test('integration:gate-reserved-slot — with both ordinary slots held by item work, the gate check starts at once in the reserved slot under a drain; item work never takes the reserved slot; a gate whose checks have not started in 5 minutes raises the stall alarm naming the holders', { timeout: 120_000 }, async t => {
   // Both ordinary slots held by a merge trial and a worker verification, and a drain set: the gate runs and verifies.
   {
     let during: (string | undefined)[] = [];
-    const yard = await world('reserved-gate', async () => { during = holders(yard.slots); return passing; });
+    const yard = await world(t, 'reserved-gate', async () => { during = holders(yard.slots); return passing; });
     const trial = await acquireVerificationSlot({ directory: yard.slots, label: 'test merge GY-1' });
     const verification = await acquireVerificationSlot({ directory: yard.slots, label: 'worker verification GY-2' });
     requestHeavyDrain(yard.slots, 'quiet window', 'graphyard-master');
@@ -110,7 +109,7 @@ test('integration:gate-reserved-slot — with both ordinary slots held by item w
 
   // Every slot held, the reserved one by another project's gate: after five minutes with no check started the alarm names the holders, and clears once a check starts.
   {
-    const yard = await world('reserved-gate-stall');
+    const yard = await world(t, 'reserved-gate-stall');
     const other = await acquireVerificationSlot({ directory: yard.slots, label: 'test merge batch-gate', project: 'other-project', firstSlot: gateSlot, slots: 1 });
     const trial = await acquireVerificationSlot({ directory: yard.slots, label: 'test merge GY-1' });
     const verification = await acquireVerificationSlot({ directory: yard.slots, label: 'worker verification GY-2' });
@@ -135,8 +134,8 @@ test('integration:gate-reserved-slot — with both ordinary slots held by item w
   }
 });
 
-test('e2e:gate-reserved-slot — while item trials fill the host budget and a drain is set, a loop cycle starts the batch gate, its check runs and it verifies', { timeout: 120_000 }, async () => {
-  const yard = await world('reserved-gate-e2e');
+test('e2e:gate-reserved-slot — while item trials fill the host budget and a drain is set, a loop cycle starts the batch gate, its check runs and it verifies', { timeout: 120_000 }, async t => {
+  const yard = await world(t, 'reserved-gate-e2e');
   const first = itemJob('GY-1'), second = itemJob('GY-2');
   await until(() => first.started() && second.started(), 'two item trials fill the host budget');
   requestHeavyDrain(yard.slots, 'quiet window for the gate', 'graphyard-master');

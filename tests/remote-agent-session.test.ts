@@ -10,6 +10,7 @@ import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { setHostSessions } from '../src/hosts.js';
 import { remoteSessionHost } from '../src/remote-session.js';
 import { clearRuns } from '../src/runner/registry.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 
@@ -33,8 +34,7 @@ echo "done on the host" > work.txt
 git add work.txt && git commit -qm "the item's work"
 node "$GRAPHYARD_CLI" complete GY-7 1 --head
 `;
-let hosts: ShardHostsFixture, hostsFile: string, worktree: string, root: string, account: string, cli: string, calls: string;
-const previous = { PATH: process.env.PATH, GRAPHYARD_TRIAL_IMAGE: process.env.GRAPHYARD_TRIAL_IMAGE };
+let hosts: ShardHostsFixture, hostsFile: string, worktree: string, root: string, account: string, cli: string, calls: string, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await shardHosts('remote-agent', ['agenthost'], { [image]: `sha256:${'a9e7'.repeat(16)}` });
@@ -57,10 +57,9 @@ import { execFileSync } from 'node:child_process';
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ argv: process.argv.slice(2), head: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() }) + '\\n');
 console.log('GY-7 epoch 1 submitted');
 `);
-  process.env.PATH = `${hosts.bin}:${worktree}/bin:${join(process.execPath, '..')}:${previous.PATH}`;
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${worktree}/bin:${join(process.execPath, '..')}:${process.env.PATH}`, GRAPHYARD_TRIAL_IMAGE: image });
 });
-after(() => { clearRuns(); Object.assign(process.env, previous); });
+after(() => { clearRuns(); restoreEnv?.(); });
 
 /** The worker run's command, as the headless exec runs it: its output once it exits 0, else a throw. */
 const exec = (command: string, args: string[], options: { cwd: string; env: Record<string, string> }) => new Promise<string>((resolve, reject) => {

@@ -1,4 +1,5 @@
 import { after, before, test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
@@ -19,8 +20,7 @@ import { shardHosts, shardRepository, type ShardHostsFixture } from './helpers/s
 const image = 'mainworks-trial:verification-remote';
 const plain = Array.from({ length: 10 }, (_, index) => `tests/plain-${index}.test.ts`);
 const docker = Array.from({ length: 2 }, (_, index) => `tests/uses-docker-${index}.test.ts`);
-let hosts: ShardHostsFixture, slots: string, answers: string, go: string, files: string[] = [];
-const previous = { image: process.env.GRAPHYARD_TRIAL_IMAGE, slots: process.env[slotsDirectoryVariable] };
+let hosts: ShardHostsFixture, slots: string, answers: string, go: string, files: string[] = [], restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await shardHosts('verification-remote', ['host-a', 'host-b'], { [image]: `sha256:${'3526'.repeat(16)}` });
@@ -28,12 +28,9 @@ before(async () => {
   mkdirSync(slots, { recursive: true });
   // The host asked every install to back off: one heavy job at a time, and worker verifications take a slot too.
   setStrictCap(slots, { value: 1, until: new Date(Date.now() + 3600_000).toISOString() }, 'graphyard-master-app');
-  process.env[slotsDirectoryVariable] = slots;
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
+  restoreEnv = patchEnv({ [slotsDirectoryVariable]: slots, GRAPHYARD_TRIAL_IMAGE: image });
 });
-after(() => {
-  for (const [name, value] of [['GRAPHYARD_TRIAL_IMAGE', previous.image], [slotsDirectoryVariable, previous.slots]] as const) if (value === undefined) delete process.env[name]; else process.env[name] = value;
-});
+after(() => restoreEnv?.());
 
 /** Each file records where it ran (`here`, or the host whose run directory it ran in) and whether a heavy-job slot was held then; a host's file waits for `go` once it exists. */
 const runner = () => `import { readFileSync, appendFileSync, existsSync, readdirSync } from 'node:fs';

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -109,13 +110,12 @@ test('e2e:trial-container-apparmor — doctor prints a FAIL line naming AppArmor
   assert.match(notLoaded!, new RegExp(`^FAIL trial-apparmor: AppArmor .*${trialAppArmorProfile} profile could not be loaded.*\\(fix: rerun mainworks up, which writes the ${trialAppArmorProfile} AppArmor profile .*apparmor_parser -r -W`));
   await writeFile(apparmor.loaded, '');
   for (const denied of [slave, uidMap]) {
-    process.env.STUB_SANDBOX_ERROR = denied;
-    try {
+    await withEnv({ STUB_SANDBOX_ERROR: denied }, async () => {
       const [line] = await doctorLines(apparmor.root);
       assert.ok(line!.startsWith('FAIL trial-apparmor: AppArmor denies a nested sandbox'), line);
       assert.ok(line!.includes(denied), line);
       assert.match(line!, /\(fix: rerun mainworks up/);
-    } finally { delete process.env.STUB_SANDBOX_ERROR; }
+    });
   }
   assert.deepEqual(await doctorLines(apparmor.root), [`PASS trial-apparmor: merge-trial containers start nested sandboxes under the ${trialAppArmorProfile} AppArmor profile`]);
   const plain = await host(false);

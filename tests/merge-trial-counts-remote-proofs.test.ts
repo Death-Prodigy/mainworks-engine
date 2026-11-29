@@ -7,6 +7,7 @@ import { runMergeTrial } from '../src/merge-writer/executor.js';
 import { readShardHosts } from '../src/merge-writer/remote-shards.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { killTrees, shardHosts, shardRepository, sshdHost } from './helpers/shard-hosts.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3577: the merge trial counts each proof's cases from its shards' TAP. A shard sent to a compute
 // host ran without the TAP reporter and its output was never read, so a proof whose file ran there
@@ -16,8 +17,7 @@ import { killTrees, shardHosts, shardRepository, sshdHost } from './helpers/shar
 const image = 'mainworks-trial:remote-proofs';
 const files = Array.from({ length: 6 }, (_, index) => `tests/proof-${index}.test.ts`);
 const proofs = files.map((_, index) => `unit:remote-proof-${index}`);
-let target: string, kill = () => {}, repository: { root: string; sha: string }, bin: string;
-const previous = process.env.GRAPHYARD_TRIAL_IMAGE;
+let target: string, kill = () => {}, repository: { root: string; sha: string }, bin: string, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   const hosts = await shardHosts('remote-proofs', ['loopback'], { [image]: `sha256:${'3577'.repeat(16)}` });
@@ -41,9 +41,9 @@ for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(
     'scripts/tests.mjs': runner,
     ...Object.fromEntries(files.map((file, index) => [file, `test('${proofs[index]} — passes', () => {})\n`])),
   });
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
+  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image });
 });
-after(() => { kill(); if (previous === undefined) delete process.env.GRAPHYARD_TRIAL_IMAGE; else process.env.GRAPHYARD_TRIAL_IMAGE = previous; });
+after(() => { kill(); restoreEnv?.(); });
 
 const run: ChildRun = async (command, args, options) => {
   if (command === 'npm') return '';

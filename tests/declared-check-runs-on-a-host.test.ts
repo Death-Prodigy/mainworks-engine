@@ -1,5 +1,5 @@
 import { after, before, test } from 'node:test';
-import { withEnv } from './helpers/env.js';
+import { patchEnv, withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { createElement } from 'react';
@@ -30,7 +30,7 @@ import { freePort } from './helpers/http-server.js';
 const proof = 'integration:declared-check-runs-on-a-host';
 const image = 'mainworks-trial:declared-check', target = 'gy-compute@box';
 let hosts: ShardHostsFixture, repository: { root: string; sha: string }, port: number, ran: string, fails: string;
-const previous = process.env.GRAPHYARD_TRIAL_IMAGE;
+after(patchEnv({ GRAPHYARD_TRIAL_IMAGE: image }));
 const accepts = () => new Promise<boolean>(resolve => { const socket = connect({ host: '127.0.0.1', port }); socket.once('connect', () => { socket.destroy(); resolve(true); }).once('error', () => resolve(false)); });
 
 before(async () => {
@@ -52,9 +52,7 @@ connect({ host, port }).once('connect', () => {
 }).once('error', error => { console.error('no postgres: ' + error.message); process.exit(1); });
 `,
   });
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
 });
-after(() => { if (previous === undefined) delete process.env.GRAPHYARD_TRIAL_IMAGE; else process.env.GRAPHYARD_TRIAL_IMAGE = previous; });
 
 /** One merge trial with the fake host added. Every `node` child this machine would run is recorded instead, as is every local services start. */
 async function trial() {

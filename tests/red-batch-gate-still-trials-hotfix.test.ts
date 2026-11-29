@@ -1,4 +1,4 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -17,6 +17,7 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import type { Observation, Work } from '../src/model/work.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -32,15 +33,8 @@ const iso = (at: number) => new Date(at).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
 
-const previousSlots = process.env[slotsDirectoryVariable];
-after(() => {
-  if (previousSlots === undefined) delete process.env[slotsDirectoryVariable];
-  else process.env[slotsDirectoryVariable] = previousSlots;
-});
-
 async function fixture(label: string) {
   const base = await temporaryDirectory(label);
-  process.env[slotsDirectoryVariable] = join(base, 'heavy-jobs');
   const pusher = join(base, 'pusher'), coordinator = join(base, 'coordinator');
   const { origin, head: verified } = await gitRepo({ root: pusher, label: 'pusher', files: { 'graphyard.json': '{}' }, origin: true });
   let commitN = 0;
@@ -83,8 +77,9 @@ function makeItem(id: string, key: string, title: string, baseTip: string, creat
   });
 }
 
-test('integration:red-batch-gate-still-trials-hotfix — when the batch gate on main fails naming no failing test, the red gate does not retry every cycle, a Hotfix and a batch-gate-repaired item trial and merge, and ordinary items still wait for the gate', { timeout: 60_000 }, async () => {
+test('integration:red-batch-gate-still-trials-hotfix — when the batch gate on main fails naming no failing test, the red gate does not retry every cycle, a Hotfix and a batch-gate-repaired item trial and merge, and ordinary items still wait for the gate', { timeout: 60_000 }, async t => {
   const world = await fixture('red-batch-gate-hotfix');
+  patchEnv({ [slotsDirectoryVariable]: join(world.base, 'heavy-jobs') }, t);
   const config = masterConfigSchema.parse({
     version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
     repository, baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project',

@@ -12,6 +12,7 @@ import { runTrial } from '../src/merge-writer/trial.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { commitFile, dockerCalls, dockerCount, dockerCreates, shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 import { freePort } from './helpers/http-server.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3825 AC-1 & AC-2: a declared preMerge check whose Compose file names an image built locally on
 // the coordinator (never pushed) runs on a compute host: the image is sent once by image id before
@@ -25,7 +26,7 @@ const missingImage = 'local-private-oracle:missing-everywhere';
 const target = 'gy-compute@box';
 
 let hosts: ShardHostsFixture, repository: { root: string; sha: string }, port: number, ran: string;
-const previous = process.env.GRAPHYARD_TRIAL_IMAGE;
+after(patchEnv({ GRAPHYARD_TRIAL_IMAGE: trialImage }));
 const accepts = () => new Promise<boolean>(resolve => { const socket = connect({ host: '127.0.0.1', port }); socket.once('connect', () => { socket.destroy(); resolve(true); }).once('error', () => resolve(false)); });
 
 before(async () => {
@@ -66,12 +67,6 @@ connect({ host, port }).once('connect', () => {
 }).once('error', error => { console.error('no oracle: ' + error.message); process.exit(1); });
 `,
   });
-  process.env.GRAPHYARD_TRIAL_IMAGE = trialImage;
-});
-
-after(() => {
-  if (previous === undefined) delete process.env.GRAPHYARD_TRIAL_IMAGE;
-  else process.env.GRAPHYARD_TRIAL_IMAGE = previous;
 });
 
 async function trial(sha = repository.sha) {

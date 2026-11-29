@@ -1,4 +1,5 @@
 import { after, before, test } from 'node:test';
+import { patchEnv, withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -15,21 +16,17 @@ import { encodeLoopHosts, loopHosts } from '../src/model/loop-presence.js';
 const proof = 'integration:two-installs-share-a-host';
 const keyB = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIInstallB install-b';
 const digestB = 'b'.repeat(64);
-let hosts: Awaited<ReturnType<typeof fakeHosts>>;
-const saved = { PATH: process.env.PATH, FAKE_SSH_KEY: process.env.FAKE_SSH_KEY };
+let hosts: Awaited<ReturnType<typeof fakeHosts>>, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await fakeHosts('two-installs-share-a-host', [{ name: 'box' }]);
   await hosts.prepare('box', { publicKey: keyB, shim: { script: hostShimScript.replace(hostShimDigest, digestB), digest: digestB } });
-  process.env.PATH = `${hosts.bin}:${saved.PATH}`;
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}` });
 });
-after(() => { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+after(() => restoreEnv?.());
 
 /** Act as one install: its own key reaches the host, its own hosts file records it. */
-const as = async <T>(key: string | undefined, act: () => Promise<T>) => {
-  if (key) process.env.FAKE_SSH_KEY = key; else delete process.env.FAKE_SSH_KEY;
-  try { return await act(); } finally { delete process.env.FAKE_SSH_KEY; }
-};
+const as = <T>(key: string | undefined, act: () => Promise<T>) => withEnv({ FAKE_SSH_KEY: key }, act);
 
 test(`${proof} — each install's probe answers through its own helper, both host add checks pass, and removing B's key leaves A working`, async () => {
   const a = await as(undefined, () => probeHost('gy-compute@box'));

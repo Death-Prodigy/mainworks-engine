@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -16,6 +16,7 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { until } from './helpers/until.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3509: after GY-3507 bounded a gate run at 90 minutes, a new batch run's trial still received
 // hours: the gate handed its runner the time left plus two more bounds, and a host with busy trial
@@ -28,16 +29,13 @@ const passing = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, dur
 const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
   repository, baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 
-const previous = process.env[slotsDirectoryVariable];
-after(() => { if (previous === undefined) delete process.env[slotsDirectoryVariable]; else process.env[slotsDirectoryVariable] = previous; });
-
 /** A main with one merge past its verified commit, a gate record whose history says hundreds of minutes, and a loop with two merge trials in flight beside the gate. */
-async function world(label: string) {
+async function world(label: string, t: TestContext) {
   const base = await temporaryDirectory(label);
   const slots = join(base, 'heavy-jobs'), trialSlots = join(base, 'trial-slots');
   await mkdir(slots, { recursive: true }); await mkdir(trialSlots, { recursive: true });
   await writeFile(join(slots, 'limit'), '4\n');
-  process.env[slotsDirectoryVariable] = slots;
+  patchEnv({ [slotsDirectoryVariable]: slots }, t);
   const coordinator = join(base, 'coordinator');
   const { root: pusher, origin } = await gitRepo({ root: join(base, 'pusher'), origin: true, files: { 'graphyard.json': '{}' } });
   const verified = git(pusher, 'rev-parse', 'HEAD');
@@ -67,8 +65,8 @@ async function world(label: string) {
   return { coordinator, tip, reads, loop, record };
 }
 
-test('integration:batch-runner-hard-ceiling — a batch over hours of recorded history, beside two busy trial slots, hands its runner at most 90 minutes: the bounded deadline is never multiplied', { timeout: 60_000 }, async () => {
-  const yard = await world('runner-ceiling-integration');
+test('integration:batch-runner-hard-ceiling — a batch over hours of recorded history, beside two busy trial slots, hands its runner at most 90 minutes: the bounded deadline is never multiplied', { timeout: 60_000 }, async t => {
+  const yard = await world('runner-ceiling-integration', t);
   assert.equal(gateBoundMs(yard.record()), gateCeilingMs, 'the inflated history meets the 90-minute ceiling');
   const limits: number[] = [];
   // The runner boundary the loop uses for an in-process trial: the merge writer's own trial, its runMergeTrial substituted.
@@ -82,8 +80,8 @@ test('integration:batch-runner-hard-ceiling — a batch over hours of recorded h
   assert.equal(limits[0], gateCeilingMs, 'the runner gets the gate\'s own remaining time, not three bounds times the share');
 });
 
-test('e2e:batch-runner-hard-ceiling — a new batch run through the loop\'s gate step and the detached runner launch writes a spec and outer deadline of at most 90 minutes, keeps every check, and settles on its verdict', { timeout: 60_000 }, async () => {
-  const yard = await world('runner-ceiling-e2e');
+test('e2e:batch-runner-hard-ceiling — a new batch run through the loop\'s gate step and the detached runner launch writes a spec and outer deadline of at most 90 minutes, keeps every check, and settles on its verdict', { timeout: 60_000 }, async t => {
+  const yard = await world('runner-ceiling-e2e', t);
   const directories: string[] = [];
   yard.reads.ensureTrialImage = async () => {};
   // The production launch, its spawn standing in for the detached node child (this process, alive).

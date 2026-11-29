@@ -1,4 +1,4 @@
-import { after, test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -12,6 +12,7 @@ import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3531: a gate that cannot verify blocked every merge, and every fix to the gate is itself a
 // merge. The gate's run is not a merge trial: trialCap counts the merge writer's own trials only.
@@ -21,11 +22,8 @@ const iso = (at: number) => new Date(at).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const tip = sha('main-tip');
 // The host's heavy-job budget is this test's own, so the host's real load never holds a trial here.
-const previous = process.env[slotsDirectoryVariable];
-after(() => { if (previous === undefined) delete process.env[slotsDirectoryVariable]; else process.env[slotsDirectoryVariable] = previous; });
-
-async function world(options: { mergeDelayMs?: number } = {}) {
-  process.env[slotsDirectoryVariable] = await temporaryDirectory('gate-not-a-merge-trial-slots');
+async function world(t: TestContext, options: { mergeDelayMs?: number } = {}) {
+  patchEnv({ [slotsDirectoryVariable]: await temporaryDirectory('gate-not-a-merge-trial-slots') }, t);
   const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
     repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [],
     run: { mergeWriter: { deployKeyFile: '/keys/deploy' }, trialCap: { value: 1, until: iso(start + 3_600_000) } } });
@@ -66,8 +64,8 @@ async function world(options: { mergeDelayMs?: number } = {}) {
   return { state, started, cycle, reads };
 }
 
-test('integration:gate-not-a-merge-trial — with trialCap 1 a running batch gate and one queued merge trial run at once; two queued merge trials still respect the cap of 1', async () => {
-  const { state, started, cycle } = await world();
+test('integration:gate-not-a-merge-trial — with trialCap 1 a running batch gate and one queued merge trial run at once; two queued merge trials still respect the cap of 1', async t => {
+  const { state, started, cycle } = await world(t);
   await cycle(start);
   assert.equal(started.length, 1, 'the merge trial starts beside the running gate without waiting for it');
   await cycle(start + 60_000);
@@ -75,8 +73,8 @@ test('integration:gate-not-a-merge-trial — with trialCap 1 a running batch gat
   assert.equal(state.mergeWriter.inFlights?.length ?? (state.mergeWriter.inFlight ? 1 : 0), 1);
 });
 
-test('e2e:gate-not-a-merge-trial — with a gate in flight and a merge queued, master status shows the merge in flight beside the gate', async () => {
-  const { state, cycle } = await world();
+test('e2e:gate-not-a-merge-trial — with a gate in flight and a merge queued, master status shows the merge in flight beside the gate', async t => {
+  const { state, cycle } = await world(t);
   await cycle(start);
   assert.ok(batchGateFlights.get(state)?.gate, 'the gate is still in flight');
   const summary = mergeWriterSummary(state.mergeWriter, start);
@@ -85,8 +83,8 @@ test('e2e:gate-not-a-merge-trial — with a gate in flight and a merge queued, m
   assert.equal(summary.inFlights?.length ?? 1, 1, 'one merge in flight under trialCap 1');
 });
 
-test('unit:gate-not-a-merge-trial-pinned — cycle waits for the started flight to reach trial even when pre-trial steps outlast 50 ms, and isolates host memory', async () => {
-  const { started, cycle, reads } = await world({ mergeDelayMs: 120 });
+test('unit:gate-not-a-merge-trial-pinned — cycle waits for the started flight to reach trial even when pre-trial steps outlast 50 ms, and isolates host memory', async t => {
+  const { started, cycle, reads } = await world(t, { mergeDelayMs: 120 });
   assert.ok(reads.memory, 'world injects memory so real host RAM never lowers hostCap');
   await cycle(start);
   assert.equal(started.length, 1, 'cycle waits until the in-flight merge reaches trial instead of sleeping 50 ms');

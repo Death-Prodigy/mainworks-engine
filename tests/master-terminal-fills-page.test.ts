@@ -8,6 +8,7 @@ import { delimiter, join, resolve } from 'node:path';
 import { terminalStream } from '../src/master/terminal-session.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
+import { patchEnv } from './helpers/env.js';
 
 /** A screen that fills its container: the pane's last column is at the right edge, its rows fill the height. */
 const filled: FillSample = { right: 0.2, bottom: 0.3, drawnRows: 24, rows: 24, documentScrolls: false };
@@ -35,22 +36,11 @@ across a reconnect's asynchronous buffer rewrite instead of measuring one instan
   await assert.rejects(fillsThePage(scrolling.page, 150, 60, 1), /does not fill its container/);
 });
 
-const setEnv = (overrides: Record<string, string>) => {
-  const previous = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]));
-  Object.assign(process.env, overrides);
-  return () => {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  };
-};
-
 test(`unit:test-browser-tests-master-terminal-fills-page-spec-ts-pinned — a read-only viewer whose control request meets a stream
 that is just leaving asks once more and sizes the pane to its page, instead of watching it at the pane's old layout for good`, async () => {
   const site = await temporaryDirectory('gy-3372');
   const stub = 'fixtures/herdr-terminal-stub';
-  const restoreEnv = setEnv({ PATH: `${resolve(stub)}${delimiter}${process.env.PATH}`, HERDR_STUB_LOG: join(site, 'herdr.log'), HERDR_STUB_STATE: join(site, 'state.json'), GRAPHYARD_HERDR_CONFIG_HOME: '', HERDR_SOCKET_PATH: '' });
+  const restoreEnv = patchEnv({ PATH: `${resolve(stub)}${delimiter}${process.env.PATH}`, HERDR_STUB_LOG: join(site, 'herdr.log'), HERDR_STUB_STATE: join(site, 'state.json'), GRAPHYARD_HERDR_CONFIG_HOME: '', HERDR_SOCKET_PATH: '' });
   // The pane Herdr laid out at 70 columns, and a previous stream (a reconnect's own, or a closed page's)
   // still holding its control for the moment detach takes to end it.
   await writeFile(join(site, 'state.json'), JSON.stringify({ pane: { cols: 70, rows: 20 } }));
@@ -73,7 +63,7 @@ that is just leaving asks once more and sizes the pane to its page, instead of w
 test('unit:master-terminal-fills-page-pinned — stream.end() waits for the detached herdr child to finish closing before teardown removes its directory', async () => {
   const site = await temporaryDirectory('gy-3736');
   const stub = 'fixtures/herdr-terminal-stub';
-  const restoreEnv = setEnv({
+  const restoreEnv = patchEnv({
     PATH: `${resolve(stub)}${delimiter}${process.env.PATH}`,
     HERDR_STUB_LOG: join(site, 'herdr.log'),
     HERDR_STUB_STATE: join(site, 'state.json'),

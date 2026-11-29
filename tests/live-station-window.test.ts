@@ -15,6 +15,7 @@ import type { Principal } from '../src/model.js';
 import { deployPorts } from './helpers/deploy-ports.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { apiOk } from './helpers/api.js';
+import { patchEnv } from './helpers/env.js';
 // The repositories these tests seed carry an e2e proof, so the policy in force says how a head is served
 // for them; it is read once per process, and nothing reads it ahead of this line.
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
@@ -25,8 +26,7 @@ const admin: Principal = { id: 'operator', role: 'admin' };
 const adminToken = `operator-${'t'.repeat(32)}`;
 const coordinatorToken = `coordinator-${'c'.repeat(32)}`;
 const repository = 'owner/game';
-let store: Store, url: string, repoRoot: string;
-const previousRoot = process.env.GRAPHYARD_REPOSITORY_ROOT;
+let store: Store, url: string, repoRoot: string, restoreEnv: (() => void) | undefined;
 
 const commitFile = async (cwd: string, name: string, content: string) => {
   await writeFile(join(cwd, name), content);
@@ -38,14 +38,11 @@ const commitFile = async (cwd: string, name: string, content: string) => {
 useTestStore('live-station-window', { repository, credentials: [{ ...admin, token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }] }, async ctx => {
   ({ root: repoRoot } = await gitRepo({ label: 'live-station-window-repo' }));
   await commitFile(repoRoot, 'base.txt', 'base\n');
-  process.env.GRAPHYARD_REPOSITORY_ROOT = repoRoot;
+  restoreEnv = patchEnv({ GRAPHYARD_REPOSITORY_ROOT: repoRoot });
   ({ store, url } = ctx);
 });
 
-after(() => {
-  if (previousRoot === undefined) delete process.env.GRAPHYARD_REPOSITORY_ROOT;
-  else process.env.GRAPHYARD_REPOSITORY_ROOT = previousRoot;
-});
+after(() => restoreEnv?.());
 
 const call = (token: string, path: string, body?: unknown) => apiOk(url, token, path, { body, signal: AbortSignal.timeout(30_000) });
 const masterApi = (path: string) => call(coordinatorToken, path);

@@ -8,6 +8,7 @@ import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { apiOk } from './helpers/api.js';
+import { patchEnv } from './helpers/env.js';
 import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
@@ -34,15 +35,14 @@ const credentials = [operator, coordinator, workerA].map(principal => ({ ...prin
 const token = (id: string) => credentials.find(credential => credential.id === id)!.token;
 
 let engine: Engine, url: string, root: string, checkout: string, config: MasterConfig;
-let previousHostAccountsVar: string | undefined;
+let restoreEnv: (() => void) | undefined;
 
 const call = (bearer: string, method: 'GET' | 'POST', path: string, body?: unknown) => apiOk(url, bearer, path, { method, body });
 const eventsFor = (id: string) => call(token(operator.id), 'GET', `events?work=${id}&view=rows&order=asc`) as Promise<Array<{ kind: string; actor: string; payload: any }>>;
 
 useTestStore('caretaker-dispatch', { leaseSeconds: 300, repository, credentials }, async ctx => {
-  previousHostAccountsVar = process.env[hostAccountsVariable];
   root = await realpath(await temporaryDirectory('caretaker-dispatch'));
-  process.env[hostAccountsVariable] = join(root, 'host-accounts');
+  restoreEnv = patchEnv({ [hostAccountsVariable]: join(root, 'host-accounts') });
   ({ root: checkout } = await gitRepo({ root: join(root, 'checkout'), files: { 'README.md': '# Fixture\n' }, origin: true }));
   ({ engine, url } = ctx);
   engine.gitRunner = gitRunnerFor(checkout);
@@ -84,10 +84,7 @@ useTestStore('caretaker-dispatch', { leaseSeconds: 300, repository, credentials 
   });
 });
 
-after(() => {
-  if (previousHostAccountsVar === undefined) delete process.env[hostAccountsVariable];
-  else process.env[hostAccountsVariable] = previousHostAccountsVar;
-});
+after(() => restoreEnv?.());
 
 test('integration:caretaker-dispatch-starts-or-refuses — caretaker dispatch prints and records refusals on the item, and starts an attempt when dispatchable', async () => {
   const item = await call(token(operator.id), 'POST', 'work', {

@@ -9,6 +9,7 @@ import { gitRepo } from './helpers/git-repo.js';
 import { sessionSlotsGrant } from '../src/master/harness.js';
 import { gateSlot, heavyCommand, heavyJobLimit, heldSlots, hostHeavyJobsDirectory, requestHeavyDrain, resumeHeavyDrain, slotsDirectoryVariable, verificationBin, verificationEnvironment, waitStep, withHeavyJob } from '../src/master/verification-slots.js';
 import { until } from './helpers/until.js';
+import { withEnv } from './helpers/env.js';
 
 // GY-3290: every Mainworks project of one user on one host shares one heavy-job budget. On
 // 13 November 2026 a 24-core host shared by several projects sat at load 50–86 and local
@@ -123,10 +124,9 @@ test('e2e:host-heavy-budget — nested heavy work under a limit of one runs on i
   assert.equal(await job.closed, 0, job.stderr());
   assert.doesNotMatch(job.stderr(), /waits for a host heavy-job slot/);
   // In one process too: a preview build inside a trial, a trial inside a gate.
-  process.env[slotsDirectoryVariable] = fixture.directory;
-  try {
+  await withEnv({ [slotsDirectoryVariable]: fixture.directory }, async () => {
     assert.equal(await withHeavyJob('outer', () => withHeavyJob('inner', async () => heldSlots(fixture.directory).length)), 1, 'the inner job holds no second slot');
-  } finally { delete process.env[slotsDirectoryVariable]; }
+  });
   // This repository's own runner takes the slot itself, so the wrapper leaves its scripts alone; another project's scripts are wrapped.
   assert.equal(heavyCommand('npm', ['test'], join(import.meta.dirname, '..')), false);
   assert.equal(heavyCommand('npm', ['test'], app.root), true);
@@ -146,9 +146,7 @@ test('e2e:host-heavy-budget — a lowered limit keeps running jobs and admits no
 
   // The host lowers its limit to two: the three running jobs are untouched, and a new one waits, saying why and behind whom.
   limit(2);
-  process.env[slotsDirectoryVariable] = fixture.directory;
-  process.env.GRAPHYARD_HEAVY_JOB_PROJECT = 'acme/app';
-  try {
+  await withEnv({ [slotsDirectoryVariable]: fixture.directory, GRAPHYARD_HEAVY_JOB_PROJECT: 'acme/app' }, async () => {
     const lines: string[] = [];
     let ran = false;
     const queued = withHeavyJob('merge trial GY-9', async () => { ran = true; return holders(); }, { onWait: line => lines.push(line) });
@@ -189,11 +187,10 @@ test('e2e:host-heavy-budget — a lowered limit keeps running jobs and admits no
     await three.closed;
     assert.deepEqual(await withHeavyJob('next job', async () => holders()), ['next job'], 'the cancelled job\'s slot is taken by the next');
     assert.deepEqual(holders(), []);
-  } finally { delete process.env[slotsDirectoryVariable]; delete process.env.GRAPHYARD_HEAVY_JOB_PROJECT; }
+  });
 
   // The lock directory is the only path the budget adds to a session's writable roots.
-  process.env[slotsDirectoryVariable] = fixture.directory;
-  try { assert.deepEqual(sessionSlotsGrant(), [fixture.directory]); } finally { delete process.env[slotsDirectoryVariable]; }
+  withEnv({ [slotsDirectoryVariable]: fixture.directory }, () => { assert.deepEqual(sessionSlotsGrant(), [fixture.directory]); });
   assert.ok(existsSync(fixture.directory));
 });
 

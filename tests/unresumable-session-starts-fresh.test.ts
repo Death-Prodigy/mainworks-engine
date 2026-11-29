@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import { startHeadlessWorker } from '../src/headless-session.js';
 import { clearRuns } from '../src/runner/registry.js';
 import { supervise } from '../src/session-watch.js';
@@ -13,8 +14,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 // Any other resume failure still ends the attempt.
 
 const proof = 'integration:unresumable-session-starts-fresh';
-const path = process.env.PATH;
-after(() => { clearRuns(); process.env.PATH = path; });
+after(() => { clearRuns(); });
 
 /** A stand-in codex: its resume prints ERROR and exits 1; a fresh run records its prompt and exits 0. */
 const standIn = (error: string) => `#!${process.execPath}
@@ -25,7 +25,7 @@ require('fs').writeFileSync(process.env.FRESH_PROMPT_FILE, args.at(-1));
 console.log(JSON.stringify({ type: 'thread.started', thread_id: 'fresh-thread' }));
 `;
 
-async function run(label: string, error: string) {
+async function run(label: string, error: string, t: TestContext) {
   const base = await temporaryDirectory(label);
   await mkdir(join(base, 'bin'));
   await mkdir(join(base, 'worktree'));
@@ -33,8 +33,7 @@ async function run(label: string, error: string) {
   await writeFile(join(base, 'bin', 'codex'), standIn(error), { mode: 0o755 });
   const promptFile = join(base, 'fresh-prompt');
   // `mainworks watch` runs in the run's environment; the supervisor hands its own to the runtime.
-  process.env.FRESH_PROMPT_FILE = promptFile;
-  process.env.PATH = `${join(base, 'bin')}:${path}`;
+  patchEnv({ FRESH_PROMPT_FILE: promptFile, PATH: `${join(base, 'bin')}:${process.env.PATH}` }, t);
   const surrendered: string[] = [];
   let log = '';
   // The exec runs the supervisor `mainworks watch` runs, against a lease that always renews.
@@ -52,16 +51,16 @@ async function run(label: string, error: string) {
   return { id, lines, prompt: await readFile(promptFile, 'utf8').catch(() => null), surrendered };
 }
 
-test(`${proof} — a codex resume that finds no rollout starts the same attempt fresh with the usual prompt, and the run log says so`, { timeout: 60_000 }, async () => {
-  const result = await run('unresumable-fresh', 'Error: thread/resume: thread/resume failed: no rollout found for thread id thread-on-another-machine (code -32600)');
+test(`${proof} — a codex resume that finds no rollout starts the same attempt fresh with the usual prompt, and the run log says so`, { timeout: 60_000 }, async t => {
+  const result = await run('unresumable-fresh', 'Error: thread/resume: thread/resume failed: no rollout found for thread id thread-on-another-machine (code -32600)', t);
   assert.ok(result.lines.some(line => /no rollout found/.test(line)), 'the resume was tried');
   assert.ok(result.lines.some(line => /could not be resumed; starting a fresh session/.test(line)), `the run log says the session started fresh: ${result.lines.join('\n')}`);
   assert.match(result.prompt ?? '', /Implement GY-1 from the start\./, 'the fresh session got the usual prompt');
   assert.ok(result.lines.some(line => /fresh-thread/.test(line)), 'the fresh session ran under the same supervisor');
 });
 
-test(`${proof} — any other resume failure ends the attempt as before`, { timeout: 60_000 }, async () => {
-  const result = await run('unresumable-other', 'Error: the model is overloaded');
+test(`${proof} — any other resume failure ends the attempt as before`, { timeout: 60_000 }, async t => {
+  const result = await run('unresumable-other', 'Error: the model is overloaded', t);
   assert.equal(result.prompt, null, 'no fresh session started');
   assert.ok(!result.lines.some(line => /starting a fresh session/.test(line)));
   assert.ok(result.surrendered.some(cause => /code 1/.test(cause)), 'the lease was released naming the exit');

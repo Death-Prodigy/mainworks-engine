@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { selectFleetSession, type FleetClient, type FleetSelection } from '../src/fleet.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
@@ -37,9 +38,8 @@ echo '{"type":"step_start","sessionID":"ses_1"}'
 echo '{"type":"error","sessionID":"ses_1","error":{"type":"provider.model","message":"Model not found: zai-coding-plan/glm-9"}}'
 exit 1
 `, { mode: 0o755 });
-const path = process.env.PATH;
-process.env.PATH = `${bin}:${path}`;
-after(() => { process.env.PATH = path; clearRuns(); });
+const restorePath = patchEnv({ PATH: `${bin}:${process.env.PATH}` });
+after(() => { restorePath(); clearRuns(); });
 
 /** The control plane's registry in memory, through the same pure functions the server runs. */
 function memoryRegistry(host: string) {

@@ -1,4 +1,5 @@
 import { after, before, test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -27,8 +28,7 @@ import { dockerCreates, dockerEveryCall, killTrees, shardHosts, shardRepository,
 const proof = 'e2e:two-host-trial';
 const image = 'mainworks-trial:two-host';
 const files = Array.from({ length: 8 }, (_, index) => `tests/math-${index}.test.ts`);
-let hosts: ShardHostsFixture, second: { target: string; kill(): void; start(): Promise<void> }, target: string, repository: { root: string; sha: string }, answers: string, slow: string;
-const previous = process.env.GRAPHYARD_TRIAL_IMAGE;
+let hosts: ShardHostsFixture, second: { target: string; kill(): void; start(): Promise<void> }, target: string, repository: { root: string; sha: string }, answers: string, slow: string, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await shardHosts('two-host-trial', ['loopback'], { [image]: `sha256:${'7a7a'.repeat(16)}` });
@@ -62,9 +62,9 @@ for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(
     'scripts/tests.mjs': runner, 'oracle/verify.py': await readFile(oracleSource, 'utf8'),
     ...Object.fromEntries(files.map((file, index) => [file, JSON.stringify(samples.slice(index * 3, index * 3 + 3).map(({ coefficients, precisionBits }) => ({ coefficients, precisionBits })))])),
   });
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
+  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image });
 });
-after(() => { second?.kill(); if (previous === undefined) delete process.env.GRAPHYARD_TRIAL_IMAGE; else process.env.GRAPHYARD_TRIAL_IMAGE = previous; });
+after(() => { second?.kill(); restoreEnv?.(); });
 
 /** This machine's shards run the runner directly; git, ssh and Docker calls find the fixture's ssh and Docker first on PATH. */
 const run: ChildRun = async (command, args, options) => {

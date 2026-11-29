@@ -12,6 +12,7 @@ import { apiOk } from './api.js';
 import { temporaryDirectory } from './temp-dirs.js';
 import { gitRepo } from './git-repo.js';
 import { workFixture } from './work-fixture.js';
+import { withEnv } from './env.js';
 import { AgentRegistry } from '../../src/agent-registry.js';
 import { Engine } from '../../src/engine.js';
 import { loadMasterConfig, setupMaster } from '../../src/master/config.js';
@@ -125,9 +126,7 @@ console.log(JSON.stringify({ verdict: 'APPROVE', body: 'Reviewed head ${head} ag
   /** `master review GY-N` from the confined master session, which never launches a reviewer itself. */
   async function masterReview(work: Work) {
     const config = await loadMasterConfig(root);
-    process.env.GRAPHYARD_CONFINEMENT = 'master';
-    try { return await registeredReview(config, [work.key], { work: [await stored(work.id)] }, mutate, async () => assert.fail('the confined master launched a reviewer itself')); }
-    finally { delete process.env.GRAPHYARD_CONFINEMENT; }
+    return withEnv({ GRAPHYARD_CONFINEMENT: 'master' }, async () => registeredReview(config, [work.key], { work: [await stored(work.id)] }, mutate, async () => assert.fail('the confined master launched a reviewer itself')));
   }
 
   /** The item's review record for `requestId` once its run has ended. */

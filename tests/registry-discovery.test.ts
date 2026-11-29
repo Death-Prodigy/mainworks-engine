@@ -151,9 +151,7 @@ test('unit:registry-propose-names-master-role — a proposal over a host with th
   await mkdir(home, { recursive: true });
   // opencode keeps its login under XDG_DATA_HOME, which a host may set outside `home`; pin it to
   // the fixture home so discovery sees only the logins this test created.
-  const hostDataHome = process.env.XDG_DATA_HOME;
-  t.after(() => { if (hostDataHome === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = hostDataHome; });
-  process.env.XDG_DATA_HOME = join(home, '.local/share');
+  patchEnv({ XDG_DATA_HOME: join(home, '.local/share') }, t);
   const preview = await registryCommand({ hostId: HOST }, ['propose', '--directory', directory],
     { read: async () => emptyRegistry(), write: async () => { throw new Error('a preview stores nothing'); } },
     { home, executables: () => false }) as any;

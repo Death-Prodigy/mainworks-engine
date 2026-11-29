@@ -7,6 +7,7 @@ import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { catalogHosts, readShardHosts, remoteShardSession, type ShardSshSession } from '../src/merge-writer/remote-shards.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 
@@ -22,7 +23,7 @@ const target = 'gy-compute@box';
 const run: ChildRun = (command, args, options) => defaultChildRun(command, args, command === 'sh'
   ? { ...options, env: { ...process.env, ...options?.env, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' } } : options);
 let sampleWaits: string;
-let hosts: ShardHostsFixture, saved: Record<string, string | undefined>;
+let hosts: ShardHostsFixture, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await shardHosts('remote-catalog-shard-resolves', ['box'], { [image]: `sha256:${'3907'.repeat(16)}` });
@@ -43,10 +44,9 @@ before(async () => {
   await mkdir(join(packages, 'fixture-dep'), { recursive: true });
   await writeFile(join(packages, 'fixture-dep', 'package.json'), JSON.stringify({ name: 'fixture-dep', type: 'module', main: 'index.js' }));
   await writeFile(join(packages, 'fixture-dep', 'index.js'), "export default 'resolved';\n");
-  saved = { PATH: process.env.PATH, GRAPHYARD_CONFIG_HOME: process.env.GRAPHYARD_CONFIG_HOME, GRAPHYARD_TRIAL_IMAGE: process.env.GRAPHYARD_TRIAL_IMAGE, GRAPHYARD_STANDIN_NODE_MODULES: process.env.GRAPHYARD_STANDIN_NODE_MODULES };
-  Object.assign(process.env, { PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: config, GRAPHYARD_TRIAL_IMAGE: image, GRAPHYARD_STANDIN_NODE_MODULES: packages });
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: config, GRAPHYARD_TRIAL_IMAGE: image, GRAPHYARD_STANDIN_NODE_MODULES: packages });
 });
-after(() => { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+after(() => restoreEnv?.());
 
 test('integration:remote-catalog-shard-resolves — a catalog shard on a test machine runs a case importing a project dependency and passes; a shard that cannot resolve a module names it in the filed failure', { timeout: 300_000 }, async t => {
   let last = performance.now();

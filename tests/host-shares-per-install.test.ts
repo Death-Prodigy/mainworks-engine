@@ -14,6 +14,7 @@ import { minimumTrialContainers } from '../src/merge-writer/trial-load.js';
 import { remoteSessionHost } from '../src/remote-session.js';
 import { shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 import { until } from './helpers/until.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-4010 AC-1, AC-2, AC-3: a shares file on a compute machine, enforced by its helper, gives each
 // install key a share of shard slots, containers and builder sessions; an install may borrow unused
@@ -30,12 +31,11 @@ const image = 'mainworks-trial:shares-fixture';
 const target = 'gy-compute@box';
 const plainTarget = 'gy-compute@plain';
 
-let hosts: ShardHostsFixture;
-const saved = { PATH: process.env.PATH, FAKE_SSH_KEY: process.env.FAKE_SSH_KEY };
+let hosts: ShardHostsFixture, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await shardHosts('host-shares-per-install', ['box', 'plain'], { [image]: `sha256:${'4010'.repeat(16)}` });
-  process.env.PATH = `${hosts.bin}:${saved.PATH}`;
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}` });
   // Record keyA as the owner key on both hosts, and share both with keyB.
   for (const name of ['box', 'plain']) {
     await mkdir(join(hosts.home(name), '.ssh'), { recursive: true });
@@ -54,12 +54,7 @@ before(async () => {
   }, null, 2));
 });
 
-after(() => {
-  for (const [name, value] of Object.entries(saved)) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
-});
+after(() => restoreEnv?.());
 
 const runAs = (key?: string): ChildRun => (command, args, options) =>
   defaultChildRun(command, args, {

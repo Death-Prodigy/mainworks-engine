@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { fakeHosts } from './helpers/fake-hosts.js';
+import { patchEnv, withEnv } from './helpers/env.js';
 import { main } from '../src/cli/index.js';
 import { readHostReadings } from '../src/hosts.js';
 import { encodeLoopHosts, loopHosts } from '../src/model/loop-presence.js';
@@ -17,23 +18,19 @@ import WorkersPage from '../web/pages/workers.js';
 // file; no changes nothing. host list and the Workers page show whether it is off; docs/reference.md names it (docs/install.md was folded into it by GY-3109).
 
 const proof = 'integration:host-keeps-boost-off';
-let hosts: Awaited<ReturnType<typeof fakeHosts>>, config: string;
-const saved = { PATH: process.env.PATH, GRAPHYARD_CONFIG_HOME: process.env.GRAPHYARD_CONFIG_HOME, GRAPHYARD_CPU_SYSFS: process.env.GRAPHYARD_CPU_SYSFS };
+let hosts: Awaited<ReturnType<typeof fakeHosts>>, config: string, restoreEnv: (() => void) | undefined;
 const cpu = (name: string) => join(hosts.host(name), 'sys-cpu');
 const unit = (name: string) => join(hosts.host(name), 'etc', 'systemd', 'system', 'mainworks-turbo-off.service');
 
 before(async () => {
   hosts = await fakeHosts('host-keeps-boost-off', [{ name: 'intel' }, { name: 'amd' }, { name: 'plain' }]);
   config = join(hosts.root, 'config');
-  Object.assign(process.env, { PATH: `${hosts.bin}:${saved.PATH}`, GRAPHYARD_CONFIG_HOME: config });
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: config });
 });
-after(() => { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+after(() => restoreEnv?.());
 
 /** Run the prepare script on a host whose CPU sysfs is the fixture's, answering the question with `input`. */
-const prepare = async (name: string, input: string) => {
-  process.env.GRAPHYARD_CPU_SYSFS = cpu(name);
-  try { return await hosts.prepare(name, { input }); } finally { delete process.env.GRAPHYARD_CPU_SYSFS; }
-};
+const prepare = (name: string, input: string) => withEnv({ GRAPHYARD_CPU_SYSFS: cpu(name) }, () => hosts.prepare(name, { input }));
 /** What the boot unit runs at boot, run once as boot would. */
 const boot = async (name: string) => {
   const command = /^ExecStart=\/bin\/sh -c '(.*)'$/m.exec(await readFile(unit(name), 'utf8'))?.[1];
@@ -73,16 +70,17 @@ test(`${proof} — declining changes nothing; accepting installs a boot unit tha
 
   // host list and the Workers page show it, read through each host's helper.
   for (const name of ['intel', 'amd', 'plain']) await main(['host', 'add', `gy-compute@${name}`]);
-  process.env.GRAPHYARD_CPU_SYSFS = cpu('intel');
-  const lines: string[] = [], log = console.log;
-  console.log = (...parts: unknown[]) => { lines.push(parts.join(' ')); };
-  try { await main(['host', 'list']); } finally { console.log = log; }
-  assert.match(lines.join('\n'), /^gy-compute@intel {2}added \S+, turbo off$/m);
+  const intel = await withEnv({ GRAPHYARD_CPU_SYSFS: cpu('intel') }, async () => {
+    const lines: string[] = [], log = console.log;
+    console.log = (...parts: unknown[]) => { lines.push(parts.join(' ')); };
+    try { await main(['host', 'list']); } finally { console.log = log; }
+    assert.match(lines.join('\n'), /^gy-compute@intel {2}added \S+, turbo off$/m);
 
-  const readings = await readHostReadings([], { local: 'here' });
-  const intel = readings.find(reading => reading.host === 'gy-compute@intel')!;
-  assert.equal(intel.turboOff, true);
-  delete process.env.GRAPHYARD_CPU_SYSFS;
+    const readings = await readHostReadings([], { local: 'here' });
+    const reading = readings.find(entry => entry.host === 'gy-compute@intel')!;
+    assert.equal(reading.turboOff, true);
+    return reading;
+  });
   const page = renderToStaticMarkup(createElement(WorkersPage, { work: [], observedAt: new Date().toISOString(), setSelected: () => {}, setView: () => {}, token: 'fixture',
     status: { hosts: loopHosts(encodeLoopHosts([intel, { ...intel, host: 'gy-compute@amd', turboOff: false }, { host: 'gy-compute@plain', away: false, cores: 2, celsius: null, steal: null, runs: 0 }])) } } as never));
   assert.match(page, /data-host="gy-compute@intel"[^]*?data-host-turbo="true">Turbo off</);
