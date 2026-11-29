@@ -5,6 +5,7 @@ import { gateRecordPath, readGateRecord } from '../src/batch-gate.js';
 import { mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
 import { deployRecordPath, readDeployRecord } from '../src/deploy-watch.js';
 import { coordinatorToken, cycleUntil, deployPass, git, pipelineWorld, rollout, worldLoop } from './helpers/pipeline-world.js';
+import { apiOk } from './helpers/api.js';
 
 // GY-3152 AC-1 (GY-3120, GY-3151): two reviewed heads are in flight at once on the real loop.
 // GY-3625: their changes are normal risk and disjoint, so one trial validates both on their combined
@@ -54,12 +55,7 @@ test('e2e:pipeline-concurrent-merge — a build-passed head whose review gate ha
   const world = await pipelineWorld('pipeline-concurrent-review');
   try {
     await rollout(world);
-    const post = async (token: string, path: string, body: unknown, key: string) => {
-      const response = await fetch(`${world.url}/api/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify(body) });
-      const text = await response.text();
-      if (!response.ok) throw new Error(`Mainworks refused ${path} (${response.status}): ${text}`);
-      return JSON.parse(text);
-    };
+    const post = (token: string, path: string, body: unknown, key: string) => apiOk(world.url, token, path, { body, key });
     // A sensitive delta (the generic policy's Dockerfile rule): its review gate holds until an exact approval of this head.
     const item = await world.submit('Container image', { Dockerfile: 'FROM scratch\n' }, { unreviewed: true });
     const head = item.candidate!.sha;

@@ -11,6 +11,7 @@ import { runPlanner } from '../src/master/planner.js';
 import { recordTestSelection } from '../src/merge-writer/test-selection.js';
 import type { WorkerProfile } from '../src/master/profiles.js';
 import { adminToken, coordinatorToken, cycleUntil, pipelineWorld, worldLoop } from './helpers/pipeline-world.js';
+import { apiOk } from './helpers/api.js';
 
 // GY-3845: on a running test install the planner prompt contains a recently delivered item's title
 // and labels testSelection shares as of reachable and of all tests.
@@ -76,33 +77,19 @@ test('e2e:planner-sees-delivered — on a running test install the planner promp
     };
 
     const operatorAgentToken = `planner-operator-agent-${'z'.repeat(32)}`;
-    const provisioned = await fetch(`${world.url}/api/operator-agents`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'e2e-provision-operator-agent' },
-      body: JSON.stringify({
+    await apiOk(world.url, adminToken, 'operator-agents', {
+      key: 'e2e-provision-operator-agent',
+      body: {
         id: 'master-operator-agent',
         displayName: 'Master Operator Agent',
         capabilities: [],
         scope: { repositories: [config.repository], workItems: ['*'] },
         token: operatorAgentToken,
         reason: 'Provision the master operator-agent identity for the planner-sees-delivered e2e test',
-      }),
+      },
     });
-    assert.ok(provisioned.ok, `provision operator-agent (${provisioned.status}): ${await provisioned.text()}`);
 
-    const masterApi = async (path: string, body?: unknown) => {
-      const response = await fetch(`${world.url}/api/${path}`, {
-        method: body === undefined ? 'GET' : 'POST',
-        headers: {
-          Authorization: `Bearer ${body === undefined ? coordinatorToken : operatorAgentToken}`,
-          ...(body === undefined ? {} : { 'Content-Type': 'application/json', 'Idempotency-Key': `e2e-${Math.random()}` }),
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
-      const text = await response.text();
-      if (!response.ok) throw Object.assign(new Error(text), { status: response.status });
-      return JSON.parse(text);
-    };
+    const masterApi = (path: string, body?: unknown) => apiOk(world.url, body === undefined ? coordinatorToken : operatorAgentToken, path, { body });
 
     const prompts: string[] = [];
     await runCycle(

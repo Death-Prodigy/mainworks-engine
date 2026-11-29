@@ -17,6 +17,7 @@ import { proposedRuntimes } from '../src/model/registry.js';
 import { worktreeRoot } from '../src/install/worktree-root.js';
 import type { Principal } from '../src/model.js';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import { expandTypedCommand } from './helpers/launch-shell.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -101,11 +102,10 @@ test(`e2e:confined-master-main-herdr — a fixture install migrated from its pri
     const claudeHome = join(root, '.graphyard', 'claude-home');
     mkdirSync(claudeHome, { recursive: true });
     writeFileSync(join(claudeHome, 'settings.json'), `${JSON.stringify({ env: { ANTHROPIC_API_KEY: 'fixture-key' } })}\n`);
-    const apply = await fetch(`${url}/api/agent-registry/apply`, { method: 'POST', headers: { Authorization: `Bearer ${tokens.get(operator.id)!}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'confined-master-registry' },
-      body: JSON.stringify({ runtimes: [proposedRuntimes.find(runtime => runtime.name === 'claude')], models: [{ name: 'default', id: null }],
+    await apiOk(url, tokens.get(operator.id)!, 'agent-registry/apply', { key: 'confined-master-registry',
+      body: { runtimes: [proposedRuntimes.find(runtime => runtime.name === 'claude')], models: [{ name: 'default', id: null }],
         accounts: [{ name: 'claude-a', runtime: 'claude', model: 'default', credential: { host: 'fixture-host', home: claudeHome } }],
-        roles: [{ name: 'reviewer', accounts: ['claude-a'], concurrency: 4 }], reason: 'confined-master-main-herdr fixture' }) });
-    assert.equal(apply.status, 200, `${apply.status}: ${await apply.text()}`);
+        roles: [{ name: 'reviewer', accounts: ['claude-a'], concurrency: 4 }], reason: 'confined-master-main-herdr fixture' } });
 
     // The migration itself, as the upgrade path runs it: launches move to the main workspace, the
     // drained private server is removed and every record drops herdrInstance.

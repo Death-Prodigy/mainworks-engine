@@ -18,11 +18,7 @@ const adminToken = `operator-${'a'.repeat(32)}`;
 const ITEMS = 2000, EVENTS = 50_000, KEPT = 1200, OTHERS = 8000, ITEM_ROUTINE = 1600, SCAN = 1000;
 let store: Store, counted: pg.Pool, close: (() => Promise<void>) | undefined, url: string, id: string;
 
-const get = async (path: string) => {
-  const response = await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${adminToken}` }, signal: AbortSignal.timeout(120_000) });
-  const body = await response.json();
-  return { status: response.status, body };
-};
+const get = (path: string) => api(url, adminToken, path, { signal: AbortSignal.timeout(120_000) });
 
 before(async () => {
   const connection = await databaseUrl('event-history-pages');

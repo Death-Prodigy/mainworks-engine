@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
+import { api } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -360,14 +361,7 @@ useTestStore('lost-reply-integration', { repository, credentials }, async ctx =>
 });
 
 
-async function apiRequest(credential: string, path: string, body?: unknown, key: string = randomUUID(), method = 'POST') {
-  const response = await fetch(`${url}/api/${path}`, {
-    method,
-    headers: { Authorization: `Bearer ${credential}`, 'Content-Type': 'application/json', 'Idempotency-Key': key },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  return { status: response.status, body: await response.json() as any };
-}
+const apiRequest = (credential: string, path: string, body?: unknown, key: string = randomUUID(), method = 'POST') => api(url, credential, path, { method, body, key });
 
 async function submitRealItem(n: number) {
   let w = await engine.execute(admin, 'create', null, { type: 'chore', title: `Real fixture ${n}`, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:app-works', 'e2e:fixture'] }] }, randomUUID());

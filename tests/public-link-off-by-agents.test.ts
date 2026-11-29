@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { servedInstall } from './helpers/served-install.js';
+import { api, apiOk } from './helpers/api.js';
 
 // GY-3917: tightening access never waits on a person. The owner's session, the operator credential and
 // the Lead turn the public link off; only the owner signed in to the dashboard turns it on.
@@ -19,13 +20,9 @@ test('integration:public-link-off-by-agents-on-by-owner-only — off from the ow
     { id: 'producer', role: 'producer', token: tokens.producer }, { id: 'reviewer', role: 'reader', token: tokens.reader },
   ] });
   try {
-    const as = async (token: string, on: boolean) => {
-      const response = await fetch(install.base + '/api/team-access/public-link', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) });
-      return { status: response.status, body: await response.json() as any };
-    };
-    const registered = await fetch(install.base + '/api/operator-agents', { method: 'POST', headers: { Authorization: `Bearer ${install.operator}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'register-lead' },
-      body: JSON.stringify({ id: 'lead', displayName: 'Lead', capabilities: [], scope: { repositories: ['owner/public_link_off_agents'], workItems: ['*'] }, token: tokens.agent, reason: 'the Lead' }) });
-    assert.ok(registered.ok, await registered.text());
+    const as = (token: string, on: boolean) => api(install.base, token, 'team-access/public-link', { body: { on } });
+    await apiOk(install.base, install.operator, 'operator-agents', { key: 'register-lead',
+      body: { id: 'lead', displayName: 'Lead', capabilities: [], scope: { repositories: ['owner/public_link_off_agents'], workItems: ['*'] }, token: tokens.agent, reason: 'the Lead' } });
     const funnelOpen = () => existsSync(join(install.host, 'funnel.json')) && Object.keys(JSON.parse(readFileSync(join(install.host, 'funnel.json'), 'utf8'))).length > 0;
 
     // On: only the owner's human session.

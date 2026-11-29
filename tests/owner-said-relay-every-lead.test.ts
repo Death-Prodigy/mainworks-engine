@@ -42,7 +42,7 @@ const cliError = async (actor: Principal, ...args: string[]) => {
 
 test('integration:owner-said-relay-every-lead — every Lead identity relays with --owner-said=WORDS or --owner-said WORDS, and non-relay roles get a role refusal without --owner-said', async () => {
   const post = (actor: Principal, path: string, body: unknown) => apiOk(url, token(actor), path, { body });
-  const read = async (path: string) => (await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${token(owner)}` } })).json();
+  const read = (path: string) => apiOk(url, token(owner), path);
 
   const parkWork = async (title: string) => {
     const work = await lifecycle(engine, owner, { type: 'chore', title, criteria: [{ id: 'AC-1', text: 'The printer prints a receipt', proofs: ['human:receipt', 'e2e:fixture'] }] }, { claim: worker });
