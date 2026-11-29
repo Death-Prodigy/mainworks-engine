@@ -573,6 +573,9 @@ function mergeClusterHosts(local: readonly HostRecord[], remote: readonly HostRe
 
 export interface ClusterJoinResult { target: string; added: boolean; error?: string }
 
+const clusterJoinAttempted = new Map<string, number>();
+const clusterJoinRetryMs = 10 * 60_000;
+
 /**
  * GY-4244: discover build machines from an already-trusted factory (via its login-home service) and
  * ask it to add this Lead machine's SSH public key to each unjoined or away machine through one signed
@@ -606,15 +609,22 @@ export async function syncClusterHosts(options: {
   const local = await readHosts(file);
   if (!remoteHosts.length) return { hosts: local, joined: [] };
 
+  const now = Date.now();
   const localTargets = new Set(local.map(entry => entry.target));
-  const awayTargets = new Set((options.previous ?? []).filter(reading => reading.away).map(reading => reading.host));
+  const awayTargets = new Set((options.previous ?? []).filter(reading => reading.away && !reading.bench).map(reading => reading.host));
   const needsJoin = options.force
     ? remoteHosts.map(entry => entry.target)
-    : remoteHosts.map(entry => entry.target).filter(target => !localTargets.has(target) || awayTargets.has(target));
+    : remoteHosts.map(entry => entry.target).filter(target => {
+      if (!localTargets.has(target)) return true;
+      if (!awayTargets.has(target)) return false;
+      const last = clusterJoinAttempted.get(`${base}|${target}`) ?? 0;
+      return now - last >= clusterJoinRetryMs;
+    });
 
   let joined: ClusterJoinResult[] = [];
   let effectiveRemote = remoteHosts;
   if (needsJoin.length) {
+    for (const target of needsJoin) clusterJoinAttempted.set(`${base}|${target}`, now);
     const publicKey = (options.publicKey ?? await localPublicKey()).trim();
     const joinResponse = await fetcher(`${base}/hosts/join`, {
       method: 'POST',

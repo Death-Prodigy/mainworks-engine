@@ -98,7 +98,7 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
   const current = typeof source === 'function' ? source : () => source;
   const slackDirectory = () => installDirectory(installIdFor(current().repository));
   const run = deps.run ?? childRunner({ timeoutMs: 90_000 });
-  let leftoversSweptAt = 0, releasesSweptAt = 0;
+  let leftoversSweptAt = 0, releasesSweptAt = 0, clusterSyncedAt = 0;
   let hostsReading: Promise<void> | null = null, hostsLatest: HostReading[] | null = null;
   const fetcher = deps.fetcher ?? fetch;
   const mutate = deps.mutate;
@@ -261,7 +261,8 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
     hostReadings: async previous => {
       hostsReading ??= (async () => {
         // GY-4244: discover build machines from a trusted sibling Lead machine (login home) and add this machine's key via one signed request.
-        try {
+        if (clusterSyncedAt === 0 || Date.now() - clusterSyncedAt >= 60_000) try {
+          clusterSyncedAt = Date.now();
           const config = current();
           const tokenFile = config.loginHome?.tokenFile ?? setting('LOGIN_HOME_TOKEN_FILE') ?? defaultLoginHomeTokenFile();
           if (existsSync(tokenFile)) {
