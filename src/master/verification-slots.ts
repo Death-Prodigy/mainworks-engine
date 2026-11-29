@@ -341,12 +341,21 @@ async function tryTake(directory: string, slots: number, owner: SlotOwner, first
   return held;
 }
 
-async function takeFree(directory: string, slots: number, owner: SlotOwner, firstSlot: number): Promise<HeldSlot | null> {
+/** GY-4254: one take at a time per directory in this process; concurrent shards racing for one number each spawned a lock to lose it. */
+const takes = new Map<string, Promise<unknown>>();
+function takeFree(directory: string, slots: number, owner: SlotOwner, firstSlot: number): Promise<HeldSlot | null> {
+  const take = (takes.get(directory) ?? Promise.resolve()).then(() => takeFreeNow(directory, slots, owner, firstSlot));
+  takes.set(directory, take.catch(() => {}));
+  return take;
+}
+async function takeFreeNow(directory: string, slots: number, owner: SlotOwner, firstSlot: number): Promise<HeldSlot | null> {
   // The limit counts jobs, not slot numbers: a job admitted under a higher limit keeps running on its
   // number, and nothing new starts until fewer than the limit run.
   if (firstSlot < gateSlot && (await running(directory)).length >= slots) return null;
-  for (let slot = firstSlot; slot < firstSlot + slots; slot++) {
+  // GY-4254: free numbers first; each lock is a process, so a stale slot is reclaimed only when none is free.
+  for (const reclaim of [false, true]) for (let slot = firstSlot; slot < firstSlot + slots; slot++) {
     const path = join(directory, `slot-${slot}`);
+    if (!reclaim && existsSync(path)) continue;
     for (let attempt = 0; attempt < 2; attempt++) {
       // The slot appears with its owner already in it (renamed into place), so a waiter always names who holds it.
       const taking = join(directory, `.taking-${slot}-${randomUUID()}`);
@@ -463,13 +472,15 @@ export function hostShardRoom(directory: string, host: string): number {
 export async function takeHostSlot(directory: string, host: string, label: string, project?: string): Promise<HeldSlot | null> {
   const share = hostShardRoom(directory, host);
   if (share === Infinity) return { slot: -1, path: '', release: () => {} };
-  const onHost = async () => {
+  // Dead holders are reclaimed only when they would refuse the shard: each lock check is a process.
+  const over = async (bound: number) => {
+    if (shardsOnHost(directory, host) <= bound) return false;
     for (const entry of heldSlots(directory)) if (entry.slot >= hostSlot) await reclaimStale(join(directory, `slot-${entry.slot}`));
-    return shardsOnHost(directory, host);
+    return shardsOnHost(directory, host) > bound;
   };
-  if (await onHost() >= share) return null;
+  if (await over(share - 1)) return null;
   const held = await tryTake(directory, 1000, { identity, locked: true, pid: process.pid, label, host, ...(project ? { project } : {}), cwd: process.cwd(), at: new Date().toISOString() }, hostSlot);
-  if (held && await onHost() > share) { held.release(); return null; }
+  if (held && await over(share)) { held.release(); return null; }
   return held;
 }
 
