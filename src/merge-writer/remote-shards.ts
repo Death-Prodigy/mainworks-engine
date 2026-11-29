@@ -22,6 +22,7 @@ import { declaredServe, declaredServeFromText, type TrialE2eCase } from './e2e-t
 import { loadCase, parseCase } from '../e2e/case.js';
 import { localEnvironment } from '../app-environments.js';
 import { featureMapCaseId } from '../app-feature-check.js';
+import { machineName, mergeFactories, stripHostAdd } from '../model/machine-load.js';
 
 /** One host's reading: cores, cores busy (1-minute load), the share of CPU stolen, and its hottest CPU sensor against the heat limit. */
 export interface HostReading { name: string; cores: number; busy: number; steal: number; celsius: number | null; limit: number; away: boolean; reason?: string; /** GY-3645: its shim runs a check's Compose services. */ compose?: boolean; /** GY-4111: its probe says the confined runtime sandbox works there. */ sandbox?: boolean; /** GY-3804: the verbs this host's shim probe listed, so trials choose v1 or v2 calls per host. */ verbs?: readonly string[]; /** GY-4010: per-install share on the host when shares.json exists. */ share?: HostShareProbe | null }
@@ -910,33 +911,70 @@ export function heatFallbacksInLastHour(entries: readonly HeatFallbackRecord[], 
  * GY-3517: given the loop's latest probes, each host's state is that probe's, with when it was read,
  * never the last trial's — a host updated or re-added since reads its fresh result.
  */
-export function remoteShardSummary(runs: readonly RemoteShardRun[], probes?: readonly HostProbe[]) {
+export function remoteShardSummary(runs: readonly RemoteShardRun[], probes?: readonly HostProbe[], listed?: ReadonlySet<string>, factoriesByMachine?: ReadonlyMap<string, readonly string[]>) {
   if (!runs.length) return null;
   // GY-4002: the share counts a trial's e2e cases beside its test shards.
   const shards = runs.reduce((sum, run) => sum + run.shards + (run.e2e?.cases ?? 0), 0), remote = runs.reduce((sum, run) => sum + run.remote + (run.e2e?.remote ?? 0), 0);
   const walls = runs.map(run => run.wallMs).sort((a, b) => a - b), latest = runs.at(-1)!;
   const peaks = runs.map(run => run.celsius).filter((value): value is number => value !== null);
+  const rawHosts = probes
+    ? probes.filter(probe => !probe.local).map(probe => {
+      const reason = probe.reason && listed?.has(machineName(probe.host)) ? stripHostAdd(probe.reason) : probe.reason;
+      const factories = mergeFactories(probe.factories, factoriesByMachine?.get(machineName(probe.host)));
+      return { name: probe.host, away: probe.away, ...(reason ? { reason } : {}), celsius: probe.celsius, readAt: probe.at ?? null, state: probe.away ? 'away' : 'ready', ...(factories.length ? { factories } : {}) };
+    })
+    : latest.hosts.map(host => {
+      const reason = host.reason && listed?.has(machineName(host.name)) ? stripHostAdd(host.reason) : host.reason;
+      const factories = mergeFactories(factoriesByMachine?.get(machineName(host.name)));
+      return { ...host, ...(reason ? { reason } : {}), state: host.away ? 'away' : 'ready', ...(factories.length ? { factories } : {}) };
+    });
+  // GY-4245: show each build machine once, merging factories across duplicate entries.
+  const byMachine = new Map<string, (typeof rawHosts)[number] & { factories?: string[] }>();
+  for (const host of rawHosts) {
+    const key = machineName(host.name);
+    const prev = byMachine.get(key);
+    const factories = mergeFactories(prev?.factories, 'factories' in host ? host.factories : undefined);
+    if (!prev) byMachine.set(key, { ...host, ...(factories.length ? { factories } : {}) });
+    else byMachine.set(key, { ...(prev.away && !host.away ? host : prev), ...(factories.length ? { factories } : {}) });
+  }
   return {
     trials: runs.length,
     shardsRemote: `${shards ? Math.round(remote / shards * 100) : 0}%`,
     trialWallSeconds: { median: Math.round(walls[Math.floor((walls.length - 1) / 2)]! / 1000), latest: Math.round(latest.wallMs / 1000) },
     queuedWhileHostIdle: runs.reduce((sum, run) => sum + run.queuedWhileIdle, 0),
     peakCelsius: { host: latest.host, celsius: peaks.length ? Math.max(...peaks) : null },
-    hosts: probes ? probes.filter(probe => !probe.local).map(probe => ({ name: probe.host, away: probe.away, ...(probe.reason ? { reason: probe.reason } : {}), celsius: probe.celsius, readAt: probe.at ?? null, state: probe.away ? 'away' : 'ready' }))
-      : latest.hosts.map(host => ({ ...host, state: host.away ? 'away' : 'ready' })),
+    hosts: [...byMachine.values()],
     latest: { run: latest.label ?? 'merge trial', shards: latest.shards, remote: latest.remote },
   };
 }
 
-/** GY-3476, GY-3517: one attention line for each host the latest probe reads away because its shim lacks a verb trials use, or (GY-3744) reads ready on an older helper, or (GY-4150) still runs the old per-install slot pool, or (GY-3891) was migrated without sudo; it clears with the probe. */
-export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 'away' | 'update' | 'updateError' | 'older' | 'perInstallPool' | 'e2eLocal' | 'migrated' | 'login'>[]) => probes.flatMap(probe =>
-  probe.away && probe.update ? [{ subject: `host ${probe.host}`, text: `${probe.host} takes no trial shards: its graphyard-host-shim is older than this release`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
-  // GY-3896: a failed update never takes a ready host out; one line names it and the reason.
-  : !probe.away && probe.updateError ? [{ subject: `host ${probe.host}`, text: `${probe.host} keeps taking shards${probe.perInstallPool ? ' with the old per-install trial-slots pool' : ''} but did not take this release's helper: ${probe.updateError}`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
-  // GY-3744: a ready host on another release's helper keeps taking shards; one line says how to update it. GY-4150: note per-install trial-slots pool; GY-4140: note when e2e cases run here.
-  : !probe.away && (probe.older || probe.perInstallPool) ? [{ subject: `host ${probe.host}`, text: `${probe.host} runs an older helper${probe.perInstallPool ? ' (per-install trial-slots pool)' : ''}${probe.e2eLocal ? ', so its e2e cases run on this machine' : ''}: run ${hostAddCommand(probe.host, probe.login)} to update it`, next: `Run ${hostAddCommand(probe.host, probe.login)}` }]
-  // GY-3891: a host migrated without sudo stays ready; one low-priority line says how to replace the root-installed helper when convenient.
-  : !probe.away && probe.migrated ? [{ subject: `host ${probe.host}`, text: `${probe.host}: updated without sudo; run mainworks host add ${hostLoginTarget(probe.host, probe.login)} when convenient to replace the installed helper`, next: `Run mainworks host add ${hostLoginTarget(probe.host, probe.login)} when convenient to replace the installed helper` }] : []);
+/** GY-3476, GY-3517: one attention line for each host the latest probe reads away because its shim lacks a verb trials use, or (GY-3744) reads ready on an older helper, or (GY-4150) still runs the old per-install slot pool, or (GY-3891) was migrated without sudo; it clears with the probe. GY-4245: listed machines never ask for host add. */
+export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 'away' | 'update' | 'updateError' | 'older' | 'perInstallPool' | 'e2eLocal' | 'migrated' | 'login'>[], listed?: ReadonlySet<string>) => {
+  const seen = new Set<string>();
+  return probes.flatMap(probe => {
+    const key = machineName(probe.host);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    const isListed = listed?.has(key) ?? false;
+    if (probe.away && probe.update) {
+      return [{ subject: `host ${probe.host}`, text: `${probe.host} takes no trial shards: its graphyard-host-shim is older than this release`, next: isListed ? `Update the helper on ${key}` : `Run ${hostAddCommand(probe.host, probe.login)}` }];
+    }
+    // GY-3896: a failed update never takes a ready host out; one line names it and the reason.
+    if (!probe.away && probe.updateError) {
+      return [{ subject: `host ${probe.host}`, text: `${probe.host} keeps taking shards${probe.perInstallPool ? ' with the old per-install trial-slots pool' : ''} but did not take this release's helper: ${probe.updateError}`, next: isListed ? `Fix the helper update error on ${key}; the loop retries hourly` : `Run ${hostAddCommand(probe.host, probe.login)}` }];
+    }
+    // GY-3744: a ready host on another release's helper keeps taking shards; one line says how to update it. GY-4150: note per-install trial-slots pool; GY-4140: note when e2e cases run here.
+    if (!probe.away && (probe.older || probe.perInstallPool)) {
+      const detail = `${probe.host} runs an older helper${probe.perInstallPool ? ' (per-install trial-slots pool)' : ''}${probe.e2eLocal ? ', so its e2e cases run on this machine' : ''}`;
+      return [{ subject: `host ${probe.host}`, text: isListed ? detail : `${detail}: run ${hostAddCommand(probe.host, probe.login)} to update it`, next: isListed ? `The loop updates the helper on ${key} automatically when supported` : `Run ${hostAddCommand(probe.host, probe.login)}` }];
+    }
+    // GY-3891: a host migrated without sudo stays ready; one low-priority line says how to replace the root-installed helper when convenient. GY-4245: listed machines drop the host add prompt.
+    if (!probe.away && probe.migrated) {
+      return isListed ? [] : [{ subject: `host ${probe.host}`, text: `${probe.host}: updated without sudo; run mainworks host add ${hostLoginTarget(probe.host, probe.login)} when convenient to replace the installed helper`, next: `Run mainworks host add ${hostLoginTarget(probe.host, probe.login)} when convenient to replace the installed helper` }];
+    }
+    return [];
+  });
+};
 
 /** GY-4160: one attention line for each host benched after a missing-image or pull-denied fault, naming the host and image. */
 export const benchedHostAttention = (probes: readonly Pick<HostProbe, 'host' | 'bench'>[]) => probes.flatMap(probe =>
