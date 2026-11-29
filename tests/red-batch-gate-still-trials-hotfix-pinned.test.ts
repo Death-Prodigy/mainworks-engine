@@ -18,7 +18,6 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 // deterministically observes the pre-merge gate flight still settling.
 const seam = `
 import fs from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
 
@@ -73,7 +72,7 @@ fs.promises.rename = async (oldPath, newPath) => {
   if (gateSeam.armed && typeof newPath === 'string' && basename(newPath) === 'main-gate.json' && typeof oldPath === 'string') {
     let isErrorIdle = false;
     try {
-      const parsed = JSON.parse(await readFile(oldPath, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(oldPath, 'utf8'));
       isErrorIdle = parsed.inFlight === null && parsed.lastOutcome?.outcome === 'error';
     } catch { /* ignore */ }
     if (isErrorIdle) {
