@@ -1,4 +1,5 @@
 // Concern: host verification slots — the per-host bound on concurrent full suites and type checks, and the PATH wrapper sessions run them through.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { closeSync, fstatSync, openSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { ChildProcessError, inheritedVariables, runChild } from '../child-runner.js';
 import { dataDirectory } from '../install/worktree-root.js';
@@ -140,7 +141,7 @@ export function joinHostHeavyBudget(project: string, environment: NodeJS.Process
 }
 
 export interface SlotOwner { identity?: string; locked?: true; /** GY-4026: the image and build-cache reclaim — no other job takes a slot while it holds one. */ exclusive?: true; ticket?: string; pid: number; label: string; project?: string; /** GY-3528: the host a placed shard runs on. */ host?: string; cwd: string; at: string; /** The in-flight suite files the holder declared (`declareSlotFiles`, GY-1821): what later runs deduct from the floor's budget. */ files?: number }
-export interface HeldSlot { slot: number; path: string; release: () => void }
+export interface HeldSlot { slot: number; path: string; host?: string; release: () => void }
 export interface AcquireOptions {
   directory: string; label: string; project?: string;
   /** The limit, for a caller that fixes it; absent, the host's `limit` file is read at every attempt. */
@@ -156,6 +157,8 @@ export interface AcquireOptions {
   reserved?: boolean;
   /** GY-3446: the sensors a strict cap's heat wait reads; absent, GRAPHYARD_HWMON, else the host's (a test's own children read its fixture, GY-3852). */
   hwmon?: string;
+  /** GY-4176: prefer a ready build machine's heavy-job slot before falling back to this machine's. */
+  preferHost?: boolean;
 }
 
 /**
@@ -370,14 +373,59 @@ async function takeFree(directory: string, slots: number, owner: SlotOwner, firs
 export const hostsWithSlots = <H extends { host: string; local?: boolean }>(hosts: readonly H[], budget: ReturnType<typeof heavyJobBudget>) =>
   hosts.map(host => { const slots = host.local ? budget.machines[0]!.slots : budget.machines.find(machine => !machine.local && machine.name === host.host)?.slots; return slots === undefined ? host : { ...host, slots }; });
 
+/** GY-4176: slot numbers from here up to `hostSlot` are whole merge trials placed on build machines: each counts against its host's heavy-job slots, never this machine's. */
+export const hostTrialSlot = 2000;
 /** Slot numbers from here up are shards placed on hosts (GY-3528): each counts against its host's share, never this machine's. */
 export const hostSlot = 3000;
+/** GY-4176: the whole merge trials every install on this machine has placed on `host` now. */
+export const trialsOnHost = (directory: string, host: string) => heldSlots(directory).filter(entry => entry.slot >= hostTrialSlot && entry.slot < hostSlot && entry.owner?.host === host).length;
+/**
+ * GY-4176: ready, cool build machines with free cores and their heavy-job trial slots from the existing budget.
+ * Unbounded/empty when a fixed `limit` file stands or before the loop has read the machines.
+ */
+export function readyTrialHosts(directory: string): { name: string; slots: number; freeSlots: number; freeCores: number }[] {
+  if (limitFile(directory) !== null) return [];
+  const machines = readMachines(directory);
+  if (!machines) return [];
+  return machines.slice(1).flatMap(machine => {
+    if (machine.away || !machine.cores) return [];
+    if (machine.celsius !== null && machine.celsius >= trialHotCelsius) return [];
+    const slots = machineSlots(machine.cores);
+    const busyShards = shardsOnHost(directory, machine.name);
+    const freeCores = Math.max(0, machine.cores - (machine.busy ?? 0) - busyShards);
+    if (slots <= 0 || freeCores <= 0) return [];
+    const usedSlots = trialsOnHost(directory, machine.name) + Math.ceil(busyShards / 6);
+    const freeSlots = Math.max(0, slots - usedSlots);
+    return [{ name: machine.name, slots, freeSlots, freeCores }];
+  });
+}
+/** GY-4176: the sum of heavy-job trial slots across ready, cool build machines. */
+export const remoteTrialSlots = (directory: string) => readyTrialHosts(directory).reduce((sum, host) => sum + host.slots, 0);
+/** GY-4176: total merge-trial slots across this machine and all ready, cool build machines. */
+export const totalTrialBudget = (directory: string) => heavyJobLimit(directory) + remoteTrialSlots(directory);
+/**
+ * GY-4176: take one heavy-job slot on a ready, cool build machine with room (most free slots, then most free cores),
+ * holding that machine's slot instead of this machine's; returns null when no build machine has room.
+ */
+export async function tryTakeHostTrialSlot(directory: string, label: string, project?: string): Promise<(HeldSlot & { host: string }) | null> {
+  for (const entry of heldSlots(directory)) if (entry.slot >= hostTrialSlot) await reclaimStale(join(directory, `slot-${entry.slot}`));
+  const candidates = readyTrialHosts(directory)
+    .filter(host => host.freeSlots > 0)
+    .sort((a, b) => b.freeSlots - a.freeSlots || b.freeCores - a.freeCores);
+  for (const candidate of candidates) {
+    const held = await tryTake(directory, hostSlot - hostTrialSlot, { identity, locked: true, pid: process.pid, label, host: candidate.name, ...(project ? { project } : {}), cwd: process.cwd(), at: new Date().toISOString() }, hostTrialSlot);
+    if (!held) continue;
+    if (trialsOnHost(directory, candidate.name) + Math.ceil(shardsOnHost(directory, candidate.name) / 6) <= candidate.slots) return { ...held, host: candidate.name };
+    held.release();
+  }
+  return null;
+}
 /** The shards every install on this machine has placed on `host` now. */
 export const shardsOnHost = (directory: string, host: string) => heldSlots(directory).filter(entry => entry.slot >= hostSlot && entry.owner?.host === host).length;
 /**
- * GY-3706: the shards `host` accepts at once — while its last read busy cores plus the shards placed
- * there stay under its cores less two. Unbounded with a `limit` file or before the loop read the
- * machines; none for a host away or never read.
+ * GY-3706: the shards `host` accepts at once — while its last read busy cores plus the shards and
+ * whole trials placed there stay under its cores less two. Unbounded with a `limit` file or before
+ * the loop read the machines; none for a host away or never read.
  */
 export function hostShardRoom(directory: string, host: string): number {
   if (limitFile(directory) !== null) return Infinity;
@@ -385,7 +433,7 @@ export function hostShardRoom(directory: string, host: string): number {
   if (!machines) return Infinity;
   const reading = machines.slice(1).find(machine => machine.name === host);
   if (!reading || reading.away || !reading.cores) return 0;
-  const free = Math.max(0, Math.ceil(reading.cores - 2 - (reading.busy ?? 0)));
+  const free = Math.max(0, Math.ceil(reading.cores - 2 - (reading.busy ?? 0) - trialsOnHost(directory, host) * 6));
   if (reading.share) {
     const borrowable = Math.max(0, reading.share.shardsTotal - reading.share.shardsOthers);
     return Math.min(reading.share.shardsTotal, Math.max(reading.share.shards, Math.min(borrowable, free)));
@@ -518,6 +566,12 @@ export async function acquireVerificationSlot(options: AcquireOptions): Promise<
         await new Promise(done => setTimeout(done, pollMs));
         continue;
       }
+      // GY-4176: a merge trial takes a free slot on a ready, cool build machine first, leaving this machine's slots untouched.
+      // Reserved deploy-path jobs (batch gate, deploy build) keep their reserved local slot.
+      if (options.preferHost && !options.reserved && options.firstSlot === undefined) {
+        const remote = await tryTakeHostTrialSlot(options.directory, options.label, options.project);
+        if (remote) return remote;
+      }
       // GY-3446: under a strict cap no new job starts at the launch heat limit, and the reservation is not beside the limit.
       // GY-3532: it compares the 120 s mean of this wait's own samples, the latest until it holds 4.
       const strict = readStrictCap(options.directory), sample = strict ? await cpuCelsius(options.hwmon ?? setting('HWMON')) : null, at = Date.now();
@@ -600,6 +654,28 @@ export async function withHeavyJob<T>(label: string, job: () => Promise<T>, opti
   try { return await inheritedVariables.run({ [heldVariable]: '1' }, job); } finally { ended.removeEventListener('abort', held.release); held.release(); }
 }
 
+/** GY-4176: take a heavy-job slot for a merge trial, preferring a ready build machine before falling back to this machine. */
+export const acquireTrialSlot = (options: AcquireOptions): Promise<HeldSlot> =>
+  acquireVerificationSlot({ ...options, preferHost: true });
+
+const heldTrialHost = new AsyncLocalStorage<string | undefined>();
+
+/**
+ * GY-4176: run one merge trial inside the cluster heavy-job budget: take a free slot on a ready, cool
+ * build machine first (passing its target into `job`), falling back to this machine's slot only when no
+ * build machine has room.
+ */
+export async function withTrialHeavyJob<T>(label: string, job: (host?: string) => Promise<T>, options: Parameters<typeof withHeavyJob>[2] = {}): Promise<T> {
+  const directory = setting(slotsDirectoryVariable);
+  if (!directory || setting(heldVariable) || inheritedVariables.getStore()?.[heldVariable] || options.strictOnly && !readStrictCap(directory)) return job(heldTrialHost.getStore());
+  let held: HeldSlot;
+  try { held = await acquireTrialSlot({ directory, label, project: setting(projectVariable), onWait: options.onWait ?? (line => process.stderr.write(`${line}\n`)), signal: options.signal, drainable: !options.reserved, reserved: options.reserved }); }
+  catch (error) { if (options.signal?.aborted) throw error; reportUnusable(label, directory, error); return job(undefined); }
+  const ended = AbortSignal.any([options.signal, options.until].filter((signal): signal is AbortSignal => !!signal));
+  if (ended.aborted) held.release(); else ended.addEventListener('abort', held.release, { once: true });
+  try { return await inheritedVariables.run({ [heldVariable]: '1' }, () => heldTrialHost.run(held.host, () => job(held.host))); } finally { ended.removeEventListener('abort', held.release); held.release(); }
+}
+
 /**
  * GY-3526: one heavy job made of parts that run now and then, several at once — a worker check's
  * shards on this machine. One slot covers every part running: the first to start takes it, the
@@ -647,9 +723,15 @@ export function onPathOf(name: string, path: string) {
  */
 export const verificationBin = fileURLToPath(new URL('../../bin/verification', import.meta.url));
 
-/** The heavy jobs holding the host's slots now, for master status: what runs, for which project, since when. */
-export const slotHolders = (directory: string, held = heldSlots(directory)) => held.filter(entry => entry.slot < declarationSlot)
-  .map(entry => entry.owner ? { label: entry.owner.label, project: entry.owner.project ?? null, pid: entry.owner.pid, since: entry.owner.at } : { label: `slot-${entry.slot}`, project: null, pid: null, since: null });
+/** The heavy jobs holding slots now (this machine and whole trials on build machines), for master status: what runs, where, for which project, since when. */
+export const slotHolders = (directory: string, held = heldSlots(directory)) => held.filter(entry => entry.slot < declarationSlot || (entry.slot >= hostTrialSlot && entry.slot < hostSlot))
+  .map(entry => entry.owner
+    ? { label: entry.owner.label, project: entry.owner.project ?? null, host: entry.owner.host ? machineName(entry.owner.host) : 'this machine', pid: entry.owner.pid, since: entry.owner.at }
+    : { label: `slot-${entry.slot}`, project: null, host: 'this machine', pid: null, since: null });
+
+/** GY-4176: one line per running merge trial naming where it runs (`test merge GY-N on host` or `on this machine`). */
+export const trialPlacementLines = (directory: string, held = heldSlots(directory)) =>
+  slotHolders(directory, held).filter(holder => holder.label.startsWith('test merge ')).map(holder => `${holder.label} on ${holder.host}`);
 
 /** The variables a session's tab carries: the host's lock directory, its project, and PATH with the wrappers first. */
 export function verificationEnvironment(project: string, environment: NodeJS.ProcessEnv = process.env): Record<string, string> {

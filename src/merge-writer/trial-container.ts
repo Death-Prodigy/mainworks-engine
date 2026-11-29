@@ -1,7 +1,7 @@
 // The outer trial has a private filesystem, rather than a host Landlock domain:
 // its tests can establish their own mount namespaces before applying Landlock.
-import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkoutGitDirectory, checkoutGitProblem } from '../master/checkout-git.js';
 import { copyFile, writeFile } from 'node:fs/promises';
@@ -136,7 +136,24 @@ export function trialContainerWords(writable: readonly (string | null)[], depend
   };
   add(scratch, false, '/var/tmp');
   for (const directory of writable) if (directory) add(directory, false);
-  for (const directory of dependencies) { add(directory, true); if (existsSync(directory) && realpathSync(directory) !== directory) add(directory, true, realpathSync(directory)); }
+  for (const directory of dependencies) {
+    add(directory, true);
+    if (existsSync(directory)) {
+      // Mount every intermediate symlink hop (e.g. checkout/node_modules -> /deps/node_modules -> /home/node/deps/node_modules)
+      // so a nested bwrap root does not leave a chained dependency symlink dangling.
+      let hop = directory;
+      const seen = new Set<string>([hop]);
+      while (lstatSync(hop, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        const next = resolve(dirname(hop), readlinkSync(hop));
+        if (seen.has(next)) break;
+        seen.add(next);
+        add(directory, true, next);
+        hop = next;
+      }
+      const real = realpathSync(directory);
+      if (real !== directory) add(directory, true, real);
+    }
+  }
   // Only trusted source and dependencies, never the install's home or credentials.
   add(join(sourceRoot, 'src'), true, join(trialHarness, 'src'));
   // src/install/cli-release.ts imports bin/cli-release.mjs, which the npm launcher shares.

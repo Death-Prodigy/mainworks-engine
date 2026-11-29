@@ -126,9 +126,14 @@ function loadRepositoryPolicy(env?: Record<string, string | undefined>, root?: s
     if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return { policy: defaultRepositoryPolicy, source: 'default' };
     throw error;
   }
+  return { policy: parseRepositoryPolicyText(text), source: 'graphyard.json' };
+}
+
+/** Parse a repository's graphyard.json text into its resolved policy. */
+export function parseRepositoryPolicyText(text: string): RepositoryPolicy {
   let config: unknown;
   try { config = JSON.parse(text); } catch (error: any) { throw new Error(`${configFile} is not JSON: ${error.message}`); }
-  return { policy: resolveRepositoryPolicy(policySections(config as Record<string, unknown>)), source: 'graphyard.json' };
+  return resolveRepositoryPolicy(policySections(config as Record<string, unknown>));
 }
 
 /**
