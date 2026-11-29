@@ -2,54 +2,53 @@
 
 **Give AI coding agents a goal. Get tested, reviewed, deployed code — on your own server.**
 
-Mainworks is an open-source assembly line for software. You say what you want; agents like Claude Code, Codex and Gemini build it, a different agent reviews it, every change is tested against the latest code before it merges, and a bad release rolls itself back. You stay out of the loop except for the decisions that are really yours.
+An open-source software assembly line. Claude Code, Codex and Gemini build your goals, another agent reviews them, every change is tested against latest main before merge, and bad releases roll back. You keep only the decisions that are yours.
 
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE) [![Node 24+](https://img.shields.io/badge/node-%3E%3D24-green)](package.json)
 
-[![A goal typed in, then built, reviewed, merged and shipped live](docs/media/hero.gif)](docs/media/hero.mp4)
+[![A goal built, reviewed, merged and shipped live](docs/media/hero.gif)](docs/media/hero.mp4)
 
-*One goal, start to live. No one touched the code in between.*
+*One goal, start to live, hands-off.*
 
 ## Why this exists
 
-Coding agents are good at writing code and bad at being trusted with it. Left alone they mark their own work as done, merge things that break each other, and leave you reviewing a pile of pull requests at midnight.
+Coding agents write fast but shouldn't merge unchecked, break main, or leave you reviewing midnight pull requests.
 
-Mainworks is the part around the agent:
+Mainworks surrounds the agent:
 
-- **A second opinion on everything.** The agent that writes a change never approves it. A different one reads the diff and runs the proof.
-- **Nothing merges untested.** Each change is tried on top of the latest main, on real test machines, before it lands.
-- **Production protects itself.** Main deploys itself. If the release check fails, the change is reverted and reopened — automatically.
-- **You decide what matters.** Goals, money, and who gets access. Everything else, the agents settle among themselves.
+- **Second opinion.** Writers never approve their own changes; another agent reads the diff and runs the proof.
+- **Nothing merges untested.** Every change is tried on latest main before it lands.
+- **Self-protecting deploys.** Failed release checks revert and reopen automatically.
+- **You decide what matters.** Goals, money, and access; agents settle the rest.
 
 ## What it looks like
 
-![Work page listing changes as they build, get reviewed, test and ship](docs/media/work.png)
+![Work page listing changes through every stage](docs/media/work.png)
 
-**Work** shows every change and exactly where it is.
+**Work** shows every change's stage.
 
-![One change with its goal, passing checks, changed files and review](docs/media/change.png)
+![One change with goal, checks, files and review](docs/media/change.png)
 
-**Each change carries its own proof** — the requirement, the test that shows it, and who checked.
+**Each change carries its proof** — requirement, test, and reviewer.
 
-![Lead page with its conversation, decisions and one approval waiting](docs/media/lead.png)
+![Lead page with conversation, decisions and waiting approval](docs/media/lead.png)
 
-**Lead** tells you, in plain words, what happened and the few things that need you.
+**Lead** summarizes progress and what needs you.
 
 ## How it works
 
-![The pipeline from goal to build, review, merge trial, deploy and watch](docs/media/pipeline.svg)
+![Pipeline from goal through build to watch](docs/media/pipeline.svg)
 
-1. **Goal** — you write what you want and why. A lead agent turns it into checkable requirements.
-2. **Build** — a coding agent writes the change and its tests in a sandbox.
-3. **Review** — a different agent reads the diff and runs the proof for each requirement.
-4. **Merge trial** — the change is tested on top of the latest main.
-5. **Deploy** — each verified main runs `delivery.deploy.uat`, the UAT cases, then `delivery.deploy.production`.
-   Variables live in `~/.config/mainworks/<install>/deploy.env` (mode 0600).
-6. **Watch** — a release that fails its check is rolled back and the change reopened.
+1. **Goal** — you state the goal; Lead writes checkable requirements.
+2. **Build** — an agent writes the change and tests in a sandbox.
+3. **Review** — another agent reads the diff and runs the proof.
+4. **Merge trial** — tested on latest main.
+5. **Deploy** — verified main runs `delivery.deploy.uat`, UAT cases, then `delivery.deploy.production` (`~/.config/mainworks/<install>/deploy.env`, mode 0600).
+6. **Watch** — failed releases roll back and reopen.
 
 ## Try it
 
-You need a Linux server with Docker, Git and Node 24, and an account with at least one coding agent (Claude Code, Codex or Gemini).
+Requires a Linux server with Docker, Git, Node 24, and a Claude Code, Codex or Gemini account.
 
 ```sh
 git clone https://github.com/cryptob1/mainworks.git && cd mainworks
@@ -57,13 +56,13 @@ npm ci && npm run build
 node bin/mainworks.mjs up --repo OWNER/NAME
 ```
 
-`up` prints a link. Open it, connect an agent account, and type your first goal.
+`up` prints a link to connect an agent and type your first goal.
 
-`mainworks doctor` names anything missing and its fix. The full list is in the [setup guide](docs/setup.md).
+`mainworks doctor` checks prerequisites; see the [setup guide](docs/setup.md).
 
 ## How fast is it?
 
-Numbers from Mainworks building itself, in the week this was written:
+Mainworks building itself:
 
 | | |
 |---|---|
@@ -72,25 +71,52 @@ Numbers from Mainworks building itself, in the week this was written:
 | Merged on the first attempt | about 7 in 10 |
 | Machines | one 24-core coordinator and two test machines |
 
-These are our own measurements on our own repository, not a benchmark. Your project's tests decide your speed.
+These are our own measurements; your tests set your speed.
 
 ## What to run it on
 
-**Use a dedicated server, not a shared virtual one.** Shared CPUs get throttled when neighbours are busy; one of our installs on a shared 8-core server regularly lost 60 to 75 percent of its CPU and was the bottleneck for days.
+**Use a dedicated server, not a shared virtual one.** Shared CPUs get throttled; our shared 8-core server lost 60 to 75 percent of its CPU.
 
-A good fit is a [Hetzner dedicated server](https://www.hetzner.com/dedicated-rootserver/) from the AX line with 64 GB RAM — roughly 50 to 110 US dollars a month; check the current price. (We have no affiliation with Hetzner.)
+A good fit is a [Hetzner dedicated server](https://www.hetzner.com/dedicated-rootserver/) from the AX line with 64 GB RAM — roughly 50 to 110 US dollars a month; check the current price. (No affiliation with Hetzner.)
 
-When tests become the limit, add another machine with one command:
+Add more machines with `mainworks host add` below.
 
-```sh
-mainworks host add you@other-machine
+## Run Mainworks on several machines
+
+Mainworks runs one coordinator per project. The heavy work, building, testing and reviewing, goes to any machine you add, so more machines means more changes at once.
+
+1. Put your machines in one Tailscale tailnet.
+2. From the coordinator, add each machine. It asks for that machine's sudo password once.
+
+   ```sh
+   mainworks host add you@build-1
+   ```
+
+3. Let it run builders as well as tests:
+
+   ```sh
+   mainworks host sessions gy-compute@build-1 3
+   ```
+
+4. Running another project on the same machines? Share them, then add them from that project's coordinator. No sudo needed.
+
+   ```sh
+   mainworks host share build-1 "$(cat other-project-key.pub)"
+   ```
+
+Each project gets a fair share of every machine. A machine that goes away or runs hot is skipped until it is back.
+
+To keep coordinators from reaching anything but the build machines, tag them in your tailnet policy:
+
+```json
+{ "src": ["tag:mainworks-server"], "dst": ["build-1", "build-2"], "ip": ["tcp:2222"] }
 ```
 
 ## Is it safe to let agents do this?
 
-- Agents work in sandboxes and cannot push to main. Only the merge step can, and only after review and a passing trial.
-- The agent that wrote a change cannot approve it or produce its proof.
-- Your code and secrets stay on your server. The only outside parties are your Git host and the agent providers you connect.
+- Sandboxed agents cannot push to main; only reviewed, tested changes merge.
+- Writers never approve or prove their own changes.
+- Code and secrets stay on your server, reaching only Git and agent providers.
 - Every decision is recorded.
 
 ## Work with a factory from Slack
