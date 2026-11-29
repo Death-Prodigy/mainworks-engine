@@ -275,7 +275,7 @@ test(`${proof} — install move carries hosts.json, known_hosts and helper-signi
   const conflictTarget = join(scratch, 'target-key-conflict');
   const conflictMachineDir = join(conflictTarget, sourceHome, '.config', 'mainworks', 'machine');
   await mkdir(conflictMachineDir, { recursive: true, mode: 0o700 });
-  const targetOwnKey = '-----BEGIN OPENSSH PRIVATE KEY-----\ntarget-existing-private-key-fixture\n-----END OPENSSH PRIVATE KEY-----\n';
+  const targetOwnKey = 'different-target-signing-key-fixture\n';
   await writeFile(join(conflictMachineDir, 'helper-signing-key'), targetOwnKey, { mode: 0o600 });
   await writeFile(join(conflictMachineDir, 'hosts.json'), `${JSON.stringify([existingHostEntry], null, 2)}\n`, { mode: 0o644 });
 
