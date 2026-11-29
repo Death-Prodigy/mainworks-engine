@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { servedInstall } from './helpers/served-install.js';
+import { api } from './helpers/api.js';
 
 // GY-3880: a teammate's role changed by invite (or by the machine's roster, admit) takes effect at
 // once: every session they hold ends and their open Lead terminal closes; signing in again gives the new role.
@@ -18,10 +19,7 @@ test('integration:role-change-ends-sessions — downgrading a maintainer by invi
   const upgraded = new Set<import('node:stream').Duplex>();
   install.http.on('upgrade', (_req, socket) => { upgraded.add(socket); socket.on('close', () => upgraded.delete(socket)); });
   try {
-    const as = async (token: string, path: string, body?: unknown) => {
-      const response = await fetch(install.base + path, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-      return { status: response.status, body: await response.json() as any };
-    };
+    const as = (token: string, path: string, body?: unknown) => api(install.base, token, path.replace(/^\/api\//, ''), { body });
     const invite = (name: string, role: string) => as(install.operator, '/api/invites', { name, role, days: 1 });
     const open = async (link: string) => (await as('', '/api/sign-in', { code: new URL(link).hash.replace('#sign-in=', '') })).body as { token: string; actor: { team: string } };
     const typedLines: { pane?: string; text?: string }[] = [];

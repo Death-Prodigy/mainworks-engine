@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
@@ -38,13 +39,11 @@ useTestStore('usage-counted-or-flat', { credentials: [{ ...coordinator, token }]
     roles: [], reason: 'flat plan fixture' }, randomUUID());
   const at = new Date().toISOString(), row = (id: string, account: string, runtime: string, reported: boolean, input: number) =>
     ({ id, work: null, role: 'reviewer', account, runtime, model: reported ? 'glm-unpriced-9' : null, reported, input, output: reported ? 1000 : 0, cacheRead: 0, cacheWrite: 0, at });
-  const posted = await fetch(`${url}/api/usage`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ rows: [row('flat-1', 'zai-coding', 'opencode', true, 9000), row('muse-1', 'muse-sub', 'muse', false, 0), row('muse-2', 'muse-sub', 'muse', false, 0), row('free-1', 'codex-free', 'codex', true, 4000)] }) });
-  assert.equal(posted.status, 200, await posted.text());
+  await apiOk(url, token, 'usage', { body: { rows: [row('flat-1', 'zai-coding', 'opencode', true, 9000), row('muse-1', 'muse-sub', 'muse', false, 0), row('muse-2', 'muse-sub', 'muse', false, 0), row('free-1', 'codex-free', 'codex', true, 4000)] } });
 });
 
 test('integration:usage-counted-or-flat — a fee account reads flat plan, an unpriced one price unknown, and unmetered sessions one line per account in master usage and the Costs API', async () => {
-  const summary = await (await fetch(`${url}/api/costs`, { headers: { Authorization: `Bearer ${token}` } })).json() as CostSummary;
+  const summary = await apiOk(url, token, 'costs') as CostSummary;
   const accounts = Object.fromEntries(summary.accounts.map(entry => [entry.name, entry.figure]));
   assert.equal(accounts['zai-coding'], 'flat plan', 'the fee account is priced as its plan');
   assert.equal(accounts['codex-free'], 'price unknown', 'an account with neither a price nor a fee');

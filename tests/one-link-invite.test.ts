@@ -10,6 +10,7 @@ import { masterSessionConfinement } from '../src/master/launch.js';
 import { inviteRefused, teammateSessionTtlMs } from '../src/server/auth.js';
 import { funnelCommand } from '../src/team-access.js';
 import { servedInstall, servedNode } from './helpers/served-install.js';
+import { api } from './helpers/api.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
@@ -30,13 +31,14 @@ async function funnelInstall(label: string) {
   // GY-3690: the owner turned the public link on.
   await install.call('/api/team-access/public-link', { on: true });
   await install.sync();
-  const as = async (token: string, path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) => {
-    const response = await fetch(install.base + path, { method: init.method ?? (init.body === undefined ? 'GET' : 'POST'), headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...init.headers }, ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }) });
-    return { status: response.status, body: await response.json() as any };
-  };
+  const as = (token: string, path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) =>
+    api(install.base, token, path.replace(/^\/api\//, ''), init);
   /** A request as tailscaled's Funnel proxy delivers one from the public internet: the public Host, forwarded, no Tailscale identity. */
   const publicly = { Host: new URL(funnelUrl).host, 'X-Forwarded-For': '203.0.113.9', 'X-Forwarded-Proto': 'https' };
-  const open = (link: string) => as('', '/api/sign-in', { body: { code: new URL(link).hash.replace('#sign-in=', '') }, headers: publicly });
+  const open = async (link: string) => {
+    const response = await fetch(`${install.base}/api/sign-in`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...publicly }, body: JSON.stringify({ code: new URL(link).hash.replace('#sign-in=', '') }) });
+    return { status: response.status, body: await response.json() as any };
+  };
   return { ...install, as, open, publicly, advance: (ms: number) => { now += ms; } };
 }
 

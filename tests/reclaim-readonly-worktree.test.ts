@@ -61,11 +61,7 @@ test('e2e:reclaim-readonly-worktree — the loop removes an ended attempt\'s wor
 
   const config = masterConfigSchema.parse({ version: 1, url, credentialFile: join(install, 'coordinator.token'), cliPath: '/bin/graphyard',
     repository: 'owner/reclaim-readonly', baseBranch: 'main', hostId: HOST, masterAgentName: 'graphyard-master-reclaim', workers: [] }) as MasterConfig;
-  const snapshot = async () => {
-    const response = await fetch(`${url}/api/work-snapshot`, { headers: { Authorization: `Bearer ${token(coordinator)}`, 'X-Graphyard-View': 'coordination' } });
-    assert.equal(response.status, 200);
-    return await response.json() as { work: Work[]; now: string };
-  };
+  const snapshot = () => apiOk(url, token(coordinator), 'work-snapshot', { headers: { 'X-Graphyard-View': 'coordination' } }) as Promise<{ work: Work[]; now: string }>;
   const real = daemonEffects(install, config, { snapshot, mutate: async () => undefined });
   let removals = 0;
   const effects: DaemonEffects = {

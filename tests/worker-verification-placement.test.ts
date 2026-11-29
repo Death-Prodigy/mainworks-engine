@@ -7,6 +7,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { runWorkerVerification } from '../src/merge-writer/worker-verification.js';
 import type { Work } from '../src/model.js';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import type { Engine } from '../src/engine.js';
 import type { Store } from '../src/store.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
@@ -84,12 +85,7 @@ test('integration:placed-http', () => {
   let pump: NodeJS.Timeout | undefined;
   t.after(() => { clearInterval(pump); });
   let work = await lifecycle(engine, operator, { type: 'chore', title: 'Host verification', criteria: [{ id: 'AC-1', text: 'Runs privately', proofs: ['integration:placed-http', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'test', path: repository, branch: 'graphyard/verification' } });
-  const api = async (path: string, data: unknown, token = 'host-test-token') => {
-    const response = await fetch(`${url}/api/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
-    const result = await response.json();
-    if (!response.ok) throw new Error(JSON.stringify(result));
-    return result;
-  };
+  const api = (path: string, data: unknown, token = 'host-test-token') => apiOk(url, token, path, { method: 'POST', body: data });
   await assert.rejects(api('worker-verifications/take', { host: 'test' }, 'worker-test-token'), /Only the host coordinator/);
   await assert.rejects(api('worker-verifications/finish', { id: randomUUID(), error: 'forged' }, 'worker-test-token'), /Only the host coordinator/);
   // The pump reads the host drain beside the managed worktree root's slots (GY-3304), so the

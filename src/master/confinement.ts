@@ -196,8 +196,9 @@ export function credentialMaskFor(
 // (`<install>/deploy/build`, the launcher at `bin/graphyard.mjs` running code from its
 // checkout root). Releases live beneath it, so new sessions keep that same stable
 // mount across later publications. Only code and dependencies live there.
+// GY-4248: both sides resolved, so an install reached through a symlinked config folder is still its own.
 const keptCli = (config: MaskConfig, operatorHome: string): string[] =>
-  config.cliPath && isAbsolute(config.cliPath) && withinCheckout(config.cliPath, operatorHome) ? [cliMountRoot(dirname(dirname(config.cliPath)))] : [];
+  config.cliPath && isAbsolute(config.cliPath) && (withinCheckout(config.cliPath, operatorHome) || withinCheckout(canonicalPath(config.cliPath), canonicalPath(operatorHome))) ? [cliMountRoot(dirname(dirname(config.cliPath)))] : [];
 
 // Reviewer session bindings live beside the coordinator credential, outside every worktree.
 export function reviewerCredentialDirectory(config?: { credentialFile: string }, input?: string) {
@@ -217,14 +218,15 @@ export function masterCredentialMask(config: MaskConfig, runtimeHomes: readonly 
   // GY-3385: a peer's configDirectory keeps that install masked — only its peers directory is bound in, never its credentials.
   // GY-3565: and the reviewers directory its launch grants writable, so a review session's bindings never mask it.
   const operatorHome = configHome(home), named = namedPaths({ ...config, cliPath: undefined, peers: (config as { peers?: { tokenFile: string }[] }).peers?.map(peer => peer.tokenFile),
-    reviewers: config.credentialFile && reviewerCredentialDirectory({ credentialFile: config.credentialFile }) });
+    reviewers: config.credentialFile && reviewerCredentialDirectory({ credentialFile: config.credentialFile }) }).map(canonicalPath);
   let installs: string[] = [];
   try { installs = readdirSync(operatorHome).map(name => join(operatorHome, name)); } catch { /* no config home: nothing of another install to hide */ }
-  const keeps = (path: string) => named.some(kept => kept === path || withinCheckout(kept, path));
+  // GY-4248: compared resolved, so master.json and the config home may spell the install through different symlinks.
+  const keeps = (path: string) => { const real = canonicalPath(path); return named.some(kept => kept === real || withinCheckout(kept, real)); };
   // GY-3514: in an install directory it keeps, every principal token the configuration does not name —
   // the operator's admin credential among them — stays hidden, so nothing typed into the master reaches it.
   const tokens = installs.filter(keeps).flatMap(path => { try { return readdirSync(join(path, 'tokens')).map(name => join(path, 'tokens', name)); } catch { return []; } })
-    .filter(file => !named.includes(file));
+    .filter(file => !named.includes(canonicalPath(file)));
   return { configHome: '', extraPaths: [], own: [], cli: keptCli(config, operatorHome),
     hostPaths: [...hostPathsFor(config, runtimeHomes), ...installs.filter(path => !keeps(path)), ...tokens] };
 }

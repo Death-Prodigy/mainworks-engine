@@ -1,4 +1,5 @@
 import { listen } from './helpers/http-server.js';
+import { api } from './helpers/api.js';
 // GY-3785 AC-1: a builder session whose lease renewal fails with a connection error or 5xx keeps
 // working and retries for up to 5 minutes; the server accepts a renewal for a lease that lapsed
 // while it was not serving, provided the item's epoch is unchanged and no other session claimed it.
@@ -28,20 +29,12 @@ const workerA: Credential = { id: 'builder-a', role: 'worker', sessionKind: 'ai'
 const workerB: Credential = { id: 'builder-b', role: 'worker', sessionKind: 'ai', token: 'wb-token-'.padEnd(40, 'x') };
 
 
-async function postJson(url: string, token: string, body: unknown) {
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(10_000),
-  });
-  const text = await response.text();
-  let parsed: any;
-  try { parsed = JSON.parse(text); } catch { parsed = { error: text }; }
-  if (!response.ok) {
+async function postJson(base: string, path: string, token: string, body: unknown) {
+  const { status, body: parsed } = await api(base, token, path, { method: 'POST', body, signal: AbortSignal.timeout(10_000) });
+  if (status < 200 || status >= 300) {
     throw Object.assign(new Error(JSON.stringify(parsed)), {
-      status: response.status,
-      confirmedRefusal: response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429,
+      status,
+      confirmedRefusal: status >= 400 && status < 500 && status !== 408 && status !== 429,
     });
   }
   return parsed;
@@ -102,7 +95,7 @@ test('unit:lease-survives-control-plane-restart — stops a stub server past lea
       ['-e', builderScript],
       epoch,
       async () => {
-        const result = await postJson(`${base}/api/work/${work.id}/heartbeat`, workerA.token!, { epoch });
+        const result = await postJson(base, `work/${work.id}/heartbeat`, workerA.token!, { epoch });
         renewals++;
         return result;
       },
@@ -213,7 +206,7 @@ test('unit:lease-survives-control-plane-restart — renewal is still refused whe
       1,
       async () => {
         calls++;
-        const result = await postJson(url, 'token', { epoch: 1 });
+        const result = await postJson(url, 'heartbeat', 'token', { epoch: 1 });
         if (calls > 1 && mode === 'ok') recovered = true;
         return result;
       },
