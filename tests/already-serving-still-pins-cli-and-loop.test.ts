@@ -7,6 +7,7 @@ import { join, dirname } from 'node:path';
 import { deployOnce, deployRecordPath, readDeployRecord } from '../src/deploy-watch.js';
 import { deployPorts } from './helpers/deploy-ports.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 const a = 'a'.repeat(40), b = 'b'.repeat(40);
 
@@ -23,7 +24,7 @@ test('unit:already-serving-still-pins-cli-and-loop — a watch killed between he
   });
   // The first watch dies at checkout: the server already serves b, the CLI and pin are on a.
   void deployOnce(file, ports, () => {}, null);
-  for (const start = Date.now(); !killed; await new Promise(done => setTimeout(done, 5))) if (Date.now() - start > 5_000) assert.fail('never reached checkout');
+  await until(() => killed, 'the first watch reaches checkout', 5_000, 5);
   await rm(join(dirname(file), 'deploy.lock'), { force: true }); // the killed process's lock
   assert.deepEqual([serving, cli, pin], [b, a, a]);
 

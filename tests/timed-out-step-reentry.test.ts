@@ -16,6 +16,7 @@ import type { MergePorts, MergeRecordEvent } from '../src/merge-writer/executor.
 import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
 import { trialRunsDirectory, stopTrialRun } from '../src/merge-writer/trial-run.js';
 import { pipelineWorld } from './helpers/pipeline-world.js';
+import { until } from './helpers/until.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 const start = Date.parse('2030-04-01T00:00:00Z');
@@ -156,15 +157,8 @@ test('unit:a-flying-head-is-not-started-twice — a head offered twice in overla
   assert.equal(events.filter(event => event.kind === 'trial').length, 1, 'one trial verdict recorded');
 });
 
-const waitFor = async <T>(read: () => Promise<T>, ready: (value: T) => boolean, label: string, ms = 60_000): Promise<T> => {
-  const begun = Date.now();
-  for (;;) {
-    const value = await read();
-    if (ready(value)) return value;
-    assert.ok(Date.now() - begun < ms, label + ': ' + JSON.stringify(value));
-    await delay(100);
-  }
-};
+const waitFor = async <T>(read: () => Promise<T>, ready: (value: T) => boolean, label: string, ms = 60_000): Promise<T> =>
+  (await until(async () => { const value = await read(); return ready(value) ? { value } : null; }, label, ms, 100)).value;
 
 test('unit:timed-out-step-reentry-pinned — a loop that does not hang its merge step keeps running when its steps outlast the shortened stuck bound given to the hanging loop', { timeout: 60_000 }, async () => {
   const world = await pipelineWorld('stuck-step-bound-scope');

@@ -9,6 +9,7 @@ import { defaultChildRun } from '../src/child-runner.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { freePort } from './helpers/http-server.js';
+import { until } from './helpers/until.js';
 
 // GY-2993: a commit counts as served only when the answer on the served port is the serve the
 // pass started. The port is chosen once and kept in served.json (GY-3201); when another process
@@ -60,8 +61,7 @@ test('integration:serve-refuses-foreign-port-holder — a serve that cannot bind
   await writeFile(serveRecordPath(root), JSON.stringify({ commit: null, url, failed: null, reason: null, pid: null, at: new Date().toISOString() }));
   const holder = spawn('node', ['-e', `require("node:http").createServer((request, response) => response.writeHead(200).end("foreign\\n")).listen(${port}, "0.0.0.0")`], { stdio: 'ignore' });
   try {
-    const deadline = Date.now() + 10_000;
-    while (!(await answering(url)) && Date.now() < deadline && holder.exitCode === null) await new Promise(accept => setTimeout(accept, 100));
+    await until(async () => holder.exitCode !== null || await answering(url), `foreign port holder answers on ${url}`, 10_000, 100);
     assert.equal(await answering(url), true, 'the foreign holder answers the recorded port before the pass runs');
     const ports = managedServePorts({ root, baseBranch: 'main', run: defaultChildRun });
 

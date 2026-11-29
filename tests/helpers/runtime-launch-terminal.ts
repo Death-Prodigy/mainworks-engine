@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
-import { setTimeout as sleep } from 'node:timers/promises';
 import type { ChildRun } from '../../src/child-runner.js';
+import { until as pollUntil } from './until.js';
 
 // A real interactive shell and PTY. Only Herdr's transport is substituted; screen,
 // foreground group and argv come from the actual launched processes. Process-info is
@@ -104,13 +104,12 @@ export async function runtimeLaunchTerminal(cwd: string, rc: string, environment
       child.stdin.write(`${JSON.stringify({ op: 'process-info', id })}\n`);
     });
   };
-  const until = async (predicate: () => boolean, label: string, timeout = 15_000) => {
-    const deadline = Date.now() + timeout;
-    while (!predicate()) {
-      if (child.exitCode !== null || Date.now() >= deadline) throw new Error(`${label}: ${screen}`);
-      await sleep(25);
-    }
-  };
+  const until = (predicate: () => boolean, label: string, timeout = 15_000) =>
+    pollUntil(() => {
+      if (predicate()) return true;
+      if (child.exitCode !== null) throw new Error(`${label}: ${screen}`);
+      return false;
+    }, label, timeout, 25);
   await until(() => screen.includes('GY-PTY>'), 'interactive shell startup');
   const calls: string[][] = [];
   const run: ChildRun = async (_command, args) => {

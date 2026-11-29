@@ -10,6 +10,7 @@ import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3531: a gate that cannot verify blocked every merge, and every fix to the gate is itself a
@@ -56,12 +57,7 @@ async function world(options: { mergeDelayMs?: number } = {}) {
   const state = emptyDaemonState(config);
   // A gate run in flight beside the loop, as batchGateStep leaves it; it never settles here.
   batchGateFlights.set(state, { gate: new Promise<void>(() => {}), diagnostics: null });
-  const waitFor = async (expected: number) => {
-    for (let waited = 0; started.length < expected; waited += 10) {
-      assert.ok(waited < 10_000, `expected ${expected} started trial(s), got ${started.length}`);
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-  };
+  const waitFor = (expected: number) => until(() => started.length >= expected, `${expected} trial(s) start`, 10_000, 10);
   const cycle = async (at: number) => {
     await runCycle(config, state, effects, () => at);
     const inFlight = state.mergeWriter.inFlights?.length ?? (state.mergeWriter.inFlight ? 1 : 0);

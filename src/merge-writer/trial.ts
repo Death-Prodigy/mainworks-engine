@@ -9,7 +9,7 @@ import { basename, delimiter, dirname, join, relative, isAbsolute, resolve } fro
 import { defaultChildRun, type ChildRun } from '../child-runner.js';
 import { allocateSessionCheckout, defaultWorktreeRootMinFreeGb, removeSessionCheckout, removeTree, verifyWorktreeRoot, volatileFilesystem, type FilesystemProbe } from '../install/worktree-root.js';
 import { isolatedTestEnvironment, npmCiEnvironment } from '../cli/test-isolation.js';
-import { affectedPackages, buildArgv, installArgv, packageManager, pnpm, testArgv, type PackageManager } from '../package-manager.js';
+import { affectedPackages, buildArgv, buildStepFailure, declaredBuildArgv, declaredBuildArgvFromText, installArgv, packageManager, pnpm, testArgv, type PackageManager } from '../package-manager.js';
 import { pinnedNodePath } from '../node-pin.js';
 import { readTempOwner, tempOwnerGone, tempOwnerMarker, writeTempOwner } from '../tmp-reclaim.js';
 import { gitleaksIgnorePath, runSecretScan, secretScanArgv, secretScanCacheDirectory, type SecretScanInput, type SecretScanResult } from './secret-scan.js';
@@ -1710,8 +1710,10 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       // GY-3589: populating a kept base tree in a pnpm workspace must build the whole workspace,
       // not only the packages affected by this first pass's changedFiles, so later base passes
       // for other packages reuse a fully built tree.
-      const argv = buildArgv(manager, kept ? null : affected);
-      if (argv && (packageScripts === undefined || packageScripts?.build || (manager.name === 'pnpm' && manager.workspace))) {
+      // GY-4247: run the build graphyard.json declares when one is declared, falling back to today's build otherwise.
+      const declaredBuild = declaredBuildArgv(worktree, manager);
+      const argv = declaredBuild ?? buildArgv(manager, kept ? null : affected);
+      if (argv && (declaredBuild || packageScripts === undefined || packageScripts?.build || (manager.name === 'pnpm' && manager.workspace))) {
         if (!options?.keepStep) {
           enter('build');
           enterStep('build');
@@ -1720,7 +1722,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         const built = await fetching('build', () => child('build', command!, args));
         if (hostEnded(built) || toolchainStartFailed(built)) throw runnerFailure('build', built);
         readOnly('build', built);
-        if (!built.ok) return finish('fail', { passed: 0, failed: [], files: 0 });
+        if (!built.ok) return finish('fail', { passed: 0, failed: [], files: 0 }, null, undefined, undefined, { failingCase: buildStepFailure(`the build step ${argv.join(' ')}`, built).failingStep });
       }
     }
     // GY-3589: this pass reached the end of the commit's install and build, so the tree it leaves is
@@ -1756,12 +1758,13 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
           const installed = await fetching('install', () => remoteStep('install', installArgv(manager), undefined, { network: true }));
           if (!installed.ok) return finish('fail', { passed: 0, failed: [], files: 0 });
         }
-        const argv = buildArgv(manager, affected);
-        if (argv && (packageScripts === undefined || packageScripts?.build || (manager.name === 'pnpm' && manager.workspace))) {
+        const declaredBuild = declaredBuildArgvFromText(await gitShow('graphyard.json').catch(() => null), manager);
+        const argv = declaredBuild ?? buildArgv(manager, affected);
+        if (argv && (declaredBuild || packageScripts === undefined || packageScripts?.build || (manager.name === 'pnpm' && manager.workspace))) {
           enter('build');
           enterStep(`build on ${remoteTrial.shortHost}`);
           const built = await fetching('build', () => remoteStep('build', argv, undefined, { network: true }));
-          if (!built.ok) return finish('fail', { passed: 0, failed: [], files: 0 });
+          if (!built.ok) return finish('fail', { passed: 0, failed: [], files: 0 }, null, undefined, undefined, { failingCase: buildStepFailure(`the build step ${argv.join(' ')}`, built).failingStep });
         }
       }
       return;

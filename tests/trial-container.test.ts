@@ -6,6 +6,7 @@ import { mkdir, readFile, readlink, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { defaultChildRun } from '../src/child-runner.js';
 import { confinedSession } from '../src/e2e/steps.js';
 import { trialContainerWords } from '../src/merge-writer/trial-container.js';
@@ -126,34 +127,28 @@ for (const signal of ['SIGTERM', 'SIGKILL'] as const) test(`integration:worker-h
   const closed = new Promise<void>((resolve, reject) => { child.on('close', () => resolve()); child.on('error', reject); });
   try {
     // Cancel a running writer, rather than racing Docker startup against a short timeout.
-    const deadline = Date.now() + 30_000;
-    while (!existsSync(beat) && child.exitCode === null && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+    await until(() => existsSync(beat) || child.exitCode !== null, 'the background writer starts before cancellation', 30_000, 50);
     assert.ok(existsSync(beat), 'the background writer started before cancellation');
   } finally { child.kill(signal); await closed; }
   await assertWriterStopped(beat);
   if (!existsSync('/etc/graphyard-trial')) {
     const id = await readFile(join(allocation, 'container-id'), 'utf8');
-    const deadline = Date.now() + 10_000;
-    let removed = false;
-    while (Date.now() < deadline && !removed) {
-      try { await defaultChildRun('docker', ['--host', 'unix:///var/run/docker.sock', 'inspect', id]); }
-      catch (error) { assert.match(String(error), /no such/i); removed = true; }
-      if (!removed) await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    assert.ok(removed, 'the supervisor removed its named container after launcher death');
+    await until(async () => {
+      try { await defaultChildRun('docker', ['--host', 'unix:///var/run/docker.sock', 'inspect', id]); return false; }
+      catch (error) { assert.match(String(error), /no such/i); return true; }
+    }, `supervisor removes container ${id} after launcher death`, 10_000, 50);
   }
 });
 
 async function assertWriterStopped(beat: string) {
-  const deadline = Date.now() + 10_000;
-  let stopped = await readFile(beat, 'utf8');
-  while (Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 500));
+  let stopped = await readFile(beat, 'utf8'), checked = false;
+  await until(async () => {
+    if (!checked) { checked = true; return false; }
     const next = await readFile(beat, 'utf8');
-    if (next === stopped) return;
+    if (next === stopped) return true;
     stopped = next;
-  }
-  assert.fail('background writer survived the cancelled boundary');
+    return false;
+  }, 'background writer stops after cancelled boundary', 10_000, 500);
 }
 
 test('integration:worker-home-deletion-regression — output overflow forcibly kills the launcher and removes its running container', { timeout: 30_000 }, async () => {
@@ -180,8 +175,7 @@ test('integration:worker-home-deletion-regression — closing an E2E session rem
         { detached: true, stdio: 'ignore' }).unref();
     `, beat], { cwd: allocation, env, timeoutMs: 20_000, shell: false });
     assert.equal(result.code, 0, result.output);
-    const deadline = Date.now() + 5000;
-    while (!existsSync(beat) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+    await until(() => existsSync(beat), 'detached writer writes heartbeat', 5_000, 50);
     assert.ok(existsSync(beat));
   } finally { await session.close(); }
   await assertWriterStopped(beat);

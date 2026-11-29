@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mergeWriterIdle, mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import { coordinatorToken, cycleUntil, loopReads, pipelineWorld, rollout, worldLoop } from './helpers/pipeline-world.js';
+import { until } from './helpers/until.js';
 import { apiOk } from './helpers/api.js';
 
 // GY-3205: a head's trial passes ahead of review and its flight settles as kept after the cycle's
@@ -24,7 +25,7 @@ test('e2e:merge-kept-trial-once — a trial that passes ahead of review, settled
     await loop.cycle();
     assert.equal(loop.state.mergeWriter.inFlights?.map(entry => entry.key).join(), item.key, 'the unreviewed head is trialling');
     // The next cycle reads its snapshot while the trial runs — the intent is open — and the flight settles before the merge writer step.
-    for (let waited = 0; (await current()).mergeLedger?.state !== 'intent' && waited < 60_000; waited += 20) await new Promise(resolve => setTimeout(resolve, 20));
+    await until(async () => (await current()).mergeLedger?.state === 'intent', 'the trial intent opens', 60_000);
     const stale = { work: await world.work(), now: new Date().toISOString() };
     assert.equal(stale.work.find(entry => entry.key === item.key)!.mergeLedger?.state, 'intent', 'the snapshot shows the flight\'s intent open');
     await mergeWriterIdle(loop.state);

@@ -19,7 +19,7 @@ import { acknowledgeLaunch, acknowledgementMs, deliverPrompt, markReprompted, re
 import { accountLaunch, profileAccount, recordObservedExhaustion, agentLaunchPlan, onSelectedSession, registrySessionOf, selectAccount, sharedGitDirectory } from './master/environments.js';
 import { allocateManagedCheckout, lockfiles, settleCheckout, shareDependencies } from './master/worktrees.js';
 import { containedInstall, npmCiEnvironment } from './cli/test-isolation.js';
-import { buildArgv, installArgv, packageManager } from './package-manager.js';
+import { buildArgv, declaredBuildArgv, installArgv, packageManager } from './package-manager.js';
 import { loadMasterConfig, loadStoredMasterConfig, } from './master/config.js';
 import { closeHerdrPane, type HerdrAgent } from './master/herdr.js';
 import { holdRepeatedLimitAccount } from './master/launch-account.js';
@@ -1143,9 +1143,9 @@ export async function launchReview(root: string, work: Work, profileName: string
                   catch (error) { throw await stepFailed(argv, error, startedAt, { argv: [install.command, ...install.args], cwd: checkout.worktree, env: installEnv, label: argv.join(' ') }); }
                 }
                 // GY-3581: the repository's own build step runs before the command, as the merge trial's does, so a dashboard served from dist/ answers.
-                const manager = packageManager(checkout.worktree), build = buildArgv(manager, null);
+                const manager = packageManager(checkout.worktree), declaredBuild = declaredBuildArgv(checkout.worktree, manager), build = declaredBuild ?? buildArgv(manager, null);
                 const scripts = await readFile(join(checkout.worktree, 'package.json'), 'utf8').then(text => JSON.parse(text)?.scripts, () => undefined);
-                if (build && (scripts?.build || (manager.name === 'pnpm' && manager.workspace))) {
+                if (build && (declaredBuild || scripts?.build || (manager.name === 'pnpm' && manager.workspace))) {
                   const startedAt = Date.now();
                   try { await git(build[0]!, build.slice(1), { cwd: checkout.worktree, env: buildEnv, timeoutMs: 1_200_000 }); }
                   catch (error) { throw await stepFailed(build, error, startedAt, { argv: build, cwd: checkout.worktree, env: buildEnv, label: build.join(' ') }); }
@@ -1157,9 +1157,9 @@ export async function launchReview(root: string, work: Work, profileName: string
                 // GY-4131: on a build machine the head is built and served inside the review's own container, where its reviewer reaches it; if the run falls back here, prepareLocalServe serves it on this machine instead.
                 const port = String(await freePort()), target = new URL(declared.url);
                 target.port = port;
-                const manager = packageManager(checkout.worktree), build = buildArgv(manager, null);
+                const manager = packageManager(checkout.worktree), declaredBuild = declaredBuildArgv(checkout.worktree, manager), build = declaredBuild ?? buildArgv(manager, null);
                 const scripts = await readFile(join(checkout.worktree, 'package.json'), 'utf8').then(text => JSON.parse(text)?.scripts, () => undefined);
-                remoteServe = { url: target.origin, prefix: serveStarter(declared, target.href, port, build && (scripts?.build || (manager.name === 'pnpm' && manager.workspace)) ? build : null), prepareLocal: prepareLocalServe };
+                remoteServe = { url: target.origin, prefix: serveStarter(declared, target.href, port, build && (declaredBuild || scripts?.build || (manager.name === 'pnpm' && manager.workspace)) ? build : null), prepareLocal: prepareLocalServe };
               } else if (declared) {
                 serving = await prepareLocalServe();
               } else noApp = true;

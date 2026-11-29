@@ -13,6 +13,7 @@ import { machineSlots } from '../src/master/verification-slots.js';
 import { minimumTrialContainers } from '../src/merge-writer/trial-load.js';
 import { remoteSessionHost } from '../src/remote-session.js';
 import { shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
+import { until } from './helpers/until.js';
 
 // GY-4010 AC-1, AC-2, AC-3: a shares file on a compute machine, enforced by its helper, gives each
 // install key a share of shard slots, containers and builder sessions; an install may borrow unused
@@ -66,14 +67,7 @@ const runAs = (key?: string): ChildRun => (command, args, options) =>
     env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}`, ...(key ? { FAKE_SSH_KEY: key } : { FAKE_SSH_KEY: '' }) },
   });
 
-const waitForFile = async (path: string, timeoutMs = 15_000) => {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (existsSync(path)) return;
-    await new Promise(done => setTimeout(done, 50));
-  }
-  throw new Error(`Timed out waiting for ${path}`);
-};
+const waitForFile = (path: string, timeoutMs = 15_000) => until(() => existsSync(path), `${path} exists`, timeoutMs, 50);
 
 test(`${proof} — probe reports per-install shares when shares.json exists and none without it`, async () => {
   const a = await probeHost(target, runAs());

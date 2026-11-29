@@ -22,6 +22,7 @@ import { launchAuthorization } from '../src/repository-setup.js';
 import { autonomyContract } from '../src/autonomy.js';
 import { expandTypedCommand, startedAtOnce } from './helpers/launch-shell.js';
 import { recordedRuns } from './helpers/headless-runs.js';
+import { until } from './helpers/until.js';
 import { repositoryClaudeConfig, writeHarnessPermissions } from '../src/harness.js';
 import { readReviewLedger, reconcileReviews, removeReviewerProfile, reviewIdleGraceMs, reviewPrompt, saveReviewerProfile, type ReviewRecord } from '../src/reviewer.js';
 import { launchProducer, producerIdleGraceMs, producerPrompt, readProducerLedger, reconcileProducers, sessionRetry, sessionRetryBaseMs, sessionRetryLimit, unstartedRetryLimit, type ProducerRecord } from '../src/producer.js';
@@ -531,7 +532,7 @@ test('unit:master-restart-supervised — master restart goes through this instal
   const echoing = systemd({ active: 'active', directory: root, mainPid: 9, command: '/bin/echo master run' });
   assert.equal((await restartMasterLoop(root, config, null, { systemctl: echoing.systemctl, host, platform: 'linux' })).supervisor, null, 'a unit running another executable is never restarted as the loop');
   assert.ok(!echoing.calls.some(args => args[0] === 'restart'), 'no systemctl restart of a unit that would start no coordinator loop');
-  for (let attempt = 0; attempt < 50 && !existsSync(launched); attempt++) await new Promise(done => setTimeout(done, 100));
+  await until(() => existsSync(launched), 'detached master run launches', 5_000, 100);
   assert.equal(await readFile(launched, 'utf8'), 'master run', 'it takes the detached restart instead'); await rm(launched);
   // The install's own Node, under any interpreter path, running its own CLI is the loop.
   assert.deepEqual(await supervisingUnit(root, config, { systemctl: systemd({ active: 'active', directory: root, mainPid: 9, command: `/home/operator/.nvm/versions/node/v22.4.0/bin/node ${cliPath} master run` }).systemctl, host, platform: 'linux' }), { unit, mainPid: 9 });
@@ -548,7 +549,7 @@ test('unit:master-restart-supervised — master restart goes through this instal
   const loop = spawn('sleep', ['30']);
   const detached = await restartMasterLoop(root, config, { pid: loop.pid!, host: 'this-host', heartbeatAt: new Date().toISOString() }, { systemctl: systemd({ active: 'active', directory: home, mainPid: 0 }).systemctl, host, platform: 'linux' });
   assert.equal(detached.supervisor, null); assert.equal(detached.stopped, loop.pid); assert.ok(detached.started && detached.log);
-  for (let attempt = 0; attempt < 50 && !existsSync(launched); attempt++) await new Promise(done => setTimeout(done, 100));
+  await until(() => existsSync(launched), 'detached master run launches', 5_000, 100);
   assert.equal(await readFile(launched, 'utf8'), 'master run');
 
   // AC-2: a loop that was signalled exits within its stop bound though a handle would keep it alive,
