@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readlinkSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
@@ -51,7 +52,7 @@ test('e2e:cli-release-cleanup — of six release copies the served, the previous
   const other = copy('install-b', commits[0]!, 1_700_000_000);
   const session = spawn('sleep', ['300'], { cwd: copies[1]!, stdio: 'ignore' });
   try {
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await until(() => { try { return readlinkSync(`/proc/${session.pid}/cwd`) === copies[1]!; } catch { return false; } }, 'the session process enters copies[1]', 200, 10);
     const gone = [copies[0]!, copies[2]!, copies[3]!];
     const bytes = (await Promise.all(gone.map(path => directoryBytes(path)))).reduce((sum: number, size) => sum + (size ?? 0), 0);
 

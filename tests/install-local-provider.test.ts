@@ -14,6 +14,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { freePort, listen } from './helpers/http-server.js';
 import { api, apiOk } from './helpers/api.js';
+import { until } from './helpers/until.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 
 /**
@@ -85,8 +86,8 @@ async function applyProvider(session: InstallSession, { seed = false } = {}) {
   await adapter.setEnv(context, coreEnv(session));
   await adapter.deploy(context);
   const url = await adapter.url(context);
-  for (let attempt = 0; attempt < 60; attempt++) { if (await adapter.health(context, url)) return url; await new Promise(accept => setTimeout(accept, 500)); }
-  throw new Error(`${url} never became healthy`);
+  await until(() => adapter.health(context, url), `${url} becomes healthy`, 30_000, 500);
+  return url;
 }
 
 /** Every file under DIRECTORY with its mode and modification time. */
@@ -241,12 +242,10 @@ test('integration:local-runtime-restart — the supervised process starts the cl
     runtime = await startLocalRuntime(directory, { serve: async env => { const served = await serveControlPlane(env); order.push('served'); return { close: async () => { await served.close(); order.push('store closed'); } }; } });
     runtime.cluster.process.once('exit', () => order.push('cluster stopped'));
     // Mutations wait for startup validation (a retryable 503 until then).
-    let created!: { status: number; body: any };
-    for (let attempt = 0; attempt < 120; attempt++) {
-      created = await api(url, admin.token, 'work', { key: 'gy-1500-restart', body: { type: 'chore', title: 'Survives a restart', why: 'w', simplest: 's', criteria: [{ id: 'AC-1', text: 'Kept', proofs: ['unit:kept', 'e2e:create-work-item'] }] } });
-      if (created.status !== 503) break;
-      await new Promise(accept => setTimeout(accept, 250));
-    }
+    const created = await until(async () => {
+      const response = await api(url, admin.token, 'work', { key: 'gy-1500-restart', body: { type: 'chore', title: 'Survives a restart', why: 'w', simplest: 's', criteria: [{ id: 'AC-1', text: 'Kept', proofs: ['unit:kept', 'e2e:create-work-item'] }] } });
+      return response.status !== 503 ? response : null;
+    }, 'startup validation finishes and accepts mutations', 30_000, 250);
     assert.equal(created.status, 200, JSON.stringify(created.body));
     const item = created.body;
     await runtime.stop();
@@ -263,12 +262,11 @@ test('integration:local-runtime-restart — the supervised process starts the cl
       const [program, ...args] = runtimeCommand(directory);
       const started = spawn(program, args, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env } });
       let output = ''; started.stdout!.on('data', chunk => { output += chunk; }); started.stderr!.on('data', chunk => { output += chunk; });
-      for (let attempt = 0; attempt < 120; attempt++) {
+      await until(async () => {
         if (started.exitCode !== null) throw new Error(`the runtime exited ${started.exitCode}: ${output}`);
-        try { if ((await fetch(`${url}/healthz`)).ok) return started; } catch { /* starting */ }
-        await new Promise(accept => setTimeout(accept, 500));
-      }
-      throw new Error(`the runtime never served: ${output}`);
+        return (await fetch(`${url}/healthz`).catch(() => null))?.ok ?? false;
+      }, `the runtime serves (${output})`, 60_000, 500);
+      return started;
     };
     for (const round of [1, 2]) {
       child = await start();
@@ -320,9 +318,10 @@ test('unit:local-provider-credentials-outside-repo — the local provider writes
 
 test('unit:install-local-provider — stopping the local control plane does not wait out its observation workers\' idle second', async () => {
   const { startObservationWorkers } = await import('../src/server/main.js');
-  const idle = { store: { hasDueJob: async () => false, pool: { options: { max: 2 } } } } as unknown as Parameters<typeof startObservationWorkers>[0];
+  let checks = 0;
+  const idle = { store: { hasDueJob: async () => { checks++; return false; }, pool: { options: { max: 2 } } } } as unknown as Parameters<typeof startObservationWorkers>[0];
   const workers = startObservationWorkers(idle, 2);
-  await new Promise(accept => setTimeout(accept, 50));
+  await until(() => checks >= 2, 'both observation workers enter their idle wait', 50, 5);
   const started = performance.now();
   await workers.stop();
   const ms = performance.now() - started;

@@ -18,6 +18,7 @@ import { trialBuilder, trialImageBuildArgs } from '../src/install/trial-image.js
 import { composeImageKeepHours, composeImageLabel } from '../src/compose-preview.js';
 import { processPidNamespace, processStartTicks } from '../src/tmp-reclaim.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 const clock = Date.parse('2030-01-01T00:00:00Z');
 
@@ -79,10 +80,7 @@ test('unit:tests/job-end-cleanup.test.ts — a trial container ending by pass, f
     const exited = new Promise(resolve => child.once('exit', resolve));
     const calls = async () => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter(Boolean);
     if (ending === 'abort') {
-      for (let waited = 0; !(await calls()).some(line => line.includes(' start ')); waited += 50) {
-        assert.ok(waited < 10_000, 'the launcher starts its container');
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
+      await until(async () => (await calls()).some(line => line.includes(' start ')), 'the launcher starts its container', 10_000, 50);
       child.kill('SIGTERM');
     }
     await exited;

@@ -13,6 +13,7 @@ import { useTestStore } from './helpers/test-store.js';
 import type { Engine } from '../src/engine.js';
 import type { Store } from '../src/store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3291: idle Mainworks previews and abandoned temporary stacks are stopped on a shared host,
@@ -124,10 +125,8 @@ function previewWorld(work: Work[], containers: Container[], docker: Docker, now
     } });
   return { ports, opened, ownedBy: (make: () => TempOwner) => { owner = make; } };
 }
-const settled = async (work: Work[], keys: string[], state: string) => {
-  for (let waited = 0; waited < 5_000; waited += 5) { if (keys.every(key => work.find(entry => entry.key === key)!.preview?.state === state)) return; await new Promise(accept => setTimeout(accept, 5)); }
-  assert.fail(`${keys.join(', ')} reach ${state}`);
-};
+const settled = (work: Work[], keys: string[], state: string) =>
+  until(() => keys.every(key => work.find(entry => entry.key === key)!.preview?.state === state), `${keys.join(', ')} reach ${state}`, 5_000, 5);
 
 test('unit:idle-stack-cleanup — the loop stops an item preview nobody opened for 30 minutes, keeps one opened through its link and one under review, records it ended idle with its last use, restarts and serves it once its link is opened, and after a loop restart resumes cleanup without touching a live trial', async () => {
   await idleStacks();

@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { api as callApi } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { withEnv } from './helpers/env.js';
 import { imageLock, takeLock } from '../src/host-lock.js';
 import { controlPlaneRecordPath, deployRecordPath, readControlPlaneRecord, readDeployRecord, writeControlPlaneRecord } from '../src/deploy-watch.js';
@@ -258,11 +259,7 @@ test('e2e:lead-repair-docker-builder-prune — AC-1 & AC-2: operator-agent only,
     await leadRepairStep(slowCycle, { background: true });
     releaseSlowRerun();
     // Wait for the background repair to post complete().
-    for (let i = 0; i < 50; i++) {
-      const p = (await api(baseUrl, 'lead/repairs?state=pending', 'loop-coord-token')).body.repairs;
-      if (p.length === 0) break;
-      await new Promise(r => setTimeout(r, 20));
-    }
+    await until(async () => (await api(baseUrl, 'lead/repairs?state=pending', 'loop-coord-token')).body.repairs.length === 0, 'the background repair posts complete()', 1_000, 20);
     assert.equal(slowRuns, 1, 'slow background repair ran exactly once and completed');
 
     // 6. AC-2: Each repair appends one event naming who requested it, the kind, exact command, output tail and rerun verdict; Lead page lists it.

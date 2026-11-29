@@ -15,6 +15,7 @@ import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import type { Work } from '../src/model.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { until } from './helpers/until.js';
 
 // GY-3148: the deploy unit serves a new release while the merge writer's concurrent per-head
 // trials keep it never idle. The loop still restarts onto the served release within a bound — its
@@ -179,7 +180,7 @@ test('unit:loop-adopts-release-under-trials — the deploy unit serves a release
   const { state: flying, effects: flyingEffects } = harness(live);
   const step = (work: Work[]) => mergeWriterStep({ state: flying, effects: { ...flyingEffects, mergeWriter: ports }, now: () => start, snapshot: { work, now: iso(start) }, performed: [] } as unknown as Cycle);
   await step(live.snapshot());
-  for (let waited = 0; steps.size < 2 && waited < 5_000; waited += 5) await new Promise(resolve => setTimeout(resolve, 5));
+  await until(() => steps.size >= 2, 'both live trials register their step callbacks', 5_000, 5);
   live.overrides[1] = { reworkRequested: true };
   await step(live.snapshot());
   assert.deepEqual(flying.mergeWriter.inFlights?.map(entry => entry.key), ['GY-2'], 'the reworked head loses its entry while the flight still runs');

@@ -65,12 +65,12 @@ test('integration:batch-gate-not-heat-blocked — a check\'s budget is the gate\
   };
   const gate = runGate(ports, bootstrapGate('owner/project', 'a'.repeat(40)));
   const sleep = () => new Promise(resolve => setTimeout(resolve, 1300));
-  await sleep();
+  await until(() => signal, 'the gate starts its check', 1_300);
   waiting = true; clock.now += 50 * minute; await sleep();
   assert.equal(signal?.aborted, false, '50 minutes waiting on heat or a slot do not spend the check\'s budget');
   waiting = false; clock.now += gateLimitMs - 10 * minute; await sleep();
   assert.equal(signal?.aborted, false, 'inside its own time the check runs on');
-  clock.now += 11 * minute; await sleep();
+  clock.now += 11 * minute; await until(() => signal?.aborted, 'the check is aborted past its own time', 1_300);
   assert.equal(signal?.aborted, true, 'past its own time the check is stopped');
   assert.equal((await gate).outcome, 'timeout');
 });

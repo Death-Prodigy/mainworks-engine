@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { headlessWorkers } from './helpers/headless-workers.js';
 import { liveRun } from '../src/runner/registry.js';
 import { loadMasterConfig } from '../src/master/config.js';
@@ -72,7 +73,7 @@ describe('lease-survives-message-and-unblock', { concurrency: true }, () => {
     } finally {
       // Release a waiting stub even when the regression assertion fails.
       const home = f.homes.get('second');
-      if (home) { await writeFile(join(home, 'release'), ''); for (let i = 0; i < 120 && liveRun(f.agentName); i++) await new Promise(resolve => setTimeout(resolve, 50)); }
+      if (home) { await writeFile(join(home, 'release'), ''); await until(() => !liveRun(f.agentName), 'the waiting stub exits', 6_000, 50); }
       await f.stop();
     }
   });
@@ -104,11 +105,7 @@ describe('lease-survives-message-and-unblock', { concurrency: true }, () => {
       await launch(work);
       const end = async () => {
         await writeFile(join(f.homes.get('lost')!, 'release'), '');
-        for (let i = 0; i < 300; i++) {
-          if ((await f.runLog(work, lastRun)).body.ended && !liveRun(f.agentName)) return;
-          await new Promise(resolve => setTimeout(resolve, 50));
-        }
-        assert.fail('headless run did not end');
+        await until(async () => (await f.runLog(work, lastRun)).body.ended && !liveRun(f.agentName), 'headless run ends', 15_000, 50);
       };
       await end();
       // A fresh home keeps the retry mid-work until this test releases it.

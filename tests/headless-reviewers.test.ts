@@ -23,6 +23,7 @@ import { dispatchEffects } from '../src/dispatch/effects.js';
 import type { Store } from '../src/store.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { apiOk } from './helpers/api.js';
+import { until } from './helpers/until.js';
 import { withEnv } from './helpers/env.js';
 
 const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
@@ -135,12 +136,10 @@ async function dispatch(work: Work, confined = false) {
 }
 
 async function reviewed(id: string) {
-  for (let tries = 0; tries < 400; tries++) {
+  return until(async () => {
     const record = (await readReviewLedger(root)).reviews.find(entry => entry.id === id)!;
-    if (!liveRun(record.agentName) && (record.verdict || record.state !== 'pending')) return record;
-    await new Promise(resolve => setTimeout(resolve, 25));
-  }
-  assert.fail('review did not settle');
+    return !liveRun(record.agentName) && (record.verdict || record.state !== 'pending') ? record : null;
+  }, 'review to settle', 10_000, 25);
 }
 const started = async (name: string) => JSON.parse(await readFile(join(homes.get(name)!, 'started.json'), 'utf8'));
 

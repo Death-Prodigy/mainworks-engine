@@ -10,6 +10,7 @@ import { heavyTrial } from '../src/daemon/cycle-merge-writer.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import { acquireVerificationSlot, slotHolders, slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 
 // GY-3854: a test run from a session left `test merge GY-1` and `test merge GY-2` holders in the host's real slots.
 
@@ -41,7 +42,7 @@ async function deadHolder(directory: string) {
     setInterval(() => {}, 1000);
   `], { cwd: root, stdio: 'ignore' });
   const closed = once(child, 'close');
-  while (!existsSync(ready)) { assert.equal(child.exitCode, null, 'the holder took its slot'); await new Promise(done => setTimeout(done, 20)); }
+  await until(() => { assert.equal(child.exitCode, null, 'the holder took its slot'); return existsSync(ready); }, 'the holder takes its slot', 10_000, 20);
   child.kill('SIGKILL');
   await closed;
 }

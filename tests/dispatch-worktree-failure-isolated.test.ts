@@ -21,6 +21,7 @@ import type { Principal, Work } from '../src/model.js';
 import { Store } from '../src/store.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { apiOk } from './helpers/api.js';
+import { until } from './helpers/until.js';
 
 // GY-3475: one item whose worktree git cannot build must not strand the ready items behind it.
 // The real control plane, agent registry, loop cycle, CLI claim/worktree/watch and headless
@@ -151,7 +152,7 @@ test('integration:dispatch-worktree-failure-isolated — git refuses the highest
 
   // GY-9902 submits its head, which frees a slot; a saturated CPU still holds the launch (GY-3501: heat no longer does).
   await writeFile(join(runtimeHome, 'release-GY-9902'), '');
-  for (let tries = 0; tries < 600 && (running().includes('GY-9902') || (await item('GY-9902')).lease); tries++) await new Promise(resolve => setTimeout(resolve, 50));
+  await until(async () => !running().includes('GY-9902') && !(await item('GY-9902')).lease, 'GY-9902 submits and releases its lease', 30_000, 50);
   const submitted = await item('GY-9902');
   assert.equal(submitted.submission?.epoch, 1);
   pressure = saturated;
@@ -169,6 +170,6 @@ test('integration:dispatch-worktree-failure-isolated — git refuses the highest
   assert.ok(after.stage !== 'done' && after.gates.some(gate => ['review', 'acceptance'].includes(gate.name) && !gate.passed), 'review and proof gates are still unpassed');
   // The two running sessions submit and end, so the fixture leaves no process behind.
   for (const key of ['GY-9901', 'GY-9903']) await writeFile(join(runtimeHome, `release-${key}`), '');
-  for (let tries = 0; tries < 600 && running().length; tries++) await new Promise(resolve => setTimeout(resolve, 50));
+  await until(() => running().length === 0, 'the remaining running sessions finish', 30_000, 50);
   assert.deepEqual(running(), []);
 });

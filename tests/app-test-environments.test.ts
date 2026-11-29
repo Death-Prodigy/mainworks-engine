@@ -11,6 +11,7 @@ import type { LifecycleExec } from '../src/app-environments.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { listen } from './helpers/http-server.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { until } from './helpers/until.js';
 
 // GY-3296: app test environments — where the app under test runs. A case naming a declared
 // environment gets an instance provisioned by the batch gate through the environment's up command
@@ -145,7 +146,7 @@ test('e2e:app-test-environments — max-concurrent holds across competing gate r
   const held = new Promise<void>(resolve => { release = resolve; });
   const first = await readsFor(fx, lifecycle, held);
   const running = batchGatePorts({ ...first.reads, git: first.reads.git! }, [], () => fx.base).run(fx.candidate, ['e2e:staged-app'], [], 120_000);
-  while ((await fx.calls()).length < 1) await new Promise(resolve => setTimeout(resolve, 20));
+  await until(async () => (await fx.calls()).length >= 1, 'the first gate calls up', 10_000, 20);
 
   // A second gate competes for the one instance while the first holds it.
   const second = await readsFor(fx, lifecycle);
@@ -227,7 +228,7 @@ async function restartScenario(exec?: LifecycleExec) {
   // The old loop provisioned an instance and died with it running.
   const crashed = fx.lifecycle(undefined, exec), never = deferred();
   void crashed.use('staging', definition, fx.candidate, cwd, () => never.promise, () => true);
-  while (!readEnvironmentState(fx.stateFile).instances[0]?.url) await new Promise(resolve => setTimeout(resolve, 20));
+  await until(() => readEnvironmentState(fx.stateFile).instances[0]?.url, 'the crashed loop records its instance url', 10_000, 20);
   const leaked = readEnvironmentState(fx.stateFile).instances[0]!.runId;
   // And an owned instance the state file never recorded (the loop died before writing it).
   await writeFile(join(fx.provider, 'instances', 'inst-orphan'), 'gy-orphan');
@@ -237,7 +238,7 @@ async function restartScenario(exec?: LifecycleExec) {
   // released through a deferred that exists before use() is called, never one the body assigns.
   const restarted = fx.lifecycle(undefined, exec), finish = deferred();
   const active = restarted.use('staging', definition, fx.candidate, cwd, () => finish.promise, () => true);
-  while ((await fx.calls()).filter(line => line.startsWith('up')).length < 2) await new Promise(resolve => setTimeout(resolve, 20));
+  await until(async () => (await fx.calls()).filter(line => line.startsWith('up')).length >= 2, 'the restarted loop calls up', 10_000, 20);
   const calls = await fx.calls();
   const mine = runIdOf(calls.filter(line => line.startsWith('up'))[1]);
   const second = calls.findIndex(line => line.startsWith(`up ${fx.candidate} ${mine}`));
