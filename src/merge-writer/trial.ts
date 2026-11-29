@@ -870,7 +870,7 @@ export interface RunTrialInput {
   /** GY-3296: case id → URL of the named app environment the batch gate provisioned for it; such a case runs against that URL. */
   e2eOrigins?: Record<string, string>;
   /** GY-3170: called once the repository's checks have answered, whatever they said, with the checkout still in place, so a caller can count proofs with the repository's own runner. */
-  countProofs?: (checkout: { root: string; scratch: string; runner: (command: string, args: string[]) => Promise<unknown>; git: ChildRun }) => Promise<void>;
+  countProofs?: (checkout: { root: string; rev?: string; scratch: string; runner: (command: string, args: string[]) => Promise<unknown>; readReport?: (report: string) => Promise<string | null>; git: ChildRun }) => Promise<void>;
   /** GY-2997: paths every child that runs the merge's code — install, build, tests, the E2E serve — must not read (`trialHiddenPaths`); they run under `trialConfinement`. */
   hidden?: readonly string[];
   /** GY-3209: starts a check's declared Compose services; `startCheckServices` unless a test injects a fake. */
@@ -1278,14 +1278,20 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         let done!: () => void;
         localFallbackSlotWait = new Promise<void>(resolve => { done = resolve; });
         try {
+          let waited = false;
           localFallbackSlot = await slots.acquireVerificationSlot({
             directory,
             label: slots.testMergeLabel(input.key ?? input.mergeSha.slice(0, 12)),
             project: setting(slots.projectVariable),
-            onWait: () => enterStep(slots.waitStep(directory)),
+            onWait: () => {
+              const reason = slots.waitStep(directory);
+              if (remoteTrial) log.push(`[remote] local part waiting: ${reason}`);
+              else { waited = true; input.onStep?.(reason); }
+            },
             signal: input.signal,
             drainable: true,
           });
+          if (waited) input.onStep?.(stepLabel);
         } finally {
           localFallbackSlotWait = null;
           done();
@@ -1332,9 +1338,9 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
   // that replaces it runs in its own image, so a fix always lands through an ordinary merge.
   // GY-3420: the image follows the file at the trialled commit: one that deletes it runs the standard
   // image without building the base tip's copy, and one that first adds it runs in its own image.
-  const image = async (): Promise<TrialRun | undefined> => {
+  const image = async (options?: { keepStep?: boolean }): Promise<TrialRun | undefined> => {
     const build = (tip: string) => repositoryTrialImage({ root: input.root, tip, scratch: temporary!, env, run, timeoutMs: remaining(),
-      log: line => log.push(line), onStep: label => enterStep(label) });
+      log: line => log.push(line), ...(options?.keepStep ? {} : { onStep: (label: string) => enterStep(label) }) });
     const changed = input.changedFiles.includes(trialDockerfile);
     let own: string | null = null;
     if (changed) {
@@ -1610,9 +1616,9 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
   let manager: PackageManager = { name: 'npm' };
   // GY-3250: the pnpm workspace packages the candidate's own changes affect; null builds and tests all.
   let affected: string[] | null = null;
-  const installLocal = async (): Promise<TrialRun | undefined> => {
+  const installLocal = async (options?: { keepStep?: boolean }): Promise<TrialRun | undefined> => {
     if (localDepsReady) return;
-    enterStep('install');
+    if (!options?.keepStep) enterStep('install');
     nodePackage = await holds('package.json');
     if (nodePackage) {
       manager = packageManager(worktree);
@@ -1631,8 +1637,10 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       if (reused) {
         // GY-3589: the commit's kept built tree answered ready, so this pass installs and builds nothing.
         log.push(`build of ${input.mergeSha.slice(0, 12)} reused: an earlier pass already built this commit`);
-        enter('build');
-        enterStep('build: reused');
+        if (!options?.keepStep) {
+          enter('build');
+          enterStep('build: reused');
+        }
         localBuilt = true;
       } else {
         const lockfile = (dir: string) => readFile(join(dir, 'package-lock.json'), 'utf8').catch(() => null);
@@ -1666,7 +1674,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     }
     localDepsReady = true;
   };
-  const buildLocal = async (): Promise<TrialRun | undefined> => {
+  const buildLocal = async (options?: { keepStep?: boolean }): Promise<TrialRun | undefined> => {
     if (localBuilt) return;
     if (nodePackage && !reused) {
       // GY-3589: populating a kept base tree in a pnpm workspace must build the whole workspace,
@@ -1674,8 +1682,10 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       // for other packages reuse a fully built tree.
       const argv = buildArgv(manager, kept ? null : affected);
       if (argv && (packageScripts === undefined || packageScripts?.build || (manager.name === 'pnpm' && manager.workspace))) {
-        enter('build');
-        enterStep('build');
+        if (!options?.keepStep) {
+          enter('build');
+          enterStep('build');
+        }
         const [command, ...args] = argv;
         const built = await fetching('build', () => child('build', command!, args));
         if (hostEnded(built) || toolchainStartFailed(built)) throw runnerFailure('build', built);
@@ -1737,24 +1747,53 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     let done!: () => void;
     localReadyWait = new Promise<void>(resolve => { done = resolve; });
     try {
+      const keepStep = remoteTrial !== null;
       await prepare();
-      if (!boundary) await image();
-      await installLocal();
-      if (wantBuild) await buildLocal();
+      if (!boundary) await image({ keepStep });
+      await installLocal({ keepStep });
+      if (wantBuild) await buildLocal({ keepStep });
     } finally {
       localReadyWait = null;
       done();
     }
   };
   const finishTests = async (...verdict: Parameters<typeof finish>) => {
-    await input.countProofs?.({
-      root: worktree, scratch: temporary!, git: (command, args) => run(command, args, { timeoutMs: remaining() }),
-      runner: async (command, args) => {
-        enterStep('tests: proof runner');
-        const ran = await child('tests', command, args);
-        if (hostEnded(ran)) throw runnerFailure('tests', ran);
-      },
-    });
+    if (input.countProofs) {
+      if (remoteTrial) {
+        const reports = new Map<string, string>();
+        await input.countProofs({
+          root: input.root,
+          rev: input.mergeSha,
+          scratch: '/tmp',
+          git: (command, args) => run(command, args, { timeoutMs: remaining() }),
+          readReport: async report => reports.get(report) ?? null,
+          runner: async (command, args) => {
+            enterStep(`tests: proof runner on ${remoteTrial!.shortHost}`);
+            const reportArg = args.find(arg => arg.startsWith('--outputFile=') || arg.startsWith('--junitxml='));
+            const reportPath = reportArg ? reportArg.slice(reportArg.indexOf('=') + 1) : '';
+            const marker = `GY-PROOF-REPORT-${randomUUID()}`;
+            const start = `---${marker}-START---`;
+            const end = `---${marker}-END---`;
+            const script = 'report="$1"; start="$2"; end="$3"; shift 3; if [ -n "$report" ]; then rm -f "$report"; fi; "$@"; status=$?; if [ -n "$report" ] && [ -f "$report" ]; then printf "\\n%s\\n" "$start"; cat "$report"; printf "\\n%s\\n" "$end"; fi; exit "$status"';
+            const ran = await remoteStep('tests', ['/bin/sh', '-c', script, 'sh', reportPath, start, end, command, ...args]);
+            if (reportPath) {
+              const from = ran.out.indexOf(`${start}\n`);
+              const to = from >= 0 ? ran.out.indexOf(`\n${end}`, from + start.length + 1) : -1;
+              if (from >= 0 && to >= 0) reports.set(reportPath, ran.out.slice(from + start.length + 1, to));
+            }
+          },
+        });
+      } else {
+        await input.countProofs({
+          root: worktree, scratch: temporary!, git: (command, args) => run(command, args, { timeoutMs: remaining() }),
+          runner: async (command, args) => {
+            enterStep('tests: proof runner');
+            const ran = await child('tests', command, args);
+            if (hostEnded(ran)) throw runnerFailure('tests', ran);
+          },
+        });
+      }
+    }
     return finish(...verdict);
   };
   // GY-3209: a check that declares services runs beside them: one Compose project for the whole check, so every
