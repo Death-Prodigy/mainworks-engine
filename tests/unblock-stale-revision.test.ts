@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -13,6 +12,7 @@ import { runAutonomyCommand, type AutonomyDependencies } from '../src/master/aut
 import { unblockAttempts } from '../src/master/unblock.js';
 import type { Store } from '../src/store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { apiOk } from './helpers/api.js';
 
@@ -68,7 +68,7 @@ useTestStore('unblock-stale-revision', { repository, credentials }, async ctx =>
   ({ store, engine, url } = ctx);
   await call(token(operator), 'operator-agents', { id: master.id, displayName: master.id, capabilities: master.capabilities, scope: { repositories: [repository], workItems: ['*'] }, token: master.token, reason: 'Onboarding provisions agent identities' });
   masterRoot = await temporaryDirectory('unblock-root');
-  execFileSync('git', ['init', '-q', masterRoot]);
+  await gitRepo({ root: masterRoot });
   await writeFile(join(masterRoot, '.gitignore'), '.graphyard/\n');
   credentialDirectory = await temporaryDirectory('unblock-credentials');
   await writeFile(join(credentialDirectory, 'master.token'), token(coordinator), { mode: 0o600 });

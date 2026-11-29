@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -8,6 +7,7 @@ import { knownGoodCli } from '../src/master/known-good.js';
 import { restartMasterLoop, supervisingUnit } from '../src/master/loop-restart.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { until } from './helpers/until.js';
 
 /**
@@ -20,8 +20,7 @@ import { until } from './helpers/until.js';
 const unit = 'graphyard-master.service';
 
 async function install() {
-  const root = await temporaryDirectory('execstart-root'), home = await temporaryDirectory('execstart-home');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'execstart-root' }), home = await temporaryDirectory('execstart-home');
   const launched = join(root, 'launched.txt'), cliPath = join(root, 'cli.mjs');
   await writeFile(cliPath, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(launched)}, process.argv.slice(2).join(' '));\n`);
   const installDir = join(home, 'install');

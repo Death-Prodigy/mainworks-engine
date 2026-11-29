@@ -1,7 +1,7 @@
 import { launchReview, launchLegacyReview, pendingHeadless } from './helpers/pending-review.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, readdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
@@ -330,7 +330,7 @@ test('integration:ephemeral-checkout-reclaim — a managed checkout no live sess
 test('integration:worktree-root-preflight — setup refuses a tmpfs or a volume without the configured room', async () => {
   const scratch = await realpath(await temporaryDirectory('root-preflight'));
   const root = join(scratch, 'repository'), credentialDirectory = join(scratch, 'credentials'), managed = join(scratch, 'data/worktrees');
-  await mkdir(root); execFileSync('git', ['init', '-q', '-b', 'main', root]); execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const setup = (run: Partial<MasterRun>, probe: FilesystemProbe) => setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory, run: { worktreeRoot: managed, ...run } }, coordinatorStatus, { probe });
 
   // A tmpfs is refused with the reason and the remedy, before setup writes anything.

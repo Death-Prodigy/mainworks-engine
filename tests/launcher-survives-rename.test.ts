@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { installLauncherPath, publishCliRelease } from '../src/install/cli-release.js';
 import { MERGE_PROTOCOL } from '../src/protocol-version.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { listen } from './helpers/http-server.js';
 
@@ -80,9 +81,8 @@ test('e2e:launcher-survives-rename — after a deploy of a release that renames 
     res.statusCode = 404; res.end('{}');
   });
   try {
+    (await gitRepo({ root: project })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
     await mkdir(join(project, '.graphyard'), { recursive: true });
-    execFileSync('git', ['init', '-q', project]);
-    execFileSync('git', ['-C', project, 'remote', 'add', 'origin', 'https://github.com/owner/project.git']);
     const credentialFile = join(home, 'coordinator.token');
     await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
     const env = { ...process.env, GRAPHYARD_URL: url, GRAPHYARD_TOKEN: undefined, GRAPHYARD_TOKEN_FILE: undefined };

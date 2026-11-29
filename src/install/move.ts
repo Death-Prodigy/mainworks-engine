@@ -218,7 +218,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   let units: { master: string; deploy: string } | null = null;
   try { const recorded = readInstallUnits(root, dependencies.unitDirectory); units = { master: recorded.master, deploy: deployUnitOf(recorded) }; } catch { /* no units recorded: nothing to stop or copy */ }
   const unitDirectory = dependencies.unitDirectory ?? userUnitDirectory();
-  const unitNames = [...(units ? [units.master, units.deploy] : []), ...(local ? [localUnit(installId)] : [])];
+  const unitNames = [...(units ? [units.master, units.deploy] : []), ...(local ? [localUnit(installId, dirname(directory))] : [])];
   const unitFiles = unitNames.map(name => join(unitDirectory, name)).filter(file => existsSync(file));
   const files = [...directories, ...unitFiles];
   const credentials = [...credentialFiles(stored)].sort();
@@ -238,7 +238,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const destination = (path: string) => options.into ? join(resolve(options.into), path) : `${to}:${path}`;
   // A loop unit with no unit file is not installed here, so there is nothing of it to stop.
   const loopStop = (units ? [units.master, units.deploy] : []).filter(name => existsSync(join(unitDirectory, name))).map(name => ['systemctl', '--user', 'stop', name]);
-  const planeStop = local ? [['systemctl', '--user', 'stop', localUnit(installId)]] : [['docker', 'compose', '--project-directory', join(directory, 'compose'), 'stop']];
+  const planeStop = local ? [['systemctl', '--user', 'stop', localUnit(installId, dirname(directory))]] : [['docker', 'compose', '--project-directory', join(directory, 'compose'), 'stop']];
   const stop = [...loopStop, ...planeStop];
   // GY-4043: the sandbox mask file (mode 000) is recreated on first launch, so it stays behind; every other file must be readable before anything changes.
   const stateName = basename(stateDirectory(root)), rootSkipped = [join(stateName, 'worktrees'), join(stateName, 'masked')], databaseFiles = [basename(postgres), basename(volumeArchive)];

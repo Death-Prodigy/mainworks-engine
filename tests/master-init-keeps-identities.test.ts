@@ -2,11 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { atomicPrivateWrite, loadStoredMasterConfig, setupMaster } from '../src/master/config.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 // GY-1918: `master init` rebuilt .graphyard/master.json field by field and dropped every field its
 // own list did not name — the operator-agent and approver identities `master autonomy --apply`
@@ -22,8 +22,7 @@ const config = (root: string) => join(root, '.graphyard/master.json');
 
 async function repository() {
   const root = await temporaryDirectory('master-init-keep');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   return root;
 }
 const coordinatorStatus = (overrides: Record<string, unknown> = {}) => async () =>

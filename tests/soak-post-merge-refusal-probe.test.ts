@@ -1,7 +1,6 @@
 import { launchReview } from './helpers/pending-review.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -15,6 +14,7 @@ import { readReviewLedger, saveReviewerProfile } from '../src/reviewer.js';
 import { reviewerCredentialDirectory } from '../src/master/confinement.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -76,11 +76,10 @@ test('unit:soak-post-merge-refusal-probe — three stranded post-merge requests 
   // The loop's own root: one reviewer profile, the managed worktree
   // root and credential directory pointed at this run's directories, and the dispatch cursor
   // persisted by the production writer so the schema judges every tick's cursor.
-  const root = await temporaryDirectory('soak-probe-master');
+  const { root, git } = await gitRepo({ label: 'soak-probe-master' });
   const credentialDirectory = await temporaryDirectory('soak-probe-credentials');
   const worktrees = await temporaryDirectory('soak-probe-worktrees');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', `https://github.com/${repository}.git`], { cwd: root });
+  git('remote', 'add', 'origin', `https://github.com/${repository}.git`);
   const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'graphyard-master', role: 'coordinator' }, repository, baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(root, { url: 'https://graphyard.example', token: `${'x'.repeat(32)}`, cliPath: launcher, credentialDirectory, herdrWorkspace: 'workspace-mainworks' }, coordinatorStatus as typeof fetch);
   await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', concurrency: 4 });

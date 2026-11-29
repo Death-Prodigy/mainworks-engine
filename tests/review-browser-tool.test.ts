@@ -6,6 +6,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 const exec = promisify(execFile);
@@ -26,8 +27,7 @@ chmod 755 "$prefix/node_modules/.bin/agent-browser"
     PATH: [bin, ...(process.env.PATH ?? '').split(delimiter).filter(path => path && !existsSync(join(path, 'agent-browser')))].join(delimiter) };
   for (const key of Object.keys(env)) if (key.startsWith('GRAPHYARD_')) delete env[key as keyof typeof env];
   Object.assign(env, { GRAPHYARD_URL: 'http://127.0.0.1:9' });
-  await exec('git', ['init', '-q', '--initial-branch=main'], { cwd: root, env });
-  await exec('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root, env });
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const doctor = async () => JSON.parse((await exec(process.execPath, [launcher, 'doctor'], { cwd: root, env })).stdout);
   const before = await doctor();
   const lines = before.setupFromZero.lines.filter((line: string) => /^(PASS|FAIL) agent-browser:/.test(line));

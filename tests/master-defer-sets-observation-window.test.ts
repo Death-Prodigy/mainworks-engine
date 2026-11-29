@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
@@ -10,6 +9,7 @@ import type { Store } from '../src/store.js';
 import { runAutonomyCommand } from '../src/master/autonomy.js';
 import { type MasterConfig } from '../src/master/profiles.js';
 import type { Principal, Work } from '../src/model.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3037: the fixtures here file items, and every item owes an e2e proof; they declare the serve one needs.
@@ -55,9 +55,8 @@ test('integration:master-defer-sets-observation-window — master defer sets the
     posted.push({ path, body, token });
     return new Response(JSON.stringify(await engine.execute(operatorAgent, path.split('/')[2] as 'window', path.split('/')[1], body, randomUUID())), { status: 200 });
   }) as unknown as typeof fetch;
-  const root = await temporaryDirectory('master-defer-root'), credentialFile = join(await temporaryDirectory('master-defer-credential'), 'operator-agent.token');
+  const { root } = await gitRepo({ label: 'master-defer-root' }), credentialFile = join(await temporaryDirectory('master-defer-credential'), 'operator-agent.token');
   await writeFile(credentialFile, `${'o'.repeat(40)}\n`, { mode: 0o600 });
-  execFileSync('git', ['init', '--quiet', root]);
   const config = { url: 'http://127.0.0.1:1', operatorAgent: { id: operatorAgent.id, credentialFile } } as unknown as MasterConfig;
   const deferred = await runAutonomyCommand(root, config, 'defer', [item.key, notBefore, 'the', '7-day', 'window', 'has', 'not', 'elapsed'], {
     coordinator: async () => ({ now: new Date(await now()).toISOString(), work: [await store.workDocument(item.id)] }), readSecret: async () => '', agents: () => [], daemonLock: async () => null, fetcher }) as Work;

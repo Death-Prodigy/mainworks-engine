@@ -1,6 +1,5 @@
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +8,7 @@ import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { launchReview, saveReviewerProfile } from '../src/reviewer.js';
 import type { UpDependencies, UpEvent, UpRequest } from '../src/up.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 /**
@@ -29,9 +29,8 @@ const UP_SERVER = 'http://127.0.0.1:4310', UP_ADMIN = 'a'.repeat(40);
 
 /** A master checkout with its own credential directory and no reviewer profiles yet. */
 async function reviewerMaster(label: string) {
-  const root = await temporaryDirectory(label), credentials = await temporaryDirectory(`${label}-cred`);
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label }), credentials = await temporaryDirectory(`${label}-cred`);
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const coordinator = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory: credentials }, coordinator as typeof fetch);
   return root;

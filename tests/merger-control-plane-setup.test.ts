@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +8,7 @@ import { setupChecklist } from '../src/model/setup-checklist.js';
 import { setupFromZeroChecks } from '../src/setup-from-zero.js';
 import { applyProposal, managedInstructions, scanProposal, setupRepository } from '../src/repository-setup.js';
 import { guideText } from '../src/guide.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 /**
@@ -59,9 +59,8 @@ test('unit:agents-block-control-plane — master init (with no GitHub App), work
   const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
   const expected = managedInstructions('');
   const repository = async (label: string) => {
-    const root = await temporaryDirectory(label);
-    execFileSync('git', ['init', '-q', root]);
-    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+    const { root, git } = await gitRepo({ label });
+    git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
     return root;
   };
   const master = await repository('merger-agents-block'), credentials = await temporaryDirectory('merger-agents-block-credentials');

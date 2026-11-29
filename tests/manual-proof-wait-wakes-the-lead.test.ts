@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { emptyDaemonState, daemonStateSchema } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -11,6 +10,7 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import { flowNumbers, type FlowItem } from '../src/flow-numbers.js';
 import { trialAheadOfReviewReason } from '../src/model/merge-queue.js';
 import type { Work } from '../src/model.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -196,8 +196,7 @@ test('unit:manual-proof-wait-wakes-the-lead — none for a producer-owned proof 
 
 test('unit:manual-proof-wait-wakes-the-lead — master status lists sign-off wait at the top of attention', async () => {
   const directory = await temporaryDirectory('manual-proof-status');
-  const root = await temporaryDirectory('manual-proof-status-root');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'manual-proof-status-root' });
   const config = masterConfigSchema.parse({
     version: 1,
     url: 'https://graphyard.example',

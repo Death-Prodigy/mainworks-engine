@@ -18,6 +18,7 @@ import { alignLoopUnit, installLoopSupervisor, LoopSupervisorRefusal, loopStopTi
 import { temporaryDirectories, underTestRunner } from '../src/runtime-environment.js';
 import { deployUnitOf, legacyLoopUnit, perInstallUnits } from '../src/install/units.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 // Time-bomb allowance (GY-1694): Date.now() only measures how long the bounded runs took.
 
 /**
@@ -45,9 +46,8 @@ const loopUnit = perInstallUnits('owner/project').master;
 const deployUnit = deployUnitOf({ master: loopUnit });
 
 async function repository() {
-  const root = await temporaryDirectory('supervision');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'supervision' });
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   return root;
 }
 function config(credentialFile: string, overrides: Record<string, unknown> = {}): MasterConfig {

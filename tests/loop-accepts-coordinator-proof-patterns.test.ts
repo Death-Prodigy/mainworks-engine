@@ -10,6 +10,7 @@ import { useTestStore } from './helpers/test-store.js';
 import { Engine } from '../src/engine.js';
 import { MERGE_PROTOCOL } from '../src/protocol-version.js';
 import type { Principal } from '../src/model.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3037: the fixtures here file items, and every item owes an e2e proof; they declare the serve one needs.
@@ -41,8 +42,7 @@ test('unit:loop-accepts-coordinator-proof-patterns — master run --once runs a 
     res.statusCode = 404; res.end('{}');
   });
   try {
-    await exec('git', ['init', '-q'], { cwd: root });
-    await exec('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+    (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
     await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
     await mkdir(join(root, '.graphyard'));
     await writeFile(join(root, '.graphyard/master.json'), JSON.stringify({ version: 1, url, credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [], run: { intervalSeconds: 5, deploymentShaField: 'commit' } }), { mode: 0o600 });

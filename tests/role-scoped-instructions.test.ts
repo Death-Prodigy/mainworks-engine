@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -9,6 +9,7 @@ import { setupMaster } from '../src/master/config.js';
 import { managedInstructions } from '../src/repository-setup.js';
 import { agentsRenderers } from '../src/cli/workspace-generated.js';
 import { regenerateManagedBlocks } from '../src/sync.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { masterGuide } from '../src/master/guide.js';
 
@@ -24,9 +25,8 @@ const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id:
 const master = async () => await import('../src/master/instructions.js') as unknown as { masterInstructions: string; withoutMasterInstructions: (existing: string) => string };
 
 async function repository() {
-  const root = await temporaryDirectory('role-instructions');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'role-instructions' });
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   return root;
 }
 

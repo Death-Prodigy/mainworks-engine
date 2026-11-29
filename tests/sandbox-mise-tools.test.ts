@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { containedInstall, npmCiArgs, npmCiEnvironment } from '../src/cli/test-isolation.js';
 import { readOnlyMountWrapper } from '../src/master/confinement.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-4115: confinement moves HOME to /tmp/home, where mise found no installed tools and
@@ -20,7 +21,7 @@ async function hostWithMise() {
   chmodSync(node, 0o755);
   const root = join(base, 'checkout'), session = join(root, '.graphyard', 'worktrees', 'GY-4115-1');
   mkdirSync(session, { recursive: true });
-  execFileSync('git', ['init', '-q', root]);
+  await gitRepo({ root });
   return { root, session, operatorHome, mise, node };
 }
 

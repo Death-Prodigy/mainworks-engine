@@ -52,8 +52,7 @@ test('integration:trial-one-hop-selection — an item trial selects the direct i
   }
 
   // AC-2: the median share of all test files, over trials before the change and after it.
-  const install = await temporaryDirectory('one-hop-status');
-  git(install, 'init', '-q', '-b', 'main');
+  const { root: install } = await gitRepo({ label: 'one-hop-status' });
   const credentials = await temporaryDirectory('one-hop-credentials'), credentialFile = join(credentials, 'coordinator.token');
   writeFileSync(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
   const config = masterConfigSchema.parse({

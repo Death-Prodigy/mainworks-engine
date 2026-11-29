@@ -10,13 +10,13 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import { herdrTarget, scopeHerdr, targetHerdr, isHerdrCommand } from '../src/master/herdr.js';
 import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
+import { type ChildRun } from '../src/child-runner.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 test('e2e:status-master-screen-after-migration — status reads the live main-Herdr master despite an inherited private socket and reports read errors', async () => {
-  const root = await temporaryDirectory('status-master-migration');
+  const { root } = await gitRepo({ label: 'status-master-migration' });
   const home = await temporaryDirectory('status-master-home');
-  await defaultChildRun('git', ['init', root]);
   await mkdir(join(root, '.graphyard'));
   const file = join(root, '.graphyard/master.json');
   const instance = { configHome: join(home, 'private-herdr'), session: 'private' };

@@ -1,7 +1,6 @@
 import { after, test } from 'node:test';
 import { patchEnv, withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -204,8 +203,7 @@ test('integration:scale-limits-with-hosts — a worker verification slot is free
 });
 
 test('integration:scale-limits-with-hosts — master status shows the budget and each machine\'s cores busy and temperature, one short line each, with no internal ids', { timeout: 60_000 }, async () => {
-  const root = await temporaryDirectory('scale-limits-status'), directory = join(await temporaryDirectory('scale-limits-status-data'), 'heavy-jobs');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'scale-limits-status' }), directory = join(await temporaryDirectory('scale-limits-status-data'), 'heavy-jobs');
   mkdirSync(join(root, '.graphyard'));
   const credentialFile = join(root, 'token');
   writeFileSync(credentialFile, 'fixture-token', { mode: 0o600 });

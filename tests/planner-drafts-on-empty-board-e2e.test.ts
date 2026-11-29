@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { emptyDaemonState, daemonStatePath, type DaemonState } from '../src/daemon/state.js';
@@ -13,7 +12,7 @@ import { runPlanner } from '../src/master/planner.js';
 import type { WorkerProfile } from '../src/master/profiles.js';
 import { adminToken, coordinatorToken, pipelineWorld } from './helpers/pipeline-world.js';
 import { apiOk } from './helpers/api.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 // GY-3835: on a running test install an empty board for 30 minutes yields at most three unreleased
 // draft items listed in master status.
@@ -132,8 +131,7 @@ test('e2e:planner-drafts-on-empty-board — running test install with an empty b
       assert.ok(item.why && item.simplest, `${item.key} has why and simplest`);
     }
 
-    const root = await temporaryDirectory('planner-drafts-e2e-status');
-    execFileSync('git', ['init', '-q', root]);
+    const { root } = await gitRepo({ label: 'planner-drafts-e2e-status' });
     const report = await masterStatusReport(
       root,
       config,

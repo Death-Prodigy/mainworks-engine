@@ -40,8 +40,7 @@ async function cliCheckout(): Promise<{ checkout: string; loaded: string; tip: s
   git(seed, 'commit', '-q', '-am', 'merged release');
   const tip = git(seed, 'rev-parse', 'HEAD');
   git(seed, 'push', '-q', 'origin', 'main');
-  const checkout = await temporaryDirectory('loop-code-root-cli');
-  git(checkout, 'init', '-q');
+  const { root: checkout } = await gitRepo({ label: 'loop-code-root-cli' });
   git(checkout, 'remote', 'add', 'origin', origin);
   git(checkout, 'fetch', '-q', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main');
   git(checkout, 'checkout', '-q', '--detach', loaded);
@@ -50,8 +49,7 @@ async function cliCheckout(): Promise<{ checkout: string; loaded: string; tip: s
 
 /** The managed repository sharing the CLI checkout's history: another clone of the same origin, standing at `commit` — a commit the CLI checkout's repository holds. */
 async function managedCloneOf(origin: string, commit: string): Promise<{ root: string; head: string }> {
-  const root = await temporaryDirectory('loop-code-root-managed');
-  git(root, 'init', '-q');
+  const { root } = await gitRepo({ label: 'loop-code-root-managed' });
   git(root, 'remote', 'add', 'origin', origin);
   git(root, 'fetch', '-q', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main');
   git(root, 'checkout', '-q', '--detach', commit);

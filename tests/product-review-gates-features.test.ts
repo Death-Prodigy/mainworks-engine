@@ -12,6 +12,7 @@ import type { Work } from '../src/model.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { selectAccount } from '../src/master/environments.js';
 import { saveReviewerProfile, reviewPrompt } from '../src/reviewer.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -128,11 +129,9 @@ test('unit:product-review-gates-features — an approval carries to a head only 
 });
 
 test('unit:product-review-gates-features — the loop launches the product review like the code review, with no preview to wait for, one session per head', async () => {
-  const host = await temporaryDirectory('product-review-loop');
+  const { root: host, git } = await gitRepo({ label: 'product-review-loop' });
   const credentialDirectory = await temporaryDirectory('product-review-credentials');
-  const { execFileSync } = await import('node:child_process');
-  execFileSync('git', ['init', '-q', host]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: host });
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(host, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'wP' }, status as typeof fetch);
   await saveReviewerProfile(host, { name: 'product-reviewer', agentName: 'product-reviewer', kind: 'claude' });
@@ -204,11 +203,9 @@ test('unit:product-review-gates-features — the loop launches the product revie
 });
 
 test('unit:product-review-gates-features — the loop drives each verdict from a stubbed product reviewer: an approval lets the head merge, a change request returns it to rework with the findings, a reject leaves it unmerged and owed to the master, and a bug launches none', async () => {
-  const host = await temporaryDirectory('product-review-verdicts');
+  const { root: host, git } = await gitRepo({ label: 'product-review-verdicts' });
   const credentialDirectory = await temporaryDirectory('product-review-verdict-credentials');
-  const { execFileSync } = await import('node:child_process');
-  execFileSync('git', ['init', '-q', host]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: host });
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(host, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'wP' }, status as typeof fetch);
   await saveReviewerProfile(host, { name: 'product-reviewer', agentName: 'product-reviewer', kind: 'claude' });

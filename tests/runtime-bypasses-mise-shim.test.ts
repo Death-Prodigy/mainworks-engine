@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { startAgentSession } from '../src/master/launch.js';
 import { spawnHeadless, startHeadlessSession } from '../src/headless-session.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 // GY-3236: the runtime's command on PATH is a mise shim that fails in the launch environment
 // (Huck's cursor reviewers died on it). Worker and reviewer launches run the installed binary.
@@ -14,7 +15,7 @@ test('e2e:runtime-bypasses-mise-shim — worker and reviewer launches run the re
   const data = join(base, 'mise'), shims = join(data, 'shims'), installed = join(data, 'installs', 'cursor-agent', '2026.1.0', 'bin');
   const directory = join(base, 'worktree'), root = join(base, 'coordinator');
   for (const path of [shims, installed, directory, root]) await mkdir(path, { recursive: true });
-  execFileSync('git', ['init', '-q', root]);
+  await gitRepo({ root });
   for (const program of ['agent', 'cursor-agent']) {
     await writeFile(join(shims, program), `#!/bin/sh\necho "mise ERROR No version is set for shim: ${program}" >&2\nexit 1\n`, { mode: 0o755 });
     await writeFile(join(installed, program), `#!/bin/sh\necho "Cursor Agent"\nprintf '{"binary":"%s"}\\n' "$0"\n`, { mode: 0o755 });

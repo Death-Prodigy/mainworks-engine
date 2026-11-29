@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createContext } from '../src/cli/context.js';
@@ -8,6 +7,7 @@ import { loginCommand, openCommand } from '../src/cli/session-commands.js';
 import { HumanSignIn, signInSessionTtlMs } from '../src/server/auth.js';
 import { signInDatabase } from './helpers/sign-in-database.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { listen } from './helpers/http-server.js';
 import { patchEnv } from './helpers/env.js';
 
@@ -32,8 +32,7 @@ async function loginWithNoOptions(root: string, configHome: string, command = lo
 
 async function checkout(upJson?: object) {
   const root = await temporaryDirectory('login-repo');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/acme/widget.git']);
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/acme/widget.git');
   if (upJson) { await mkdir(join(root, '.graphyard')); await writeFile(join(root, '.graphyard/up.json'), JSON.stringify(upJson)); }
   return root;
 }

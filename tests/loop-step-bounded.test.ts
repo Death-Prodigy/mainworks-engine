@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { gateRecordPath, readGateRecord } from '../src/batch-gate.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import { Launcher, runCycle, tickWaitMs } from '../src/daemon/cycle.js';
@@ -12,6 +11,7 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { mainworksRepository } from '../src/scenarios.js';
 import { gateFixture } from './helpers/publish-tag-fixture.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3397: removing an ended attempt's worktree (its dependency install included) can outlast the
@@ -52,8 +52,7 @@ test('unit:loop-step-bounded — a slow worktree removal runs beside the cycle: 
 // pool, again for the checkout-trust check — each under the 30 s registry bound, so a registry that
 // did not answer took the step past its 60 s timeout. It now reads the document once per cycle.
 test('unit:loop-step-bounded — an unanswering agent registry costs the dispatch step one bounded read, not two', async () => {
-  const root = await temporaryDirectory('gy3410-root-'), outside = await temporaryDirectory('gy3410-cred-');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'gy3410-root-' }), outside = await temporaryDirectory('gy3410-cred-');
   const credentialFile = join(outside, 'coordinator.token');
   await writeFile(credentialFile, 't'.repeat(40) + '\n', { mode: 0o600 });
   const registryConfig = masterConfigSchema.parse({ version: 1, url: 'https://plane.invalid', credentialFile, cliPath: '/bin/graphyard', repository: 'o/r', baseBranch: 'main', githubAppId: 1,

@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
@@ -8,7 +7,7 @@ import { mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { coordinatorToken, cycleUntil, loopReads, pipelineWorld, rollout } from './helpers/pipeline-world.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { api } from './helpers/api.js';
 
 // GY-3770: an item whose passed trial leaves only a Lead-attestable manual proof open wakes the Lead's
@@ -84,8 +83,7 @@ test('e2e:signoff-wait-wakes-lead — passed trial with one manual proof open re
     assert.equal(day.stations['waiting for sign-off']?.oldest.waiting, true);
 
     // Master status lists the sign-off wait at the top of attention.
-    const root = await temporaryDirectory('signoff-wait-status-root');
-    execFileSync('git', ['init', '-q', root]);
+    const { root } = await gitRepo({ label: 'signoff-wait-status-root' });
     const report = await masterStatusReport(
       root,
       world.config,
