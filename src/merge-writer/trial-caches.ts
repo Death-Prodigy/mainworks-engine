@@ -6,10 +6,11 @@
 // in a trial (a merge trial or the batch gate, never a worker's own run) is not run again while
 // its own content, the local sources it imports (transitively), the files it reads as data and the
 // dependency key are the same. GY-3639: every trial consults it, whatever else the change touches.
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { cp, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, relative, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 32);
 
@@ -48,6 +49,110 @@ const importPattern = /(?:\bfrom\s*|\bimport\s*\(?\s*)['"](\.{1,2}\/[^'"]+)['"]/
 const stringPattern = /['"`]([^'"`\n]*)['"`]/g;
 const skipped = new Set(['.git', 'node_modules']);
 
+interface TreeReader {
+  read(relPath: string): string | null;
+  isDir(relPath: string): boolean;
+  listDir(relPath: string): { name: string; isDir: boolean }[];
+}
+
+function computeTestResultKeys(reader: TreeReader, files: readonly string[], dependencies: string): Map<string, string> {
+  const contents = new Map<string, string | null>(), trees = new Map<string, string>();
+  const norm = (relPath: string) => {
+    const normalized = posix.normalize(relPath).replace(/^\.\/+/, '').replace(/\/+$/, '');
+    return normalized === '.' ? '' : normalized;
+  };
+  const inside = (relPath: string) => relPath !== '' && !relPath.startsWith('..') && !relPath.startsWith('/');
+  const read = (relPath: string) => {
+    const key = norm(relPath);
+    if (!inside(key)) return null;
+    if (!contents.has(key)) contents.set(key, reader.read(key));
+    return contents.get(key)!;
+  };
+  const exists = (relPath: string) => {
+    const key = norm(relPath);
+    return inside(key) && (read(key) !== null || reader.isDir(key));
+  };
+  const resolveImport = (from: string, specifier: string) => {
+    const base = norm(posix.join(posix.dirname(from), specifier));
+    if (!inside(base)) return undefined;
+    return [base, base.replace(/\.js$/, '.ts'), base.replace(/\.js$/, '.tsx'), base.replace(/\.mjs$/, '.mts'), `${base}.ts`, `${base}/index.ts`].find(path => read(path) !== null);
+  };
+  const tree = (directory: string): string => {
+    const key = norm(directory);
+    if (!trees.has(key)) {
+      const hash = createHash('sha256');
+      for (const entry of [...reader.listDir(key)].sort((a, b) => a.name < b.name ? -1 : 1)) {
+        if (skipped.has(entry.name)) continue;
+        const child = key ? `${key}/${entry.name}` : entry.name;
+        hash.update(`\0${entry.name}\0${entry.isDir ? tree(child) : read(child) ?? ''}`);
+      }
+      trees.set(key, hash.digest('hex'));
+    }
+    return trees.get(key)!;
+  };
+  const topEntries = reader.listDir('');
+  const tops = topEntries.map(entry => entry.name).filter(name => name.length > 1 && !skipped.has(name)).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const pathPattern = new RegExp(`(?<![\\w@.-])((?:\\.{1,2}/)*)((?:${tops.join('|')})(?:/[\\w.@-]+)*)(?![\\w@-])`, 'g');
+  /** The data `path`'s text names: `[relative path, content or tree digest]` per file or listed directory. */
+  const named = new Map<string, [string, string][]>();
+  const data = (relPath: string, text: string) => {
+    if (named.has(relPath)) return named.get(relPath)!;
+    const lists = /\breaddir(?:Sync)?\b|\bglob\b/.test(text), found: [string, string][] = [], here = posix.dirname(relPath);
+    const add = (target: string | undefined) => {
+      if (!target) return;
+      const key = norm(target);
+      if (!inside(key)) return;
+      const content = read(key);
+      if (content !== null) found.push([key, content]);
+      else if (lists && reader.isDir(key)) found.push([`${key}/`, tree(key)]);
+    };
+    for (const [, string] of text.matchAll(stringPattern)) {
+      // A path from the worktree's root or up from the file, anywhere in the string; or the whole string, beside the file.
+      for (const [, up, matchPath] of string!.matchAll(pathPattern)) {
+        const candidates = [...(up ? [norm(posix.join(here, up + matchPath!))] : []), norm(matchPath!)];
+        add(candidates.find(candidate => exists(candidate)));
+      }
+      if (/^[\w@.-]+(?:\/[\w@.-]+)*$/.test(string!)) {
+        const beside = norm(posix.join(here, string!));
+        if (exists(beside)) add(beside);
+      }
+    }
+    named.set(relPath, found);
+    return found;
+  };
+  // The configuration every test runs under is in every key: a change to it runs them all again.
+  const configuration = tops.length
+    ? topEntries.map(entry => entry.name).filter(name => /^(?:package\.json|\.npmrc|tsconfig[\w.-]*\.json)$/.test(name)).sort().map(name => `\0${name}\0${read(name) ?? ''}`).join('')
+    : '';
+  // GY-3787: each file is parsed and hashed once per call, however many tests reach it.
+  const parsed = new Map<string, { digest: string; imports: string[] }>();
+  const parse = (relPath: string) => {
+    if (!parsed.has(relPath)) {
+      const text = read(relPath), found = text === null ? [] : [...text.matchAll(importPattern)].map(match => resolveImport(relPath, match[1]!));
+      parsed.set(relPath, { digest: sha(text ?? ''), imports: [...new Set(found.filter((target): target is string => !!target && inside(target)))] });
+    }
+    return parsed.get(relPath)!;
+  };
+  const digests = new Map<string, string>();
+  const digest = (content: string) => { if (!digests.has(content)) digests.set(content, sha(content)); return digests.get(content)!; };
+  const keys = new Map<string, string>();
+  for (const file of files) {
+    const start = norm(file), seen = new Set<string>([start]), queue = [start], hash = createHash('sha256').update(dependencies).update(configuration);
+    const own = `${start.split('/')[0]}/`, reads = new Map<string, string>();
+    while (queue.length) {
+      const relPath = queue.shift()!, text = read(relPath);
+      const { digest: content, imports } = parse(relPath);
+      hash.update(`\0${relPath}\0${content}`);
+      if (text === null) continue;
+      for (const found of imports) if (!seen.has(found)) { seen.add(found); queue.push(found); }
+      if (tops.length && (relPath === start || relPath.startsWith(own))) for (const [name, content] of data(relPath, text)) reads.set(name, content);
+    }
+    for (const name of [...reads.keys()].sort()) hash.update(`\0data\0${name}\0${digest(reads.get(name)!)}`);
+    keys.set(file, hash.digest('hex').slice(0, 40));
+  }
+  return keys;
+}
+
 /**
  * Each test file's result key in `worktree`: its content, every local source it imports
  * transitively (relative specifiers, `.js` resolving to `.ts` as tsc emits them), the files it reads
@@ -57,78 +162,69 @@ const skipped = new Set(['.git', 'node_modules']);
  * directories. A file no test imports or names is in no key. Contents are read once per call.
  */
 export function testResultKeys(worktree: string, files: readonly string[], dependencies: string): Map<string, string> {
-  const contents = new Map<string, string | null>(), trees = new Map<string, string>();
-  const read = (path: string) => {
-    if (!contents.has(path)) { try { contents.set(path, statSync(path).isFile() ? readFileSync(path, 'utf8') : null); } catch { contents.set(path, null); } }
-    return contents.get(path)!;
+  return computeTestResultKeys({
+    read: relPath => {
+      const full = join(worktree, relPath);
+      try { return statSync(full).isFile() ? readFileSync(full, 'utf8') : null; } catch { return null; }
+    },
+    isDir: relPath => {
+      const full = relPath ? join(worktree, relPath) : worktree;
+      try { return statSync(full).isDirectory(); } catch { return false; }
+    },
+    listDir: relPath => {
+      const full = relPath ? join(worktree, relPath) : worktree;
+      try { return readdirSync(full, { withFileTypes: true }).map(entry => ({ name: entry.name, isDir: entry.isDirectory() })); } catch { return []; }
+    },
+  }, files, dependencies);
+}
+
+/**
+ * GY-4176: the same per-file test-result keys read directly from git commit `sha` in `root`, so a
+ * trial placed whole on a build machine consults and updates the exact same cache without checking
+ * out a local worktree on the Lead machine.
+ */
+export function testResultKeysFromGit(root: string, sha: string, files: readonly string[], dependencies: string): Map<string, string> {
+  const blobs = new Map<string, string>();
+  const dirs = new Map<string, Map<string, boolean>>();
+  const ensureDir = (dir: string) => {
+    let entries = dirs.get(dir);
+    if (!entries) { entries = new Map(); dirs.set(dir, entries); }
+    return entries;
   };
-  const resolveImport = (from: string, specifier: string) => {
-    const base = resolve(dirname(from), specifier);
-    return [base, base.replace(/\.js$/, '.ts'), base.replace(/\.js$/, '.tsx'), base.replace(/\.mjs$/, '.mts'), `${base}.ts`, join(base, 'index.ts')].find(path => read(path) !== null);
-  };
-  const tree = (directory: string): string => {
-    if (!trees.has(directory)) {
-      const hash = createHash('sha256');
-      for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) {
-        if (skipped.has(entry.name)) continue;
-        const path = join(directory, entry.name);
-        hash.update(`\0${entry.name}\0${entry.isDirectory() ? tree(path) : read(path) ?? ''}`);
+  ensureDir('');
+  try {
+    const raw = execFileSync('git', ['-C', root, 'ls-tree', '-r', '-z', sha], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    for (const entry of raw.split('\0')) {
+      if (!entry) continue;
+      const tab = entry.indexOf('\t');
+      if (tab < 0) continue;
+      const meta = entry.slice(0, tab).split(' ');
+      if (meta[1] !== 'blob' || !meta[2]) continue;
+      const path = entry.slice(tab + 1);
+      blobs.set(path, meta[2]);
+      const parts = path.split('/');
+      let parent = '';
+      for (let i = 0; i < parts.length - 1; i++) {
+        const name = parts[i]!;
+        ensureDir(parent).set(name, true);
+        parent = parent ? `${parent}/${name}` : name;
+        ensureDir(parent);
       }
-      trees.set(directory, hash.digest('hex'));
+      ensureDir(parent).set(parts[parts.length - 1]!, false);
     }
-    return trees.get(directory)!;
-  };
-  let tops: string[] = [];
-  try { tops = readdirSync(worktree).filter(name => name.length > 1 && !skipped.has(name)).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); } catch { /* no worktree: no data */ }
-  const pathPattern = new RegExp(`(?<![\\w@.-])((?:\\.{1,2}/)*)((?:${tops.join('|')})(?:/[\\w.@-]+)*)(?![\\w@-])`, 'g');
-  /** The data `path`'s text names: `[relative path, content or tree digest]` per file or listed directory. */
-  const named = new Map<string, [string, string][]>();
-  const data = (path: string, text: string) => {
-    if (named.has(path)) return named.get(path)!;
-    const lists = /\breaddir(?:Sync)?\b|\bglob\b/.test(text), found: [string, string][] = [], here = dirname(path);
-    const add = (target: string | undefined) => {
-      if (!target || !relative(worktree, target) || relative(worktree, target).startsWith('..')) return;
-      const content = read(target);
-      if (content !== null) found.push([relative(worktree, target), content]);
-      else if (lists && statSync(target).isDirectory()) found.push([`${relative(worktree, target)}/`, tree(target)]);
-    };
-    for (const [, string] of text.matchAll(stringPattern)) {
-      // A path from the worktree's root or up from the file, anywhere in the string; or the whole string, beside the file.
-      for (const [, up, path] of string!.matchAll(pathPattern)) add([...(up ? [resolve(here, up + path)] : []), resolve(worktree, path!)].find(candidate => existsSync(candidate)));
-      if (/^[\w@.-]+(?:\/[\w@.-]+)*$/.test(string!) && existsSync(resolve(here, string!))) add(resolve(here, string!));
-    }
-    named.set(path, found);
-    return found;
-  };
-  // The configuration every test runs under is in every key: a change to it runs them all again.
-  const configuration = tops.length ? readdirSync(worktree).filter(name => /^(?:package\.json|\.npmrc|tsconfig[\w.-]*\.json)$/.test(name)).sort().map(name => `\0${name}\0${read(join(worktree, name)) ?? ''}`).join('') : '';
-  // GY-3787: each file is parsed and hashed once per call, however many tests reach it.
-  const parsed = new Map<string, { digest: string; imports: string[] }>();
-  const parse = (path: string) => {
-    if (!parsed.has(path)) {
-      const text = read(path), found = text === null ? [] : [...text.matchAll(importPattern)].map(match => resolveImport(path, match[1]!));
-      parsed.set(path, { digest: sha(text ?? ''), imports: [...new Set(found.filter((target): target is string => !!target && !relative(worktree, target).startsWith('..')))] });
-    }
-    return parsed.get(path)!;
-  };
-  const digests = new Map<string, string>();
-  const digest = (content: string) => { if (!digests.has(content)) digests.set(content, sha(content)); return digests.get(content)!; };
-  const keys = new Map<string, string>();
-  for (const file of files) {
-    const start = join(worktree, file), seen = new Set<string>([start]), queue = [start], hash = createHash('sha256').update(dependencies).update(configuration);
-    const own = `${file.split('/')[0]}/`, reads = new Map<string, string>();
-    while (queue.length) {
-      const path = queue.shift()!, text = read(path);
-      const { digest: content, imports } = parse(path);
-      hash.update(`\0${relative(worktree, path)}\0${content}`);
-      if (text === null) continue;
-      for (const found of imports) if (!seen.has(found)) { seen.add(found); queue.push(found); }
-      if (tops.length && (path === start || relative(worktree, path).startsWith(own))) for (const [name, content] of data(path, text)) reads.set(name, content);
-    }
-    for (const name of [...reads.keys()].sort()) hash.update(`\0data\0${name}\0${digest(reads.get(name)!)}`);
-    keys.set(file, hash.digest('hex').slice(0, 40));
-  }
-  return keys;
+  } catch { /* unreadable commit: no cached keys */ }
+  return computeTestResultKeys({
+    read: relPath => {
+      const blob = blobs.get(relPath);
+      if (!blob) return null;
+      try { return execFileSync('git', ['-C', root, 'cat-file', 'blob', blob], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }); } catch { return null; }
+    },
+    isDir: relPath => dirs.has(relPath),
+    listDir: relPath => {
+      const entries = dirs.get(relPath);
+      return entries ? [...entries.entries()].map(([name, isDir]) => ({ name, isDir })) : [];
+    },
+  }, files, dependencies);
 }
 
 /** Where passing results live: one directory per UTC day, the last seven read and kept. */

@@ -46,13 +46,17 @@ export function countJunitCases(cases: readonly JunitCase[], proof: string, runn
 
 export interface RunnerCount { executed: number; failed: number; skipped: number; files: string[]; reason?: string }
 export interface ProofRunnerInput {
-  /** The tree the proofs run in. */
+  /** The tree the proofs run in (or the git repository when `rev` is set). */
   root: string;
+  /** Optional git tree-ish (commit) to grep and inspect instead of the working tree at `root`. */
+  rev?: string;
   proofs: readonly string[];
   /** A directory the runner may write its report in. */
   scratch: string;
   /** Runs a test runner in `root`; a runner that exits non-zero resolves, its report answers. */
   runner: (command: string, args: string[]) => Promise<unknown>;
+  /** Optional reader for the report path when the runner runs on another machine. */
+  readReport?: (report: string) => Promise<string | null>;
   git: ChildRun;
 }
 
@@ -62,12 +66,17 @@ export interface ProofRunnerInput {
  * every count comes from its JUnit report. A repository with neither answers nothing, so its TAP
  * counts stand; a proof with no count carries the reason.
  */
-export async function countByRunner({ root, proofs, scratch, runner, git }: ProofRunnerInput): Promise<Record<string, RunnerCount>> {
+export async function countByRunner({ root, rev, proofs, scratch, runner, readReport, git }: ProofRunnerInput): Promise<Record<string, RunnerCount>> {
   const grep = async (patterns: string[], paths: string[], word = false) => {
-    try { return String(await git('git', ['-C', root, 'grep', '-l', '--untracked', ...(word ? ['-w'] : []), '-F', ...patterns.flatMap(pattern => ['-e', pattern]), '--', ...paths, ':(exclude).graphyard', ':(exclude).mainworks'])).split('\n').filter(Boolean); }
+    const args = ['-C', root, 'grep', '-l', ...(rev ? [] : ['--untracked']), ...(word ? ['-w'] : []), '-F', ...patterns.flatMap(pattern => ['-e', pattern]), ...(rev ? [rev] : []), '--', ...paths, ':(exclude).graphyard', ':(exclude).mainworks'];
+    const prefix = rev ? `${rev}:` : '';
+    try { return String(await git('git', args)).split('\n').filter(Boolean).map(line => prefix && line.startsWith(prefix) ? line.slice(prefix.length) : line); }
     catch (error) { if ((error as { status?: number | null }).status === 1) return []; throw error; }
   };
-  const vitest = await readFile(join(root, 'package.json'), 'utf8').then(text => Boolean(JSON.parse(text)?.devDependencies?.vitest)).catch(() => false);
+  const packageJson = rev
+    ? await Promise.resolve(git('git', ['-C', root, 'show', `${rev}:package.json`])).then(String).catch(() => null)
+    : await readFile(join(root, 'package.json'), 'utf8').catch(() => null);
+  const vitest = packageJson ? (() => { try { return Boolean(JSON.parse(packageJson)?.devDependencies?.vitest); } catch { return false; } })() : false;
   const runners = [
     ...(vitest ? [{ name: 'vitest' as const, paths: ['*.test.*', '*.spec.*'], word: false, needle: (proof: string) => proof, command: 'npx', args: (report: string) => ['vitest', 'run', '--reporter=junit', `--outputFile=${report}`] }] : []),
     ...((await grep(['def test_'], ['*.py'])).length ? [{ name: 'pytest' as const, paths: ['*.py'], word: true, needle: pytestCase, command: 'python', args: (report: string) => ['-m', 'pytest', `--junitxml=${report}`] }] : []),
@@ -79,7 +88,7 @@ export async function countByRunner({ root, proofs, scratch, runner, git }: Proo
     if (!named.length) continue;
     const report = join(scratch, `${name}-report.xml`), files = [...new Set(named.flatMap(([, files]) => files))];
     await runner(command, [...args(report), ...files]);
-    const xml = await readFile(report, 'utf8').catch(() => null), cases = xml?.includes('<testsuite') ? junitCases(xml) : null;
+    const xml = readReport ? await readReport(report) : await readFile(report, 'utf8').catch(() => null), cases = xml?.includes('<testsuite') ? junitCases(xml) : null;
     for (const [proof, proofFiles] of named) {
       const seen = counts[proof]!, found = countJunitCases(cases ?? [], proof, name);
       const executed = seen.executed + found.executed, failed = seen.failed + found.failed, skipped = seen.skipped + found.skipped;

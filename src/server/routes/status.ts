@@ -58,7 +58,7 @@ export const statusRoutes = defineRoutes('status', [
   ])(async (services: any, now: number) => {
     const { engine, repository } = services;
     const runner = engine.gitRunner === undefined ? engine.gitRunner = gitRunnerFor(setting('REPOSITORY_ROOT') ?? process.cwd()) : engine.gitRunner;
-    const servingRoot = setting('REPOSITORY_ROOT')?.trim() ? resolve(setting('REPOSITORY_ROOT')!) : repositoryToplevel(process.cwd());
+    const servingRoot = setting('REPOSITORY_ROOT')?.trim() ? resolve(setting('REPOSITORY_ROOT')!) : runner ? repositoryToplevel(process.cwd()) : null;
     const read = runner ? async (args: readonly string[]) => { const result = await runner(args); if (result.status !== 0) throw new Error(result.stderr); return result.stdout; } : null;
     const deploys = servingRoot ? readDeployHistory(servingRoot, repository ?? null) : [];
     const work = await engine.store.fleet();
@@ -102,7 +102,7 @@ export const statusRoutes = defineRoutes('status', [
       // main, the URL and the last build failure, with the serve fields null when nothing is
       // declared. Read from the checkout this process serves from: GRAPHYARD_REPOSITORY_ROOT, else
       // its own working directory's git toplevel, so a served head reports its own serving.
-      const servingRoot = setting('REPOSITORY_ROOT')?.trim() ? resolve(setting('REPOSITORY_ROOT')!) : repositoryToplevel(process.cwd());
+      const servingRoot = setting('REPOSITORY_ROOT')?.trim() ? resolve(setting('REPOSITORY_ROOT')!) : runner ? repositoryToplevel(process.cwd()) : null;
       const read = runner ? async (args: readonly string[]) => { const result = await runner(args); if (result.status !== 0) throw new Error(result.stderr); return result.stdout; } : null;
       const serving = await servingReport(servingRoot, repository ?? '', engine.baseBranch, read && (async args => (await read(args)).trim()));
       // GY-3452: what users have — the commit app.healthUrl answers, else the one served here or
