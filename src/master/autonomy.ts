@@ -19,7 +19,7 @@ import { registeredLaunch } from '../model/session-state.js';
 import { liveReviewRequest } from '../model/dispatch.js';
 import { autonomyPlan, autonomyReason, humanOnlyDecisions, masterHarness } from './harness.js';
 import { attemptKey, unblockWithRetry } from './unblock.js';
-import { restartMasterLoop } from './loop-restart.js';
+import { restartMasterLoop, type RestartOptions } from './loop-restart.js';
 
 type AutonomyFetch = typeof fetch;
 async function adminCall(config: MasterConfig, token: string, fetcher: AutonomyFetch, path: string, body?: unknown) {
@@ -137,6 +137,7 @@ export interface AutonomyDependencies {
   readSecret: () => Promise<string>;
   agents: () => HerdrAgent[] | Promise<HerdrAgent[]>;
   daemonLock: () => Promise<{ pid: number; host: string; heartbeatAt: string } | null>;
+  restartOptions?: RestartOptions;
   fetcher?: typeof fetch;
 }
 const words = (args: string[]) => args.join(' ').trim();
@@ -205,5 +206,5 @@ export async function runAutonomyCommand(root: string, config: MasterConfig, id:
     const work = await item(args[0]); if (!args[1]) throw new Error('Use master attest GY-N PROOF REASON');
     return call(await operator(), `work/${work.id}/evidence`, intentInput('attest', work, { proof: args[1], reason: reason(args.slice(2)) }));
   }
-  return restartMasterLoop(root, config, await deps.daemonLock());
+  return restartMasterLoop(root, config, await deps.daemonLock(), deps.restartOptions);
 }

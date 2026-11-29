@@ -5,15 +5,16 @@ import { createRequire } from 'node:module';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeBackupFile } from '../backup.js';
 import { Store } from '../store.js';
-import { checkoutRelease, compareDateVersions, datedVersionPattern, graphyardBaseBranch, mainworksUpstreamUrl, mainworksVerifiedRef, imageRepository, installationRoot, recordCommit, type Release } from '../release.js';
+import { checkoutRelease, compareDateVersions, datedVersionPattern, graphyardBaseBranch, mainworksUpstreamUrl, mainworksVerifiedRef, imageRepository, installationRoot, recordCommit, recordedCommit, type Release } from '../release.js';
 import { repositoryFromRemote } from '../onboarding.js';
 import { installDirectory, readInstallRecord, type InstallRecord } from '../install/secrets.js';
 import { installIdFor } from '../install/types.js';
-import { loopUnitDirectory, repointDeployUnit } from '../install/loop-unit.js';
+import { loopUnitDirectory, loopUnitOf, repointDeployUnit, testSuiteHomeGuard, type LoopSupervisorHost } from '../install/loop-unit.js';
 import { localDatabaseUrl, localPaths, readLocalEnvironment } from '../install/local-runtime.js';
 import { redeployArguments } from '../install/index.js';
 import type { ChildRun } from '../child-runner.js';
@@ -23,7 +24,7 @@ import { installCommand, readServeRecord, serveBaselineCheckoutPath, serveChecko
 import { defaultChildRun } from '../child-runner.js';
 import { migrateHerdr } from '../herdr-migration.js';
 import { loadMasterConfig } from '../master/config.js';
-import { cliReleasePath, activeCliRoot, ensureDeployCheckout, prepareCliRelease, publishCliRelease, writeUserLauncher } from '../install/cli-release.js';
+import { cliReleasePath, activeCliRoot, ensureDeployCheckout, prepareCliRelease, publishCliRelease, releaseOfPath, writeUserLauncher } from '../install/cli-release.js';
 import { knownGoodState, pinKnownGood } from '../master/known-good.js';
 import { heavyJobsDirectory, joinHostHeavyBudget, liveSlots, withHeavyJob } from '../master/verification-slots.js';
 import { readReviewLedger } from '../reviewer.js';
@@ -32,6 +33,8 @@ import { hasRunningWorker } from '../headless-session.js';
 import { pullLine, readImagePulls } from '../install/image-pulls.js';
 import { setting } from '../setting.js';
 import { stateDirectory } from '../install/layout.js';
+import { unitLauncherCheckout } from '../loop-code.js';
+import { cliCommit } from '../protocol-version.js';
 
 export type UpgradeStepId = 'checkout' | 'npm-ci' | 'backup' | 'redeploy' | 'restart' | 'refresh' | 'health';
 export interface UpgradeStep { id: UpgradeStepId; title: string; command: string }
@@ -229,8 +232,22 @@ const releaseOfCommit = (cliRoot: string, commit: string): { version: string; re
   return { version: version ?? `unreleased ${commit.slice(0, 12)}`, revision: commit };
 };
 
+/** The commit of the CLI the install's loop unit ExecStart runs; undefined when no loop unit is installed, null when its commit cannot be determined. */
+export async function loopUnitCliCommit(repoRoot: string, host: LoopSupervisorHost = {}): Promise<string | null | undefined> {
+  const unitDirectory = loopUnitDirectory(host);
+  try { testSuiteHomeGuard(unitDirectory); } catch { return undefined; }
+  const home = host.home ?? ((host.env ?? process.env).HOME?.trim() || homedir());
+  const unitPath = join(unitDirectory, loopUnitOf(repoRoot, unitDirectory, home));
+  let text: string;
+  try { text = await readFile(unitPath, 'utf8'); } catch (error: any) { if (error?.code === 'ENOENT') return undefined; throw error; }
+  const checkout = unitLauncherCheckout(text, home);
+  if (!checkout) return null;
+  const active = activeCliRoot(checkout);
+  return (releaseOfPath(active) ?? cliCommit(active) ?? recordedCommit(active))?.toLowerCase() ?? null;
+}
+
 /** The real effect of each step. */
-export function liveEffects(inputs: UpgradeInputs, recordFile: string, fetchHealth: (url: string) => Promise<Pick<Response, 'ok' | 'status' | 'json'>> = url => fetch(url, { signal: AbortSignal.timeout(10_000) })): UpgradeEffects {
+export function liveEffects(inputs: UpgradeInputs, recordFile: string, fetchHealth: (url: string) => Promise<Pick<Response, 'ok' | 'status' | 'json'>> = url => fetch(url, { signal: AbortSignal.timeout(10_000) }), options: { host?: LoopSupervisorHost } = {}): UpgradeEffects {
   const shell = (command: string, cwd: string) => {
     const run = spawnSync(command, { cwd, shell: true, stdio: 'inherit' });
     if (run.status !== 0) throw new Error(`\`${command}\` exited ${run.status ?? run.signal}`);
@@ -253,7 +270,7 @@ export function liveEffects(inputs: UpgradeInputs, recordFile: string, fetchHeal
         if (run.status !== 0) throw new Error((run.stderr || run.stdout).trim().split('\n').at(-1) || `the backup exited ${run.status ?? run.signal}`);
       } else if (step.id === 'health') {
         if (!inputs.url) throw new Error('Set GRAPHYARD_URL so the upgrade can read /healthz');
-        await healthVerdict(await fetchHealth(`${inputs.url}/healthz?strict`), inputs.target.version);
+        await healthVerdict(await fetchHealth(`${inputs.url}/healthz?strict`), inputs.target.version, await loopUnitCliCommit(inputs.repoRoot, options.host));
       } else if (step.id === 'redeploy' && !inputs.install) throw new Error(step.command);
       else shell(step.command, step.id === 'checkout' || step.id === 'npm-ci' ? inputs.cliRoot : inputs.repoRoot);
       // GY-3569: the release records the commit it now holds, which a sandboxed caller without git reads.
@@ -262,12 +279,16 @@ export function liveEffects(inputs: UpgradeInputs, recordFile: string, fetchHeal
   };
 }
 
-/** The health step passes only on a successful answer whose verdict is healthy at the target version. */
-export async function healthVerdict(response: Pick<Response, 'ok' | 'status' | 'json'>, version: string) {
+/** The health step passes only on a successful answer whose verdict is healthy at the target version (and, when a loop unit is installed, whose commit matches the loop's CLI). */
+export async function healthVerdict(response: Pick<Response, 'ok' | 'status' | 'json'>, version: string, loopCliCommit?: string | null) {
   if (!response.ok) throw new Error(`/healthz answered HTTP ${response.status}`);
-  const body = await response.json() as { ok?: unknown; healthy?: unknown; version?: unknown; causes?: unknown };
+  const body = await response.json() as { ok?: unknown; healthy?: unknown; version?: unknown; commit?: unknown; causes?: unknown };
   if (body.ok !== true || body.healthy !== true) throw new Error(`/healthz reports the server unhealthy${Array.isArray(body.causes) && body.causes.length ? `: ${body.causes.join('; ')}` : ''}`);
   if (body.version !== version) throw new Error(`/healthz reports ${String(body.version)}, not ${version}`);
+  const serverCommit = typeof body.commit === 'string' && /^[0-9a-f]{40}$/i.test(body.commit) ? body.commit.toLowerCase() : null;
+  if (loopCliCommit !== undefined && serverCommit && loopCliCommit !== serverCommit) {
+    throw new Error(`the loop unit runs CLI commit ${loopCliCommit ? loopCliCommit.slice(0, 12) : 'unknown'}, not the server's ${serverCommit.slice(0, 12)}`);
+  }
 }
 
 // The deploy and serve halves of one watch fetch on their own schedules, often into the same
