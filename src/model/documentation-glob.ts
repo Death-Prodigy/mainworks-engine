@@ -16,7 +16,7 @@ export function pathScopeContains(outer: string, inner: string) {
   const wide = pathScope(outer), narrow = pathScope(inner);
   return wide.path === narrow.path ? wide.prefix || !narrow.prefix : wide.prefix && narrow.path.startsWith(wide.path);
 }
-const pathToken = /(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.*-]*|[A-Za-z0-9_-]+\.[A-Za-z0-9]{1,5}|(?<![\w./-])\.[A-Za-z_][\w.-]*/g;
+const pathToken = /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.*-]*|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+\.[A-Za-z0-9]{1,5}|(?<![\w./-])\.[A-Za-z_][\w.-]*/g;
 const fileToken = /^[\w-]+\.[A-Za-z0-9]{1,5}$|^\.[A-Za-z_][\w.-]*$/;
 const wellFormed = (path: string) => {
   const segments = pathScope(path).path.split('/');
