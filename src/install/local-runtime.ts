@@ -124,14 +124,16 @@ export async function startCluster(paths: LocalPaths, port: number, binaries?: P
   const child = spawn(bin.postgres, ['-D', paths.data, '-p', String(port), '-c', 'listen_addresses=127.0.0.1', '-c', 'unix_socket_directories='], { stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = new Promise<void>(accept => child.once('exit', () => accept()));
   await new Promise<void>((accept, reject) => {
-    let output = '';
+    let output = '', ready = false;
     const listen = (chunk: Buffer) => {
-      const text = chunk.toString('utf8'); output += text; log(text);
-      if (text.includes('database system is ready to accept connections')) accept();
+      const text = chunk.toString('utf8'); log(text);
+      if (ready) return;
+      output += text;
+      if (output.includes('database system is ready to accept connections')) { ready = true; output = ''; accept(); }
     };
     child.stdout!.on('data', listen); child.stderr!.on('data', listen);
     child.once('error', reject);
-    child.once('exit', code => reject(new Error(`Postgres exited with ${code} before accepting connections: ${output.trim().split('\n').slice(-5).join(' ')}`)));
+    child.once('exit', code => { if (!ready) reject(new Error(`Postgres exited with ${code} before accepting connections: ${output.trim().split('\n').slice(-5).join(' ')}`)); });
   });
   let stopping: Promise<void> | null = null;
   return {
