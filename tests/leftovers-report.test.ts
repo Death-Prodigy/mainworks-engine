@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
@@ -71,23 +70,21 @@ test('unit:tests/leftovers-report.test.ts — the day tallies what each sweep re
 
 test('unit:tests/leftovers-report.test.ts — disk readings are recursive bytes of each directory and docker system df sizes of mainworks-trial images and the build cache, null when unreadable', async () => {
   const { directoryBytes, leftoverDisk } = await leftovers();
-  const root = mkdtempSync(join(tmpdir(), 'leftovers-'));
-  try {
-    mkdirSync(join(root, 'runs/a/b'), { recursive: true });
-    writeFileSync(join(root, 'runs/a/one'), 'x'.repeat(1000));
-    writeFileSync(join(root, 'runs/a/b/two'), 'y'.repeat(500));
-    const runs = await directoryBytes(join(root, 'runs'));
-    assert.ok(runs !== null && runs >= 1500, String(runs));
-    const df = { Images: [{ Repository: 'mainworks-trial', Tag: 'a', Size: '1.5GB' }, { Repository: 'mainworks-trial-base', Tag: 'b', Size: '500MB' }, { Repository: 'postgres', Tag: '16', Size: '400MB' }],
-      BuildCache: [{ Size: '2GB' }, { Size: '250kB' }] };
-    const calls: string[][] = [];
-    const reading = await leftoverDisk({ trialRuns: join(root, 'runs'), worktrees: join(root, 'missing'), trialCheckouts: join(root, 'runs/a/b') }, (command, args) => { calls.push([command, ...args]); return JSON.stringify(df); });
-    assert.deepEqual(reading, { trialRuns: runs, worktrees: null, trialCheckouts: await directoryBytes(join(root, 'runs/a/b')), trialImages: 2_000_000_000, buildCache: 2_000_250_000 });
-    assert.deepEqual(calls, [['docker', 'system', 'df', '-v', '--format', 'json']]);
-    const noDocker = await leftoverDisk({ trialRuns: root, worktrees: root, trialCheckouts: root }, () => { throw new Error('docker: not found'); });
-    assert.equal(noDocker.trialImages, null);
-    assert.equal(noDocker.buildCache, null);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  const root = await temporaryDirectory('leftovers');
+  mkdirSync(join(root, 'runs/a/b'), { recursive: true });
+  writeFileSync(join(root, 'runs/a/one'), 'x'.repeat(1000));
+  writeFileSync(join(root, 'runs/a/b/two'), 'y'.repeat(500));
+  const runs = await directoryBytes(join(root, 'runs'));
+  assert.ok(runs !== null && runs >= 1500, String(runs));
+  const df = { Images: [{ Repository: 'mainworks-trial', Tag: 'a', Size: '1.5GB' }, { Repository: 'mainworks-trial-base', Tag: 'b', Size: '500MB' }, { Repository: 'postgres', Tag: '16', Size: '400MB' }],
+    BuildCache: [{ Size: '2GB' }, { Size: '250kB' }] };
+  const calls: string[][] = [];
+  const reading = await leftoverDisk({ trialRuns: join(root, 'runs'), worktrees: join(root, 'missing'), trialCheckouts: join(root, 'runs/a/b') }, (command, args) => { calls.push([command, ...args]); return JSON.stringify(df); });
+  assert.deepEqual(reading, { trialRuns: runs, worktrees: null, trialCheckouts: await directoryBytes(join(root, 'runs/a/b')), trialImages: 2_000_000_000, buildCache: 2_000_250_000 });
+  assert.deepEqual(calls, [['docker', 'system', 'df', '-v', '--format', 'json']]);
+  const noDocker = await leftoverDisk({ trialRuns: root, worktrees: root, trialCheckouts: root }, () => { throw new Error('docker: not found'); });
+  assert.equal(noDocker.trialImages, null);
+  assert.equal(noDocker.buildCache, null);
 });
 
 test('unit:tests/leftovers-report.test.ts — master status shows the latest report under leftovers, read from the persisted cursor, and taking the readings removes nothing', async () => {

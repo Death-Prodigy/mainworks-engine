@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { publishVerified } from '../src/publish-verified.js';
 import { execFileSync } from 'node:child_process';
+import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 const dockerfile = readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8');
 /** The Dockerfile's instructions, continuation lines joined, comments dropped. */
@@ -45,8 +46,7 @@ test('unit:trial-image-heavy-layers-are-cached — no per-commit ARG, LABEL or s
 });
 
 test('unit:trial-image-heavy-layers-are-cached — each pull is timed for the deploy restart line, and a pull over five minutes is one attention line', async () => {
-  const { mkdtempSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path');
-  process.env.GRAPHYARD_VERIFICATION_SLOTS_DIR = mkdtempSync(join(tmpdir(), 'gy-pulls-'));
+  process.env.GRAPHYARD_VERIFICATION_SLOTS_DIR = await temporaryDirectory('gy-pulls');
   const { timedPull, readImagePulls, pullLine, slowPullAttention } = await import('../src/install/image-pulls.js');
   let clock = Date.parse('2026-11-23T12:00:00Z');
   const pull = (ms: number) => ({ exec: async () => { clock += ms; return { code: 0, stdout: '', stderr: '' }; } });

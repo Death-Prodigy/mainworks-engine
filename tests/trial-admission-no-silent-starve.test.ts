@@ -3,7 +3,7 @@ import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
@@ -175,7 +175,7 @@ test(`${proof} — with /tmp a tmpfs under the disk floor, merge and gate trials
   assert.equal(root, durable, 'a memory-backed /tmp is passed over for the durable root');
   try {
     for (const who of ['merge', 'gate'] as const) {
-      const temporary = await mkdtemp(join(root, 'gy-t')), home = await mkdtemp(join(root, 'gy-h'));
+      const temporary = await temporaryDirectory('gy-t', root), home = await temporaryDirectory('gy-h', root);
       host.launch([temporary, home], host.load(trialStartOrder[who]));
     }
     await until(async () => await host.started() === 2, 'the merge and gate trials start without waiting', 15_000, 50);

@@ -1,9 +1,8 @@
-import './helpers/temp-dirs.js';
+import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
@@ -160,30 +159,28 @@ test('unit:disk-headroom-floor — a reclaim that restores the floor holds nothi
 });
 
 test('unit:disk-headroom-floor — the reclaim removes only Mainworks-created leftovers: dead trials\' scratch, stopped trial containers and unused trial images', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'headroom-')), temporary = join(root, 'tmp'), checkouts = join(root, 'trials');
-  try {
-    const marker = (directory: string, pid: number) => { mkdirSync(directory, { recursive: true }); writeFileSync(`${directory}.owner`, JSON.stringify({ pid, startedAt: pid === process.pid ? processStartTicks(pid) : null, pidNamespace: processPidNamespace(), at: iso(start) })); };
-    const gone = 2 ** 22 + 12345;
-    marker(join(temporary, 'gy-tdead'), gone);
-    marker(join(temporary, 'gy-hdead'), gone);
-    marker(join(temporary, 'gy-tlive'), process.pid);
-    marker(join(temporary, 'someone-else'), gone);
-    mkdirSync(join(temporary, 'gy-tunmarked'));
-    marker(join(checkouts, 'gy-cdead'), gone);
-    const docker: string[][] = [];
-    const run = async (command: string, args: string[]) => {
-      assert.equal(command, 'docker');
-      docker.push(args);
-      if (args[0] === 'ps') return 'mainworks-trial-1a2b\npostgres-dev\n';
-      if (args[0] === 'images') return 'mainworks-trial:local\nmainworks-trial:old\n';
-      return '';
-    };
-    const { reclaimMainworksLeftovers } = await headroom();
-    const removed = await reclaimMainworksLeftovers(run, { temporary: [temporary], checkouts: [checkouts], verification: [] });
-    assert.ok(!existsSync(join(temporary, 'gy-tdead')) && !existsSync(join(temporary, 'gy-hdead')) && !existsSync(join(checkouts, 'gy-cdead')), 'a dead trial\'s scratch goes');
-    assert.ok(existsSync(join(temporary, 'gy-tlive')), 'a live trial\'s scratch stays');
-    assert.ok(existsSync(join(temporary, 'someone-else')) && existsSync(join(temporary, 'gy-tunmarked')), 'what Mainworks did not mark as its own stays');
-    assert.deepEqual(docker.filter(args => args[0] === 'rm' || (args[0] === 'image' && args[1] === 'rm')).map(args => args.join(' ')), ['rm --volumes mainworks-trial-1a2b', 'image rm mainworks-trial:old'], 'only stopped trial containers and unused trial images, never forced');
-    assert.ok(removed.includes('container mainworks-trial-1a2b') && removed.includes('image mainworks-trial:old'));
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  const root = await temporaryDirectory('headroom'), temporary = join(root, 'tmp'), checkouts = join(root, 'trials');
+  const marker = (directory: string, pid: number) => { mkdirSync(directory, { recursive: true }); writeFileSync(`${directory}.owner`, JSON.stringify({ pid, startedAt: pid === process.pid ? processStartTicks(pid) : null, pidNamespace: processPidNamespace(), at: iso(start) })); };
+  const gone = 2 ** 22 + 12345;
+  marker(join(temporary, 'gy-tdead'), gone);
+  marker(join(temporary, 'gy-hdead'), gone);
+  marker(join(temporary, 'gy-tlive'), process.pid);
+  marker(join(temporary, 'someone-else'), gone);
+  mkdirSync(join(temporary, 'gy-tunmarked'));
+  marker(join(checkouts, 'gy-cdead'), gone);
+  const docker: string[][] = [];
+  const run = async (command: string, args: string[]) => {
+    assert.equal(command, 'docker');
+    docker.push(args);
+    if (args[0] === 'ps') return 'mainworks-trial-1a2b\npostgres-dev\n';
+    if (args[0] === 'images') return 'mainworks-trial:local\nmainworks-trial:old\n';
+    return '';
+  };
+  const { reclaimMainworksLeftovers } = await headroom();
+  const removed = await reclaimMainworksLeftovers(run, { temporary: [temporary], checkouts: [checkouts], verification: [] });
+  assert.ok(!existsSync(join(temporary, 'gy-tdead')) && !existsSync(join(temporary, 'gy-hdead')) && !existsSync(join(checkouts, 'gy-cdead')), 'a dead trial\'s scratch goes');
+  assert.ok(existsSync(join(temporary, 'gy-tlive')), 'a live trial\'s scratch stays');
+  assert.ok(existsSync(join(temporary, 'someone-else')) && existsSync(join(temporary, 'gy-tunmarked')), 'what Mainworks did not mark as its own stays');
+  assert.deepEqual(docker.filter(args => args[0] === 'rm' || (args[0] === 'image' && args[1] === 'rm')).map(args => args.join(' ')), ['rm --volumes mainworks-trial-1a2b', 'image rm mainworks-trial:old'], 'only stopped trial containers and unused trial images, never forced');
+  assert.ok(removed.includes('container mainworks-trial-1a2b') && removed.includes('image mainworks-trial:old'));
 });

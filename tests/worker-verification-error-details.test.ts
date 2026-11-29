@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -59,7 +59,7 @@ test('integration:worker-verification-error-details — a failing verification s
 
   // Normal cleanup removes the allocation even when the verification step fails, while the error retains its output.
   const allocations = await temporaryDirectory('verification-cleanup', process.cwd());
-  const allocation = await mkdtemp(join(allocations, 'verify-'));
+  const allocation = await temporaryDirectory('verify', allocations);
   const script = join(allocation, 'verify.mjs');
   await writeFile(script, 'console.log("before-cleanup stdout"); console.error("before-cleanup stderr token=ghp_abcdefghijklmnopqrstuvwxyz"); process.exit(3);\n');
   const failed = await (async () => {
@@ -104,7 +104,7 @@ test('e2e:worker-verification-error-details — forced runner failure surfaces e
   let mode: 'crash' | 'proof-fail' | 'proof-pass' = 'crash';
   const verify = async (_root: string, item: Work, input: WorkerVerificationInput, _base: string, _parent?: string, progress: (line: string) => void = () => {}): Promise<WorkerVerificationResult> => {
     if (mode === 'crash') {
-      const allocation = await mkdtemp(join(allocations, 'verify-'));
+      const allocation = await temporaryDirectory('verify', allocations);
       try {
         const script = join(allocation, 'verify.mjs');
         await writeFile(script, 'console.log("confined-verify-stdout: step 2 failed"); console.error("confined-verify-stderr: boom token=ghp_abcdefghijklmnopqrstuvwxyz"); process.exit(2);\n');
