@@ -50,8 +50,8 @@ test('integration:flow-numbers-computed-once-a-minute — one job reads the 7-da
   const plan = async (text: string, values: unknown[]) => (await store.pool.query(`EXPLAIN ${text}`, values)).rows.map(row => row['QUERY PLAN']).join('\n');
   const ledgerPlan = await plan(flowLedgerSql, [since, flowKinds]);
   assert.doesNotMatch(ledgerPlan, /Seq Scan on events/, ledgerPlan);
-  assert.match(ledgerPlan, /Index Scan using events_work_flow on events[^\n]*\n\s*Index Cond: \(created_at > /, ledgerPlan);
-  assert.match(ledgerPlan, /Index Scan using events_(kind_)?created on events[^\n]*\n\s*Index Cond: [^\n]*created_at > /, ledgerPlan);
+  assert.match(ledgerPlan, /(?:Index Scan using events_work_flow on events|Bitmap Index Scan on events_work_flow)[^\n]*\n\s*Index Cond: \(created_at > /, ledgerPlan);
+  assert.match(ledgerPlan, /(?:Index Scan using events_(kind_)?created on events|Bitmap Index Scan on events_(kind_)?created)[^\n]*\n\s*Index Cond: [^\n]*created_at > /, ledgerPlan);
   const attemptsPlan = await plan(flowAttemptsSql, [since]);
   assert.doesNotMatch(attemptsPlan, /on events/, attemptsPlan);
   // The rows are those of the plain statement over the same window.
