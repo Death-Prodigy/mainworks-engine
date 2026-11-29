@@ -19,4 +19,6 @@ test('unit:browser-specs-stable-under-load-pinned — load test bounds CPU load 
   assert.match(source, /taskset/, 'pins the busy loops and browser workers to their own subset of CPUs');
   assert.match(source, /PLAYWRIGHT_WORKERS:/, 'sets PLAYWRIGHT_WORKERS to match the bounded CPU subset');
   assert.match(source, /GRAPHYARD_BROWSER_DIST:/, 'reuses the built dashboard bundle instead of running vite build under CPU load');
+  assert.match(source, /GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER:/, 'serves the built dashboard directly instead of spawning vite preview under CPU load');
+  assert.doesNotMatch(source, /\brunTests\(/, 'spawns Playwright directly instead of running nested Postgres and temp-dir setup under CPU load');
 });
