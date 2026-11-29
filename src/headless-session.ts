@@ -31,6 +31,8 @@ import { freePort } from './serve-app.js';
 import { runtimeReport, runtimeSessionId } from './model/token-costs.js';
 import { noteRunUsage } from './usage-capture.js';
 import { stateDirectory } from './install/layout.js';
+import { runtimeLoginHomes } from './master/profiles.js';
+import { remoteFallbackExit, remoteRuntimes } from './remote-session.js';
 import type { LoginHomeHandover } from './fleet.js';
 
 /**
@@ -118,7 +120,7 @@ export function awaitHeadlessRun(directory: string, options: { signal?: AbortSig
         const stdout = (readText(files.stdout) ?? '').slice(-outputLimit), stderr = (readText(files.stderr) ?? '').slice(-4000);
         if (exit === '0') return resolve(stdout);
         const said = stderr.trim().slice(-400) || runtimeError(stdout);
-        return reject(Object.assign(new Error(`${command} ${exit === 'spawn' ? 'could not be started' : `exited with code ${exit}`}${said ? `: ${said}` : ''}`), { output: `${stdout.slice(-4000)}\n${stderr}` }));
+        return reject(Object.assign(new Error(`${command} ${exit === 'spawn' ? 'could not be started' : `exited with code ${exit}`}${said ? `: ${said}` : ''}`), { output: `${stdout.slice(-4000)}\n${stderr}`, exitCode: exit === 'spawn' ? null : Number(exit) }));
       }
       const failed = options.failure?.();
       if (failed) return reject(new Error(failed));
@@ -190,6 +192,8 @@ export interface HeadlessSession<T> {
   moveAccount?: (reason: string, cause?: 'login' | 'limit' | 'configuration') => Promise<HeadlessAccountLaunch>;
   /** Persist the stable run and actual runtime beside the request's verdict. */
   onRun?: (run: { id: string; kind: string; reason?: string }) => Promise<void>;
+  /** GY-4131: the added host the run goes to, as a builder's does (`mainworks host session`), and this machine's CLI that runs it; `prefix` runs on the host only, and `onLocalFallback` prepares local dependencies/serving when the run stays on or falls back to this machine. */
+  remote?: { host: string; cli: string; prefix?: string[]; onLocalFallback?: () => Promise<string | void> };
 }
 /** What the account a headless run is on decides of its launch. */
 export type HeadlessAccountLaunch = Pick<HeadlessSession<unknown>, 'kind' | 'account' | 'args' | 'environment' | 'contract' | 'credentialMask' | 'role'> & {
@@ -228,7 +232,7 @@ async function prepareHeadlessRun(on: HeadlessAccountLaunch, prompt: string, dir
   if (trust) await launchRecipe(on.kind)?.verify?.(trust);
   const wrapper = confinement?.wrapper ?? [], args = wrapper.length ? confinedRuntimeArgs(on.kind, on.args) : on.args;
   // Every session carries the autonomy contract (GY-184), as a pane session's first request does.
-  return { kind: on.kind, account: on.account ?? null, contract: on.contract, environment: on.environment, wrapper, args, request: carriedRequest(prompt, on.role), ...(on.loginHome ? { loginHome: on.loginHome } : {}) };
+  return { kind: on.kind, account: on.account ?? null, contract: on.contract, environment: on.environment, role: on.role, wrapper, args, request: carriedRequest(prompt, on.role), ...(on.loginHome ? { loginHome: on.loginHome } : {}) };
 }
 const carriedRequest = (prompt: string, role: HeadlessAccountLaunch['role']) => {
   const carried = withAutonomyContract(false, { request: prompt, role });
@@ -242,7 +246,8 @@ const carriedRequest = (prompt: string, role: HeadlessAccountLaunch['role']) => 
  * session; `settled` is its posted answer, or the reason no answer was accepted.
  */
 export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promise<{ settled: Promise<T> }> {
-  const prepare = (on: HeadlessAccountLaunch) => prepareHeadlessRun(on, input.prompt, input.directory, input.coordinatorRoot, true, input.cores);
+  let currentPrompt = input.prompt;
+  const prepare = (on: HeadlessAccountLaunch) => prepareHeadlessRun(on, currentPrompt, input.directory, input.coordinatorRoot, true, input.cores);
   const prepareAccount = async (initial: HeadlessAccountLaunch) => {
     let on = initial;
     for (;;) {
@@ -257,7 +262,7 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
   const controller = new AbortController(), detached = new AbortController(), startedAt = new Date().toISOString();
   const id = randomUUID(), runDirectory = resolve(headlessRunsDirectory(input.root), id);
   mkdirSync(runDirectory, { recursive: true, mode: 0o700 });
-  const persist = () => writeFileSync(join(runDirectory, sessionFile), JSON.stringify({ id, name: input.name, work: input.work, subject: input.subject, kind: launch.kind, account: launch.account, route: input.route, context: input.context, startedAt } satisfies HeadlessSessionRecord), { mode: 0o600 });
+  const persist = (host?: string) => writeFileSync(join(runDirectory, sessionFile), JSON.stringify({ id, name: input.name, work: input.work, subject: input.subject, kind: launch.kind, account: launch.account, route: input.route, context: input.context, startedAt, ...(host ? { host } : {}) } satisfies HeadlessSessionRecord), { mode: 0o600 });
   persist();
   let settled!: Promise<T>;
   registerRun({ name: input.name, role: 'reviewer', work: input.work, subject: input.subject, agent: input.kind, run: {
@@ -267,7 +272,7 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
   let ready!: () => void;
   const started = new Promise<void>(resolve => { ready = resolve; });
   settled = (async () => {
-    let refused = '', runs = 0, containedStep: ContainedStepInput | null = null;
+    let refused = '', runs = 0, forceLocal = false, fellBackToLocal = false, containedStep: ContainedStepInput | null = null;
     // GY-4120: the session's last failed contained launch travels on its rejection, for the launcher to record on the item.
     const withContained = (error: Error) => containedStep ? attachContainedStep(error, containedStep) : error;
     // What each run's runtime reported of its tokens is noted for the loop's usage report (GY-3289), whatever became of its answer.
@@ -277,15 +282,31 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
       if (printed) noteRunUsage(input.root, { id: `${id}:${++runs}`, work: input.work, role: 'reviewer', account: launch.account, runtime: launch.kind, at: new Date().toISOString() }, printed);
     };
     for (let attempt = 1; ; attempt++) {
-      const prompt = attempt === 1 ? launch.request : `${launch.request}\n\nYour previous answer was not accepted: ${refused}. Answer again with the one JSON object asked for.`;
+      const formatPrompt = () => attempt === 1 ? launch.request : `${launch.request}\n\nYour previous answer was not accepted: ${refused}. Answer again with the one JSON object asked for.`;
+      let prompt = formatPrompt();
       const env = runEnvironment(process.env, launch.environment);
-      const stdin = headlessPromptInput(launch.kind, prompt, launch.contract);
-      const promptFile = writePromptFile(launch.kind, prompt, runDirectory, launch.contract);
-      const argv = [...(launch.loginHome ? loginHomeRunPrefix(launch.loginHome) : []), ...launch.wrapper, ...await headlessArgv({ ...launch, promptFile }, prompt, env)];
+      let stdin = headlessPromptInput(launch.kind, prompt, launch.contract);
+      let promptFile = writePromptFile(launch.kind, prompt, runDirectory, launch.contract);
+      // GY-4131: on a ready host with room, as a builder runs (remote-session.ts); a prompt on stdin or in a file here keeps it on this machine.
+      const host = !forceLocal && input.remote && stdin === undefined && !promptFile && remoteRuntimes.includes(launch.kind) ? input.remote.host : undefined;
+      if (!host && input.remote?.onLocalFallback && !fellBackToLocal) {
+        fellBackToLocal = true;
+        const replaced = await input.remote.onLocalFallback();
+        if (replaced) {
+          currentPrompt = replaced;
+          launch = { ...launch, request: carriedRequest(replaced, launch.role) };
+          prompt = formatPrompt();
+          stdin = headlessPromptInput(launch.kind, prompt, launch.contract);
+          promptFile = writePromptFile(launch.kind, prompt, runDirectory, launch.contract);
+        }
+      }
+      const localArgv = !host || !input.remote?.onLocalFallback ? [...(!host && launch.loginHome ? loginHomeRunPrefix(launch.loginHome) : []), ...launch.wrapper, ...await headlessArgv({ ...launch, promptFile }, prompt, env)] : null;
+      const remotePrefix = input.remote?.prefix ?? [];
+      const argv = host ? [...remoteSessionWords(host, input.remote!.cli, launch, input.remote!.onLocalFallback ? null : localArgv, join(runDirectory, sessionFile)), ...remotePrefix, ...await headlessArgv({ ...launch, remote: true }, prompt, env)] : localArgv!;
       const active = liveRun(input.name);
       if (active) active.agent = launch.kind;
       await input.onRun?.({ id, kind: launch.kind, ...(refused ? { reason: refused } : {}) });
-      persist();
+      persist(host);
       let output: string | null = null;
       let startup: NodeJS.Timeout | undefined;
       try {
@@ -297,6 +318,11 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
         return await input.answer(runtimeReport(output).reply ?? output);
       } catch (error) {
         clearTimeout(startup);
+        if (host && input.remote?.onLocalFallback && !forceLocal && !controller.signal.aborted && (error as { exitCode?: number | null })?.exitCode === remoteFallbackExit) {
+          forceLocal = true;
+          attempt--;
+          continue;
+        }
         if (output === null && !detached.signal.aborted) noteUsage();
         refused = (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 400);
         containedStep = containedStepOf(error) ?? containedStep;
@@ -323,13 +349,27 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
   return { settled };
 }
 
+/**
+ * GY-3405, GY-4131: the `mainworks host session` words that run a session on an added host: its login homes handed over in memory,
+ * its environment by name, this machine's confinement for its relayed calls, and the local command it starts instead when the host cannot.
+ */
+export function remoteSessionWords(host: string, cli: string, launch: Pick<HeadlessAccountLaunch, 'kind' | 'environment' | 'contract' | 'loginHome'> & { wrapper: readonly string[] }, localArgv: string[] | null, record: string): string[] {
+  const forwarded = Object.keys(launch.environment).filter(name => !['GRAPHYARD_TOKEN_FILE', 'GRAPHYARD_TOKEN', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'PATH'].includes(name));
+  const loginFlags = launch.loginHome
+    ? ['--login-home-url', launch.loginHome.url, '--login-home-host', launch.loginHome.host, '--login-home-account', launch.loginHome.account, '--login-home-dir', launch.loginHome.home, '--login-home-token-file', launch.loginHome.tokenFile, '--session-id', launch.loginHome.sessionId, '--holder', launch.loginHome.holder, ...(launch.loginHome.factory ? ['--factory', launch.loginHome.factory] : []), ...(launch.loginHome.homeVariable ? ['--login-home-var', launch.loginHome.homeVariable] : [])]
+    : runtimeLoginHomes(launch.environment, launch.contract?.homeVariable, launch.kind).flatMap(home => ['--home', home]);
+  return [process.execPath, cli, 'host', 'session', host, ...loginFlags,
+    ...forwarded.flatMap(name => ['--env', name]), '--cli', cli, ...(launch.wrapper.length ? ['--confine', JSON.stringify(launch.wrapper)] : []), ...(localArgv ? ['--local', JSON.stringify(localArgv)] : ['--no-local']), '--record', record, '--'];
+}
+
 // ---- Adoption after a loop restart (GY-3113) -------------------------------------------------------
 
 export const headlessRunsDirectory = (root: string) => resolve(stateDirectory(root), 'headless-runs');
 const sessionFile = 'session.json';
 export type HeadlessRoute = 'review';
 const sessionRecordSchema = z.object({ id: z.string().optional(), name: z.string().min(1).max(200), work: z.string().min(1).max(200), subject: z.string().min(1).max(200), kind: z.string().min(1).max(40),
-  account: z.string().max(200).nullable().optional(), route: z.enum(['review']), context: z.record(z.string(), z.string()), startedAt: z.string().max(40) });
+  account: z.string().max(200).nullable().optional(), route: z.enum(['review']), context: z.record(z.string(), z.string()), startedAt: z.string().max(40),
+  /** GY-4131: the added host the run's session runs on; absent on this machine. */ host: z.string().max(300).optional() });
 export type HeadlessSessionRecord = z.infer<typeof sessionRecordSchema>;
 /**
  * How a restarted loop finishes a route's run: posts what it printed (a throw refuses it) and then
@@ -507,6 +547,19 @@ export function runningWorkerPlaces(root: string): (string | null)[] {
 }
 /** The added host of each worker run still running, one entry per run. */
 export const liveWorkerHosts = (root: string) => remoteWorkerRuns(root).filter(run => run.running).map(run => run.host);
+/** GY-4131: each review run still running: its item and where it runs, its added host or null on this machine. */
+export function runningReviewPlaces(root: string): { work: string; host: string | null }[] {
+  let names: string[];
+  try { names = readdirSync(headlessRunsDirectory(root)); } catch { return []; }
+  return names.flatMap(name => {
+    const directory = join(headlessRunsDirectory(root), name), meta = readRunMeta(directory);
+    let record: HeadlessSessionRecord;
+    try { record = sessionRecordSchema.parse(JSON.parse(readFileSync(join(directory, sessionFile), 'utf8'))); } catch { return []; }
+    return meta && readText(runFiles(directory).exit) === null && runAlive(meta) ? [{ work: record.work, host: record.host ?? null }] : [];
+  });
+}
+/** GY-4131: the added host of each builder and review session running now, one entry per session: what a host's session room counts. */
+export const liveSessionHosts = (root: string) => [...liveWorkerHosts(root), ...runningReviewPlaces(root).flatMap(run => run.host ? [run.host] : [])];
 export const readWorkerRecord = (directory: string) => { try { return workerRecordSchema.parse(JSON.parse(readFileSync(join(directory, sessionFile), 'utf8'))); } catch { return null; } };
 
 /** The last of what a worker run printed, as text: what its limit notice, login refusal or crash is read from. Null for a run this installation does not hold. */

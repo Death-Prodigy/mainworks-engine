@@ -232,15 +232,8 @@ async function ownRepositoryTrial(keep: readonly string[], build?: string, files
   const own = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const scratch = await temporaryDirectory('trial-merge-own', tmpdir());
   const root = join(scratch, 'repo');
-  const git = async (args: string[], input?: string, cwd = root) => {
-    const child = spawn('git', ['-C', cwd, ...args], { env: { ...process.env, ...identity, GIT_INDEX_FILE: join(scratch, 'index') } });
-    child.stdin.end(input ?? '');
-    let out = '', err = '';
-    child.stdout.on('data', chunk => { out += chunk; }); child.stderr.on('data', chunk => { err += chunk; });
-    const code = await new Promise(done => child.on('close', done));
-    assert.equal(code, 0, `git ${args.join(' ')}: ${err}`);
-    return out.trim();
-  };
+  const git = async (args: string[], input?: string, cwd = root) =>
+    String(await defaultChildRun('git', ['-C', cwd, ...args], { env: { ...process.env, ...identity, GIT_INDEX_FILE: join(scratch, 'index') }, ...(input !== undefined ? { input } : {}) })).trim();
   await git(['clone', '-q', '--shared', '--no-checkout', own, root], undefined, scratch);
   const head = await git(['rev-parse', 'HEAD']);
   await git(['read-tree', head]);
@@ -731,6 +724,17 @@ test('unit:trial-merge-pinned — a clean root whose choice answers only after t
   reclaim.releaseReclaim();
   await reclaim.settled();
   await gated;
+});
+
+test('unit:trial-merge-pinned — a child that exits without reading its stdin never crashes the runner with an unhandled write EPIPE (GY-4178)', async () => {
+  // Inject the exact race deterministically: a child that closes stdin immediately while a write
+  // larger than the kernel pipe buffer is in flight.
+  const payload = 'x'.repeat(512 * 1024);
+  assert.equal(await defaultChildRun(process.execPath, ['-e', 'process.exit(0)'], { input: payload }), '');
+  await assert.rejects(
+    defaultChildRun(process.execPath, ['-e', 'process.stderr.write("child failed\\n"); process.exit(1)'], { input: payload }),
+    (error: unknown) => error instanceof Error && (error as { status?: number; stderr?: string }).status === 1 && /child failed/.test(String((error as { stderr?: string }).stderr)),
+  );
 });
 
 nodeTest('unit:trial-checkout-reclaim-durable — a crashed checkout that left the trials folder short of space is taken back before the root is given up on, while a removal that fails keeps its owner marker and is taken back by a later pass (GY-2020, GY-2963)', async () => {

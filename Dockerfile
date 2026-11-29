@@ -38,6 +38,8 @@ RUN npm install --global @openai/codex@0.166.0
 RUN find /usr/local/lib/node_modules/@openai -type f -name codex -exec ln -s '{}' /usr/local/bin/codex-linux-sandbox ';'
 # GY-4004: every runtime a builder on an added host runs (src/remote-session.ts remoteRuntimes); its login is handed over per session, never baked in.
 RUN npm install --global @anthropic-ai/claude-code@2.1.332 opencode-ai@1.19.6
+# GY-4131: the browser tool a product review on an added host walks its served head with (src/browser-tool.ts browserToolVersion).
+RUN npm install --global agent-browser@0.43.0
 RUN arch=$(dpkg --print-architecture | sed 's/amd64/x64/') && mkdir -p /opt/cursor-agent \
     && curl -fsSL "https://downloads.cursor.com/lab/2026.11.22-e9042b2/linux/${arch}/agent-cli-package.tar.gz" | tar --strip-components=1 -xzf - -C /opt/cursor-agent \
     && ln -s /opt/cursor-agent/cursor-agent /usr/local/bin/cursor-agent && ln -s /opt/cursor-agent/cursor-agent /usr/local/bin/agent

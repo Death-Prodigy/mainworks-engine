@@ -88,6 +88,7 @@ export async function loopCommand(session: MasterSession): Promise<unknown> {
     const effects = daemonEffects(root, current, { snapshot: retriedSnapshot(ownedSnapshot), sessionHistory: async work => (await masterApi(`work/${work.id}`, masterToken)).sessions ?? [], mutate: masterMutation,
       messages: async () => (await masterApi('master/messages', masterToken)).messages ?? [],
       flow: async () => masterApi('not-moving', masterToken).catch(() => null),
+      pendingRepairs: async () => (await masterApi('lead/repairs?state=pending', masterToken)).repairs ?? [],
       // GY-4070: the merge writer's GitHub API calls are counted on this loop's cursor.
       github: { state } });
     // GY-1603: a stopped loop's process exits within its unit's stop bound, whatever handle is left open.

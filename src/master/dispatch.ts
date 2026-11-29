@@ -23,7 +23,7 @@ import type { FleetProbe } from '../fleet.js';
 import { repinPath, type CanaryOffer } from '../model/registry.js';
 import { criteriaListing, featureCaseRule, reviewStandards } from '../review-prompt.js';
 import { launcherCoordinatorRoot, preservePartialWork, prepareConfinedGitPaths, sessionConfinement } from './launch.js';
-import { continuable, defaultHeadlessExec, HeadlessConfigurationError, liveWorkerHosts, runSessionId, startHeadlessWorker, type HeadlessExec } from '../headless-session.js';
+import { continuable, defaultHeadlessExec, HeadlessConfigurationError, liveSessionHosts, runSessionId, startHeadlessWorker, type HeadlessExec } from '../headless-session.js';
 import { remoteSessionHost } from '../remote-session.js';
 import { readAttemptLaunch } from './session-resume.js';
 import { liveRun } from '../runner/registry.js';
@@ -392,7 +392,7 @@ async function launchWorker(root: string, config: MasterConfig, work: Work, prof
       // GY-3405: an added host open to sessions takes the run when it has room; its login is handed over for this session only.
       // GY-3850: every commit the worker makes is authored by the owner's 'NAME (Mainworks)'; GY-3872: its committer is 'mainworks-<worker identity>'.
       // GY-3912: a local session reads its author from the loop's live owner file at each commit; a remote host has no such file and keeps the launch-time owner.
-      const host = await (remoteHost ? remoteHost(launch.kind!) : remoteSessionHost(launch.kind!, () => liveWorkerHosts(root))).catch(() => null);
+      const host = await (remoteHost ? remoteHost(launch.kind!) : remoteSessionHost(launch.kind!, () => liveSessionHosts(root))).catch(() => null);
       const environment = { ...(host ? loopAuthorEnvironment() : sessionAuthorEnvironment()), ...workerCommitterEnvironment(profile.principal), GRAPHYARD_URL: config.url, GRAPHYARD_TOKEN_FILE: profile.credentialFile!, GRAPHYARD_HOST_ID: config.hostId, GRAPHYARD_HERDR_AGENT_KIND: launch.kind!, ...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}), ...(process.env.DBUS_SESSION_BUS_ADDRESS ? { DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS } : {}), ...withVerificationPath(sessionHarness.environment, launch.environment) };
       const forwarded = [...Object.keys(environment), 'VITEST_MAX_WORKERS', 'PLAYWRIGHT_WORKERS'].filter(name => !['GRAPHYARD_TOKEN_FILE', 'GRAPHYARD_TOKEN', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'PATH'].includes(name));
       // GY-4086 (AC-2): when borrowing from a remote login home, never pass --home from this
