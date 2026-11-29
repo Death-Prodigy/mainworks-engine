@@ -1,0 +1,16 @@
+{
+  "id": "lead-repair-docker-builder-prune",
+  "title": "lead repair docker-builder-prune queues for the loop, prunes under the image lock, reruns the failed step, clears on pass or escalates on fail, and lists one event on the Lead page",
+  "description": "Verifies AC-1 and AC-2 for GY-4152: operator-agent-only queueing of mainworks lead repair docker-builder-prune STEP REASON, refusal of unknown kinds naming the fixed list, host image lock around `docker builder prune --force` (never images/containers/volumes), rerun of deploy-restart and trial-image, clearing the fault only on pass, GY-4121 escalation with before/after output on fail, refusal of a duplicate request for the same unchanged fault naming the first, and one appended lead.repair event listed on the Lead page.",
+  "tags": ["cli", "api", "daemon", "dashboard"],
+  "target": "any",
+  "required": false,
+  "steps": [
+    {
+      "kind": "command",
+      "name": "lead repair docker-builder-prune end-to-end (CLI, API auth, image lock, deploy-restart and trial-image reruns, GY-4121 escalation, dedup refusal, event ledger and Lead page feed)",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/lead-repair-docker-builder-prune.test.ts",
+      "timeoutSeconds": 120
+    }
+  ]
+}

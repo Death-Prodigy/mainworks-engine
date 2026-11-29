@@ -63,7 +63,7 @@ const sessionHours = 8;
  * changes what it does in a way a trial relies on, and add a new verb here; any other change to the
  * shim (its launcher, limits, wording) leaves this list alone, so hosts on the older shim keep taking shards.
  */
-export const hostShimVerbs = ['probe:1', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'run-e2e:1', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1', 'shares:1'];
+export const hostShimVerbs = ['probe:1', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'run-shard:4', 'run-e2e:1', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1', 'shares:1'];
 /** GY-4010: `shares:1` marks a helper carrying this release's shipped shares, so the loop sends it to every host. */
 /** GY-3645: `run-check` is no trial verb: a host takes a whole check once its probe names a Compose plugin, which only a shim with the verb prints. */
 /** The verbs a merge trial uses: a host whose shim lacks any of them (and every older form the coordinator still speaks) takes no shards until prepare runs again there. */
@@ -79,6 +79,7 @@ const olderTrialVerbs: Readonly<Record<string, readonly string[]>> = {
   'receive-image:4': ['receive-image:3', 'receive-image:2', 'receive-image:1'],
   'prepare-run:2': ['prepare-run:1'],
   'run-shard:3': ['run-shard:2'],
+  'run-shard:4': ['run-shard:3', 'run-shard:2'],
 };
 /** Shims released before the probe listed its verbs, by digest: the verbs each speaks (GY-3549's shim). */
 export const legacyShimVerbs: Record<string, readonly string[]> = {
@@ -96,6 +97,9 @@ export const supportsCheckImages = (verbs?: readonly string[] | null) =>
 /** GY-3928: whether a host's probed verbs accept the GY-3914 per-run nonce on run-shard and return its nonce-authenticated verdict (absent verbs default to current). */
 export const supportsRunShardNonce = (verbs?: readonly string[] | null) =>
   !verbs || verbs.includes('run-shard:3');
+/** GY-4150: whether a probed helper counts trial slots in gy-compute's shared pool rather than per install. */
+export const hasSharedTrialSlots = (probe: { shim: string | null; verbs: string[] | null }) =>
+  probeShimVerbs(probe).includes('run-shard:4');
 /** GY-4140: whether a host's probed verbs run e2e cases on the bridge network (absent verbs default to current); a host without it runs none, and readiness never depends on it. */
 export const supportsNetworkedE2e = (verbs?: readonly string[] | null) =>
   !verbs || verbs.includes('run-e2e:1');
@@ -397,16 +401,21 @@ def load_compose_config(run_dir, project_name, file_path):
     return base, config
 if verb in ('receive-pack', 'prepare-run'):
     mirror = os.path.join(mirrors, args[0] + '.git')
-    if not os.path.isdir(mirror):
+    if not os.path.isfile(os.path.join(mirror, 'HEAD')):
         os.makedirs(mirrors, exist_ok=True)
-        subprocess.check_call(['git', 'init', '-q', '--bare', mirror])
+        with open(mirror + '.lock', 'a') as init_lock:
+            fcntl.flock(init_lock, fcntl.LOCK_EX)
+            if not os.path.isfile(os.path.join(mirror, 'HEAD')):
+                subprocess.check_call(['git', 'init', '-q', '--bare', mirror])
     def has_commit(sha):
         return quiet('git', '--git-dir=' + mirror, 'cat-file', '-e', sha + '^{commit}')
 if verb == 'receive-pack':
     subprocess.check_call(['git', '--git-dir=' + mirror, 'index-pack', '--stdin'], stdout=subprocess.DEVNULL)
     if not has_commit(args[1]):
         sys.exit('graphyard-host-shim: the pack does not hold ' + args[1])
-    subprocess.check_call(['git', '--git-dir=' + mirror, 'update-ref', 'refs/graphyard/last', args[1]])
+    with open(mirror + '.lock', 'a') as ref_lock:
+        fcntl.flock(ref_lock, fcntl.LOCK_EX)
+        subprocess.check_call(['git', '--git-dir=' + mirror, 'update-ref', 'refs/graphyard/last', args[1]])
     quiet('git', '--git-dir=' + mirror, 'gc', '--auto', '-q')
 elif verb == 'receive-image' and check_image_receive:
     run_dir = os.path.join(runs, args[0])
@@ -694,7 +703,7 @@ else:
         # The CPUs this process may use, as the probe's nproc counts them: a shim kept off some of the host's CPUs (GY-4006) clamps a shard to the rest.
         cores = len(os.sched_getaffinity(0))
         cap = held_share['totals']['containers'] if held_share else max(2, max(${minimumTrialContainers}, cores // 2))
-        slots_dir = os.path.join(base_home if held_share else home, '.gy', 'trial-slots')
+        slots_dir = os.path.join(base_home, '.gy', 'trial-slots')
         memory = next((int(line.split()[1]) for line in open('/proc/meminfo') if line.startswith('MemTotal:')), 4 << 20) // 1024 // cap
         spec = {'image': run_image, 'mounts': [[run, run, False]], 'network': network,
                 'deadline': min(deadline, int(time.time() * 1000) + 3 * 3600 * 1000), 'docker': os.environ['DOCKER_HOST'], 'user': '1000:0',

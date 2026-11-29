@@ -2,7 +2,7 @@ import { sessionInventory } from '../session-inventory.js';
 import { readHostReadings, type HostReading } from '../hosts.js';
 // Concern: the production wiring of the cycle's effects — every read, launch and write the loop runs, bound to one coordinator process.
 import { createHash, randomUUID } from 'node:crypto';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { accessSync, constants, type Dirent } from 'node:fs';
 import { workerVerificationPump, moveBranchToHead } from './worker-verification.js';
 import { basename, dirname, join } from 'node:path';
@@ -42,6 +42,8 @@ import { readServeRecord, serveRecordPath } from '../serve-app.js';
 import type { RelandInput } from '../merge-writer/serve-revert.js';
 import { worktreeRoot } from '../install/worktree-root.js';
 import { ensureTrialImage } from '../install/trial-image.js';
+import { controlPlaneRecordPath, deployOnce, readControlPlaneRecord, updateNowPath } from '../deploy-watch.js';
+import { watchPorts } from '../cli/upgrade.js';
 import { loopCodeRoot } from './checkout-state.js';
 import { readRelease } from '../protocol-version.js';
 import { loopRunAdoption } from './run-adoption.js';
@@ -65,6 +67,7 @@ import { durableTemporaryRoot, trialCheckoutRoots } from '../merge-writer/trial.
 import { catalogHosts, warmCommitOnHosts } from '../merge-writer/remote-shards.js';
 import { installDirectory, readInstallRecord } from '../install/secrets.js';
 import { installIdFor } from '../install/types.js';
+import { deployProject } from '../deploy-commands.js';
 
 /** Effects bound to the real coordinator process; `config` may be a live source the loop reloads. */
 export function daemonEffects(root: string, source: MasterConfig | (() => MasterConfig), deps: {
@@ -81,6 +84,8 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
   messages?: DaemonEffects['masterMessages'];
   /** GY-4000: the control plane's flow read carrying not-moving open items. */
   flow?: DaemonEffects['flow'];
+  /** GY-4152: pending Lead host repairs queued on the control plane. */
+  pendingRepairs?: () => Promise<import('../model/lead-repair.js').QueuedLeadRepair[]>;
   /** GY-4070: the loop's cursor, on which the merge writer's reads count the GitHub API calls they make. */
   github?: GithubCallsOptions;
 }): DaemonEffects {
@@ -337,7 +342,7 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
         serveRecord: async () => { const record = readServeRecord(serveRecordPath(root)); return record?.commit ? { commit: record.commit, check: record.check ?? null } : null; },
         ...(createWork ? { createWork,
           attest: (work: Work, proof: string, reason: string, idempotencyKey: string) => asOperatorAgent(`work/${work.id}/evidence`, intentInput('attest', work, { proof, reason }), idempotencyKey) } : {}),
-        gate: { root, repository: config.repository, previews: (commit: string) => runServedPreviewCases({ root, commit }), onboarding: (commit: string) => runOnboardingTime({ root, commit }), warmImage: (commit: string) => warmCommitOnHosts({ root, commit, run }), catalogHosts: (commit: string, deadline: number) => catalogHosts({ root, commit, run, deadline }) },
+        gate: { root, repository: config.repository, previews: (commit: string) => runServedPreviewCases({ root, commit }), onboarding: (commit: string) => runOnboardingTime({ root, commit }), warmImage: (commit: string) => warmCommitOnHosts({ root, commit, run }), deploy: (commit: string) => deployProject(root, installDirectory(installIdFor(config.repository)), commit), catalogHosts: (commit: string, deadline: number) => catalogHosts({ root, commit, run, deadline }) },
       };
     },
     adoptRuns: loopRunAdoption(root, current, deps.fetcher),
@@ -352,6 +357,33 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
     notify: async state => { await run('systemd-notify', state === 'ready' ? ['--ready'] : ['WATCHDOG=1']); },
     // GY-3233: control-plane faults go to the upstream install while the live configuration names one.
     get fileUpstream() { const upstream = current().upstream; return upstream ? upstreamFiler(upstream, fetcher) : undefined; },
+    // GY-4152: queued Lead host repairs run outside the Lead's sandbox under the host image lock.
+    ...(deps.pendingRepairs ? {
+      leadRepairs: {
+        pending: deps.pendingRepairs,
+        complete: (id, payload) => mutate(`lead/repairs/${encodeURIComponent(id)}/complete`, payload, `lead-repair-complete:${id}`),
+        runCommand: (bin, args) => Promise.resolve(run(bin, [...args], { timeoutMs: 300_000 })).then(String),
+        rerunTrialImage: () => ensureTrialImage(),
+        rerunDeployRestart: async commit => {
+          const config = current();
+          const ports = await watchPorts({ cliRoot: loopCodeRoot(config.cliPath, root), repoRoot: root, repository: config.repository, url: config.url, run });
+          if (typeof ports === 'string') throw new Error(ports);
+          const nowFile = updateNowPath(root);
+          await mkdir(dirname(nowFile), { recursive: true });
+          await writeFile(nowFile, `${new Date().toISOString()}\n`);
+          const outcome = await deployOnce(deployRecordPath(root), { ...ports, retryBackoffMs: [0], waitForLock: true }, line => console.error(line), config.repository);
+          if (outcome === 'rolled-back' || outcome === 'kept' || outcome === 'restoring') {
+            throw new Error(readControlPlaneRecord(controlPlaneRecordPath(root))?.failedReason ?? readDeployRecord(deployRecordPath(root))?.reason ?? `deploy restart ended in ${outcome}`);
+          }
+          const stillFailed = readControlPlaneRecord(controlPlaneRecordPath(root));
+          if (stillFailed?.failedStep) throw new Error(stillFailed.failedReason ?? `deploy still failed at ${stillFailed.failedStep}`);
+          if (commit && outcome === 'unchanged') {
+            const dp = readDeployRecord(deployRecordPath(root));
+            if (dp?.failed) throw new Error(dp.reason ?? `deploy restart for ${commit.slice(0, 12)} did not clear`);
+          }
+        },
+      },
+    } : {}),
     alertWebhook: alert,
     slackConnected: () => slackAlertsOn(slackDirectory()),
     persist,

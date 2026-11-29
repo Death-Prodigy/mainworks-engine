@@ -77,7 +77,7 @@ test(`${proof} — a host with receive-image:1 and prepare-run:1 stays ready wit
 
   const attention = outdatedShimAttention([v1, v2]);
   assert.equal(attention.length, 1);
-  assert.equal(attention[0]!.text, `${v1Host} runs an older helper, so its e2e cases run on this machine: run ${hostAddCommand(v1Host)} to update it`);
+  assert.equal(attention[0]!.text, `${v1Host} runs an older helper (per-install trial-slots pool), so its e2e cases run on this machine: run ${hostAddCommand(v1Host)} to update it`);
 });
 
 test(`${proof} — placement uses both a v1 host and a v2 host, sending v1 calls with the 2-part image to the v1 host and v2 calls with the 3-part image to the v2 host for shards, checks and warm pushes`, async () => {

@@ -455,7 +455,7 @@ export const servedRepository = (cliRoot: string): string | null => {
  * logged line, never the deploy's. It waits for the host's image lock, so it never runs during another install's build (GY-3718).
  */
 export function pruneImages(run: ChildRun, keep: string[], log: (line: string) => void = line => console.error(line)) {
-  return withHostLock(imageLock, () => removeImages(run, keep, log));
+  return withHostLock(imageLock, () => removeImages(run, keep, log), { onWait: holder => log(`[mainworks-deploy] waiting for image lock${holder ? ` (${holder})` : ''}`) });
 }
 
 async function removeImages(run: ChildRun, keep: string[], log: (line: string) => void) {

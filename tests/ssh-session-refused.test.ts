@@ -35,7 +35,7 @@ after(() => { server?.kill(); proxy?.close(); });
 
 const run: ChildRun = (command, args, options) => defaultChildRun(command, args, { ...options, env: { ...process.env, ...options?.env, PATH: `${bin}:${process.env.PATH}` } });
 
-test('unit:ssh-reuse-per-host-pinned — a session sshd refuses while it still holds one the transport released retries its own connection, never opening a new one', { timeout: 120_000 }, async () => {
+test('integration:ssh-reuse-per-host — a session sshd refuses while it still holds one the transport released retries its own connection, never opening a new one', { timeout: 120_000 }, async () => {
   const transport = shardSshSession(run);
   try {
     // The race's one condition, injected: sshd still holds its only session slot, which the transport has released.

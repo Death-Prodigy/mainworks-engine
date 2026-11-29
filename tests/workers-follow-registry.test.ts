@@ -146,8 +146,10 @@ test('e2e:workers-follow-registry — one worker profile and a worker role of 3 
   assert.equal((await status()).workers, '6/6', 'master status shows running/allowed');
 
   // The six sessions each submit their own head and end.
+  // A launch retried after a shared Git store race holds epoch > 1, so match each item's leased epoch.
+  const leasedEpochs = new Map(leased.map(item => [item.key, item.lease!.epoch]));
   await finish(9700);
-  assert.ok((await items(9700)).every(item => item.submission?.epoch === 1), 'every worker submitted its head');
+  assert.ok((await items(9700)).every(item => item.submission?.epoch === leasedEpochs.get(item.key)), 'every worker submitted its head');
 
   // One command lowers the limit: one session per account, three at once.
   const set = await workersCommand(['1'], { read: path => api('GET', path), write: (path, data) => api('POST', path, data) });

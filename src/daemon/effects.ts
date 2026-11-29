@@ -203,6 +203,8 @@ export interface DaemonEffects {
   slackConnected?: () => boolean;
   /** GY-3233: files a control-plane fault to the upstream install master.json's `upstream` names. Absent, no upstream is configured. */
   fileUpstream?: (input: FaultItem, key: string) => Promise<{ key?: string } | null>;
+  /** GY-4152: queued Lead host repairs executed by the loop outside the Lead's sandbox. */
+  leadRepairs?: import('./lead-repair.js').LeadRepairEffects;
   /** GY-3274: the master lessons and product brief recorded in `.graphyard/project-memory.json`; absent, none are adopted. */
   recordedMasterMemory?: () => Promise<{ lessons: MemoryNote[]; brief: ProductBrief | null } | null>;
   /** The release this process loaded, read once at startup. */

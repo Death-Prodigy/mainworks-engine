@@ -122,6 +122,8 @@ export const statusRoutes = defineRoutes('status', [
         thisWeek: servingRoot && actor.role !== 'operator-agent' ? await thisWeekReport(servingRoot, observedAt.getTime()) : null,
         // GY-3833: non-blank lines in src/ and tests/ at the latest verified commit, with the seven-day change, for Home's status line.
         codeSize: codeSizeSummary(gate),
+        // GY-4116: the deploy commands run for the latest verified commit, with the changes it carries, for each change's page.
+        deploys: gate?.deploy ?? null,
         // GY-3601: since when the release check on main has tried without passing, across runs and holds, for Home's incidents.
         releaseCheck: (since => since ? { since } : null)(releaseCheckSince(gate, visibleWork)),
         // GY-3690: invited people are locked out while the install's public link is off, for Home's incidents.

@@ -40,7 +40,7 @@ const heldLocks = new AsyncLocalStorage<ReadonlySet<string>>();
 export async function withHostLock<T>(name: string, work: () => Promise<T>, options: { holder?: string; onWait?: (holder: string) => unknown } = {}): Promise<T> {
   if (heldLocks.getStore()?.has(name) || process.env[heldLocksVariable]?.split(',').includes(name)) return work();
   const lock = join(setting('LOCK_ROOT') ?? '/tmp/mainworks-locks', `${name.replace(/[^\w.-]/g, '_')}.lock`);
-  for (let waited = false; !await takeLock(lock, options.holder); await delay(1000)) {
+  for (let waited = false, waitMs = 50; !await takeLock(lock, options.holder); await delay(waitMs), waitMs = Math.min(waitMs * 2, 1000)) {
     if (waited) continue;
     waited = true;
     let holder = '';

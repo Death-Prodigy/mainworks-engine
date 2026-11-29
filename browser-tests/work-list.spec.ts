@@ -38,6 +38,21 @@ function tasks(now: number, { request = true } = {}) {
 async function open(page: Page, width: number, options?: { request?: boolean }) {
   await page.setViewportSize({ width, height: 900 });
   const now = Date.now(), work = tasks(now, options);
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now);
+  const seen = { status: 0, snapshot: 0, board: 0 };
+  let settleInitialPoll!: () => void;
+  const initialPoll = new Promise<void>(resolve => { settleInitialPoll = resolve; });
+  page.on('response', response => {
+    try {
+      const path = new URL(response.url()).pathname;
+      if (path.endsWith('/status')) seen.status++;
+      else if (path.endsWith('/work-snapshot')) seen.snapshot++;
+      else if (path.endsWith('/board')) seen.board++;
+      else return;
+      if (seen.status >= 2 && seen.snapshot >= 2 && seen.board >= 2) void response.finished().then(settleInitialPoll, settleInitialPoll);
+    } catch { /* ignore non-URL responses */ }
+  });
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, repository: 'fixture/repository', jobs: [] } });
@@ -49,6 +64,11 @@ async function open(page: Page, width: number, options?: { request?: boolean }) 
   await page.goto('/?sign-in#work');
   await page.getByLabel('Access token').fill('fixture');
   await page.getByRole('button', { name: 'Open control plane' }).click();
+  await initialPoll;
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise<void>(resolve => { const channel = new MessageChannel(); channel.port1.onmessage = () => resolve(); channel.port2.postMessage(null); });
+  });
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible();
 }
 const noSideScroll = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

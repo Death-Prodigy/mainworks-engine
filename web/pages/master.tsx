@@ -303,6 +303,16 @@ export default function MasterPage({ work, observedAt, token, api, setSelected, 
                   <div className="lead-kind">Filed</div>
                   <p className="lead-what"><button type="button" className="text-button" onClick={() => setSelected(entry.item.id)}>{entry.item.title}</button></p>
                 </article>}
+                {entry.kind === 'repair' && <article className="lead-card repair" data-repair-verdict={entry.verdict}>
+                  <div className="lead-kind">Host repair · {entry.verdict === 'passed' ? 'Passed' : 'Failed'}</div>
+                  <p className="lead-what">{entry.repairKind === 'docker-builder-prune' ? 'Pruned Docker build cache' : entry.repairKind} — {entry.step === 'deploy-restart' ? 'deploy restart' : entry.step === 'trial-image' ? 'trial image build' : entry.step} {entry.verdict === 'passed' ? 'cleared' : 'still fails, escalated to operator'}</p>
+                  <MoreDetails className="lead-why" summary="Details">
+                    <p className="muted">{entry.repairKind} on {entry.step} · Requested by {entry.requestedBy}</p>
+                    <p><code>{entry.command}</code></p>
+                    {entry.reason && <p>{entry.reason}</p>}
+                    {entry.outputTail && <pre className="repair-output">{entry.outputTail}</pre>}
+                  </MoreDetails>
+                </article>}
               </li>)}
               {entries.length === 0 && <li className="lead-entry lead-empty"><p className="muted">Nothing yet: message the Lead, or wait for its replies.</p></li>}
             </ol>

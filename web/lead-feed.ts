@@ -38,7 +38,8 @@ type Undo =
 export interface FeedDecision { kind: 'decision'; at: number; what: string; why: string | null; undo: Undo | null }
 interface FeedIncidentCard { kind: 'incident'; at: number; incident: FeedIncident }
 interface FeedTask { kind: 'task'; at: number; item: { id: string; key: string; title: string } }
-export type LeadEntry = FeedMessage | FeedApproval | FeedDecision | FeedIncidentCard | FeedTask;
+export interface FeedRepair { kind: 'repair'; at: number; repairKind: string; step: string; requestedBy: string; command: string; outputTail: string; verdict: 'passed' | 'failed'; reason: string | null }
+export type LeadEntry = FeedMessage | FeedApproval | FeedDecision | FeedIncidentCard | FeedTask | FeedRepair;
 
 /** How many entries the conversation keeps: the newest this many, whatever kinds they are. */
 const leadFeedLimit = 80;
@@ -49,8 +50,8 @@ const number = (value: unknown) => typeof value === 'number' && Number.isFinite(
 
 /** The ledger kinds that read as the Lead's decisions; every other row is not a reply. */
 const decisionKinds = ['priority', 'hold', 'rework', 'unblock', 'requirements', 'message'] as const;
-/** Every ledger kind the conversation reads: the decisions above, and the filings. */
-export const ledgerKinds = [...decisionKinds, 'create'] as const;
+/** Every ledger kind the conversation reads: the decisions above, filings, and host repairs. */
+export const ledgerKinds = [...decisionKinds, 'create', 'lead.repair'] as const;
 
 /**
  * One ledger row as the Lead's decision, or null when it is none. The owner's own steering from the
@@ -114,6 +115,23 @@ function taskFrom(row: LedgerRow, work: readonly Work[]): FeedTask | null {
   return { kind: 'task', at, item: { id: item.id, key: item.key, title: item.title } };
 }
 
+/** One ledger row as a host-repair card (GY-4152), or null when it is not a repair event. */
+export function repairFrom(row: LedgerRow): FeedRepair | null {
+  const at = iso(row.created_at), details = row.details ?? {};
+  if (row.kind !== 'lead.repair' || at === null) return null;
+  const repairKind = text(details.kind), step = text(details.step), command = text(details.command);
+  const verdict = details.verdict === 'passed' || details.verdict === 'failed' ? details.verdict : null;
+  if (!repairKind || !step || !command || !verdict) return null;
+  return {
+    kind: 'repair', at, repairKind, step,
+    requestedBy: text(details.requestedBy) ?? row.actor,
+    command,
+    outputTail: text(details.outputTail) ?? '',
+    verdict,
+    reason: text(details.reason),
+  };
+}
+
 /**
  * The whole conversation, oldest first. Messages, cards and filings keep their own instants; equal
  * instants keep the order they were given (messages first, then ledger rows by sequence).
@@ -124,6 +142,8 @@ export function leadFeed(input: { typed: readonly TypedLine[]; requests: readonl
   for (const row of input.ledger) {
     const decision = decisionFrom(row, input.work);
     if (decision) { entries.push(decision); continue; }
+    const repair = repairFrom(row);
+    if (repair) { entries.push(repair); continue; }
     const task = taskFrom(row, input.work);
     if (task) entries.push(task);
   }

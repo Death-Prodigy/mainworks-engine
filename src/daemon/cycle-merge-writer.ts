@@ -26,7 +26,6 @@ import { awaitsMerge } from '../model/merge-queue.js';
 import { itemPreviewStep, type ItemPreviewPorts, type LivePreview } from '../merge-writer/preview.js';
 import type { PreviewCaseRun } from '../merge-writer/served-previews.js';
 import { relandItemFor, relandTitle, runServeRevert, type RelandInput } from '../merge-writer/serve-revert.js';
-import { moveTouches } from '../merge-writer/stale-trial.js';
 import { slotsDirectoryVariable, testMergeLabel, waitStep, withHeavyJob } from '../master/verification-slots.js';
 import { adoptTrialRun, finishedTrialRun, launchTrialRun, stopTrialRun, trialRunsDirectory, type TrialRunHandle, type TrialRunRequest } from '../merge-writer/trial-run.js';
 import { loadProjectDelivery } from '../model-boundary/project-applications.js';
@@ -84,7 +83,7 @@ export interface MergeWriterReads extends MergePorts {
   /** GY-3443: records `proof` as passing on `work`'s candidate head (`POST work/ID/evidence` as the master's operator-agent identity, as `master attest` does); absent, nothing is attested. */
   attest?(work: Work, proof: string, reason: string, idempotencyKey: string): Promise<unknown>;
   /** GY-3119: the checkout whose .graphyard/main-gate.json the batch gate keeps, and the repository it gates; absent, no batch gate runs. */
-  gate?: { root: string; repository: string; /** GY-3296: the app environment lifecycle; absent, the loop's own over the root's state file. */ environments?: ReturnType<typeof import('../app-environments.js').environmentLifecycle>; /** GY-3193: runs the preview cases on the host against the commit; absent, each is reported not covered. */ previews?(commit: string): Promise<PreviewCaseRun[]>; /** GY-3747: times a fresh repository from connect to first merge in a scratch install of the commit. */ onboarding?(commit: string): Promise<import('../onboarding-time.js').OnboardingRun>; /** GY-3444: the machine's trial slot directory the gate reads its waits from; absent, the launcher's own. */ slots?: string; /** GY-3627: build the warm test image once for a verified commit and push it to each ready compute host. */ warmImage?(commit: string): Promise<unknown>; /** GY-3874: the ready test machines the daily catalog's shards go to, read once, and how to run a shard of cases on one; absent, this machine runs the whole catalog. */ catalogHosts?(commit: string, deadline: number): Promise<{ hosts: import('../merge-writer/remote-shards.js').HostReading[]; run(host: string, index: number, cases: readonly string[]): Promise<import('../merge-writer/e2e-trial.js').TrialE2eCase[]>; close(): Promise<void> }> };
+  gate?: { root: string; repository: string; /** GY-3296: the app environment lifecycle; absent, the loop's own over the root's state file. */ environments?: ReturnType<typeof import('../app-environments.js').environmentLifecycle>; /** GY-3193: runs the preview cases on the host against the commit; absent, each is reported not covered. */ previews?(commit: string): Promise<PreviewCaseRun[]>; /** GY-3747: times a fresh repository from connect to first merge in a scratch install of the commit. */ onboarding?(commit: string): Promise<import('../onboarding-time.js').OnboardingRun>; /** GY-3444: the machine's trial slot directory the gate reads its waits from; absent, the launcher's own. */ slots?: string; /** GY-3627: build the warm test image once for a verified commit and push it to each ready compute host. */ warmImage?(commit: string): Promise<unknown>; /** GY-4116: runs the project's declared deploy commands for a verified commit. */ deploy?(commit: string): Promise<import('../deploy-commands.js').DeployAttempt>; /** GY-3874: the ready test machines the daily catalog's shards go to, read once, and how to run a shard of cases on one; absent, this machine runs the whole catalog. */ catalogHosts?(commit: string, deadline: number): Promise<{ hosts: import('../merge-writer/remote-shards.js').HostReading[]; run(host: string, index: number, cases: readonly string[]): Promise<import('../merge-writer/e2e-trial.js').TrialE2eCase[]>; close(): Promise<void> }> };
   /**
    * GY-3199: publishes `commit` at `refs/graphyard/verified` on this checkout's origin with the
    * merge writer's deploy key alone, like every other push — the ref every install's deploy watch
@@ -189,8 +188,8 @@ export function mergeWriterReads(config: Pick<MasterConfig, 'baseBranch' | 'run'
     // GY-1902: an item citing a case bound to a declared static application is previewed from the coordinator checkout, its record written through the merge-record route.
     itemPreviews: { root, base: options.base, timeoutMs: trialTimeoutMinutes * 60_000, run, hostEnvironment: options.environment, now: options.now,
       delivery: () => loadProjectDelivery(options.environment ?? process.env, root), baseTip: tip, record: (item, preview, site) => options.record(item, previewRecordEvent(preview, site)), ...options.itemPreviews },
-    // GY-3881: whether the commits that moved the tip after a trial touch what the head's files import.
-    moveTouches: (from, to, files, at) => moveTouches(args => git(...args), from, to, files, at),
+    // GY-4170: acquire the host heavy slot before fetching main so each trial starts on main's tip observed at trial start.
+    withTrialSlot: (key, job, onStep, _heads, signal) => heavyTrial(key, onStep, signal, job),
     // Only git's own stale-lease wording is a rejection the executor re-reads the tip for; a remote's refusal (a branch rule, a hook) or a transport failure is thrown as it came, with git's stderr in the message (GY-2940).
     push: async (mergeSha, baseTip) => {
       await counted('other', tokenRemote);
@@ -318,14 +317,19 @@ function nameFlight(state: DaemonState) {
  * every head it carried is settled as failed before it was recorded and stays queued.
  */
 function cancellableTrials(ports: MergeWriterReads, trials: Set<RunningTrial>): MergeWriterReads {
-  return { ...ports, trial: (mergeSha, files, item, baseTip, onStep, onTiming, heads, share) => {
+  const wrap = <T>(heads: { key: string; head: string }[] | undefined, call: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     const running: RunningTrial = { heads: heads ?? [], controller: new AbortController() }, signal = running.controller.signal;
     trials.add(running);
     const cancelled = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
-    const trial = Promise.resolve(ports.trial(mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal));
-    trial.catch(() => {});
-    return Promise.race([trial, cancelled]).finally(() => trials.delete(running));
-  } };
+    const run = Promise.resolve(call(signal));
+    run.catch(() => {});
+    return Promise.race([run, cancelled]).finally(() => trials.delete(running));
+  };
+  return {
+    ...ports,
+    ...(ports.withTrialSlot ? { withTrialSlot: (key, job, onStep, heads) => wrap(heads, signal => ports.withTrialSlot!(key, job, onStep, heads, signal)) } : {}),
+    trial: (mergeSha, files, item, baseTip, onStep, onTiming, heads, share) => wrap(heads, signal => ports.trial(mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal)),
+  };
 }
 /** GY-3099: why a running trial carrying `key`'s `head` no longer counts: the item is gone, was returned for rework, was held, or carries a new head. */
 function carriedHeadStale(work: readonly Work[], key: string, head: string): string | null {

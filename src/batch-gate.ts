@@ -218,6 +218,8 @@ export interface GateRecord {
   sweeps?: ReleaseSweep[];
   /** GY-3833: daily non-blank line counts in src/ and tests/ recorded when commits verify, one per UTC day, oldest first. */
   codeSize?: CodeSizeReading[];
+  /** GY-4116: the deploy commands the loop ran for the latest verified commit, or the line naming what to add. */
+  deploy?: import('./deploy-commands.js').DeployAttempt;
   at: string;
 }
 

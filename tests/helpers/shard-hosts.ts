@@ -261,6 +261,9 @@ elif command == 'create':
             preload.write("const dns = require('node:dns'), names = new Set(" + json.dumps(services) + "), lookup = dns.lookup;\\n"
                 "dns.lookup = function (host, ...rest) { return lookup.call(this, names.has(host) ? '127.0.0.1' : host, ...rest); };\\n")
         env['NODE_OPTIONS'] = (env.get('NODE_OPTIONS', '') + ' --require ' + json.dumps(resolve)).strip()
+    if any(word.startswith('mainworks-session-') for word in args):
+        # GY-4131: an agent session's PATH is its image's, which holds the runtimes; here the host's own programs stand in for them.
+        env.setdefault('PATH', os.environ.get('PATH', '/usr/bin:/bin'))
     image_name = args[at + 2]
     # As Docker does (it would try to pull), a container is never created from an image this host lacks.
     if image_name not in s['images'] and image_name not in s['image_ids']:
@@ -438,7 +441,7 @@ export async function sshdHost(root: string, shim: string, home: string, hostBin
   execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', join(dir, 'host')]);
   execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', join(dir, 'client')]);
   const key = (await readFile(join(dir, 'client.pub'), 'utf8')).trim();
-  await writeFile(join(dir, 'authorized_keys'), `restrict,command="GRAPHYARD_HOST_FLOOR_GB=0 PATH=${hostBin}:/usr/bin:/bin ${shim} --home ${home}" ${key}\n`);
+  await writeFile(join(dir, 'authorized_keys'), `restrict,command="HOME=${home} GRAPHYARD_HOST_FLOOR_GB=0 PATH=${hostBin}:/usr/bin:/bin ${shim} --home ${home}" ${key}\n`);
   await writeFile(join(dir, 'sshd_config'), [`Port ${port}`, 'ListenAddress 127.0.0.1', `HostKey ${join(dir, 'host')}`, `AuthorizedKeysFile ${join(dir, 'authorized_keys')}`,
     `PidFile ${join(dir, 'pid')}`, 'UsePAM no', 'StrictModes no', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'PermitUserEnvironment no', ''].join('\n'));
   const sshd = execFileSync('sh', ['-c', 'command -v sshd || echo /usr/sbin/sshd'], { encoding: 'utf8' }).trim();
@@ -461,8 +464,13 @@ export async function sshdHost(root: string, shim: string, home: string, hostBin
     });
   };
   await start();
+  const hostKey = (await readFile(join(dir, 'host.pub'), 'utf8')).trim();
+  const knownHosts = join(dir, 'known_hosts');
+  await writeFile(knownHosts, `[127.0.0.1]:* ${hostKey}\n127.0.0.1 ${hostKey}\n`);
   const real = execFileSync('sh', ['-c', 'command -v ssh'], { encoding: 'utf8' }).trim();
-  await executable(join(bin, 'ssh'), `#!/bin/sh\nexec ${real} -i ${join(dir, 'client')} -p ${port} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$@"\n`);
+  // GY-4155: pre-seed known_hosts instead of passing -o LogLevel=ERROR, which silences OpenSSH's INFO-level
+  // `Connection reset by ...` when a TCP RST arrives before ssh writes its banner.
+  await executable(join(bin, 'ssh'), `#!/bin/sh\nexec ${real} -i ${join(dir, 'client')} -p ${port} -o StrictHostKeyChecking=no -o UserKnownHostsFile=${knownHosts} "$@"\n`);
   /** Every process the server started — its sessions, the shim, the launcher and the shard — then the server itself: the host drops off. */
   const kill = () => killTrees(pid => pid === server?.pid);
   return { port, user: execFileSync('id', ['-un'], { encoding: 'utf8' }).trim(), start, kill };

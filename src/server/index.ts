@@ -28,6 +28,7 @@ import { workRoutes } from './routes/work.js';
 import { masterMessageRoutes, reporterScope } from './routes/reporter.js';
 import { slackRoutes } from './routes/slack.js';
 import { caretakerRoutes, caretakerScope } from './routes/caretaker.js';
+import { leadRepairRoutes } from './routes/lead-repair.js';
 import { staticRoutes } from './static.js';
 import { terminalUpgrade } from './terminal.js';
 import { queryCaller } from '../store/slow-queries.js';
@@ -41,7 +42,7 @@ const publicRoutes: readonly RouteModule[] = [healthRoutes, signinRoutes, infraA
  * modules ahead of the operator-agent guard authorize their callers themselves.
  */
 export const apiRoutes: readonly RouteModule[] = [
-  operatorAgentRoutes, teamAccessRoutes, ownerRoutes, infraRoutes,
+  operatorAgentRoutes, teamAccessRoutes, ownerRoutes, infraRoutes, leadRepairRoutes,
   { name: 'operator-agent-scope', routes: [operatorAgentRouteGuard] },
   loopStateRoutes, agentRegistryRoutes, delegationRoutes, validationRoutes, deliveryRoutes, emblemRoutes, usageRoutes, scenarioRoutes, actionRoutes, statusRoutes, workRoutes, productBriefRoutes, homeVisitRoutes, masterMessageRoutes, slackRoutes, caretakerRoutes, firstRunRoutes,
 ];
