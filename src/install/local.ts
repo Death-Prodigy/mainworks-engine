@@ -47,7 +47,7 @@ export interface LocalSettings {
 }
 
 export const MINIMUM_NODE_MAJOR = 24;
-export const localUnit = (installId: string) => `${configUnitPrefix()}-local-${installId}.service`;
+export const localUnit = (installId: string, configHome?: string) => `${configUnitPrefix(undefined, configHome)}-local-${installId}.service`;
 const runtimeEntry = () => fileURLToPath(new URL('./local-runtime.ts', import.meta.url));
 
 /** `node --import tsx src/install/local-runtime.ts DIRECTORY`, from the checkout the installer runs. */
