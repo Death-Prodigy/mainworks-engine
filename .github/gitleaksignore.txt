@@ -15,3 +15,6 @@ d7ebe4ca959b3d1f3c4f43b10029c62cafa22774:tests/pi-payload-validation-detail.test
 00a546f818e4a8b21d74d7e74c5522c310089c81:tests/pi-payload-validation-detail.test.ts:generic-api-key:50
 # GY-4120: a fake GitHub token in the contained-step-repro test fixture (now generated at runtime).
 10c5d5ab7e3e24c249bf5d87c97945d1228db891:tests/contained-step-repro.test.ts:generic-api-key:120
+# GY-4222: gitleaks false positives on CLI `--owner-said=...` arguments following `.work.key` in the owner-said-relay-every-lead test.
+86635a15c296a5b1a4ae4b00dae3b8dff6d1add8:tests/owner-said-relay-every-lead.test.ts:generic-api-key:99
+86635a15c296a5b1a4ae4b00dae3b8dff6d1add8:tests/owner-said-relay-every-lead.test.ts:generic-api-key:105
