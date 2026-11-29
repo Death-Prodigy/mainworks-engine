@@ -120,7 +120,7 @@ test('integration:master-page-ux-pane-change-under-load — pane changes and dro
       },
       stdio: 'pipe',
     });
-    assert.equal(finished.code, 0, `pane-change under load failed; all runs must pass:\n${finished.stderr.slice(-4_000)}\n${finished.stdout.slice(-6_000)}`);
+    assert.equal(finished.code, 0, `pane-change under load failed; 20 of 20 must pass:\n${finished.stderr.slice(-4_000)}\n${finished.stdout.slice(-6_000)}`);
   } finally {
     restoreAffinity();
     await shared.close();
