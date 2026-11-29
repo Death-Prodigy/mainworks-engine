@@ -31,7 +31,9 @@ const credentials = roster.map(principal => ({ ...principal, token: `heap-${prin
 const token = (principal: Principal) => credentials.find(credential => credential.id === principal.id)!.token;
 
 let engine: Engine, url: string;
-useTestStore('server-heap-bounded', { repository: repository, credentials: credentials }, ctx => { ({ engine, url } = ctx); });
+// No real checkout behind the fake `owner/heap` fixture: without this, each of the 640 /api/status polls
+// spawns git subprocesses against the live worktree (~70 ms each).
+useTestStore('server-heap-bounded', { repository: repository, credentials: credentials }, ctx => { ctx.engine.gitRunner = null; ({ engine, url } = ctx); });
 
 async function call(principal: Principal, method: 'GET' | 'POST', path: string, body?: unknown) {
   const response = await fetch(`${url}/api/${path}`, { method, headers: { Authorization: `Bearer ${token(principal)}`, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -57,11 +59,14 @@ test('unit:server-heap-bounded-under-repeated-requests — repeated status, item
       call(coordinator, 'GET', 'agent-registry'),
     ]);
   };
-  for (let n = 0; n < 20; n++) await round();
+  const run = async (rounds: number) => {
+    for (let n = 0; n < rounds; n += 2) await Promise.all([round(), round()]);
+  };
+  await run(20);
   const baseline = retained();
   const samples: number[] = [];
   for (let block = 0; block < 6; block++) {
-    for (let n = 0; n < 50; n++) await round();
+    await run(50);
     samples.push(retained() - baseline);
   }
   const growth = samples.map(bytes => `${(bytes / MB).toFixed(1)} MB`).join(', ');
