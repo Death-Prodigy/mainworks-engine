@@ -7,7 +7,6 @@ import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { mergeWriterIdle, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
-import { trialFailurePrefix } from '../src/model/rework-ground.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
@@ -43,7 +42,7 @@ class World {
       if (event.kind === 'intent') ledger = { key: `GY-${n}`, state: 'intent', head: event.head, baseTip: event.baseTip, mergeSha: event.mergeSha, risk: event.risk, intentAt: event.at, pushedAt: null, observedTip: null, refusal: null, events: (ledger?.events ?? 0) + 1 };
       else if (event.kind === 'pushed' && ledger) ledger = { ...ledger, state: 'pushed', pushedAt: event.pushedAt, events: ledger.events + 1 };
       else if (event.kind === 'reconciled' && ledger) ledger = { ...ledger, state: 'reconciled', observedTip: event.observedTip, events: ledger.events + 1 };
-      else if (event.kind === 'refused') ledger = { key: `GY-${n}`, head: event.head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, events: 1, ...ledger, state: 'refused', refusal: { kind: 'merge', reason: event.reason } };
+      else if (event.kind === 'refused') ledger = { key: `GY-${n}`, head: event.head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, events: 1, ...ledger, state: 'refused', refusal: { kind: 'merge', reason: event.reason, ...(event.cause ? { cause: event.cause } : {}) } };
     }
     return ledger;
   }
@@ -134,7 +133,7 @@ test('integration:concurrent-affected-trials — a failing head is refused for r
   assert.deepEqual(world.pushes, [m1, m3]);
   assert.deepEqual(kinds(world, 2), ['intent', 'trial', 'refused']);
   const refusal = world.recorded.get(2)!.find(event => event.kind === 'refused')!;
-  assert.ok(refusal.kind === 'refused' && refusal.reason.startsWith(trialFailurePrefix), 'the refusal grounds the failing head\'s rework');
+  assert.ok(refusal.kind === 'refused' && refusal.reason.startsWith('trial failed'), 'the refusal grounds the failing head\'s rework');
   await runCycle(config, state, effects, () => start + 60_000);
   assert.deepEqual(reworked, ['GY-2'], 'the failing head returns to a worker');
 });

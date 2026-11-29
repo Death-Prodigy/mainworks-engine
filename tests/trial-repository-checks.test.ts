@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { defaultChildRun } from '../src/child-runner.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { MasterConfig } from '../src/master/profiles.js';
-import { attributeFailures, baseFailurePrefix, baseFailureReason, baseTipCheckCacheLimit, clearBaseTipCheckCache, failureIsBase, mergeOne, runMergeTrial, trialFailureReason, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
-import { trialFailedGround, trialFailurePrefix } from '../src/model/rework-ground.js';
+import { attributeFailures, baseFailureReason, baseTipCheckCacheLimit, clearBaseTipCheckCache, failureIsBase, mergeOne, runMergeTrial, trialFailureReason, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
+import { trialFailedGround } from '../src/model/rework-ground.js';
 import type { Work } from '../src/model.js';
 import {
   noTestCheckConfigured,
@@ -259,7 +259,7 @@ test('unit:repository-check-refusal-names-failing-tests — a repository test ch
   assert.match(failing.logTail, /first case in a/);
   assert.match(failing.logTail, /tests\/a\.test\.ts/);
   const reason = trialFailureReason({ run: failing })!;
-  assert.match(reason, new RegExp(`^${trialFailurePrefix}: tests tests/a\\.test\\.ts, tests/b\\.test\\.ts: first case in a\nfailing tests: second case in b\nlog tail:\n`));
+  assert.match(reason, /^trial failed: tests tests\/a\.test\.ts, tests\/b\.test\.ts: first case in a\nfailing tests: second case in b\nlog tail:\n/);
   assert.equal(repositoryCheckFailure('✖ frame budget timed out (180000ms)\ntest at tests/frame-budget.test.ts:1:1').timedOut, true);
   assert.match(trialFailureReason({ run: { ...failing, tests: { passed: 0, failed: ['tests/frame-budget.test.ts'], files: 1 }, failingCase: 'frame budget', timedOut: true } })!, /timed out/);
 });
@@ -332,7 +332,7 @@ test('unit:repository-check-base-failure-holds-head — the same failing reposit
   assert.ok(failureIsBase(both), `base failure expected: ${JSON.stringify(both.base)}`);
   assert.ok(both.base!.files.includes(file), `base files: ${both.base!.files.join(',')}`);
   const heldReason = baseFailureReason(both.base!);
-  assert.match(heldReason, new RegExp(`^${baseFailurePrefix}: tests ${file.replaceAll('.', '\\.')} fail on the base tip ${repo.base}`));
+  assert.match(heldReason, new RegExp(`^base failure: tests ${file.replaceAll('.', '\\.')} fail on the base tip ${repo.base}`));
   assert.match(heldReason, /shared-failure/);
 
   const heldEvents: MergeRecordEvent[] = [];
@@ -358,7 +358,7 @@ test('unit:repository-check-base-failure-holds-head — the same failing reposit
   assert.ok(heldRefusal && heldRefusal.kind === 'refused');
   assert.equal(trialFailedGround({
     candidate: heldWork.candidate,
-    mergeLedger: { key: 'GY-2960', state: 'refused', head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason: heldRefusal.reason }, events: 1 },
+    mergeLedger: { key: 'GY-2960', state: 'refused', head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason: heldRefusal.reason, cause: 'host-fault' }, events: 1 },
   }), null, 'a base-failure refusal grounds no rework');
 
   clearBaseTipCheckCache();
@@ -380,7 +380,7 @@ test('unit:repository-check-base-failure-holds-head — the same failing reposit
   assert.equal(headOnly.base, undefined, 'a failure only the head has is not the base\'s');
   assert.deepEqual(headOnly.tests.failed, [file], headOnly.logTail);
   const headReason = trialFailureReason({ run: headOnly })!;
-  assert.match(headReason, new RegExp(`^${trialFailurePrefix}: tests ${file.replaceAll('.', '\\.')}`));
+  assert.match(headReason, new RegExp(`^trial failed: tests ${file.replaceAll('.', '\\.')}`));
   const reworkEvents: MergeRecordEvent[] = [];
   const reworkWork = {
     id: 'w-2960b', key: 'GY-2960b',
@@ -404,7 +404,7 @@ test('unit:repository-check-base-failure-holds-head — the same failing reposit
   assert.ok(refusal && refusal.kind === 'refused');
   assert.ok(trialFailedGround({
     candidate: reworkWork.candidate,
-    mergeLedger: { key: 'GY-2960b', state: 'refused', head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason: refusal.reason }, events: 1 },
+    mergeLedger: { key: 'GY-2960b', state: 'refused', head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason: refusal.reason, cause: 'trial-failed' }, events: 1 },
   }), 'an ordinary trial-failed refusal grounds a rework');
 });
 

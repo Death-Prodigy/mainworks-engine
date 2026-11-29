@@ -16,7 +16,7 @@ import { emptyMergeWriterState, mergeWriterStateSchema } from '../src/daemon/mer
 import { attributeFailures, baseFailureReason, countProofCases, criterionProofs, deployKeySshCommand, firstFailingAssertion, crashedProcessLine, firstParentHolds, mergeOne, mergeQueue, nextToMerge, parseBaseFailureReason, proofTestFiles, pushArgs, pushEnvironment, pushInheritedVariables, reconcileIntents, runMergeTrial, staleLeaseRejection, supersededIntentReason, trialFailureReason, unmovedTipReason, unpushedIntentReason, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import { defaultDeployKeyFile, defaultMergeWriterParallel, mergeWriterSettings, mergeWriterSettingsSchema } from '../src/master/merge-writer-settings.js';
 import { deliveredReason, otherHeadRefusal, unheldShaRefusal, unintendedShaRefusal } from '../src/server/merge-record.js';
-import { trialFailedGround, trialFailurePrefix } from '../src/model/rework-ground.js';
+import { trialFailedGround } from '../src/model/rework-ground.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { mergeLedgerRefusals, pushRefusal, trialRefusal, type Principal, type Work } from '../src/model.js';
@@ -73,8 +73,8 @@ test('unit:executor-serial-oldest-first — nextToMerge takes the oldest-submitt
     assert.equal(blocked.queue.length, 2, 'the queue is still reported');
   }
   assert.equal(nextToMerge([late, early], { 'GY-1': ledgerState('GY-1', 1, 'reconciled') }, start)?.key, 'GY-2', 'a reconciled merge blocks nothing');
-  assert.equal(nextToMerge([late, early], { 'GY-2': ledgerState('GY-2', 2, 'refused', { refusal: { kind: 'merge', reason: unmovedTipReason('main', tip) } }) }, start)?.key, 'GY-2', 'a head refused because its push was rejected is queued again');
-  assert.equal(nextToMerge([late, early], { 'GY-2': ledgerState('GY-2', 2, 'refused', { refusal: { kind: 'merge', reason: `${trialFailurePrefix}: tests tests/x.test.ts` } }) }, start)?.key, 'GY-1', 'a head whose trial failed waits for its rework');
+  assert.equal(nextToMerge([late, early], { 'GY-2': ledgerState('GY-2', 2, 'refused', { refusal: { kind: 'merge', reason: unmovedTipReason('main', tip), cause: 'stale' } }) }, start)?.key, 'GY-2', 'a head refused because its push was rejected is queued again');
+  assert.equal(nextToMerge([late, early], { 'GY-2': ledgerState('GY-2', 2, 'refused', { refusal: { kind: 'merge', reason: 'trial failed: tests tests/x.test.ts', cause: 'trial-failed' } }) }, start)?.key, 'GY-1', 'a head whose trial failed waits for its rework');
   assert.equal(nextToMerge([late, early], { 'GY-2': ledgerState('GY-2', 2, 'reconciled') }, start)?.key, 'GY-1', 'a head already reconciled has no turn');
   const github = submitted(4, 90, ['src/app.ts'], { observation: { candidate: { sha: sha('head4') }, checks: [], reviews: [], merged: false } });
   const reworked = submitted(5, 90, ['src/app.ts'], { reworkRequested: true }), done = submitted(6, 90, ['src/app.ts'], { stage: 'done' }), unsubmitted = item({ id: 'w7', key: 'GY-7' });
@@ -116,7 +116,7 @@ function fakePorts(options: { pushes?: ('pushed' | 'rejected')[]; holds?: (sha: 
       if (event.kind === 'intent') ledger = { key: entry.key, state: 'intent', head: event.head, baseTip: event.baseTip, mergeSha: event.mergeSha, risk: event.risk, intentAt: event.at, pushedAt: null, observedTip: null, refusal: null, events: (ledger?.events ?? 0) + 1 };
       else if (event.kind === 'pushed' && ledger) ledger = { ...ledger, state: 'pushed', pushedAt: event.pushedAt, events: ledger.events + 1 };
       else if (event.kind === 'reconciled' && ledger) ledger = { ...ledger, state: 'reconciled', observedTip: event.observedTip, events: ledger.events + 1 };
-      else if (event.kind === 'refused') ledger = { key: entry.key, head: event.head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, events: 1, ...ledger, state: 'refused', refusal: { kind: 'merge', reason: event.reason } };
+      else if (event.kind === 'refused') ledger = { key: entry.key, head: event.head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, events: 1, ...ledger, state: 'refused', refusal: { kind: 'merge', reason: event.reason, ...(event.cause ? { cause: event.cause } : {}) } };
     }
     return { ...entry, mergeLedger: ledger, ...(ledger?.state === 'reconciled' ? { stage: 'done' } : {}) } as Work;
   });
@@ -146,14 +146,14 @@ test('unit:executor-intent-recorded-before-push — mergeOne records intent, tri
   const refused = await mergeOne(failed.ports, work);
   assert.equal(refused.outcome, 'refused');
   assert.deepEqual(failed.events.map(event => event.kind), ['intent', 'trial', 'refused']);
-  assert.deepEqual(failed.events[2], { kind: 'refused', head: sha('head1'), reason: `${trialFailurePrefix}: tests tests/item.test.ts` });
+  assert.deepEqual(failed.events[2], { kind: 'refused', head: sha('head1'), reason: 'trial failed: tests tests/item.test.ts', cause: 'trial-failed' });
   assert.ok(!failed.calls.some(call => call.startsWith('push:')), 'a failed trial pushes nothing');
-  assert.equal(trialFailureReason({ run: { build: 'fail', tests: { passed: 0, failed: [], files: 0 } } }), `${trialFailurePrefix}: build step npm run build`);
+  assert.equal(trialFailureReason({ run: { build: 'fail', tests: { passed: 0, failed: [], files: 0 } } }), 'trial failed: build step npm run build');
   assert.equal(trialFailureReason({ run: { build: 'pass', tests: { passed: 2, failed: [], files: 2 } } }), null);
   // A conflicting merge has no commit to intend: the refusal alone, naming the paths.
   const conflicted = fakePorts({ conflict: ['src/app.ts', 'docs/x.md'] });
   const conflict = await mergeOne(conflicted.ports, work);
-  assert.deepEqual(conflict, { outcome: 'refused', reason: `${trialFailurePrefix}: the merge conflicts in src/app.ts, docs/x.md`, trial: null, conflict: ['src/app.ts', 'docs/x.md'] });
+  assert.deepEqual(conflict, { outcome: 'refused', reason: 'trial failed: the merge conflicts in src/app.ts, docs/x.md', cause: 'conflict', trial: null, conflict: ['src/app.ts', 'docs/x.md'] });
   assert.deepEqual(conflicted.events.map(event => event.kind), ['refused']);
   // Idempotent against the ledger: a head recorded pushed is fetched and reconciled, never pushed again; an open intent the base holds is recorded pushed then reconciled.
   const pushedBefore = fakePorts({ holds: () => true });
@@ -185,11 +185,11 @@ test('unit:executor-moved-tip-lands-without-retrial — a push the tip moved und
   const conflicting = fakePorts({ pushes: ['rejected'], tips: [tip, newerTip] });
   const merge = conflicting.ports.merge;
   conflicting.ports.merge = async (head, baseTip, item) => merges++ ? { conflict: ['src/app.ts'] } : merge(head, baseTip, item);
-  assert.deepEqual(await mergeOne(conflicting.ports, work), { outcome: 'refused', reason: `${trialFailurePrefix}: the merge conflicts in src/app.ts`, trial: null, conflict: ['src/app.ts'] });
+  assert.deepEqual(await mergeOne(conflicting.ports, work), { outcome: 'refused', reason: 'trial failed: the merge conflicts in src/app.ts', cause: 'conflict', trial: null, conflict: ['src/app.ts'] });
   assert.deepEqual(conflicting.counts(), { trials: 1, pushes: 1 });
   // A rejection while the tip stood still (a branch rule, a hook) is not a moved tip: the head queued for a later cycle.
   const unmoved = fakePorts({ pushes: ['rejected'] });
-  assert.deepEqual(await mergeOne(unmoved.ports, work), { outcome: 'requeued', reason: unmovedTipReason('main', tip), pushes: 1 });
+  assert.deepEqual(await mergeOne(unmoved.ports, work), { outcome: 'requeued', reason: unmovedTipReason('main', tip), cause: 'stale', pushes: 1 });
   assert.deepEqual(unmoved.counts(), { trials: 1, pushes: 1 }, 'the unmoved tip is re-read, never re-trialled');
   assert.equal(unmoved.calls.filter(call => call === 'fetch').length, 2, 'the tip is read once before the merge and once after the rejection');
   assert.match(unmovedTipReason('main', tip), /^push rejected though main still stood at /);
@@ -291,7 +291,7 @@ test('unit:executor-trial-runs-criterion-tests — the trial\'s selection is the
   assert.deepEqual(verdict.proofs, { 'unit:alpha-works': { executed: 2, failed: 0 }, 'integration:beta-holds': { executed: 1, failed: 1 }, 'unit:never-ran': { executed: 0, failed: 0 } }, 'cases are attributed by title prefix, a proof whose name is a prefix of another counts only its own');
   assert.deepEqual([verdict.build, verdict.tests], ['pass', { passed: 1, failed: ['tests/a.test.ts'], files: 2 }]);
   assert.deepEqual(verdict.files, ['tests/a.test.ts', 'tests/proof.test.ts']);
-  assert.match(trialFailureReason({ run: verdict })!, new RegExp(`^${trialFailurePrefix}: tests tests/a\\.test\\.ts\nfailing tests: integration:beta-holds — more\nlog tail:\n`));
+  assert.match(trialFailureReason({ run: verdict })!, /^trial failed: tests tests\/a\.test\.ts\nfailing tests: integration:beta-holds — more\nlog tail:\n/);
   assert.deepEqual(countProofCases(tap, 'integration:beta-holds'), { executed: 1, failed: 1, skipped: 0 });
   assert.deepEqual(countProofCases('ok 1 - unit:x # SKIP later\n', 'unit:x'), { executed: 0, failed: 0, skipped: 1 });
   const phases = runner.calls.map(call => `${call.command} ${call.args.slice(0, 2).join(' ')}`);
@@ -403,8 +403,8 @@ test('unit:merge-executor — the step runs right after the merge step and does 
   const failingEffects = effectsFor({ work: () => work, now, mergeWriter: failing.ports, rework: async (target, reason) => { decided.push({ key: target.key, reason }); } });
   await runCycle(config, reworked, failingEffects, now); await mergeWriterIdle(reworked);
   const refusedCycle = await runCycle(config, reworked, failingEffects, now);
-  assert.deepEqual(reworked.mergeWriter.refusals.map(entry => [entry.key, entry.reason]), [['GY-1', `${trialFailurePrefix}: tests tests/item.test.ts`]]);
-  assert.deepEqual(decided, [{ key: 'GY-1', reason: trialFailureRework(work[1]!, sha('head1'), `${trialFailurePrefix}: tests tests/item.test.ts`).reason }]);
+  assert.deepEqual(reworked.mergeWriter.refusals.map(entry => [entry.key, entry.reason]), [['GY-1', 'trial failed: tests tests/item.test.ts']]);
+  assert.deepEqual(decided, [{ key: 'GY-1', reason: trialFailureRework(work[1]!, sha('head1'), 'trial failed: tests tests/item.test.ts').reason }]);
   assert.ok(refusedCycle.actions.some(action => action.state === 'failed' && /refused: trial failed: tests tests\/item\.test\.ts/.test(action.detail)));
   assert.deepEqual(reworked.mergeWriter.reworks, [], 'a confirmed request owes nothing');
   assert.ok(refusedCycle.actions.some(action => action.state === 'done' && /^Returned GY-1 to a worker on the merge writer's refusal of head/.test(action.detail)));
@@ -449,7 +449,7 @@ test('integration:executor-trial-failure-rework-no-approver — a rework the pla
   assert.equal(decided.length, 1, 'no further request once confirmed');
   // The server applied an earlier request whose answer was lost: the snapshot shows the item reworked, and nothing is requested.
   const lost = emptyDaemonState(config);
-  lost.mergeWriter.reworks = [{ key: 'GY-1', id: 'w1', head: sha('head1'), reason: `${trialFailurePrefix}: tests tests/item.test.ts`, refusedAt: iso(start), attempts: 3, lastError: 'route down' }, { key: 'GY-2', id: 'w2', head: sha('head2'), reason: `${trialFailurePrefix}: tests tests/item.test.ts`, refusedAt: iso(start), attempts: 1, lastError: null }];
+  lost.mergeWriter.reworks = [{ key: 'GY-1', id: 'w1', head: sha('head1'), reason: 'trial failed: tests tests/item.test.ts', cause: 'trial-failed', refusedAt: iso(start), attempts: 3, lastError: 'route down' }, { key: 'GY-2', id: 'w2', head: sha('head2'), reason: 'trial failed: tests tests/item.test.ts', cause: 'trial-failed', refusedAt: iso(start), attempts: 1, lastError: null }];
   const applied = [{ ...work[0]!, reworkRequested: true } as Work, { ...work[1]!, candidate: { ...work[1]!.candidate!, sha: sha('head2-next') } } as Work];
   const settled = await runCycle(config, lost, effectsFor({ work: () => applied, now, mergeWriter: fakePorts().ports, rework }), now);
   assert.deepEqual([lost.mergeWriter.reworks, decided.length], [[], 1], 'both are settled without a request');
@@ -457,7 +457,7 @@ test('integration:executor-trial-failure-rework-no-approver — a rework the pla
   // Without the master identity the record waits, naming the command the operator runs. A fresh
   // snapshot: the item above was returned to a worker when its request was confirmed.
   const waiting = emptyDaemonState(config);
-  waiting.mergeWriter.reworks = [{ key: 'GY-1', id: 'w1', head: sha('head1'), reason: `${trialFailurePrefix}: tests tests/item.test.ts`, refusedAt: iso(start), attempts: 0, lastError: null }];
+  waiting.mergeWriter.reworks = [{ key: 'GY-1', id: 'w1', head: sha('head1'), reason: 'trial failed: tests tests/item.test.ts', cause: 'trial-failed', refusedAt: iso(start), attempts: 0, lastError: null }];
   const waited = await runCycle(config, waiting, effectsFor({ work: () => [submitted(1, 30)], now, mergeWriter: fakePorts().ports }), now);
   assert.equal(waiting.mergeWriter.reworks[0]?.lastError, 'this loop runs without the master identity');
   assert.ok(waited.actions.some(action => action.state === 'failed' && /mainworks master rework GY-1 REASON/.test(action.detail)), JSON.stringify(waited.actions.map(action => action.detail)));
@@ -465,7 +465,7 @@ test('integration:executor-trial-failure-rework-no-approver — a rework the pla
 
 test('unit:merge-writer-status — master status and the daemon summary show mergeWriter.queue (oldest first), inFlight, lastMergeAt and refusals; the loop\'s own effects wire the reads with the merge-record post under one key per step; docs/delivery-redesign.md Merge writer states the sequence and the reconcile rule within 80 net words', async () => {
   const state = emptyDaemonState(config);
-  state.mergeWriter = { lastMergeAt: iso(start), queue: [{ key: 'GY-2', id: 'w2', head: sha('head2'), submittedAt: iso(start - minute), waitingMs: minute }], inFlight: { key: 'GY-1', id: 'w1', head: sha('head1'), startedAt: iso(start) }, refusals: [{ key: 'GY-3', head: sha('head3'), reason: unmovedTipReason('main', tip), at: iso(start) }], reworks: [{ key: 'GY-3', id: 'w3', head: sha('head3'), reason: `${trialFailurePrefix}: tests tests/x.test.ts`, refusedAt: iso(start), attempts: 2, lastError: 'route down' }] };
+  state.mergeWriter = { lastMergeAt: iso(start), queue: [{ key: 'GY-2', id: 'w2', head: sha('head2'), submittedAt: iso(start - minute), waitingMs: minute }], inFlight: { key: 'GY-1', id: 'w1', head: sha('head1'), startedAt: iso(start) }, refusals: [{ key: 'GY-3', head: sha('head3'), reason: unmovedTipReason('main', tip), at: iso(start) }], reworks: [{ key: 'GY-3', id: 'w3', head: sha('head3'), reason: 'trial failed: tests tests/x.test.ts', refusedAt: iso(start), attempts: 2, lastError: 'route down' }] };
   const summary = daemonSummary(state, start, config.run.intervalSeconds * 1000, config.hostId);
   assert.deepEqual(summary.mergeWriter, mergeWriterSummary(state.mergeWriter, start));
   assert.deepEqual(summary.mergeWriter.queue.map(entry => entry.key), ['GY-2']);
@@ -486,7 +486,7 @@ test('unit:merge-writer-status — master status and the daemon summary show mer
   await wired.mergeWriter!.record(item({ id: 'w1', key: 'GY-1' }), event);
   assert.deepEqual(posted, [{ path: 'work/w1/merge-record', data: event, key: mergeRecordKey({ id: 'w1' }, event) }]);
   assert.equal(mergeRecordKey({ id: 'w1' }, event), `merge-record:w1:pushed:${sha('merge1')}`);
-  assert.equal(mergeRecordKey({ id: 'w1' }, { kind: 'refused', head: sha('head1'), reason: 'x' }), `merge-record:w1:refused:${sha('head1')}:refused`);
+  assert.equal(mergeRecordKey({ id: 'w1' }, { kind: 'refused', head: sha('head1'), reason: 'x', cause: 'stale' }), `merge-record:w1:refused:${sha('head1')}:refused`);
   assert.equal(wired.mergeWriter!.parallel, defaultMergeWriterParallel);
 });
 
@@ -820,7 +820,7 @@ test('integration:merge-record-refuses-unheld-sha — a reconciled naming a merg
   // A record naming a head other than the submitted candidate is refused before anything is written.
   const otherHead = await request(token(coordinator), `work/${w.id}/merge-record`, { kind: 'intent', head: heads[5], baseTip: held, mergeSha: sha('m6'), risk: 'normal', at: iso(start) });
   assert.deepEqual([otherHead.status, otherHead.body.error], [409, otherHeadRefusal(w.key, heads[5]!, heads[6]!)]);
-  assert.equal((await request(token(coordinator), `work/${w.id}/merge-record`, { kind: 'refused', head: heads[5], reason: `${trialFailurePrefix}: tests tests/app.test.ts` })).status, 409);
+  assert.equal((await request(token(coordinator), `work/${w.id}/merge-record`, { kind: 'refused', head: heads[5], reason: 'trial failed: tests tests/app.test.ts', cause: 'trial-failed' })).status, 409);
   // The item's own intent, for a merge commit main does not hold: refused naming the base branch.
   const intent = await request(token(coordinator), `work/${w.id}/merge-record`, { kind: 'intent', head: heads[6], baseTip: held, mergeSha: heads[4], risk: 'normal', at: iso(start) });
   assert.equal(intent.status, 200, JSON.stringify(intent.body));
@@ -841,11 +841,11 @@ test('integration:merge-record-refuses-unheld-sha — a reconciled naming a merg
 test('integration:executor-trial-failure-rework-no-approver — a merge.refused naming a failed trial of the current head folds onto the item, reopens its test gate and is the rework\'s ground: the rework is applied at once with no approver decision', async () => {
   const w = await submittedItem(7);
   const head = heads[7]!;
-  const reason = `${trialFailurePrefix}: tests tests/app.test.ts`;
-  const refused = await request(token(coordinator), `work/${w.id}/merge-record`, { kind: 'refused', head, reason });
+  const reason = 'trial failed: tests tests/app.test.ts';
+  const refused = await request(token(coordinator), `work/${w.id}/merge-record`, { kind: 'refused', head, reason, cause: 'trial-failed' });
   assert.equal(refused.status, 200, JSON.stringify(refused.body));
   let doc = await document(w.id);
-  assert.deepEqual([doc.mergeLedger?.state, doc.mergeLedger?.head, doc.mergeLedger?.refusal], ['refused', head, { kind: 'merge', reason }]);
+  assert.deepEqual([doc.mergeLedger?.state, doc.mergeLedger?.head, doc.mergeLedger?.refusal], ['refused', head, { kind: 'merge', reason, cause: 'trial-failed' }]);
   assert.ok(doc.gates.find(gate => gate.name === 'test')!.reasons.includes(trialRefusal(head, doc.candidate!.baseSha)), 'the refusal stands where the trial would');
   assert.equal(trialFailedGround(doc), `the merge writer's trial of candidate ${head.slice(0, 12)} failed (${reason})`);
   assert.equal(nextToMerge([doc], snapshotLedger([doc]), start), null, 'the refused head waits for its rework, not a second trial');
@@ -1041,7 +1041,7 @@ test(`${advanceBase ? 'integration:refused-intent-base-advance' : 'integration:r
     const send = (event: MergeRecordEvent) => record({ ...w, mergeAttempt: { id: randomUUID(), write: 0 } }, event);
     const intended = variant === 'unheld' ? sha('unheld-recovery') : variant === 'second-parent' ? sideSha : mergeSha;
     await send({ kind: 'intent', head: heads[n]!, baseTip: originalBase, mergeSha: intended, risk: 'normal', at: iso(start) });
-    await send({ kind: 'refused', head: heads[n]!, reason: unpushedIntentReason(intended, 'main') });
+    await send({ kind: 'refused', head: heads[n]!, reason: unpushedIntentReason(intended, 'main'), cause: 'stale' });
     if (variant === 'original-binding-base') {
       const current = await document(w.id);
       await engine.observe(w.id, current.revision, { ...current.observation!,
@@ -1065,7 +1065,7 @@ test(`${advanceBase ? 'integration:refused-intent-base-advance' : 'integration:r
       await send({ kind: 'trial', head: heads[n]!, baseTip: originalBase, mergeSha, outcome: 'timeout', phase: 'tests', reason: 'timed out', durationMs: 0,
         phases: durations, attempts: [{ outcome: 'timeout', phase: 'tests', reason: 'timed out', phases: durations }] });
     }
-    if (variant === 'trial-refusal') await send({ kind: 'refused', head: heads[n]!, reason: `${trialFailurePrefix}: tests tests/recovery.test.ts` });
+    if (variant === 'trial-refusal') await send({ kind: 'refused', head: heads[n]!, reason: 'trial failed: tests tests/recovery.test.ts', cause: 'trial-failed' });
     if (variant === 'policy') {
       const current = await document(w.id);
       await engine.execute(admin, 'requirements', w.id, {

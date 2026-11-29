@@ -18,7 +18,7 @@ import type { FilesystemProbe } from '../src/install/worktree-root.js';
 import { evaluate } from '../src/model-boundary/gates.js';
 import { livePaths } from '../src/session-processes.js';
 import { actionAccount } from '../src/model-boundary/next-action.js';
-import { trialFailedGround, trialFailurePrefix } from '../src/model/rework-ground.js';
+import { trialFailedGround } from '../src/model/rework-ground.js';
 import { trialFailureRework } from '../src/daemon/cycle-merge-writer.js';
 import { trialFailureReason } from '../src/merge-writer/executor.js';
 import { observationFixture } from './helpers/observation-fixture.js';
@@ -884,7 +884,7 @@ test('unit:trial-merge — a failed trial grounds a rework for the candidate and
   assert.ok(declared.preMerge?.some(check => check.selection), "Mainworks's own graphyard.json declares its test selection");
   const now = new Date('2026-10-31T12:00:00.000Z');
   const head = 'c'.repeat(40), base = 'a'.repeat(40);
-  const reason = `${trialFailurePrefix}: tests tests/policy.test.ts`;
+  const reason = 'trial failed: tests tests/policy.test.ts';
   const item = workFixture({
     id: 'gy-3008', key: 'GY-3008', title: 'Delete the base-break refresh', type: 'chore', priority: 3, criteria: [{ id: 'AC-1', text: 'Proven', proofs: ['unit:trial-merge'] }],
     stage: 'test', createdAt: now.toISOString(), updatedAt: now.toISOString(), stageEnteredAt: now.toISOString(), epoch: 1,
@@ -894,7 +894,7 @@ test('unit:trial-merge — a failed trial grounds a rework for the candidate and
     observation: observationFixture({ sha: head, baseSha: base, pr: 1, branch: 'graphyard/gy-3008-1', author: 'agent' }, { checks: [{ name: 'test', result: 'success', appId: 15368 }],
       reviews: [{ reviewer: 'reviewer', sha: head, state: 'APPROVED' }], baseTree: 'b'.repeat(40), files: ['src/model/next-action.ts'], at: now.toISOString() }),
     gates: [], mergeLedger: { key: 'GY-3008', state: 'refused', head, baseTip: base, mergeSha: null, risk: null, intentAt: now.toISOString(),
-      pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason }, events: 2 },
+      pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason, cause: 'trial-failed' }, events: 2 },
   } as never);
   const evaluated = evaluate(item, [item], now);
   const work = { ...item, stage: evaluated.stage, gates: evaluated.gates, violations: evaluated.violations };
@@ -922,7 +922,7 @@ test('unit:trial-declared-policy-refusal — a head whose graphyard.json is malf
   assert.equal(refusal(readFileSync(new URL('../graphyard.json', import.meta.url), 'utf8')), null, "Mainworks's own declarations are valid");
   // The refusal is a failing verdict naming the policy, so the merge writer sends the head back instead of re-trialling it.
   const reason = 'graphyard.json is not valid JSON: x';
-  assert.equal(trialFailureReason({ run: { build: 'pass', tests: { passed: 0, failed: ['graphyard.json'], files: 0 }, failingCase: reason } }), `${trialFailurePrefix}: tests graphyard.json: ${reason}`);
+  assert.equal(trialFailureReason({ run: { build: 'pass', tests: { passed: 0, failed: ['graphyard.json'], files: 0 }, failingCase: reason } }), `trial failed: tests graphyard.json: ${reason}`);
 });
 
 test('unit:trial-merge-proc-scan-shared-mounts — every trial checkout removal scans /proc for processes naming it; processes in one mount namespace share one mountinfo, read once per scan (GY-4118)', async () => {

@@ -9,7 +9,6 @@ import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merg
 import { mergeWriterKeptQueue, mergeWriterKeptRefusals, mergeWriterKeptReworks } from '../src/daemon/merge-writer-state.js';
 import { type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { TrialTimeoutError } from '../src/merge-writer/trial.js';
-import { trialFailurePrefix } from '../src/model/rework-ground.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
@@ -84,7 +83,7 @@ class World {
         if (event.kind === 'intent') ledger = { key: `GY-${n}`, state: 'intent', head: event.head, baseTip: event.baseTip, mergeSha: event.mergeSha, risk: event.risk, intentAt: event.at, pushedAt: null, observedTip: null, refusal: null, events: (ledger?.events ?? 0) + 1 };
         else if (event.kind === 'pushed' && ledger) ledger = { ...ledger, state: 'pushed', pushedAt: event.pushedAt, events: ledger.events + 1 };
         else if (event.kind === 'reconciled' && ledger) ledger = { ...ledger, state: 'reconciled', observedTip: event.observedTip, events: ledger.events + 1 };
-        else if (event.kind === 'refused') ledger = { key: `GY-${n}`, head: event.head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, events: 1, ...ledger, state: 'refused', refusal: { kind: 'merge', reason: event.reason } };
+        else if (event.kind === 'refused') ledger = { key: `GY-${n}`, head: event.head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, events: 1, ...ledger, state: 'refused', refusal: { kind: 'merge', reason: event.reason, ...(event.cause ? { cause: event.cause } : {}) } };
       }
       const delivered = ledger?.state === 'reconciled' && ledger.head === entry.head;
       const files = sensitive(n) ? ['src/store/schema.ts'] : ['src/app.ts'];
@@ -201,10 +200,10 @@ test('unit:soak-merge-writer — a simulated day on the real loop: every submitt
   const timingOut = Array.from({ length: items }, (_, index) => index + 1).filter(timesOut);
   assert.ok(timingOut.length > 0, 'the day scripts trial timeouts');
   assert.deepEqual(world.decided.map(entry => entry.n).sort((a, b) => a - b), [...failing, ...timingOut].sort((a, b) => a - b), 'each failed or repeatedly timed-out trial got exactly one rework request, the refused ones included');
-  for (const n of failing) { assert.ok(reasons(n).some(reason => reason.startsWith(trialFailurePrefix)), `GY-${n} was refused for its trial`); assert.equal(world.refusedRequests.get(n) ?? 0, refusedDecisions(n), `GY-${n}'s request was refused ${refusedDecisions(n)} times first`); assert.equal(world.submissions.get(n)!.head, sha(`head${n}-2`), `GY-${n} came back on a new head`); }
+  for (const n of failing) { assert.ok(reasons(n).some(reason => reason.startsWith('trial failed')), `GY-${n} was refused for its trial`); assert.equal(world.refusedRequests.get(n) ?? 0, refusedDecisions(n), `GY-${n}'s request was refused ${refusedDecisions(n)} times first`); assert.equal(world.submissions.get(n)!.head, sha(`head${n}-2`), `GY-${n} came back on a new head`); }
   for (const n of timingOut) {
-    const grounds = [...new Set(reasons(n).filter(reason => reason.startsWith(`${trialFailurePrefix}: the trial timed out`)))];
-    assert.deepEqual(grounds, [`${trialFailurePrefix}: the trial timed out 2 times while other heads passed or waited: tests/fast.test.ts, tests/slow.test.ts`], `GY-${n} was refused once at the bound, naming the slow files, not retried without bound: ${reasons(n).join(' | ')}`);
+    const grounds = [...new Set(reasons(n).filter(reason => reason.startsWith('trial failed: the trial timed out')))];
+    assert.deepEqual(grounds, ['trial failed: the trial timed out 2 times while other heads passed or waited: tests/fast.test.ts, tests/slow.test.ts'], `GY-${n} was refused once at the bound, naming the slow files, not retried without bound: ${reasons(n).join(' | ')}`);
     assert.equal(world.submissions.get(n)!.head, sha(`head${n}-2`), `GY-${n} came back on a new head`);
   }
   assert.ok(failing.some(n => refusedDecisions(n) > 0), 'some requests were refused before they were taken');

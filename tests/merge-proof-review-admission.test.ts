@@ -162,7 +162,7 @@ import { unproducedManualProofs } from '../src/model/unproduced-attestation.js';
 test('e2e:merge-proof-review-admission missing attestation stays actionable without retrial each cycle', () => {
   const work = admissionFixture(); approve(work);
   work.mergeLedger!.state = 'refused';
-  work.mergeLedger!.refusal = { kind: 'merge', reason: mergeCandidateHold(work)! };
+  work.mergeLedger!.refusal = { kind: 'merge', reason: mergeCandidateHold(work)!, cause: 'ahead-of-review' };
   Object.assign(work, evaluate(work, [work], new Date(at)));
   assert.equal(work.stage, 'acceptance');
   assert.deepEqual(unproducedManualProofs(work, [work], new Date(at)), ['manual:checked']);

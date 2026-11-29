@@ -12,7 +12,6 @@ import { checkRelativeImports } from './relative-imports.js';
 import { changeBase, selfVerification } from './verify.js';
 import { defaultChildRun, type ChildRun } from '../child-runner.js';
 import { leadingProof } from '../model/flake-ledger.js';
-import { trialFailurePrefix } from '../model/rework-ground.js';
 import { trialTimeoutMinutes } from '../master/merge-writer-settings.js';
 import { workerFastGates, workerFastGatesPresent } from '../master/worker-fast-gates.js';
 import { criterionProofs, e2eProofsOf, featureCaseFailure, proofTestFiles, requiredProofFailure, trialFailureReason } from '../merge-writer/executor.js';
@@ -148,7 +147,7 @@ export function completionBody(args: readonly string[], headOf: () => string): {
  */
 const testFilePath = /^tests\/[\w./-]+$/;
 export function trialFailureTests(refusal: { kind: string; reason: string } | null | undefined, root?: string): string[] {
-  const prefix = `${trialFailurePrefix}: tests `;
+  const prefix = 'trial failed: tests ';
   if (refusal?.kind !== 'merge' || !refusal.reason.startsWith(prefix)) return [];
   const files = new Set<string>();
   for (const entry of (refusal.reason.split('\n')[0] ?? '').slice(prefix.length).split(',')) {
@@ -750,7 +749,7 @@ export async function completePreflight(
           logTail: fast.output,
         },
       });
-      throw new Error(reason ?? `${trialFailurePrefix}: tests ${workerFastGates.tests.join(', ')}`);
+      throw new Error(reason ?? `trial failed: tests ${workerFastGates.tests.join(', ')}`);
     }
   }
 
@@ -774,7 +773,7 @@ export async function completePreflight(
           logTail: staticRun.output,
         },
       });
-      throw new Error(reason ?? `${trialFailurePrefix}: tests ${failingFiles.join(', ')}${firstLine ? `: ${firstLine}` : ''}`);
+      throw new Error(reason ?? `trial failed: tests ${failingFiles.join(', ')}${firstLine ? `: ${firstLine}` : ''}`);
     }
   }
 

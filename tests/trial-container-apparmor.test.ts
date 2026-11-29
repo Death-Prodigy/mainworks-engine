@@ -12,7 +12,7 @@ import { trialAppArmorProfile, trialAppArmorProfilePath } from '../src/merge-wri
 import { provisionTrialAppArmor, trialAppArmorPlan } from '../src/install/trial-image.js';
 import type { AdapterContext } from '../src/install/adapters.js';
 import { setupFromZeroChecks, setupLine } from '../src/setup-from-zero.js';
-import { mergeOne, baseFailurePrefix, type MergePorts } from '../src/merge-writer/executor.js';
+import { mergeOne, type MergePorts } from '../src/merge-writer/executor.js';
 import { trialRefusalHeld } from '../src/model/merge-queue.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { reportTrialSandboxFault } from '../src/daemon/control-plane.js';
@@ -179,7 +179,7 @@ test('e2e:trial-container-apparmor — a trial whose nested sandbox AppArmor den
     const recorded = trials.at(-1) as { outcome?: string; reason?: string } | undefined;
     assert.equal(recorded?.outcome, 'host-failure', 'the trial records no verdict on the head');
     assert.match(recorded?.reason ?? '', /^Trial-host fault: a nested sandbox could not start/);
-    assert.ok(!trials.some(event => JSON.stringify(event).includes(baseFailurePrefix)), 'no base failure');
+    assert.ok(!trials.some(event => JSON.stringify(event).includes('base failure')), 'no base failure');
     const current: Work = (await store.workDocument(work.id))!;
     assert.equal(current.reworkRequested, false);
     assert.equal(trialRefusalHeld(current.candidate, current.mergeLedger), null, 'the head is not refused');

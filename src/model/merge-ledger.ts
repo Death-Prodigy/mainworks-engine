@@ -48,6 +48,12 @@ export const trialAssertionBound = 4000;
 /** One ledger row as the fold reads it: its kind and payload, and the item key it was written under when it was. */
 export interface MergeLedgerEvent { kind: string; payload: unknown; work?: string | null; at?: string | null; seq?: string | number | null }
 
+export const mergeRefusalCauses = ['host-fault', 'conflict', 'trial-failed', 'ahead-of-review', 'stale'] as const;
+export type MergeRefusalCause = typeof mergeRefusalCauses[number];
+/** Whether a merge refusal cause grounds a worker rework (trial failure or merge conflict). */
+export const isReworkCause = (cause: MergeRefusalCause | undefined): boolean =>
+  cause === 'trial-failed' || cause === 'conflict';
+
 /** Where an item's merge stands on the ledger: its newest event, and what the earlier ones established. */
 export interface MergeLedgerState {
   key: string;
@@ -59,7 +65,7 @@ export interface MergeLedgerState {
   intentAt: string | null;
   pushedAt: string | null;
   observedTip: string | null;
-  refusal: { kind: 'merge' | 'revert'; reason: string } | null;
+  refusal: { kind: 'merge' | 'revert'; reason: string; cause?: MergeRefusalCause } | null;
   /** The newest `merge.trial` of this state's intent (GY-1528); absent when none was folded. */
   trial?: MergeLedgerTrial | null;
   /** GY-2963: the newest `merge.trial-step` of this state's intent, reset by the next intent; absent when none was folded. */

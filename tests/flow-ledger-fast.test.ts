@@ -27,6 +27,7 @@ const columns = `work_id, kind, created_at, seq,
     CASE WHEN payload ? 'work' THEN payload->'work'->>'stage' END AS stage,
     CASE WHEN kind = 'rework' THEN COALESCE(payload->'details'->>'reason', payload->'details'->'intent'->>'reason')
       WHEN kind = 'merge.refused' THEN payload->>'reason' END AS reason,
+    CASE WHEN kind = 'merge.refused' THEN payload->>'cause' END AS cause,
     CASE WHEN kind = 'rework' THEN COALESCE(payload->'details'->>'binding', payload->'details'->'intent'->>'binding') END AS binding,
     CASE WHEN kind IN ('merge.trial', 'merge.refused') THEN payload->>'head' END AS head,
     CASE WHEN kind = 'merge.trial' THEN payload->>'baseTip' END AS base_tip,

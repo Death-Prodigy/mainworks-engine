@@ -1,10 +1,9 @@
-import { baseFailurePrefix } from '../../src/merge-writer/executor.js';
 import type { Receipt, RunConfig } from './receipt-schema.js';
 
 // No-verdict trials have no folded trial: read the newest actual merge.trial row.
 export function assertTrialHealth(work:any, latestTrial:any) {
   if(work.stage==='done' || work.mergeLedger?.state==='reconciled') return;
-  if(work.mergeLedger?.refusal?.reason.startsWith(baseFailurePrefix)) throw new Error(`Unresolved shared base failure: ${work.key}`);
+  if(work.mergeLedger?.refusal?.cause==='host-fault' || (!work.mergeLedger?.refusal?.cause && work.mergeLedger?.refusal?.reason.startsWith('base failure'))) throw new Error(`Unresolved shared base failure: ${work.key}`);
   if(latestTrial && ['host-failure','timeout','cancelled'].includes(latestTrial.outcome)) throw new Error(`Unresolved shared trial ${latestTrial.outcome}: ${work.key}: ${latestTrial.reason}`);
 }
 

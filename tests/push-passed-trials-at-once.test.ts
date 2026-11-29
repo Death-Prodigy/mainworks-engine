@@ -69,7 +69,7 @@ async function world(verdict = pass) {
   const head = ready.candidate!.sha, mergeSha = sha(`merge:${head}`);
   await record(ready, { kind: 'intent', head, baseTip: base, mergeSha, risk: 'normal', at: iso(start) });
   await record(ready, { kind: 'trial', head, baseTip: base, mergeSha, outcome: 'verdict', build: verdict.build, tests: verdict.tests, files: verdict.files, proofs: verdict.proofs, durationMs: 1, attempts: [] });
-  return { ready, slow, state, step, trials, pushes, mergeSha, aheadOfReview: () => record(ready, { kind: 'refused', head, reason: trialAheadOfReviewReason(ready.key) }), hold: () => { held = 'review pending'; }, running: () => running, move: () => { tip = sha('moved'); }, close: async () => { release(pass); await mergeWriterIdle(state); } };
+  return { ready, slow, state, step, trials, pushes, mergeSha, aheadOfReview: () => record(ready, { kind: 'refused', head, reason: trialAheadOfReviewReason(ready.key), cause: 'ahead-of-review' }), hold: () => { held = 'review pending'; }, running: () => running, move: () => { tip = sha('moved'); }, close: async () => { release(pass); await mergeWriterIdle(state); } };
 }
 
 test('integration:push-passed-trials-at-once — a passed queued candidate pushes in one cycle while the only trial slot is occupied', async () => {

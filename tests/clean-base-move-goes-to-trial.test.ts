@@ -96,8 +96,8 @@ test('integration:clean-base-move-goes-to-trial — a conflict rework waits whil
   const f = await fixture('unconfirmed-base-move');
   const reason = 'trial failed: the merge conflicts in item.txt', at = new Date().toISOString();
   // A restart left a conflict rework owed and an unconfirmed write of the same item; the head merges cleanly onto main.
-  f.state.mergeWriter.reworks = [{ key: 'GY-1', id: 'w1', head: f.head, reason, refusedAt: at, attempts: 0, lastError: null }];
-  f.state.mergeWriter.unconfirmed = [{ key: 'GY-1', id: 'w1', attempt: 'lost-attempt', write: 0, event: { kind: 'refused', head: f.head, reason }, sentAt: at, replays: 0, lastError: 'socket hang up' }];
+  f.state.mergeWriter.reworks = [{ key: 'GY-1', id: 'w1', head: f.head, reason, cause: 'conflict', refusedAt: at, attempts: 0, lastError: null }];
+  f.state.mergeWriter.unconfirmed = [{ key: 'GY-1', id: 'w1', attempt: 'lost-attempt', write: 0, event: { kind: 'refused', head: f.head, reason, cause: 'conflict' }, sentAt: at, replays: 0, lastError: 'socket hang up' }];
   const stepped = await Promise.race([f.step().then(() => true), new Promise<false>(resolve => setTimeout(() => resolve(false), 10_000).unref())]);
   assert.ok(stepped, 'the cycle finishes: the rework never waits on a write only a later replay confirms');
   assert.ok(f.events.some(event => event.key === 'merge-record:w1:lost-attempt:0:refused'), 'the unconfirmed write is replayed');
