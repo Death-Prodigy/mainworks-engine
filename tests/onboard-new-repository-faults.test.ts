@@ -173,13 +173,8 @@ test('e2e:onboard-new-repository-faults — master status shows one attention li
     assert.match(attention[0]!.text, /--push-auth gh/);
 
     // The loop names the same line on its coordination read, and the Setup page shows it as one item.
-    const read = await fetch(`${url}/api/work-snapshot`, { headers: {
-      Authorization: `Bearer ${credentials[1]!.token}`,
-      'x-graphyard-loop-interval': '20',
-      [loopFetchRefusalHeader]: encodeLoopCheckoutTrust(entry.detail),
-    } });
-    assert.equal(read.status, 200);
-    const status = await (await fetch(`${url}/api/status`, { headers: { Authorization: `Bearer ${credentials[0]!.token}` } })).json() as any;
+    await apiOk(url, credentials[1]!.token, 'work-snapshot', { headers: { 'x-graphyard-loop-interval': '20', [loopFetchRefusalHeader]: encodeLoopCheckoutTrust(entry.detail) } });
+    const status = await apiOk(url, credentials[0]!.token, 'status') as any;
     assert.equal(status.setup.fetchRefusal, entry.detail);
     const items = setupChecklist(status).filter(item => item.id === 'fetch-refusal');
     assert.equal(items.length, 1);
@@ -188,7 +183,7 @@ test('e2e:onboard-new-repository-faults — master status shows one attention li
 
     // A loop that names none (the fetch recovered, or an older loop) shows no item.
     await apiOk(url, credentials[1]!.token, 'work-snapshot', { headers: { 'x-graphyard-loop-interval': '20', [loopFetchRefusalHeader]: 'off' } });
-    const after = await (await fetch(`${url}/api/status`, { headers: { Authorization: `Bearer ${credentials[0]!.token}` } })).json() as any;
+    const after = await apiOk(url, credentials[0]!.token, 'status') as any;
     assert.equal(after.setup.fetchRefusal, null);
     assert.ok(!setupChecklist(after).some(item => item.id === 'fetch-refusal'));
   }
