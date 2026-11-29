@@ -1,4 +1,4 @@
-import { pendingHeadless } from './helpers/pending-review.js';
+import { launchReview, pendingHeadless } from './helpers/pending-review.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { gitRepo } from './helpers/git-repo.js';
@@ -9,7 +9,7 @@ import { liveReviewRequest } from '../src/model/dispatch.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
-import { launchReview, readReviewLedger, reconcileReviews, reviewCommand, saveReviewerProfile } from '../src/reviewer.js';
+import { readReviewLedger, reconcileReviews, reviewCommand, saveReviewerProfile } from '../src/reviewer.js';
 import { sessionRetry, sessionRetryBaseMs, sessionRetryLimit } from '../src/producer.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';

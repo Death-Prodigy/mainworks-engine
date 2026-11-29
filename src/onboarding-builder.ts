@@ -1,6 +1,6 @@
-// Concern: the real Builder of the daily scratch onboarding run (GY-4215). One worker-role account,
+// Concern: the real Builder of the daily scratch onboarding run (GY-4215, GY-4291). One worker-role account,
 // chosen as any Builder launch is, runs its runtime's one-task form once in the scratch checkout on
-// the run's one-line item; src/onboarding-scratch.ts commits what it changed and merges it.
+// the run's small function-and-test item; src/onboarding-scratch.ts runs the merge trial and merges it.
 import { credentialMaskFor } from './master/confinement.js';
 import { accountLaunch, onSelectedSession, selectAccount } from './master/environments.js';
 import { runtimeLoginHomes, type MasterConfig } from './master/profiles.js';
@@ -17,7 +17,7 @@ export function realBuilder(root: string, config: MasterConfig, deps: { select?:
       const launch = accountLaunch({ kind: selected.account?.kind, approvals: 'auto', agentArgs: [], environment: {} }, selected.account, { headless: true, repositoryRoot: repo });
       let settle!: (ended: { output: string; ok: boolean }) => void;
       const done = new Promise<{ output: string; ok: boolean }>(resolve => { settle = resolve; });
-      const started = await startHeadlessWorker({ name: 'onboarding-builder', work: 'onboarding', subject: 'Scratch onboarding: one-line item', epoch: 1, principal: 'onboarding-builder', account: launch.account,
+      const started = await startHeadlessWorker({ name: 'onboarding-builder', work: 'onboarding', subject: 'Scratch onboarding: function and unit test', epoch: 1, principal: 'onboarding-builder', account: launch.account,
         ...(launch.loginHome ? { loginHome: { ...launch.loginHome, cliPath: config.cliPath } } : {}),
         kind: launch.kind!, args: launch.args, contract: launch.contract, credentialMask: credentialMaskFor(config, { runtimeHomes: runtimeLoginHomes(launch.environment, launch.contract?.homeVariable, launch.kind) }),
         directory: repo, supervisor: [], environment: launch.environment, prompt: request, root, exec: deps.headless ?? defaultHeadlessExec(), timeoutMs: headlessRunMs, settle: async result => settle(result) });

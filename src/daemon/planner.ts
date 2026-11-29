@@ -7,6 +7,7 @@ import type { Cycle } from './cycle.js';
 import { emptyBoardAlarmSince } from './stall-alarm.js';
 import type { Work } from '../model/work.js';
 import { formatAge } from '../model/duration.js';
+import { briefSection } from '../model/project-memory.js';
 import { percent, reworkCauses, type FlowNumbers } from '../flow-numbers.js';
 import { readTestSelections, testSelectionSummary } from '../merge-writer/test-selection.js';
 import { readTrialTimings, slowestTrialFiles } from '../merge-writer/trial-timings.js';
@@ -131,13 +132,53 @@ const flowLines = (hours: number, flow: FlowNumbers | null, now: number, main?: 
     ]
   : [`${hours}-hour flow: unavailable.`, `Rework causes (${hours}h): unavailable.`];
 
-/** Builds the headless planner prompt from the product brief, 6-hour and 24-hour flow numbers, rework causes, testSelection shares, five slowest trial test files, open items, recently delivered items and recently closed planner drafts. */
+export interface GrowingSourceFile {
+  file: string;
+  netLines: number;
+}
+
+/** GY-4288: top five source files by net line growth from `git log --no-renames --numstat --format= -- src`. */
+export function parseGrowingSourceFiles(numstat: string): GrowingSourceFile[] {
+  const totals = new Map<string, number>();
+  for (const raw of numstat.split('\n')) {
+    if (!raw.trim()) continue;
+    const parts = raw.split('\t');
+    if (parts.length < 3) continue;
+    const [addedRaw, deletedRaw, ...rest] = parts;
+    if (addedRaw === '-' || deletedRaw === '-') continue;
+    const file = rest.join('\t').trim();
+    const added = Number(addedRaw), deleted = Number(deletedRaw);
+    if (!file || !Number.isFinite(added) || !Number.isFinite(deleted)) continue;
+    totals.set(file, (totals.get(file) ?? 0) + (added - deleted));
+  }
+  return [...totals.entries()]
+    .filter(([, netLines]) => netLines > 0)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 5)
+    .map(([file, netLines]) => ({ file, netLines }));
+}
+
+function diagnosticFailureLines(main: GateRecord | null | undefined, now: number): string[] {
+  const entries = Object.entries(main?.diagnosticFailures ?? {}).sort((a, b) => a[0].localeCompare(b[0]));
+  if (entries.length) {
+    return entries.map(([check, failure]) =>
+      `- ${check} (${failure.commit.slice(0, 12)}, ${formatAge(failure.at, now)} ago)${failure.detail ? `: ${failure.detail}` : ''}`);
+  }
+  if (main?.diagnosticsRun?.outcome === 'threw') {
+    return [`- diagnostics run threw (${formatAge(main.diagnosticsRun.at, now)} ago)${main.diagnosticsRun.reason ? `: ${main.diagnosticsRun.reason}` : ''}`];
+  }
+  return [];
+}
+
+/** Builds the headless planner prompt from the product brief (including its current bets and open questions), 6-hour and 24-hour flow numbers, rework causes, testSelection shares, top growing source files, latest daily-diagnostics failures, five slowest trial test files, open items, recently delivered items and recently closed planner drafts. */
 export function plannerPrompt(context: {
   brief: string | null;
   flow6h: FlowNumbers | null;
   /** GY-4069: the day's numbers, printed beside the 6-hour ones. */
   flow24h?: FlowNumbers | null;
   slowestTrialFiles: readonly { file: string; seconds: number }[];
+  /** GY-4288: the five source files that grew most in the last 7 days. */
+  growingSourceFiles?: readonly GrowingSourceFile[];
   testSelection?: PlannerTestSelection;
   openTitles: readonly string[];
   deliveredTitles?: readonly string[];
@@ -149,9 +190,27 @@ export function plannerPrompt(context: {
   const now = context.now ?? Date.now();
   const flow = [...flowLines(6, context.flow6h, now, context.main), ...flowLines(24, context.flow24h ?? null, now, context.main)];
 
+  const bets = context.brief ? briefSection(context.brief, 'Current bets') : null;
+  const openQuestions = context.brief ? briefSection(context.brief, 'Open questions') : null;
+  const betsSection = bets ? ['', 'Current bets from the product brief:', bets] : [];
+  const openQuestionsSection = openQuestions ? ['', 'Open questions from the product brief:', openQuestions] : [];
+
   const selectionLine = context.testSelection
     ? `Test selection (last ${context.testSelection.trials} trials): median ${context.testSelection.medianShareSelected} of reachable, ${context.testSelection.medianShareOfAllSelected ?? 'unavailable'} of all tests.`
     : 'Test selection: unavailable (median share of reachable and of all tests).';
+
+  const growingSection = context.growingSourceFiles?.length
+    ? [
+        '',
+        'Five source files that grew most in 7 days:',
+        ...context.growingSourceFiles.slice(0, 5).map((entry, index) => `${index + 1}. ${entry.file} (+${entry.netLines} lines)`),
+      ]
+    : [];
+
+  const diagLines = diagnosticFailureLines(context.main, now);
+  const diagnosticsSection = diagLines.length
+    ? ['', 'Latest daily-diagnostics failures:', ...diagLines]
+    : [];
 
   const slowLines = context.slowestTrialFiles.length
     ? context.slowestTrialFiles.slice(0, 5).map((entry, index) => `${index + 1}. ${entry.file} (${entry.seconds}s)`)
@@ -171,7 +230,8 @@ export function plannerPrompt(context: {
 
   return [
     'You are a headless planner session. Ready work is low or empty while builder slots are free.',
-    'Draft at most 3 small, high-leverage work items from the product brief, 6-hour and 24-hour flow numbers, rework causes and slowest trial test files for the Lead to sharpen and release.',
+    'Draft at most 3 small, high-leverage work items from the product brief\'s current bets and open questions, growing source files, latest daily-diagnostics failures, 6-hour and 24-hour flow numbers, rework causes and slowest trial test files for the Lead to sharpen and release.',
+    'Draft at most one test-speed or flake item per pass; tie every other draft by name to a current bet, an open question or a growing source file.',
     'Respond with ONLY a JSON array of 1 to 3 objects. Each object must have:',
     '- "title": short imperative title (max 200 chars)',
     '- "why": one sentence on how it helps users (max 300 chars)',
@@ -182,9 +242,13 @@ export function plannerPrompt(context: {
     '',
     'Product brief:',
     context.brief?.trim() || '(no product brief recorded)',
+    ...betsSection,
+    ...openQuestionsSection,
     '',
     ...flow,
     selectionLine,
+    ...growingSection,
+    ...diagnosticsSection,
     '',
     'Five slowest trial test files:',
     ...slowLines,
