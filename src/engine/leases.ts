@@ -6,6 +6,7 @@ import type { PlaneStall, Lease, Principal, Work } from '../model.js';
 import { Refusal } from '../model/refusal.js';
 import { noSubmissionRenewalRefused, workerNoSubmissionRefusalMs } from '../model/attempt-bound.js';
 import { recordAssignmentStart } from '../pipeline-speed.js';
+import { reserve } from '../store/pools.js';
 import type { Engine } from '../engine.js';
 
 import { recordRenewalFault } from '../store/renewal-fault.js';
@@ -265,10 +266,13 @@ export function renewLease(engine: Engine, work: Work, actor: Principal, epoch: 
  * sent at over the gap and move the tick past a stall nothing recorded. A caller measuring a
  * simulated clock passes `at`.
  */
+/** Best-effort liveness beat connection wait: a stalled lease pool must not stall reconciliation for storeConnectionTimeoutMs (10 s). */
+const livenessConnectMs = 500;
+
 export async function recordPlaneLiveness(engine: Engine, at?: Date, options: { startup?: boolean } = {}) {
   let db: PoolClient | null = null;
   try {
-    db = await engine.store.leasePool.connect();
+    db = options.startup ? await engine.store.leasePool.connect() : await reserve(engine.store.leasePool, livenessConnectMs);
     await db.query('BEGIN');
     at ??= new Date();
     await db.query('INSERT INTO plane_liveness(id,tick_at) VALUES(true,$1) ON CONFLICT (id) DO NOTHING', [at]);

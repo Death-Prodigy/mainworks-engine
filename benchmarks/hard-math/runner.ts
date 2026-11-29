@@ -196,7 +196,7 @@ export async function execute(configInput:unknown,fixture?: (context:RunContext)
     };
     context={config,receipt,directory,...repository,install,plane,admin:admin.token,coordinator:coordinator.token,producer:producer.token,operator:operatorToken,workers,oracleFile:join(oracleDirectory,'verify.py'),oracle:oracleSession,signal:abort.signal,panes,checkpoint,snapshot,certify};
     enforce();await createItems(context);
-    const watchdogMs=Math.min(2000,Math.max(250,Math.floor(config.budget.maxAgentSeconds*100)));
+    const watchdogMs=Math.min(5000,Math.max(250,Math.floor(config.budget.maxAgentSeconds*100)));
     watchdog=watchBudget(abort.signal,async()=>{enforce();await snapshot();},watchdogMs).catch(error=>{limit(error instanceof Error?error:new Error(String(error)));});
     if(fixture) await fixture(context);
     else {
