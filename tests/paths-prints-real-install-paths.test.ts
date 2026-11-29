@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { installLoopSupervisor } from '../src/install/loop-unit.js';
 import { cliReleasePath, currentCliPath } from '../src/install/cli-release.js';
 import { installInboxDirectory } from '../src/install/secrets.js';
@@ -197,8 +198,7 @@ test('integration:paths-prints-real-install-paths — prints every real path for
 
   // 3) Inside an unrelated git repo (no .mainworks/.graphyard state, unconfined host) with no installs, `paths` says no install was found and to run `mainworks up --repo OWNER/NAME`.
   const unrelatedRepo = join(base, 'unrelated-repo');
-  await mkdir(unrelatedRepo, { recursive: true });
-  await exec('git', ['init', '-q'], { cwd: unrelatedRepo });
+  await gitRepo({ root: unrelatedRepo });
   const noInstallResult = await runPaths([], { cwd: unrelatedRepo, home: scratchHome });
   assert.notEqual(noInstallResult.code, 0, 'paths in unrelated git repo with no installs exits non-zero');
   assert.match(noInstallResult.stderr, /No install found under .*mainworks up --repo OWNER\/NAME/, `expected no-install message, got: ${noInstallResult.stderr}`);

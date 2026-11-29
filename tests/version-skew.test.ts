@@ -24,6 +24,7 @@ import { carryUndeclared } from '../src/daemon/state.js';
 import { noteConfigReload } from '../src/daemon/run.js';
 import { listen } from './helpers/http-server.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 const exec = promisify(execFile);
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
@@ -39,7 +40,7 @@ async function writeCoordinatorCredential(label: string) {
 }
 async function gitRepository(label: string) {
   const root = await temporaryDirectory(label);
-  execFileSync('git', ['init', '-q'], { cwd: root });
+  await gitRepo({ root });
   return root;
 }
 

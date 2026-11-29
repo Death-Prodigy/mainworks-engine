@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import type { Store } from '../src/store.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
@@ -176,8 +176,7 @@ test('e2e:repeated-failure-incident — three ended sessions with the same error
     cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main', githubAppId: 1234,
     masterAgentName: 'master', workers: [], run: { masterHeartbeatMinutes: 240 },
   });
-  const root = await temporaryDirectory('repeated-failure-incident-root');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'repeated-failure-incident-root' });
   const run = async (command: string, args: string[]) =>
     isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : '') : `${'b'.repeat(40)}\n`;
 

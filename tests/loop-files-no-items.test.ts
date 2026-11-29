@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -12,6 +11,7 @@ import { emptyMergeWriterState } from '../src/daemon/merge-writer-state.js';
 import { daemonStatePath, readDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
 import type { Work } from '../src/model.js';
 
@@ -106,8 +106,7 @@ test('unit:loop-files-no-items — the loop exposes no filing effect at all', as
 });
 
 test('unit:diagnostician-removed-cursor-loads — a cursor preserves passive diagnoses and base-failure keys while dropping the advisory ledger', async () => {
-  const root = await temporaryDirectory('diagnostician-cursor');
-  execFileSync('git', ['init', '-q'], { cwd: root });
+  const { root } = await gitRepo({ label: 'diagnostician-cursor' });
   const directory = await temporaryDirectory('diagnostician-cursor-credentials');
   const credentialFile = join(directory, 'coordinator.token');
   await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });

@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -236,9 +235,8 @@ test('unit:bench-schedule-and-comparison — schedule runs once per new build an
 });
 
 test('e2e:bench-shown-in-status — seeds eleven results with the last 40% slower and asserts change and attention line appear in master status', async () => {
-  const root = await temporaryDirectory('bench-status-root');
+  const { root } = await gitRepo({ label: 'bench-status-root' });
   const credentials = await temporaryDirectory('bench-status-creds');
-  execFileSync('git', ['init', '-q', root]);
 
   const resultsFile = benchResultsPath(root);
   const t0 = Date.parse('2026-11-22T00:00:00.000Z');

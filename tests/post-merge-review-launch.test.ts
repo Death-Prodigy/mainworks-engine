@@ -18,6 +18,7 @@ import { readReviewLedger, saveReviewerProfile, reviewRetryPrompt } from '../src
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { readReviewBinding } from '../src/review-post.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -61,10 +62,9 @@ const herdrCalls: string[][] = [];
 useTestStore('post-merge-review-launch', { repository, credentials }, async ctx => {
   ({ store, url } = ctx);
   // The loop's own checkout, with one reviewer profile.
-  root = await temporaryDirectory('post-merge-launch-master');
+  const repo = await gitRepo({ label: 'post-merge-launch-master' }); root = repo.root;
   credentialDirectory = await temporaryDirectory('post-merge-launch-credentials');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', `https://github.com/${repository}.git`], { cwd: root });
+  repo.git('remote', 'add', 'origin', `https://github.com/${repository}.git`);
   const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: coordinator.id, role: coordinator.role }, repository, baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(root, { url, token: tokenOf(coordinator), cliPath: launcher, credentialDirectory, herdrWorkspace: 'workspace-mainworks', run: { worktreeRoot: await temporaryDirectory('post-merge-launch-checkouts', '/var/tmp') } }, coordinatorStatus as typeof fetch);
   await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', concurrency: 4 });

@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -15,6 +14,7 @@ import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 
@@ -67,8 +67,7 @@ test('e2e:retired-roles-dropped — legacy registry migrates once on a successfu
 });
 
 test('e2e:retired-roles-dropped — every retired setting accepts arbitrary legacy values, drops on ordinary save, and future settings survive', async () => {
-  const root = await temporaryDirectory('retired-config'), credentials = await temporaryDirectory('retired-config-credentials');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'retired-config' }), credentials = await temporaryDirectory('retired-config-credentials');
   const credentialFile = join(credentials, 'token'); await writeFile(credentialFile, 'fixture-token', { mode: 0o600 });
   await mkdir(join(root, '.graphyard'));
   const file = join(root, '.graphyard/master.json');

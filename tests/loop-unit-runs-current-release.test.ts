@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync, readlinkSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -11,6 +10,7 @@ import { restartMasterLoop, type LockRefusal } from '../src/master/loop-restart.
 import { setupFromZeroChecks } from '../src/setup-from-zero.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { until } from './helpers/until.js';
 
 // GY-3337: the loop systemd unit always runs the current release, and master restart goes through
@@ -35,9 +35,8 @@ const releaseTree = async (installDir: string, sha: string) => {
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 test('unit:loop-unit-runs-current-release — the unit names the install\'s stable launcher and an upgrade moves what it runs without rewriting the unit; master restart goes through the unit, stops a unit it passes over, runs detached with no user manager; doctor names the unit and its fix', async () => {
-  const home = await temporaryDirectory('loop-unit-release-home'), root = await temporaryDirectory('loop-unit-release-checkout');
+  const home = await temporaryDirectory('loop-unit-release-home'), { root } = await gitRepo({ label: 'loop-unit-release-checkout' });
   const configHome = join(home, 'graphyard'), installDir = join(configHome, 'owner-project');
-  execFileSync('git', ['init', '-q', root]);
   await mkdir(join(root, '.graphyard'), { recursive: true });
   await writeFile(join(root, '.graphyard', 'master.json'), JSON.stringify({ repository }));
   const launched = join(root, 'launched.txt'), cliPath = join(root, 'cli.mjs');
@@ -96,8 +95,7 @@ test('unit:loop-unit-runs-current-release — the unit names the install\'s stab
   assert.equal(existsSync(launched), false, 'no detached master run is started beside the unit');
 
   // With no systemd user manager at all there is no unit to go through: the detached loop stands.
-  const bare = await temporaryDirectory('loop-unit-release-bare');
-  execFileSync('git', ['init', '-q', bare]);
+  const { root: bare } = await gitRepo({ label: 'loop-unit-release-bare' });
   await mkdir(join(bare, '.graphyard'), { recursive: true });
   await writeFile(join(bare, '.graphyard', 'master.json'), JSON.stringify({ repository }));
   const detachedCli = join(bare, 'cli.mjs'), detachedLaunched = join(bare, 'launched.txt');

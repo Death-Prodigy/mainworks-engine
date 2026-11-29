@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +12,7 @@ import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3745: one warm image is committed per trial image digest and lockfile, and nothing removed old
@@ -81,8 +82,7 @@ test('integration:prune-local-warm-images — the leftovers sweep keeps the curr
 
 test('e2e:prune-local-warm-images — one loop reclaim leaves only the kept warm images and master status diskHeadroom shows the graphyard-warm total drop', async () => {
   const docker = await stubDocker();
-  const root = await temporaryDirectory('warm-images-root');
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+  const { root } = await gitRepo({ label: 'warm-images-root' });
   const credentialFile = join(await temporaryDirectory('warm-images-credentials'), 'coordinator.token');
   writeFileSync(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
   const config = masterConfigSchema.parse({

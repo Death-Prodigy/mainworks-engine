@@ -1,13 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { useTestStore } from './helpers/test-store.js';
 import { apiOk } from './helpers/api.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
@@ -28,8 +29,7 @@ useTestStore('usage-counted-or-flat', { credentials: [{ ...coordinator, token }]
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
   const scratch = await temporaryDirectory('usage-counted-or-flat', join(process.cwd(), '.graphyard'));
   root = await temporaryDirectory('coordinator', scratch);
-  execFileSync('git', ['-C', root, 'init', '-q', '--initial-branch=main']);
-  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/owner/project.git']);
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   await setupMaster(root, { url, token, cliPath: launcher, credentialDirectory: await temporaryDirectory('credentials', scratch), run: { worktreeRoot: await temporaryDirectory('checkouts', scratch) } });
   const host = (await loadMasterConfig(root)).hostId, account = (name: string, runtime: string, model: string, extra = {}) => ({ name, runtime, model, credential: { host, home: null }, ...extra });
   const launch = (kind: string) => ({ name: kind, launch: { kind, args: [], environment: {}, homeVariable: null, modelFlag: null, login: null, loginFile: null } });

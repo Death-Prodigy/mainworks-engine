@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { slotsDirectoryVariable, writeMachines, type Machine } from '../src/master/verification-slots.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
@@ -21,7 +22,7 @@ const machines = (localBusy: number): Machine[] => [
 async function statusFixture(name: string) {
   const root = await temporaryDirectory(name), directory = join(await temporaryDirectory(`${name}-data`), 'heavy-jobs');
   mkdirSync(directory);
-  execFileSync('git', ['init', '-q', root]);
+  await gitRepo({ root });
   mkdirSync(join(root, '.graphyard'));
   const credentialFile = join(root, 'token');
   writeFileSync(credentialFile, 'fixture-token', { mode: 0o600 });

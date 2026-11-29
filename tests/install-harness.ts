@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { generateKeyPairSync } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
@@ -10,6 +9,7 @@ import type { Provider } from '../src/install/types.js';
 import { ensureDeployKey } from '../src/install/deploy-key.js';
 import { stopServersUnder } from '../src/postgres-stop.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { until } from './helpers/until.js';
 
 export const REPOSITORY = 'owner/project';
@@ -19,8 +19,7 @@ const GRAPHYARD_SOURCE_SHA = 'c'.repeat(40);
 
 export async function temporaryRepository(repository = REPOSITORY) {
   const root = await temporaryDirectory('install');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', `git@github.com:${repository}.git`], { cwd: root });
+  (await gitRepo({ root })).git('remote', 'add', 'origin', `git@github.com:${repository}.git`);
   await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'project', scripts: { test: 'node --test', typecheck: 'tsc --noEmit' } }));
   return root;
 }

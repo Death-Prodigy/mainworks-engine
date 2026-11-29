@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import { masterMission, masterPrompt } from '../src/master/harness.js';
 import { launchMasterSession } from '../src/master/master-session.js';
 import { masterConfinementVariable } from '../src/master/confinement.js';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { patchEnv } from './helpers/env.js';
 
@@ -54,7 +55,7 @@ test('e2e:master-mission-line — a started master session\'s first message cont
   const credentials = await temporaryDirectory('coordinator', scratch);
   await mkdir(join(scratch, '.claude'), { recursive: true });
   await writeFile(join(scratch, '.claude', 'settings.json'), '{}');
-  execFileSync('git', ['init', '-q', root]);
+  await gitRepo({ root });
   const binary = join(root, 'bin');
   await mkdir(binary, { recursive: true });
   const runtime = fileURLToPath(new URL('fixtures/master-runtime.mjs', import.meta.url));

@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { emptyDaemonState, daemonStatePath, type DaemonState } from '../src/daemon/state.js';
@@ -15,6 +14,7 @@ import { computeAccount } from '../src/model/next-action.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 // GY-3503: an item parked on a human request waits on that request — never a dispatch, never "a
 // launch is requested" — whether or not it carries a blocker, and neither it nor the items depending
@@ -46,8 +46,7 @@ const profile = (name: string, principal: string) => ({ name, principal, agentNa
 
 async function status(config: MasterConfig, state: DaemonState, work: Work[]) {
   await writeFile(daemonStatePath(config), JSON.stringify(state));
-  const root = await temporaryDirectory('parked-human-not-dispatch-status');
-  execFileSync('git', ['init', '-q', root]);
+  const { root } = await gitRepo({ label: 'parked-human-not-dispatch-status' });
   const run = async (command: string, args: string[]) => isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : '') : `${'c'.repeat(40)}\n`;
   return masterStatusReport(root, config, (async (path: string) => path === 'work-snapshot' ? { work, now: at(now) } : { messages: [] }) as any, run);
 }

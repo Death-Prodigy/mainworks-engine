@@ -31,8 +31,7 @@ test('HTTP 408 and 429 remain ambiguous while known coordination refusals are de
 });
 
 test('master-only commands ignore an unrelated unavailable worker token file', async () => {
-  const cwd = await temporaryDirectory('master-lazy-token');
-  await exec('git', ['init', '-q'], { cwd });
+  const { root: cwd } = await gitRepo({ label: 'master-lazy-token' });
   await mkdir(join(cwd, '.graphyard')); await writeFile(join(cwd, '.graphyard/connection.json'), '{broken', { mode: 0o644 });
   const result = await exec(process.execPath, [launcher, 'master', 'guide'], { cwd, env: { ...process.env, GRAPHYARD_TOKEN_FILE: join(cwd, 'removed-worker.token'), GRAPHYARD_HOST_ID: '   ' } });
   assert.match(result.stdout, /Lead-agent operating mode/);
@@ -320,7 +319,7 @@ test('rework worktree reopens the exact observed PR branch while preserving its 
   const { url, close } = await listen((req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/api/status'?{actor:{id:'worker-a',role:'worker'}}:{now:'2026-01-01T00:00:00Z',work:[{id:'task',key:'GY-1',lease:{owner:'worker-a',epoch:1,expiresAt:'2026-01-01T00:01:00Z'},workspaces:[{epoch:1,host:'machine-a',path:cwd}]}]}));});
   const env:NodeJS.ProcessEnv={...process.env,GRAPHYARD_URL:url,GRAPHYARD_TOKEN:'fixture',GRAPHYARD_HOST_ID:'machine-a'};delete env.GRAPHYARD_CLI;
   try {
-    await exec('git',['init','-q'],{cwd});await mkdir(join(cwd,'.graphyard'));
+    await gitRepo({ root: cwd });await mkdir(join(cwd,'.graphyard'));
     await writeFile(join(cwd,'.graphyard/connection.json'),JSON.stringify({url,token:'fixture'.padEnd(40,'x'),hostId:'machine-a',cliPath:'/removed/graphyard/bin/graphyard.mjs'}),{mode:0o600});
     const commands=async (settings:NodeJS.ProcessEnv)=>JSON.parse((await exec(process.execPath,[launcher,'handoff','GY-1'],{cwd,env:settings})).stdout).commands.join(' ');
     assert.ok((await commands(env)).includes(launcher));
@@ -350,8 +349,7 @@ test('master run executes the durable loop as a supervised process and master st
     res.statusCode = 404; res.end('{}');
   });
   try {
-    await exec('git', ['init', '-q'], { cwd: root });
-    await exec('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+    (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
     await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
     await mkdir(join(root, '.graphyard'));
     await writeFile(join(root, '.graphyard/master.json'), JSON.stringify({ version: 1, url, credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true, workers: [], run: { intervalSeconds: 5, deploymentShaField: 'commit' } }), { mode: 0o600 });

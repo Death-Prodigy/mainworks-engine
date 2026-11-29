@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +15,7 @@ import { globSurface } from '../src/model/repository-policy.js';
 import { piAttempts } from '../src/model/worker-preference.js';
 import { workerPreference } from '../src/model-boundary/worker-preference.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 /**
@@ -108,9 +108,8 @@ test('unit:worker-preference-by-risk — every sensitive rule has a surface that
 
 test('unit:dispatch-hands-planned-files — a real dispatch hands the item to the preference, so the paths it names decide: a normal change in the high lane goes to Pi and a sensitive change in the low lane to a strong account, and the selection record names the preference it used', async () => {
   const holder = await temporaryDirectory('preference-dispatch'), root = join(holder, 'repository'), credentials = join(holder, 'credentials');
-  await mkdir(root); await mkdir(credentials, { mode: 0o700 });
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  await mkdir(credentials, { mode: 0o700 });
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const coordinatorStatus = (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch;
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), credentialDirectory: credentials, herdrWorkspace: 'w1V' }, coordinatorStatus);
   const master = await loadMasterConfig(root), hostId = master.hostId ?? 'unknown-host';

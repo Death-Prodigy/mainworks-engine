@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { chmod, mkdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { git, gitRepo } from './helpers/git-repo.js';
 import { runUp, type UpDependencies, type UpEvent, type UpRequest } from '../src/up.js';
 
 // GY-4123: up checks each step's real result, not a stored flag. A run interrupted after the image
@@ -14,17 +15,13 @@ import { runUp, type UpDependencies, type UpEvent, type UpRequest } from '../src
 
 const SERVER = 'http://127.0.0.1:4310';
 const request = (): UpRequest => ({ repository: 'owner/project', provider: 'compose', agent: false, master: 'claude' });
-const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 /** A checkout, its GitHub stand-in (a bare repository) and an `ssh` that serves it only to the deploy key. */
 async function fixture() {
   const base = await temporaryDirectory('up-reruns-repair-partial');
   const bare = join(base, 'remote.git'), root = join(base, 'checkout'), bin = join(base, 'bin'), install = join(base, 'config', 'mainworks', 'owner-project');
   git(base, 'init', '-q', '--bare', '-b', 'main', bare);
-  await mkdir(root); git(root, 'init', '-q', '-b', 'main');
-  await writeFile(join(root, 'package.json'), '{"name":"project","version":"1.0.0"}\n');
-  await writeFile(join(root, 'package-lock.json'), '{"name":"project","version":"1.0.0","lockfileVersion":3,"packages":{}}\n');
-  git(root, 'add', '.'); git(root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base');
+  await gitRepo({ root, files: { 'package.json': '{"name":"project","version":"1.0.0"}\n', 'package-lock.json': '{"name":"project","version":"1.0.0","lockfileVersion":3,"packages":{}}\n' } });
   git(root, 'push', '-q', bare, 'main');
   // gh repo create leaves origin at https; up must move it to the SSH form.
   git(root, 'remote', 'add', 'origin', 'https://github.com/owner/project.git');

@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
@@ -8,6 +7,7 @@ import { intentCommand } from '../src/cli/master/intent.js';
 import type { MasterSession } from '../src/cli/master/session.js';
 import type { Work } from '../src/model.js';
 import { describeHumanRequest } from '../src/model/human-request.js';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -31,9 +31,8 @@ const blockerRequest = (requestedBy: string) => ({
 });
 
 async function runRelease(work: Work) {
-  const root = await temporaryDirectory('release-blocker-root');
+  const { root } = await gitRepo({ label: 'release-blocker-root' });
   const creds = await temporaryDirectory('release-blocker-creds');
-  execFileSync('git', ['init', '-q', root]);
   await writeFile(join(root, '.gitignore'), '.graphyard/\n');
   const coordToken = join(creds, 'coordinator.token');
   const opToken = join(creds, 'operator.token');

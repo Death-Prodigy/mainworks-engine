@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { runUp, type UpDependencies, type UpEvent, type UpRequest } from '../src/up.js';
 import { buildPlan, installRequestFromArgs, prepareInstall } from '../src/install/index.js';
@@ -61,9 +62,8 @@ test('unit:up-sets-ssh-origin — up\'s repository creation leaves origin at git
 });
 
 test('unit:up-sets-ssh-origin — install preflight refuses an https origin under the control-plane merger, naming the exact set-url command', async () => {
-  const root = await temporaryDirectory('up-ssh-origin-https');
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const { root, git } = await gitRepo({ label: 'up-ssh-origin-https' });
+  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'project', scripts: { test: 'node --test', typecheck: 'tsc --noEmit' } }));
   const fixture = await harness({ provider: 'compose', serverUrl: SERVER, root });
   try {

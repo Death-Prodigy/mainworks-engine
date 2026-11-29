@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 // GY-3202: init --scan of a pnpm monorepo lists its workspace packages, the Railway config each app
 // deploys from (a root railway-<app>.json or the package's own railway.json), and a node application
@@ -22,8 +23,7 @@ test('e2e:onboarding-monorepo-discovery — init --scan lists workspace packages
     'packages/ui/package.json': JSON.stringify({ name: '@acme/ui', scripts: { build: 'tsc' } }),
     'railway-pm.json': '{}',
   };
-  execFileSync('git', ['init', '-q', root]);
-  execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:owner/monorepo.git'], { cwd: root });
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'git@github.com:owner/monorepo.git');
   for (const [path, content] of Object.entries(files)) {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), content);

@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadCases } from '../src/e2e/case.js';
@@ -9,9 +8,7 @@ import { guideText } from '../src/guide.js';
 import { runTrialE2eCases } from '../src/merge-writer/e2e-trial.js';
 import { featureCaseFailure } from '../src/merge-writer/executor.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-
-const git = (cwd: string, args: string[]) =>
-  execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+import { git, gitRepo } from './helpers/git-repo.js';
 
 const stubFetch = async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
 
@@ -30,9 +27,7 @@ test('integration:smoke-steps-from-directory — parallel branches adding smoke.
     timeoutSeconds: 30,
   });
 
-  git(repo, ['init', '-b', 'main']);
-  git(repo, ['config', 'user.name', 'Test']);
-  git(repo, ['config', 'user.email', 'test@example.com']);
+  await gitRepo({ root: repo });
   writeFileSync(join(repo, 'e2e', 'cases', 'smoke.json'), JSON.stringify({
     id: 'smoke',
     title: 'Smoke',
@@ -41,27 +36,27 @@ test('integration:smoke-steps-from-directory — parallel branches adding smoke.
     required: false,
     steps: [appendStep('base')],
   }, null, 2));
-  git(repo, ['add', '.']);
-  git(repo, ['commit', '-m', 'base smoke']);
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-m', 'base smoke');
 
   // Branch B adds GY-4202.json (higher name, merged first)
-  git(repo, ['checkout', '-b', 'branch-b', 'main']);
+  git(repo, 'checkout', '-b', 'branch-b', 'main');
   mkdirSync(join(repo, 'e2e', 'cases', 'smoke.d'), { recursive: true });
   writeFileSync(join(repo, 'e2e', 'cases', 'smoke.d', 'GY-4202.json'), JSON.stringify(appendStep('GY-4202'), null, 2));
-  git(repo, ['add', '.']);
-  git(repo, ['commit', '-m', 'add GY-4202 smoke step']);
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-m', 'add GY-4202 smoke step');
 
   // Branch A adds GY-4201.json (lower name, merged second; array of two steps)
-  git(repo, ['checkout', '-b', 'branch-a', 'main']);
+  git(repo, 'checkout', '-b', 'branch-a', 'main');
   mkdirSync(join(repo, 'e2e', 'cases', 'smoke.d'), { recursive: true });
   writeFileSync(join(repo, 'e2e', 'cases', 'smoke.d', 'GY-4201.json'), JSON.stringify([appendStep('GY-4201-a'), appendStep('GY-4201-b')], null, 2));
-  git(repo, ['add', '.']);
-  git(repo, ['commit', '-m', 'add GY-4201 smoke steps']);
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-m', 'add GY-4201 smoke steps');
 
   // Merge both branches into main: no conflict
-  git(repo, ['checkout', 'main']);
-  git(repo, ['merge', '--no-edit', 'branch-b']);
-  git(repo, ['merge', '--no-edit', 'branch-a']);
+  git(repo, 'checkout', 'main');
+  git(repo, 'merge', '--no-edit', 'branch-b');
+  git(repo, 'merge', '--no-edit', 'branch-a');
 
   // 1. loadCases + runCases runs smoke.json steps followed by smoke.d/ in name order
   const cases = await loadCases(repo);
@@ -87,7 +82,7 @@ test('integration:smoke-steps-from-directory — parallel branches adding smoke.
   writeFileSync(orderFile, '');
   const trialResults = await runTrialE2eCases({
     worktree: repo,
-    mergeSha: git(repo, ['rev-parse', 'HEAD']).trim(),
+    mergeSha: git(repo, 'rev-parse', 'HEAD'),
     proofs: ['e2e:smoke'],
     env: { ...process.env } as Record<string, string>,
     scratch,

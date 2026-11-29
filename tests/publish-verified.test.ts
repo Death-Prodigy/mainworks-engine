@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { publishVerified } from '../src/publish-verified.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gitRepo } from './helpers/git-repo.js';
 
 // GY-3214: each commit Mainworks's batch gate verifies is published as two images and the npm
 // package `@cryptob1/graphyard` in Actions or local registry tests.
@@ -15,8 +15,7 @@ const git = (cwd: string, args: string[], env: NodeJS.ProcessEnv = identity) => 
 
 /** A checkout holding a launcher and a private package.json, committed late on 9 November in a zone west of UTC. */
 async function checkout() {
-  const root = await temporaryDirectory('publish-verified');
-  git(root, ['init', '-q', '-b', 'main']);
+  const { root } = await gitRepo({ label: 'publish-verified' });
   await mkdir(join(root, 'bin'));
   await writeFile(join(root, 'bin', 'graphyard.mjs'), '#!/usr/bin/env node\n');
   await writeFile(join(root, 'package.json'), JSON.stringify({ name: '@cryptob1/graphyard', version: '0.1.0', private: true, type: 'module', description: 'd', license: 'Apache-2.0', bin: { mainworks: './bin/graphyard.mjs' }, dependencies: { zod: '4.4.3' } }));
