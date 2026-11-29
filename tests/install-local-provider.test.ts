@@ -12,7 +12,7 @@ import { REDACTED } from '../src/install/types.js';
 import { harness, type Harness } from './install-harness.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { freePort } from './helpers/http-server.js';
+import { freePort, listen } from './helpers/http-server.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 
 /**
@@ -152,13 +152,13 @@ test('unit:local-provider-plan — install --provider local --plan lists embedde
     assert.match(app.human!, /cannot install a supervisor for the local control plane on this host .* run ".*local-runtime\.ts .*" under this platform's own always-restart supervisor/);
 
     // A taken server port fails preflight before anything is created.
-    const taken = createServer(); await new Promise<void>(accept => taken.listen(0, '127.0.0.1', () => accept()));
+    const taken = await listen(createServer());
     try {
-      const busy = await buildPlan(await prepareInstall(fixture.root, { ...inputs, port: (taken.address() as { port: number }).port }, { ...deps, fetch: (async () => new Response('', { status: 404 })) as unknown as typeof fetch }, 'plan'));
+      const busy = await buildPlan(await prepareInstall(fixture.root, { ...inputs, port: taken.port }, { ...deps, fetch: (async () => new Response('', { status: 404 })) as unknown as typeof fetch }, 'plan'));
       const loopback = busy.preflight.find(item => item.name === 'Loopback port')!;
       assert.equal(loopback.ok, false);
       assert.match(loopback.detail, /is taken by another process/);
-    } finally { taken.close(); }
+    } finally { await taken.close(); }
   } finally { await fixture.cleanup(); }
 });
 

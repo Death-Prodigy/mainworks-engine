@@ -2,7 +2,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, execFile } from 'node:child_process';
-import { createServer, type AddressInfo } from 'node:net';
 import { promisify } from 'node:util';
 import { mkdir, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -11,6 +10,7 @@ import * as onboarding from '../src/onboarding.js';
 import { applyProposal, loadAppliedSetup, loadProposal, proposalDigest, readSetupStatus, saveProposal, scanProposal, setupDrift } from '../src/repository-setup.js';
 import { workerProfileSchema } from '../src/master/profiles.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { freePort } from './helpers/http-server.js';
 
 // Read through the namespace, with the shipped values as the fallback, so the proofs also load (and judge their cases) on a base that does not export the bound.
 const scanLimits: { files: number; depth: number; bytes: number } = (onboarding as { scanLimits?: { files: number; depth: number; bytes: number } }).scanLimits ?? { files: 5000, depth: 6, bytes: 262_144 };
@@ -355,13 +355,7 @@ test('scan chooses and documents topology for three distinct stack fixtures', as
  * plane there (the loop's own host, GY-1549) made doctor report "reachable, credential missing" where
  * this test asks about a doctor with no server to reach at all.
  */
-async function unreachableUrl() {
-  const server = createServer();
-  await new Promise<void>((done, fail) => server.once('error', fail).listen(0, '127.0.0.1', () => done()));
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>(done => server.close(() => done()));
-  return `http://127.0.0.1:${port}`;
-}
+const unreachableUrl = async () => `http://127.0.0.1:${await freePort()}`;
 
 function runCli(cwd: string, args: string[], env: NodeJS.ProcessEnv) {
   return promisify(execFile)(process.execPath, [join(import.meta.dirname, '../bin/graphyard.mjs'), ...args], { cwd, env })

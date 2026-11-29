@@ -10,6 +10,7 @@ import { workerRunsDirectory } from '../../src/headless-session.js';
 import { runTranscript } from '../../src/model/sessions.js';
 import { runFiles } from '../../src/runner/pi.js';
 import type { Principal } from '../../src/model.js';
+import { listen } from './http-server.js';
 
 /**
  * The real control plane e2e:workers-page-live-session drives (GY-3314): argv is the database URL
@@ -78,10 +79,8 @@ http.on('request', (request, response) => {
 // The dashboard is served from ./dist, as an install serves it.
 process.chdir(site);
 const stop = new AbortController();
-http.listen(0, '127.0.0.1', () => {
-  const url = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
-  void bridgeTerminals(url, 'test-coordinator', stop.signal, () => process.send!({ url, first: runs[0]!.id, session: `${builders[0]}:1`, master: 'master-1:1' }), undefined, site);
-});
+const { url, close } = await listen(http);
+void bridgeTerminals(url, 'test-coordinator', stop.signal, () => process.send!({ url, first: runs[0]!.id, session: `${builders[0]}:1`, master: 'master-1:1' }), undefined, site);
 // 'end' ends the first builder's run, as its process exiting and the observer seeing it would.
 process.on('message', async message => {
   if (message === 'end') {
@@ -90,4 +89,4 @@ process.on('message', async message => {
     await record(items[0]!.id, { ...handles[0], state: 'finished', observed: 'ended' });
     process.send!('ended');
     return;
-  } stop.abort(); http.close(() => { void store.close().finally(() => process.exit(0)); }); http.closeAllConnections(); });
+  } stop.abort(); void close().then(() => store.close()).finally(() => process.exit(0)); });

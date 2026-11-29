@@ -1,13 +1,14 @@
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createServer, type Server } from 'node:net';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { stat } from 'node:fs/promises';
 import { defaultChildRun } from '../src/child-runner.js';
 import { hostPrepareScript } from '../src/hosts.js';
 import { hostShimDigest } from '../src/host-shim.js';
 import { remoteShardSession } from '../src/merge-writer/remote-shards.js';
+import { listen } from './helpers/http-server.js';
 import { dockerCreates, shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 
 // GY-3412 AC-6: Mainworks uses a host's compute and can reach nothing else. This machine's key runs only
@@ -51,8 +52,7 @@ test(`${proof} — a plain shell command, another user's files, docker run with 
 });
 
 test(`${proof} — a shard runs through the trial launcher in its run directory alone, with no network, CPU, memory and process limits, and reaches no private address, the tailnet or the host`, { timeout: 60_000 }, async () => {
-  const listening: Server = await new Promise(resolve => { const server = createServer(socket => socket.end('host answered\n')).listen(0, '127.0.0.1', () => resolve(server)); });
-  const port = (listening.address() as { port: number }).port;
+  const { port, close } = await listen(createServer(socket => socket.end('host answered\n')));
   const { root, sha } = await shardRepository('host-shim-verbs-repo', ['tests/a.test.ts']);
   const homeMode = (await stat(hosts.home('box'))).mode;
   const session = remoteShardSession({ root, sha, image, run: defaultChildRun, deadline: Date.now() + 50_000 });
@@ -84,7 +84,7 @@ socket.on('error', error => done(error.code)); socket.on('timeout', () => done('
     assert.equal((await stat(join(runDirectory, 'repo', 'tests', 'a.test.ts'))).mode & 0o060, 0o060);
     assert.equal((await stat(hosts.home('box'))).mode, homeMode, 'host home permissions stay unchanged');
     assert.match(mounts[0]!, new RegExp(`^type=bind,src=${hosts.home('box')}/\\.graphyard/runs/trial-\\w+,dst=`), 'only the run directory is mounted');
-  } finally { await session.close(); listening.close(); }
+  } finally { await session.close(); await close(); }
 });
 
 // GY-3456: the production refusal named this exact valid command. Keep the installed script's
