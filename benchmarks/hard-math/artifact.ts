@@ -62,7 +62,10 @@ export async function verifyArtifact(input:{root:string;sha:string;seed:number;p
     let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined;
     const launching=chromium.launch({headless:true,timeout:10_000}).then(launched=>{browser=launched;return launched;});
     launching.catch(()=>{});
-    const cancel=()=>{void browser?.close();void launching.then(b=>b.close(),()=>{});try {process.kill(-server.pid!,'SIGKILL');} catch {}};
+    const pageReady=launching.then(async launched=>{const page=await launched.newPage();page.setDefaultTimeout(10_000);return page;});
+    pageReady.catch(()=>{});
+    const closeBrowser=()=>launching.then(launched=>launched.close(),()=>{});
+    const cancel=()=>{void browser?.close();void closeBrowser();try {process.kill(-server.pid!,'SIGKILL');} catch {}};
     input.signal?.addEventListener('abort',cancel,{once:true});
     try {
       input.signal?.throwIfAborted();
@@ -73,37 +76,45 @@ export async function verifyArtifact(input:{root:string;sha:string;seed:number;p
         if(spawnError || server.exitCode!==null || Date.now()>deadline) throw new Error(`Artifact server did not start: ${spawnError??log}`);
         await new Promise(accept=>setTimeout(accept,20));
       }
-      const response=await fetch(`${url}/roots`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jobs:requests}),signal:signal(120_000)});
-      const result=await response.json() as any;
-      if(!response.ok || JSON.stringify(result.results)!==JSON.stringify(answers)) throw new Error('API/CLI disagree');
-      for(const body of ['{', '{}', '{"jobs":false}']) {
-        const response=await fetch(`${url}/roots`,{method:'POST',body,signal:signal(10_000)});
-        if(response.status!==400) throw new Error('API accepted malformed envelope');
-      }
-      const mixed=await fetch(`${url}/roots`,{method:'POST',body:JSON.stringify({jobs:[requests[0],{coefficients:['0'],precisionBits:64},requests.at(-1)]}),signal:signal(120_000)}).then(r=>r.json()) as any;
-      if(JSON.stringify(mixed.results?.[0])!==JSON.stringify(answers[0]) || mixed.results?.[1]?.error?.code!=='ZERO_POLYNOMIAL' || JSON.stringify(mixed.results?.[2])!==JSON.stringify(answers.at(-1))) throw new Error('API lost ordered per-job errors');
-      const [,launched]=await Promise.all([invalidCheck,launching]);
-      input.signal?.throwIfAborted();
-      const page=await launched.newPage();
-      page.setDefaultTimeout(10_000);
-      // Real DOM interactions against the delivered server, checked against oracle-certified CLI.
-      await page.goto(url);
-      for(const index of [2,3,5,4]) {
-        await page.locator('#coefficients').fill(requests[index].coefficients.join(' '));
+      // Run HTTP batch/malformed/mixed API checks, invalid-CLI check, and real browser DOM walk in parallel (GY-4252).
+      const apiChecks=Promise.all([
+        (async()=>{
+          const response=await fetch(`${url}/roots`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jobs:requests}),signal:signal(120_000)});
+          const result=await response.json() as any;
+          if(!response.ok || JSON.stringify(result.results)!==JSON.stringify(answers)) throw new Error('API/CLI disagree');
+        })(),
+        ...['{', '{}', '{"jobs":false}'].map(async body=>{
+          const response=await fetch(`${url}/roots`,{method:'POST',body,signal:signal(10_000)});
+          if(response.status!==400) throw new Error('API accepted malformed envelope');
+        }),
+        (async()=>{
+          const mixed=await fetch(`${url}/roots`,{method:'POST',body:JSON.stringify({jobs:[requests[0],{coefficients:['0'],precisionBits:64},requests.at(-1)]}),signal:signal(120_000)}).then(r=>r.json()) as any;
+          if(JSON.stringify(mixed.results?.[0])!==JSON.stringify(answers[0]) || mixed.results?.[1]?.error?.code!=='ZERO_POLYNOMIAL' || JSON.stringify(mixed.results?.[2])!==JSON.stringify(answers.at(-1))) throw new Error('API lost ordered per-job errors');
+        })(),
+      ]);
+      const uiChecks=(async()=>{
+        const page=await pageReady;
+        input.signal?.throwIfAborted();
+        // Real DOM interactions against the delivered server, checked against oracle-certified CLI.
+        await page.goto(url);
         await page.locator('#precisionBits').fill('64');
-        const response=page.waitForResponse(r=>r.url()===`${url}/roots`&&r.request().method()==='POST');
-        // A stopped walk closes the page before the response arrives.
-        response.catch(()=>{});
-        await page.locator('#solve').click();
-        await (await response).finished();
-        // Let the response handler paint, including clearing a previous result.
-        await page.evaluate(()=>new Promise<void>(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
-        await verifyDisplayedRoots(page.locator('#results'),answers[index].roots);
-      }
-      await page.locator('#coefficients').fill('0');await page.locator('#solve').click();
-      await page.locator('#error').filter({hasText:'ZERO_POLYNOMIAL'}).waitFor();
+        for(const index of [2,3,5,4]) {
+          await page.locator('#coefficients').fill(requests[index].coefficients.join(' '));
+          const response=page.waitForResponse(r=>r.url()===`${url}/roots`&&r.request().method()==='POST');
+          // A stopped walk closes the page before the response arrives.
+          response.catch(()=>{});
+          await page.locator('#solve').click();
+          await (await response).finished();
+          // Let the response handler paint, including clearing a previous result.
+          await page.evaluate(()=>new Promise<void>(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+          await verifyDisplayedRoots(page.locator('#results'),answers[index].roots);
+        }
+        await page.locator('#coefficients').fill('0');await page.locator('#solve').click();
+        await page.locator('#error').filter({hasText:'ZERO_POLYNOMIAL'}).waitFor();
+      })();
+      await Promise.all([apiChecks,invalidCheck,uiChecks]);
       return {sha:input.sha,cli:true,api:true,ui:true,cases:requests.length,oracleDigest:input.oracleDigest};
-    } finally {input.signal?.removeEventListener('abort',cancel);cancel();await browser?.close();await closed;}
+    } finally {input.signal?.removeEventListener('abort',cancel);cancel();await closeBrowser();await closed;}
   })();
   const [oracleOutcome,contractOutcome]=await Promise.allSettled([certified,contract]);
   if(oracleOutcome.status==='rejected') throw oracleOutcome.reason;

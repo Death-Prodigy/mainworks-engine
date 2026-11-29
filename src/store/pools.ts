@@ -2,12 +2,12 @@ import type pg from 'pg';
 
 /** How long a migrating release waits for its watchdog's connection; a database at its limit refuses at once. */
 const watchdogConnectMs = 5_000;
-/** A pool connection, or an error after `timeoutMs` without one (sooner than the pool's own `storeConnectionTimeoutMs`). */
-export async function reserve(pool: pg.Pool, timeoutMs = watchdogConnectMs) {
+/** A pool connection, or an error after `watchdogConnectMs` without one (sooner than the pool's own `storeConnectionTimeoutMs`). */
+export async function reserve(pool: pg.Pool) {
   let timer: NodeJS.Timeout | undefined;
   const connecting = pool.connect();
   try {
-    return await Promise.race([connecting, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no connection within ${timeoutMs} ms`)), timeoutMs); })]);
+    return await Promise.race([connecting, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no connection within ${watchdogConnectMs} ms`)), watchdogConnectMs); })]);
   } catch (error) {
     connecting.then(late => late.release(), () => {});
     throw error;

@@ -34,10 +34,10 @@ const app=String.raw`document.querySelector('#form').addEventListener('submit',a
  */
 export const controlledWallClockSeconds={standard:90,repair:270};
 /** An oracle lookup fixture for controlled tests only; never an implementation solver. */
-export async function writeControlledArtifact(root:string,python:string,oracleFile:string,signal?:AbortSignal,seeds:readonly number[]=[1,2,3],oracleSession?:OracleSession) {
+export async function writeControlledArtifact(root:string,python:string,oracleFile:string,signal?:AbortSignal,seeds:readonly number[]=[1,2,3],oracleSession?:OracleSession,precomputed?:Promise<any[]>) {
   const samples=seeds.flatMap(seed=>generate(seed));
   const inputs=samples.map(request=>({request,reference:true}));
-  const refs=oracleSession?await oracleSession.call(inputs,signal):await oracle(python,inputs,oracleFile,signal);
+  const refs=precomputed?await precomputed:(oracleSession?await oracleSession.call(inputs,signal):await oracle(python,inputs,oracleFile,signal));
   const {parseRequest}=await import(new URL('./seed/src/contract.mjs',import.meta.url).href);
   const table=Object.fromEntries(samples.map((sample,i)=>[parseRequest(sample).coefficients.map(String).join(','),refs[i]]));
   await writeFile(join(root,'src/solver.mjs'),`import {parseRequest} from './contract.mjs';\nconst table=${JSON.stringify(table)};\nexport function solve(value){const {coefficients}=parseRequest(value);if(coefficients.length===1)return {roots:[]};const result=table[coefficients.map(String).join(',')];if(!result)throw {code:'INVALID_REQUEST'};return result;}\n`);
@@ -90,7 +90,12 @@ export async function fixtureExecutor(c:RunContext,options:{missingDelivery?:boo
     record:(item,event)=>c.plane.call(`work/${item.id}/merge-record`,c.coordinator,event),
   });
   type Attempt={work:typeof c.receipt.work[number];item:any;worker:typeof c.workers[number];directory:string;branch:string;selection:any};
-  let waveBaseTip:Promise<string>|null=null;
+  // Pre-warm the seed's reference table on the persistent oracle while Wave 1/2 run (GY-4252).
+  const precomputedRefs=!(options.incorrectArtifact || options.haltAfterClaims || options.waitAfterClaims)
+    ? c.oracle.call(generate(c.config.seed).map(request=>({request,reference:true})),c.signal)
+    : undefined;
+  precomputedRefs?.catch(()=>{});
+  let waveBaseTip:Promise<string>|null=Promise.resolve(c.receipt.startingCommit);
   const claim=async(work:typeof c.receipt.work[number],index:number):Promise<Attempt>=>{
     const worker=c.workers[index%c.workers.length];
     const selected=await runWorkerPull(()=>c.plane.call('assignments/claim',worker.token,{work:work.id}),{intervalMs:50,maxPolls:600,signal:c.signal});
@@ -101,13 +106,17 @@ export async function fixtureExecutor(c:RunContext,options:{missingDelivery?:boo
     const branch=previous?.branch??`graphyard/${item.key.toLowerCase()}-${epoch}`;
     const directory=join(c.directory,`${item.key}-${epoch}`);
     const baseTip=await (waveBaseTip??=writer.fetch());
-    if(previous) {
-      await git(previous.path,'checkout','--detach');
-      await git(c.root,'worktree','add','-q',directory,branch);
-      await git(directory,'merge','--no-edit',baseTip);
-    } else await git(c.root,'worktree','add','-q','-b',branch,directory,baseTip);
-    await c.plane.call(`work/${item.id}/workspace`,worker.token,{epoch,branch,host:'scratch',path:directory});
-    const selection=await c.plane.call('agent-registry/select',c.coordinator,{role:'worker',host:'scratch',work:item.key,principal:worker.id});
+    const [,selection]=await Promise.all([
+      (async()=>{
+        if(previous) {
+          await git(previous.path,'checkout','--detach');
+          await git(c.root,'worktree','add','-q',directory,branch);
+          await git(directory,'merge','--no-edit',baseTip);
+        } else await git(c.root,'worktree','add','-q','-b',branch,directory,baseTip);
+        await c.plane.call(`work/${item.id}/workspace`,worker.token,{epoch,branch,host:'scratch',path:directory});
+      })(),
+      c.plane.call('agent-registry/select',c.coordinator,{role:'worker',host:'scratch',work:item.key,principal:worker.id}),
+    ]);
     assert.equal(selection.selected,true,JSON.stringify(selection));
     assert.notEqual(selection.account.name,'fixture-limited');
     await c.plane.call(`work/${item.id}/session`,worker.token,{id:`${worker.id}:${epoch}`,kind:'implementation',principal:worker.id,epoch,runtime:'controlled-fixture',host:'scratch',agentName:`fixture-${index}`,subject:`Controlled executor ${work.component}`,workspace:item.key,state:'running'});
@@ -118,15 +127,17 @@ export async function fixtureExecutor(c:RunContext,options:{missingDelivery?:boo
     await writeFile(join(a.directory,'fixture',`${a.work.component}.txt`),`Controlled executor fixture: ${a.work.component}; correct=${correct}\n`);
     if(a.work.component==='integration'||a.work.component==='single') {
       if(correct) {
-        await writeControlledArtifact(a.directory,c.config.oraclePython,c.oracleFile,c.signal,[c.config.seed],c.oracle);
+        await writeControlledArtifact(a.directory,c.config.oraclePython,c.oracleFile,c.signal,[c.config.seed],c.oracle,precomputedRefs);
       }
     }
     await git(a.directory,'add','.');await git(a.directory,'commit','-q','-m',`Controlled ${a.work.component} ${correct?'fixture':'negative fixture'}`);
     const head=await git(a.directory,'rev-parse','HEAD');
     const item=await c.plane.call(`work/${a.item.id}/submit`,a.worker.token,{epoch:a.item.epoch,head});
     assert.equal(item.lease,null);
-    await c.plane.call(`work/${a.item.id}/session`,c.coordinator,{id:`${a.worker.id}:${a.item.epoch}`,kind:'implementation',principal:a.worker.id,runtime:'controlled-fixture',host:'scratch',subject:'Controlled executor finished',state:'finished',outcome:'submitted'});
-    await c.plane.call(`agent-registry/sessions/${a.selection.session.id}/end`,c.coordinator,{reason:'Controlled executor submitted'});
+    await Promise.all([
+      c.plane.call(`work/${a.item.id}/session`,c.coordinator,{id:`${a.worker.id}:${a.item.epoch}`,kind:'implementation',principal:a.worker.id,runtime:'controlled-fixture',host:'scratch',subject:'Controlled executor finished',state:'finished',outcome:'submitted'}),
+      c.plane.call(`agent-registry/sessions/${a.selection.session.id}/end`,c.coordinator,{reason:'Controlled executor submitted'}),
+    ]);
     return item;
   };
   // A verdict rules on every criterion (GY-3641).
@@ -159,9 +170,10 @@ export async function fixtureExecutor(c:RunContext,options:{missingDelivery?:boo
   // a trial for each of the eight components alone was the largest share of this run (GY-4064).
   let ready:{component:string;item:any}[]=[];
   const land=async()=>{
-    for(const result of await mergeHeads(writer,ready.map(r=>r.item))) {if('error' in result) throw result.error;assert.equal(result.outcome.outcome,'merged',JSON.stringify(result.outcome));}
+    let landedTip:string|null=null;
+    for(const result of await mergeHeads(writer,ready.map(r=>r.item))) {if('error' in result) throw result.error;assert.equal(result.outcome.outcome,'merged',JSON.stringify(result.outcome));landedTip=result.outcome.mergeSha;}
     ready=[];
-    waveBaseTip=null;
+    waveBaseTip=landedTip?Promise.resolve(landedTip):null;
   };
   let index=0;
   while(index<c.receipt.work.length) {
