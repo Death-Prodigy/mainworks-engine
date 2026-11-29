@@ -29,7 +29,7 @@ export async function loopWhereReport(root: string, master: { repository: string
   const port = Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
   return {
     loopUnit, deployUnit: deployUnitOf({ master: loopUnit }),
-    server: record.provider === 'local' ? localUnit(installId) : composeContainer(installId, 'server'),
+    server: record.provider === 'local' ? localUnit(installId, configHome) : composeContainer(installId, 'server'),
     database: record.provider === 'local' ? `embedded Postgres (${directory}/postgres)` : composeContainer(installId, 'db'),
     port, url: master.url, checkout: root, installDirectory: directory,
   };

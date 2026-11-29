@@ -28,6 +28,7 @@ import { cpuStatTotals, stealPercent } from './daemon/cpu-pressure.js';
 import { cpuSysfs, hasSharedTrialSlots, hostProbeScript, hostShimDigest, hostShimScript, hostShimScriptWithSigner, missingHelperVerbs, missingTrialVerbs, probeShimVerbs, supportsNetworkedE2e, trialVerbs } from './host-shim.js';
 import { trialAppArmorProfilePath, trialAppArmorProfileText } from './merge-writer/trial-apparmor.js';
 import { shellQuote } from './install/transport.js';
+import { machineName, mergeFactories } from './model/machine-load.js';
 
 /** GY-4010: this install's share on a shared compute host, reported by its helper when ~/.graphyard/shares.json exists. */
 export interface HostShareProbe {
@@ -36,10 +37,10 @@ export interface HostShareProbe {
   containers: number; containersTotal: number; containersUsed: number;
   sessions: number; sessionsTotal: number; sessionsUsed: number; sessionsOthers: number;
 }
-/** `sessions` (GY-3405): how many agent sessions the host takes at once; absent or 0, it takes test shards only. `login` (GY-3836): the owner's USER@HOST login the host was added with. */
-export interface HostRecord { target: string; addedAt: string; sessions?: number; login?: string }
+/** `sessions` (GY-3405): how many agent sessions the host takes at once; absent or 0, it takes test shards only. `login` (GY-3836): the owner's USER@HOST login the host was added with. `factories` (GY-4245): factories using this build machine. */
+export interface HostRecord { target: string; addedAt: string; sessions?: number; login?: string; factory?: string; factories?: string[] }
 /** GY-3517: `at` is when this probe read the host; `update` marks one away only because its shim lacks a trial verb. */
-export interface HostReading { sessionCooldown?: SessionCooldown; /** GY-4160: benched after a missing-image or pull-denied fault. */ bench?: HostBench; /** GY-4062: why a host opened to sessions takes none while its helper lacks run-session; it keeps taking test shards. */ takesNone?: string; host: string; local?: boolean; at?: string; away: boolean; /** GY-3601: when an away host stopped answering. */ since?: string; update?: boolean; /** GY-3780: why it did not take this release's helper; GY-3896: when, so the loop retries at most hourly. */ updateError?: string; updateFailedAt?: string; /** GY-3744: its helper's digest is not this release's. */ older?: boolean; /** GY-4150: its helper still counts trial slots per install instead of in gy-compute's shared pool. */ perInstallPool?: boolean; /** GY-4140: its helper has no run-e2e, so e2e cases run on this machine; it keeps taking test shards. */ e2eLocal?: boolean; /** GY-3891: updated through update-shim:1 without sudo; the root-installed helper is still the previous one. */ migrated?: boolean; /** GY-3836: the owner's login target (`USER@HOST`) for hints. */ login?: string; reason?: string; cores: number | null; celsius: number | null; steal: number | null; runs: number | null; /** GY-3528: cores busy (the 1-minute load). */ busy?: number | null; /** GY-4008: turbo or boost is off; absent on a CPU with neither. */ turboOff?: boolean; stat?: { total: number; steal: number } | null; /** GY-4010: this install's share on the host when shares.json is present. */ share?: HostShareProbe | null }
+export interface HostReading { sessionCooldown?: SessionCooldown; /** GY-4160: benched after a missing-image or pull-denied fault. */ bench?: HostBench; /** GY-4062: why a host opened to sessions takes none while its helper lacks run-session; it keeps taking test shards. */ takesNone?: string; host: string; local?: boolean; at?: string; away: boolean; /** GY-3601: when an away host stopped answering. */ since?: string; update?: boolean; /** GY-3780: why it did not take this release's helper; GY-3896: when, so the loop retries at most hourly. */ updateError?: string; updateFailedAt?: string; /** GY-3744: its helper's digest is not this release's. */ older?: boolean; /** GY-4150: its helper still counts trial slots per install instead of in gy-compute's shared pool. */ perInstallPool?: boolean; /** GY-4140: its helper has no run-e2e, so e2e cases run on this machine; it keeps taking test shards. */ e2eLocal?: boolean; /** GY-3891: updated through update-shim:1 without sudo; the root-installed helper is still the previous one. */ migrated?: boolean; /** GY-3836: the owner's login target (`USER@HOST`) for hints. */ login?: string; /** GY-4245: factories using this build machine. */ factories?: string[]; reason?: string; cores: number | null; celsius: number | null; steal: number | null; runs: number | null; /** GY-3528: cores busy (the 1-minute load). */ busy?: number | null; /** GY-4008: turbo or boost is off; absent on a CPU with neither. */ turboOff?: boolean; stat?: { total: number; steal: number } | null; /** GY-4010: this install's share on the host when shares.json is present. */ share?: HostShareProbe | null }
 
 /**
  * GY-4243: one machine directory per owner, shared by every factory on this machine whether under
@@ -112,18 +113,23 @@ const parseHostRecords = (text: string): HostRecord[] => {
   } catch { return []; }
 };
 function deduplicateHostRecords(records: HostRecord[]): HostRecord[] {
-  const byTarget = new Map<string, HostRecord>();
+  // GY-4243, GY-4245: deduplicate across sibling config homes and group entries for the same build machine, merging factories.
+  const byMachine = new Map<string, HostRecord>();
   for (const entry of records) {
-    const prev = byTarget.get(entry.target);
+    const key = machineName(entry.target);
+    const factories = mergeFactories(entry.factory, entry.factories);
+    const prev = byMachine.get(key);
     if (!prev) {
-      byTarget.set(entry.target, { ...entry });
+      const { factory: _factory, factories: _factories, ...rest } = entry;
+      byMachine.set(key, { ...rest, ...(factories.length ? { factories } : {}) });
     } else {
       const sessions = prev.sessions ?? entry.sessions;
       const login = prev.login ?? entry.login;
-      byTarget.set(entry.target, { ...prev, ...(sessions !== undefined ? { sessions } : {}), ...(login ? { login } : {}) });
+      const merged = mergeFactories(prev.factories, factories);
+      byMachine.set(key, { ...prev, ...(sessions !== undefined ? { sessions } : {}), ...(login ? { login } : {}), ...(merged.length ? { factories: merged } : {}) });
     }
   }
-  return [...byTarget.values()];
+  return [...byMachine.values()];
 }
 function siblingHostsFile(file: string): string | null {
   const resolved = resolve(file);
@@ -528,11 +534,12 @@ async function prepareOverSsh(target: string, script: string, knownHosts: string
  * when its helper already answers this machine's key), else prepare it over SSH — only from a terminal, where
  * sudo can ask — and record gy-compute@HOST.
  */
-export async function addHost(target: string, options: { file?: string; knownHosts?: string; run?: ChildRun; terminal?: boolean; publicKey?: string } = {}) {
+export async function addHost(target: string, options: { file?: string; knownHosts?: string; run?: ChildRun; terminal?: boolean; publicKey?: string; factory?: string } = {}) {
   const file = options.file ?? hostsFile(), run = options.run ?? defaultChildRun;
   const knownHosts = options.knownHosts ?? (options.file ? join(dirname(options.file), 'known_hosts') : hostKnownHostsFile());
+  const factory = options.factory ?? setting('REPOSITORY') ?? undefined;
   if (target.length > 300 || !hostTargetPattern.test(target)) throw new Error(`Name the host as USER@HOST, USER@HOST:PORT or an ssh-config alias, for example ${hostUser}@omarchypc:${computePort}: got ${JSON.stringify(target)}`);
-  if (['root', hostUser].includes(await loginUser(target, run))) return recordHost(target, file, run, knownHosts);
+  if (['root', hostUser].includes(await loginUser(target, run))) return recordHost(target, file, run, knownHosts, true, undefined, factory);
   const existing = await readHosts(file);
   const login = await resolveLoginTarget(target, { run });
   const host = targetHost(login);
@@ -546,7 +553,7 @@ export async function addHost(target: string, options: { file?: string; knownHos
   const candidates = [...new Set([...(inCluster ? [inCluster.target] : []), `${hostUser}@${host}`, `${hostUser}@${host}:${computePort}`, target])];
   const probes = await Promise.all(candidates.map(candidate => probeHost(candidate, run, knownHosts, loginTarget)));
   const current = candidates.find((_, index) => { const probe = probes[index]!; return probe.ok && probe.shim === hostShimDigest && !probe.migrated; });
-  if (current) return { ...(await recordHost(current, file, run, knownHosts, false, loginTarget)), target: current, prepared: true };
+  if (current) return { ...(await recordHost(current, file, run, knownHosts, false, loginTarget, factory)), target: current, prepared: true };
   const updatableIndex = candidates.findIndex((_, index) => { const probe = probes[index]!; return 'shim' in probe && probe.shim !== hostShimDigest && Boolean(probe.verbs?.includes('update-shim:2') || probe.verbs?.includes('update-shim:1')); });
   if (updatableIndex >= 0) {
     const updatable = candidates[updatableIndex]!, probed = probes[updatableIndex]!;
@@ -554,14 +561,14 @@ export async function addHost(target: string, options: { file?: string; knownHos
     const updateError = await updateHostShim(updatable, run, knownHosts, form);
     if (!updateError) {
       const updated = await probeHost(updatable, run, knownHosts, loginTarget);
-      if (updated.ok && updated.shim === hostShimDigest) return { ...(await recordHost(updatable, file, run, knownHosts, false, loginTarget)), target: updatable, prepared: false };
+      if (updated.ok && updated.shim === hostShimDigest) return { ...(await recordHost(updatable, file, run, knownHosts, false, loginTarget, factory)), target: updatable, prepared: false };
     }
   }
   if (!(options.terminal ?? (process.stdin.isTTY && process.stdout.isTTY))) throw new Error(`Run this in a terminal: mainworks host add ${loginTarget}`);
   const output = await prepareOverSsh(loginTarget, hostPrepareScript(options.publicKey ?? await localPublicKey()), knownHosts);
   const port = /host add \S+?:(\d+)\s*$/m.exec(output)?.[1];
   const compute = `${hostUser}@${host}${port ? `:${port}` : ''}`;
-  return { ...(await recordHost(compute, file, run, knownHosts, false, loginTarget)), target: compute, prepared: false };
+  return { ...(await recordHost(compute, file, run, knownHosts, false, loginTarget, factory)), target: compute, prepared: false };
 }
 
 /** GY-4009: the SSH host keys `target` answers with (ssh -G resolves an alias and its port); empty when none is read. */
@@ -572,12 +579,15 @@ async function hostKeys(target: string, run: ChildRun) {
 }
 
 /** Check a gy-compute target answers only through the shim, as neither root nor the docker group, and record it. */
-async function recordHost(target: string, file: string, run: ChildRun, knownHosts: string, checkOperator = true, login?: string) {
+async function recordHost(target: string, file: string, run: ChildRun, knownHosts: string, checkOperator = true, login?: string, factory?: string) {
   const hosts = await readHosts(file);
   const existing = hosts.find(host => host.target === target);
   if (existing) {
-    if (login && existing.login !== login) {
-      const updated = hosts.map(host => host.target === target ? { ...host, login } : host);
+    const nextFactories = mergeFactories(existing.factories, factory);
+    const loginChanged = Boolean(login && existing.login !== login);
+    const factoriesChanged = nextFactories.length !== (existing.factories?.length ?? 0);
+    if (loginChanged || factoriesChanged) {
+      const updated = hosts.map(host => host.target === target ? { ...host, ...(login ? { login } : {}), ...(nextFactories.length ? { factories: nextFactories } : {}) } : host);
       await writeHosts(file, updated);
       return { added: false, target, hosts: updated };
     }
@@ -587,7 +597,15 @@ async function recordHost(target: string, file: string, run: ChildRun, knownHost
   if (hosts.length) {
     const [keys, ...others] = await Promise.all([target, ...hosts.map(host => host.target)].map(name => hostKeys(name, run)));
     const matched = hosts.find((_, index) => [...others[index]!].some(key => keys!.has(key)));
-    if (matched) return { added: false, target, matched: matched.target, hosts };
+    if (matched) {
+      const nextFactories = mergeFactories(matched.factories, factory);
+      if (nextFactories.length !== (matched.factories?.length ?? 0)) {
+        const updated = hosts.map(host => host.target === matched.target ? { ...host, factories: nextFactories } : host);
+        await writeHosts(file, updated);
+        return { added: false, target, matched: matched.target, hosts: updated };
+      }
+      return { added: false, target, matched: matched.target, hosts };
+    }
   }
   const refuse = (reason: string) => { throw new Error(`${target} was not added: ${reason}`); };
   const shell = await opensPlainShell(target, run, knownHosts);
@@ -597,7 +615,8 @@ async function recordHost(target: string, file: string, run: ChildRun, knownHost
   if (!probe.ok) refuse(probe.reason);
   if (probe.ok && probe.uid === 0) refuse(`it logs in as root; run ${hostAddCommand(target, login)}, which creates the unprivileged ${hostUser} user`);
   if (probe.ok && probe.groups.includes('docker')) refuse(`${target.split('@')[0]} is in the docker group, which is root on that host; run ${hostAddCommand(target, login)} for ${hostUser} with rootless Docker`);
-  const next = [...hosts, { target, addedAt: new Date().toISOString(), ...(login ? { login } : {}) }];
+  const factories = mergeFactories(factory);
+  const next = [...hosts, { target, addedAt: new Date().toISOString(), ...(login ? { login } : {}), ...(factories.length ? { factories } : {}) }];
   await writeHosts(file, next);
   const removed = await readRemovedHosts(file);
   if (removed.delete(target)) await writeRemovedHosts(file, removed);
@@ -638,20 +657,24 @@ export async function shareHostKeySigned(target: string, publicKey: string, opti
   return trimmed.split(/\s+/)[2] ?? 'that key';
 }
 
-function mergeClusterHosts(local: readonly HostRecord[], remote: readonly HostRecord[]): HostRecord[] {
+function mergeClusterHosts(local: readonly HostRecord[], remote: readonly HostRecord[], factory?: string): HostRecord[] {
   const merged = local.map(entry => ({ ...entry }));
   for (const entry of remote) {
     if (typeof entry?.target !== 'string' || !hostTargetPattern.test(entry.target)) continue;
-    const existing = merged.find(item => item.target === entry.target);
+    const remoteFactories = mergeFactories(entry.factories, entry.factory, factory);
+    const existing = merged.find(item => item.target === entry.target || machineName(item.target) === machineName(entry.target));
     if (existing) {
       if (existing.sessions === undefined && entry.sessions !== undefined) existing.sessions = entry.sessions;
       if (!existing.login && entry.login) existing.login = entry.login;
+      const factories = mergeFactories(existing.factories, existing.factory, remoteFactories);
+      if (factories.length) existing.factories = factories;
     } else {
       merged.push({
         target: entry.target,
         addedAt: typeof entry.addedAt === 'string' && entry.addedAt ? entry.addedAt : new Date().toISOString(),
         ...(typeof entry.sessions === 'number' ? { sessions: entry.sessions } : {}),
         ...(typeof entry.login === 'string' && entry.login ? { login: entry.login } : {}),
+        ...(remoteFactories.length ? { factories: remoteFactories } : {}),
       });
     }
   }
@@ -735,7 +758,7 @@ export async function syncClusterHosts(options: {
     if (Array.isArray(payload.results)) joined = payload.results;
   }
 
-  const merged = mergeClusterHosts(local, effectiveRemote);
+  const merged = mergeClusterHosts(local, effectiveRemote, options.factory);
   if (JSON.stringify(merged) !== JSON.stringify(local)) await writeHosts(file, merged);
   if (options.force && effectiveRemote.some(entry => removed.has(entry.target))) {
     for (const entry of effectiveRemote) removed.delete(entry.target);
@@ -783,9 +806,27 @@ const lacksHelperVerbs = (probe: Awaited<ReturnType<typeof probeHost>>) =>
  * GY-3780: with `update` (the loop), a host whose shim speaks update-shim takes this release's and is read again, GY-3952: only when
  * it lacks a verb this release speaks, so installs at different releases sharing a coordinator address leave each other's helper alone; GY-3896: one whose update fails keeps its readiness and carries the reason.
  */
-export async function readHostReadings(previous: HostReading[], options: { file?: string; knownHosts?: string; run?: ChildRun; local?: string; update?: boolean } = {}): Promise<HostReading[]> {
+export async function readHostReadings(previous: HostReading[], options: { file?: string; knownHosts?: string; run?: ChildRun; local?: string; update?: boolean; factory?: string } = {}): Promise<HostReading[]> {
   const knownHosts = options.knownHosts ?? (options.file ? join(dirname(options.file), 'known_hosts') : hostKnownHostsFile());
-  const records: (HostRecord | null)[] = [null, ...(await readHosts(options.file).catch(() => []))];
+  let listed = await readHosts(options.file).catch(() => []);
+  // GY-4245: record this factory on the shared build-machine list when it reads the listed machines.
+  const factory = options.factory?.trim();
+  if (factory && listed.length) {
+    let changed = false;
+    const updated = listed.map(host => {
+      const merged = mergeFactories(host.factories, factory);
+      if (merged.length !== (host.factories?.length ?? 0)) {
+        changed = true;
+        return { ...host, factories: merged };
+      }
+      return host;
+    });
+    if (changed) {
+      listed = updated;
+      await writeHosts(options.file ?? hostsFile(), updated).catch(() => {});
+    }
+  }
+  const records: (HostRecord | null)[] = [null, ...listed];
   return Promise.all(records.map(async record => {
     const target = record?.target ?? null;
     const host = target ?? options.local ?? hostname();
@@ -812,9 +853,10 @@ export async function readHostReadings(previous: HostReading[], options: { file?
     const [cooldown, bench] = await Promise.all([target ? sessionCooldown(target, options.file) : null, hostBench(target ?? localBenchKey, options.file)]);
     const failure = { ...(updateError ? { updateError, updateFailedAt } : {}), ...(cooldown ? { sessionCooldown: cooldown } : {}), ...(bench ? { bench } : {}) };
     const at = new Date().toISOString();
+    const factories = record?.factories?.length ? { factories: record.factories } : {};
     if (!probe.ok) {
       if (target && !login) login = await resolveLoginTarget(target, { run: options.run });
-      return { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), at, away: true, since: was?.away ? was.since ?? was.at ?? at : at, ...('update' in probe ? { update: true } : {}), ...failure, reason: probe.reason, cores: null, celsius: null, steal: null, runs: null, busy: null, stat: null };
+      return { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), ...factories, at, away: true, since: was?.away ? was.since ?? was.at ?? at : at, ...('update' in probe ? { update: true } : {}), ...failure, reason: probe.reason, cores: null, celsius: null, steal: null, runs: null, busy: null, stat: null };
     }
     const before = was?.stat ?? null;
     const older = Boolean(target && (probe.shim !== hostShimDigest || (probe.verbs !== null && trialVerbs.some(verb => !probe.verbs!.includes(verb)))));
@@ -824,7 +866,7 @@ export async function readHostReadings(previous: HostReading[], options: { file?
     if (target && (older || perInstallPool || migrated) && !login) login = await resolveLoginTarget(target, { run: options.run });
     // GY-4062: a host opened to sessions whose helper lacks run-session takes none, and status says why; it keeps taking test shards.
     const takesNone = record?.sessions && target ? sessionHelperReason(target, probe, login) : null;
-    const reading = { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), at, away: false, ...(older ? { older: true } : {}), ...(perInstallPool ? { perInstallPool: true } : {}), ...(e2eLocal ? { e2eLocal: true } : {}), ...failure, ...(migrated ? { migrated: true } : {}), ...(takesNone ? { takesNone } : {}), cores: probe.cores, celsius: probe.celsius, steal: stealPercent(before, probe.stat), runs: probe.runs, busy: probe.load, ...(probe.turboOff === null ? {} : { turboOff: probe.turboOff }), stat: probe.stat, ...(probe.share ? { share: probe.share } : {}) };
+    const reading = { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), ...factories, at, away: false, ...(older ? { older: true } : {}), ...(perInstallPool ? { perInstallPool: true } : {}), ...(e2eLocal ? { e2eLocal: true } : {}), ...failure, ...(migrated ? { migrated: true } : {}), ...(takesNone ? { takesNone } : {}), cores: probe.cores, celsius: probe.celsius, steal: stealPercent(before, probe.stat), runs: probe.runs, busy: probe.load, ...(probe.turboOff === null ? {} : { turboOff: probe.turboOff }), stat: probe.stat, ...(probe.share ? { share: probe.share } : {}) };
     return bench && target ? { ...reading, away: true, since: was?.away ? was.since ?? was.at ?? at : at, reason: bench.reason } : reading;
   }));
 }
