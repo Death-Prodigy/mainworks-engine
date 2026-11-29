@@ -424,6 +424,16 @@ test('GY-4176: batch gate keeps reserved local slot and host slot accounting inc
   }, undefined, true);
   assert.deepEqual(slotHolders(slots), [], 'gate slot released');
 
+  // Nested withTrialHeavyJob (GY-4170's withTrialSlot -> trial) keeps the outer build machine host without taking a second slot.
+  await withTrialHeavyJob(testMergeLabel('GY-NESTED'), async outerHost => {
+    assert.ok(outerHost, 'outer slot claims a build host');
+    await withTrialHeavyJob(testMergeLabel('GY-NESTED'), async innerHost => {
+      assert.equal(innerHost, outerHost, 'nested withTrialHeavyJob preserves the acquired build host');
+      assert.equal(slotHolders(slots).length, 1, 'nested withTrialHeavyJob holds only the outer slot');
+    });
+  });
+  assert.deepEqual(slotHolders(slots), [], 'nested trial slot released');
+
   // Shards placed on a 6-core host reduce its free trial slots so whole trials cannot exceed the host's limit.
   const shardHeld = await takeHostSlot(slots, 'gy-compute@host-a', 'test merge GY-9 shard 1');
   assert.ok(shardHeld, 'took shard slot on host-a');

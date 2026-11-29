@@ -1,4 +1,5 @@
 // Concern: host verification slots — the per-host bound on concurrent full suites and type checks, and the PATH wrapper sessions run them through.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { closeSync, fstatSync, openSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { ChildProcessError, inheritedVariables, runChild } from '../child-runner.js';
 import { dataDirectory } from '../install/worktree-root.js';
@@ -657,6 +658,8 @@ export async function withHeavyJob<T>(label: string, job: () => Promise<T>, opti
 export const acquireTrialSlot = (options: AcquireOptions): Promise<HeldSlot> =>
   acquireVerificationSlot({ ...options, preferHost: true });
 
+const heldTrialHost = new AsyncLocalStorage<string | undefined>();
+
 /**
  * GY-4176: run one merge trial inside the cluster heavy-job budget: take a free slot on a ready, cool
  * build machine first (passing its target into `job`), falling back to this machine's slot only when no
@@ -664,13 +667,13 @@ export const acquireTrialSlot = (options: AcquireOptions): Promise<HeldSlot> =>
  */
 export async function withTrialHeavyJob<T>(label: string, job: (host?: string) => Promise<T>, options: Parameters<typeof withHeavyJob>[2] = {}): Promise<T> {
   const directory = setting(slotsDirectoryVariable);
-  if (!directory || setting(heldVariable) || inheritedVariables.getStore()?.[heldVariable] || options.strictOnly && !readStrictCap(directory)) return job(undefined);
+  if (!directory || setting(heldVariable) || inheritedVariables.getStore()?.[heldVariable] || options.strictOnly && !readStrictCap(directory)) return job(heldTrialHost.getStore());
   let held: HeldSlot;
   try { held = await acquireTrialSlot({ directory, label, project: setting(projectVariable), onWait: options.onWait ?? (line => process.stderr.write(`${line}\n`)), signal: options.signal, drainable: !options.reserved, reserved: options.reserved }); }
   catch (error) { if (options.signal?.aborted) throw error; reportUnusable(label, directory, error); return job(undefined); }
   const ended = AbortSignal.any([options.signal, options.until].filter((signal): signal is AbortSignal => !!signal));
   if (ended.aborted) held.release(); else ended.addEventListener('abort', held.release, { once: true });
-  try { return await inheritedVariables.run({ [heldVariable]: '1' }, () => job(held.host)); } finally { ended.removeEventListener('abort', held.release); held.release(); }
+  try { return await inheritedVariables.run({ [heldVariable]: '1' }, () => heldTrialHost.run(held.host, () => job(held.host))); } finally { ended.removeEventListener('abort', held.release); held.release(); }
 }
 
 /**
