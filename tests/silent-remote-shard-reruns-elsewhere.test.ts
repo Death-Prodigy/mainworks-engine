@@ -106,12 +106,12 @@ for (const file of listed) {
   assert.match(loopLines[0]!, /\d+(?:\.\d+)?\s*(?:s|min)/i, loopLines[0]);
 
   // host-a is benched for a cooldown with the reason, and readShardHosts reports it away.
-  const hostsMod = await import('../src/hosts.js') as { shardCooldown?: (target: string, file?: string) => Promise<{ reason: string; until: string } | null> };
-  assert.equal(typeof hostsMod.shardCooldown, 'function', 'hosts.ts must export shardCooldown');
-  const benched = await hostsMod.shardCooldown!('gy-compute@host-a', hostsFile);
+  const hostsMod = await import('../src/hosts.js') as { hostBench?: (target: string, file?: string) => Promise<{ reason: string; until: string } | null> };
+  assert.equal(typeof hostsMod.hostBench, 'function', 'hosts.ts must export hostBench');
+  const benched = await hostsMod.hostBench!('gy-compute@host-a', hostsFile);
   assert.ok(benched, 'host-a should be benched after dropping a silent shard');
   assert.match(benched.reason, /silent|no CPU|output/i, benched.reason);
-  assert.equal(await hostsMod.shardCooldown!('gy-compute@host-b', hostsFile), null, 'healthy host-b should not be benched');
+  assert.equal(await hostsMod.hostBench!('gy-compute@host-b', hostsFile), null, 'healthy host-b should not be benched');
   const readingsAfter = await (readShardHosts as (t: readonly string[], r: ChildRun, c: number, tr?: undefined, f?: string) => Promise<Awaited<ReturnType<typeof readShardHosts>>>)(['gy-compute@host-a', 'gy-compute@host-b'], run, 2, undefined, hostsFile);
   assert.equal(readingsAfter[1]?.away, true, 'benched host-a should read away during cooldown');
   assert.match(readingsAfter[1]?.reason ?? '', /silent/i, readingsAfter[1]?.reason);

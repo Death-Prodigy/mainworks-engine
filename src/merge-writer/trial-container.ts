@@ -11,7 +11,7 @@ import { addressPoolsSpent, composeBounds, composeProjectName, composeServiceCon
 import { execFileSync } from 'node:child_process';
 import { mkdtemp } from 'node:fs/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { trialAdmission, type TrialLoad } from './trial-load.js';
+import { trialAdmission, trialFaultLine, type TrialLoad } from './trial-load.js';
 import { appArmorEnabled, trialAppArmorProfile } from './trial-apparmor.js';
 import { setting } from '../setting.js';
 import { allowedCpus } from '../reserved-cpus.js';
@@ -33,7 +33,7 @@ export const harnessModules = dirname(dirname(fileURLToPath(import.meta.resolve(
 // Resolve the invocation's cwd and environment at spawn time, including the E2E
 // session host's stdin. Docker never receives candidate-controlled launch flags.
 export const trialLauncher = String.raw`
-import fcntl, glob, json, math, os, select, signal, subprocess, sys, time, uuid
+import fcntl, glob, json, math, os, re, select, signal, subprocess, sys, time, uuid
 spec = json.loads(sys.argv[1])
 container_name = 'mainworks-trial-' + uuid.uuid4().hex
 if os.getuid() == 0:
@@ -76,9 +76,18 @@ if guardian == 0:
     def owner_gone():
         return bool(select.select([reader], [], [], 0)[0])
     try:
-        created = subprocess.call(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-        if created != 0:
-            sys.exit(created)
+        created = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if created.returncode != 0:
+            if created.stderr:
+                sys.stderr.write(created.stderr)
+                sys.stderr.flush()
+            lower = (created.stderr or '').lower()
+            if 'unable to find image' in lower or 'no such image:' in lower or 'pull access denied for' in lower or 'failed to read manifest' in lower:
+                found = re.search(r"Unable to find image ['\"]?([^\s'\"]+)['\"]? locally|No such image:\s*([^\s'\"]+)", created.stderr, re.I)
+                missing_image = (found.group(1) or found.group(2)) if found else spec['image']
+                suffix = ' (pull access denied)' if 'pull access denied' in lower else ''
+                print('${trialFaultLine}missing image ' + missing_image + suffix, file=sys.stderr, flush=True)
+            sys.exit(created.returncode)
         status = 137
         if not owner_gone():
             client = subprocess.Popen(docker + ['start', '--attach', '--interactive', container_name])
