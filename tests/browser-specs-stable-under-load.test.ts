@@ -1,18 +1,48 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { runTests } from './helpers/run-tests.js';
+import { ensureDashboardBuilt, runTests } from './helpers/run-tests.js';
 
-/** Starts one CPU busy loop per logical core; call the returned function in `finally` to stop them all. */
-function startBusyLoops(count = availableParallelism()) {
+/** Parses a Linux CPU list like "0-3,8,10-11" into individual CPU indices. */
+function parseCpuList(list: string): number[] {
+  const cpus: number[] = [];
+  for (const part of list.trim().split(',')) {
+    if (!part) continue;
+    const [start, end] = part.split('-').map(Number);
+    if (!Number.isInteger(start)) continue;
+    for (let cpu = start; cpu <= (Number.isInteger(end) ? end : start); cpu++) cpus.push(cpu);
+  }
+  return cpus;
+}
+
+/** Reads the process's current allowed CPU list on Linux, or null elsewhere. */
+function currentCpuList(): string | null {
+  try {
+    return readFileSync('/proc/self/status', 'utf8').match(/^Cpus_allowed_list:\s*(.+)$/m)?.[1]?.trim() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Pins this process (and the threads/children it spawns) to `cpuList`; call the returned function in `finally` to restore. */
+function pinToCpus(cpuList: string | null, originalList: string | null): () => void {
+  if (!cpuList || !originalList) return () => {};
+  const result = spawnSync('taskset', ['-cp', cpuList, String(process.pid)], { stdio: 'ignore' });
+  if (result.status !== 0) return () => {};
+  return () => { spawnSync('taskset', ['-cp', originalList, String(process.pid)], { stdio: 'ignore' }); };
+}
+
+/** Starts `count` CPU busy loops; call the returned function in `finally` to stop them all. */
+function startBusyLoops(count: number) {
   const workers = Array.from({ length: count }, () => new Worker('while (true) {}', { eval: true }));
   return () => Promise.allSettled(workers.map(worker => worker.terminate()));
 }
 
-test('integration:browser-specs-stable-under-load — dashboard.spec.ts and work-list.spec.ts wait on settled state and pass under one busy loop per core', async () => {
+test('integration:browser-specs-stable-under-load — dashboard.spec.ts and work-list.spec.ts wait on settled state and pass under bounded CPU load', async () => {
   const dashboardSpec = readFileSync(join(process.cwd(), 'browser-tests/dashboard.spec.ts'), 'utf8');
   const workListSpec = readFileSync(join(process.cwd(), 'browser-tests/work-list.spec.ts'), 'utf8');
 
@@ -36,11 +66,26 @@ test('integration:browser-specs-stable-under-load — dashboard.spec.ts and work
     'work-list.spec.ts fixes or offsets the clock before pauseAt so a running clock cannot tick past the pauseAt target under load',
   );
 
-  // Run both specs under one busy loop per core with Playwright's default trial parallelism.
-  const environment = { ...process.env };
-  delete environment.PLAYWRIGHT_WORKERS;
-  const stopLoops = startBusyLoops();
+  // Reuse the built dashboard bundle so vite build does not run under CPU load.
+  await ensureDashboardBuilt(process.cwd());
+
+  // Bound the load and Playwright workers to at most 4 cores (and at most half the machine's cores)
+  // so sibling trial shards are not starved while this test's own workers still run under 100% load.
+  const originalCpuList = currentCpuList();
+  const allowedCpus = originalCpuList ? parseCpuList(originalCpuList) : [];
+  const totalCpus = allowedCpus.length || availableParallelism();
+  const workerCount = Math.min(4, Math.max(1, Math.floor(totalCpus / 2)));
+  const pinnedCpuList = allowedCpus.length ? allowedCpus.slice(0, workerCount).join(',') : null;
+
+  const environment = {
+    ...process.env,
+    PLAYWRIGHT_WORKERS: String(workerCount),
+    GRAPHYARD_BROWSER_DIST: join(process.cwd(), 'dist'),
+  };
+  const restoreAffinity = pinToCpus(pinnedCpuList, originalCpuList);
+  let stopLoops: (() => Promise<unknown>) | undefined;
   try {
+    stopLoops = startBusyLoops(workerCount);
     const result = await runTests({
       browser: true,
       args: ['browser-tests/work-list.spec.ts', 'browser-tests/dashboard.spec.ts'],
@@ -52,6 +97,7 @@ test('integration:browser-specs-stable-under-load — dashboard.spec.ts and work
     assert.ok(passed >= 40, `expected at least 40 passed tests across both specs, got ${passed}:\n${result.stdout}`);
     assert.doesNotMatch(result.stdout, /\b\d+ failed\b/, 'no browser test failed under load');
   } finally {
-    await stopLoops();
+    await stopLoops?.();
+    restoreAffinity();
   }
 });

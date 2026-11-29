@@ -124,3 +124,11 @@ test('unit:verification-maps-in-prompts — worker and reviewer requests inline 
   assert.equal(reviewed.replace(reviewerDigest, ''), plain);
   assert.equal(reviewPrompt(repository, binding, undefined, undefined, undefined, undefined, undefined, null, null, { maps: parsed, paths: ['web/main.tsx'] }), plain);
 });
+
+test('unit:verification-maps-pinned — verification/master.md keeps the build-machine review test entry within the 250-word map limit', async () => {
+  const { parseVerificationMap } = await maps();
+  const text = readFileSync(join(root, 'verification/master.md'), 'utf8');
+  assert.ok(parseVerificationMap('verification/master.md', text), 'verification/master.md parses with all four sections');
+  assert.ok(text.includes('tests/reviews-run-on-a-build-machine.test.ts'), 'verification/master.md keeps the build-machine review test entry');
+  assert.ok(docsWords(text) <= verificationMapWordLimit, `verification/master.md has ${docsWords(text)} words; the limit is ${verificationMapWordLimit}`);
+});
