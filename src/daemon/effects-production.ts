@@ -2,7 +2,6 @@ import { sessionInventory } from '../session-inventory.js';
 import { readHostReadings, type HostReading } from '../hosts.js';
 // Concern: the production wiring of the cycle's effects — every read, launch and write the loop runs, bound to one coordinator process.
 import { createHash, randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { accessSync, constants, existsSync, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
@@ -10,7 +9,7 @@ import { workerVerificationPump, moveBranchToHead } from './worker-verification.
 import { basename, delimiter, dirname, join } from 'node:path';
 import { stripSystemdUnit } from '../model/contained-step.js';
 import { restoreReproSecrets } from '../cli/repro.js';
-import { type ChildRun, childRunner } from '../child-runner.js';
+import { ChildProcessError, type ChildRun, childRunner } from '../child-runner.js';
 import type { Work } from '../model.js';
 import { RefusedResponse } from '../model/refusal.js';
 import { sweepManagedCheckouts } from '../producer.js';
@@ -414,26 +413,16 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
           const argv = stripSystemdUnit(restored.argv);
           if (!argv.length) throw new Error('Recorded contained step has an empty argv');
           const effectiveCwd = existsSync(failure.cwd) ? failure.cwd : root;
-          return new Promise<string>((resolve, reject) => {
-            const child = spawn(argv[0]!, argv.slice(1), { cwd: effectiveCwd, env: restored.env, stdio: ['ignore', 'pipe', 'pipe'] });
-            let out = '';
-            const append = (chunk: Buffer) => {
-              out += chunk.toString('utf8');
-              if (out.length > 16_000) out = out.slice(-16_000);
-            };
-            child.stdout?.on('data', append);
-            child.stderr?.on('data', append);
-            const timer = setTimeout(() => { child.kill('SIGTERM'); }, 300_000);
-            child.on('error', error => {
-              clearTimeout(timer);
-              reject(new Error(`${error.message}${out ? `\n${out}` : ''}`));
-            });
-            child.on('close', (code, signal) => {
-              clearTimeout(timer);
-              if (code === 0) resolve(out);
-              else reject(new Error(`${signal ? `signal ${signal}` : `exit ${code}`}${out ? `\n${out}` : ''}`));
-            });
-          });
+          try {
+            return String(await run(argv[0]!, argv.slice(1), { cwd: effectiveCwd, env: restored.env, timeoutMs: 300_000 }));
+          } catch (error) {
+            if (error instanceof ChildProcessError) {
+              const combined = [error.stdout, error.stderr].filter(Boolean).join('\n').slice(-16_000);
+              const reason = error.timedOut ? 'timed out' : error.signal ? `signal ${error.signal}` : error.status !== null ? `exit ${error.status}` : error.message;
+              throw new Error(`${reason}${combined ? `\n${combined}` : ''}`);
+            }
+            throw error;
+          }
         },
         clearContainedFailure: (workId, step) => mutate(`work/${encodeURIComponent(workId)}/contained-failure/clear`, { step }, randomUUID()),
       },
