@@ -195,6 +195,6 @@ test(`${proof} — master status names, beside the host the loop read, why it ta
   await writeDaemonState(master, state);
   await withEnv({ MAINWORKS_CONFIG_HOME: config }, async () => {
     const status = await masterStatusReport(root, master, async () => ({ work: [], now: new Date().toISOString() }), async () => '');
-    assert.deepEqual(status.builderSessions, { coordinator: 0, hosts: [{ host: older, running: 0, room: 3, takesNone: reason }, { host: silent, running: 0, room: 3 }] });
+    assert.deepEqual(status.builderSessions, { coordinator: 0, hosts: [{ host: older, running: 0, room: 3, takesNone: `${older}'s helper is older than this release and takes no sessions` }, { host: silent, running: 0, room: 3 }] });
   });
 });

@@ -288,10 +288,10 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
         } catch (error) {
           console.error(`cluster host sync failed: ${error instanceof Error ? error.message : String(error)}`);
         }
-        const readings = await readHostReadings(previous, { run, update: true });
+        const readings = await readHostReadings(previous, { run, update: true, factory: current().repository });
         hostsLatest = readings;
         // GY-3528: every install on this machine budgets heavy jobs from these readings.
-        writeMachines(heavyJobsDirectory(), readings.map(reading => ({ name: reading.host, local: reading.local, away: reading.away, cores: reading.cores, busy: reading.busy ?? null, celsius: reading.celsius, ...(reading.share ? { share: reading.share } : {}) })));
+        writeMachines(heavyJobsDirectory(), readings.map(reading => ({ name: reading.host, local: reading.local, away: reading.away, cores: reading.cores, busy: reading.busy ?? null, celsius: reading.celsius, ...(reading.share ? { share: reading.share } : {}), ...(reading.factories?.length ? { factories: reading.factories } : {}) })));
       })().catch(() => {}).finally(() => { hostsReading = null; });
       return hostsLatest ?? previous;
     },

@@ -137,6 +137,31 @@ export async function hostSuiteBreadth(environment: NodeJS.ProcessEnv = process.
   return Math.min(cap, suiteBreadth({ budgetBytes, otherFiles, cpus }));
 }
 
+/**
+ * Cap Playwright workers to a container's cgroup memory and CPU limits so parallel Chromium tabs
+ * do not OOM inside a remote trial shard (where Playwright's default `os.cpus().length / 2` reads
+ * the host's CPU count, ignoring `--memory` and `--cpus`). Returns null outside a limited cgroup.
+ */
+export function cgroupBrowserWorkers(read: (path: string) => string = path => readFileSync(path, 'utf8')): number | null {
+  let cap: number | null = null;
+  try {
+    const bytes = Number(read('/sys/fs/cgroup/memory.max').trim());
+    if (Number.isFinite(bytes) && bytes > 0) {
+      const byMemory = Math.max(1, Math.floor((bytes - 512 * 2 ** 20) / 2 ** 30));
+      cap = cap === null ? byMemory : Math.min(cap, byMemory);
+    }
+  } catch { /* no cgroup v2 memory limit */ }
+  try {
+    const [quotaRaw, periodRaw] = read('/sys/fs/cgroup/cpu.max').trim().split(/\s+/);
+    const quota = Number(quotaRaw), period = Number(periodRaw);
+    if (Number.isFinite(quota) && Number.isFinite(period) && quota > 0 && period > 0) {
+      const byCpu = Math.max(1, Math.floor(quota / period));
+      cap = cap === null ? byCpu : Math.min(cap, byCpu);
+    }
+  } catch { /* no cgroup v2 cpu limit */ }
+  return cap;
+}
+
 export interface RunOptions {
   cwd?: string;
   /** Test files or extra `node --test` arguments; the default is every tests/*.test.ts under `cwd`. */
@@ -327,8 +352,11 @@ export async function runTests(options: RunOptions = {}): Promise<RunResult> {
       ...(options.browser ? { GRAPHYARD_BROWSER_DIST: options.environment?.GRAPHYARD_BROWSER_DIST ?? join(scratch, 'browser-dist') } : {}),
       ...(options.environment?.GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER ? { GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER: options.environment.GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER } : {}) };
     const environment = isolatedTestEnvironment(options.environment ?? process.env, set);
+    const browserWorkers = (options.browser || !selection) && !environment.PLAYWRIGHT_WORKERS && !args.some(arg => arg === '-j' || arg === '--workers' || arg.startsWith('--workers=') || arg.startsWith('-j'))
+      ? cgroupBrowserWorkers()
+      : null;
     const [command, commandArgs] = options.browser || !selection
-      ? [process.execPath, [fileURLToPath(import.meta.resolve('@playwright/test/cli')), 'test', ...args]]
+      ? [process.execPath, [fileURLToPath(import.meta.resolve('@playwright/test/cli')), 'test', ...(browserWorkers ? [`--workers=${browserWorkers}`] : []), ...args]]
       : [process.execPath, ['--import', import.meta.resolve('tsx'), ...(selection.bounded ? [fileURLToPath(new URL('./bounded-tests.mjs', import.meta.url))] : selection.ordered ? [fileURLToPath(new URL('./ordered-tests.mjs', import.meta.url))] : ['--test']),
         // The breadth the host's memory affords (GY-1821). A caller's own flag stands; a shard's
         // order is ordered-tests.mjs's own concurrency, which stays node's default as CI has it.
