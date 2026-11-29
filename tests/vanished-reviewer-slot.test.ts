@@ -51,52 +51,48 @@ async function launchedOnce() {
 
 test('unit:vanished-reviewer-slot — a reviewer whose session vanished and whose record settled no longer holds the profile\'s slot, and the loop launches a replacement review', async () => {
   const { host, config, registry, effects, item, pane, name } = await launchedOnce();
-  try {
-    // The session leaves Herdr without posting a verdict.
-    host.agents.splice(0, host.agents.length);
-    // The review ledger marks it idle, then fails it once its idle grace has passed.
-    await reconcileReviews(host.root, config, { run: host.run, work: [item], agents: [], observe: () => null, now: () => new Date() });
-    await reconcileReviews(host.root, config, { run: host.run, work: [item], agents: [], observe: () => null, now: () => new Date(Date.now() + reviewIdleGraceMs + 1_000) });
-    const settled = (await readReviewLedger(host.root)).reviews.find(record => record.key === 'GY-501')!;
-    assert.equal(settled.state, 'failed', 'the vanished session is settled on the ledger');
+  // The session leaves Herdr without posting a verdict.
+  host.agents.splice(0, host.agents.length);
+  // The review ledger marks it idle, then fails it once its idle grace has passed.
+  await reconcileReviews(host.root, config, { run: host.run, work: [item], agents: [], observe: () => null, now: () => new Date() });
+  await reconcileReviews(host.root, config, { run: host.run, work: [item], agents: [], observe: () => null, now: () => new Date(Date.now() + reviewIdleGraceMs + 1_000) });
+  const settled = (await readReviewLedger(host.root)).reviews.find(record => record.key === 'GY-501')!;
+  assert.equal(settled.state, 'failed', 'the vanished session is settled on the ledger');
 
-    // The item still records the handle as running: its request is unanswered, so no fact ends it.
-    assert.equal(item.sessions![0].state, 'running');
-    // Past the attempt's retry wait, so only a slot could still hold the replacement back.
-    const later = () => Date.now() + reviewIdleGraceMs + 15 * 60_000;
-    // The vanished session's registry slot is still live: the first tick records its pane missing and
-    // the request waits for the slot; the next tick ends that registry session and the replacement launches.
-    const cursor = emptyDispatchCursor(config);
-    const missed = await runDispatchTick(config, cursor, effects(() => [item], () => config, later), later);
-    assert.deepEqual(missed.registryClosed, [], 'one missing listing ends nothing');
-    assert.match(missed.waiting.find(entry => entry.kind === 'review')?.reason ?? '', /waits for a reviewer slot.*concurrency limit/);
-    const tick = await runDispatchTick(config, cursor, effects(() => [item], () => config, later), later);
-    assert.deepEqual(tick.registryClosed?.map(entry => [entry.work, entry.role, entry.pane]), [['GY-501', 'reviewer', pane]], 'the vanished session\'s registry slot is ended');
-    assert.deepEqual(tick.waiting.filter(entry => entry.kind === 'review'), [], 'the request does not wait on the vanished session\'s slot');
-    assert.deepEqual(tick.launched.map(entry => [entry.work, entry.profile]), [['GY-501', 'claude-reviewer']], 'a replacement review launches');
-    assert.deepEqual(starts(host.calls), [name, `${name}-2`], 'on the name the vanished session held, as the request\'s second attempt');
-    assert.notEqual(host.agents[0].pane_id, pane);
-    const ledger = (await readReviewLedger(host.root)).reviews.filter(record => record.key === 'GY-501');
-    assert.deepEqual(ledger.map(record => record.state), ['failed', 'pending'], 'the replacement is the request\'s next attempt');
-    assert.deepEqual(registry.sessions().map(session => [session.work, session.endedAt ? 'ended' : 'live']), [['GY-501', 'ended'], ['GY-501', 'live']]);
-  } finally { await host.cleanup(); }
+  // The item still records the handle as running: its request is unanswered, so no fact ends it.
+  assert.equal(item.sessions![0].state, 'running');
+  // Past the attempt's retry wait, so only a slot could still hold the replacement back.
+  const later = () => Date.now() + reviewIdleGraceMs + 15 * 60_000;
+  // The vanished session's registry slot is still live: the first tick records its pane missing and
+  // the request waits for the slot; the next tick ends that registry session and the replacement launches.
+  const cursor = emptyDispatchCursor(config);
+  const missed = await runDispatchTick(config, cursor, effects(() => [item], () => config, later), later);
+  assert.deepEqual(missed.registryClosed, [], 'one missing listing ends nothing');
+  assert.match(missed.waiting.find(entry => entry.kind === 'review')?.reason ?? '', /waits for a reviewer slot.*concurrency limit/);
+  const tick = await runDispatchTick(config, cursor, effects(() => [item], () => config, later), later);
+  assert.deepEqual(tick.registryClosed?.map(entry => [entry.work, entry.role, entry.pane]), [['GY-501', 'reviewer', pane]], 'the vanished session\'s registry slot is ended');
+  assert.deepEqual(tick.waiting.filter(entry => entry.kind === 'review'), [], 'the request does not wait on the vanished session\'s slot');
+  assert.deepEqual(tick.launched.map(entry => [entry.work, entry.profile]), [['GY-501', 'claude-reviewer']], 'a replacement review launches');
+  assert.deepEqual(starts(host.calls), [name, `${name}-2`], 'on the name the vanished session held, as the request\'s second attempt');
+  assert.notEqual(host.agents[0].pane_id, pane);
+  const ledger = (await readReviewLedger(host.root)).reviews.filter(record => record.key === 'GY-501');
+  assert.deepEqual(ledger.map(record => record.state), ['failed', 'pending'], 'the replacement is the request\'s next attempt');
+  assert.deepEqual(registry.sessions().map(session => [session.work, session.endedAt ? 'ended' : 'live']), [['GY-501', 'ended'], ['GY-501', 'live']]);
 });
 
 test('unit:vanished-reviewer-slot — a live one is kept: a reviewer session Herdr still lists keeps the profile\'s slot, and no second review launches beside it', async () => {
   const { host, config, effects, item, name } = await launchedOnce();
-  try {
-    // Another request for a second item waits for the one slot the live session holds.
-    const other = requested(2);
-    const tick = await runDispatchTick(config, emptyDispatchCursor(config), effects(() => [item, other], () => config), Date.now);
-    assert.deepEqual(tick.launched, [], 'nothing launches beside the live reviewer');
-    assert.deepEqual(starts(host.calls), [name], 'the live session keeps its name');
-    assert.deepEqual(tick.waiting.filter(entry => entry.kind === 'review').map(entry => entry.work), ['GY-502']);
-    assert.equal((await readReviewLedger(host.root)).reviews.find(record => record.key === 'GY-501')!.state, 'pending');
+  // Another request for a second item waits for the one slot the live session holds.
+  const other = requested(2);
+  const tick = await runDispatchTick(config, emptyDispatchCursor(config), effects(() => [item, other], () => config), Date.now);
+  assert.deepEqual(tick.launched, [], 'nothing launches beside the live reviewer');
+  assert.deepEqual(starts(host.calls), [name], 'the live session keeps its name');
+  assert.deepEqual(tick.waiting.filter(entry => entry.kind === 'review').map(entry => entry.work), ['GY-502']);
+  assert.equal((await readReviewLedger(host.root)).reviews.find(record => record.key === 'GY-501')!.state, 'pending');
 
-    // A pending record whose session the runtime has not listed yet (a launch still starting) holds its slot too.
-    host.agents.splice(0, host.agents.length);
-    const unlisted = await runDispatchTick(config, emptyDispatchCursor(config), effects(() => [item, other], () => config), Date.now);
-    assert.deepEqual(unlisted.launched, [], 'a pending record still holds the slot before its idle grace');
-    assert.deepEqual(starts(host.calls), [name]);
-  } finally { await host.cleanup(); }
+  // A pending record whose session the runtime has not listed yet (a launch still starting) holds its slot too.
+  host.agents.splice(0, host.agents.length);
+  const unlisted = await runDispatchTick(config, emptyDispatchCursor(config), effects(() => [item, other], () => config), Date.now);
+  assert.deepEqual(unlisted.launched, [], 'a pending record still holds the slot before its idle grace');
+  assert.deepEqual(starts(host.calls), [name]);
 });

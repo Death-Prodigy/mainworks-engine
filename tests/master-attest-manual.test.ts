@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withDatabase } from './helpers/postgres.js';
 import { Engine } from '../src/engine.js';
@@ -58,7 +58,7 @@ before(async () => {
   engine.operatorAuthorizer = async (_db, _now, actor) => actor;
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
 });
-after(async () => { if (store) await store.close(); if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true }); });
+after(async () => { if (store) await store.close(); });
 
 /** A sensitive head the implementer submitted: claimed, workspace registered, head observed by the control plane. */
 const submitted = () => lifecycle(engine, admin, { type: 'bug', title: 'Attested by the master', criteria: [{ id: 'AC-1', text: 'The onboarding files land where the guide says', proofs: [PROOF, 'e2e:fixture'] }] }, { claim: worker, pull: true, workspace: { host: 'test', path: '/tmp/master-attest-manual', branch: 'graphyard/gy-1-1' }, submit: { head } });

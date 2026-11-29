@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { mainworksTools, type EvidencePayload } from '../src/runner/payloads.js';
@@ -74,7 +74,7 @@ async function fixture() {
   // The restarted loop's producer adoption: the options the run is judged by, and the same apply.
   const adopter = async (owner: { context: Record<string, unknown> }) => ({ options: producerRunOptions('', binding(String(owner.context.subject)), {}, 60_000), apply });
   const adopters = { producer: adopter };
-  return { root, start, applied, adopters, cleanup: async () => { clearRuns(); await rm(root, { recursive: true, force: true }); } };
+  return { root, start, applied, adopters, cleanup: async () => { clearRuns(); } };
 }
 
 test('unit:headless-run-survives-restart a detached run survives a restart of its launcher, is adopted from the registry on disk, and has its result applied exactly once', async () => {
@@ -254,40 +254,38 @@ test('unit:restart-leaves-runs a confined run keeps its scope and its shell outs
   // the coordinator checkout read-only, so a shell inside it could not write the run's output and
   // exit to `.graphyard/runs/`. Only Pi is confined, inside the run's shell.
   const base = await temporaryDirectory('headless-scope');
-  try {
-    const root = join(base, 'coordinator'), cwd = join(root, '.graphyard', 'worktrees', 'GY-1-1'), runs = runsDirectory(root);
-    await mkdir(cwd, { recursive: true });
-    const spawned: { command: string; args: readonly string[] }[] = [];
-    const runner = piRunner({ command: 'pi', containment: 'systemd', spawn: capturingSpawn(spawned), confine: runConfinement({ coordinatorRoot: root, bwrap: 'bwrap' }), pollMs: 20 });
-    const run = runner.start('Prove it', { tool: mainworksTools.evidence, validate: value => value, timeoutMs: 60_000, cwd, runs });
-    run.cancel('the test only inspects the launch');
-    await run.result();
-    assert.equal(spawned.length, 1);
-    const [{ command, args }] = spawned;
-    assert.equal(command, 'systemd-run', 'the transient scope is the outermost command, reachable to the user manager');
-    const separator = args.indexOf('--');
-    assert.deepEqual(args.slice(0, 5), ['--user', '--scope', '--quiet', '--collect', `--unit=graphyard-run-${run.id}.scope`]);
-    assert.match(args.slice(5, separator).join(' '), /^-p CPUWeight=100 -p IOWeight=100 -p MemoryHigh=\d+$/, 'GY-3438: the scope carries the session share');
-    assert.deepEqual(args.slice(separator + 1, separator + 3), ['/bin/sh', '-c'], 'the run\'s shell follows the scope, outside the confinement');
-    const script = args[separator + 3];
-    assert.match(script, /'bwrap' '--unshare-pid' .*'--ro-bind' '[^']*coordinator' .*'--' '\/usr\/bin\/python3' '-I' '-S' '-c' .*'--' "\$0" "\$@"/s, 'the mount and socket confinement wrap Pi alone, the coordinator read-only');
-    assert.ok(script.includes(`'${cwd}'`), 'the run\'s own checkout is re-exposed');
-    assert.match(script, /"\$@" <\/dev\/null >'[^']*\.graphyard\/runs\/[^']*\/stdout\.jsonl'/, 'the shell, outside the confinement, writes the output under the coordinator checkout');
-    // A run without its own scope is its shell, with the same confinement inside it.
-    spawned.length = 0;
-    const plain = piRunner({ command: 'pi', containment: 'setsid', spawn: capturingSpawn(spawned), confine: runConfinement({ coordinatorRoot: root, bwrap: 'bwrap' }), pollMs: 20 })
-      .start('Prove it', { tool: mainworksTools.evidence, validate: value => value, timeoutMs: 60_000, cwd, runs });
-    plain.cancel('the test only inspects the launch');
-    await plain.result();
-    assert.equal(spawned[0].command, '/bin/sh');
-    assert.match(spawned[0].args[1], /'bwrap' .*"\$0" "\$@"/s);
-    // A run that cannot be confined fails instead of starting unconfined.
-    spawned.length = 0;
-    const refused = await piRunner({ command: 'pi', containment: 'setsid', spawn: capturingSpawn(spawned), confine: runConfinement({ coordinatorRoot: root, bwrap: null }), pollMs: 20 })
-      .start('Prove it', { tool: mainworksTools.evidence, validate: value => value, timeoutMs: 60_000, cwd, runs }).result();
-    assert.equal(refused.ok === false && refused.failure.reason, 'spawn');
-    assert.equal(spawned.length, 0, 'nothing was started');
-  } finally { await rm(base, { recursive: true, force: true }); }
+  const root = join(base, 'coordinator'), cwd = join(root, '.graphyard', 'worktrees', 'GY-1-1'), runs = runsDirectory(root);
+  await mkdir(cwd, { recursive: true });
+  const spawned: { command: string; args: readonly string[] }[] = [];
+  const runner = piRunner({ command: 'pi', containment: 'systemd', spawn: capturingSpawn(spawned), confine: runConfinement({ coordinatorRoot: root, bwrap: 'bwrap' }), pollMs: 20 });
+  const run = runner.start('Prove it', { tool: mainworksTools.evidence, validate: value => value, timeoutMs: 60_000, cwd, runs });
+  run.cancel('the test only inspects the launch');
+  await run.result();
+  assert.equal(spawned.length, 1);
+  const [{ command, args }] = spawned;
+  assert.equal(command, 'systemd-run', 'the transient scope is the outermost command, reachable to the user manager');
+  const separator = args.indexOf('--');
+  assert.deepEqual(args.slice(0, 5), ['--user', '--scope', '--quiet', '--collect', `--unit=graphyard-run-${run.id}.scope`]);
+  assert.match(args.slice(5, separator).join(' '), /^-p CPUWeight=100 -p IOWeight=100 -p MemoryHigh=\d+$/, 'GY-3438: the scope carries the session share');
+  assert.deepEqual(args.slice(separator + 1, separator + 3), ['/bin/sh', '-c'], 'the run\'s shell follows the scope, outside the confinement');
+  const script = args[separator + 3];
+  assert.match(script, /'bwrap' '--unshare-pid' .*'--ro-bind' '[^']*coordinator' .*'--' '\/usr\/bin\/python3' '-I' '-S' '-c' .*'--' "\$0" "\$@"/s, 'the mount and socket confinement wrap Pi alone, the coordinator read-only');
+  assert.ok(script.includes(`'${cwd}'`), 'the run\'s own checkout is re-exposed');
+  assert.match(script, /"\$@" <\/dev\/null >'[^']*\.graphyard\/runs\/[^']*\/stdout\.jsonl'/, 'the shell, outside the confinement, writes the output under the coordinator checkout');
+  // A run without its own scope is its shell, with the same confinement inside it.
+  spawned.length = 0;
+  const plain = piRunner({ command: 'pi', containment: 'setsid', spawn: capturingSpawn(spawned), confine: runConfinement({ coordinatorRoot: root, bwrap: 'bwrap' }), pollMs: 20 })
+    .start('Prove it', { tool: mainworksTools.evidence, validate: value => value, timeoutMs: 60_000, cwd, runs });
+  plain.cancel('the test only inspects the launch');
+  await plain.result();
+  assert.equal(spawned[0].command, '/bin/sh');
+  assert.match(spawned[0].args[1], /'bwrap' .*"\$0" "\$@"/s);
+  // A run that cannot be confined fails instead of starting unconfined.
+  spawned.length = 0;
+  const refused = await piRunner({ command: 'pi', containment: 'setsid', spawn: capturingSpawn(spawned), confine: runConfinement({ coordinatorRoot: root, bwrap: null }), pollMs: 20 })
+    .start('Prove it', { tool: mainworksTools.evidence, validate: value => value, timeoutMs: 60_000, cwd, runs }).result();
+  assert.equal(refused.ok === false && refused.failure.reason, 'spawn');
+  assert.equal(spawned.length, 0, 'nothing was started');
 });
 
 test('unit:headless-run-survives-restart a confined run whose directory lies under the coordinator checkout writes its output and exit, and its result is applied', { skip: process.platform !== 'linux' }, async t => {
@@ -393,6 +391,5 @@ test('unit:restart-leaves-runs a scratch run writes under the loop\'s checkout, 
     next.cancel('done'); await next.result();
   } finally {
     for (const child of children) { try { child.kill('SIGKILL'); } catch { /* gone */ } }
-    await rm(root, { recursive: true, force: true });
   }
 });

@@ -1,8 +1,8 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
@@ -296,7 +296,6 @@ test('unit:executor-trial-runs-criterion-tests — the trial\'s selection is the
   assert.deepEqual(countProofCases('ok 1 - unit:x # SKIP later\n', 'unit:x'), { executed: 0, failed: 0, skipped: 1 });
   const phases = runner.calls.map(call => `${call.command} ${call.args.slice(0, 2).join(' ')}`);
   assert.ok(phases.some(phase => phase.startsWith('npm run')) && phases.some(phase => phase.startsWith('git -C')), `build and checkout ran: ${phases.join('; ')}`);
-  await rm(base, { recursive: true, force: true });
 });
 
 test('unit:base-failure-reason-carries-crash-detail — a trial whose base run exits with a crashed test database is attributed to the base with the refusal naming the crashed process line and the first failing case\'s assertion text, so the next operator reads the reason instead of the journal; the detail parses back out of the reason and the file and test lists make room for it (GY-2954)', async () => {
@@ -523,7 +522,6 @@ useTestStore('merge-executor', { repository, credentials }, async ctx => {
   }
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
 });
-after(async () => { if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true }); });
 
 const request = (credential: string, path: string, body?: unknown, key?: string, method = 'POST') => api(url, credential, path, { method, body, key });
 /** An item the worker claimed, registered on its branch and submitted with `complete --head`, as GY-1523 submits it. */

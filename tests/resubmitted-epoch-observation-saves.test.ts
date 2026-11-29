@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withDatabase } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -29,7 +29,6 @@ async function commit(cwd: string, path: string, text: string, message: string) 
 
 test(`${proof} — resubmission records its epoch workspace, observation jobs save on a moved base, and an already-stuck item recovers without an operator`, { timeout: 120_000 }, async t => {
   const base = await realpath(await temporaryDirectory('resubmitted-epoch-observation-saves'));
-  t.after(() => rm(base, { recursive: true, force: true }));
   const { root: checkout } = await gitRepo({ root: join(base, 'checkout'), files: { 'README.md': '# Fixture\n' }, origin: true });
 
   const store = await withDatabase('resubmitted-epoch-observation-saves');

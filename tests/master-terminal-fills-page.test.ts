@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fillsThePage, type FillSample } from '../browser-tests/terminal-fill.js';
 import type { Page } from '@playwright/test';
 import { spawn } from 'node:child_process';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join, resolve } from 'node:path';
 import { terminalStream } from '../src/master/terminal-session.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -66,7 +66,6 @@ that is just leaving asks once more and sizes the pane to its page, instead of w
     assert.deepEqual(widths, [100], 'the pane is drawn at the viewer\'s 100 columns, not watched at its 70-column layout');
   } finally {
     await stream.end(); leaving.kill(); restoreEnv();
-    await rm(site, { recursive: true, force: true });
   }
 });
 
@@ -92,7 +91,6 @@ test('unit:master-terminal-fills-page-pinned — stream.end() waits for the deta
     await stream.end();
     const log = await readFile(join(site, 'herdr.log'), 'utf8');
     assert.match(log, /"detached":true/, 'stream.end() waits for the detached herdr child to finish its shutdown write');
-    await rm(site, { recursive: true, force: true });
   } finally {
     await stream.end();
     restoreEnv();

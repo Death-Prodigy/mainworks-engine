@@ -20,9 +20,8 @@ import { gitRepo } from './helpers/git-repo.js';
 // so a tree without it fails here as a test case.
 const environments = () => import('../src/app-environments.js').catch(() => assert.fail('src/app-environments.ts is missing: no app test environment lifecycle'));
 
-const made: string[] = [];
 const servers: (() => Promise<void>)[] = [];
-after(async () => { for (const stop of servers) await stop(); for (const directory of made) await rm(directory, { recursive: true, force: true }); });
+after(async () => { for (const stop of servers) await stop(); });
 
 const sentinel = 'sentinel-install-secret-3296';
 const git = (repo: string, args: string[], env?: Record<string, string>) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
@@ -50,7 +49,7 @@ const policy = (environment: Record<string, unknown>, extra: Record<string, unkn
 
 /** A repository with the verified base B declaring `staging`, the candidate C on it, an app the case hits, and the install's provider and secrets. */
 async function fixture(options: { maxConcurrent?: number; secretsMode?: number } = {}) {
-  const home = await temporaryDirectory('app-environments'); made.push(home);
+  const home = await temporaryDirectory('app-environments');
   const repo = join(home, 'repo'), provider = join(home, 'provider'), configHome = join(home, 'config');
   await mkdir(join(provider, 'instances'), { recursive: true }); await mkdir(join(configHome, 'fixture-app'), { recursive: true });
   const app = { healthy: true, hits: 0 };

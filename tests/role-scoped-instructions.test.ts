@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -39,23 +39,21 @@ test('unit:master-block-migrated — master init writes the worker block only an
 
   const fresh = await repository(), migrated = await repository(), refused = await repository(), credentialDirectory = await temporaryDirectory('role-instructions-credentials');
   const setup = (root: string) => setupMaster(root, { url, token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory }, coordinatorStatus as typeof fetch);
-  try {
-    await setup(fresh);
-    const written = await readFile(join(fresh, 'AGENTS.md'), 'utf8');
-    assert.equal(written, managedInstructions(''), 'a fresh AGENTS.md carries the worker block only');
-    assert.doesNotMatch(written, /graphyard-master|Mainworks master agent/);
+  await setup(fresh);
+  const written = await readFile(join(fresh, 'AGENTS.md'), 'utf8');
+  assert.equal(written, managedInstructions(''), 'a fresh AGENTS.md carries the worker block only');
+  assert.doesNotMatch(written, /graphyard-master|Mainworks master agent/);
 
-    const existing = `${pre}${managedInstructions('').trimStart()}\n${legacyBlock}${post}`;
-    await writeFile(join(migrated, 'AGENTS.md'), existing);
-    await setup(migrated);
-    assert.equal(await readFile(join(migrated, 'AGENTS.md'), 'utf8'), withoutMasterInstructions(existing), 'only the master block is removed');
-    assert.equal(withoutMasterInstructions(existing), existing.replace(legacyBlock, ''));
+  const existing = `${pre}${managedInstructions('').trimStart()}\n${legacyBlock}${post}`;
+  await writeFile(join(migrated, 'AGENTS.md'), existing);
+  await setup(migrated);
+  assert.equal(await readFile(join(migrated, 'AGENTS.md'), 'utf8'), withoutMasterInstructions(existing), 'only the master block is removed');
+  assert.equal(withoutMasterInstructions(existing), existing.replace(legacyBlock, ''));
 
-    const duplicate = `${pre}${legacyBlock}\n${legacyBlock}\n`;
-    await writeFile(join(refused, 'AGENTS.md'), duplicate);
-    await assert.rejects(setup(refused), /Malformed or duplicate Mainworks lead markers; resolve them before updating AGENTS\.md/);
-    assert.equal(await readFile(join(refused, 'AGENTS.md'), 'utf8'), duplicate, 'a refused file is left as it was');
-  } finally { for (const root of [fresh, migrated, refused, credentialDirectory]) await rm(root, { recursive: true, force: true }); }
+  const duplicate = `${pre}${legacyBlock}\n${legacyBlock}\n`;
+  await writeFile(join(refused, 'AGENTS.md'), duplicate);
+  await assert.rejects(setup(refused), /Malformed or duplicate Mainworks lead markers; resolve them before updating AGENTS\.md/);
+  assert.equal(await readFile(join(refused, 'AGENTS.md'), 'utf8'), duplicate, 'a refused file is left as it was');
 });
 
 test('unit:master-guide-carries-role-instructions — mainworks master guide prints the master instructions before the master operating guide', async () => {

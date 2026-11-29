@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { CliContext } from '../src/cli/context.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -47,22 +47,18 @@ const stale = (fields: Record<string, unknown>) => ({ id: 'id-1', key: 'GY-1', e
 
 test(`${proof} — a submission epoch with no workspace builds from candidate.branch at the candidate head`, async () => {
   const { root, head } = await repository();
-  try {
-    const built = await worktree(root, stale({ candidate: { sha: head, branch }, workspaces: [] }));
-    assert.equal(built.branch, branch);
-    assert.equal(git(built.path, 'rev-parse', 'HEAD'), head);
-  } finally { await rm(root, { recursive: true, force: true }); }
+  const built = await worktree(root, stale({ candidate: { sha: head, branch }, workspaces: [] }));
+  assert.equal(built.branch, branch);
+  assert.equal(git(built.path, 'rev-parse', 'HEAD'), head);
 });
 
 test(`${proof} — with no candidate, the latest workspace's branch serves`, async () => {
   const { root, head } = await repository();
-  try {
-    const built = await worktree(root, stale({ candidate: null, workspaces: [
-      { host: 'test-host', path: join(root, 'gone-0'), epoch: 1, owner: 'worker-a', branch: 'graphyard/gy-1-old' },
-      { host: 'test-host', path: join(root, 'gone-1'), epoch: 3, owner: 'worker-a', branch }] }));
-    assert.equal(built.branch, branch);
-    assert.equal(git(built.path, 'rev-parse', 'HEAD'), head);
-  } finally { await rm(root, { recursive: true, force: true }); }
+  const built = await worktree(root, stale({ candidate: null, workspaces: [
+    { host: 'test-host', path: join(root, 'gone-0'), epoch: 1, owner: 'worker-a', branch: 'graphyard/gy-1-old' },
+    { host: 'test-host', path: join(root, 'gone-1'), epoch: 3, owner: 'worker-a', branch }] }));
+  assert.equal(built.branch, branch);
+  assert.equal(git(built.path, 'rev-parse', 'HEAD'), head);
 });
 
 test(`${proof} — a launch failing twice with the same reason backs off on every runtime with no epoch increase, and master status names the item, the reason and the retry`, async () => {

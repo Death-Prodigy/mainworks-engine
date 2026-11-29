@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readdirSync } from 'node:fs';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -56,14 +56,10 @@ test('unit:e2e-smoke-pinned — startCluster resolves when Postgres readiness sp
     "process.on('SIGINT', () => { clearTimeout(idle); process.exit(0); });",
     '',
   ].join('\n'), { mode: 0o755 });
+  const cluster = await startCluster({ data: dir } as LocalPaths, 54321, { package: 'fake-postgres', initdb: fakePostgres, postgres: fakePostgres });
   try {
-    const cluster = await startCluster({ data: dir } as LocalPaths, 54321, { package: 'fake-postgres', initdb: fakePostgres, postgres: fakePostgres });
-    try {
-      assert.equal(cluster.port, 54321);
-    } finally {
-      await cluster.stop();
-    }
+    assert.equal(cluster.port, 54321);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await cluster.stop();
   }
 });

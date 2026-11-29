@@ -1,6 +1,6 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { registryCommand } from '../src/cli/master-registry.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
@@ -28,7 +28,6 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 const HOST = 'agent-host-1';
 const glmId = 'zai-coding-plan/glm-5.3';
 const scratch = await temporaryDirectory('opencode-model-preservation');
-after(() => rm(scratch, { recursive: true, force: true }));
 
 // One OpenCode login on this host, as discovery finds it: an isolated environment with its login file.
 const directory = join(scratch, '.coding_agents');
