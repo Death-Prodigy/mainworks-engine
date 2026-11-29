@@ -5,7 +5,8 @@ import { resourceConflicts } from '../../coordination.js';
 import { dispatchWork } from '../../master/dispatch.js';
 import { readWorkerCredential } from '../../master/config.js';
 import { atomicPrivateWrite } from '../../private-file.js';
-import { loopRestartRequestPath } from '../../daemon/state.js';
+import { loopRestartRequestPath, readDaemonState } from '../../daemon/state.js';
+import { trialImageKey } from '../../daemon/cycle-merge-writer.js';
 import { masterStatus } from '../master-status.js';
 import { unhandled, type MasterSession } from './session.js';
 import { readSecretFromStdin } from '../context.js';
@@ -18,10 +19,13 @@ import type { ChildRun } from '../../child-runner.js';
 import { masterConfinementVariable } from '../../master/launch.js';
 import { heavyDrainLine, heavyJobsDirectory, requestHeavyDrain, resumeHeavyDrain } from '../../master/verification-slots.js';
 import { setting } from '../../setting.js';
-import { controlPlaneRecordPath, readControlPlaneRecord, updateNowPath } from '../../deploy-watch.js';
+import { controlPlaneRecordPath, deployRecordPath, readControlPlaneRecord, readDeployRecord, updateNowPath } from '../../deploy-watch.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { hostCausesClearPath } from '../../dispatch/cursor.js';
 import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { agentToken } from '../../master/autonomy.js';
+import { faultFingerprintFor, parseRepairArgs } from '../../model/lead-repair.js';
 
 /** Whether this command runs inside the master session's confinement (GY-1658): its wrapper sets the variable. */
 export const confinedMaster = (env: NodeJS.ProcessEnv = process.env) => setting(masterConfinementVariable, env) === 'master';
@@ -57,6 +61,21 @@ export async function operationsCommand(session: MasterSession, effects: Recover
     if (args[0] !== 'clear') throw new Error('Use master host-causes clear once the host is fixed');
     await writeFile(hostCausesClearPath(master), `${new Date().toISOString()}\n`, { mode: 0o600 });
     return print({ cleared: true, detail: 'Retries of every host cause resume on the next dispatch tick' });
+  }
+  // GY-4152: queue a typed host repair for the loop (operator-agent only); the loop runs the kind's fixed command under the image lock and reruns STEP.
+  if (id === 'repair') {
+    const { kind, step, reason } = parseRepairArgs(args);
+    let faultFingerprint: string | null = null;
+    if (step === 'deploy-restart') {
+      const control = readControlPlaneRecord(controlPlaneRecordPath(root));
+      const deploy = readDeployRecord(deployRecordPath(root));
+      faultFingerprint = faultFingerprintFor(step, control?.failedReason ?? deploy?.reason, control?.verified ?? deploy?.failed ?? null);
+    } else if (step === 'trial-image') {
+      const state = await readDaemonState(root, master).catch(() => null);
+      faultFingerprint = faultFingerprintFor(step, state?.actions[trialImageKey]?.detail);
+    }
+    const token = await agentToken(root, master, 'operatorAgent');
+    return print(await masterMutation('lead/repair', { kind, step, reason, ...(faultFingerprint ? { faultFingerprint } : {}) }, randomUUID(), token));
   }
   // GY-3917: the Lead turns the public link off; only the owner turns it on, from the dashboard.
   if (id === 'public-link') {
