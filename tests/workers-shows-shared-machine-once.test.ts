@@ -157,6 +157,7 @@ test(`${proof} — recordHost merges factories across calls for the same machine
   const knownHosts = join(dir, 'known_hosts');
   const run: ChildRun = async (command, args) => {
     if (command === 'ssh' && args.includes('-G')) return 'user vish\nhostname shared-box\nport 22\n';
+    if (command === 'ssh-keyscan') return 'shared-box ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISharedBoxHostKey12345678901234567890123456\n';
     if (command === 'ssh' && args.includes('echo mainworks-plain-shell')) return '';
     return probeOutput(hostShimDigest, hostShimVerbs.join(' '));
   };

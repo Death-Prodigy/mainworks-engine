@@ -581,17 +581,17 @@ async function hostKeys(target: string, run: ChildRun) {
 /** Check a gy-compute target answers only through the shim, as neither root nor the docker group, and record it. */
 async function recordHost(target: string, file: string, run: ChildRun, knownHosts: string, checkOperator = true, login?: string, factory?: string) {
   const hosts = await readHosts(file);
-  const existing = hosts.find(host => host.target === target || machineName(host.target) === machineName(target));
+  const existing = hosts.find(host => host.target === target);
   if (existing) {
     const nextFactories = mergeFactories(existing.factories, factory);
     const loginChanged = Boolean(login && existing.login !== login);
     const factoriesChanged = nextFactories.length !== (existing.factories?.length ?? 0);
     if (loginChanged || factoriesChanged) {
-      const updated = hosts.map(host => host.target === existing.target ? { ...host, ...(login ? { login } : {}), ...(nextFactories.length ? { factories: nextFactories } : {}) } : host);
+      const updated = hosts.map(host => host.target === target ? { ...host, ...(login ? { login } : {}), ...(nextFactories.length ? { factories: nextFactories } : {}) } : host);
       await writeHosts(file, updated);
-      return { added: false, target, ...(existing.target !== target ? { matched: existing.target } : {}), hosts: updated };
+      return { added: false, target, hosts: updated };
     }
-    return { added: false, target, ...(existing.target !== target ? { matched: existing.target } : {}), hosts };
+    return { added: false, target, hosts };
   }
   // GY-4009: one machine under another name or port is the host already recorded, matched by its SSH host keys.
   if (hosts.length) {
