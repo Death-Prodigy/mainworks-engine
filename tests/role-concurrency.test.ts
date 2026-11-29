@@ -4,7 +4,7 @@ import { startedAtOnce } from './helpers/launch-shell.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -157,51 +157,48 @@ async function fleet(profiles: { reviewers: Record<string, unknown>[]; producers
     launchProducer: (work, request, profile, herdr, observedAt) => launchProducer(root, work, request, profile, herdr, observedAt, { run }),
     persist: async () => {},
   });
-  const cleanup = async () => { await rm(root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); };
-  return { root, credentialDirectory, agents, calls, seen, run, registerLaunch, registry, clock, effects, cleanup };
+  return { root, credentialDirectory, agents, calls, seen, run, registerLaunch, registry, clock, effects };
 }
 const starts = (calls: string[][]) => calls.filter(call => call[0] === 'agent' && call[1] === 'rename').map(call => call[3]);
 const tag = (requestId: string) => requestId.slice(0, 8);
 
 test('integration:concurrent-reviews — a registry reviewer role with concurrency 3 runs three reviews at once, each session named for its request, and the second launches while the first runs', async () => {
   const host = await fleet({ reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude', kind: 'claude' }], producers: [] }, 3);
-  try {
-    const config = await loadMasterConfig(host.root);
-    const items = [requested(1), requested(2), requested(3)];
-    const requests = items.map(item => item.autoDispatch!.review!);
-    const tick = await runDispatchTick(config, emptyDispatchCursor(config), host.effects(() => items, () => config), host.clock);
-    // Three sessions run concurrently under the limit: one per item, launched in the same tick.
-    assert.deepEqual(tick.launched.filter(entry => entry.kind === 'review').map(entry => [entry.work, entry.profile]), [['GY-201', 'claude-reviewer'], ['GY-202', 'claude-reviewer'], ['GY-203', 'claude-reviewer']]);
-    assert.deepEqual(tick.waiting.filter(entry => entry.kind === 'review'), []);
-    const pending = (await readReviewLedger(host.root)).reviews.filter(record => record.state === 'pending');
-    assert.equal(pending.length, 3);
-    assert.deepEqual(pending.map(record => record.agentName), requests.map(request => `review-claude-${tag(request.id)}`), 'each session is named for the request it answers');
-    assert.equal(new Set(pending.map(record => record.agentName)).size, 3);
-    assert.deepEqual(pending.map(record => [record.key, record.sha, record.requestId]), items.map((item, index) => [item.key, item.candidate!.sha, requests[index].id]));
-    assert.deepEqual(host.agents.map(agent => agent.name), pending.map(record => record.agentName), 'all three are visible in Herdr at once');
-    // The second review launched while the first was running, and the third while both were.
-    assert.deepEqual(host.seen[pending[1].agentName], [pending[0].agentName]);
-    assert.deepEqual(host.seen[pending[2].agentName], [pending[0].agentName, pending[1].agentName]);
-    assert.deepEqual(host.registry.live(), ['GY-201', 'GY-202', 'GY-203'], 'each holds one of the registry role\'s three slots');
-    for (const call of host.calls.filter(entry => entry[0] === 'tab')) assert.ok(call.some(argument => /review · review-claude-[0-9a-f]{8}$/.test(argument)), 'the tab label carries the session name');
-    // A fourth request waits on the registry's limit, by name, rather than being refused as a failure.
-    const fourth = requested(4);
-    const full = await runDispatchTick(config, emptyDispatchCursor(config), host.effects(() => [...items, fourth], () => config), host.clock);
-    assert.deepEqual(full.launched.filter(entry => entry.kind === 'review'), []); assert.deepEqual(full.refused, []);
-    const held = full.waiting.find(entry => entry.kind === 'review')!;
-    assert.equal(held.work, 'GY-204'); assert.match(held.reason, /waits for a reviewer slot, launched on the first tick one frees: .*role reviewer is at its concurrency limit \(3 of 3 live: claude-fixture on GY-201, claude-fixture on GY-202, claude-fixture on GY-203\)/);
-    await assert.rejects(launchReview(host.root, fourth, 'claude-reviewer', host.agents, new Date().toISOString(), { run: host.run, registerLaunch: host.registerLaunch, requestId: fourth.autoDispatch!.review!.id, probe: host.registry.probe }), /role reviewer is at its concurrency limit \(3 of 3 live/);
-    // A verdict settles one session; the next tick ends its registry session and its slot goes to the waiting request.
-    const verdict = { state: 'APPROVED', reviewer: 'graphyard-reviewer[bot]', reviewId: 77, submittedAt: new Date().toISOString() };
-    await reconcileReviews(host.root, config, { run: host.run, work: items, agents: host.agents, observe: record => record.key === 'GY-201' ? verdict : null });
-    assert.equal(host.agents.length, 2);
-    const freed = await runDispatchTick(config, emptyDispatchCursor(config), host.effects(() => [...items.slice(1), fourth], () => config), host.clock);
-    assert.deepEqual(freed.registryClosed?.map(entry => entry.work), ['GY-201']);
-    assert.deepEqual(freed.launched.filter(entry => entry.kind === 'review').map(entry => entry.work), ['GY-204']);
-    assert.equal(starts(host.calls).at(-1), `review-claude-${tag(fourth.autoDispatch!.review!.id)}`);
-    // A relaunch for the same request takes the attempt into its name, so it never collides with the pane it replaces.
-    assert.equal(sessionAgentName(config.reviewers[0], { id: randomUUID(), requestId: requests[1].id, attempt: 2 }), `review-claude-${tag(requests[1].id)}-2`);
-  } finally { await host.cleanup(); }
+  const config = await loadMasterConfig(host.root);
+  const items = [requested(1), requested(2), requested(3)];
+  const requests = items.map(item => item.autoDispatch!.review!);
+  const tick = await runDispatchTick(config, emptyDispatchCursor(config), host.effects(() => items, () => config), host.clock);
+  // Three sessions run concurrently under the limit: one per item, launched in the same tick.
+  assert.deepEqual(tick.launched.filter(entry => entry.kind === 'review').map(entry => [entry.work, entry.profile]), [['GY-201', 'claude-reviewer'], ['GY-202', 'claude-reviewer'], ['GY-203', 'claude-reviewer']]);
+  assert.deepEqual(tick.waiting.filter(entry => entry.kind === 'review'), []);
+  const pending = (await readReviewLedger(host.root)).reviews.filter(record => record.state === 'pending');
+  assert.equal(pending.length, 3);
+  assert.deepEqual(pending.map(record => record.agentName), requests.map(request => `review-claude-${tag(request.id)}`), 'each session is named for the request it answers');
+  assert.equal(new Set(pending.map(record => record.agentName)).size, 3);
+  assert.deepEqual(pending.map(record => [record.key, record.sha, record.requestId]), items.map((item, index) => [item.key, item.candidate!.sha, requests[index].id]));
+  assert.deepEqual(host.agents.map(agent => agent.name), pending.map(record => record.agentName), 'all three are visible in Herdr at once');
+  // The second review launched while the first was running, and the third while both were.
+  assert.deepEqual(host.seen[pending[1].agentName], [pending[0].agentName]);
+  assert.deepEqual(host.seen[pending[2].agentName], [pending[0].agentName, pending[1].agentName]);
+  assert.deepEqual(host.registry.live(), ['GY-201', 'GY-202', 'GY-203'], 'each holds one of the registry role\'s three slots');
+  for (const call of host.calls.filter(entry => entry[0] === 'tab')) assert.ok(call.some(argument => /review · review-claude-[0-9a-f]{8}$/.test(argument)), 'the tab label carries the session name');
+  // A fourth request waits on the registry's limit, by name, rather than being refused as a failure.
+  const fourth = requested(4);
+  const full = await runDispatchTick(config, emptyDispatchCursor(config), host.effects(() => [...items, fourth], () => config), host.clock);
+  assert.deepEqual(full.launched.filter(entry => entry.kind === 'review'), []); assert.deepEqual(full.refused, []);
+  const held = full.waiting.find(entry => entry.kind === 'review')!;
+  assert.equal(held.work, 'GY-204'); assert.match(held.reason, /waits for a reviewer slot, launched on the first tick one frees: .*role reviewer is at its concurrency limit \(3 of 3 live: claude-fixture on GY-201, claude-fixture on GY-202, claude-fixture on GY-203\)/);
+  await assert.rejects(launchReview(host.root, fourth, 'claude-reviewer', host.agents, new Date().toISOString(), { run: host.run, registerLaunch: host.registerLaunch, requestId: fourth.autoDispatch!.review!.id, probe: host.registry.probe }), /role reviewer is at its concurrency limit \(3 of 3 live/);
+  // A verdict settles one session; the next tick ends its registry session and its slot goes to the waiting request.
+  const verdict = { state: 'APPROVED', reviewer: 'graphyard-reviewer[bot]', reviewId: 77, submittedAt: new Date().toISOString() };
+  await reconcileReviews(host.root, config, { run: host.run, work: items, agents: host.agents, observe: record => record.key === 'GY-201' ? verdict : null });
+  assert.equal(host.agents.length, 2);
+  const freed = await runDispatchTick(config, emptyDispatchCursor(config), host.effects(() => [...items.slice(1), fourth], () => config), host.clock);
+  assert.deepEqual(freed.registryClosed?.map(entry => entry.work), ['GY-201']);
+  assert.deepEqual(freed.launched.filter(entry => entry.kind === 'review').map(entry => entry.work), ['GY-204']);
+  assert.equal(starts(host.calls).at(-1), `review-claude-${tag(fourth.autoDispatch!.review!.id)}`);
+  // A relaunch for the same request takes the attempt into its name, so it never collides with the pane it replaces.
+  assert.equal(sessionAgentName(config.reviewers[0], { id: randomUUID(), requestId: requests[1].id, attempt: 2 }), `review-claude-${tag(requests[1].id)}-2`);
 });
 
 // The control plane's side of the same independence rule, on a real database: the principal that
@@ -236,54 +233,52 @@ test('integration:concurrent-producers — the control plane refuses evidence fo
 
 test('integration:role-concurrency-configured — concurrency is declared per role in the control-plane registry and honoured by the dispatcher: raising it starts more sessions on the next tick without a restart, lowering it drains without stopping a running one', async () => {
   const host = await fleet({ reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude', kind: 'claude' }], producers: [] }, 1);
-  try {
-    const config = await loadMasterConfig(host.root);
-    const items = [requested(1), requested(2), requested(3)];
-    const effects = host.effects(() => items, () => config);
-    const cursor = emptyDispatchCursor(config);
-    // Concurrency 1: one review runs, two wait on the registry's limit — nothing is refused, nothing fails.
-    const one = await runDispatchTick(config, cursor, effects, host.clock);
-    assert.deepEqual(one.launched.map(entry => entry.work), ['GY-201']);
-    const limit = 'waits for a reviewer slot, launched on the first tick one frees: role reviewer is at its concurrency limit (1 of 1 live: claude-fixture on GY-201)';
-    assert.deepEqual(one.waiting.filter(entry => entry.kind === 'review').map(entry => [entry.work, entry.reason]), [['GY-202', limit], ['GY-203', limit]]);
-    assert.deepEqual(starts(host.calls), [`review-claude-${tag(items[0].autoDispatch!.review!.id)}`], 'every session is named for its request');
-    // Raised to 3 in the registry mid-run: the next tick launches the two that waited, on the same loop.
-    host.registry.setConcurrency(3);
-    const more = await runDispatchTick(config, cursor, effects, host.clock);
-    assert.deepEqual(more.launched.map(entry => entry.work), ['GY-202', 'GY-203']); assert.deepEqual(more.waiting.filter(entry => entry.kind === 'review'), []);
-    assert.equal(host.agents.length, 3);
-    assert.deepEqual(starts(host.calls), items.map(item => `review-claude-${tag(item.autoDispatch!.review!.id)}`), 'each session is named for its request');
-    // A profile name near the runtime's 32-character limit still gets a distinct, launchable name per request.
-    const long = { name: 'long', agentName: 'review-claude-on-the-second-acct', concurrency: 2 };
-    const derived = sessionAgentName(long, { id: randomUUID(), requestId: items[1].autoDispatch!.review!.id });
-    assert.ok(derived.length <= sessionNameLimit && derived.endsWith(`-${tag(items[1].autoDispatch!.review!.id)}`) && derived !== long.agentName, derived);
-    assert.equal(sessionAgentName(long, { id: randomUUID(), requestId: items[1].autoDispatch!.review!.id, attempt: 3 }).length <= sessionNameLimit, true);
-    // Lowered to 1 while three run: nothing is stopped, nothing new launches until the sessions drain.
-    host.registry.setConcurrency(1);
-    const fourth = requested(4);
-    const closesBefore = host.calls.filter(call => call[0] === 'pane' && call[1] === 'close').length;
-    const drain = await runDispatchTick(config, cursor, host.effects(() => [...items, fourth], () => config), host.clock);
-    assert.deepEqual(drain.launched, []); assert.deepEqual(drain.refused, []);
-    assert.equal(host.calls.filter(call => call[0] === 'pane' && call[1] === 'close').length, closesBefore, 'lowering the limit kills no running session');
-    assert.equal(host.agents.length, 3); assert.equal((await readReviewLedger(host.root)).reviews.filter(record => record.state === 'pending').length, 3);
-    assert.match(drain.waiting.find(entry => entry.kind === 'review' && entry.work === 'GY-204')!.reason, /at its concurrency limit \(3 of 1 live/);
-    assert.deepEqual(host.registry.live(), ['GY-201', 'GY-202', 'GY-203']);
-    // Two verdicts drain to one running session: still at the limit of one; a third frees the slot.
-    const verdict = (key: string) => ({ state: 'APPROVED', reviewer: 'graphyard-reviewer[bot]', reviewId: Number(key.slice(3)), submittedAt: new Date().toISOString() });
-    await reconcileReviews(host.root, config, { run: host.run, work: items, agents: host.agents, observe: record => ['GY-201', 'GY-202'].includes(record.key) ? verdict(record.key) : null });
-    assert.equal(host.agents.length, 1);
-    const still = await runDispatchTick(config, cursor, host.effects(() => [items[2], fourth], () => config), host.clock);
-    assert.deepEqual(still.registryClosed?.map(entry => entry.work), ['GY-201', 'GY-202'], 'the settled sessions give their registry slots back');
-    assert.deepEqual(still.launched, []); assert.match(still.waiting.find(entry => entry.kind === 'review')!.reason, /\(1 of 1 live: claude-fixture on GY-203\)/);
-    await reconcileReviews(host.root, config, { run: host.run, work: items, agents: host.agents, observe: record => record.key === 'GY-203' ? verdict(record.key) : null });
-    const drained = await runDispatchTick(config, cursor, host.effects(() => [fourth], () => config), host.clock);
-    assert.deepEqual(drained.launched.map(entry => entry.work), ['GY-204']);
-    assert.equal(starts(host.calls).at(-1), `review-claude-${tag(fourth.autoDispatch!.review!.id)}`);
-    // The profile schema still bounds a declared concurrency.
-    assert.equal(reviewerProfileSchema.safeParse({ name: 'r', agentName: 'review-r', kind: 'claude', concurrency: 0 }).success, false);
-    assert.equal(reviewerProfileSchema.safeParse({ name: 'r', agentName: 'review-r', kind: 'claude', concurrency: 21 }).success, false);
-    assert.equal(reviewerProfileSchema.safeParse({ name: 'r', agentName: 'review-r', kind: 'claude', concurrency: 2.5 }).success, false);
-  } finally { await host.cleanup(); }
+  const config = await loadMasterConfig(host.root);
+  const items = [requested(1), requested(2), requested(3)];
+  const effects = host.effects(() => items, () => config);
+  const cursor = emptyDispatchCursor(config);
+  // Concurrency 1: one review runs, two wait on the registry's limit — nothing is refused, nothing fails.
+  const one = await runDispatchTick(config, cursor, effects, host.clock);
+  assert.deepEqual(one.launched.map(entry => entry.work), ['GY-201']);
+  const limit = 'waits for a reviewer slot, launched on the first tick one frees: role reviewer is at its concurrency limit (1 of 1 live: claude-fixture on GY-201)';
+  assert.deepEqual(one.waiting.filter(entry => entry.kind === 'review').map(entry => [entry.work, entry.reason]), [['GY-202', limit], ['GY-203', limit]]);
+  assert.deepEqual(starts(host.calls), [`review-claude-${tag(items[0].autoDispatch!.review!.id)}`], 'every session is named for its request');
+  // Raised to 3 in the registry mid-run: the next tick launches the two that waited, on the same loop.
+  host.registry.setConcurrency(3);
+  const more = await runDispatchTick(config, cursor, effects, host.clock);
+  assert.deepEqual(more.launched.map(entry => entry.work), ['GY-202', 'GY-203']); assert.deepEqual(more.waiting.filter(entry => entry.kind === 'review'), []);
+  assert.equal(host.agents.length, 3);
+  assert.deepEqual(starts(host.calls), items.map(item => `review-claude-${tag(item.autoDispatch!.review!.id)}`), 'each session is named for its request');
+  // A profile name near the runtime's 32-character limit still gets a distinct, launchable name per request.
+  const long = { name: 'long', agentName: 'review-claude-on-the-second-acct', concurrency: 2 };
+  const derived = sessionAgentName(long, { id: randomUUID(), requestId: items[1].autoDispatch!.review!.id });
+  assert.ok(derived.length <= sessionNameLimit && derived.endsWith(`-${tag(items[1].autoDispatch!.review!.id)}`) && derived !== long.agentName, derived);
+  assert.equal(sessionAgentName(long, { id: randomUUID(), requestId: items[1].autoDispatch!.review!.id, attempt: 3 }).length <= sessionNameLimit, true);
+  // Lowered to 1 while three run: nothing is stopped, nothing new launches until the sessions drain.
+  host.registry.setConcurrency(1);
+  const fourth = requested(4);
+  const closesBefore = host.calls.filter(call => call[0] === 'pane' && call[1] === 'close').length;
+  const drain = await runDispatchTick(config, cursor, host.effects(() => [...items, fourth], () => config), host.clock);
+  assert.deepEqual(drain.launched, []); assert.deepEqual(drain.refused, []);
+  assert.equal(host.calls.filter(call => call[0] === 'pane' && call[1] === 'close').length, closesBefore, 'lowering the limit kills no running session');
+  assert.equal(host.agents.length, 3); assert.equal((await readReviewLedger(host.root)).reviews.filter(record => record.state === 'pending').length, 3);
+  assert.match(drain.waiting.find(entry => entry.kind === 'review' && entry.work === 'GY-204')!.reason, /at its concurrency limit \(3 of 1 live/);
+  assert.deepEqual(host.registry.live(), ['GY-201', 'GY-202', 'GY-203']);
+  // Two verdicts drain to one running session: still at the limit of one; a third frees the slot.
+  const verdict = (key: string) => ({ state: 'APPROVED', reviewer: 'graphyard-reviewer[bot]', reviewId: Number(key.slice(3)), submittedAt: new Date().toISOString() });
+  await reconcileReviews(host.root, config, { run: host.run, work: items, agents: host.agents, observe: record => ['GY-201', 'GY-202'].includes(record.key) ? verdict(record.key) : null });
+  assert.equal(host.agents.length, 1);
+  const still = await runDispatchTick(config, cursor, host.effects(() => [items[2], fourth], () => config), host.clock);
+  assert.deepEqual(still.registryClosed?.map(entry => entry.work), ['GY-201', 'GY-202'], 'the settled sessions give their registry slots back');
+  assert.deepEqual(still.launched, []); assert.match(still.waiting.find(entry => entry.kind === 'review')!.reason, /\(1 of 1 live: claude-fixture on GY-203\)/);
+  await reconcileReviews(host.root, config, { run: host.run, work: items, agents: host.agents, observe: record => record.key === 'GY-203' ? verdict(record.key) : null });
+  const drained = await runDispatchTick(config, cursor, host.effects(() => [fourth], () => config), host.clock);
+  assert.deepEqual(drained.launched.map(entry => entry.work), ['GY-204']);
+  assert.equal(starts(host.calls).at(-1), `review-claude-${tag(fourth.autoDispatch!.review!.id)}`);
+  // The profile schema still bounds a declared concurrency.
+  assert.equal(reviewerProfileSchema.safeParse({ name: 'r', agentName: 'review-r', kind: 'claude', concurrency: 0 }).success, false);
+  assert.equal(reviewerProfileSchema.safeParse({ name: 'r', agentName: 'review-r', kind: 'claude', concurrency: 21 }).success, false);
+  assert.equal(reviewerProfileSchema.safeParse({ name: 'r', agentName: 'review-r', kind: 'claude', concurrency: 2.5 }).success, false);
 });
 
 test('unit:role-concurrency-deterministic-tags — this suite\'s request ids are fixed rather than drawn from the clock, and include the all-digit tags that once made integration:role-concurrency-configured fail one run in fifty', () => {

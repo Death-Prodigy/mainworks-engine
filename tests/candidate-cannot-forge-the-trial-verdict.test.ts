@@ -1,7 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
@@ -33,7 +32,6 @@ const uncontainedE2eRun: ChildRun = async (command, args, options) => {
 
 test('integration:candidate-cannot-forge-the-trial-verdict — E2E candidate rewriting result.json to pass still fails, missing/wrong nonce fails with one line, honest pass passes', async () => {
   const fixtureRoot = await temporaryDirectory('e2e-verdict-forge', tmpdir());
-  cleanups.push(() => rm(fixtureRoot, { recursive: true, force: true }));
   const root = join(fixtureRoot, 'repo');
   await gitRepo({ root });
   const write = (path: string, content: string) => {
@@ -177,7 +175,6 @@ process.exit(failed ? 1 : 0);
 
   // 2. Local trial: a candidate that rewrites --durations to passed:true after failing still fails (not pass, not host error).
   const trialRoot = await temporaryDirectory('verdict-local-trials');
-  cleanups.push(() => rm(trialRoot, { recursive: true, force: true }));
   const directRun: ChildRun = (command, args, options) => {
     const { wrapper: _wrapper, ...rest } = (options ?? {}) as Record<string, unknown>;
     return defaultChildRun(command, args, rest as Parameters<ChildRun>[2]);

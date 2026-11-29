@@ -1,6 +1,6 @@
 import { launchLegacyReview as launchReview } from './pending-review.js';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -91,7 +91,6 @@ export async function fleet(reviewer: Record<string, unknown>, automatic: string
     launchProducer: async () => { throw new Error('no producer is launched here'); },
     persist: async () => {},
   }) as DispatchEffects;
-  const cleanup = async () => { await rm(root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); };
-  return { root, agents, calls, closes, run, registerLaunch, refuseClose, effects, cleanup };
+  return { root, agents, calls, closes, run, registerLaunch, refuseClose, effects };
 }
 export const starts = (calls: string[][]) => calls.filter(call => call[0] === 'agent' && call[1] === 'rename').map(call => call[3]);

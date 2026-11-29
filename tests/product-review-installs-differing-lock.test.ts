@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withDatabase } from './helpers/postgres.js';
@@ -93,8 +93,6 @@ createServer((request, response) => {
 after(async () => {
   await close?.();
   if (store) await store.close();
-  if (root) await rm(root, { recursive: true, force: true });
-  if (credentials) await rm(credentials, { recursive: true, force: true });
 });
 
 function productItem(key: string, head: string): Work {

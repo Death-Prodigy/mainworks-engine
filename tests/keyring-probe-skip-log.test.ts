@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { realpathSync, rmSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { join } from 'node:path';
 import { keyringEndpointWarning, type KeyringEndpointVerdict, type KeyringProbeBackoff } from '../src/master/launch-keyring.js';
@@ -50,6 +50,5 @@ test('unit:keyring-probe-skip-logged — a launch skipped inside a backoff windo
     assert.equal(await keyringEndpointWarning('gy-silent', bound, unreachable, endpoint, verdicts, Promise.resolve(true), backoff), null);
   } finally {
     await close(server);
-    rmSync(base, { recursive: true, force: true });
   }
 });

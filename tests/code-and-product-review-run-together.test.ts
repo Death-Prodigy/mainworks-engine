@@ -1,8 +1,8 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
@@ -81,13 +81,10 @@ function featureItem(key: string, files = ['src/store/pools.ts', 'src/web/board.
   return work;
 }
 
-const directories: string[] = [];
-after(async () => { for (const directory of directories) await rm(directory, { recursive: true, force: true }).catch(() => {}); });
 
 async function masterFixture(label: string) {
   const host = await temporaryDirectory(`${label}-host`);
   const credentialDirectory = await temporaryDirectory(`${label}-creds`);
-  directories.push(host, credentialDirectory);
   execFileSync('git', ['init', '-q', host]);
   execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: host });
   const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository, baseBranch: 'main', githubAppId: 1234 }));
@@ -204,7 +201,6 @@ test('unit:product-reviews-share-only-a-fixed-port — two product reviews launc
   {
     const declaredPort = await freePort(), declared = `http://127.0.0.1:${declaredPort}/healthz`;
     const worktree = await temporaryDirectory('port-aware-wt');
-    directories.push(worktree);
     await writeFile(join(worktree, 'serve.mjs'), stub(`const port = Number(process.env.PORT) || ${declaredPort};`));
     const serve = { command: 'node serve.mjs', url: declared, readySeconds: 30 };
 
@@ -249,7 +245,6 @@ test('unit:product-reviews-share-only-a-fixed-port — two product reviews launc
   {
     const declaredPort = await freePort(), declared = `http://127.0.0.1:${declaredPort}/healthz`;
     const worktree = await temporaryDirectory('fixed-port-wt');
-    directories.push(worktree);
     await writeFile(join(worktree, 'serve.mjs'), stub(`const port = ${declaredPort};`));
     const serve = { command: 'node serve.mjs', url: declared, readySeconds: 30 };
 

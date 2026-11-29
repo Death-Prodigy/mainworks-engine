@@ -1,7 +1,7 @@
 import { saveProducerLedger } from '../src/producer.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,48 +75,46 @@ const killed = (code: 143 | 137) => ({ runtime: 'pi', startedAt: iso(-600_000), 
 
 test('unit:killed-runs-not-counted — two producer runs ended with exit 143 settle as lost, the attempt count stays 0, and a third launch happens on the next tick', async () => {
   const root = await temporaryDirectory('proof-attempts');
-  try {
-    const token = join(root, 'coordinator.token'); await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-    const config = masterConfig(token), item = requested();
-    const unit = item.autoDispatch!.producers.find(request => request.group === 'unit')!;
-    assert.ok(unit, 'the unit group is requested');
+  const token = join(root, 'coordinator.token'); await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
+  const config = masterConfig(token), item = requested();
+  const unit = item.autoDispatch!.producers.find(request => request.group === 'unit')!;
+  assert.ok(unit, 'the unit group is requested');
 
-    // Two runs killed with exit 143 (a supervisor restart stopping them), settled by reconciliation.
-    await mkdir(join(root, '.graphyard'), { recursive: true });
-    await saveProducerLedger(root, { ...await readProducerLedger(root), producers: [headlessRecord(unit.id, 1, { run: killed(143) }), headlessRecord(unit.id, 2, { run: killed(143) })] });
-    await reconcileProducers(root, config, [item], [], { now: () => new Date(clock) });
-    const settled = await reconcileProducers(root, config, [item], [], { now: () => new Date(clock + producerIdleGraceMs) });
-    assert.deepEqual(settled.producers.map(record => record.state), ['failed', 'failed']);
-    for (const record of settled.producers) {
-      assert.match(record.resolution!, /^lost: the headless run was killed \(pi exited with code 143\) before it reached a verdict/);
-      assert.equal(lostRun(record), true);
-    }
-    const retry = sessionRetry(settled.producers, unit.id, clock + producerIdleGraceMs);
-    assert.equal(retry.started, 0, 'a killed run does not count as an attempt');
-    assert.equal(retry.lost, 2);
-    assert.equal(retry.exhausted, false);
-    assert.equal(retry.launch, true, 'and the request is relaunched at once, with no widening wait');
+  // Two runs killed with exit 143 (a supervisor restart stopping them), settled by reconciliation.
+  await mkdir(join(root, '.graphyard'), { recursive: true });
+  await saveProducerLedger(root, { ...await readProducerLedger(root), producers: [headlessRecord(unit.id, 1, { run: killed(143) }), headlessRecord(unit.id, 2, { run: killed(143) })] });
+  await reconcileProducers(root, config, [item], [], { now: () => new Date(clock) });
+  const settled = await reconcileProducers(root, config, [item], [], { now: () => new Date(clock + producerIdleGraceMs) });
+  assert.deepEqual(settled.producers.map(record => record.state), ['failed', 'failed']);
+  for (const record of settled.producers) {
+    assert.match(record.resolution!, /^lost: the headless run was killed \(pi exited with code 143\) before it reached a verdict/);
+    assert.equal(lostRun(record), true);
+  }
+  const retry = sessionRetry(settled.producers, unit.id, clock + producerIdleGraceMs);
+  assert.equal(retry.started, 0, 'a killed run does not count as an attempt');
+  assert.equal(retry.lost, 2);
+  assert.equal(retry.exhausted, false);
+  assert.equal(retry.launch, true, 'and the request is relaunched at once, with no widening wait');
 
-    // The dispatcher launches the third run on its next tick.
-    const log: string[] = [];
-    const tick = await runDispatchTick(config, emptyDispatchCursor(config), dispatchEffects(() => [item], log, [...settled.producers]), () => clock + producerIdleGraceMs);
-    assert.deepEqual(log.filter(entry => entry.includes(':unit:')), ['producer:GY-421:unit:producer-a'], JSON.stringify(tick.waiting));
+  // The dispatcher launches the third run on its next tick.
+  const log: string[] = [];
+  const tick = await runDispatchTick(config, emptyDispatchCursor(config), dispatchEffects(() => [item], log, [...settled.producers]), () => clock + producerIdleGraceMs);
+  assert.deepEqual(log.filter(entry => entry.includes(':unit:')), ['producer:GY-421:unit:producer-a'], JSON.stringify(tick.waiting));
 
-    // Exit 137 (SIGKILL) and a launcher that is gone (a restart with no process left to record the end) are lost too.
-    await saveProducerLedger(root, { ...await readProducerLedger(root), producers: [headlessRecord(unit.id, 3, { run: killed(137) }), headlessRecord(unit.id, 4, { launcherPid: 999_999 })] });
-    await reconcileProducers(root, config, [item], [], { now: () => new Date(clock), alive: () => false });
-    const more = (await reconcileProducers(root, config, [item], [], { now: () => new Date(clock + producerIdleGraceMs), alive: () => false })).producers;
-    assert.deepEqual(more.map(lostRun), [true, true], JSON.stringify(more.map(record => record.resolution)));
-    assert.match(more[1].resolution!, /launcher \(pid 999999\) is gone, a supervisor restart/);
+  // Exit 137 (SIGKILL) and a launcher that is gone (a restart with no process left to record the end) are lost too.
+  await saveProducerLedger(root, { ...await readProducerLedger(root), producers: [headlessRecord(unit.id, 3, { run: killed(137) }), headlessRecord(unit.id, 4, { launcherPid: 999_999 })] });
+  await reconcileProducers(root, config, [item], [], { now: () => new Date(clock), alive: () => false });
+  const more = (await reconcileProducers(root, config, [item], [], { now: () => new Date(clock + producerIdleGraceMs), alive: () => false })).producers;
+  assert.deepEqual(more.map(lostRun), [true, true], JSON.stringify(more.map(record => record.resolution)));
+  assert.match(more[1].resolution!, /launcher \(pid 999999\) is gone, a supervisor restart/);
 
-    // Only runs that ended on their own without evidence, or ran past their timeout, count.
-    const ended = { ...killed(143), result: { ok: false as const, reason: 'no-payload' as const, detail: 'the run ended without a submit_evidence call' } };
-    await saveProducerLedger(root, { ...await readProducerLedger(root), producers: [headlessRecord(unit.id, 5, { run: ended }), headlessRecord(unit.id, 6, { launcherPid: process.pid, expiresAt: iso(-1) })] });
-    await reconcileProducers(root, config, [item], [], { now: () => new Date(clock) });
-    const counted = (await reconcileProducers(root, config, [item], [], { now: () => new Date(clock + producerIdleGraceMs) })).producers;
-    assert.deepEqual(counted.map(record => record.state), ['failed', 'expired']);
-    assert.deepEqual(counted.map(lostRun), [false, false]);
-    assert.equal(sessionRetry(counted, unit.id, clock).started, 2);
-    assert.equal((await readProducerLedger(root)).producers.length, 2);
-  } finally { await rm(root, { recursive: true, force: true }); }
+  // Only runs that ended on their own without evidence, or ran past their timeout, count.
+  const ended = { ...killed(143), result: { ok: false as const, reason: 'no-payload' as const, detail: 'the run ended without a submit_evidence call' } };
+  await saveProducerLedger(root, { ...await readProducerLedger(root), producers: [headlessRecord(unit.id, 5, { run: ended }), headlessRecord(unit.id, 6, { launcherPid: process.pid, expiresAt: iso(-1) })] });
+  await reconcileProducers(root, config, [item], [], { now: () => new Date(clock) });
+  const counted = (await reconcileProducers(root, config, [item], [], { now: () => new Date(clock + producerIdleGraceMs) })).producers;
+  assert.deepEqual(counted.map(record => record.state), ['failed', 'expired']);
+  assert.deepEqual(counted.map(lostRun), [false, false]);
+  assert.equal(sessionRetry(counted, unit.id, clock).started, 2);
+  assert.equal((await readProducerLedger(root)).producers.length, 2);
 });

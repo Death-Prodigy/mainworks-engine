@@ -2,7 +2,7 @@ import { masterRunSchema } from '../src/master/profiles.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
@@ -88,7 +88,7 @@ async function installation(runtimes?: { producer?: 'herdr' | 'pi' }) {
   const posted: { url: string; auth: string | null; body: any }[] = [];
   let answer = (_url: string): Response => new Response('{}', { status: 200 });
   const fetcher = (async (url: string, init: RequestInit) => { posted.push({ url: String(url), auth: new Headers(init.headers).get('authorization'), body: JSON.parse(String(init.body)) }); return answer(String(url)); }) as typeof fetch;
-  return { root, managed, scenario, posted, fetcher, bin, answer: (next: typeof answer) => { answer = next; }, cleanup: () => { clearRuns(); return rm(scratch, { recursive: true, force: true }); } };
+  return { root, managed, scenario, posted, fetcher, bin, answer: (next: typeof answer) => { answer = next; }, cleanup: () => { clearRuns(); } };
 }
 
 function work(key: string, group: string, proofs: string[], overrides: Partial<Work> = {}): Work {

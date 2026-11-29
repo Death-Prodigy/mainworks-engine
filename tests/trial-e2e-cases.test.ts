@@ -2,7 +2,6 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { withDatabase } from './helpers/postgres.js';
@@ -86,7 +85,7 @@ before(async () => {
   engine.baseBranch = 'main';
   ({ url, close } = await listen(server(engine, principals.map(entry => ({ ...entry, token: tokens.get(entry.id)! })))));
 });
-after(async () => { await close?.(); if (store) await store.close(); if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true }); });
+after(async () => { await close?.(); if (store) await store.close(); });
 
 const gitOfRoot = (args: readonly string[]) => defaultChildRun('git', ['-C', root, ...args]);
 

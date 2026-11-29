@@ -1,6 +1,6 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -20,7 +20,6 @@ import { workFixture } from './helpers/work-fixture.js';
 // Imported at run time, so the same file run against the base fails case by case rather than at load.
 const { canaryOffer, launchBackoffMs } = await import('../src/daemon/sessions.js') as typeof import('../src/daemon/sessions.js');
 const scratch = await temporaryDirectory('runtime-canary');
-after(() => rm(scratch, { recursive: true, force: true }));
 const t0 = Date.parse('2030-01-01T00:00:00Z');
 const iso = (at: number) => new Date(at).toISOString();
 const installs = join(scratch, 'mise', 'installs', 'opencode');

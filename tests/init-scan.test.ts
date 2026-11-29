@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, execFile } from 'node:child_process';
 import { createServer, type AddressInfo } from 'node:net';
 import { promisify } from 'node:util';
-import { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { availableRuntimes, buildProposal, collectScanInput, detectDeploy, detectStack, environmentTopology, hasNoCi, hasSharedDatabase, workflowCheckNames } from '../src/onboarding.js';
 import * as onboarding from '../src/onboarding.js';
@@ -128,77 +128,73 @@ async function fixtureRepo(files: Record<string, string>, remote = 'git@github.c
 
 test('init --scan writes only an ignored proposal and covers every required area', async () => {
   const root = await fixtureRepo({ ...nodeRailway, '.github/workflows/ci.yml': 'on:\n  pull_request:\njobs:\n  test:\n    runs-on: ubuntu-latest\n' });
-  try {
-    const proposal = await scanProposal(root, { url: 'https://graphyard.example' });
-    assert.equal(proposal.repository, 'owner/repo');
-    assert.equal(proposal.server, 'https://graphyard.example');
-    assert.equal(proposal.ci.system, 'github-actions');
-    assert.ok(proposal.checks.includes('test') && proposal.checks.includes('typecheck'));
-    assert.ok(proposal.proofs.some(proof => proof.name.startsWith('integration:')));
-    assert.ok(proposal.proofs.some(proof => proof.name.startsWith('manual:')));
-    assert.ok(proposal.deploy.verification.length > 20);
-    assert.ok(['ephemeral', 'pooled', 'partial'].includes(proposal.environment.topology));
-    assert.equal(proposal.policy.review, true);
-    assert.equal(proposal.policy.reviewProvider, 'github');
-    assert.ok(proposal.githubApp && proposal.githubApp.repository === 'owner/repo');
-    const saved = await saveProposal(root, proposal);
-    assert.equal((await stat(saved.file)).mode & 0o777, 0o600);
-    assert.equal(execFileSync('git', ['check-ignore', '.graphyard/setup-proposal.json'], { cwd: root, encoding: 'utf8' }).trim(), '.graphyard/setup-proposal.json');
-    assert.match(await readFile(join(root, '.gitignore'), 'utf8'), /\.graphyard\/\n$/);
-    await assert.rejects(stat(join(root, 'AGENTS.md')));
-    await assert.rejects(stat(join(root, '.graphyard/connection.json')));
-    await assert.rejects(stat(join(root, '.graphyard/principals.json')));
-    await assert.rejects(stat(join(root, '.graphyard/profiles')));
-    await assert.rejects(stat(join(root, '.graphyard/repository-setup.json')));
-    const loaded = await loadProposal(root);
-    assert.deepEqual(loaded!.proposal, proposal);
-    assert.deepEqual(await loadAppliedSetup(root), null);
-    assert.deepEqual(setupDrift(await loadAppliedSetup(root), proposal), []);
-    const status = await readSetupStatus(root);
-    assert.equal(status.proposal, '.graphyard/setup-proposal.json');
-    assert.equal(status.appliedAt, null);
-  } finally { await rm(root, { recursive: true, force: true }); }
+  const proposal = await scanProposal(root, { url: 'https://graphyard.example' });
+  assert.equal(proposal.repository, 'owner/repo');
+  assert.equal(proposal.server, 'https://graphyard.example');
+  assert.equal(proposal.ci.system, 'github-actions');
+  assert.ok(proposal.checks.includes('test') && proposal.checks.includes('typecheck'));
+  assert.ok(proposal.proofs.some(proof => proof.name.startsWith('integration:')));
+  assert.ok(proposal.proofs.some(proof => proof.name.startsWith('manual:')));
+  assert.ok(proposal.deploy.verification.length > 20);
+  assert.ok(['ephemeral', 'pooled', 'partial'].includes(proposal.environment.topology));
+  assert.equal(proposal.policy.review, true);
+  assert.equal(proposal.policy.reviewProvider, 'github');
+  assert.ok(proposal.githubApp && proposal.githubApp.repository === 'owner/repo');
+  const saved = await saveProposal(root, proposal);
+  assert.equal((await stat(saved.file)).mode & 0o777, 0o600);
+  assert.equal(execFileSync('git', ['check-ignore', '.graphyard/setup-proposal.json'], { cwd: root, encoding: 'utf8' }).trim(), '.graphyard/setup-proposal.json');
+  assert.match(await readFile(join(root, '.gitignore'), 'utf8'), /\.graphyard\/\n$/);
+  await assert.rejects(stat(join(root, 'AGENTS.md')));
+  await assert.rejects(stat(join(root, '.graphyard/connection.json')));
+  await assert.rejects(stat(join(root, '.graphyard/principals.json')));
+  await assert.rejects(stat(join(root, '.graphyard/profiles')));
+  await assert.rejects(stat(join(root, '.graphyard/repository-setup.json')));
+  const loaded = await loadProposal(root);
+  assert.deepEqual(loaded!.proposal, proposal);
+  assert.deepEqual(await loadAppliedSetup(root), null);
+  assert.deepEqual(setupDrift(await loadAppliedSetup(root), proposal), []);
+  const status = await readSetupStatus(root);
+  assert.equal(status.proposal, '.graphyard/setup-proposal.json');
+  assert.equal(status.appliedAt, null);
 });
 
 test('applying a reviewed proposal writes onboarding files without a roster and is idempotent with drift reporting', async () => {
   const root = await fixtureRepo(nodeRailway);
-  try {
-    const proposal = await scanProposal(root, { url: 'https://graphyard.example', runtimes: ['codex'] });
-    await saveProposal(root, proposal);
-    const dependencies = {
-      url: 'https://graphyard.example',
-      now: () => new Date('2030-01-01T00:00:00Z'),
-    };
-    const first = await applyProposal(root, proposal, dependencies);
-    assert.equal(first.githubApp, null, 'no GitHub App is registered (GY-2010)');
-    assert.ok(first.applied.some(entry => /AGENTS.md/.test(entry)));
-    assert.match(await readFile(join(root, 'AGENTS.md'), 'utf8'), /Mainworks coordination/);
-    const principalsFile = join(root, '.graphyard/principals.json');
-    await assert.rejects(stat(principalsFile), { code: 'ENOENT' });
-    assert.equal(first.principalsFile, null);
-    const profile = JSON.parse(await readFile(join(root, '.graphyard/profiles/codex-primary.json'), 'utf8'));
-    assert.equal(workerProfileSchema.parse(profile).principal, 'worker-1');
-    assert.equal(JSON.parse(await readFile(join(root, '.graphyard/profiles/reviewer.json'), 'utf8')).provider, 'github');
-    const applied = await loadAppliedSetup(root);
-    assert.equal(applied!.proposalDigest, proposalDigest(proposal));
-    assert.equal(applied!.artifacts.githubApp, null);
-    assert.deepEqual(applied!.artifacts.profiles, ['codex-primary', 'reviewer']);
+  const proposal = await scanProposal(root, { url: 'https://graphyard.example', runtimes: ['codex'] });
+  await saveProposal(root, proposal);
+  const dependencies = {
+    url: 'https://graphyard.example',
+    now: () => new Date('2030-01-01T00:00:00Z'),
+  };
+  const first = await applyProposal(root, proposal, dependencies);
+  assert.equal(first.githubApp, null, 'no GitHub App is registered (GY-2010)');
+  assert.ok(first.applied.some(entry => /AGENTS.md/.test(entry)));
+  assert.match(await readFile(join(root, 'AGENTS.md'), 'utf8'), /Mainworks coordination/);
+  const principalsFile = join(root, '.graphyard/principals.json');
+  await assert.rejects(stat(principalsFile), { code: 'ENOENT' });
+  assert.equal(first.principalsFile, null);
+  const profile = JSON.parse(await readFile(join(root, '.graphyard/profiles/codex-primary.json'), 'utf8'));
+  assert.equal(workerProfileSchema.parse(profile).principal, 'worker-1');
+  assert.equal(JSON.parse(await readFile(join(root, '.graphyard/profiles/reviewer.json'), 'utf8')).provider, 'github');
+  const applied = await loadAppliedSetup(root);
+  assert.equal(applied!.proposalDigest, proposalDigest(proposal));
+  assert.equal(applied!.artifacts.githubApp, null);
+  assert.deepEqual(applied!.artifacts.profiles, ['codex-primary', 'reviewer']);
 
-    const second = await applyProposal(root, proposal, dependencies);
-    assert.equal(second.applied.length, 0);
-    assert.ok(second.unchanged.includes('AGENTS.md coordination section'));
-    await assert.rejects(stat(principalsFile), { code: 'ENOENT' });
+  const second = await applyProposal(root, proposal, dependencies);
+  assert.equal(second.applied.length, 0);
+  assert.ok(second.unchanged.includes('AGENTS.md coordination section'));
+  await assert.rejects(stat(principalsFile), { code: 'ENOENT' });
 
-    const tampered = { ...profile, agentArgs: ['--operator-tuned'] };
-    await writeFile(join(root, '.graphyard/profiles/codex-primary.json'), JSON.stringify(tampered, null, 2), { mode: 0o600 });
-    const third = await applyProposal(root, proposal, dependencies);
-    assert.ok(third.drift.some(entry => /codex-primary/.test(entry)));
-    assert.deepEqual(JSON.parse(await readFile(join(root, '.graphyard/profiles/codex-primary.json'), 'utf8')).agentArgs, ['--operator-tuned']);
+  const tampered = { ...profile, agentArgs: ['--operator-tuned'] };
+  await writeFile(join(root, '.graphyard/profiles/codex-primary.json'), JSON.stringify(tampered, null, 2), { mode: 0o600 });
+  const third = await applyProposal(root, proposal, dependencies);
+  assert.ok(third.drift.some(entry => /codex-primary/.test(entry)));
+  assert.deepEqual(JSON.parse(await readFile(join(root, '.graphyard/profiles/codex-primary.json'), 'utf8')).agentArgs, ['--operator-tuned']);
 
-    await addFile(root, '.github/workflows/audit.yml', 'on:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n');
-    const rescan = await scanProposal(root, { url: 'https://graphyard.example', runtimes: ['codex'] });
-    assert.equal(setupDrift(applied, rescan).length, 1);
-  } finally { await rm(root, { recursive: true, force: true }); }
+  await addFile(root, '.github/workflows/audit.yml', 'on:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n');
+  const rescan = await scanProposal(root, { url: 'https://graphyard.example', runtimes: ['codex'] });
+  assert.equal(setupDrift(applied, rescan).length, 1);
 });
 
 /**
@@ -215,30 +211,28 @@ test('unit:scan-excludes-runtime-worktrees — a checkout whose Claude runtime h
     'package.json': JSON.stringify({ name: 'orders-api', scripts: { test: 'vitest run', typecheck: 'tsc --noEmit' }, devDependencies: { vitest: '1.0.0' } }),
     'tests/api.test.ts': 'import { test } from "vitest";\ntest.todo("orders");\n',
   });
-  try {
-    await addFile(root, '.claude/scheduled_tasks.lock', '');
-    await addFile(root, '.claude/settings.local.json', JSON.stringify({ permissions: { deny: ['git push'] } }));
-    await addFile(root, '.claude/worktrees/gy-42/package.json', JSON.stringify({ name: 'runtime-copy', scripts: { test: 'runtime-test' }, devDependencies: { jest: '1.0.0' } }));
-    await addFile(root, '.claude/worktrees/gy-42/.github/workflows/runtime.yml', 'on:\n  pull_request:\njobs:\n  runtime-job:\n    runs-on: ubuntu-latest\n');
-    await addBulkFiles(root, '.claude/worktrees/gy-42/repo', scanLimits.files + 50);
-    // The fixture is genuine: the runtime's own entries alone outnumber the scan's file bound, so
-    // the base traversal (which descends into .claude) refuses it before reporting any root input.
-    const runtimeEntries = (await readdir(join(root, '.claude'), { recursive: true })).length;
-    assert.ok(runtimeEntries > scanLimits.files, `the fixture holds ${runtimeEntries} runtime entries; the bound is ${scanLimits.files}`);
+  await addFile(root, '.claude/scheduled_tasks.lock', '');
+  await addFile(root, '.claude/settings.local.json', JSON.stringify({ permissions: { deny: ['git push'] } }));
+  await addFile(root, '.claude/worktrees/gy-42/package.json', JSON.stringify({ name: 'runtime-copy', scripts: { test: 'runtime-test' }, devDependencies: { jest: '1.0.0' } }));
+  await addFile(root, '.claude/worktrees/gy-42/.github/workflows/runtime.yml', 'on:\n  pull_request:\njobs:\n  runtime-job:\n    runs-on: ubuntu-latest\n');
+  await addBulkFiles(root, '.claude/worktrees/gy-42/repo', scanLimits.files + 50);
+  // The fixture is genuine: the runtime's own entries alone outnumber the scan's file bound, so
+  // the base traversal (which descends into .claude) refuses it before reporting any root input.
+  const runtimeEntries = (await readdir(join(root, '.claude'), { recursive: true })).length;
+  assert.ok(runtimeEntries > scanLimits.files, `the fixture holds ${runtimeEntries} runtime entries; the bound is ${scanLimits.files}`);
 
-    const input = await collectScanInput(root);
-    assert.deepEqual(input.files.filter(file => file.startsWith('.claude/')), [], 'no runtime-copy input is reported');
-    assert.ok(input.files.includes('package.json') && input.files.includes('tests/api.test.ts'), 'the root project inputs are reported');
-    assert.equal(JSON.parse(input.contents['package.json']!).name, 'orders-api');
-    // The discovered delivery policy is the root project's: the runtime manifest's scripts and
-    // dependency and its pull-request workflow were never read.
-    const stack = detectStack(input);
-    assert.equal(stack.name, 'node');
-    assert.deepEqual(stack.frameworks, ['vitest']);
-    assert.deepEqual(stack.commands.map(command => command.check), ['test', 'typecheck']);
-    assert.equal(hasNoCi(input), true, 'the runtime copy\u2019s pull-request workflow is not the repository\u2019s CI');
-    assert.deepEqual(workflowCheckNames(input), []);
-  } finally { await rm(root, { recursive: true, force: true }); }
+  const input = await collectScanInput(root);
+  assert.deepEqual(input.files.filter(file => file.startsWith('.claude/')), [], 'no runtime-copy input is reported');
+  assert.ok(input.files.includes('package.json') && input.files.includes('tests/api.test.ts'), 'the root project inputs are reported');
+  assert.equal(JSON.parse(input.contents['package.json']!).name, 'orders-api');
+  // The discovered delivery policy is the root project's: the runtime manifest's scripts and
+  // dependency and its pull-request workflow were never read.
+  const stack = detectStack(input);
+  assert.equal(stack.name, 'node');
+  assert.deepEqual(stack.frameworks, ['vitest']);
+  assert.deepEqual(stack.commands.map(command => command.check), ['test', 'typecheck']);
+  assert.equal(hasNoCi(input), true, 'the runtime copy\u2019s pull-request workflow is not the repository\u2019s CI');
+  assert.deepEqual(workflowCheckNames(input), []);
 });
 
 /**
@@ -259,7 +253,7 @@ test('unit:scan-of-a-large-repository-is-bounded-not-refused — a 20,000-file c
     'e2e/cases/smoke.json': JSON.stringify({ id: 'smoke' }),
   };
   const large = await fixtureRepo(manifests);
-  try {
+  {
     await addBulkFiles(large, 'parity/golden/data', 15_000);
     for (let module = 0; module < 50; module++) await addBulkFiles(large, `src/m${module}/lib`, 100);
     const started = Date.now();
@@ -267,27 +261,27 @@ test('unit:scan-of-a-large-repository-is-bounded-not-refused — a 20,000-file c
     assert.ok(Date.now() - started < 5000, `the scan took ${Date.now() - started} ms`);
     for (const [path, text] of Object.entries(manifests)) assert.equal(input.contents[path], text, `${path} is read`);
     assert.ok(input.truncated && input.truncated.seen > 0 && input.truncated.skipped > 0, 'the result is marked truncated');
-  } finally { await rm(large, { recursive: true, force: true }); }
+  }
 
   const small = await fixtureRepo(manifests);
-  try {
+  {
     await addFile(small, 'src/index.ts', 'export {};\n');
     const input = await collectScanInput(small);
     assert.deepEqual(input, {
       files: ['.github/workflows/ci.yml', 'Dockerfile', 'e2e/cases/smoke.json', 'package.json', 'services/api/package.json', 'src/index.ts'],
       contents: manifests,
     });
-  } finally { await rm(small, { recursive: true, force: true }); }
+  }
 
   const data = await fixtureRepo({ 'package.json': JSON.stringify({ name: 'root' }) });
-  try {
+  {
     await addBulkFiles(data, 'fixtures', 600);
     await addFile(data, 'fixtures/package.json', JSON.stringify({ name: 'fixtures' }));
     const input = await collectScanInput(data);
     assert.equal(JSON.parse(input.contents['fixtures/package.json']!).name, 'fixtures', 'a whitelisted file past the 500th entry is still read');
     assert.equal(input.files.filter(file => file.startsWith('fixtures/entry-')).length, 500, 'the directory stops yielding plain files at 500');
     assert.ok(input.truncated, 'skipping entries marks the scan truncated');
-  } finally { await rm(data, { recursive: true, force: true }); }
+  }
 });
 
 test('unit:scan-bounds-preserved — the depth, byte-size and symlink bounds hold, and nested runtime manifests cannot change the delivery policy', async () => {
@@ -299,7 +293,7 @@ test('unit:scan-bounds-preserved — the depth, byte-size and symlink bounds hol
     'a/b/c/d/e/f/g/seven-deep.txt': 'beyond the depth bound\n',
     '.github/workflows/big.yml': `name: big\n# ${'x'.repeat(scanLimits.bytes + 1)}\n`,
   });
-  try {
+  {
     await mkdir(join(root, 'real-dir'), { recursive: true });
     await writeFile(join(root, 'real-dir/inside.txt'), 'reachable only directly\n');
     await symlink('real-dir', join(root, 'link-dir'));
@@ -313,7 +307,7 @@ test('unit:scan-bounds-preserved — the depth, byte-size and symlink bounds hol
     assert.ok(input.files.includes('real-dir/inside.txt'));
     assert.deepEqual(input.files.filter(file => file.startsWith('link-dir') || file === 'dangling'), [], 'symlinked entries are never followed');
     assert.equal(typeof input.contents['package.json'], 'string');
-  } finally { await rm(root, { recursive: true, force: true }); }
+  }
 
   // A runtime copy's manifest and pull-request workflow cannot change the delivery policy the scan
   // discovers: the root project's own scripts, frameworks and CI are the only inputs.
@@ -322,7 +316,7 @@ test('unit:scan-bounds-preserved — the depth, byte-size and symlink bounds hol
     '.claude/worktrees/other/package.json': JSON.stringify({ name: 'other', scripts: { test: 'nope', lint: 'nope' }, dependencies: { jest: '1.0.0' } }),
     '.claude/worktrees/other/.github/workflows/runtime-pr.yml': 'on:\n  pull_request:\njobs:\n  runtime-job:\n    runs-on: ubuntu-latest\n',
   });
-  try {
+  {
     const input = await collectScanInput(runtime);
     const stack = detectStack(input);
     assert.equal(stack.name, 'node');
@@ -330,7 +324,7 @@ test('unit:scan-bounds-preserved — the depth, byte-size and symlink bounds hol
     assert.deepEqual(stack.commands.map(command => command.check), ['test', 'typecheck'], 'the runtime copy\u2019s scripts are not seen');
     assert.equal(hasNoCi(input), true, 'the runtime copy\u2019s pull-request workflow is not the repository\u2019s CI');
     assert.deepEqual(workflowCheckNames(input), []);
-  } finally { await rm(runtime, { recursive: true, force: true }); }
+  }
 });
 
 test('scan chooses and documents topology for three distinct stack fixtures', async () => {
@@ -342,14 +336,12 @@ test('scan chooses and documents topology for three distinct stack fixtures', as
   const documented: string[] = [];
   for (const expected of cases) {
     const root = await fixtureRepo(expected.files, `git@github.com:${expected.repository}.git`);
-    try {
-      const proposal = await scanProposal(root, { runtimes: [] });
-      assert.equal(proposal.stack.name, expected.stack, expected.repository);
-      assert.equal(proposal.deploy.target, expected.target, expected.repository);
-      assert.equal(proposal.environment.topology, expected.topology, expected.repository);
-      assert.ok(proposal.environment.declaration.length > 40, expected.repository);
-      documented.push(`${expected.repository}: ${expected.stack} -> ${expected.target} -> ${proposal.environment.topology}`);
-    } finally { await rm(root, { recursive: true, force: true }); }
+    const proposal = await scanProposal(root, { runtimes: [] });
+    assert.equal(proposal.stack.name, expected.stack, expected.repository);
+    assert.equal(proposal.deploy.target, expected.target, expected.repository);
+    assert.equal(proposal.environment.topology, expected.topology, expected.repository);
+    assert.ok(proposal.environment.declaration.length > 40, expected.repository);
+    documented.push(`${expected.repository}: ${expected.stack} -> ${expected.target} -> ${proposal.environment.topology}`);
   }
   assert.equal(documented.length, 3);
   assert.match(documented.join('\n'), /node -> railway -> ephemeral/);
@@ -381,45 +373,43 @@ test('CLI init --scan applies nothing without --apply, and --scan --apply applie
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (key.startsWith('GRAPHYARD_')) delete env[key];
   env.GRAPHYARD_URL = await unreachableUrl();
-  try {
-    const scanned = JSON.parse(await runCli(root, ['init', '--scan'], env));
-    assert.equal(scanned.wroteNothing, true);
-    assert.equal(scanned.proposal.stack.name, 'node');
-    assert.deepEqual(scanned.proposal.profiles.workers.map((worker: any) => worker.kind), availableRuntimes(process.env.PATH).slice(0, 2));
-    await assert.rejects(stat(join(root, 'AGENTS.md')));
-    await assert.rejects(stat(join(root, '.graphyard')));
+  const scanned = JSON.parse(await runCli(root, ['init', '--scan'], env));
+  assert.equal(scanned.wroteNothing, true);
+  assert.equal(scanned.proposal.stack.name, 'node');
+  assert.deepEqual(scanned.proposal.profiles.workers.map((worker: any) => worker.kind), availableRuntimes(process.env.PATH).slice(0, 2));
+  await assert.rejects(stat(join(root, 'AGENTS.md')));
+  await assert.rejects(stat(join(root, '.graphyard')));
 
-    await mkdir(join(root, '.graphyard'), { mode: 0o700 });
-    // A pull-request-era saved App registration is neither read nor revived (GY-2010).
-    await writeFile(join(root, '.graphyard/github-app.json'), JSON.stringify({ appId: 99, slug: 'graphyard-owner-repo', repository: 'owner/repo', privateKey: 'test-only', webhookSecret: 'test-only', installationId: 7 }), { mode: 0o600 });
-    const applied = JSON.parse(await runCli(root, ['init', '--scan', '--apply', '--url', 'https://graphyard.example'], env));
-    assert.equal(applied.githubApp, null);
-    assert.match(applied.next, /Run mainworks install --apply/);
-    assert.match(await readFile(join(root, 'AGENTS.md'), 'utf8'), /Mainworks coordination/);
-    await assert.rejects(stat(join(root, '.graphyard/principals.json')), { code: 'ENOENT' });
+  await mkdir(join(root, '.graphyard'), { mode: 0o700 });
+  // A pull-request-era saved App registration is neither read nor revived (GY-2010).
+  await writeFile(join(root, '.graphyard/github-app.json'), JSON.stringify({ appId: 99, slug: 'graphyard-owner-repo', repository: 'owner/repo', privateKey: 'test-only', webhookSecret: 'test-only', installationId: 7 }), { mode: 0o600 });
+  const applied = JSON.parse(await runCli(root, ['init', '--scan', '--apply', '--url', 'https://graphyard.example'], env));
+  assert.equal(applied.githubApp, null);
+  assert.match(applied.next, /Run mainworks install --apply/);
+  assert.match(await readFile(join(root, 'AGENTS.md'), 'utf8'), /Mainworks coordination/);
+  await assert.rejects(stat(join(root, '.graphyard/principals.json')), { code: 'ENOENT' });
 
-    await addFile(root, 'compose.yaml', 'services:\n  db:\n    image: postgres:16\n');
-    const afterChange = JSON.parse(await runCli(root, ['init', '--scan'], env));
-    assert.equal(afterChange.drift.length, 1);
-    assert.match(afterChange.drift[0], /changed after setup was applied/);
-    const status = JSON.parse(await runCli(root, ['doctor'], env));
-    assert.equal(status.setup.githubApp, null);
-    // The scan wrote no proposal, so doctor reads the applied one; init --scan above reports the drift.
-    assert.deepEqual(status.setup.drift, []);
-    // The readiness checklist is part of doctor: with no server it cannot be ready, every
-    // item states what was observed and the direct recovery.
-    assert.equal(status.readiness.profile, 'through-merge'); assert.equal(status.readiness.ready, false);
-    const byId = Object.fromEntries(status.readiness.items.map((item: any) => [item.id, item]));
-    assert.equal(byId.server.status, 'missing'); assert.match(byId.server.recovery, /GRAPHYARD_TOKEN/);
-    assert.equal(byId['setup-proposal'].status, 'ready');
-    assert.equal(byId['test-formats'].status, 'ready'); assert.match(byId['test-formats'].detail, /vitest → junit-xml-v1/);
-    assert.equal(byId['github-app'], undefined, 'doctor asks for no GitHub App: the deploy key is the install\'s only remote credential (GY-2010)');
-    assert.ok(status.readiness.items.every((item: any) => item.status === 'ready' || typeof item.recovery === 'string'));
-    // While the control plane itself fails, next names the setup-from-zero step that installs it (GY-1412).
-    assert.match(status.next, /^FAIL control-plane: not reachable: .*\(fix: run mainworks up/);
-    const preview = JSON.parse(await runCli(root, ['doctor', '--profile', 'preview-validation'], env));
-    assert.equal(preview.readiness.items.find((item: any) => item.id === 'runner-registration'), undefined, 'the retired validation runner needs no registration');
-    assert.equal(preview.readiness.items.find((item: any) => item.id === 'e2e-suite').status, 'missing');
-    await assert.rejects(runCli(root, ['doctor', '--profile', 'done'], env), /Unknown completion profile/);
-  } finally { await rm(root, { recursive: true, force: true }); }
+  await addFile(root, 'compose.yaml', 'services:\n  db:\n    image: postgres:16\n');
+  const afterChange = JSON.parse(await runCli(root, ['init', '--scan'], env));
+  assert.equal(afterChange.drift.length, 1);
+  assert.match(afterChange.drift[0], /changed after setup was applied/);
+  const status = JSON.parse(await runCli(root, ['doctor'], env));
+  assert.equal(status.setup.githubApp, null);
+  // The scan wrote no proposal, so doctor reads the applied one; init --scan above reports the drift.
+  assert.deepEqual(status.setup.drift, []);
+  // The readiness checklist is part of doctor: with no server it cannot be ready, every
+  // item states what was observed and the direct recovery.
+  assert.equal(status.readiness.profile, 'through-merge'); assert.equal(status.readiness.ready, false);
+  const byId = Object.fromEntries(status.readiness.items.map((item: any) => [item.id, item]));
+  assert.equal(byId.server.status, 'missing'); assert.match(byId.server.recovery, /GRAPHYARD_TOKEN/);
+  assert.equal(byId['setup-proposal'].status, 'ready');
+  assert.equal(byId['test-formats'].status, 'ready'); assert.match(byId['test-formats'].detail, /vitest → junit-xml-v1/);
+  assert.equal(byId['github-app'], undefined, 'doctor asks for no GitHub App: the deploy key is the install\'s only remote credential (GY-2010)');
+  assert.ok(status.readiness.items.every((item: any) => item.status === 'ready' || typeof item.recovery === 'string'));
+  // While the control plane itself fails, next names the setup-from-zero step that installs it (GY-1412).
+  assert.match(status.next, /^FAIL control-plane: not reachable: .*\(fix: run mainworks up/);
+  const preview = JSON.parse(await runCli(root, ['doctor', '--profile', 'preview-validation'], env));
+  assert.equal(preview.readiness.items.find((item: any) => item.id === 'runner-registration'), undefined, 'the retired validation runner needs no registration');
+  assert.equal(preview.readiness.items.find((item: any) => item.id === 'e2e-suite').status, 'missing');
+  await assert.rejects(runCli(root, ['doctor', '--profile', 'done'], env), /Unknown completion profile/);
 });

@@ -90,4 +90,4 @@ test('e2e:cli-identity-after-move — a CLI release copied to another host passe
     const older = await status();
     assert.notEqual(older.code, 0, 'a CLI older than the server is refused');
     assert.match(older.stderr, new RegExp(`CLI commit ${commit} and server commit ${newer} differ: run mainworks upgrade`));
-  } finally { await close(); await rm(base, { recursive: true, force: true }); } });
+  } finally { await close(); } });

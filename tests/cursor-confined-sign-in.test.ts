@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { credentialMaskFor, readOnlyMountWrapper, sessionMountNamespaceWorks, type MaskProbe } from '../src/master/confinement.js';
@@ -215,6 +215,5 @@ test('e2e:cursor-confined-sign-in — a confined cursor worker authenticates on 
     assert.equal((await checkAgentEnvironment({ name: 'cursor-c', kind: 'cursor', home: f.cursorC }, { quota: false, cacheMs: 0 })).loggedIn, true, 'the account reads logged in once its sign-in exists');
   } finally {
     restoreEnv();
-    rmSync(home, { recursive: true, force: true });
   }
 });

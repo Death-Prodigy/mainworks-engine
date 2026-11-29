@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withDatabase } from './helpers/postgres.js';
 import { Store } from '../src/store.js';
@@ -65,7 +65,7 @@ before(async () => {
   engine = new Engine(store, 120, repository);
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
 });
-after(async () => { if (store) await store.close(); if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true }); });
+after(async () => { if (store) await store.close(); });
 
 /** An item claimed by the worker with its workspace registered on `branch`, ready to submit. */
 const assigned = (n: number, branch = `graphyard/gy-${n}-1`) => lifecycle(engine, operator, { type: 'chore',  title: `Head submission ${n}`, criteria: [{ id: 'AC-1', text: 'Behaves', proofs: ['integration:claim-safety', 'e2e:fixture'] }] }, { claim: worker, pull: true, workspace: { host: 'test', path: `/tmp/head-${n}`, branch } });
@@ -302,5 +302,5 @@ test('unit:sync-control-plane-no-fetch — sync reads mergeWriter from /api/stat
       const read = await run(status);
       assert.equal(read.fetched, false); assert.equal(read.baseTip, sharedTip); assert.match(read.next, /complete GY-9 EPOCH --head/);
     }
-  } finally { process.chdir(cwd); await rm(root, { recursive: true, force: true }); }
+  } finally { process.chdir(cwd); }
 });

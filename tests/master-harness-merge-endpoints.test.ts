@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
@@ -21,7 +21,7 @@ const config = (credentialFile: string): MasterConfig => masterConfigSchema.pars
 async function repository() {
   const root = await temporaryDirectory('master-harness');
   execFileSync('git', ['init', '-q', root]);
-  return { root, master: config(join(root, '.graphyard-credentials/master/token')), cleanup: () => rm(root, { recursive: true, force: true }) };
+  return { root, master: config(join(root, '.graphyard-credentials/master/token')) };
 }
 
 const denied = [
@@ -52,20 +52,18 @@ const allowed = [
 ];
 
 test('unit:master-harness-denies-merge-endpoints-not-words — merge, enqueue, auto-merge and approval endpoints stay denied while reads that mention merge are not', async () => {
-  const { root, master, cleanup } = await repository();
-  try {
-    const plan = masterHarness(root, master, 'claude');
-    for (const command of denied) assert.equal(harnessDecision(plan, command).decision, 'deny', `${command} must stay denied`);
-    for (const command of allowed) {
-      const decision = harnessDecision(plan, command);
-      assert.notEqual(decision.decision, 'deny', `${command} is a read and must not be denied (denied by ${decision.rule?.rule})`);
-    }
-    // gh pr view reads are allowed outright, not merely left to ask.
-    assert.equal(harnessDecision(plan, 'gh pr view 606 --json merged,mergeable').decision, 'allow');
-    const deny = plan.deny.map(entry => entry.rule);
-    for (const rule of retiredMasterRules) assert.ok(!deny.includes(rule), `${rule} denies by word and is no longer generated`);
-    assert.ok(!deny.some(rule => /^Bash\(gh api \*merge\*\)$|^Bash\(gh api graphql\*\)$/.test(rule)));
-  } finally { await cleanup(); }
+  const { root, master } = await repository();
+  const plan = masterHarness(root, master, 'claude');
+  for (const command of denied) assert.equal(harnessDecision(plan, command).decision, 'deny', `${command} must stay denied`);
+  for (const command of allowed) {
+    const decision = harnessDecision(plan, command);
+    assert.notEqual(decision.decision, 'deny', `${command} is a read and must not be denied (denied by ${decision.rule?.rule})`);
+  }
+  // gh pr view reads are allowed outright, not merely left to ask.
+  assert.equal(harnessDecision(plan, 'gh pr view 606 --json merged,mergeable').decision, 'allow');
+  const deny = plan.deny.map(entry => entry.rule);
+  for (const rule of retiredMasterRules) assert.ok(!deny.includes(rule), `${rule} denies by word and is no longer generated`);
+  assert.ok(!deny.some(rule => /^Bash\(gh api \*merge\*\)$|^Bash\(gh api graphql\*\)$/.test(rule)));
 });
 
 // GY-1308: the coordinator checkout's settings lost the merge and push denies and kept the retired
@@ -82,22 +80,20 @@ async function drifted(root: string, master: MasterConfig) {
 }
 
 test('unit:harness-deny-plan-names-every-drift-rule — the rewritten deny list holds every rule the drift check named and drops only the stale graphql deny, keeping allow rules and read-only gh usage', async () => {
-  const { root, master, cleanup } = await repository();
-  try {
-    const { plan, installed } = await drifted(root, master);
-    for (const rule of driftRules) assert.ok(plan.deny.some(entry => entry.rule === rule), `${rule} is in the master deny plan`);
-    const written = await writeHarnessPermissions(root, plan, true);
-    assert.deepEqual(written.removed, [{ list: 'deny', rule: 'Bash(gh api graphql*)' }], 'only the stale graphql deny is removed');
-    const settings = JSON.parse(await readFile(join(root, '.claude/settings.local.json'), 'utf8'));
-    for (const rule of driftRules) assert.ok(settings.permissions.deny.includes(rule), `${rule} is installed`);
-    assert.ok(!settings.permissions.deny.includes('Bash(gh api graphql*)'));
-    assert.deepEqual(settings.permissions.deny.filter((rule: string) => !driftRules.includes(rule)), installed.permissions.deny.filter(rule => rule !== 'Bash(gh api graphql*)'), 'every other deny is kept');
-    assert.deepEqual(settings.permissions.allow, installed.permissions.allow, 'allow rules are intact');
-    assert.equal(settings.model, 'opus');
-    // Read-only gh usage the harness needs still runs.
-    for (const command of allowed) assert.notEqual(harnessDecision(plan, command).decision, 'deny', `${command} stays open`);
-    for (const command of ['gh pr view 606 --json state', 'gh pr checks 606', 'gh pr diff 606', 'gh pr list --head graphyard/gy-1'])
-      assert.equal(harnessDecision(plan, command).decision, 'allow', `${command} is allowed`);
-    for (const command of ['gh pr merge 606 --squash', 'git push origin main', 'gh api graphql --input body.json']) assert.equal(harnessDecision(plan, command).decision, 'deny', `${command} is denied`);
-  } finally { await cleanup(); }
+  const { root, master } = await repository();
+  const { plan, installed } = await drifted(root, master);
+  for (const rule of driftRules) assert.ok(plan.deny.some(entry => entry.rule === rule), `${rule} is in the master deny plan`);
+  const written = await writeHarnessPermissions(root, plan, true);
+  assert.deepEqual(written.removed, [{ list: 'deny', rule: 'Bash(gh api graphql*)' }], 'only the stale graphql deny is removed');
+  const settings = JSON.parse(await readFile(join(root, '.claude/settings.local.json'), 'utf8'));
+  for (const rule of driftRules) assert.ok(settings.permissions.deny.includes(rule), `${rule} is installed`);
+  assert.ok(!settings.permissions.deny.includes('Bash(gh api graphql*)'));
+  assert.deepEqual(settings.permissions.deny.filter((rule: string) => !driftRules.includes(rule)), installed.permissions.deny.filter(rule => rule !== 'Bash(gh api graphql*)'), 'every other deny is kept');
+  assert.deepEqual(settings.permissions.allow, installed.permissions.allow, 'allow rules are intact');
+  assert.equal(settings.model, 'opus');
+  // Read-only gh usage the harness needs still runs.
+  for (const command of allowed) assert.notEqual(harnessDecision(plan, command).decision, 'deny', `${command} stays open`);
+  for (const command of ['gh pr view 606 --json state', 'gh pr checks 606', 'gh pr diff 606', 'gh pr list --head graphyard/gy-1'])
+    assert.equal(harnessDecision(plan, command).decision, 'allow', `${command} is allowed`);
+  for (const command of ['gh pr merge 606 --squash', 'git push origin main', 'gh api graphql --input body.json']) assert.equal(harnessDecision(plan, command).decision, 'deny', `${command} is denied`);
 });

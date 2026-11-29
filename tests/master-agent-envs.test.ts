@@ -72,7 +72,7 @@ const hour = 3_600_000, future = (ms = hour) => new Date(Date.now() + ms).toISOS
 let environments = '';
 const previousRoot = process.env.GRAPHYARD_AGENT_ENVIRONMENTS;
 before(async () => { environments = await temporaryDirectory('agent-environments'); process.env.GRAPHYARD_AGENT_ENVIRONMENTS = environments; });
-after(async () => { if (previousRoot === undefined) delete process.env.GRAPHYARD_AGENT_ENVIRONMENTS; else process.env.GRAPHYARD_AGENT_ENVIRONMENTS = previousRoot; await rm(environments, { recursive: true, force: true }); });
+after(async () => { if (previousRoot === undefined) delete process.env.GRAPHYARD_AGENT_ENVIRONMENTS; else process.env.GRAPHYARD_AGENT_ENVIRONMENTS = previousRoot; });
 
 async function account(directory: string, name: string, login: 'claude' | 'codex' | 'opencode' | 'cursor' | null, token = `${name}-oauth-token`) {
   const home = join(directory, name); await mkdir(home, { recursive: true });
@@ -111,7 +111,7 @@ async function repository() {
 async function master(options: { reviewer?: boolean } = {}) {
   const root = await repository(), credentialDirectory = await temporaryDirectory('agent-envs-credentials');
   const setup = await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory, herdrWorkspace: 'workspace-mainworks' }, coordinatorStatus as typeof fetch);
-  return { root, credentialDirectory, setup, cleanup: async () => { await rm(root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); } };
+  return { root, credentialDirectory, setup };
 }
 async function token(directory: string, folder: string, name: string, value: string) {
   await mkdir(join(directory, folder), { recursive: true, mode: 0o700 });
@@ -150,185 +150,181 @@ test('integration:agent-env-discovery — onboarding discovers or creates one en
   await account(environments, 'cursor-a', 'cursor');
   await mkdir(join(environments, 'notes')); await writeFile(join(environments, 'README.md'), '# not an environment');
   await codexUsage(codexHome, 20);
-  const { root, credentialDirectory, setup, cleanup } = await master();
-  try {
-    // master init already names what it found and which are logged in, without reading quota.
-    assert.deepEqual(setup.agentEnvironments.discovered.map(entry => [entry.environment, entry.loggedIn]), [['claude-a', true], ['claude-b', false], ['codex', true], ['cursor-a', true], ['opencode-a', true]]);
-    assert.match(setup.agentEnvironments.discovered.find(entry => entry.environment === 'claude-b')!.login!, /CLAUDE_CONFIG_DIR=.*claude-b.* claude, then \/login/);
-    assert.match(setup.next, /master environments --apply/);
-    assert.deepEqual((await discoverAgentEnvironments(environments)).map(entry => [entry.name, entry.kind]), [['claude-a', 'claude'], ['claude-b', 'claude'], ['codex', 'codex'], ['cursor-a', 'cursor'], ['opencode-a', 'opencode']]);
+  const { root, credentialDirectory, setup } = await master();
+  // master init already names what it found and which are logged in, without reading quota.
+  assert.deepEqual(setup.agentEnvironments.discovered.map(entry => [entry.environment, entry.loggedIn]), [['claude-a', true], ['claude-b', false], ['codex', true], ['cursor-a', true], ['opencode-a', true]]);
+  assert.match(setup.agentEnvironments.discovered.find(entry => entry.environment === 'claude-b')!.login!, /CLAUDE_CONFIG_DIR=.*claude-b.* claude, then \/login/);
+  assert.match(setup.next, /master environments --apply/);
+  assert.deepEqual((await discoverAgentEnvironments(environments)).map(entry => [entry.name, entry.kind]), [['claude-a', 'claude'], ['claude-b', 'claude'], ['codex', 'codex'], ['cursor-a', 'cursor'], ['opencode-a', 'opencode']]);
 
-    // Principals the operator issued beside the coordinator credential; each is verified for its role.
-    const workerA = await token(credentialDirectory, 'workers', 'graphyard-worker-1', 'worker-1-token-');
-    await token(credentialDirectory, 'workers', 'graphyard-worker-2', 'worker-2-token-');
-    await token(credentialDirectory, 'workers', 'mislabelled', 'producer-in-workers-');
-    await token(credentialDirectory, 'producers', 'proof-runner', 'proof-runner-token-');
-    const verify = async (value: string) => ({ actor: value.startsWith('worker-1-') ? { id: 'graphyard-worker-1', role: 'worker' } : value.startsWith('worker-2-') ? { id: 'graphyard-worker-2', role: 'worker' } : value.startsWith('proof-runner-') ? { id: 'proof-runner', role: 'producer', proofs: ['integration:*'] } : { id: 'someone', role: 'producer' } });
-    // An existing hand-pinned reviewer is migrated onto the accounts, keeping its own home first.
-    await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', environment: { CLAUDE_CONFIG_DIR: claudeA } });
-    const probe = usage({ 'claude-a-oauth-token': { five: 10, seven: 40 } });
+  // Principals the operator issued beside the coordinator credential; each is verified for its role.
+  const workerA = await token(credentialDirectory, 'workers', 'graphyard-worker-1', 'worker-1-token-');
+  await token(credentialDirectory, 'workers', 'graphyard-worker-2', 'worker-2-token-');
+  await token(credentialDirectory, 'workers', 'mislabelled', 'producer-in-workers-');
+  await token(credentialDirectory, 'producers', 'proof-runner', 'proof-runner-token-');
+  const verify = async (value: string) => ({ actor: value.startsWith('worker-1-') ? { id: 'graphyard-worker-1', role: 'worker' } : value.startsWith('worker-2-') ? { id: 'graphyard-worker-2', role: 'worker' } : value.startsWith('proof-runner-') ? { id: 'proof-runner', role: 'producer', proofs: ['integration:*'] } : { id: 'someone', role: 'producer' } });
+  // An existing hand-pinned reviewer is migrated onto the accounts, keeping its own home first.
+  await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', environment: { CLAUDE_CONFIG_DIR: claudeA } });
+  const probe = usage({ 'claude-a-oauth-token': { five: 10, seven: 40 } });
 
-    const plan = await setupAgentEnvironments(root, { create: ['cursor'], probe, verify });
-    assert.equal(plan.applied, false);
-    assert.deepEqual(plan.environments.map(entry => [entry.environment, entry.loggedIn, entry.quota]), [['claude-a', true, 'available'], ['claude-b', false, 'unknown'], ['codex', true, 'available'], ['cursor-a', true, 'unknown'], ['opencode-a', true, 'unknown']]);
-    assert.deepEqual(plan.environments.find(entry => entry.environment === 'claude-a')!.usage.map(entry => [entry.window, entry.percent]), [['5h', 10], ['7d', 40]]);
-    assert.deepEqual(plan.environments.find(entry => entry.environment === 'codex')!.usage.map(entry => [entry.window, entry.percent]), [['7d', 20]]);
-    assert.match(plan.environments.find(entry => entry.environment === 'claude-b')!.login!, /\/login/);
-    assert.match(plan.created[0], /--apply/); assert.match(plan.next, /Rerun with --apply/);
-    assert.equal((await loadMasterConfig(root)).environments, undefined, 'a plan writes nothing');
-    await assert.rejects(stat(join(environments, 'cursor-b')), /ENOENT/);
-    assert.equal(JSON.stringify(plan).includes('oauth-token'), false, 'no provider token appears in the report');
+  const plan = await setupAgentEnvironments(root, { create: ['cursor'], probe, verify });
+  assert.equal(plan.applied, false);
+  assert.deepEqual(plan.environments.map(entry => [entry.environment, entry.loggedIn, entry.quota]), [['claude-a', true, 'available'], ['claude-b', false, 'unknown'], ['codex', true, 'available'], ['cursor-a', true, 'unknown'], ['opencode-a', true, 'unknown']]);
+  assert.deepEqual(plan.environments.find(entry => entry.environment === 'claude-a')!.usage.map(entry => [entry.window, entry.percent]), [['5h', 10], ['7d', 40]]);
+  assert.deepEqual(plan.environments.find(entry => entry.environment === 'codex')!.usage.map(entry => [entry.window, entry.percent]), [['7d', 20]]);
+  assert.match(plan.environments.find(entry => entry.environment === 'claude-b')!.login!, /\/login/);
+  assert.match(plan.created[0], /--apply/); assert.match(plan.next, /Rerun with --apply/);
+  assert.equal((await loadMasterConfig(root)).environments, undefined, 'a plan writes nothing');
+  await assert.rejects(stat(join(environments, 'cursor-b')), /ENOENT/);
+  assert.equal(JSON.stringify(plan).includes('oauth-token'), false, 'no provider token appears in the report');
 
-    const applied = await setupAgentEnvironments(root, { create: ['cursor'], apply: true, probe, verify });
-    assert.deepEqual(applied.created, ['cursor-b']);
-    assert.equal((await stat(join(environments, 'cursor-b'))).mode & 0o777, 0o700);
-    assert.equal(applied.counts.loggedIn, 4, 'the new cursor-b has no login yet');
-    assert.match(applied.next, /Log in the rest .*CURSOR_CONFIG_DIR=\S+ XDG_CONFIG_HOME=\S+ agent login/);
-    // The fresh Claude homes get the one setting an unattended bypass-mode launch needs.
-    assert.equal(JSON.parse(await readFile(join(claudeA, 'settings.json'), 'utf8')).skipDangerousModePermissionPrompt, true);
-    const config = await loadMasterConfig(root);
-    assert.deepEqual(config.environments!.map(entry => entry.name), ['claude-a', 'claude-b', 'codex', 'cursor-a', 'cursor-b', 'opencode-a']);
-    const logged = ['claude-a', 'codex', 'cursor-a', 'opencode-a'];
-    // Workers from the issued worker principals, never the mislabelled one.
-    assert.deepEqual(config.workers.map(profile => [profile.name, profile.principal, profile.mode, profile.approvals]), [['graphyard-worker-1', 'graphyard-worker-1', 'launch', 'auto'], ['graphyard-worker-2', 'graphyard-worker-2', 'launch', 'auto']]);
-    assert.equal(config.workers[0].credentialFile, workerA);
-    for (const profile of config.workers) assert.deepEqual([...profile.accounts!].sort(), [...logged].sort(), `${profile.name} may run on every logged-in account`);
-    assert.notEqual(config.workers[0].accounts![0], config.workers[1].accounts![0], 'consecutive profiles start on different accounts');
-    assert.ok(applied.skipped.some(entry => entry.file.endsWith('mislabelled.token') && /not worker/.test(entry.reason)));
-    // One reviewer per logged-in account, the migrated one first on its own home and no longer pinning it.
-    assert.deepEqual(config.reviewers.map(profile => profile.name), ['claude-reviewer', 'review-claude-a', 'review-codex', 'review-cursor-a', 'review-opencode-a']);
-    assert.equal(config.reviewers[0].accounts![0], 'claude-a'); assert.equal(config.reviewers[0].environment.CLAUDE_CONFIG_DIR, undefined);
-    assert.equal(config.reviewers.find(profile => profile.name === 'review-codex')!.accounts![0], 'codex');
-    assert.equal(config.reviewers.find(profile => profile.name === 'review-codex')!.kind, 'codex');
-    assert.equal(config.run.reviewerProfile, 'claude-reviewer');
-    assert.deepEqual(config.producers.map(profile => [profile.name, profile.principal]), [['produce-proof-runner', 'proof-runner']]);
-    assert.ok(config.producers[0].accounts!.every(name => logged.includes(name)));
-    assert.ok([...config.workers, ...config.reviewers, ...config.producers].every(profile => !profile.accounts!.includes('claude-b')), 'a logged-out account is never generated into a profile');
+  const applied = await setupAgentEnvironments(root, { create: ['cursor'], apply: true, probe, verify });
+  assert.deepEqual(applied.created, ['cursor-b']);
+  assert.equal((await stat(join(environments, 'cursor-b'))).mode & 0o777, 0o700);
+  assert.equal(applied.counts.loggedIn, 4, 'the new cursor-b has no login yet');
+  assert.match(applied.next, /Log in the rest .*CURSOR_CONFIG_DIR=\S+ XDG_CONFIG_HOME=\S+ agent login/);
+  // The fresh Claude homes get the one setting an unattended bypass-mode launch needs.
+  assert.equal(JSON.parse(await readFile(join(claudeA, 'settings.json'), 'utf8')).skipDangerousModePermissionPrompt, true);
+  const config = await loadMasterConfig(root);
+  assert.deepEqual(config.environments!.map(entry => entry.name), ['claude-a', 'claude-b', 'codex', 'cursor-a', 'cursor-b', 'opencode-a']);
+  const logged = ['claude-a', 'codex', 'cursor-a', 'opencode-a'];
+  // Workers from the issued worker principals, never the mislabelled one.
+  assert.deepEqual(config.workers.map(profile => [profile.name, profile.principal, profile.mode, profile.approvals]), [['graphyard-worker-1', 'graphyard-worker-1', 'launch', 'auto'], ['graphyard-worker-2', 'graphyard-worker-2', 'launch', 'auto']]);
+  assert.equal(config.workers[0].credentialFile, workerA);
+  for (const profile of config.workers) assert.deepEqual([...profile.accounts!].sort(), [...logged].sort(), `${profile.name} may run on every logged-in account`);
+  assert.notEqual(config.workers[0].accounts![0], config.workers[1].accounts![0], 'consecutive profiles start on different accounts');
+  assert.ok(applied.skipped.some(entry => entry.file.endsWith('mislabelled.token') && /not worker/.test(entry.reason)));
+  // One reviewer per logged-in account, the migrated one first on its own home and no longer pinning it.
+  assert.deepEqual(config.reviewers.map(profile => profile.name), ['claude-reviewer', 'review-claude-a', 'review-codex', 'review-cursor-a', 'review-opencode-a']);
+  assert.equal(config.reviewers[0].accounts![0], 'claude-a'); assert.equal(config.reviewers[0].environment.CLAUDE_CONFIG_DIR, undefined);
+  assert.equal(config.reviewers.find(profile => profile.name === 'review-codex')!.accounts![0], 'codex');
+  assert.equal(config.reviewers.find(profile => profile.name === 'review-codex')!.kind, 'codex');
+  assert.equal(config.run.reviewerProfile, 'claude-reviewer');
+  assert.deepEqual(config.producers.map(profile => [profile.name, profile.principal]), [['produce-proof-runner', 'proof-runner']]);
+  assert.ok(config.producers[0].accounts!.every(name => logged.includes(name)));
+  assert.ok([...config.workers, ...config.reviewers, ...config.producers].every(profile => !profile.accounts!.includes('claude-b')), 'a logged-out account is never generated into a profile');
 
-    // Rerunning changes nothing; logging an account in adds it to every profile, after the chosen order.
-    const again = await setupAgentEnvironments(root, { apply: true, probe, verify });
-    assert.deepEqual(again.profiles, []);
-    await account(environments, 'claude-b', 'claude', 'claude-b-oauth-token');
-    const widened = await setupAgentEnvironments(root, { apply: true, probe: usage({ 'claude-a-oauth-token': { five: 10, seven: 40 }, 'claude-b-oauth-token': { five: 1, seven: 1 } }), verify });
-    const after = await loadMasterConfig(root);
-    assert.deepEqual(after.workers[0].accounts!.slice(0, 4), config.workers[0].accounts, 'an existing order is kept');
-    assert.equal(after.workers[0].accounts!.at(-1), 'claude-b');
-    assert.ok(widened.profiles.some(change => change.profile === 'review-claude-b' && change.action === 'added'));
-  } finally { await cleanup(); }
+  // Rerunning changes nothing; logging an account in adds it to every profile, after the chosen order.
+  const again = await setupAgentEnvironments(root, { apply: true, probe, verify });
+  assert.deepEqual(again.profiles, []);
+  await account(environments, 'claude-b', 'claude', 'claude-b-oauth-token');
+  const widened = await setupAgentEnvironments(root, { apply: true, probe: usage({ 'claude-a-oauth-token': { five: 10, seven: 40 }, 'claude-b-oauth-token': { five: 1, seven: 1 } }), verify });
+  const after = await loadMasterConfig(root);
+  assert.deepEqual(after.workers[0].accounts!.slice(0, 4), config.workers[0].accounts, 'an existing order is kept');
+  assert.equal(after.workers[0].accounts!.at(-1), 'claude-b');
+  assert.ok(widened.profiles.some(change => change.profile === 'review-claude-b' && change.action === 'added'));
 });
 
 test('integration:agent-quota-failover — every launch checks login and quota, skips an exhausted or logged-out account with its reason, and fails over to the next healthy one', async () => {
   const directory = await temporaryDirectory('quota');
   const homes = { spent: await account(directory, 'claude-a', 'claude'), out: await account(directory, 'claude-b', null), fresh: await account(directory, 'claude-c', 'claude'), codex: await account(directory, 'codex', 'codex'), codexB: await account(directory, 'codex-b', 'codex') };
   await codexUsage(homes.codex, 98);
-  const { root, credentialDirectory, cleanup } = await master({ reviewer: true });
-  try {
-    // The repository carries Claude project settings, as master start writes them: a Claude session
-    // launched here must load its role file instead of inheriting the repository's rules.
-    await mkdir(join(root, '.claude'), { recursive: true });
-    await writeFile(join(root, '.claude', 'settings.local.json'), '{}\n');
-    const probe = usage({ 'claude-a-oauth-token': { five: 3, seven: 100 }, 'claude-c-oauth-token': { five: 12, seven: 3 } });
-    const credential = await token(credentialDirectory, 'workers', 'worker-a', 'worker-a-token-');
-    const producerCredential = await token(credentialDirectory, 'producers', 'proof-runner', 'proof-runner-token-');
-    let config = await configure(root, next => {
-      next.environments = [{ name: 'claude-a', kind: 'claude', home: homes.spent }, { name: 'claude-b', kind: 'claude', home: homes.out }, { name: 'claude-c', kind: 'claude', home: homes.fresh }, { name: 'codex', kind: 'codex', home: homes.codex }, { name: 'codex-b', kind: 'codex', home: homes.codexB }];
-      next.workers = [{ name: 'worker-a', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: ['--model', 'gpt-codex'], approvals: 'auto', environment: {}, accounts: ['codex', 'claude-a', 'claude-b', 'claude-c'] },
-        { name: 'worker-spent', principal: 'worker-b', agentName: 'eng-b', mode: 'launch', kind: 'claude', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {}, accounts: ['claude-a', 'claude-b'] }];
-      next.reviewers = [{ name: 'review-spent', agentName: 'review-a', kind: 'claude', agentArgs: [], approvals: 'auto', environment: {}, accounts: ['claude-a', 'claude-b'] },
-        { name: 'review-fresh', agentName: 'review-c', kind: 'claude', agentArgs: [], approvals: 'auto', environment: {}, accounts: ['claude-c'] },
-        { name: 'review-cross', agentName: 'review-x', kind: 'codex', agentArgs: [], approvals: 'auto', environment: {}, accounts: ['codex', 'claude-c'] }];
-      next.producers = [{ name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', credentialFile: producerCredential, agentArgs: [], approvals: 'auto', environment: {}, accounts: ['claude-b', 'claude-c'] },
-        { name: 'producer-cross', principal: 'proof-runner', agentName: 'produce-x', kind: 'claude', credentialFile: producerCredential, agentArgs: [], approvals: 'auto', environment: {}, accounts: ['claude-a', 'claude-b', 'codex-b'] }];
-      next.run.reviewerProfile = 'review-spent';
-    });
+  const { root, credentialDirectory } = await master({ reviewer: true });
+  // The repository carries Claude project settings, as master start writes them: a Claude session
+  // launched here must load its role file instead of inheriting the repository's rules.
+  await mkdir(join(root, '.claude'), { recursive: true });
+  await writeFile(join(root, '.claude', 'settings.local.json'), '{}\n');
+  const probe = usage({ 'claude-a-oauth-token': { five: 3, seven: 100 }, 'claude-c-oauth-token': { five: 12, seven: 3 } });
+  const credential = await token(credentialDirectory, 'workers', 'worker-a', 'worker-a-token-');
+  const producerCredential = await token(credentialDirectory, 'producers', 'proof-runner', 'proof-runner-token-');
+  let config = await configure(root, next => {
+    next.environments = [{ name: 'claude-a', kind: 'claude', home: homes.spent }, { name: 'claude-b', kind: 'claude', home: homes.out }, { name: 'claude-c', kind: 'claude', home: homes.fresh }, { name: 'codex', kind: 'codex', home: homes.codex }, { name: 'codex-b', kind: 'codex', home: homes.codexB }];
+    next.workers = [{ name: 'worker-a', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: ['--model', 'gpt-codex'], approvals: 'auto', environment: {}, accounts: ['codex', 'claude-a', 'claude-b', 'claude-c'] },
+      { name: 'worker-spent', principal: 'worker-b', agentName: 'eng-b', mode: 'launch', kind: 'claude', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {}, accounts: ['claude-a', 'claude-b'] }];
+    next.reviewers = [{ name: 'review-spent', agentName: 'review-a', kind: 'claude', agentArgs: [], approvals: 'auto', environment: {}, accounts: ['claude-a', 'claude-b'] },
+      { name: 'review-fresh', agentName: 'review-c', kind: 'claude', agentArgs: [], approvals: 'auto', environment: {}, accounts: ['claude-c'] },
+      { name: 'review-cross', agentName: 'review-x', kind: 'codex', agentArgs: [], approvals: 'auto', environment: {}, accounts: ['codex', 'claude-c'] }];
+    next.producers = [{ name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', credentialFile: producerCredential, agentArgs: [], approvals: 'auto', environment: {}, accounts: ['claude-b', 'claude-c'] },
+      { name: 'producer-cross', principal: 'proof-runner', agentName: 'produce-x', kind: 'claude', credentialFile: producerCredential, agentArgs: [], approvals: 'auto', environment: {}, accounts: ['claude-a', 'claude-b', 'codex-b'] }];
+    next.run.reviewerProfile = 'review-spent';
+  });
 
-    // Each account's own reason: a spent window with its reset, a missing login with its command.
-    const spent = await checkAgentEnvironment(config.environments![0], { ...probe, ceilingPercent: 95 });
-    assert.equal(spent.quota, 'exhausted'); assert.equal(spent.healthy, false); assert.match(spent.reason!, /claude-a quota is exhausted \(7d window at 100% until .*; ceiling 95%\)/);
-    const out = await checkAgentEnvironment(config.environments![1], probe);
-    assert.equal(out.loggedIn, false); assert.match(out.reason!, /claude-b is not logged in/); assert.match(out.login!, /claude-b/);
-    const codex = await checkAgentEnvironment(config.environments![3], probe);
-    assert.equal(codex.quota, 'exhausted'); assert.match(codex.reason!, /7d window at 98%/);
-    assert.equal((await checkAgentEnvironment(config.environments![3], { ...probe, ceilingPercent: 99 })).quota, 'available', 'the ceiling is the operator\'s to set');
-    await codexUsage(join(directory, 'codex-reset'), 100, -hour);
-    await writeFile(join(directory, 'codex-reset/auth.json'), JSON.stringify({ tokens: { access_token: 't' } }));
-    assert.equal((await checkAgentEnvironment({ name: 'codex-reset', kind: 'codex', home: join(directory, 'codex-reset') }, probe)).quota, 'available', 'a window past its reset is spendable again');
-    assert.equal((await checkAgentEnvironment(config.environments![2], usage({ 'claude-c-oauth-token': 503 }))).quota, 'unknown', 'an unreadable quota does not block a launch');
+  // Each account's own reason: a spent window with its reset, a missing login with its command.
+  const spent = await checkAgentEnvironment(config.environments![0], { ...probe, ceilingPercent: 95 });
+  assert.equal(spent.quota, 'exhausted'); assert.equal(spent.healthy, false); assert.match(spent.reason!, /claude-a quota is exhausted \(7d window at 100% until .*; ceiling 95%\)/);
+  const out = await checkAgentEnvironment(config.environments![1], probe);
+  assert.equal(out.loggedIn, false); assert.match(out.reason!, /claude-b is not logged in/); assert.match(out.login!, /claude-b/);
+  const codex = await checkAgentEnvironment(config.environments![3], probe);
+  assert.equal(codex.quota, 'exhausted'); assert.match(codex.reason!, /7d window at 98%/);
+  assert.equal((await checkAgentEnvironment(config.environments![3], { ...probe, ceilingPercent: 99 })).quota, 'available', 'the ceiling is the operator\'s to set');
+  await codexUsage(join(directory, 'codex-reset'), 100, -hour);
+  await writeFile(join(directory, 'codex-reset/auth.json'), JSON.stringify({ tokens: { access_token: 't' } }));
+  assert.equal((await checkAgentEnvironment({ name: 'codex-reset', kind: 'codex', home: join(directory, 'codex-reset') }, probe)).quota, 'available', 'a window past its reset is spendable again');
+  assert.equal((await checkAgentEnvironment(config.environments![2], usage({ 'claude-c-oauth-token': 503 }))).quota, 'unknown', 'an unreadable quota does not block a launch');
 
-    // The registry is the only authority for which account a launch runs on (GY-3030): each role
-    // names its accounts in order, and this host reports each login's health before it chooses.
-    const registry = (roles: Partial<Record<FleetRoleName, string[]>>): FleetProbe => ({ ...probe, smoke: async account => ({ ok: account.name === 'claude-c', error: account.name === 'claude-b' ? 'Not logged in' : 'Usage limit reached' }), registry: homeRegistry(config.environments!, roles) });
-    // A fleet holding only the spent accounts, so GY-3092's fleet failover has nowhere to go.
-    const spentFleet = (roles: Partial<Record<FleetRoleName, string[]>>): FleetProbe => ({ ...probe, smoke: async account => ({ ok: account.name === 'claude-c', error: account.name === 'claude-b' ? 'Not logged in' : 'Usage limit reached' }), registry: homeRegistry(config.environments!.filter(entry => ['claude-a', 'claude-b'].includes(entry.name)), roles) });
-    const workers = registry({ worker: ['codex', 'claude-a', 'claude-b', 'claude-c'] }), spentWorkers = spentFleet({ worker: ['claude-a', 'claude-b'] });
-    const selected = await selectAccount(config, 'worker', config.workers[0], { ...workers, work: 'GY-68' });
-    assert.equal(selected.account!.name, 'claude-c');
-    assert.deepEqual(selected.skipped.map(entry => entry.environment), ['codex', 'claude-a', 'claude-b']);
-    await assert.rejects(selectAccount(config, 'worker', config.workers[1], spentWorkers), (error: any) => error instanceof NoHealthyAccountError && error.skipped.length === 2 && /claude-a quota is exhausted.*claude-b is not logged in/.test(error.message));
+  // The registry is the only authority for which account a launch runs on (GY-3030): each role
+  // names its accounts in order, and this host reports each login's health before it chooses.
+  const registry = (roles: Partial<Record<FleetRoleName, string[]>>): FleetProbe => ({ ...probe, smoke: async account => ({ ok: account.name === 'claude-c', error: account.name === 'claude-b' ? 'Not logged in' : 'Usage limit reached' }), registry: homeRegistry(config.environments!, roles) });
+  // A fleet holding only the spent accounts, so GY-3092's fleet failover has nowhere to go.
+  const spentFleet = (roles: Partial<Record<FleetRoleName, string[]>>): FleetProbe => ({ ...probe, smoke: async account => ({ ok: account.name === 'claude-c', error: account.name === 'claude-b' ? 'Not logged in' : 'Usage limit reached' }), registry: homeRegistry(config.environments!.filter(entry => ['claude-a', 'claude-b'].includes(entry.name)), roles) });
+  const workers = registry({ worker: ['codex', 'claude-a', 'claude-b', 'claude-c'] }), spentWorkers = spentFleet({ worker: ['claude-a', 'claude-b'] });
+  const selected = await selectAccount(config, 'worker', config.workers[0], { ...workers, work: 'GY-68' });
+  assert.equal(selected.account!.name, 'claude-c');
+  assert.deepEqual(selected.skipped.map(entry => entry.environment), ['codex', 'claude-a', 'claude-b']);
+  await assert.rejects(selectAccount(config, 'worker', config.workers[1], spentWorkers), (error: any) => error instanceof NoHealthyAccountError && error.skipped.length === 2 && /claude-a quota is exhausted.*claude-b is not logged in/.test(error.message));
 
-    // Worker dispatch: the exhausted Codex account is skipped before anything is claimed, and the
-    // session starts on claude-c with that runtime, its home, and without the Codex-only arguments.
-    const failover = recordedRuns(); let claims = 0;
-    const dispatched = await dispatchWork(root, ready(), config.workers[0], { allWork: [ready()], prepare: async () => ({ epoch: ++claims, path: join(root, 'assigned'), base: 'c'.repeat(40) }), release: async () => {}, headless: failover.exec, probe: registry({ worker: ['codex', 'claude-a', 'claude-b', 'claude-c'] }) });
-    const [worker] = failover.runs;
-    assert.equal(worker!.env.CLAUDE_CONFIG_DIR, homes.fresh); assert.equal(worker!.env.GRAPHYARD_HERDR_AGENT_KIND, 'claude'); assert.equal(worker!.env.CODEX_HOME, undefined);
-    // GY-93: the failed-over worker runs the account's runtime with its own settings file, and its request opens with the launch authorization (GY-3259).
-    assert.equal(worker!.runtime, 'claude'); assert.equal(worker!.args[worker!.args.indexOf('--settings') + 1], sessionHarnessFile(root, 'worker', 'worker-a'));
-    assert.ok(worker!.request.includes(launchAuthorization.replace(/\s+/g, ' ')), 'the request carries the launch authorization');
-    assert.match(worker!.request, /Implement GY-68: /);
-    assert.doesNotMatch(worker!.args.join(' '), /gpt-codex/);
-    assert.equal(dispatched.account!.environment, 'claude-c'); assert.deepEqual(dispatched.account!.skipped.map(entry => entry.environment), ['codex', 'claude-a', 'claude-b']);
-    let claimed = false;
-    await assert.rejects(dispatchWork(root, ready(), config.workers[1], { allWork: [ready()], prepare: async () => { claimed = true; return { epoch: 9, path: root, base: 'c'.repeat(40) }; }, release: async () => {}, headless: recordedRuns().exec, probe: spentWorkers }), /No healthy agent account for worker profile worker-spent/);
-    assert.equal(claimed, false, 'a profile with no healthy account claims nothing');
+  // Worker dispatch: the exhausted Codex account is skipped before anything is claimed, and the
+  // session starts on claude-c with that runtime, its home, and without the Codex-only arguments.
+  const failover = recordedRuns(); let claims = 0;
+  const dispatched = await dispatchWork(root, ready(), config.workers[0], { allWork: [ready()], prepare: async () => ({ epoch: ++claims, path: join(root, 'assigned'), base: 'c'.repeat(40) }), release: async () => {}, headless: failover.exec, probe: registry({ worker: ['codex', 'claude-a', 'claude-b', 'claude-c'] }) });
+  const [worker] = failover.runs;
+  assert.equal(worker!.env.CLAUDE_CONFIG_DIR, homes.fresh); assert.equal(worker!.env.GRAPHYARD_HERDR_AGENT_KIND, 'claude'); assert.equal(worker!.env.CODEX_HOME, undefined);
+  // GY-93: the failed-over worker runs the account's runtime with its own settings file, and its request opens with the launch authorization (GY-3259).
+  assert.equal(worker!.runtime, 'claude'); assert.equal(worker!.args[worker!.args.indexOf('--settings') + 1], sessionHarnessFile(root, 'worker', 'worker-a'));
+  assert.ok(worker!.request.includes(launchAuthorization.replace(/\s+/g, ' ')), 'the request carries the launch authorization');
+  assert.match(worker!.request, /Implement GY-68: /);
+  assert.doesNotMatch(worker!.args.join(' '), /gpt-codex/);
+  assert.equal(dispatched.account!.environment, 'claude-c'); assert.deepEqual(dispatched.account!.skipped.map(entry => entry.environment), ['codex', 'claude-a', 'claude-b']);
+  let claimed = false;
+  await assert.rejects(dispatchWork(root, ready(), config.workers[1], { allWork: [ready()], prepare: async () => { claimed = true; return { epoch: 9, path: root, base: 'c'.repeat(40) }; }, release: async () => {}, headless: recordedRuns().exec, probe: spentWorkers }), /No healthy agent account for worker profile worker-spent/);
+  assert.equal(claimed, false, 'a profile with no healthy account claims nothing');
 
-    // The durable loop reads the same health: the spent profile is unavailable, with reasons.
-    // The registry's health is its role's, read from what this host reported: a role with a healthy account is available, one with none is not.
-    assert.equal((await inspectWorkerCredentials(root, config.workers, workers))['worker-a'].available, true);
-    const spentHealth = (await inspectWorkerCredentials(root, config.workers, spentWorkers))['worker-spent'] as { available: boolean; accounts?: { environment: string; healthy: boolean; reason: string | null }[] };
-    assert.equal(spentHealth.available, false);
-    assert.deepEqual(spentHealth.accounts?.map(entry => [entry.environment, entry.healthy]), [['claude-a', false], ['claude-b', false]]);
-    assert.match(spentHealth.accounts!.map(entry => entry.reason).join('; '), /claude-a quota is exhausted.*; claude-b is not logged in/);
-    assert.equal((await inspectProducerCredentials(root, config.producers, registry({ producer: ['claude-b', 'claude-c'] })))['producer-a'].available, true);
+  // The durable loop reads the same health: the spent profile is unavailable, with reasons.
+  // The registry's health is its role's, read from what this host reported: a role with a healthy account is available, one with none is not.
+  assert.equal((await inspectWorkerCredentials(root, config.workers, workers))['worker-a'].available, true);
+  const spentHealth = (await inspectWorkerCredentials(root, config.workers, spentWorkers))['worker-spent'] as { available: boolean; accounts?: { environment: string; healthy: boolean; reason: string | null }[] };
+  assert.equal(spentHealth.available, false);
+  assert.deepEqual(spentHealth.accounts?.map(entry => [entry.environment, entry.healthy]), [['claude-a', false], ['claude-b', false]]);
+  assert.match(spentHealth.accounts!.map(entry => entry.reason).join('; '), /claude-a quota is exhausted.*; claude-b is not logged in/);
+  assert.equal((await inspectProducerCredentials(root, config.producers, registry({ producer: ['claude-b', 'claude-c'] })))['producer-a'].available, true);
 
-    // A reviewer launch: the configured profile has no healthy account, so it refuses before minting
-    // a token; the automatic loop fails over to the next reviewer profile and says why.
-    const registerLaunch = async () => ({ launch: 'fixture-launch' });
-    let minted = 0;
-    await assert.rejects(launchReview(root, work(), 'review-spent', [], new Date().toISOString(), { run: herdr([]), registerLaunch: async () => { minted++; return registerLaunch(); }, probe: spentFleet({ reviewer: ['claude-a', 'claude-b'] }) }), (error: any) => error.accountsExhausted === true);
-    assert.equal(minted, 0); assert.deepEqual((await readReviewLedger(root)).reviews, []);
-    const reviewCalls: string[][] = [];
-    let reviewEnvironment: Record<string, string> = {};
-    const reviewed = await launchReview(root, work(), 'review-fresh', [], new Date().toISOString(), { headless: (command, args, options) => { reviewEnvironment = options.env; return pendingHeadless(command, args, options); }, run: herdr(reviewCalls), registerLaunch, probe: registry({ reviewer: ['claude-c'] }) });
-    assert.equal(reviewed.account!.environment, 'claude-c'); assert.equal(reviewEnvironment.CLAUDE_CONFIG_DIR, homes.fresh);
-    const produceCalls: string[][] = [];
-    const requested = { id: 'request-producer', kind: 'producer', sha: 'a'.repeat(40), baseSha: 'b'.repeat(40), policyRevision: 2, pr: 68, group: 'integration', proofs: ['integration:agent-quota-failover'], state: 'requested', requestedAt: new Date().toISOString(), reason: 'r' } as any;
-    const producing = work({ autoDispatch: { review: null, producers: [requested], history: [] } } as any);
-    const produced = await launchProducer(root, producing, requested, config.producers[0], [], new Date().toISOString(), { run: herdr(produceCalls), probe: registry({ producer: ['claude-b', 'claude-c'] }) });
-    assert.equal(produced.account!.environment, 'claude-c'); assert.deepEqual(produced.account!.skipped.map(entry => entry.environment), ['claude-b']);
-    assert.equal(tabEnvironment(produceCalls[0]).GRAPHYARD_TOKEN_FILE, producerCredential);
+  // A reviewer launch: the configured profile has no healthy account, so it refuses before minting
+  // a token; the automatic loop fails over to the next reviewer profile and says why.
+  const registerLaunch = async () => ({ launch: 'fixture-launch' });
+  let minted = 0;
+  await assert.rejects(launchReview(root, work(), 'review-spent', [], new Date().toISOString(), { run: herdr([]), registerLaunch: async () => { minted++; return registerLaunch(); }, probe: spentFleet({ reviewer: ['claude-a', 'claude-b'] }) }), (error: any) => error.accountsExhausted === true);
+  assert.equal(minted, 0); assert.deepEqual((await readReviewLedger(root)).reviews, []);
+  const reviewCalls: string[][] = [];
+  let reviewEnvironment: Record<string, string> = {};
+  const reviewed = await launchReview(root, work(), 'review-fresh', [], new Date().toISOString(), { headless: (command, args, options) => { reviewEnvironment = options.env; return pendingHeadless(command, args, options); }, run: herdr(reviewCalls), registerLaunch, probe: registry({ reviewer: ['claude-c'] }) });
+  assert.equal(reviewed.account!.environment, 'claude-c'); assert.equal(reviewEnvironment.CLAUDE_CONFIG_DIR, homes.fresh);
+  const produceCalls: string[][] = [];
+  const requested = { id: 'request-producer', kind: 'producer', sha: 'a'.repeat(40), baseSha: 'b'.repeat(40), policyRevision: 2, pr: 68, group: 'integration', proofs: ['integration:agent-quota-failover'], state: 'requested', requestedAt: new Date().toISOString(), reason: 'r' } as any;
+  const producing = work({ autoDispatch: { review: null, producers: [requested], history: [] } } as any);
+  const produced = await launchProducer(root, producing, requested, config.producers[0], [], new Date().toISOString(), { run: herdr(produceCalls), probe: registry({ producer: ['claude-b', 'claude-c'] }) });
+  assert.equal(produced.account!.environment, 'claude-c'); assert.deepEqual(produced.account!.skipped.map(entry => entry.environment), ['claude-b']);
+  assert.equal(tabEnvironment(produceCalls[0]).GRAPHYARD_TOKEN_FILE, producerCredential);
 
-    // GY-1306's cross-runtime refusal lived on the per-profile account path GY-3030 removed: the
-    // registry's role chooses the runtime, and the harness follows the account's runtime.
+  // GY-1306's cross-runtime refusal lived on the per-profile account path GY-3030 removed: the
+  // registry's role chooses the runtime, and the harness follows the account's runtime.
 
-    const review = { id: 'request-review', kind: 'review', provider: 'github', sha: 'a'.repeat(40), baseSha: 'b'.repeat(40), policyRevision: 2, pr: 68, state: 'requested', requestedAt: new Date().toISOString(), reason: 'r' } as any;
-    const item = work({ autoDispatch: { review, producers: [], history: [] } } as any);
-    const tried: string[] = [];
-    const effects: DispatchEffects = {
-      snapshot: async () => ({ work: [item], now: new Date().toISOString() }), agents: () => [], credentials: async () => ({}),
-      reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: [] }),
-      launchReview: async (_work, _request, profile) => { tried.push(profile.name); if (profile.name === 'review-spent') throw new NoHealthyAccountError('No healthy agent account for reviewer profile review-spent: claude-a quota is exhausted', []); return {}; },
-      launchProducer: async () => ({}), persist: async () => {},
-    };
-    const cursor = await readDispatchCursor(root, config);
-    const tick = await runDispatchTick(config, cursor, effects);
-    assert.deepEqual(tried, ['review-spent', 'review-fresh']);
-    assert.equal(tick.launched[0].profile, 'review-fresh'); assert.match(tick.launched[0].failover![0], /review-spent: .*claude-a quota is exhausted/);
+  const review = { id: 'request-review', kind: 'review', provider: 'github', sha: 'a'.repeat(40), baseSha: 'b'.repeat(40), policyRevision: 2, pr: 68, state: 'requested', requestedAt: new Date().toISOString(), reason: 'r' } as any;
+  const item = work({ autoDispatch: { review, producers: [], history: [] } } as any);
+  const tried: string[] = [];
+  const effects: DispatchEffects = {
+    snapshot: async () => ({ work: [item], now: new Date().toISOString() }), agents: () => [], credentials: async () => ({}),
+    reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: [] }),
+    launchReview: async (_work, _request, profile) => { tried.push(profile.name); if (profile.name === 'review-spent') throw new NoHealthyAccountError('No healthy agent account for reviewer profile review-spent: claude-a quota is exhausted', []); return {}; },
+    launchProducer: async () => ({}), persist: async () => {},
+  };
+  const cursor = await readDispatchCursor(root, config);
+  const tick = await runDispatchTick(config, cursor, effects);
+  assert.deepEqual(tried, ['review-spent', 'review-fresh']);
+  assert.equal(tick.launched[0].profile, 'review-fresh'); assert.match(tick.launched[0].failover![0], /review-spent: .*claude-a quota is exhausted/);
 
-    const log = await readEnvironmentLog(config);
-    assert.equal(JSON.stringify(log).includes('oauth-token'), false, 'the log never holds a provider token');
-    assert.equal((await stat(join(credentialDirectory, 'masters', (await readdir(join(credentialDirectory, 'masters'))).find(name => name.endsWith('.environments.json'))!))).mode & 0o777, 0o600);
-  } finally { await cleanup(); await rm(directory, { recursive: true, force: true }); }
+  const log = await readEnvironmentLog(config);
+  assert.equal(JSON.stringify(log).includes('oauth-token'), false, 'the log never holds a provider token');
+  assert.equal((await stat(join(credentialDirectory, 'masters', (await readdir(join(credentialDirectory, 'masters'))).find(name => name.endsWith('.environments.json'))!))).mode & 0o777, 0o600);
 });
 
 test('integration:prompt-delivery-confirmed — a launch counts only once the runtime visibly accepted its prompt; a dropped prompt is redelivered, or the session is closed and relaunched', async () => {
@@ -366,36 +362,34 @@ test('integration:prompt-delivery-confirmed — a launch counts only once the ru
   assert.deepEqual(follow.map(args => args[1]), ['read', 'prompt', 'wait', 'read', 'prompt', 'wait']);
   assert.equal(follow[1].at(-1), 'You are the master', 'the text still travels last on the follow confirmation\'s prompt call');
 
-  const { root, credentialDirectory, cleanup } = await master({ reviewer: true });
-  try {
-    // A reviewer on Muse, once prompted after start, starts on its own request: nothing is pasted, so no prompt can drop.
-    await saveReviewerProfile(root, { name: 'review-muse', agentName: 'review-muse', kind: 'muse' });
-    const reviewCalls: string[][] = [];
-    const reviewed = await launchReview(root, work(), 'review-muse', [], new Date().toISOString(), { run: herdr(reviewCalls, args => args[1] === 'prompt' ? stalled : undefined), registerLaunch: async () => ({ launch: 'fixture-launch' }), prompt: fast, probe: { cacheMs: 0, registry: homeRegistry([{ name: 'muse-a', kind: 'muse', home: null }], { reviewer: ['muse-a'] }) } });
-    assert.equal(reviewed.delivery, 'request'); assert.equal(reviewCalls.filter(args => args[1] === 'prompt').length, 0);
+  const { root, credentialDirectory } = await master({ reviewer: true });
+  // A reviewer on Muse, once prompted after start, starts on its own request: nothing is pasted, so no prompt can drop.
+  await saveReviewerProfile(root, { name: 'review-muse', agentName: 'review-muse', kind: 'muse' });
+  const reviewCalls: string[][] = [];
+  const reviewed = await launchReview(root, work(), 'review-muse', [], new Date().toISOString(), { run: herdr(reviewCalls, args => args[1] === 'prompt' ? stalled : undefined), registerLaunch: async () => ({ launch: 'fixture-launch' }), prompt: fast, probe: { cacheMs: 0, registry: homeRegistry([{ name: 'muse-a', kind: 'muse', home: null }], { reviewer: ['muse-a'] }) } });
+  assert.equal(reviewed.delivery, 'request'); assert.equal(reviewCalls.filter(args => args[1] === 'prompt').length, 0);
 
-    // The loop relaunches such a session once before it records a refusal.
-    const config = await loadMasterConfig(root);
-    const review = { id: 'request-review', kind: 'review', provider: 'github', sha: 'a'.repeat(40), baseSha: 'b'.repeat(40), policyRevision: 2, pr: 68, state: 'requested', requestedAt: new Date().toISOString(), reason: 'r' } as any;
-    const item = work({ autoDispatch: { review, producers: [], history: [] } } as any);
-    let launches = 0;
-    const effects: DispatchEffects = {
-      snapshot: async () => ({ work: [item], now: new Date().toISOString() }), agents: () => [], credentials: async () => ({}),
-      reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: [] }),
-      launchReview: async () => { if (++launches === 1) throw new PromptNotAcceptedError('review-oc did not visibly accept its prompt'); return {}; },
-      launchProducer: async () => ({}), persist: async () => {},
-    };
-    const tick = await runDispatchTick(config, await readDispatchCursor(root, config), effects);
-    assert.equal(launches, 2); assert.equal(tick.launched[0].relaunched, true); assert.deepEqual(tick.refused, []);
+  // The loop relaunches such a session once before it records a refusal.
+  const config = await loadMasterConfig(root);
+  const review = { id: 'request-review', kind: 'review', provider: 'github', sha: 'a'.repeat(40), baseSha: 'b'.repeat(40), policyRevision: 2, pr: 68, state: 'requested', requestedAt: new Date().toISOString(), reason: 'r' } as any;
+  const item = work({ autoDispatch: { review, producers: [], history: [] } } as any);
+  let launches = 0;
+  const effects: DispatchEffects = {
+    snapshot: async () => ({ work: [item], now: new Date().toISOString() }), agents: () => [], credentials: async () => ({}),
+    reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: [] }),
+    launchReview: async () => { if (++launches === 1) throw new PromptNotAcceptedError('review-oc did not visibly accept its prompt'); return {}; },
+    launchProducer: async () => ({}), persist: async () => {},
+  };
+  const tick = await runDispatchTick(config, await readDispatchCursor(root, config), effects);
+  assert.equal(launches, 2); assert.equal(tick.launched[0].relaunched, true); assert.deepEqual(tick.refused, []);
 
-    // A worker on Muse: one claim, one run, its request on the command line and never pasted.
-    const credential = await token(credentialDirectory, 'workers', 'worker-oc', 'worker-oc-token-');
-    const profile = { name: 'muse-worker', principal: 'worker-oc', agentName: 'eng-oc', mode: 'launch' as const, kind: 'muse' as const, credentialFile: credential, agentArgs: [], approvals: 'auto' as const, environment: {} };
-    const muse = recordedRuns(); const claims: number[] = [];
-    await dispatchWork(root, ready(), profile, { allWork: [ready()], prepare: async () => { claims.push(claims.length + 1); return { epoch: claims.length, path: join(root, `assigned-${claims.length}`), base: 'c'.repeat(40) }; }, release: async () => {}, headless: muse.exec,
-      probe: { cacheMs: 0, registry: homeRegistry([{ name: 'muse-a', kind: 'muse', home: null }], { worker: ['muse-a'] }) } as FleetProbe });
-    assert.deepEqual(claims, [1]); assert.equal(muse.runs.length, 1); assert.match(muse.runs[0]!.request, /Implement GY-68: /);
-  } finally { await cleanup(); }
+  // A worker on Muse: one claim, one run, its request on the command line and never pasted.
+  const credential = await token(credentialDirectory, 'workers', 'worker-oc', 'worker-oc-token-');
+  const profile = { name: 'muse-worker', principal: 'worker-oc', agentName: 'eng-oc', mode: 'launch' as const, kind: 'muse' as const, credentialFile: credential, agentArgs: [], approvals: 'auto' as const, environment: {} };
+  const muse = recordedRuns(); const claims: number[] = [];
+  await dispatchWork(root, ready(), profile, { allWork: [ready()], prepare: async () => { claims.push(claims.length + 1); return { epoch: claims.length, path: join(root, `assigned-${claims.length}`), base: 'c'.repeat(40) }; }, release: async () => {}, headless: muse.exec,
+    probe: { cacheMs: 0, registry: homeRegistry([{ name: 'muse-a', kind: 'muse', home: null }], { worker: ['muse-a'] }) } as FleetProbe });
+  assert.deepEqual(claims, [1]); assert.equal(muse.runs.length, 1); assert.match(muse.runs[0]!.request, /Implement GY-68: /);
 });
 
 test('integration:max-autonomy-permissions — every launched agent gets its runtime\'s broadest non-interactive approval mode, the master harness covers what the master owns, and role credentials are unchanged', async () => {
@@ -416,73 +410,71 @@ test('integration:max-autonomy-permissions — every launched agent gets its run
   const opencodeAccount = { name: 'opencode-a', kind: 'opencode' as const, home: await account(directory, 'opencode-a', 'opencode') };
   assert.equal(accountLaunch({ kind: 'opencode', approvals: 'auto', agentArgs: [], environment: {} }, opencodeAccount).environment.XDG_DATA_HOME, opencodeAccount.home);
 
-  const { root, credentialDirectory, cleanup } = await master({ reviewer: true });
-  try {
-    const config = await configure(root, next => { next.run.smokeWorkflow = 'deploy-smoke.yml'; next.environments = [opencodeAccount]; });
-    // Worker, reviewer and producer sessions: broadest approval, each with only its own role's credential.
-    const credential = await token(credentialDirectory, 'workers', 'worker-oc', 'worker-oc-token-');
-    const oc = recordedRuns();
-    await dispatchWork(root, ready(), { name: 'oc', principal: 'worker-oc', agentName: 'eng-oc', mode: 'launch', kind: 'opencode', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {}, accounts: ['opencode-a'] }, { allWork: [ready()], prepare: async () => ({ epoch: 1, path: join(root, 'assigned'), base: 'c'.repeat(40) }), release: async () => {}, headless: oc.exec, probe: { cacheMs: 0, registry: homeRegistry([opencodeAccount], { worker: ['opencode-a'] }) } as FleetProbe });
-    const workerTab = oc.runs[0]!.env;
-    // GY-2959: the worker launch derives the repository-tree grant from the checkout it serves; the reviewer keeps the broad allow-all.
-    const workerGrant = JSON.parse(workerTab.OPENCODE_PERMISSION).external_directory;
-    assert.equal(workerGrant[`${root}/**`], 'allow'); assert.equal(workerGrant[`${root}/.graphyard/**`], 'allow'); assert.equal(workerGrant['*'], 'deny');
-    assert.equal(workerTab.GRAPHYARD_TOKEN_FILE, credential);
-    assert.equal(workerTab.GH_CONFIG_DIR, undefined); assert.equal(JSON.stringify(oc.runs).includes('worker-oc-token-'), false);
-    await saveReviewerProfile(root, { name: 'review-oc', agentName: 'review-oc', kind: 'opencode', accounts: ['opencode-a'] });
-    const reviewCalls: string[][] = [];
-    let reviewTab: Record<string, string> = {};
-    await launchReview(root, work(), 'review-oc', [], new Date().toISOString(), { headless: (command, args, options) => { reviewTab = options.env; return pendingHeadless(command, args, options); }, run: herdr(reviewCalls), registerLaunch: async () => ({ launch: 'fixture-launch' }), probe: { cacheMs: 0, registry: homeRegistry([opencodeAccount], { reviewer: ['opencode-a'] }) } });
-    assert.equal(JSON.parse(reviewTab.OPENCODE_PERMISSION)['*'], 'allow'); assert.equal(reviewTab.GH_CONFIG_DIR, undefined, 'the host posts the answer; the model receives no callback credential');
-    assert.equal(reviewTab.GRAPHYARD_TOKEN_FILE, undefined, 'a reviewer still holds no Mainworks credential');
+  const { root, credentialDirectory } = await master({ reviewer: true });
+  const config = await configure(root, next => { next.run.smokeWorkflow = 'deploy-smoke.yml'; next.environments = [opencodeAccount]; });
+  // Worker, reviewer and producer sessions: broadest approval, each with only its own role's credential.
+  const credential = await token(credentialDirectory, 'workers', 'worker-oc', 'worker-oc-token-');
+  const oc = recordedRuns();
+  await dispatchWork(root, ready(), { name: 'oc', principal: 'worker-oc', agentName: 'eng-oc', mode: 'launch', kind: 'opencode', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {}, accounts: ['opencode-a'] }, { allWork: [ready()], prepare: async () => ({ epoch: 1, path: join(root, 'assigned'), base: 'c'.repeat(40) }), release: async () => {}, headless: oc.exec, probe: { cacheMs: 0, registry: homeRegistry([opencodeAccount], { worker: ['opencode-a'] }) } as FleetProbe });
+  const workerTab = oc.runs[0]!.env;
+  // GY-2959: the worker launch derives the repository-tree grant from the checkout it serves; the reviewer keeps the broad allow-all.
+  const workerGrant = JSON.parse(workerTab.OPENCODE_PERMISSION).external_directory;
+  assert.equal(workerGrant[`${root}/**`], 'allow'); assert.equal(workerGrant[`${root}/.graphyard/**`], 'allow'); assert.equal(workerGrant['*'], 'deny');
+  assert.equal(workerTab.GRAPHYARD_TOKEN_FILE, credential);
+  assert.equal(workerTab.GH_CONFIG_DIR, undefined); assert.equal(JSON.stringify(oc.runs).includes('worker-oc-token-'), false);
+  await saveReviewerProfile(root, { name: 'review-oc', agentName: 'review-oc', kind: 'opencode', accounts: ['opencode-a'] });
+  const reviewCalls: string[][] = [];
+  let reviewTab: Record<string, string> = {};
+  await launchReview(root, work(), 'review-oc', [], new Date().toISOString(), { headless: (command, args, options) => { reviewTab = options.env; return pendingHeadless(command, args, options); }, run: herdr(reviewCalls), registerLaunch: async () => ({ launch: 'fixture-launch' }), probe: { cacheMs: 0, registry: homeRegistry([opencodeAccount], { reviewer: ['opencode-a'] }) } });
+  assert.equal(JSON.parse(reviewTab.OPENCODE_PERMISSION)['*'], 'allow'); assert.equal(reviewTab.GH_CONFIG_DIR, undefined, 'the host posts the answer; the model receives no callback credential');
+  assert.equal(reviewTab.GRAPHYARD_TOKEN_FILE, undefined, 'a reviewer still holds no Mainworks credential');
 
-    // The master itself launches with its broadest mode, on its own request (GY-93).
-    const masterCalls: string[][] = [];
-    await startMaster(root, 'codex', [], [], herdr(masterCalls));
-    const start = expandTypedCommand(masterCalls.find(args => args[0] === 'pane' && args[1] === 'run')![3]);
-    assert.equal(start.kind, 'codex'); assert.deepEqual(start.args.slice(0, 4), ['--ask-for-approval', 'never', '--sandbox', 'workspace-write']);
-    assert.ok(start.args.includes('sandbox_workspace_write.network_access=true') && start.args.includes(join(credentialDirectory, 'masters')));
-    assert.deepEqual(masterCalls.map(args => args[1]), ['create', 'run', 'get', 'read', 'process-info', 'rename'], 'typed, seen ready with no consent prompt on screen and foreground inspected (GY-130), named; nothing pasted'); assert.match(start.args.at(-1)!, /dedicated Mainworks master agent/);
+  // The master itself launches with its broadest mode, on its own request (GY-93).
+  const masterCalls: string[][] = [];
+  await startMaster(root, 'codex', [], [], herdr(masterCalls));
+  const start = expandTypedCommand(masterCalls.find(args => args[0] === 'pane' && args[1] === 'run')![3]);
+  assert.equal(start.kind, 'codex'); assert.deepEqual(start.args.slice(0, 4), ['--ask-for-approval', 'never', '--sandbox', 'workspace-write']);
+  assert.ok(start.args.includes('sandbox_workspace_write.network_access=true') && start.args.includes(join(credentialDirectory, 'masters')));
+  assert.deepEqual(masterCalls.map(args => args[1]), ['create', 'run', 'get', 'read', 'process-info', 'rename'], 'typed, seen ready with no consent prompt on screen and foreground inspected (GY-130), named; nothing pasted'); assert.match(start.args.at(-1)!, /dedicated Mainworks master agent/);
 
-    // The master harness covers everything the master owns, and still no merge path or credential
-    // read: master.json is read, never edited — its owned settings change through `master config` —
-    // the loop's systemd unit is exact, and no rule lets curl take arbitrary arguments.
-    const plan = masterHarness(root, config, 'claude');
-    const allow = plan.allow.map(entry => entry.rule), deny = plan.deny.map(entry => entry.rule);
-    for (const rule of ['Read(./.graphyard/master.json)', 'Bash(systemctl --user restart graphyard-master.service)', 'Bash(systemctl --user stop graphyard-master.service)', 'Bash(journalctl --user -u graphyard-master.service:*)', 'Bash(railway redeploy:*)', 'Bash(railway deployment:*)', 'Bash(gh run rerun:*)', 'Bash(gh workflow run deploy-smoke.yml:*)', `Bash(node ${config.cliPath} master:*)`]) assert.ok(allow.includes(rule), `${rule} is the master's own`);
-    for (const entry of plan.allow) assert.ok(entry.why.length > 30, `${entry.rule} explains itself`);
-    for (const rule of allow) assert.doesNotMatch(rule, /merge|access_tokens|reviews|graphql|\.pem|\.token|credential|cookies/i);
-    for (const rule of allow.filter(rule => rule.includes('master.json'))) assert.match(rule, /^Read\(/, `${rule} must not write the master's configuration file; the owned fields go through master config`);
-    for (const rule of allow.filter(rule => /(^|[( ])curl /.test(rule))) assert.ok(!/\*/.test(rule), `${rule} would let curl take arbitrary arguments`);
-    for (const rule of allow.filter(rule => /systemctl --user (restart|start|stop)/.test(rule))) assert.match(rule, /graphyard-master\.service\)$/, `${rule} must name the loop's unit exactly`);
-    for (const rule of ['Bash(gh pr merge:*)', 'Bash(gh pr review:*)', 'Bash(gh api *pulls/*/merge*)', 'Bash(gh api *repos/*/merges*)', 'Bash(gh api graphql*mutation*)', 'Bash(git push:*)', 'Read(**/*.token)', 'Read(./.graphyard/connection.json)']) assert.ok(deny.includes(rule), `${rule} stays denied`);
-    assert.equal(new Set(allow).size, allow.length, 'no rule is listed twice');
-    assert.match(masterHarness(root, config, 'codex').manual!, /--ask-for-approval never .*network_access=true/);
+  // The master harness covers everything the master owns, and still no merge path or credential
+  // read: master.json is read, never edited — its owned settings change through `master config` —
+  // the loop's systemd unit is exact, and no rule lets curl take arbitrary arguments.
+  const plan = masterHarness(root, config, 'claude');
+  const allow = plan.allow.map(entry => entry.rule), deny = plan.deny.map(entry => entry.rule);
+  for (const rule of ['Read(./.graphyard/master.json)', 'Bash(systemctl --user restart graphyard-master.service)', 'Bash(systemctl --user stop graphyard-master.service)', 'Bash(journalctl --user -u graphyard-master.service:*)', 'Bash(railway redeploy:*)', 'Bash(railway deployment:*)', 'Bash(gh run rerun:*)', 'Bash(gh workflow run deploy-smoke.yml:*)', `Bash(node ${config.cliPath} master:*)`]) assert.ok(allow.includes(rule), `${rule} is the master's own`);
+  for (const entry of plan.allow) assert.ok(entry.why.length > 30, `${entry.rule} explains itself`);
+  for (const rule of allow) assert.doesNotMatch(rule, /merge|access_tokens|reviews|graphql|\.pem|\.token|credential|cookies/i);
+  for (const rule of allow.filter(rule => rule.includes('master.json'))) assert.match(rule, /^Read\(/, `${rule} must not write the master's configuration file; the owned fields go through master config`);
+  for (const rule of allow.filter(rule => /(^|[( ])curl /.test(rule))) assert.ok(!/\*/.test(rule), `${rule} would let curl take arbitrary arguments`);
+  for (const rule of allow.filter(rule => /systemctl --user (restart|start|stop)/.test(rule))) assert.match(rule, /graphyard-master\.service\)$/, `${rule} must name the loop's unit exactly`);
+  for (const rule of ['Bash(gh pr merge:*)', 'Bash(gh pr review:*)', 'Bash(gh api *pulls/*/merge*)', 'Bash(gh api *repos/*/merges*)', 'Bash(gh api graphql*mutation*)', 'Bash(git push:*)', 'Read(**/*.token)', 'Read(./.graphyard/connection.json)']) assert.ok(deny.includes(rule), `${rule} stays denied`);
+  assert.equal(new Set(allow).size, allow.length, 'no rule is listed twice');
+  assert.match(masterHarness(root, config, 'codex').manual!, /--ask-for-approval never .*network_access=true/);
 
-    // The owned-fields path is the only configuration write a master session can reach: the owned
-    // run settings and a profile's account order round-trip; autoMerge and credential paths are
-    // unreachable from it and stay exactly as the operator set them.
-    await configure(root, next => { next.autoMerge = false; });
-    const before = await loadMasterConfig(root);
-    assert.throws(() => masterSettingsFromArgs(['autoMerge=false']), /changes only what the master owns/, 'autoMerge is not an owned field');
-    assert.throws(() => masterSettingsFromArgs([`credentialFile=${join(credentialDirectory, 'elsewhere.token')}`]), /changes only what the master owns/, 'credential paths are not owned fields');
-    await assert.rejects(saveMasterSettings(root, { autoMerge: false } as any), /changes only what the master owns/, 'the writer refuses unknown fields too');
-    const tuned = await saveMasterSettings(root, masterSettingsFromArgs(['intervalSeconds=25', 'quotaCeilingPercent=90', 'productionEnvironment=mainworks / production', 'accounts:review-oc=opencode-a']));
-    const after = await loadMasterConfig(root);
-    assert.deepEqual(tuned.changed, ['intervalSeconds', 'productionEnvironment', 'quotaCeilingPercent', 'accounts:review-oc']);
-    assert.equal(after.run.intervalSeconds, 25); assert.equal(after.run.quotaCeilingPercent, 90);
-    assert.equal(after.run.productionEnvironment, 'mainworks / production');
-    assert.equal('autoMerge' in after, false, 'the retired setting is dropped');
-    assert.equal(after.credentialFile, before.credentialFile, 'credential paths never move through the owned fields');
-    assert.deepEqual(after.reviewers.find(profile => profile.name === 'review-oc')!.accounts, ['opencode-a']);
-    await assert.rejects(saveMasterSettings(root, { intervalSeconds: null }), /can only be set, never cleared/);
-    await assert.rejects(saveMasterSettings(root, { reviewerProfile: 'no-such' }), /No reviewer profile named no-such/);
-    await assert.rejects(saveMasterSettings(root, { accounts: [{ profile: 'no-such', accounts: ['opencode-a'] }] }), /No worker, reviewer, or producer profile named no-such/);
-    await assert.rejects(saveMasterSettings(root, masterSettingsFromArgs(['accounts:review-oc=claude-a'])), /claude-a is not a configured agent environment/);
-    const cleared = await saveMasterSettings(root, masterSettingsFromArgs(['productionEnvironment=', 'accounts:review-oc=']));
-    assert.equal(cleared.run.productionEnvironment, undefined, 'an optional owned field can be cleared');
-    assert.equal((await loadMasterConfig(root)).reviewers.find(profile => profile.name === 'review-oc')!.accounts, undefined, 'an empty account list clears the pinned order');
-  } finally { await cleanup(); await rm(directory, { recursive: true, force: true }); }
+  // The owned-fields path is the only configuration write a master session can reach: the owned
+  // run settings and a profile's account order round-trip; autoMerge and credential paths are
+  // unreachable from it and stay exactly as the operator set them.
+  await configure(root, next => { next.autoMerge = false; });
+  const before = await loadMasterConfig(root);
+  assert.throws(() => masterSettingsFromArgs(['autoMerge=false']), /changes only what the master owns/, 'autoMerge is not an owned field');
+  assert.throws(() => masterSettingsFromArgs([`credentialFile=${join(credentialDirectory, 'elsewhere.token')}`]), /changes only what the master owns/, 'credential paths are not owned fields');
+  await assert.rejects(saveMasterSettings(root, { autoMerge: false } as any), /changes only what the master owns/, 'the writer refuses unknown fields too');
+  const tuned = await saveMasterSettings(root, masterSettingsFromArgs(['intervalSeconds=25', 'quotaCeilingPercent=90', 'productionEnvironment=mainworks / production', 'accounts:review-oc=opencode-a']));
+  const after = await loadMasterConfig(root);
+  assert.deepEqual(tuned.changed, ['intervalSeconds', 'productionEnvironment', 'quotaCeilingPercent', 'accounts:review-oc']);
+  assert.equal(after.run.intervalSeconds, 25); assert.equal(after.run.quotaCeilingPercent, 90);
+  assert.equal(after.run.productionEnvironment, 'mainworks / production');
+  assert.equal('autoMerge' in after, false, 'the retired setting is dropped');
+  assert.equal(after.credentialFile, before.credentialFile, 'credential paths never move through the owned fields');
+  assert.deepEqual(after.reviewers.find(profile => profile.name === 'review-oc')!.accounts, ['opencode-a']);
+  await assert.rejects(saveMasterSettings(root, { intervalSeconds: null }), /can only be set, never cleared/);
+  await assert.rejects(saveMasterSettings(root, { reviewerProfile: 'no-such' }), /No reviewer profile named no-such/);
+  await assert.rejects(saveMasterSettings(root, { accounts: [{ profile: 'no-such', accounts: ['opencode-a'] }] }), /No worker, reviewer, or producer profile named no-such/);
+  await assert.rejects(saveMasterSettings(root, masterSettingsFromArgs(['accounts:review-oc=claude-a'])), /claude-a is not a configured agent environment/);
+  const cleared = await saveMasterSettings(root, masterSettingsFromArgs(['productionEnvironment=', 'accounts:review-oc=']));
+  assert.equal(cleared.run.productionEnvironment, undefined, 'an optional owned field can be cleared');
+  assert.equal((await loadMasterConfig(root)).reviewers.find(profile => profile.name === 'review-oc')!.accounts, undefined, 'an empty account list clears the pinned order');
 });
 
 // A registry runtime that names no home variable (GY-180): the kind's known variable carries the
@@ -514,7 +506,7 @@ test('unit:unappliable-home-refused — an account whose home no variable can ca
 // instruction names the prompt beside the rm/mv one.
 test('unit:opencode-launch-pregrants-repository-tree — an opencode worker launch carries the external-directory grant for the repository root and .graphyard (denied outside), and its instruction names the external-directory prompt', async () => {
   const opencodeAccount = { name: 'opencode-a2', kind: 'opencode' as const, home: await account(environments, 'opencode-a2', 'opencode') };
-  const { root, credentialDirectory, cleanup } = await master();
+  const { root, credentialDirectory } = await master();
   try {
     await configure(root, next => { next.environments = [opencodeAccount]; });
     const credential = await token(credentialDirectory, 'workers', 'worker-oc2', 'worker-oc2-token-');
@@ -528,5 +520,5 @@ test('unit:opencode-launch-pregrants-repository-tree — an opencode worker laun
     // A registry account's launch contract carries the same derivation.
     const fleet = accountLaunch({ kind: 'opencode', approvals: 'auto', agentArgs: [], environment: {} }, { ...registryAccount('opencode', null), name: 'opencode-a2' }, { repositoryRoot: root });
     assert.equal(JSON.parse(fleet.environment.OPENCODE_PERMISSION).external_directory[`${root}/.graphyard/**`], 'allow');
-  } finally { await cleanup(); await rm(join(environments, 'opencode-a2'), { recursive: true, force: true }); }
+  } finally { await rm(join(environments, 'opencode-a2'), { recursive: true, force: true }); }
 });

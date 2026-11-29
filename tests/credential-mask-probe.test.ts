@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { assertCredentialsMasked, CredentialMaskError, credentialMaskFor, masterCredentialMask, readOnlyMountWrapper, type MaskProbe } from '../src/master/confinement.js';
 import { prepareConfinedGitPaths } from '../src/master/launch.js';
@@ -82,7 +82,6 @@ test('unit:tests/credential-mask-probe.test.ts — a sandbox that can still read
     assert.deepEqual(master.cli, [join(otherInstall, 'deploy', 'build')], 'a CLI run from another install keeps only its checkout');
   } finally {
     restoreHome();
-    rmSync(base, { recursive: true, force: true });
   }
 });
 
@@ -122,6 +121,5 @@ test('unit:tests/credential-mask-probe.test.ts — a worker dispatch whose sandb
     assert.deepEqual(await readAccountStartFailures(config), {}, 'no account is marked failed');
   } finally {
     restorePath();
-    rmSync(base, { recursive: true, force: true });
   }
 });

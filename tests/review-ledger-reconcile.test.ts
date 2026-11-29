@@ -2,7 +2,7 @@ import { launchLegacyReview as launchReview } from './helpers/pending-review.js'
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { rm, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
@@ -42,7 +42,7 @@ async function boundMaster() {
   execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'wE' }, coordinatorStatus as typeof fetch);
   await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
-  return { root, credentialDirectory, cleanup: async () => { await rm(root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); } };
+  return { root, credentialDirectory };
 }
 
 function work(overrides: Partial<Work> = {}): Work {
@@ -63,82 +63,76 @@ const herdrRun = (calls: string[][], failClose = false) => (_command: string, ar
 };
 
 test('integration:review-ledger-reconcile — a verdict GitHub shows on the exact head completes the record however the post happened, even when Herdr cannot close the pane, and stops blocking the next launch', async () => {
-  const { root, cleanup } = await boundMaster();
-  try {
-    const calls: string[][] = [];
-    const run = herdrRun(calls);
-    const item = work();
-    await launchReview(root, item, 'claude-reviewer', [], new Date().toISOString(), { run, probe: fleet(), registerLaunch });
-    const sessionDirectory = (await readReviewLedger(root)).reviews[0].sessionDirectory;
-    // The verdict lands (first attempt or after a retry) while Herdr cannot confirm the pane:
-    // the record is completed anyway, with the close failure kept as attention on the record.
-    const settled = await reconcileReviews(root, await loadMasterConfig(root), { run: herdrRun(calls, true), observe: () => verdict('CHANGES_REQUESTED') });
-    assert.equal(settled.reviews[0].state, 'completed', 'a posted verdict is never left pending');
-    assert.equal(settled.reviews[0].verdict!.state, 'CHANGES_REQUESTED');
-    assert.match(settled.reviews[0].closeFailure!, /Herdr could not close pane pane-review/);
-    // Settling withdraws the credential even when the pane could not be closed: nothing revisits
-    // a settled record, so a session token left there would survive until it expired on its own.
-    await assert.rejects(stat(join(sessionDirectory, 'hosts.yml')), /ENOENT/, 'the session credential is withdrawn');
-    // Settled records are not re-observed and not re-settled.
-    const again = await reconcileReviews(root, await loadMasterConfig(root), { run, observe: () => { throw new Error('a settled record is not re-observed'); } });
-    assert.equal(again.changed, 0);
-    assert.equal((await readReviewLedger(root)).reviews[0].state, 'completed');
-    // The completed record no longer holds the key: the next review request launches.
-    const next = await launchReview(root, item, 'claude-reviewer', [], new Date().toISOString(), { run, probe: fleet(), registerLaunch });
-    assert.equal(next.work, 'GY-64');
-    const ledger = await readReviewLedger(root);
-    assert.deepEqual(ledger.reviews.map(record => record.state), ['completed', 'pending']);
-  } finally { await cleanup(); }
+  const { root } = await boundMaster();
+  const calls: string[][] = [];
+  const run = herdrRun(calls);
+  const item = work();
+  await launchReview(root, item, 'claude-reviewer', [], new Date().toISOString(), { run, probe: fleet(), registerLaunch });
+  const sessionDirectory = (await readReviewLedger(root)).reviews[0].sessionDirectory;
+  // The verdict lands (first attempt or after a retry) while Herdr cannot confirm the pane:
+  // the record is completed anyway, with the close failure kept as attention on the record.
+  const settled = await reconcileReviews(root, await loadMasterConfig(root), { run: herdrRun(calls, true), observe: () => verdict('CHANGES_REQUESTED') });
+  assert.equal(settled.reviews[0].state, 'completed', 'a posted verdict is never left pending');
+  assert.equal(settled.reviews[0].verdict!.state, 'CHANGES_REQUESTED');
+  assert.match(settled.reviews[0].closeFailure!, /Herdr could not close pane pane-review/);
+  // Settling withdraws the credential even when the pane could not be closed: nothing revisits
+  // a settled record, so a session token left there would survive until it expired on its own.
+  await assert.rejects(stat(join(sessionDirectory, 'hosts.yml')), /ENOENT/, 'the session credential is withdrawn');
+  // Settled records are not re-observed and not re-settled.
+  const again = await reconcileReviews(root, await loadMasterConfig(root), { run, observe: () => { throw new Error('a settled record is not re-observed'); } });
+  assert.equal(again.changed, 0);
+  assert.equal((await readReviewLedger(root)).reviews[0].state, 'completed');
+  // The completed record no longer holds the key: the next review request launches.
+  const next = await launchReview(root, item, 'claude-reviewer', [], new Date().toISOString(), { run, probe: fleet(), registerLaunch });
+  assert.equal(next.work, 'GY-64');
+  const ledger = await readReviewLedger(root);
+  assert.deepEqual(ledger.reviews.map(record => record.state), ['completed', 'pending']);
 });
 
 test('integration:review-ledger-reconcile — a pending record for a superseded head is cancelled at launch and never blocks the current head, while a record for the exact candidate still does', async () => {
-  const { root, cleanup } = await boundMaster();
-  try {
-    const calls: string[][] = [];
-    const run = herdrRun(calls);
-    await launchReview(root, work(), 'claude-reviewer', [], new Date().toISOString(), { run, probe: fleet(), registerLaunch });
-    await assert.rejects(launchReview(root, work(), 'claude-reviewer', [], new Date().toISOString(), { run, probe: fleet(), registerLaunch }), /already pending on a1f+/);
-    // The head moved on (rework pushed): launching for the new head cancels the old record and proceeds.
-    const launched = await launchReview(root, moved(), 'claude-reviewer', [], new Date().toISOString(), { run, probe: fleet(), registerLaunch });
-    assert.equal(launched.sha, H2);
-    const ledger = await readReviewLedger(root);
-    assert.deepEqual(ledger.reviews.map(record => record.state), ['cancelled', 'pending']);
-    assert.equal(ledger.reviews[1].sha, H2);
-    assert.match(ledger.reviews[0].resolution!, new RegExp(`head changed from ${H.slice(0, 12)} to ${H2.slice(0, 12)}`));
-    assert.deepEqual(calls.filter(args => args[0] === 'pane' && args[1] === 'close').at(-1), ['pane', 'close', 'pane-review']);
-    assert.equal(staleReviewReason(ledger.reviews[1], [moved()]), null, 'the new record matches the current candidate');
-  } finally { await cleanup(); }
+  const { root } = await boundMaster();
+  const calls: string[][] = [];
+  const run = herdrRun(calls);
+  await launchReview(root, work(), 'claude-reviewer', [], new Date().toISOString(), { run, probe: fleet(), registerLaunch });
+  await assert.rejects(launchReview(root, work(), 'claude-reviewer', [], new Date().toISOString(), { run, probe: fleet(), registerLaunch }), /already pending on a1f+/);
+  // The head moved on (rework pushed): launching for the new head cancels the old record and proceeds.
+  const launched = await launchReview(root, moved(), 'claude-reviewer', [], new Date().toISOString(), { run, probe: fleet(), registerLaunch });
+  assert.equal(launched.sha, H2);
+  const ledger = await readReviewLedger(root);
+  assert.deepEqual(ledger.reviews.map(record => record.state), ['cancelled', 'pending']);
+  assert.equal(ledger.reviews[1].sha, H2);
+  assert.match(ledger.reviews[0].resolution!, new RegExp(`head changed from ${H.slice(0, 12)} to ${H2.slice(0, 12)}`));
+  assert.deepEqual(calls.filter(args => args[0] === 'pane' && args[1] === 'close').at(-1), ['pane', 'close', 'pane-review']);
+  assert.equal(staleReviewReason(ledger.reviews[1], [moved()]), null, 'the new record matches the current candidate');
 });
 
 test('integration:review-ledger-reconcile — a session that stops before posting is prompted once by the reconcile itself, and a verdict posted after that retry completes the record', async () => {
-  const { root, cleanup } = await boundMaster();
-  try {
-    const calls: string[][] = [];
-    const run = herdrRun(calls);
-    const config = await loadMasterConfig(root);
-    const item = work();
-    await launchReview(root, item, 'claude-reviewer', [], new Date().toISOString(), { run, probe: fleet(), registerLaunch, requestId: 'review-request' });
-    const record: ReviewRecord = (await readReviewLedger(root)).reviews[0];
-    const start = Date.parse(record.requestedAt);
-    const blocked = [{ name: 'review-claude-1', pane_id: 'pane-review', agent_status: 'blocked' }];
-    // First sight of the ended session: the loop prompts it once, in Herdr, to post the verdict.
-    const first = await reconcileReviews(root, config, { run, observe: () => null, work: [item], agents: blocked, now: () => new Date(start + 1000) });
-    assert.equal(first.reviews[0].state, 'pending', 'the retry prompt is given before any failure is recorded');
-    assert.equal(first.reviews[0].idleSince, new Date(start + 1000).toISOString());
-    const prompts = calls.filter(args => args[0] === 'agent' && args[1] === 'prompt' && String(args[3]).startsWith('You stopped before posting'));
-    assert.equal(prompts.length, 1);
-    assert.ok(prompts[0][3].includes(`node ${config.cliPath} review post --event APPROVE`), 'the retry prompt posts through review post (GY-1492)');
-    assert.match(prompts[0][3], /Do not ask for confirmation/);
-    // Still within the grace: no second prompt, no failure, the session may still post.
-    const waiting = await reconcileReviews(root, config, { run, observe: () => null, work: [item], agents: blocked, now: () => new Date(start + 60_000) });
-    assert.equal(waiting.reviews[0].state, 'pending');
-    assert.equal(calls.filter(args => args[0] === 'agent' && args[1] === 'prompt' && String(args[3]).startsWith('You stopped before posting')).length, 1, 'the retry prompt is sent once');
-    // The session posts after the prompt: the record completes on the same terms as a first attempt.
-    const posted = await reconcileReviews(root, config, { run, observe: () => verdict('CHANGES_REQUESTED'), work: [item], agents: blocked, now: () => new Date(start + 120_000) });
-    assert.equal(posted.reviews[0].state, 'completed');
-    assert.equal(posted.reviews[0].verdict!.state, 'CHANGES_REQUESTED');
-    assert.equal(posted.reviews[0].resolution, undefined);
-  } finally { await cleanup(); }
+  const { root } = await boundMaster();
+  const calls: string[][] = [];
+  const run = herdrRun(calls);
+  const config = await loadMasterConfig(root);
+  const item = work();
+  await launchReview(root, item, 'claude-reviewer', [], new Date().toISOString(), { run, probe: fleet(), registerLaunch, requestId: 'review-request' });
+  const record: ReviewRecord = (await readReviewLedger(root)).reviews[0];
+  const start = Date.parse(record.requestedAt);
+  const blocked = [{ name: 'review-claude-1', pane_id: 'pane-review', agent_status: 'blocked' }];
+  // First sight of the ended session: the loop prompts it once, in Herdr, to post the verdict.
+  const first = await reconcileReviews(root, config, { run, observe: () => null, work: [item], agents: blocked, now: () => new Date(start + 1000) });
+  assert.equal(first.reviews[0].state, 'pending', 'the retry prompt is given before any failure is recorded');
+  assert.equal(first.reviews[0].idleSince, new Date(start + 1000).toISOString());
+  const prompts = calls.filter(args => args[0] === 'agent' && args[1] === 'prompt' && String(args[3]).startsWith('You stopped before posting'));
+  assert.equal(prompts.length, 1);
+  assert.ok(prompts[0][3].includes(`node ${config.cliPath} review post --event APPROVE`), 'the retry prompt posts through review post (GY-1492)');
+  assert.match(prompts[0][3], /Do not ask for confirmation/);
+  // Still within the grace: no second prompt, no failure, the session may still post.
+  const waiting = await reconcileReviews(root, config, { run, observe: () => null, work: [item], agents: blocked, now: () => new Date(start + 60_000) });
+  assert.equal(waiting.reviews[0].state, 'pending');
+  assert.equal(calls.filter(args => args[0] === 'agent' && args[1] === 'prompt' && String(args[3]).startsWith('You stopped before posting')).length, 1, 'the retry prompt is sent once');
+  // The session posts after the prompt: the record completes on the same terms as a first attempt.
+  const posted = await reconcileReviews(root, config, { run, observe: () => verdict('CHANGES_REQUESTED'), work: [item], agents: blocked, now: () => new Date(start + 120_000) });
+  assert.equal(posted.reviews[0].state, 'completed');
+  assert.equal(posted.reviews[0].verdict!.state, 'CHANGES_REQUESTED');
+  assert.equal(posted.reviews[0].resolution, undefined);
 });
 
 test('integration:reviewer-posts-autonomously — the launch grants the post as part of the role in settings and prompt, and the dispatch loop itself retries a session that ends without posting', async () => {
@@ -163,49 +157,47 @@ test('integration:reviewer-posts-autonomously — the launch grants the post as 
 
   // The dispatch loop itself: it prompts the ended session, and relaunches the request once the
   // grace expires — the master never sends a retry prompt by hand.
-  const { root, cleanup } = await boundMaster();
-  try {
-    const config = await loadMasterConfig(root);
-    // GY-115: the review request follows the head's mechanical proofs, so the head is proven first.
-    const item = work({ evidence: [{ id: 'ev-1', proof: 'integration:review-ledger-reconcile', sha: H, baseSha: B, policyRevision: 1, producer: 'proof-runner', trusted: true, result: 'pass', executed: 2, skipped: 0, at: new Date().toISOString() }] });
-    reconcileAutoDispatch(item, [item], new Date());
-    const request = item.autoDispatch!.review!;
-    const calls: string[][] = [];
-    const run = herdrRun(calls);
-    await launchReview(root, item, 'claude-reviewer', [], new Date().toISOString(), { run, probe: fleet(), registerLaunch, requestId: request.id });
-    const prompts: string[] = [];
-    const launches: string[] = [];
-    let clock = Date.now();
-    let agents: { name?: string; pane_id?: string; agent_status?: string }[] = [{ name: 'review-claude-1', pane_id: 'pane-review', agent_status: 'blocked' }];
-    const effects: DispatchEffects = {
-      snapshot: async () => ({ work: [item], now: new Date(clock).toISOString() }),
-      agents: () => agents,
-      credentials: async () => ({}),
-      reconcileReviews: async (work, agents) => reconcileReviews(root, config, { run, work, agents, observe: () => null, now: () => new Date(clock), retry: (_record, message) => { prompts.push(message); } }),
-      reconcileProducers: async () => ({ producers: [] }),
-      launchReview: async () => { launches.push(new Date(clock).toISOString()); },
-      launchProducer: async () => { throw new Error('no producer session is expected in this scenario'); },
-      persist: async () => {},
-    };
-    const cursor = emptyDispatchCursor(config);
-    const first = await runDispatchTick(config, cursor, effects, () => clock);
-    assert.equal(first.launched.length, 0, 'the pending session holds the request');
-    assert.equal(prompts.length, 1, 'the loop prompted the ended session itself');
-    assert.match(prompts[0], /Do not ask for confirmation/);
-    assert.equal((await readReviewLedger(root)).reviews[0].state, 'pending');
-    // The session never posts: after the grace the record fails, and one retry wait later the
-    // same loop relaunches the request as its next attempt — no master in the loop.
-    clock += reviewIdleGraceMs + 2_000;
-    const second = await runDispatchTick(config, cursor, effects, () => clock);
-    assert.equal(second.launched.length, 0);
-    assert.equal(prompts.length, 1, 'the failed session is not prompted again');
-    const failed = (await readReviewLedger(root)).reviews[0];
-    assert.equal(failed.state, 'failed');
-    assert.equal(failed.attempt, 1);
-    clock += 61_000;
-    agents = [];
-    const third = await runDispatchTick(config, cursor, effects, () => clock);
-    assert.deepEqual(third.launched.map(launch => launch.kind), ['review']);
-    assert.deepEqual(third.launched.map(launch => launch.work), ['GY-64']);
-  } finally { await cleanup(); }
+  const { root } = await boundMaster();
+  const config = await loadMasterConfig(root);
+  // GY-115: the review request follows the head's mechanical proofs, so the head is proven first.
+  const item = work({ evidence: [{ id: 'ev-1', proof: 'integration:review-ledger-reconcile', sha: H, baseSha: B, policyRevision: 1, producer: 'proof-runner', trusted: true, result: 'pass', executed: 2, skipped: 0, at: new Date().toISOString() }] });
+  reconcileAutoDispatch(item, [item], new Date());
+  const request = item.autoDispatch!.review!;
+  const calls: string[][] = [];
+  const run = herdrRun(calls);
+  await launchReview(root, item, 'claude-reviewer', [], new Date().toISOString(), { run, probe: fleet(), registerLaunch, requestId: request.id });
+  const prompts: string[] = [];
+  const launches: string[] = [];
+  let clock = Date.now();
+  let agents: { name?: string; pane_id?: string; agent_status?: string }[] = [{ name: 'review-claude-1', pane_id: 'pane-review', agent_status: 'blocked' }];
+  const effects: DispatchEffects = {
+    snapshot: async () => ({ work: [item], now: new Date(clock).toISOString() }),
+    agents: () => agents,
+    credentials: async () => ({}),
+    reconcileReviews: async (work, agents) => reconcileReviews(root, config, { run, work, agents, observe: () => null, now: () => new Date(clock), retry: (_record, message) => { prompts.push(message); } }),
+    reconcileProducers: async () => ({ producers: [] }),
+    launchReview: async () => { launches.push(new Date(clock).toISOString()); },
+    launchProducer: async () => { throw new Error('no producer session is expected in this scenario'); },
+    persist: async () => {},
+  };
+  const cursor = emptyDispatchCursor(config);
+  const first = await runDispatchTick(config, cursor, effects, () => clock);
+  assert.equal(first.launched.length, 0, 'the pending session holds the request');
+  assert.equal(prompts.length, 1, 'the loop prompted the ended session itself');
+  assert.match(prompts[0], /Do not ask for confirmation/);
+  assert.equal((await readReviewLedger(root)).reviews[0].state, 'pending');
+  // The session never posts: after the grace the record fails, and one retry wait later the
+  // same loop relaunches the request as its next attempt — no master in the loop.
+  clock += reviewIdleGraceMs + 2_000;
+  const second = await runDispatchTick(config, cursor, effects, () => clock);
+  assert.equal(second.launched.length, 0);
+  assert.equal(prompts.length, 1, 'the failed session is not prompted again');
+  const failed = (await readReviewLedger(root)).reviews[0];
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.attempt, 1);
+  clock += 61_000;
+  agents = [];
+  const third = await runDispatchTick(config, cursor, effects, () => clock);
+  assert.deepEqual(third.launched.map(launch => launch.kind), ['review']);
+  assert.deepEqual(third.launched.map(launch => launch.work), ['GY-64']);
 });

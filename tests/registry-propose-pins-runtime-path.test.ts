@@ -1,7 +1,7 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { registryCommand } from '../src/cli/master-registry.js';
 import { accountLaunch } from '../src/master/environments.js';
@@ -14,7 +14,6 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
  * which fails once the user's global mise config no longer pins the tool.
  */
 const scratch = await temporaryDirectory('registry-pins');
-after(() => rm(scratch, { recursive: true, force: true }));
 
 async function script(path: string, body: string) {
   await writeFile(path, `#!/bin/sh\n${body}\n`);

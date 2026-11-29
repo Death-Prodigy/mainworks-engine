@@ -97,105 +97,99 @@ async function closeCycle(root: string, config: MasterConfig, registry: ReturnTy
 
 test('unit:reviewer-session-release — a master config with no githubAppId launches a review, reads its control-plane verdict and releases its session', async () => {
   const host = await fleet({ name: 'review-a', agentName: 'review-a', kind: 'claude', concurrency: 4 }, 'review-a');
-  try {
-    const file = join(host.root, '.graphyard', 'master.json');
-    const { githubAppId: _retired, ...stored } = JSON.parse(await readFile(file, 'utf8'));
-    await writeFile(file, JSON.stringify(stored));
-    const config = await loadMasterConfig(host.root);
-    const registry = memoryRegistry(config.hostId, await claudeLogin('reviewer-account'));
-    const item = requested(3);
-    const requestId = item.autoDispatch!.review!.id;
-    const launched = await launchReview(host.root, item, 'review-a', host.agents, new Date().toISOString(), { run: host.run, registerLaunch: host.registerLaunch, requestId, probe: { registry: registry.client, quota: false, cacheMs: 0 } });
-    const record = (await readReviewLedger(host.root)).reviews.find(entry => entry.requestId === requestId)!;
-    const verdict = { sha: item.candidate!.sha, state: 'APPROVED', reviewer: launched.reviewer, reviewId: 9, submittedAt: new Date().toISOString() };
-    (item as { reviewLaunch?: unknown }).reviewLaunch = { id: record.launch, head: item.candidate!.sha, verdict };
-    await reconcileReviews(host.root, config, { run: host.run, work: [item], agents: [...host.agents] });
-    assert.equal((await readReviewLedger(host.root)).reviews.find(entry => entry.requestId === requestId)!.state, 'completed');
-    item.observation!.reviews = [{ sha: item.candidate!.sha, state: 'APPROVED', reviewer: launched.reviewer, id: 9, source: 'control-plane', submittedAt: verdict.submittedAt }];
-    reconcileAutoDispatch(item, [item], new Date());
-    (item as { sessions?: unknown[] }).sessions = [handle(requestId, 'review', config.hostId, launched, item.candidate!.sha)];
-    const [released] = await closeCycle(host.root, config, registry, item, host.agents);
-    assert.equal(released.session, record.session);
-    assert.deepEqual(registry.live(), []);
-  } finally { await host.cleanup(); }
+  const file = join(host.root, '.graphyard', 'master.json');
+  const { githubAppId: _retired, ...stored } = JSON.parse(await readFile(file, 'utf8'));
+  await writeFile(file, JSON.stringify(stored));
+  const config = await loadMasterConfig(host.root);
+  const registry = memoryRegistry(config.hostId, await claudeLogin('reviewer-account'));
+  const item = requested(3);
+  const requestId = item.autoDispatch!.review!.id;
+  const launched = await launchReview(host.root, item, 'review-a', host.agents, new Date().toISOString(), { run: host.run, registerLaunch: host.registerLaunch, requestId, probe: { registry: registry.client, quota: false, cacheMs: 0 } });
+  const record = (await readReviewLedger(host.root)).reviews.find(entry => entry.requestId === requestId)!;
+  const verdict = { sha: item.candidate!.sha, state: 'APPROVED', reviewer: launched.reviewer, reviewId: 9, submittedAt: new Date().toISOString() };
+  (item as { reviewLaunch?: unknown }).reviewLaunch = { id: record.launch, head: item.candidate!.sha, verdict };
+  await reconcileReviews(host.root, config, { run: host.run, work: [item], agents: [...host.agents] });
+  assert.equal((await readReviewLedger(host.root)).reviews.find(entry => entry.requestId === requestId)!.state, 'completed');
+  item.observation!.reviews = [{ sha: item.candidate!.sha, state: 'APPROVED', reviewer: launched.reviewer, id: 9, source: 'control-plane', submittedAt: verdict.submittedAt }];
+  reconcileAutoDispatch(item, [item], new Date());
+  (item as { sessions?: unknown[] }).sessions = [handle(requestId, 'review', config.hostId, launched, item.candidate!.sha)];
+  const [released] = await closeCycle(host.root, config, registry, item, host.agents);
+  assert.equal(released.session, record.session);
+  assert.deepEqual(registry.live(), []);
 });
 
 test('unit:reviewer-session-released-after-review — the close step releases a reviewer session the registry still counts once its verdict is recorded, and one whose pane Herdr no longer reports, with the missing pane named', async () => {
   const host = await fleet({ name: 'review-a', agentName: 'review-a', kind: 'claude', concurrency: 4 }, 'review-a');
-  try {
-    const config = await loadMasterConfig(host.root);
-    const registry = memoryRegistry(config.hostId, await claudeLogin('reviewer-account'));
-    const probe = { registry: registry.client, quota: false, cacheMs: 0 };
+  const config = await loadMasterConfig(host.root);
+  const registry = memoryRegistry(config.hostId, await claudeLogin('reviewer-account'));
+  const probe = { registry: registry.client, quota: false, cacheMs: 0 };
 
-    // A reviewer session launched through the fixture fleet: the registry chose its account and
-    // recorded the session, and the ledger record carries the registry session it ran under.
-    const item = requested(1);
-    const requestId = item.autoDispatch!.review!.id;
-    const launched = await launchReview(host.root, item, 'review-a', host.agents, new Date().toISOString(), { run: host.run, registerLaunch: host.registerLaunch, requestId, probe });
-    const sessionId = (await readReviewLedger(host.root)).reviews.find(record => record.requestId === requestId)!.session!;
-    assert.deepEqual(registry.live().map(session => [session.id, session.work]), [[sessionId, 'GY-501']], 'the registry counts the fresh review live');
+  // A reviewer session launched through the fixture fleet: the registry chose its account and
+  // recorded the session, and the ledger record carries the registry session it ran under.
+  const item = requested(1);
+  const requestId = item.autoDispatch!.review!.id;
+  const launched = await launchReview(host.root, item, 'review-a', host.agents, new Date().toISOString(), { run: host.run, registerLaunch: host.registerLaunch, requestId, probe });
+  const sessionId = (await readReviewLedger(host.root)).reviews.find(record => record.requestId === requestId)!.session!;
+  assert.deepEqual(registry.live().map(session => [session.id, session.work]), [[sessionId, 'GY-501']], 'the registry counts the fresh review live');
 
-    // Its verdict is recorded on the review-recording path, and the item moves past review: the
-    // control plane resolves the request the session answered.
-    const verdict = { state: 'APPROVED', reviewer: 'graphyard-reviewer[bot]', reviewId: 7, submittedAt: new Date().toISOString() };
-    await reconcileReviews(host.root, config, { run: host.run, work: [item], agents: [...host.agents], observe: async () => verdict });
-    assert.equal((await readReviewLedger(host.root)).reviews.find(record => record.requestId === requestId)!.state, 'completed');
-    item.observation!.reviews = [{ sha: item.candidate!.sha, state: 'APPROVED', reviewer: 'graphyard-reviewer[bot]', id: 7, source: 'control-plane', submittedAt: verdict.submittedAt }];
-    reconcileAutoDispatch(item, [item], new Date());
-    assert.equal(item.autoDispatch!.review, null, 'the request no longer stands');
+  // Its verdict is recorded on the review-recording path, and the item moves past review: the
+  // control plane resolves the request the session answered.
+  const verdict = { state: 'APPROVED', reviewer: 'graphyard-reviewer[bot]', reviewId: 7, submittedAt: new Date().toISOString() };
+  await reconcileReviews(host.root, config, { run: host.run, work: [item], agents: [...host.agents], observe: async () => verdict });
+  assert.equal((await readReviewLedger(host.root)).reviews.find(record => record.requestId === requestId)!.state, 'completed');
+  item.observation!.reviews = [{ sha: item.candidate!.sha, state: 'APPROVED', reviewer: 'graphyard-reviewer[bot]', id: 7, source: 'control-plane', submittedAt: verdict.submittedAt }];
+  reconcileAutoDispatch(item, [item], new Date());
+  assert.equal(item.autoDispatch!.review, null, 'the request no longer stands');
 
-    // The next close step releases the registry session, so the finished review stops consuming
-    // the reviewer role's concurrency.
-    (item as { sessions?: unknown[] }).sessions = [handle(requestId, 'review', config.hostId, launched, item.candidate!.sha)];
-    const [released] = await closeCycle(host.root, config, registry, item, host.agents);
-    assert.equal(released.session, sessionId);
-    assert.match(released.reason, /review request was satisfied/);
-    assert.deepEqual(registry.live(), [], 'the registry counts no session for the finished review');
-    assert.equal(registry.registry.sessions.find(session => session.id === sessionId)!.endReason, released.reason);
+  // The next close step releases the registry session, so the finished review stops consuming
+  // the reviewer role's concurrency.
+  (item as { sessions?: unknown[] }).sessions = [handle(requestId, 'review', config.hostId, launched, item.candidate!.sha)];
+  const [released] = await closeCycle(host.root, config, registry, item, host.agents);
+  assert.equal(released.session, sessionId);
+  assert.match(released.reason, /review request was satisfied/);
+  assert.deepEqual(registry.live(), [], 'the registry counts no session for the finished review');
+  assert.equal(registry.registry.sessions.find(session => session.id === sessionId)!.endReason, released.reason);
 
-    // A second reviewer session whose request still stands, but whose pane Herdr no longer lists
-    // (a codex session exits on its own): the close step releases it too, naming the missing pane.
-    const vanished = requested(2);
-    const vanishedRequestId = vanished.autoDispatch!.review!.id;
-    const gone = await launchReview(host.root, vanished, 'review-a', host.agents, new Date().toISOString(), { run: host.run, registerLaunch: host.registerLaunch, requestId: vanishedRequestId, probe });
-    const goneSessionId = (await readReviewLedger(host.root)).reviews.find(record => record.requestId === vanishedRequestId)!.session!;
-    assert.deepEqual(registry.live().map(session => session.id), [goneSessionId], 'the standing request holds its session');
-    host.agents.splice(host.agents.findIndex(agent => agent.pane_id === gone.pane), 1);
-    (vanished as { sessions?: unknown[] }).sessions = [handle(vanishedRequestId, 'review', config.hostId, gone, vanished.candidate!.sha)];
-    const [goneRelease] = await closeCycle(host.root, config, registry, vanished, host.agents);
-    assert.equal(goneRelease.session, goneSessionId);
-    assert.match(goneRelease.reason, new RegExp(`pane ${gone.pane}`), 'the release names the missing pane');
-    assert.deepEqual(registry.live(), [], 'the registry counts no session for the vanished reviewer either');
-  } finally { await host.cleanup(); }
+  // A second reviewer session whose request still stands, but whose pane Herdr no longer lists
+  // (a codex session exits on its own): the close step releases it too, naming the missing pane.
+  const vanished = requested(2);
+  const vanishedRequestId = vanished.autoDispatch!.review!.id;
+  const gone = await launchReview(host.root, vanished, 'review-a', host.agents, new Date().toISOString(), { run: host.run, registerLaunch: host.registerLaunch, requestId: vanishedRequestId, probe });
+  const goneSessionId = (await readReviewLedger(host.root)).reviews.find(record => record.requestId === vanishedRequestId)!.session!;
+  assert.deepEqual(registry.live().map(session => session.id), [goneSessionId], 'the standing request holds its session');
+  host.agents.splice(host.agents.findIndex(agent => agent.pane_id === gone.pane), 1);
+  (vanished as { sessions?: unknown[] }).sessions = [handle(vanishedRequestId, 'review', config.hostId, gone, vanished.candidate!.sha)];
+  const [goneRelease] = await closeCycle(host.root, config, registry, vanished, host.agents);
+  assert.equal(goneRelease.session, goneSessionId);
+  assert.match(goneRelease.reason, new RegExp(`pane ${gone.pane}`), 'the release names the missing pane');
+  assert.deepEqual(registry.live(), [], 'the registry counts no session for the vanished reviewer either');
 });
 
 test('unit:reviewer-session-released-after-review — the same release serves a producer session: a proof session whose request is answered gives its registry slot back', async () => {
   const host = await fleet({ name: 'review-a', agentName: 'review-a', kind: 'claude', concurrency: 4 }, null);
-  try {
-    const config = await loadMasterConfig(host.root);
-    const registry = memoryRegistry(config.hostId, await claudeLogin('reviewer-account'));
-    // A producer session on the ledger, its registry session recorded, answering a proof request
-    // the item has moved past: the request was cancelled, so the slot is given back.
-    const item = requested(3);
-    item.autoDispatch!.producers = [{
-      id: 'proof-request-1', kind: 'producer', sha: item.candidate!.sha, baseSha: item.candidate!.baseSha, policyRevision: 1, group: 'unit', proofs: ['unit:review'],
-      state: 'cancelled', requestedAt: new Date().toISOString(), reason: 'the control plane withdrew the request',
-    }] as never;
-    const registrySession = randomUUID();
-    const record = {
-      id: randomUUID(), requestId: 'proof-request-1', attempt: 1, session: registrySession, key: item.key, pr: item.candidate!.pr,
-      sha: item.candidate!.sha, baseSha: item.candidate!.baseSha, policyRevision: 1, group: 'unit', proofs: ['unit:review'],
-      profile: 'review-a', principal: 'proof-producer', agentName: 'proof-a', pane: 'pane-proof', requestedAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString(), state: 'pending', outcome: {},
-    };
-    const { saveProducerLedger } = await import('../src/producer.js');
-    await saveProducerLedger(host.root, { version: 1, producers: [record as never] });
-    assert.deepEqual(await registrySlotOf(host.root, { key: item.key, id: 'proof-request-1', kind: 'proof', head: item.candidate!.sha, pane: 'pane-proof', agentName: 'proof-a' }), registrySession);
+  const config = await loadMasterConfig(host.root);
+  const registry = memoryRegistry(config.hostId, await claudeLogin('reviewer-account'));
+  // A producer session on the ledger, its registry session recorded, answering a proof request
+  // the item has moved past: the request was cancelled, so the slot is given back.
+  const item = requested(3);
+  item.autoDispatch!.producers = [{
+    id: 'proof-request-1', kind: 'producer', sha: item.candidate!.sha, baseSha: item.candidate!.baseSha, policyRevision: 1, group: 'unit', proofs: ['unit:review'],
+    state: 'cancelled', requestedAt: new Date().toISOString(), reason: 'the control plane withdrew the request',
+  }] as never;
+  const registrySession = randomUUID();
+  const record = {
+    id: randomUUID(), requestId: 'proof-request-1', attempt: 1, session: registrySession, key: item.key, pr: item.candidate!.pr,
+    sha: item.candidate!.sha, baseSha: item.candidate!.baseSha, policyRevision: 1, group: 'unit', proofs: ['unit:review'],
+    profile: 'review-a', principal: 'proof-producer', agentName: 'proof-a', pane: 'pane-proof', requestedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(), state: 'pending', outcome: {},
+  };
+  const { saveProducerLedger } = await import('../src/producer.js');
+  await saveProducerLedger(host.root, { version: 1, producers: [record as never] });
+  assert.deepEqual(await registrySlotOf(host.root, { key: item.key, id: 'proof-request-1', kind: 'proof', head: item.candidate!.sha, pane: 'pane-proof', agentName: 'proof-a' }), registrySession);
 
-    (item as { sessions?: unknown[] }).sessions = [handle('proof-request-1', 'proof', config.hostId, { pane: 'pane-proof', agentName: 'proof-a' }, item.candidate!.sha)];
-    const [released] = await closeCycle(host.root, config, registry, item, host.agents);
-    assert.equal(released.session, registrySession);
-    assert.match(released.reason, /producer request was cancelled/);
-    assert.deepEqual(registry.live(), [], 'the registry counts no session for the finished proof');
-  } finally { await host.cleanup(); }
+  (item as { sessions?: unknown[] }).sessions = [handle('proof-request-1', 'proof', config.hostId, { pane: 'pane-proof', agentName: 'proof-a' }, item.candidate!.sha)];
+  const [released] = await closeCycle(host.root, config, registry, item, host.agents);
+  assert.equal(released.session, registrySession);
+  assert.match(released.reason, /producer request was cancelled/);
+  assert.deepEqual(registry.live(), [], 'the registry counts no session for the finished proof');
 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, realpathSync, rmSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,7 +78,6 @@ test('unit:keyring-probe-backoff — while the user manager stays unreachable, c
     assert.equal(probes, 12);
   } finally {
     await close(server);
-    rmSync(base, { recursive: true, force: true });
   }
 });
 

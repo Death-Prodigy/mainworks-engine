@@ -1,8 +1,8 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { composeBounds, composeBuildLabels, composeDownArgs, composeImageKeepHours, composeImageLabel, composeOwnerLabel, composePreviewConfig, composeProjectName, removeComposeProject, sweepComposePreviews, type Docker } from '../src/compose-preview.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
@@ -45,11 +45,9 @@ test(`${proof} — teardown keeps the images and the sweep removes those older t
   assert.deepEqual(calls.filter(args => args[0] === 'image'), [['image', 'prune', '--all', '--force', '--filter', `label=${composeImageLabel}`, '--filter', 'until=24h']]);
 });
 
-const made: string[] = [];
-after(async () => { for (const directory of made) await rm(directory, { recursive: true, force: true }); });
 
 test(`${proof} — a static preview of a commit the trial built serves that built tree: no checkout, no build`, { timeout: 60_000 }, async () => {
-  const root = await realpath(await temporaryDirectory('preview-kept-tree')); made.push(root);
+  const root = await realpath(await temporaryDirectory('preview-kept-tree'));
   const repo = join(root, 'repo'), base = join(root, 'worktrees');
   await mkdir(base);
   const { head: sha } = await gitRepo({ root: repo, message: 'site', files: { 'site/index.html': '<h1>Play</h1>', 'e2e/cases/home.json': JSON.stringify({ id: 'home', title: 'The home page answers', tags: ['api'], target: 'any', required: true,

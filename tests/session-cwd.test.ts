@@ -8,7 +8,7 @@ import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import type { Work } from '../src/model.js';
@@ -69,9 +69,6 @@ async function installed() {
   const head = git('rev-parse', 'HEAD');
   const fullConfig = await loadMasterConfig(directory);
   return { root: directory, head, token, config: fullConfig, cleanup: async () => {
-    await rm(managed, { recursive: true, force: true });
-    await rm(directory, { recursive: true, force: true });
-    await rm(credentials, { recursive: true, force: true });
   } };
 }
 
@@ -113,26 +110,24 @@ test('unit:session-cwd-own-checkout — a reviewer session starts its headless r
   try {
     const { root, head, cleanup } = fixture;
     const home = await temporaryDirectory('session-cwd-claude-home');
-    try {
-      const stub = herdr();
-      await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'], environment: { CLAUDE_CONFIG_DIR: home } });
-      let runtimeDirectory = '';
-      const launched = await launchReview(root, work(), 'reviewer-claude', [], new Date().toISOString(), { headless: (command, args, options) => { runtimeDirectory = options.cwd; return pendingHeadless(command, args, options); }, run: stub.run, registerLaunch, requestId: 'review-request', probe: registryFixture((await loadMasterConfig(root)).hostId!, ['claude'], ['reviewer'], 4, home).probe });
-      const pane = runtimeDirectory;
-      assert.ok(pane, 'the headless reviewer has an explicit cwd');
-      assert.deepEqual(stub.tabs, [], 'no pane is opened');
-      assert.ok(outsideCoordinator(pane!, root), `the reviewer pane opens outside the coordinator checkout, not ${pane}`);
-      const sessionCheckout = launched.checkout;
-      assert.ok(sessionCheckout, 'the launch files are written in a checkout of their own');
-      assert.ok(outsideCoordinator(sessionCheckout!, root), 'the launch files live outside the coordinator checkout');
-      assert.equal(resolve(pane!), resolve(sessionCheckout!), 'the pane opens exactly where the session checkout is');
-      assert.ok(obtainsCode(pane!, join(pane!, 'checkout'), head, root), 'the git fetch and git worktree add its request runs from where it starts reach the repository');
-      // The process-level folder the runtime starts in is the session checkout too: the launch's
-      // cwd is what the folder-trust step records, and it records the checkout and only it.
-      const projects = JSON.parse(await readFile(join(home, '.claude.json'), 'utf8')).projects as Record<string, { hasTrustDialogAccepted?: boolean }>;
-      assert.equal(projects[realpathSync(resolve(sessionCheckout!))]?.hasTrustDialogAccepted, true, 'the runtime starts in the session checkout');
-      assert.equal(projects[realpathSync(resolve(root))], undefined, 'the coordinator checkout is never recorded as the folder the runtime starts in');
-    } finally { await rm(home, { recursive: true, force: true }); }
+    const stub = herdr();
+    await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'], environment: { CLAUDE_CONFIG_DIR: home } });
+    let runtimeDirectory = '';
+    const launched = await launchReview(root, work(), 'reviewer-claude', [], new Date().toISOString(), { headless: (command, args, options) => { runtimeDirectory = options.cwd; return pendingHeadless(command, args, options); }, run: stub.run, registerLaunch, requestId: 'review-request', probe: registryFixture((await loadMasterConfig(root)).hostId!, ['claude'], ['reviewer'], 4, home).probe });
+    const pane = runtimeDirectory;
+    assert.ok(pane, 'the headless reviewer has an explicit cwd');
+    assert.deepEqual(stub.tabs, [], 'no pane is opened');
+    assert.ok(outsideCoordinator(pane!, root), `the reviewer pane opens outside the coordinator checkout, not ${pane}`);
+    const sessionCheckout = launched.checkout;
+    assert.ok(sessionCheckout, 'the launch files are written in a checkout of their own');
+    assert.ok(outsideCoordinator(sessionCheckout!, root), 'the launch files live outside the coordinator checkout');
+    assert.equal(resolve(pane!), resolve(sessionCheckout!), 'the pane opens exactly where the session checkout is');
+    assert.ok(obtainsCode(pane!, join(pane!, 'checkout'), head, root), 'the git fetch and git worktree add its request runs from where it starts reach the repository');
+    // The process-level folder the runtime starts in is the session checkout too: the launch's
+    // cwd is what the folder-trust step records, and it records the checkout and only it.
+    const projects = JSON.parse(await readFile(join(home, '.claude.json'), 'utf8')).projects as Record<string, { hasTrustDialogAccepted?: boolean }>;
+    assert.equal(projects[realpathSync(resolve(sessionCheckout!))]?.hasTrustDialogAccepted, true, 'the runtime starts in the session checkout');
+    assert.equal(projects[realpathSync(resolve(root))], undefined, 'the coordinator checkout is never recorded as the folder the runtime starts in');
     await cleanup();
   } finally { await fixture.cleanup(); }
 });
@@ -142,29 +137,27 @@ test('unit:session-cwd-own-checkout — a producer session opens its pane and st
   try {
     const { root, head, config, cleanup } = fixture;
     const home = await temporaryDirectory('session-cwd-producer-home');
-    try {
-      const stub = herdr();
-      const proof = 'integration:session-cwd-producer';
-      await saveProducerProfile(root, { name: 'producer-claude', principal: 'proof-runner', agentName: 'produce-claude', kind: 'claude', agentArgs: ['--setting-sources', 'user'], credentialFile: await fixture.token('producer'), environment: { CLAUDE_CONFIG_DIR: home } },
-        async () => ({ actor: { id: 'proof-runner', role: 'producer', proofs: ['unit:*', 'integration:*'] } }));
-      const request = { id: 'produce-request', kind: 'producer', sha: H, baseSha: B, policyRevision: 1, pr: 866, group: 'integration', proofs: [proof], state: 'requested', requestedAt: new Date().toISOString(), reason: 'r' } as any;
-      const item = work({ criteria: [{ id: 'AC-1', text: 'Own checkout', proofs: [proof] }], implementers: ['implementer'], autoDispatch: { review: null, producers: [request], history: [] } } as Partial<Work>);
-      const profile = (await loadMasterConfig(root)).producers.find(entry => entry.name === 'producer-claude')!;
-      const launched = await launchProducer(root, item, request, profile, [], new Date().toISOString(), { run: stub.run, probe: registryFixture((await loadMasterConfig(root)).hostId!, ['claude'], ['producer'], 4, home).probe });
-      assert.equal(stub.tabs.length, 1, 'one Herdr tab is created for the producer');
-      const pane = paneCwd(stub.tabs[0]);
-      assert.ok(pane, 'the producer pane is created with an explicit --cwd');
-      assert.ok(outsideCoordinator(pane!, root), `the producer pane opens outside the coordinator checkout, not ${pane}`);
-      assert.equal(dirname(resolve(launched.checkout)), resolve(worktreeRoot(root, config)), 'the producer checkout sits under the managed worktree root');
-      assert.equal((await readProducerLedger(root)).producers[0].checkout, launched.checkout, 'the session record owns that checkout');
-      assert.equal(resolve(pane!), resolve(launched.checkout), 'the pane opens exactly in the producer\'s managed checkout');
-      assert.equal(resolve(checkoutOfStem(stub.typed[0].stem)!), resolve(launched.checkout), 'the launch files are written in that checkout');
-      // The runtime's own working folder is the checkout too: the folder-trust step records it and only it.
-      const projects = JSON.parse(await readFile(join(home, '.claude.json'), 'utf8')).projects as Record<string, { hasTrustDialogAccepted?: boolean }>;
-      assert.equal(projects[realpathSync(resolve(launched.checkout))]?.hasTrustDialogAccepted, true, 'the runtime starts in the producer checkout');
-      assert.equal(projects[realpathSync(resolve(root))], undefined, 'the coordinator checkout is never recorded as the folder the runtime starts in');
-      assert.ok(obtainsCode(pane!, join(launched.checkout, 'checkout'), head, root), 'the git fetch and git worktree add its request runs from where it starts reach the repository');
-    } finally { await rm(home, { recursive: true, force: true }); }
+    const stub = herdr();
+    const proof = 'integration:session-cwd-producer';
+    await saveProducerProfile(root, { name: 'producer-claude', principal: 'proof-runner', agentName: 'produce-claude', kind: 'claude', agentArgs: ['--setting-sources', 'user'], credentialFile: await fixture.token('producer'), environment: { CLAUDE_CONFIG_DIR: home } },
+      async () => ({ actor: { id: 'proof-runner', role: 'producer', proofs: ['unit:*', 'integration:*'] } }));
+    const request = { id: 'produce-request', kind: 'producer', sha: H, baseSha: B, policyRevision: 1, pr: 866, group: 'integration', proofs: [proof], state: 'requested', requestedAt: new Date().toISOString(), reason: 'r' } as any;
+    const item = work({ criteria: [{ id: 'AC-1', text: 'Own checkout', proofs: [proof] }], implementers: ['implementer'], autoDispatch: { review: null, producers: [request], history: [] } } as Partial<Work>);
+    const profile = (await loadMasterConfig(root)).producers.find(entry => entry.name === 'producer-claude')!;
+    const launched = await launchProducer(root, item, request, profile, [], new Date().toISOString(), { run: stub.run, probe: registryFixture((await loadMasterConfig(root)).hostId!, ['claude'], ['producer'], 4, home).probe });
+    assert.equal(stub.tabs.length, 1, 'one Herdr tab is created for the producer');
+    const pane = paneCwd(stub.tabs[0]);
+    assert.ok(pane, 'the producer pane is created with an explicit --cwd');
+    assert.ok(outsideCoordinator(pane!, root), `the producer pane opens outside the coordinator checkout, not ${pane}`);
+    assert.equal(dirname(resolve(launched.checkout)), resolve(worktreeRoot(root, config)), 'the producer checkout sits under the managed worktree root');
+    assert.equal((await readProducerLedger(root)).producers[0].checkout, launched.checkout, 'the session record owns that checkout');
+    assert.equal(resolve(pane!), resolve(launched.checkout), 'the pane opens exactly in the producer\'s managed checkout');
+    assert.equal(resolve(checkoutOfStem(stub.typed[0].stem)!), resolve(launched.checkout), 'the launch files are written in that checkout');
+    // The runtime's own working folder is the checkout too: the folder-trust step records it and only it.
+    const projects = JSON.parse(await readFile(join(home, '.claude.json'), 'utf8')).projects as Record<string, { hasTrustDialogAccepted?: boolean }>;
+    assert.equal(projects[realpathSync(resolve(launched.checkout))]?.hasTrustDialogAccepted, true, 'the runtime starts in the producer checkout');
+    assert.equal(projects[realpathSync(resolve(root))], undefined, 'the coordinator checkout is never recorded as the folder the runtime starts in');
+    assert.ok(obtainsCode(pane!, join(launched.checkout, 'checkout'), head, root), 'the git fetch and git worktree add its request runs from where it starts reach the repository');
     await cleanup();
   } finally { await fixture.cleanup(); }
 });
@@ -176,12 +169,10 @@ test('unit:session-cwd-own-checkout — a worker run starts in its assigned work
     const worker = recordedRuns();
     const profile: WorkerProfile = { name: 'worker-oc', principal: 'worker-a', agentName: 'eng-oc', mode: 'launch', kind: 'opencode', credentialFile: await fixture.token('worker'), agentArgs: [], approvals: 'auto', environment: {} };
     const assigned = await temporaryDirectory('session-cwd-worktree');
-    try {
-      await dispatchWork(root, ready(), profile, { allWork: [ready()], prepare: async () => ({ epoch: 4, path: assigned, base: 'c'.repeat(40) }), release: async () => {}, headless: worker.exec, probe: registryFixture((await loadMasterConfig(root)).hostId!, ['opencode']).probe });
-      assert.equal(worker.runs.length, 1, 'one headless run is started for the worker');
-      assert.equal(resolve(worker.runs[0]!.cwd), resolve(assigned), 'the worker runs in its assigned worktree');
-      assert.ok(outsideCoordinator(worker.runs[0]!.cwd, root), 'the assigned worktree is outside the coordinator checkout');
-    } finally { await rm(assigned, { recursive: true, force: true }); }
+    await dispatchWork(root, ready(), profile, { allWork: [ready()], prepare: async () => ({ epoch: 4, path: assigned, base: 'c'.repeat(40) }), release: async () => {}, headless: worker.exec, probe: registryFixture((await loadMasterConfig(root)).hostId!, ['opencode']).probe });
+    assert.equal(worker.runs.length, 1, 'one headless run is started for the worker');
+    assert.equal(resolve(worker.runs[0]!.cwd), resolve(assigned), 'the worker runs in its assigned worktree');
+    assert.ok(outsideCoordinator(worker.runs[0]!.cwd, root), 'the assigned worktree is outside the coordinator checkout');
     await cleanup();
   } finally { await fixture.cleanup(); }
 });

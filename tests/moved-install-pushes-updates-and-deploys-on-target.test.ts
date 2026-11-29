@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -41,7 +41,6 @@ test('integration:moved-install-pushes-updates-and-deploys-on-target — a moved
   t.after(async () => { await close(); await store.close(); });
 
   const scratch = await temporaryDirectory('moved-install-target');
-  t.after(() => rm(scratch, { recursive: true, force: true }));
 
   const sourceHome = join(scratch, 'home');
   const sourceConfigHome = join(sourceHome, '.config', 'graphyard');

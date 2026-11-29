@@ -1,12 +1,11 @@
 import { AgentRegistry } from '../src/agent-registry.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { headlessInventory } from '../src/session-inventory.js';
-import { after } from 'node:test';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
@@ -62,10 +61,6 @@ useTestStore('headless-review', { credentials: [{ ...coordinator, token: coordin
     models: [{ name: 'opus', id: 'opus' }], accounts: [{ name: 'reviewer-account', runtime: 'claude', model: 'opus', credential: { host: config.hostId, home: null } }],
     roles: [{ name: 'reviewer', accounts: ['reviewer-account'], concurrency: 4, policy: { args: ['--setting-sources', 'user'] } }], reason: 'headless test registry' }, randomUUID());
   await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: reviewer, kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
-});
-after(async () => {
-  if (root) await rm(root, { recursive: true, force: true });
-  if (credentials) await rm(credentials, { recursive: true, force: true });
 });
 
 const stored = async (id: string) => (await store.pool.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document as Work;
@@ -237,7 +232,6 @@ test('integration:headless-run-survives-loop-restart — a headless review in fl
   const [review] = (await stored(work.id)).observation!.reviews as { reviewer: string; sha: string; state: string; source?: string }[];
   assert.deepEqual([review!.reviewer, review!.sha, review!.state, review!.source], [reviewer, head, 'APPROVED', 'control-plane'], 'the verdict landed under the reviewer identity');
   assert.equal(existsSync(directory!), false, 'the run directory goes once its answer is recorded');
-  await rm(scratch, { recursive: true, force: true });
 });
 
 

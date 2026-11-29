@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmod, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
@@ -69,7 +69,6 @@ for (const name of fs.readdirSync(from)) {
 
 test('integration:warm-image-test-database-starts — the warm image build links the embedded Postgres libraries, and the coordinator runs postgres --version and a start-and-stop in the new image before tagging it', { timeout: 300_000 }, async () => {
   const base = await temporaryDirectory('warm-database');
-  cleanups.push(() => rm(base, { recursive: true, force: true }));
   const bin = join(base, 'bin'), state = join(base, 'docker');
   for (const dir of [bin, state]) execFileSync('mkdir', ['-p', dir]);
   await writeFile(join(bin, 'docker'), fakeDocker); await writeFile(join(bin, 'npm'), fakeNpm);

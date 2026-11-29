@@ -3,7 +3,7 @@ import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type UpDependencies, type UpEvent, type UpRequest } from '../src/up.js';
@@ -127,8 +127,6 @@ test('unit:environments-reads-only-own-install-credentials — with two installs
     assert.equal(await readFile(sharedToken, 'utf8'), tokenValue('main-install-worker-1'));
   } finally {
     restoreEnv();
-    await rm(home, { recursive: true, force: true });
-    await rm(environments, { recursive: true, force: true });
   }
 });
 
@@ -243,7 +241,6 @@ test('unit:up-issues-install-worker-credentials — up\'s accounts step, on an i
   assert.ok(writes.length >= 2, `the profiles write runs again after the issuing (ran ${writes.length} times)`);
   const note = world.events.find(event => event.kind === 'note' && /issued this install's worker credentials/.test(event.text));
   assert.ok(note, 'the run names what it issued');
-  await rm(checkout, { recursive: true, force: true });
 });
 
 test('unit:up-issues-install-worker-credentials — with credentials the plane refuses, up stops naming the refused files and the plane instead of asking for a sign-in', async () => {
@@ -262,7 +259,6 @@ test('unit:up-issues-install-worker-credentials — with credentials the plane r
   assert.match(result.next, new RegExp(`${installDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/workers/refused-acme-shop-worker-1\\.token`), 'the refused file is named');
   assert.match(result.next, /the control plane at http:\/\/127\.0\.0\.1:4310 refuses/, 'the plane is named');
   assert.ok(!result.handoffs.some(entry => entry.step === 'accounts'), 'no sign-in is asked for: a sign-in cannot fix a refused credential');
-  await rm(checkout, { recursive: true, force: true });
 });
 
 test('unit:up-issues-install-worker-credentials — with no logged-in account, up still hands off the sign-in; once one is signed in the workers are issued and the run completes', async () => {
@@ -286,7 +282,6 @@ test('unit:up-issues-install-worker-credentials — with no logged-in account, u
   assert.match(handoff!.sentence, /Sign in to an AI coding account for worker and reviewer/);
   assert.ok(result.completed.includes('accounts'));
   assert.equal((await stat(join(installDir, 'workers', 'acme-shop-worker-1.token'))).mode & 0o777, 0o600, 'the install\'s workers are issued 0600');
-  await rm(checkout, { recursive: true, force: true });
 });
 
 test('unit:up-issues-install-worker-credentials — with one configured worker\'s token present and another\'s missing, up issues the one it holds but fails naming the missing token, never completing with a single worker profile, on this run or a rerun, and a rerun after the token is restored issues it', async () => {
@@ -322,7 +317,6 @@ test('unit:up-issues-install-worker-credentials — with one configured worker\'
   const file = join(installDir, 'workers', 'acme-shop-worker-2.token');
   assert.equal((await stat(file)).mode & 0o777, 0o600, 'the restored worker is issued 0600');
   assert.equal((await readFile(file, 'utf8')).trim(), tokenValue('shop-worker-2'));
-  await rm(checkout, { recursive: true, force: true });
 });
 
 test('unit:up-issues-install-worker-credentials — with a usable worker credential beside one the plane refuses, the profiles write\'s refusal stops the run even though the checklist would read green', async () => {
@@ -343,7 +337,6 @@ test('unit:up-issues-install-worker-credentials — with a usable worker credent
   assert.ok(!result.completed.includes('accounts'));
   assert.match(result.next, new RegExp(`${installDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/workers/refused-acme-shop-worker-2\\.token`), 'the refused file is named');
   assert.match(result.next, /the control plane at http:\/\/127\.0\.0\.1:4310 refuses/, 'the plane is named');
-  await rm(checkout, { recursive: true, force: true });
 });
 
 test('unit:up-issues-install-worker-credentials — an install record that exists but cannot be read stops up naming it, never reading as an install with no workers', async () => {
@@ -359,5 +352,4 @@ test('unit:up-issues-install-worker-credentials — an install record that exist
   const result = await runUp(request(), world.deps);
   assert.equal(result.exitCode, 1, result.next);
   assert.match(result.next, /this install's record in .* cannot be read/);
-  await rm(checkout, { recursive: true, force: true });
 });
