@@ -151,7 +151,7 @@ export class AgentRegistry {
     demand(!['reader', 'reporter'].includes(actor.role) || actor.team === 'maintainer', 'A viewer reads items; ask a maintainer, a worker or the master to ask', 403);
     const { registry, at } = await this.settled();
     const now = Date.parse(at);
-    const investigatorKinds = new Set(['claude', 'codex']);
+    const investigatorKinds = new Set(['claude', 'codex', 'opencode', 'cursor']);
     const roleOrder = ['worker', 'reviewer', 'master', 'producer', 'caretaker'] as const;
     const orderedNames: string[] = [];
     for (const roleName of roleOrder) {
