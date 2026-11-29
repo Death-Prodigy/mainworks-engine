@@ -9,6 +9,7 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { coordinatorToken, cycleUntil, loopReads, pipelineWorld, rollout } from './helpers/pipeline-world.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { api } from './helpers/api.js';
 
 // GY-3770: an item whose passed trial leaves only a Lead-attestable manual proof open wakes the Lead's
 // session, records the wake on the daemon cursor, appears first in master status attention, and shows up
@@ -71,10 +72,9 @@ test('e2e:signoff-wait-wakes-lead — passed trial with one manual proof open re
 
     // Flow numbers report the acceptance wait split into 'waiting for sign-off' and 'waiting for the merge writer'.
     const masterApi = async (path: string) => {
-      const response = await fetch(`${world.url}/api/${path}`, { headers: { Authorization: `Bearer ${coordinatorToken}` } });
-      const text = await response.text();
-      if (!response.ok) throw Object.assign(new Error(text), { status: response.status });
-      return JSON.parse(text);
+      const { status, body } = await api(world.url, coordinatorToken, path);
+      if (status < 200 || status >= 300) throw Object.assign(new Error(JSON.stringify(body)), { status });
+      return body;
     };
     const flow = await masterApi('flow');
     const day = flow['24h'];

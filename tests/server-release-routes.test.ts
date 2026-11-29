@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { useTestStore } from './helpers/test-store.js';
+import { api } from './helpers/api.js';
 import type { Principal } from '../src/model.js';
 
 // GY-1983: the loop deploys each new main itself (GY-1982), so the release-candidate pipeline —
@@ -18,8 +19,8 @@ test('unit:retired-release-routes — `mainworks release` is no longer a command
   assert.doesNotMatch(renderHelp(), /^ {2}release /m);
 
   for (const [method, path] of [['GET', 'candidates'], ['POST', 'candidates'], ['GET', 'candidates/20261018T000000Z'], ['POST', 'candidates/20261018T000000Z/promotion']]) {
-    const response = await fetch(`${url}/api/${path}`, { method, headers: { Authorization: `Bearer ${credential.token}`, 'Content-Type': 'application/json', 'Idempotency-Key': `removed-${method}-${path}` }, ...(method === 'POST' ? { body: '{}' } : {}) });
+    const response = await api(url, credential.token, path, { method, key: `removed-${method}-${path}`, ...(method === 'POST' ? { body: {} } : {}) });
     assert.equal(response.status, 404, `${method} /api/${path}`);
-    assert.deepEqual(await response.json(), { error: 'Route not found' });
+    assert.deepEqual(response.body, { error: 'Route not found' });
   }
 });

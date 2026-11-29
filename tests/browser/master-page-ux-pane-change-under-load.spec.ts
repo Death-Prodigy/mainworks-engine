@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { serveXterm } from '../../browser-tests/xterm.js';
 import { saveMasterState } from '../../browser-tests/master-state.js';
+import { api, apiOk } from '../helpers/api.js';
 
 const settled = { timeout: 15_000 };
 const initialMaster = () => ({ master: { agentName: 'master', pane: 'w1:master' as string | null, account: 'test-account', runtime: 'codex' }, status: 'idle', gap: '' });
@@ -34,7 +35,7 @@ const test = base.extend<{}, { server: SharedServer }>({
     const context = await browser.newContext({ viewport: { width: 1050, height: 720 } });
     await serveXterm(context);
     const page = await context.newPage();
-    const { code } = await (await fetch(`${url}/api/sign-in-links`, { method: 'POST', headers: { Authorization: 'Bearer test-human-operator' } })).json() as { code: string };
+    const { code } = await apiOk(url, 'test-human-operator', 'sign-in-links', { method: 'POST' }) as { code: string };
     await page.goto(`${url}/#sign-in=${code}&master`);
     await expect(page.getByRole('heading', { name: 'Lead', exact: true })).toBeVisible(settled);
     const sessionToken = await page.evaluate(() => localStorage.getItem('graphyard-token'));
@@ -42,7 +43,7 @@ const test = base.extend<{}, { server: SharedServer }>({
       await use({ site, url, context, page, reset, dropTerminals });
     } finally {
       await context.close();
-      if (sessionToken) await fetch(`${url}/api/sign-out`, { method: 'POST', headers: { Authorization: `Bearer ${sessionToken}` } }).catch(() => {});
+      if (sessionToken) await api(url, sessionToken, 'sign-out', { method: 'POST' }).catch(() => {});
     }
   }, { scope: 'worker' }],
 });

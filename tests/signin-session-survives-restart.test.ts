@@ -5,18 +5,16 @@ import { resolve } from 'node:path';
 import { HumanSignIn, maxSignInLinks, maxSignInSessions, signInLinkTtlMs, signInSessionTtlMs } from '../src/server/auth.js';
 import { signInDatabase } from './helpers/sign-in-database.js';
 import { signInProcess } from './helpers/sign-in-process.js';
+import { api } from './helpers/api.js';
 import { ensureDashboardBuilt, runTests } from './helpers/run-tests.js';
 
 test('integration:signin-session-survives-restart — persisted digests authenticate after process restart, until expiry or sign-out', async () => {
   const database = await signInDatabase();
   let http = await signInProcess(database.url);
-  const call = (path: string, token: string, body?: object) => fetch(http.url + '/api/' + path, {
-    method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  const call = (path: string, token: string, body?: object) => api(http.url, token, path, { body });
   try {
-    const link = await (await call('sign-in-links', 'test-human-operator', {})).json() as { code: string };
-    const session = await (await call('sign-in', '', { code: link.code })).json() as { token: string; actor: object; expiresAt: string };
+    const link = (await call('sign-in-links', 'test-human-operator', {})).body as { code: string };
+    const session = (await call('sign-in', '', { code: link.code })).body as { token: string; actor: object; expiresAt: string };
     assert.equal((await call('sign-in', '', { code: link.code })).status, 401);
     const rows = (await database.store.pool.query('SELECT * FROM human_sign_in_sessions')).rows;
     assert.equal(rows.length, 1);
@@ -31,8 +29,8 @@ test('integration:signin-session-survives-restart — persisted digests authenti
     assert.equal((await database.store.pool.query('SELECT * FROM human_sign_in_sessions')).rowCount, 0);
     assert.equal((await call('status', session.token)).status, 401);
 
-    const nextLink = await (await call('sign-in-links', 'test-human-operator', {})).json() as { code: string };
-    const next = await (await call('sign-in', '', { code: nextLink.code })).json() as { token: string };
+    const nextLink = (await call('sign-in-links', 'test-human-operator', {})).body as { code: string };
+    const next = (await call('sign-in', '', { code: nextLink.code })).body as { token: string };
     await database.store.pool.query("UPDATE human_sign_in_sessions SET expires_at=clock_timestamp()-interval '1 second'");
     assert.equal((await call('status', next.token)).status, 401);
 

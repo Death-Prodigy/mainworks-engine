@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import type { Store } from '../src/store.js';
 import type { Engine } from '../src/engine.js';
@@ -86,9 +87,7 @@ test('e2e:tests-page-matrix — the matrix shows each case\'s result per place, 
   gate.diagnosticsAt = iso(-5 * hour); gate.diagnosticFailures = {};
   await writeGateRecord(gateRecordPath(checkout), gate);
 
-  const response = await fetch(`${url}/api/tests`, { headers: { Authorization: `Bearer ${token}` } });
-  assert.equal(response.status, 200);
-  const data = await response.json() as any;
+  const data = await apiOk(url, token, 'tests') as any;
   const opened: string[] = [];
   const render = (props: object = {}) => renderToStaticMarkup(createElement(TestsView, { data, error: '', loading: false, filter: 'all', setFilter: noop, retry: noop, api: async () => ({}), canEdit: false, openItem: (id: string) => opened.push(id), ...props }));
   const html = render();

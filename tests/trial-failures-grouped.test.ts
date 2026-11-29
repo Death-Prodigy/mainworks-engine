@@ -8,6 +8,7 @@ import { flowItems } from '../src/server/flow.js';
 import { FlowLine } from '../web/pages/work.js';
 import { adminToken, pipelineWorld, worldLoop } from './helpers/pipeline-world.js';
 import { until } from './helpers/until.js';
+import { apiOk } from './helpers/api.js';
 
 // GY-3867 / GY-3870: the flow numbers list the five test files that most often failed a merge trial
 // without passing on its rerun, with the latest occurrence's first failing assertion line and when it last failed (GY-4069).
@@ -59,9 +60,7 @@ test('e2e:trial-failures-grouped — with one failed trial, master status lists 
     }, `${change.key} is sent back`, 180_000, 300);
     const status = await masterStatusReport(where.root, where.config, async path => {
       if (path !== 'flow') return { work: await where.work(), now: new Date().toISOString() };
-      const response = await fetch(`${where.url}/api/flow`, { headers: { Authorization: `Bearer ${adminToken}` } });
-      assert.ok(response.ok, await response.clone().text());
-      return response.json();
+      return apiOk(where.url, adminToken, 'flow');
     }, async () => { throw new Error('no git in the fixture'); });
     assert.ok(status.flow, `flow is shown (${status.flowError})`);
     assert.deepEqual(status.flow['6h'].trialFailures.map(({ lastFailedAt, ...failing }) => failing), [{ check: 'tests/broken.test.cjs', count: 1, assertion: 'the change is broken', newest: { key: change.key, head: change.candidate!.sha, base: change.candidate!.baseSha } }]);

@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { useTestStore } from './helpers/test-store.js';
+import { api, apiOk } from './helpers/api.js';
 import { Store, storeConnectionTimeoutMs, storeStatementTimeoutMs } from '../src/store.js';
 import { evidenceIndependenceRefusals, type Evidence, type Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
@@ -139,8 +140,7 @@ test('integration:work-snapshot-latency — the coordination snapshot of a 100-i
     assert.equal((item as CoordinationRounds).reworkRounds, (full.body.work[index] as Work).pipeline?.reworkRounds, `${item.key}: the review-round cap reads the same round`);
   // The full view stays available and unchanged for readers that want whole documents.
   assert.equal(full.body.view, undefined); assert.ok((full.body.work[0] as Work).evidence.length === HEADS_PER_ITEM * 3);
-  const refused = await fetch(`${origin}/api/work-snapshot?view=everything`, { headers: { Authorization: `Bearer ${coordinatorToken}` } });
-  assert.equal(refused.status, 400);
+  assert.equal((await api(origin, coordinatorToken, 'work-snapshot?view=everything')).status, 400);
 });
 
 /** Every statement the store's pool runs while `run` does, with the rows each returned. */
@@ -289,18 +289,9 @@ const hotPaths = () => seeded ??= (async () => {
   }
 })();
 
-async function hotRead(path: string) {
-  const response = await fetch(`${hotOrigin}/api/${path}`, { headers: { Authorization: `Bearer ${coordinatorToken}` }, signal: AbortSignal.timeout(60_000) });
-  const text = await response.text(); assert.equal(response.status, 200, text.slice(0, 500));
-  return JSON.parse(text);
-}
+const hotRead = (path: string) => apiOk(hotOrigin, coordinatorToken, path, { signal: AbortSignal.timeout(60_000) });
 /** A POST whose answer may be a refusal: the status, the body drained. */
-async function hotPost(path: string, body: unknown) {
-  const response = await fetch(`${hotOrigin}/api/${path}`, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(60_000),
-    headers: { Authorization: `Bearer ${coordinatorToken}`, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() } });
-  await response.text();
-  return response.status;
-}
+const hotPost = async (path: string, body: unknown) => (await api(hotOrigin, coordinatorToken, path, { method: 'POST', body, signal: AbortSignal.timeout(60_000) })).status;
 /** Where results go while `settledDocumentsRead` watches; null otherwise. */
 let resultSink: ((result: any) => void) | null = null;
 /**

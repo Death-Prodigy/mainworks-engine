@@ -7,6 +7,7 @@ import { fakeTailscale, onPath } from './fake-tailscale.js';
 import { withDatabase } from './postgres.js';
 import { temporaryDirectory } from './temp-dirs.js';
 import { listen } from './http-server.js';
+import { api } from './api.js';
 
 // GY-3480: a machine whose Tailscale serves the install over HTTPS on another port (:8447 → the
 // server's loopback port), with a machine directory written before GY-3294 recorded the node. The
@@ -30,10 +31,7 @@ export async function servedInstall(label: string, options: { funnel?: boolean; 
   const restorePath = onPath(await fakeTailscale(host, servedNode));
   const serve = (mapping: Record<string, string>) => writeFile(join(host, 'served-https.json'), JSON.stringify(mapping));
   await serve({ 8447: base });
-  const call = async (path: string, body?: unknown) => {
-    const response = await fetch(base + path, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${operator}`, 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    return { status: response.status, body: await response.json() as any };
-  };
+  const call = (path: string, body?: unknown) => api(base, operator, path.replace(/^\/api\//, ''), { body });
   return {
     port, base, operator, call, serve, host, engine, store, http, loop,
     sync: (now?: number) => syncTeamAccess({ url: base, credentialFile }, { machineDir, now }),
