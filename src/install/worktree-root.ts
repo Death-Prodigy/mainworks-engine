@@ -150,15 +150,19 @@ export async function removeTree(path: string): Promise<void> {
  * registration goes with the files; a worktree the session never created, or already removed, is
  * not an error, and the prune afterwards drops whatever registration is left pointing at nothing.
  */
-/** Whether `repository`'s `.git/worktrees` holds any registration pointing inside `directory`. */
-async function hasWorktreeRegistration(repository: string, directory: string): Promise<boolean> {
-  const worktreesDir = join(repository, '.git', 'worktrees');
+/** Whether `repository` may hold a stale worktree registration needing `git worktree prune`. */
+async function needsWorktreePrune(repository: string): Promise<boolean> {
+  const gitPath = join(repository, '.git');
+  const gitStat = await lstat(gitPath).catch(() => null);
+  // Bare repo or linked worktree (.git is a file): let git decide.
+  if (!gitStat?.isDirectory()) return true;
+  const worktreesDir = join(gitPath, 'worktrees');
   const entries = await readdir(worktreesDir).catch(() => null);
   if (!entries?.length) return false;
-  const prefix = `${resolve(directory)}/`;
   for (const entry of entries) {
-    const gitdir = await readFile(join(worktreesDir, entry, 'gitdir'), 'utf8').catch(() => '');
-    if (gitdir.trim().startsWith(prefix)) return true;
+    const entryDir = join(worktreesDir, entry);
+    const gitdir = (await readFile(join(entryDir, 'gitdir'), 'utf8').catch(() => '')).trim();
+    if (!gitdir || !existsSync(resolve(entryDir, gitdir))) return true;
   }
   return false;
 }
@@ -173,7 +177,7 @@ export async function removeSessionCheckout(repository: string, base: string, di
     try { await execute('git', ['-C', repository, 'worktree', 'remove', '--force', checkout]); } catch { /* never created, or already gone */ }
   }
   await removeTree(directory);
-  if (hadCheckout || await hasWorktreeRegistration(repository, directory)) {
+  if (hadCheckout || await needsWorktreePrune(repository)) {
     try { await execute('git', ['-C', repository, 'worktree', 'prune']); } catch { /* a stale registration is harmless and pruned next time */ }
   }
   // An installation with no session leaves nothing behind, not even its empty root.
