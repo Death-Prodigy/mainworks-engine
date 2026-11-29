@@ -1,9 +1,9 @@
 import { claimFixture, settleFixture } from './helpers/action-fixtures.js';
 import { patchEnv } from './helpers/env.js';
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import { configuredReconcileFullMs } from '../src/reconcile/lag.js';
@@ -33,19 +33,13 @@ let shiftMs = 0;
 /** The simulated instant the current scenario was seeded at, for bounds placed relative to it. */
 let baseMs = 0;
 
-before(async () => {
-  store = await withDatabase('reconcile-due-times');
-  await store.init();
-  engine = new Engine(store, 120, 'owner/project');
-  engine.principals = [operator, worker, executor];
+useTestStore('reconcile-due-times', { principals: [operator, worker, executor] }, ctx => {
+  ({ store, engine } = ctx);
   const realTransaction = store.transaction.bind(store);
   store.transaction = ((fn: (db: never, now: Date) => Promise<never>, options?: never) =>
     realTransaction((db, now) => fn(db as never, new Date(now.getTime() + shiftMs) as never), options)) as typeof store.transaction;
 });
 
-after(async () => {
-  await store?.close();
-});
 
 const nowMs = async () => { let at = 0; await store.transaction(async (_db, now) => { at = now.getTime(); }); return at; };
 /** Quiet passes until one reads nothing, evaluated nothing and is not full, so the view is settled. */

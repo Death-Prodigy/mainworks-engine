@@ -78,11 +78,6 @@ test('integration:selector-script-never-written-into-the-candidate-tree — syml
   const root = await temporaryDirectory('selector-symlink-repo');
   const outsideDir = await temporaryDirectory('selector-outside-target');
   const trialRoot = await temporaryDirectory('selector-symlink-trials');
-  cleanups.push(
-    () => rm(root, { recursive: true, force: true }),
-    () => rm(outsideDir, { recursive: true, force: true }),
-    () => rm(trialRoot, { recursive: true, force: true }),
-  );
 
   const outsideFile = join(outsideDir, 'precious.txt');
   const originalContent = 'DO NOT OVERWRITE THIS HOST FILE\n';
@@ -141,10 +136,6 @@ test('integration:selector-script-never-written-into-the-candidate-tree — syml
 test('integration:selector-script-never-written-into-the-candidate-tree — two concurrent trials sharing a kept tree select without racing or writing into the tree', async () => {
   const root = await temporaryDirectory('selector-concurrent-repo');
   const trialRoot = await temporaryDirectory('selector-concurrent-trials');
-  cleanups.push(
-    () => rm(root, { recursive: true, force: true }),
-    () => rm(trialRoot, { recursive: true, force: true }),
-  );
 
   const { head: baseSha } = await gitRepo({ root, files: {
     ...baseFixtureFiles,

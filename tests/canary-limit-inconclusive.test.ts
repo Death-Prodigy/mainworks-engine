@@ -1,6 +1,6 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -20,7 +20,6 @@ import { workFixture } from './helpers/work-fixture.js';
  * switched, and the next launch of the runtime runs the canary again. Any other early end still fails it.
  */
 const scratch = await temporaryDirectory('canary-limit');
-after(() => rm(scratch, { recursive: true, force: true }));
 const t0 = Date.parse('2030-01-01T00:00:00Z');
 const iso = (at: number) => new Date(at).toISOString();
 const installs = join(scratch, 'mise', 'installs', 'opencode');

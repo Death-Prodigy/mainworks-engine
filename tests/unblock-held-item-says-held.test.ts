@@ -2,7 +2,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { withDatabase } from './helpers/postgres.js';
@@ -95,7 +95,6 @@ before(async () => {
 after(async () => {
   await close?.();
   await store?.close();
-  if (root) await rm(root, { recursive: true, force: true });
 });
 
 test('integration:unblock-held-item-says-held — master unblock and caretaker unblock on a held item print one line with the hold reason and release command, and status and next action say the same while keeping the hold', async () => {

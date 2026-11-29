@@ -1,7 +1,7 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
@@ -24,8 +24,7 @@ const writer: Principal = { id: 'merge-writer', role: 'coordinator', sessionKind
 const head = 'a'.repeat(40), base = 'b'.repeat(40);
 
 let store: Store, engine: Engine;
-before(async () => { store = await withDatabase('merge-record-many-files'); await store.init(); engine = new Engine(store, 120, 'owner/project'); engine.principals = [operator, worker, writer]; });
-after(async () => { if (store) await store.close(); });
+useTestStore('merge-record-many-files', { principals: [operator, worker, writer] }, ctx => { ({ store, engine } = ctx); });
 
 test('integration:merge-record-many-files — a trial record listing 1500 files is recorded, then pushed and reconciled', async () => {
   const created = await lifecycle(engine, operator, { type: 'chore', title: 'Many files', criteria: [{ id: 'AC-1', text: 'Behaves', proofs: ['unit:many', 'e2e:fixture'] }] }, { claim: worker, submit: {} });

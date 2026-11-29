@@ -1,17 +1,13 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import type { Principal } from '../src/model.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3037: the fixtures here file items, and every item owes an e2e proof; they declare the serve one needs.
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { listen } from './helpers/http-server.js';
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
 // GY-1992 AC-2: an item stored while the scope-request machinery ran still reads. Its document
@@ -24,16 +20,11 @@ const worker: Principal = { id: 'implementer', role: 'worker' };
 const coordinator: Principal = { id: 'master', role: 'coordinator' };
 const principals = [operator, worker, coordinator];
 const tokens = new Map(principals.map(p => [p.id, `${p.id}-${'t'.repeat(40)}`]));
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string, scratch: string;
+let store: Store, engine: Engine, url: string;
 
-before(async () => {
-  scratch = await temporaryDirectory('old-scope-history');
-
-  store = await withDatabase('old-scope-history-loads'); await store.init();
-  engine = new Engine(store, 120, 'owner/project');
-  ({ url, close } = await listen(server(engine, principals.map(p => ({ ...p, token: tokens.get(p.id)! })))));
+useTestStore('old-scope-history-loads', { credentials: principals.map(p => ({ ...p, token: tokens.get(p.id)! })) }, async ctx => {
+  ({ store, engine, url } = ctx);
 });
-after(async () => { await close?.(); if (store) await store.close(); if (scratch) await rm(scratch, { recursive: true, force: true }); });
 
 const get = async (path: string, actor: Principal = coordinator) => {
   const response = await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${tokens.get(actor.id)}` } });

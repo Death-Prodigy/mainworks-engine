@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { withDatabase } from './helpers/postgres.js';
@@ -95,7 +95,6 @@ after(async () => {
   else process.env[hostAccountsVariable] = previousHostAccountsVar;
   await close?.();
   await store?.close();
-  if (root) await rm(root, { recursive: true, force: true });
 });
 
 test('integration:caretaker-dispatch-starts-or-refuses — caretaker dispatch prints and records refusals on the item, and starts an attempt when dispatchable', async () => {

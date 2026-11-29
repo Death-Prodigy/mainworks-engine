@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
@@ -24,11 +24,9 @@ import { loopPresenceHeader, loopWorkerGrowthHeader } from '../src/model/loop-pr
 import { coordinationViewHeader } from '../src/server/work-view.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import type { Principal, Work } from '../src/model.js';
-import { server } from '../src/server.js';
 import { sessionNameRefusal } from '../src/session-name.js';
 import { Store } from '../src/store.js';
 import HumanRequestsPage from '../web/pages/human-requests.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 // GY-3299: hwd-backend's install (inspecthoa-hwd-backend) allows 13 workers — 13 accounts × concurrency 1 —
@@ -42,15 +40,14 @@ const token = (principal: Principal) => `${principal.id}-token-${'x'.repeat(32)}
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const first = { name: 'claude-1', principal: worker.id, agentName: 'inspecthoa-hwd-backend-claude-1', mode: 'launch' as const, kind: 'claude' as const };
 const existing = { name: 'hand-configured', principal: 'hand-configured', agentName: 'hand-configured', mode: 'existing' as const };
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, root: string, url: string, credentialFile: string;
+let store: Store, engine: Engine, root: string, url: string, credentialFile: string;
 
-before(async () => {
-  store = await withDatabase('long-install-worker-pool'); await store.init();
+useTestStore('long-install-worker-pool', { credentials: [coordinator, admin, worker].map(principal => ({ ...principal, token: token(principal) })) }, async ctx => {
+  ({ store, engine, url } = ctx);
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
   const scratch = await temporaryDirectory('long-install-worker-pool', join(process.cwd(), '.graphyard'));
   root = await temporaryDirectory('coordinator', scratch);
-  engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = gitRunnerFor(root); engine.principals = [admin];
-  ({ url, close } = await listen(server(engine, [coordinator, admin, worker].map(principal => ({ ...principal, token: token(principal) })))));
+  engine.gitRunner = gitRunnerFor(root);
   const { git } = await gitRepo({ root, files: { 'README.md': 'Fixture.\n' } });
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const credentials = await temporaryDirectory('credentials', scratch);
@@ -68,7 +65,6 @@ before(async () => {
     models: [{ name: 'fixture', id: 'fixture-model' }], roles: [{ name: 'worker', accounts, concurrency: 1 }], reason: 'hwd-backend fleet',
   }, randomUUID());
 });
-after(async () => { await close?.(); if (store) await store.close(); });
 
 const api = (method: 'GET' | 'POST', path: string, body?: unknown, headers: Record<string, string> = {}) => apiOk(url, token(coordinator), path, { method, body, headers });
 const snapshot = () => api('GET', 'work-snapshot') as Promise<{ work: Work[]; now: string }>;

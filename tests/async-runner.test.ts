@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -190,4 +190,4 @@ test('integration:snapshot-read-unblocked-by-launch — while the dispatcher wai
     const ticked = await tick;
     assert.deepEqual(ticked.launched.map(entry => [entry.kind, entry.work, entry.profile]), [['producer', 'GY-125', 'producer-a']]);
     assert.deepEqual(ticked.refused, []);
-  } finally { await close(); await rm(directory, { recursive: true, force: true }); } });
+  } finally { await close(); } });

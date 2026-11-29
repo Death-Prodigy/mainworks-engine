@@ -81,85 +81,79 @@ async function setup(agentName: (config: MasterConfig) => string | null) {
 
 test('integration:orphaned-product-review-is-reclaimed — a headless product review whose run is gone is lost on its second missed report, its registry session ends, and one fresh reviewer launches for the head', async () => {
   // The GY-4000 handle: registered before its runtime started, never given a name to match.
-  const { host, config, launches, tick, live, running, held } = await setup(() => null);
-  try {
-    const cursor = emptyDispatchCursor(config);
-    const first = await tick(cursor);
-    assert.equal(running().length, 1, 'one missed report loses nothing');
-    assert.equal(running()[0].missedReports, 1);
-    assert.deepEqual(first.launched, [], 'the vanished run still holds the item\'s product slot on the first miss');
-    assert.match(first.waiting.find(entry => entry.requestId === productId)?.reason ?? '', /already reserved for GY-501/);
+  const { config, launches, tick, live, running, held } = await setup(() => null);
+  const cursor = emptyDispatchCursor(config);
+  const first = await tick(cursor);
+  assert.equal(running().length, 1, 'one missed report loses nothing');
+  assert.equal(running()[0].missedReports, 1);
+  assert.deepEqual(first.launched, [], 'the vanished run still holds the item\'s product slot on the first miss');
+  assert.match(first.waiting.find(entry => entry.requestId === productId)?.reason ?? '', /already reserved for GY-501/);
 
-    const second = await tick(cursor);
-    // The relaunch reopens the handle under its request's id, so the closure is read off the tick.
-    const lost = second.closed.find(closure => closure.id === productId);
-    assert.ok(lost, 'the vanished product review session is closed');
-    assert.equal(lost!.report?.observed, 'lost');
-    assert.match(lost!.outcome, /^vanished: .*product review.*absent from 2 consecutive session reports/);
-    assert.ok(live().every(session => session.id !== held.id), 'its agent-registry reviewer session is ended');
-    assert.deepEqual(second.launched.map(entry => [entry.work, entry.requestId, entry.reason]), [['GY-501', productId, 'product review']], 'the pending request launches one new product reviewer');
-    assert.equal(launches.length, 1);
-    assert.equal(running().length, 1, 'exactly one live product reviewer');
-    assert.equal(running()[0].agentName, launches[0]);
-    assert.equal(live().length, 1);
+  const second = await tick(cursor);
+  // The relaunch reopens the handle under its request's id, so the closure is read off the tick.
+  const lost = second.closed.find(closure => closure.id === productId);
+  assert.ok(lost, 'the vanished product review session is closed');
+  assert.equal(lost!.report?.observed, 'lost');
+  assert.match(lost!.outcome, /^vanished: .*product review.*absent from 2 consecutive session reports/);
+  assert.ok(live().every(session => session.id !== held.id), 'its agent-registry reviewer session is ended');
+  assert.deepEqual(second.launched.map(entry => [entry.work, entry.requestId, entry.reason]), [['GY-501', productId, 'product review']], 'the pending request launches one new product reviewer');
+  assert.equal(launches.length, 1);
+  assert.equal(running().length, 1, 'exactly one live product reviewer');
+  assert.equal(running()[0].agentName, launches[0]);
+  assert.equal(live().length, 1);
 
-    // The fresh run is listed: nothing more is lost, ended or launched.
-    for (let n = 0; n < 3; n++) assert.deepEqual((await tick(cursor)).launched, []);
-    assert.equal(launches.length, 1);
-    assert.deepEqual(running().map(handle => [handle.agentName, handle.observed]), [[launches[0], 'working']]);
-  } finally { await host.cleanup(); }
+  // The fresh run is listed: nothing more is lost, ended or launched.
+  for (let n = 0; n < 3; n++) assert.deepEqual((await tick(cursor)).launched, []);
+  assert.equal(launches.length, 1);
+  assert.deepEqual(running().map(handle => [handle.agentName, handle.observed]), [[launches[0], 'working']]);
 });
 
 test('integration:orphaned-product-review-is-reclaimed — a live product review the restarted loop adopted is neither duplicated nor ended, named on its handle or not', async () => {
   for (const named of [true, false]) {
     const name = (config: MasterConfig) => sessionAgentName(config.reviewers.find(profile => profile.name === 'claude-reviewer')!, { id: productId, requestId: productId });
-    const { host, config, runs, launches, tick, live, running, held } = await setup(config => named ? name(config) : null);
-    try {
-      // The adopted run is listed again under its session name.
-      runs.push({ name: name(config), agent: 'claude', agent_status: 'working' });
-      const cursor = emptyDispatchCursor(config);
-      for (let n = 0; n < 4; n++) assert.deepEqual((await tick(cursor)).launched, [], `nothing launches beside the adopted review (${named ? 'named' : 'nameless'} handle)`);
-      assert.equal(launches.length, 0);
-      assert.equal(running().length, 1, 'the adopted review stays running');
-      assert.equal(running()[0].missedReports ?? 0, 0);
-      assert.deepEqual(live().map(session => session.id), [held.id], 'its registry session stays live');
-    } finally { await host.cleanup(); }
+    const { config, runs, launches, tick, live, running, held } = await setup(config => named ? name(config) : null);
+    // The adopted run is listed again under its session name.
+    runs.push({ name: name(config), agent: 'claude', agent_status: 'working' });
+    const cursor = emptyDispatchCursor(config);
+    for (let n = 0; n < 4; n++) assert.deepEqual((await tick(cursor)).launched, [], `nothing launches beside the adopted review (${named ? 'named' : 'nameless'} handle)`);
+    assert.equal(launches.length, 0);
+    assert.equal(running().length, 1, 'the adopted review stays running');
+    assert.equal(running()[0].missedReports ?? 0, 0);
+    assert.deepEqual(live().map(session => session.id), [held.id], 'its registry session stays live');
   }
 });
 
 test('e2e:orphaned-product-review-is-reclaimed — across a loop restart with the server briefly unreachable, an item in review ends up with exactly one live product reviewer that reaches a verdict', async () => {
   const name = (config: MasterConfig) => sessionAgentName(config.reviewers.find(profile => profile.name === 'claude-reviewer')!, { id: productId, requestId: productId });
-  const { host, config, item, runs, launches, tick, live, running, setUnreachable } = await setup(name);
-  try {
-    // The old loop saw its product review working.
-    runs.push({ name: name(config), agent: 'claude', agent_status: 'working' });
-    const before = emptyDispatchCursor(config);
-    assert.deepEqual((await tick(before)).launched, []);
-    assert.equal(running()[0].observed, 'working');
+  const { config, item, runs, launches, tick, live, running, setUnreachable } = await setup(name);
+  // The old loop saw its product review working.
+  runs.push({ name: name(config), agent: 'claude', agent_status: 'working' });
+  const before = emptyDispatchCursor(config);
+  assert.deepEqual((await tick(before)).launched, []);
+  assert.equal(running()[0].observed, 'working');
 
-    // The loop restarts: its headless run dies with it, the new loop starts on a fresh cursor, and the
-    // control plane is unreachable for its first ticks.
-    runs.splice(0, runs.length);
-    const after = emptyDispatchCursor(config);
-    setUnreachable(true);
-    for (let n = 0; n < 2; n++) await assert.rejects(tick(after), /ECONNREFUSED/);
-    assert.equal(running().length, 1, 'an unreachable server judges nothing');
-    setUnreachable(false);
+  // The loop restarts: its headless run dies with it, the new loop starts on a fresh cursor, and the
+  // control plane is unreachable for its first ticks.
+  runs.splice(0, runs.length);
+  const after = emptyDispatchCursor(config);
+  setUnreachable(true);
+  for (let n = 0; n < 2; n++) await assert.rejects(tick(after), /ECONNREFUSED/);
+  assert.equal(running().length, 1, 'an unreachable server judges nothing');
+  setUnreachable(false);
 
-    // Back up: the vanished run is lost on its second miss and one fresh reviewer launches.
-    const closed: string[] = [];
-    for (let n = 0; n < 3 && !launches.length; n++) closed.push(...(await tick(after)).closed.filter(closure => closure.report?.closed === 'lost').map(closure => closure.id));
-    assert.equal(launches.length, 1, 'exactly one fresh product reviewer');
-    assert.deepEqual(running().map(handle => handle.agentName), [launches[0]]);
-    assert.equal(live().length, 1);
-    assert.deepEqual(closed, [productId], 'the vanished run is recorded lost, not running');
+  // Back up: the vanished run is lost on its second miss and one fresh reviewer launches.
+  const closed: string[] = [];
+  for (let n = 0; n < 3 && !launches.length; n++) closed.push(...(await tick(after)).closed.filter(closure => closure.report?.closed === 'lost').map(closure => closure.id));
+  assert.equal(launches.length, 1, 'exactly one fresh product reviewer');
+  assert.deepEqual(running().map(handle => handle.agentName), [launches[0]]);
+  assert.equal(live().length, 1);
+  assert.deepEqual(closed, [productId], 'the vanished run is recorded lost, not running');
 
-    // The fresh reviewer posts its verdict: the request is satisfied and its run ends.
-    item.autoDispatch = { ...item.autoDispatch!, product: null, history: [...item.autoDispatch!.history ?? [], { ...item.autoDispatch!.product!, state: 'satisfied', resolvedAt: new Date().toISOString(), resolution: 'approved by product review' }] };
-    runs.splice(0, runs.length);
-    await tick(after);
-    assert.deepEqual(running(), [], 'no reviewer is left recorded running against a vanished run');
-    assert.equal(launches.length, 1);
-    assert.match(item.sessions!.find(handle => handle.agentName === launches[0])?.outcome ?? '', /request was satisfied/);
-  } finally { await host.cleanup(); }
+  // The fresh reviewer posts its verdict: the request is satisfied and its run ends.
+  item.autoDispatch = { ...item.autoDispatch!, product: null, history: [...item.autoDispatch!.history ?? [], { ...item.autoDispatch!.product!, state: 'satisfied', resolvedAt: new Date().toISOString(), resolution: 'approved by product review' }] };
+  runs.splice(0, runs.length);
+  await tick(after);
+  assert.deepEqual(running(), [], 'no reviewer is left recorded running against a vanished run');
+  assert.equal(launches.length, 1);
+  assert.match(item.sessions!.find(handle => handle.agentName === launches[0])?.outcome ?? '', /request was satisfied/);
 });

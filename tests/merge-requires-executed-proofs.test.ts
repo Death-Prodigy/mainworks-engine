@@ -1,7 +1,7 @@
 import { freePort } from '../src/cli/test-isolation.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -115,4 +115,4 @@ test('unit:tests/merge-requires-executed-proofs.test.ts integration:merge-requir
       assert.equal(pushes, mode === 'tap' ? 1 : 0, 'no refused trial invokes the leased push');
       assert.equal(git(origin, 'rev-parse', 'main') === baseTip, mode !== 'tap', 'remote main changes only for positive passing counts');
     }
-  } finally { await close?.(); if (store) await store.close(); await rm(root, { recursive: true, force: true }); } });
+  } finally { await close?.(); if (store) await store.close(); } });

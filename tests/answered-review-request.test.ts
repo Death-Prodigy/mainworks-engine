@@ -2,7 +2,6 @@ import { launchLegacyReview as launchReview } from './helpers/pending-review.js'
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -79,7 +78,7 @@ async function reviewerMaster() {
     return startedAtOnce(args) ?? JSON.stringify({ result: args[0] === 'pane' && args[1] === 'list' ? { panes: [] } : {} });
   };
   const registerLaunch = async () => ({ launch: 'fixture-launch' });
-  return { root, run, registerLaunch, tabs, cleanup: async () => { await rm(root, { recursive: true, force: true }); await rm(credentials, { recursive: true, force: true }); } };
+  return { root, run, registerLaunch, tabs };
 }
 
 /** The first session, settled by the loop the moment GitHub listed its verdict, `closedMsAgo` before the launch. */
@@ -116,63 +115,59 @@ for (const [index, instance] of instances.entries()) {
     assert.equal(single.observation!.reviews.length, 1);
 
     const master = await reviewerMaster();
-    try {
-      const config = await loadMasterConfig(master.root);
-      const work = item(instance);
-      const request = work.autoDispatch!.review!;
-      assert.equal(request.state, 'requested', 'the launchers read the request as still open');
-      const first = answered(instance, verdictIngestGraceMs + 60_000);
-      await updateReviewLedger(master.root, ledger => { ledger.reviews = [first]; });
+    const config = await loadMasterConfig(master.root);
+    const work = item(instance);
+    const request = work.autoDispatch!.review!;
+    assert.equal(request.state, 'requested', 'the launchers read the request as still open');
+    const first = answered(instance, verdictIngestGraceMs + 60_000);
+    await updateReviewLedger(master.root, ledger => { ledger.reviews = [first]; });
 
-      // The loop's tick past its ingest grace, as in GY-806 and GY-980.
-      const tick = await runDispatchTick(config, emptyDispatchCursor(config), {
-        snapshot: async () => ({ work: [work], now: new Date().toISOString() }), agents: () => [],
-        credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
-        reconcileReviews: async () => ({ reviews: (await readReviewLedger(master.root)).reviews }), reconcileProducers: async () => ({ producers: [] }),
-        launchReview: (target, dispatch, profile, herdr, observedAt) => launchReview(master.root, target, profile.name, herdr, observedAt, { run: master.run, registerLaunch: master.registerLaunch, requestId: dispatch.id }),
-        launchProducer: async () => { throw new Error('no producer is under test'); }, persist: async () => {},
-      } satisfies DispatchEffects);
-      assert.deepEqual(tick.launched, [], 'the loop launched no second session');
-      assert.deepEqual(tick.refused, [], 'an answered request is waited on, not counted as a refused launch');
-      assert.ok(tick.waiting.some(wait => wait.requestId === instance.requestId && /already answered with/.test(wait.reason)), JSON.stringify(tick.waiting));
+    // The loop's tick past its ingest grace, as in GY-806 and GY-980.
+    const tick = await runDispatchTick(config, emptyDispatchCursor(config), {
+      snapshot: async () => ({ work: [work], now: new Date().toISOString() }), agents: () => [],
+      credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
+      reconcileReviews: async () => ({ reviews: (await readReviewLedger(master.root)).reviews }), reconcileProducers: async () => ({ producers: [] }),
+      launchReview: (target, dispatch, profile, herdr, observedAt) => launchReview(master.root, target, profile.name, herdr, observedAt, { run: master.run, registerLaunch: master.registerLaunch, requestId: dispatch.id }),
+      launchProducer: async () => { throw new Error('no producer is under test'); }, persist: async () => {},
+    } satisfies DispatchEffects);
+    assert.deepEqual(tick.launched, [], 'the loop launched no second session');
+    assert.deepEqual(tick.refused, [], 'an answered request is waited on, not counted as a refused launch');
+    assert.ok(tick.waiting.some(wait => wait.requestId === instance.requestId && /already answered with/.test(wait.reason)), JSON.stringify(tick.waiting));
 
-      // And `master review`, the hand launcher, for the same request.
-      await assert.rejects(launchReview(master.root, work, 'claude-reviewer', [], new Date().toISOString(), { run: master.run, registerLaunch: master.registerLaunch, requestId: request.id }), /one request yields one verdict/);
+    // And `master review`, the hand launcher, for the same request.
+    await assert.rejects(launchReview(master.root, work, 'claude-reviewer', [], new Date().toISOString(), { run: master.run, registerLaunch: master.registerLaunch, requestId: request.id }), /one request yields one verdict/);
 
-      assert.deepEqual(master.tabs, [], 'no second reviewer session was started');
-      const ledger = await readReviewLedger(master.root);
-      assert.deepEqual(ledger.reviews.map(record => record.id), [first.id], 'the request keeps its one session');
-    } finally { await master.cleanup(); }
+    assert.deepEqual(master.tabs, [], 'no second reviewer session was started');
+    const ledger = await readReviewLedger(master.root);
+    assert.deepEqual(ledger.reviews.map(record => record.id), [first.id], 'the request keeps its one session');
   });
 }
 
 test('manual:fault-class-review-convergence — GY-1083: a request whose answer was withdrawn, and a fresh request on the same head, are still launched', async () => {
   const instance = instances[0];
   const master = await reviewerMaster();
-  try {
-    const work = item(instance);
-    // A dismissed approval is no answer: reconciliation records it failed, and the request is relaunched.
-    const dismissed: ReviewRecord = { ...answered(instance, 60_000), state: 'failed', verdict: { ...answered(instance, 60_000).verdict!, state: 'DISMISSED' } };
-    await updateReviewLedger(master.root, ledger => { ledger.reviews = [dismissed]; });
-    await launchReview(master.root, work, 'claude-reviewer', [], new Date().toISOString(), { run: master.run, registerLaunch: master.registerLaunch, requestId: instance.requestId, probe: registryFixture(hostname(), ['claude'], ['reviewer']).probe });
-    assert.equal(master.tabs.length, 1, 'the withdrawn answer is reviewed again');
-    // The fresh request a conflict opens on the same head is a different request: it is launched.
+  const work = item(instance);
+  // A dismissed approval is no answer: reconciliation records it failed, and the request is relaunched.
+  const dismissed: ReviewRecord = { ...answered(instance, 60_000), state: 'failed', verdict: { ...answered(instance, 60_000).verdict!, state: 'DISMISSED' } };
+  await updateReviewLedger(master.root, ledger => { ledger.reviews = [dismissed]; });
+  await launchReview(master.root, work, 'claude-reviewer', [], new Date().toISOString(), { run: master.run, registerLaunch: master.registerLaunch, requestId: instance.requestId, probe: registryFixture(hostname(), ['claude'], ['reviewer']).probe });
+  assert.equal(master.tabs.length, 1, 'the withdrawn answer is reviewed again');
+  // The fresh request a conflict opens on the same head is a different request: it is launched.
+  await updateReviewLedger(master.root, ledger => { ledger.reviews = [answered(instance, 60_000)]; });
+  const fresh = 'f'.repeat(32);
+  work.autoDispatch!.review = { ...work.autoDispatch!.review!, id: fresh };
+  await launchReview(master.root, work, 'claude-reviewer', [], new Date().toISOString(), { run: master.run, registerLaunch: master.registerLaunch, requestId: fresh, probe: registryFixture(hostname(), ['claude'], ['reviewer']).probe });
+  assert.equal(master.tabs.length, 2, 'the fresh request is launched');
+  // A verdict the control plane observed withdrawn after the loop settled it answers nothing either:
+  // GitHub listed it dismissed, or recorded it in dismissedReviewIds, so the request is reviewed again.
+  const withdrawn = item(instance, new Date().toISOString());
+  for (const obs of [
+    { reviews: [{ id: instance.verdicts[0][0], reviewer, sha: instance.sha, state: 'DISMISSED', submittedAt: instance.verdicts[0][2] }] },
+    { reviews: [], dismissedReviewIds: [instance.verdicts[0][0]] },
+  ]) {
     await updateReviewLedger(master.root, ledger => { ledger.reviews = [answered(instance, 60_000)]; });
-    const fresh = 'f'.repeat(32);
-    work.autoDispatch!.review = { ...work.autoDispatch!.review!, id: fresh };
-    await launchReview(master.root, work, 'claude-reviewer', [], new Date().toISOString(), { run: master.run, registerLaunch: master.registerLaunch, requestId: fresh, probe: registryFixture(hostname(), ['claude'], ['reviewer']).probe });
-    assert.equal(master.tabs.length, 2, 'the fresh request is launched');
-    // A verdict the control plane observed withdrawn after the loop settled it answers nothing either:
-    // GitHub listed it dismissed, or recorded it in dismissedReviewIds, so the request is reviewed again.
-    const withdrawn = item(instance, new Date().toISOString());
-    for (const obs of [
-      { reviews: [{ id: instance.verdicts[0][0], reviewer, sha: instance.sha, state: 'DISMISSED', submittedAt: instance.verdicts[0][2] }] },
-      { reviews: [], dismissedReviewIds: [instance.verdicts[0][0]] },
-    ]) {
-      await updateReviewLedger(master.root, ledger => { ledger.reviews = [answered(instance, 60_000)]; });
-      withdrawn.observation = { ...withdrawn.observation!, ...obs };
-      await launchReview(master.root, withdrawn, 'claude-reviewer', [], new Date().toISOString(), { run: master.run, registerLaunch: master.registerLaunch, requestId: instance.requestId, probe: registryFixture(hostname(), ['claude'], ['reviewer']).probe });
-    }
-    assert.equal(master.tabs.length, 4, 'each withdrawn answer is reviewed again');
-  } finally { await master.cleanup(); }
+    withdrawn.observation = { ...withdrawn.observation!, ...obs };
+    await launchReview(master.root, withdrawn, 'claude-reviewer', [], new Date().toISOString(), { run: master.run, registerLaunch: master.registerLaunch, requestId: instance.requestId, probe: registryFixture(hostname(), ['claude'], ['reviewer']).probe });
+  }
+  assert.equal(master.tabs.length, 4, 'each withdrawn answer is reviewed again');
 });

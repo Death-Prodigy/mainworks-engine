@@ -64,19 +64,27 @@ function reworkCause(reason: string, binding: string | null | undefined): Rework
   return 'review';
 }
 
-/** GY-3839: a short label for a review's first BLOCKING finding, past its `PATH:LINE — ` or `SCREEN — ` prefix (hyphen, en or em dash). */
+/** GY-3839 / GY-4171: a short label for a review's first BLOCKING finding (past its `PATH:LINE — ` or `SCREEN — ` prefix), or a Lead rework reason when no BLOCKING line is present. */
 function reviewReason(reason: string): string {
-  const line = /BLOCKING:?\s*(.*)/.exec(reason)?.[1] ?? '';
-  const prefix = /\s[-–—]\s/.exec(line);
+  const blocking = /BLOCKING:?\s*(.*)/.exec(reason)?.[1];
+  const line = blocking ?? reason;
+  const prefix = blocking ? /\s[-–—]\s/.exec(line) : null;
+  const head = prefix ? line.slice(0, prefix.index) : '';
   const finding = prefix ? line.slice(prefix.index + prefix[0].length) : line;
+  if (!blocking && /trial-host fault|flaking under host load|timing out at host load|resubmit (?:approved |your current )?head|no workspace record|stuck in build/i.test(reason)) return 'host or trial fault';
   if (/\bplanner\b.*\bmaster\b/i.test(finding)) return 'old planner name';
   if (/weaken|assertion|\bcheck\b.*\b(?:deleted|removed|dropped)\b/i.test(finding)) return 'weakened assertion';
   if (/regress|no longer|used to/i.test(finding)) return 'regression';
-  if (/allows only [`'"]?master|instead of [`'"]?mainworks lead|still says? [`'"]?(?:coordinator|master)|now-hidden command|appears twice|shown twice|backwards compatibility with .* callers|sibling/i.test(finding)) return 'missed sibling';
+  if (/allows only [`'"]?master|instead of [`'"]?mainworks lead|still says? [`'"]?(?:coordinator|master)|now-hidden command|appears twice|shown twice|backwards compatibility with .* callers|sibling|while the CLI|unlike the install's own/i.test(finding)) return 'missed sibling';
   if (/private(?:-root)?(?: merge-)?trial container|not installed in the private trial|passes on the base tip|move the pin to a new .*pinned\.test\.ts|outside each install's temporary directory/i.test(finding)) return 'flawed proof test';
+  if (/\bsecurity\b|leaked secret|credentialMask|spoof|untrusted|outside confinement|allowedRoles/i.test(finding)) return 'security defect';
   if (/criteri|\bAC-\d|not met|unmet|requirement/i.test(finding)) return 'criterion unmet';
+  if (/\b(?:type ?error|typecheck|tsc|compile|compilation|syntax error)\b|build fails?|module load time|cannot find module/i.test(finding)) return 'build or type error';
+  if (/\b(?:wrong|incorrect)\s+(?:file|path|dir|directory|location)|--home\b.*paths?|not a Git repository|\b(?:reports|uses|reads|writes)\b[^\n]*(?:\/[^\s]+|\.(?:env|json|ts|mjs))\b[^\n]*(?:instead of|keeps [^\n]* in)/i.test(finding)) return 'wrong file or path';
+  if (/\bscope\b|\bunconditionally\b|unanchored regex|clears [^\n]* on every|out of scope|unrelated/i.test(finding)) return 'scope';
+  if (/\bUI\b|\bUX\b|page|screen|screenshot|layout|overflow|button|scroll|\d+ ?px|render|display|click|false state/i.test(finding) || /Settings\s*[›→]/i.test(head)) return 'UI defect';
   if (/\b(tests?|proofs?)\b/i.test(finding)) return 'missing test';
-  if (/\bUI\b|page|screen|layout|overflow|button|scroll|\d+ ?px|render|display|click/i.test(finding)) return 'UI defect';
+  if (/^(?:tests|browser-tests)\//i.test(head)) return 'flawed proof test';
   return 'other';
 }
 

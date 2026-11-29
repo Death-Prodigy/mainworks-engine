@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -7,9 +7,8 @@ import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { isHerdrCommand } from '../src/master/herdr.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { Store } from '../src/store.js';
 import { daemonStatePath, emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -19,7 +18,6 @@ import { type HerdrAgent } from '../src/master/herdr.js';
 import type { Principal, Work } from '../src/model.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { listen } from './helpers/http-server.js';
 import { api, apiOk } from './helpers/api.js';
 
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
@@ -35,7 +33,7 @@ const workers: Principal[] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map(name =
 const credentials = [operator, coordinator, ...workers].map(principal => ({ ...principal, token: `advisory-${principal.id}-${'x'.repeat(32)}` }));
 const token = (id: string) => credentials.find(credential => credential.id === id)!.token;
 let agentToken: string;
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string, cursorDirectory: string;
+let store: Store, engine: Engine, url: string, cursorDirectory: string;
 
 const call = (bearer: string, method: 'GET' | 'POST', path: string, body?: unknown, headers: Record<string, string> = {}) => api(url, bearer, path, { method, body, headers });
 const ok = (bearer: string, method: 'GET' | 'POST', path: string, body?: unknown) => apiOk(url, bearer, path, { method, body });
@@ -63,19 +61,15 @@ const masterConfig = (): MasterConfig => masterConfigSchema.parse({
   workers: workers.map((worker, index) => profile(`p${index}`, worker.id)),
 });
 
-before(async () => {
+useTestStore('planned-files-advisory', { leaseSeconds: 300, repository, credentials }, async ctx => {
+  ({ store, engine, url } = ctx);
   cursorDirectory = await temporaryDirectory('planned-files-advisory-cursor');
-  store = await withDatabase('planned-files-advisory');
-  await store.init();
-  engine = new Engine(store, 300, repository);
   // The base branch holds src/engine.ts and nothing under e2e/TIMINGS.md.
   engine.gitRunner = async args => ({ status: args[0] === 'cat-file' && args.at(-1) === `refs/remotes/origin/${engine.baseBranch}:src/engine.ts` ? 0 : 128, stdout: '', stderr: '' });
-  ({ url, close } = await listen(server(engine, credentials)));
   agentToken = `loop-agent-${randomUUID()}`;
   await ok(token(operator.id), 'POST', 'operator-agents', { id: loopId, displayName: 'Master loop', capabilities: [],
     scope: { repositories: [repository], workItems: ['*'] }, token: agentToken, reason: 'the loop applies its decisions under its own identity' });
 });
-after(async () => { await close?.(); await store?.close(); });
 
 test('integration:planned-files-advisory — overlapping planned or observed files never hold dispatch; only an exclusive resource held by another item refuses, once in the loop log, and a path absent on the base never blocks', async () => {
   const first = await file('Refactor engine A', { plannedFiles: ['src/engine.ts'] });

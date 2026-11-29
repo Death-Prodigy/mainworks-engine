@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withDatabase } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -27,7 +27,6 @@ const proof = 'integration:resubmit-without-verify';
 
 test(`${proof} — with every heavy-job slot held, the loop submits a recorded finished head in the same cycle`, { timeout: 60_000 }, async t => {
   const base = await realpath(await temporaryDirectory('resubmit-without-verify'));
-  t.after(() => rm(base, { recursive: true, force: true }));
   const checkout = join(base, 'checkout'), branch = 'graphyard/gy-1-1', worktree = join(checkout, '.graphyard', 'worktrees', 'GY-1-1');
   await gitRepo({ root: checkout, files: { 'README.md': '# Fixture\n' }, origin: true });
   git(checkout, 'worktree', 'add', '-q', '-b', branch, worktree);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -62,7 +62,7 @@ async function daemon(profiles: string[]) {
     closeSession: () => {}, dispatch: async (item, profile) => { log.push(`${item.key}→${profile.name}`); },
     persist: async () => {},
   };
-  return { master, effects, log, state: emptyDaemonState(master), set: (items: Work[], atMs = 0) => { snapshotWork = items; offsetMs = atMs; }, cleanup: () => rm(directory, { recursive: true, force: true }) };
+  return { master, effects, log, state: emptyDaemonState(master), set: (items: Work[], atMs = 0) => { snapshotWork = items; offsetMs = atMs; } };
 }
 
 test('unit:optimistic-dispatch — two items overlapping on the same files both dispatch, beside items in flight on those files; the overlap is recorded, never held on', async () => {
@@ -84,24 +84,20 @@ test('unit:optimistic-dispatch — two items overlapping on the same files both 
   // the in-flight count stays under the cap (GY-2097): the two ready items are the 3rd and 4th in
   // flight, and the cap holds nothing here.
   const loop = await daemon(['one', 'two', 'three']);
-  try {
-    loop.set([building, inReview, first, second]);
-    await runCycle(loop.master, loop.state, loop.effects, () => clock);
-    assert.deepEqual(loop.log, ['GY-190→one', 'GY-191→two'], 'overlapping items are dispatched together, never held');
-  } finally { await loop.cleanup(); }
+  loop.set([building, inReview, first, second]);
+  await runCycle(loop.master, loop.state, loop.effects, () => clock);
+  assert.deepEqual(loop.log, ['GY-190→one', 'GY-191→two'], 'overlapping items are dispatched together, never held');
 
   // The launcher dispatches over the overlap without any override, and records it.
   const root = await temporaryDirectory('optimistic'); const credentialDirectory = await temporaryDirectory('optimistic-credentials');
-  try {
-    execFileSync('git', ['init', '-q', root]); execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
-    const credential = join(credentialDirectory, 'worker.token'); await writeFile(credential, workerToken, { mode: 0o600 });
-    await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory }, (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch);
-    const profile: WorkerProfile = { name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {} };
-    const prepare = async () => ({ epoch: 1, path: join(root, 'assigned'), base: 'c'.repeat(40) });
-    const result = await dispatchWork(root, first, profile, { allWork: all, prepare, release: async () => {}, observedAt: iso(0), headless: async () => '', probe: registryFixture(hostname(), ['codex']).probe });
-    assert.deepEqual(result.overlap?.concurrent.map(entry => entry.key), ['GY-166']);
-    assert.match(result.overlap?.note ?? '', /^Dispatched beside GY-166 \(submitted, review\) on src\/master-daemon\.ts; .*whichever lands second is re-integrated/);
-  } finally { await rm(root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); }
+  execFileSync('git', ['init', '-q', root]); execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/project.git'], { cwd: root });
+  const credential = join(credentialDirectory, 'worker.token'); await writeFile(credential, workerToken, { mode: 0o600 });
+  await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory }, (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch);
+  const profile: WorkerProfile = { name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {} };
+  const prepare = async () => ({ epoch: 1, path: join(root, 'assigned'), base: 'c'.repeat(40) });
+  const result = await dispatchWork(root, first, profile, { allWork: all, prepare, release: async () => {}, observedAt: iso(0), headless: async () => '', probe: registryFixture(hostname(), ['codex']).probe });
+  assert.deepEqual(result.overlap?.concurrent.map(entry => entry.key), ['GY-166']);
+  assert.match(result.overlap?.note ?? '', /^Dispatched beside GY-166 \(submitted, review\) on src\/master-daemon\.ts; .*whichever lands second is re-integrated/);
 });
 
 test('unit:exclusive-resources-hold — an exclusive resource still holds dispatch where file overlap does not', async () => {
@@ -112,9 +108,7 @@ test('unit:exclusive-resources-hold — an exclusive resource still holds dispat
   assert.throws(() => assertDispatchable(wants, all, iso(0)), /Dispatch blocked by exclusive resources: staging-db held by GY-200/);
   assert.doesNotThrow(() => assertDispatchable(overlapping, all, iso(0)));
   const loop = await daemon(['one', 'two']);
-  try {
-    loop.set(all);
-    await runCycle(loop.master, loop.state, loop.effects, () => clock);
-    assert.deepEqual(loop.log, ['GY-202→one'], 'the resource holds GY-201, nothing else');
-  } finally { await loop.cleanup(); }
+  loop.set(all);
+  await runCycle(loop.master, loop.state, loop.effects, () => clock);
+  assert.deepEqual(loop.log, ['GY-202→one'], 'the resource holds GY-201, nothing else');
 });

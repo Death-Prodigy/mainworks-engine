@@ -1,4 +1,4 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -36,8 +36,6 @@ const tokenOf = (principal: Principal) => credentials.find(credential => credent
 let store: Store, url: string;
 useTestStore('contained-step-repro', { repository, credentials }, ctx => { ({ store, url } = ctx); });
 
-const directories: string[] = [];
-after(async () => { for (const directory of directories) await rm(directory, { recursive: true, force: true }).catch(() => {}); });
 
 const insert = async (work: Work) => {
   await store.pool.query('INSERT INTO work_items(id, document) VALUES ($1,$2)', [work.id, JSON.stringify(work)]);
@@ -57,7 +55,6 @@ test('integration:contained-step-repro — fails a stand-in contained review, re
   const credsDir = await temporaryDirectory('repro-review-creds');
   const binDir = await temporaryDirectory('repro-review-bin');
   const markerFile = join(binDir, 'repro-runs.log');
-  directories.push(root, credsDir, binDir);
 
   // Create a stand-in bwrap executable that logs its invocation, prints a diagnostic, and exits 1.
   const fakeBwrap = join(binDir, 'bwrap');
@@ -223,7 +220,6 @@ test('integration:contained-step-repro — enforces coordinator/admin auth, reje
   const binDir = await temporaryDirectory('repro-other-steps');
   const root = await temporaryDirectory('repro-other-root');
   const credsDir = await temporaryDirectory('repro-other-creds');
-  directories.push(binDir, root, credsDir);
   const fakeCmd = join(binDir, 'fake-systemd-run');
   await writeFile(fakeCmd, '#!/bin/sh\necho "reran:$*"\necho "token_len:${#MY_TOKEN}:missing:${MISSING_API_SECRET:-unset}"\nexit 2\n', 'utf8');
   await chmod(fakeCmd, 0o755);
@@ -318,7 +314,6 @@ test('integration:contained-step-repro — enforces coordinator/admin auth, reje
 
   // Verify spawnHeadless records the unwrapped confined command (not the detached /bin/sh wrapper) and survives runDir cleanup through repro.
   const runDir = await temporaryDirectory('repro-headless-run');
-  directories.push(runDir);
   const fakeConfined = join(binDir, 'fake-bwrap-review');
   await writeFile(fakeConfined, '#!/bin/sh\necho "headless confined diagnostic: $*" >&2\nexit 1\n', 'utf8');
   await chmod(fakeConfined, 0o755);

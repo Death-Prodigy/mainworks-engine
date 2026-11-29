@@ -1,10 +1,7 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import { useTestStore } from './helpers/test-store.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
@@ -13,7 +10,6 @@ import { type HerdrAgent } from '../src/master/herdr.js';
 import type { Principal, Work } from '../src/model.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { listen } from './helpers/http-server.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { apiOk } from './helpers/api.js';
 
@@ -31,7 +27,7 @@ const workers: Principal[] = ['a', 'b', 'c', 'd'].map(name => ({ id: `worker-${n
 const credentials = [operator, coordinator, ...workers].map(principal => ({ ...principal, token: `overlap-${principal.id}-${'x'.repeat(32)}` }));
 const token = (id: string) => credentials.find(credential => credential.id === id)!.token;
 let agentToken: string;
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string;
+let url: string;
 
 const ok = (bearer: string, method: 'GET' | 'POST', path: string, body?: unknown, headers: Record<string, string> = {}) => apiOk(url, bearer, path, { method, body, headers });
 const file = (title: string, plannedFiles?: string[]) => ok(token(operator.id), 'POST', 'work', { why: 'w', simplest: 's',
@@ -48,16 +44,12 @@ const masterConfig = (): MasterConfig => masterConfigSchema.parse({
   workers: workers.map((worker, index) => profile(`p${index}`, worker.id)),
 });
 
-before(async () => {
-  store = await withDatabase('overlap-sequence');
-  await store.init();
-  engine = new Engine(store, 300, repository);
-  ({ url, close } = await listen(server(engine, credentials)));
+useTestStore('overlap-sequence', { leaseSeconds: 300, repository, credentials }, async ctx => {
+  ({ url } = ctx);
   agentToken = `loop-agent-${randomUUID()}`;
   await ok(token(operator.id), 'POST', 'operator-agents', { id: loopId, displayName: 'Master loop', capabilities: [],
     scope: { repositories: [repository], workItems: ['*'] }, token: agentToken, reason: 'the loop applies its decisions under its own identity' });
 });
-after(async () => { await close?.(); await store?.close(); });
 
 test('integration:overlapping-items-run-in-sequence — backlog items declaring the same file keep their planned files and are released and dispatched beside items on other files or declaring none', async () => {
   const first = await file('Refactor engine A', ['src/engine.ts']);

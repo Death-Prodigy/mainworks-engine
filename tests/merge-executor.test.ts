@@ -1,11 +1,11 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { daemonStateSchema, emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { daemonSummary } from '../src/daemon/run.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -23,7 +23,6 @@ import { mergeLedgerRefusals, pushRefusal, trialRefusal, type Principal, type Wo
 import { Store, save } from '../src/store.js';
 import { lockedWork } from '../src/store/locked-read.js';
 import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { completionBody } from '../src/cli/complete.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
@@ -36,7 +35,6 @@ import { runCommandStep, runProcess } from '../src/e2e/steps.js';
 
 // GY-3037: the fixtures here file items, and every item owes an e2e proof; they declare the serve one needs.
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { listen } from './helpers/http-server.js';
 import { api } from './helpers/api.js';
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
@@ -298,7 +296,6 @@ test('unit:executor-trial-runs-criterion-tests — the trial\'s selection is the
   assert.deepEqual(countProofCases('ok 1 - unit:x # SKIP later\n', 'unit:x'), { executed: 0, failed: 0, skipped: 1 });
   const phases = runner.calls.map(call => `${call.command} ${call.args.slice(0, 2).join(' ')}`);
   assert.ok(phases.some(phase => phase.startsWith('npm run')) && phases.some(phase => phase.startsWith('git -C')), `build and checkout ran: ${phases.join('; ')}`);
-  await rm(base, { recursive: true, force: true });
 });
 
 test('unit:base-failure-reason-carries-crash-detail — a trial whose base run exits with a crashed test database is attributed to the base with the refusal naming the crashed process line and the first failing case\'s assertion text, so the next operator reads the reason instead of the journal; the detail parses back out of the reason and the file and test lists make room for it (GY-2954)', async () => {
@@ -500,7 +497,7 @@ const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const worker: Principal = { id: 'implementer', role: 'worker' };
 const credentials = [admin, coordinator, worker].map(principal => ({ ...principal, token: `${principal.id}-token-${'x'.repeat(32)}` }));
 const token = (principal: Principal) => credentials.find(credential => credential.id === principal.id)!.token;
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, engine: Engine, url: string;
 let fixtureRoot: string, origin: string, checkout: string, worktreeBase: string, baseTip: string;
 const heads: Record<number, string> = {};
 async function commit(cwd: string, path: string, text: string, message: string) {
@@ -508,7 +505,8 @@ async function commit(cwd: string, path: string, text: string, message: string) 
   await writeFile(join(cwd, path), text); git(cwd, 'add', '--', path); git(cwd, 'commit', '-q', '-m', message);
   return git(cwd, 'rev-parse', 'HEAD');
 }
-before(async () => {
+useTestStore('merge-executor', { repository, credentials }, async ctx => {
+  ({ store, engine, url } = ctx);
   fixtureRoot = await realpath(await temporaryDirectory('merge-executor'));
   checkout = join(fixtureRoot, 'checkout'); worktreeBase = join(fixtureRoot, 'managed');
   ({ origin } = await gitRepo({ root: checkout, origin: true, files: { 'README.md': '# Fixture\n' } }));
@@ -522,12 +520,8 @@ before(async () => {
     git(checkout, 'worktree', 'add', '-q', '-b', `graphyard/gy-${n}-1`, worktree, baseTip);
     heads[n] = await commit(worktree, file, `export const value = ${n};\n`, `change ${n}`);
   }
-  store = await withDatabase('merge-executor'); await store.init();
-  engine = new Engine(store, 120, repository);
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
-  ({ url, close } = await listen(server(engine, credentials)));
 });
-after(async () => { await close?.(); if (store) await store.close(); if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true }); });
 
 const request = (credential: string, path: string, body?: unknown, key?: string, method = 'POST') => api(url, credential, path, { method, body, key });
 /** An item the worker claimed, registered on its branch and submitted with `complete --head`, as GY-1523 submits it. */

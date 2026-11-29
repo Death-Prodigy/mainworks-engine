@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
@@ -35,7 +35,6 @@ async function host(label: string, sensor: { name: string; celsius: number; crit
     return { started: await started(), said };
   } finally {
     if (child.exitCode === null) { const gone = new Promise(resolve => child.once('close', resolve)); child.kill('SIGTERM'); await gone; }
-    await rm(base, { recursive: true, force: true });
   }
 }
 
