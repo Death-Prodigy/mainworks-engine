@@ -73,9 +73,7 @@ test('unit:attempt-bound-extends-while-progressing — an attempt whose worktree
   const closed: string[] = [], stops: { key: string; why: string }[] = [];
   const effects: DaemonEffects = {
     snapshot: async () => {
-      const response = await fetch(`${url}/api/work-snapshot`, { headers: { Authorization: `Bearer ${token(coordinator)}`, 'X-Graphyard-View': 'coordination' } });
-      assert.equal(response.status, 200);
-      const snap = await response.json() as { work: Work[] };
+      const snap = await apiOk(url, token(coordinator), 'work-snapshot', { headers: { 'X-Graphyard-View': 'coordination' } }) as { work: Work[] };
       return { work: snap.work, now: new Date(clockNow).toISOString() };
     },
     agents: () => herdr as any, herdr: () => ({ agents: herdr as any[], available: true }),

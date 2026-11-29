@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
@@ -35,11 +36,7 @@ useTestStore('loop-files-deploy-fault', { leaseSeconds: 7200, repository: 'crypt
   await writeFile(credentialFile, credentials[0]!.token, { mode: 0o600 });
 });
 
-const work = async (): Promise<Work[]> => {
-  const response = await fetch(`${url}/api/work-snapshot`, { headers: { Authorization: `Bearer ${credentials[0]!.token}` } });
-  assert.equal(response.status, 200);
-  return (await response.json() as { work: Work[] }).work;
-};
+const work = async (): Promise<Work[]> => (await apiOk(url, credentials[0]!.token, 'work-snapshot') as { work: Work[] }).work;
 
 test('e2e:loop-files-deploy-fault — a deploy failing at restart is filed once as a bug with an e2e proof, and a second cycle files nothing more', async () => {
   const root = await temporaryDirectory('loop-files-deploy-fault');

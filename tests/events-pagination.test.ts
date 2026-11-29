@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { useTestStore } from './helpers/test-store.js';
+import { api } from './helpers/api.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
@@ -67,11 +68,7 @@ async function lifecycle() {
   return work;
 }
 
-async function read(path: string, token = tokens.operator) {
-  const response = await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
-  const text = await response.text();
-  return { status: response.status, body: text && response.headers.get('content-type')?.includes('json') ? JSON.parse(text) : text };
-}
+const read = (path: string, token = tokens.operator) => api(url, token, path, { signal: AbortSignal.timeout(30_000) });
 /** Walk the whole range through the cursor, exactly as `mainworks events GY-N --all` does. */
 async function walk(search: string) {
   const pages: any[] = []; const events: any[] = [];

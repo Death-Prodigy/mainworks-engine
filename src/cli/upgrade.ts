@@ -24,7 +24,7 @@ import { installCommand, readServeRecord, serveBaselineCheckoutPath, serveChecko
 import { defaultChildRun } from '../child-runner.js';
 import { migrateHerdr } from '../herdr-migration.js';
 import { loadMasterConfig } from '../master/config.js';
-import { cliReleasePath, activeCliRoot, ensureDeployCheckout, prepareCliRelease, publishCliRelease, releaseOfPath, writeUserLauncher } from '../install/cli-release.js';
+import { cliReleasePath, activeCliRoot, ensureDeployCheckout, prepareCliRelease, publishCliRelease, writeUserLauncher } from '../install/cli-release.js';
 import { knownGoodState, pinKnownGood } from '../master/known-good.js';
 import { heavyJobsDirectory, joinHostHeavyBudget, liveSlots, withHeavyJob } from '../master/verification-slots.js';
 import { readReviewLedger } from '../reviewer.js';
@@ -243,7 +243,7 @@ export async function loopUnitCliCommit(repoRoot: string, host: LoopSupervisorHo
   const checkout = unitLauncherCheckout(text, home);
   if (!checkout) return null;
   const active = activeCliRoot(checkout);
-  return (releaseOfPath(active) ?? cliCommit(active) ?? recordedCommit(active))?.toLowerCase() ?? null;
+  return (cliCommit(active) ?? recordedCommit(active))?.toLowerCase() ?? null;
 }
 
 /** The real effect of each step. */

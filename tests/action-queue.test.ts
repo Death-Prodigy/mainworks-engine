@@ -23,6 +23,7 @@ import { runWorkerPull, workerPullIntervalMs } from '../src/dispatch/worker-pull
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { localRequest } from './helpers/local-request.js';
+import { api, apiOk } from './helpers/api.js';
 // @ts-expect-error Dependency-free worker entry point.
 import { pullOnce, transportRetries } from '../scripts/graphyard-pull.mjs';
 import WorkDetails from '../web/pages/work-details.js';
@@ -174,7 +175,7 @@ test('integration:typed-next-action — the control plane names one typed action
   assert.match(merging.wait!.detail, new RegExp(`queued for the merge writer, which trials and pushes it: merge writer has not trialled ${head.slice(0, 12)}`));
 
   // The work snapshot carries each item's computed action.
-  const snapshot = await (await fetch(`${url}/api/work-snapshot`, { headers: { Authorization: `Bearer ${'x'.repeat(32)}` } })).json();
+  const snapshot = await apiOk(url, 'x'.repeat(32), 'work-snapshot');
   assert.ok((snapshot.work as Work[]).every(entry => 'nextAction' in entry), 'every item carries its computed action');
 
   // Totality: every refusal any gate raises across a battery of states maps to exactly one kind.
@@ -742,7 +743,7 @@ test('unit:board-api — unused reads return 404 and still require authenticatio
     '/api/attribution/work/00000000-0000-4000-8000-000000000001',
     '/api/validation/import/seal-authority', '/api/agent-registry/connect/hosts',
   ]) {
-    assert.equal((await fetch(`${url}${path}`, { headers: { Authorization: `Bearer ${'x'.repeat(32)}` } })).status, 404, path);
+    assert.equal((await api(url, 'x'.repeat(32), path.slice(5))).status, 404, path);
     assert.equal((await localRequest(url, path, { headers: { Host: 'graphyard.example' } })).status, 401, path);
   }
 });

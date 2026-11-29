@@ -11,7 +11,7 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import type { Principal, Work } from '../src/model.js';
 import { mainworksRepository } from '../src/scenarios.js';
-import { api } from './helpers/api.js';
+import { api, apiOk } from './helpers/api.js';
 
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
@@ -29,11 +29,7 @@ const sha = (n: number) => String(n).padStart(40, 'c');
 let url: string;
 useTestStore('no-duplicate-repairs', { leaseSeconds: 7200, repository: mainworksRepository, credentials: credentials }, ctx => { ({ url } = ctx); });
 
-const fetchSnapshot = async (): Promise<{ work: Work[]; now: string }> => {
-  const response = await fetch(`${url}/api/work-snapshot`, { headers: { Authorization: `Bearer ${coordinatorToken}` } });
-  assert.equal(response.status, 200);
-  return await response.json() as { work: Work[]; now: string };
-};
+const fetchSnapshot = () => apiOk(url, coordinatorToken, 'work-snapshot') as Promise<{ work: Work[]; now: string }>;
 
 test('e2e:no-duplicate-repairs — a stub loop through a control-plane upgrade stuck for five cycles keeps one open repair item with its note count rising', async () => {
   const root = await temporaryDirectory('no-duplicate-repairs');
