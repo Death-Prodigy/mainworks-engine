@@ -277,10 +277,17 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
             }
             if (lhUrl) {
               const token = (await readFile(tokenFile, 'utf8')).trim();
-              if (token) await syncClusterHosts({ url: lhUrl, host: lhHost, token, localHost: config.hostId, factory: config.repository, previous });
+              if (token) {
+                const synced = await syncClusterHosts({ url: lhUrl, host: lhHost, token, localHost: config.hostId, factory: config.repository, previous });
+                for (const failed of synced.joined.filter(entry => !entry.added)) {
+                  console.error(`cluster host join failed for ${failed.target}: ${failed.error ?? 'unknown error'}`);
+                }
+              }
             }
           }
-        } catch {}
+        } catch (error) {
+          console.error(`cluster host sync failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
         const readings = await readHostReadings(previous, { run, update: true });
         hostsLatest = readings;
         // GY-3528: every install on this machine budgets heavy jobs from these readings.

@@ -6,7 +6,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { hostShimDigest, hostShimScript, hostShimVerbs, trialVerbs } from '../src/host-shim.js';
-import { addHost, helperSigner, helperSigningKeyFile, probeHost, readHosts, setHostSessions, syncClusterHosts } from '../src/hosts.js';
+import { addHost, helperSigner, helperSigningKeyFile, probeHost, readHosts, removeHost, setHostSessions, syncClusterHosts } from '../src/hosts.js';
 import { createLoginHomeClient, ensureLoginHomeTokenFile, startLoginHomeServer } from '../src/login-home.js';
 import { readShardHosts } from '../src/merge-writer/remote-shards.js';
 import { runTrial } from '../src/merge-writer/trial.js';
@@ -187,6 +187,29 @@ test(`${proof} — second Lead machine discovers prepared build machines and add
     });
     assert.equal(secondSync.joined.length, 0);
     assert.equal(shareKeyCalls, 1);
+
+    // Removing a joined host on Lead B sticks across subsequent cluster syncs (neither re-added nor re-shared).
+    const removed = await removeHost('gy-compute@box', { file: hostsFileB });
+    assert.equal(removed.removed, true);
+    assert.deepEqual(await readHosts(hostsFileB), []);
+    const afterRemoveSync = await syncClusterHosts({
+      url: server.url,
+      host: 'lead-a',
+      token,
+      publicKey: keyB,
+      file: hostsFileB,
+      knownHosts: knownHostsB,
+      localHost: 'lead-b',
+      factory: 'owner/project-b',
+    });
+    assert.equal(afterRemoveSync.joined.length, 0, 'removed host is not re-shared on next sync');
+    assert.equal(shareKeyCalls, 1, 'no extra share-key request sent for removed host');
+    assert.deepEqual(await readHosts(hostsFileB), [], 'removed host stays out of hosts.json after next sync');
+
+    // Explicit host add clears the removal tombstone and re-registers the host without sudo.
+    const readded = await addHost('gy-compute@box', { file: hostsFileB, knownHosts: knownHostsB, run: runB, terminal: false });
+    assert.equal(readded.added, true);
+    assert.equal((await readHosts(hostsFileB)).length, 1);
 
     // share:2 is advertised and not a trial verb so older helpers keep taking shards.
     assert.ok(hostShimVerbs.includes('share:2'));

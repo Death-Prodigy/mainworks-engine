@@ -147,6 +147,28 @@ const writeHosts = async (file: string, hosts: HostRecord[]) => {
   const sibling = siblingHostsFile(file);
   if (sibling && existsSync(sibling)) await writeFile(sibling, payload);
 };
+const removedHostsFile = (file = hostsFile()) => join(dirname(file), 'hosts-removed.json');
+const parseRemovedTargets = (text: string): string[] => {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string') : [];
+  } catch { return []; }
+};
+async function readRemovedHosts(file = hostsFile()): Promise<Set<string>> {
+  const resolved = resolve(removedHostsFile(file));
+  const sibling = siblingHostsFile(resolved);
+  const files = sibling && existsSync(sibling) ? [resolved, sibling] : [resolved];
+  const lists = await Promise.all(files.map(path => readFile(path, 'utf8').then(parseRemovedTargets, () => [])));
+  return new Set(lists.flat());
+}
+async function writeRemovedHosts(file: string, targets: Iterable<string>) {
+  const path = removedHostsFile(file);
+  const payload = JSON.stringify([...new Set(targets)].sort(), null, 2) + '\n';
+  if (!existsSync(dirname(path))) await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, payload);
+  const sibling = siblingHostsFile(path);
+  if (sibling && existsSync(sibling)) await writeFile(sibling, payload);
+}
 
 /** GY-3879, GY-4243: the key this owner signs helper updates with, beside hosts.json; never the SSH login key, so the login alone runs only the helper. */
 export const helperSigningKeyFile = (home?: string) => join(ownerMachineDirectory(home), 'helper-signing-key');
@@ -577,6 +599,8 @@ async function recordHost(target: string, file: string, run: ChildRun, knownHost
   if (probe.ok && probe.groups.includes('docker')) refuse(`${target.split('@')[0]} is in the docker group, which is root on that host; run ${hostAddCommand(target, login)} for ${hostUser} with rootless Docker`);
   const next = [...hosts, { target, addedAt: new Date().toISOString(), ...(login ? { login } : {}) }];
   await writeHosts(file, next);
+  const removed = await readRemovedHosts(file);
+  if (removed.delete(target)) await writeRemovedHosts(file, removed);
   return { added: true, target, hosts: next, probe: probe.ok ? probe : null, operator: checkOperator ? await operatorLogin(target, run, userInfo().username, knownHosts) : null };
 }
 
@@ -670,14 +694,16 @@ export async function syncClusterHosts(options: {
   const listed = await listResponse.json() as { hosts?: HostRecord[] };
   const remoteHosts = Array.isArray(listed.hosts) ? listed.hosts : [];
   const local = await readHosts(file);
-  if (!remoteHosts.length) return { hosts: local, joined: [] };
+  const removed = await readRemovedHosts(file);
+  const activeRemote = options.force ? remoteHosts : remoteHosts.filter(entry => !removed.has(entry.target));
+  if (!activeRemote.length) return { hosts: local, joined: [] };
 
   const now = Date.now();
   const localTargets = new Set(local.map(entry => entry.target));
   const awayTargets = new Set((options.previous ?? []).filter(reading => reading.away && !reading.bench).map(reading => reading.host));
   const needsJoin = options.force
-    ? remoteHosts.map(entry => entry.target)
-    : remoteHosts.map(entry => entry.target).filter(target => {
+    ? activeRemote.map(entry => entry.target)
+    : activeRemote.map(entry => entry.target).filter(target => {
       if (!localTargets.has(target)) return true;
       if (!awayTargets.has(target)) return false;
       const last = clusterJoinAttempted.get(`${base}|${target}`) ?? 0;
@@ -685,7 +711,7 @@ export async function syncClusterHosts(options: {
     });
 
   let joined: ClusterJoinResult[] = [];
-  let effectiveRemote = remoteHosts;
+  let effectiveRemote = activeRemote;
   if (needsJoin.length) {
     for (const target of needsJoin) clusterJoinAttempted.set(`${base}|${target}`, now);
     const publicKey = (options.publicKey ?? await localPublicKey()).trim();
@@ -705,12 +731,16 @@ export async function syncClusterHosts(options: {
       throw new Error(`cluster host join on ${options.host ?? base} answered HTTP ${joinResponse.status}${detail ? `: ${detail}` : ''}`);
     }
     const payload = await joinResponse.json() as { hosts?: HostRecord[]; results?: ClusterJoinResult[] };
-    if (Array.isArray(payload.hosts)) effectiveRemote = payload.hosts;
+    if (Array.isArray(payload.hosts)) effectiveRemote = options.force ? payload.hosts : payload.hosts.filter(entry => !removed.has(entry.target));
     if (Array.isArray(payload.results)) joined = payload.results;
   }
 
   const merged = mergeClusterHosts(local, effectiveRemote);
   if (JSON.stringify(merged) !== JSON.stringify(local)) await writeHosts(file, merged);
+  if (options.force && effectiveRemote.some(entry => removed.has(entry.target))) {
+    for (const entry of effectiveRemote) removed.delete(entry.target);
+    await writeRemovedHosts(file, removed);
+  }
   return { hosts: merged, joined };
 }
 
@@ -720,6 +750,9 @@ export async function removeHost(target: string, options: { file?: string } = {}
   if (!hosts.some(host => host.target === target)) return { removed: false, hosts };
   const next = hosts.filter(host => host.target !== target);
   await writeHosts(file, next);
+  const removed = await readRemovedHosts(file);
+  removed.add(target);
+  await writeRemovedHosts(file, removed);
   return { removed: true, hosts: next };
 }
 
