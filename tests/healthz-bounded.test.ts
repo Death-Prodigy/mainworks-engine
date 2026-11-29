@@ -105,17 +105,12 @@ test('unit:healthz-select-bounded — while a probe is still queued behind the s
   assert.equal(connects, 1, 'one acquisition waits in the pool queue, however many requests asked');
 });
 
-test('unit:healthz-unreadable-repository-root — a GRAPHYARD_REPOSITORY_ROOT that is missing or not a readable Git work tree is a /healthz cause naming the path and the plane is not healthy; a readable one adds none (GY-2054)', async t => {
+test('unit:healthz-unreadable-repository-root — a GRAPHYARD_REPOSITORY_ROOT that is missing or not a readable Git work tree is a /healthz cause naming the path and the plane is not healthy; a readable one adds none (GY-2054)', async () => {
   const scratch = await temporaryDirectory('healthz-repository-root');
-  const savedRoot = process.env.GRAPHYARD_REPOSITORY_ROOT;
-  patchEnv({ GRAPHYARD_REPOSITORY_ROOT: savedRoot }, t);
   // Set and restore GRAPHYARD_REPOSITORY_ROOT synchronously around each route call (repositoryRootCause reads it before the first await), so concurrent cases never observe it.
   const withRoot = <T>(root: string, fn: () => T): T => {
-    process.env.GRAPHYARD_REPOSITORY_ROOT = root;
-    try { return fn(); } finally {
-      if (savedRoot === undefined) delete process.env.GRAPHYARD_REPOSITORY_ROOT;
-      else process.env.GRAPHYARD_REPOSITORY_ROOT = savedRoot;
-    }
+    const restore = patchEnv({ GRAPHYARD_REPOSITORY_ROOT: root });
+    try { return fn(); } finally { restore(); }
   };
   const missing = join(scratch, 'reclaimed-worktree'), plain = join(scratch, 'plain'), checkout = join(scratch, 'checkout');
     await Promise.all([mkdir(plain), execFileAsync('git', ['init', '-q', checkout])]);
