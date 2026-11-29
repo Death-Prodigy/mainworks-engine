@@ -16,6 +16,7 @@ import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DispatchEffects } from '../src/dispatch/effects.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { listen } from './helpers/http-server.js';
+import { api } from './helpers/api.js';
 
 test('loop-state-dispatch-concurrent: two writers of the dispatch cursor get a conflict and a retry, never a 500 (GY-3366)', async t => {
   const dbUrl = await databaseUrl('loop_state_dispatch_race');
@@ -46,9 +47,8 @@ test('loop-state-dispatch-concurrent: two writers of the dispatch cursor get a c
 
   // The loser of the race is answered with a conflict, not a 500.
   const first = await otherWriter(5);
-  const raw = await fetch(`${url}/api/loop-state/${scope}/dispatch`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ records: [cursor(6)] }) });
-  const body = await raw.text();
-  assert.equal(raw.status, 409, `the losing writer is answered with a conflict: ${raw.status} ${body}`);
+  const raw = await api(url, token, `loop-state/${scope}/dispatch`, { body: { records: [cursor(6)] } });
+  assert.equal(raw.status, 409, `the losing writer is answered with a conflict: ${raw.status} ${JSON.stringify(raw.body)}`);
   await first.commitAfter(0);
 
   // The loop's own client retries the conflict, so its later cursor lands after the other writer's.

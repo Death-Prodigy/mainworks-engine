@@ -575,9 +575,9 @@ test('integration:intake-authority-routing — routine intake is autonomous, hum
       scope: { repositories: ['owner/delegation'], workItems: [inScope.id] }, token: agentToken, reason: 'Human enabled scoped intake' };
     const registered = await api(scopedUrl, adminToken, 'operator-agents', { body: setup });
     assert.equal(registered.status, 200);
-    const asAgent = (path: string) => fetch(`${scopedUrl}/api/${path}`, { headers: { Authorization: `Bearer ${agentToken}` } });
+    const asAgent = (path: string) => apiOk(scopedUrl, agentToken, path);
     // Delegation reads are filtered by the same scope rule as every other read.
-    const delegation: any = await (await asAgent('delegation')).json();
+    const delegation: any = await asAgent('delegation');
     const product = delegation.slices.find((slice: any) => slice.id === 'product');
     const infrastructure = delegation.slices.find((slice: any) => slice.id === 'infrastructure');
     assert.deepEqual(product.workers.map((worker: any) => worker.key), [inScope.key]);
@@ -587,11 +587,11 @@ test('integration:intake-authority-routing — routine intake is autonomous, hum
     assert.equal(JSON.stringify(delegation).includes(outOfScope.key), false);
     assert.equal(JSON.stringify(delegation).includes(workerB.id), false);
     // /api/status embeds the same snapshot and must filter it identically.
-    const status: any = await (await asAgent('status')).json();
+    const status: any = await asAgent('status');
     assert.equal(JSON.stringify(status.delegation).includes(outOfScope.key), false);
     assert.equal(JSON.stringify(status.delegation).includes(workerB.id), false);
     // An unscoped admin still sees both.
-    const full: any = await (await fetch(`${scopedUrl}/api/delegation`, { headers: { Authorization: `Bearer ${adminToken}` } })).json();
+    const full: any = await apiOk(scopedUrl, adminToken, 'delegation');
     assert.ok(JSON.stringify(full).includes(outOfScope.key));
     // Citing out-of-scope work is refused, and appends nothing to its history.
     const intake = (value: unknown) => api(scopedUrl, agentToken, 'intake', { body: value });

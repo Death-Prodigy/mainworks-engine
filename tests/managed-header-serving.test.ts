@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import { deployRecordPath } from '../src/deploy-watch.js';
 import type { Principal } from '../src/model.js';
 import { ReleaseLine } from '../web/components/top-bar.js';
@@ -44,12 +45,7 @@ useTestStore('managed-header-serving', { repository: game, credentials: [{ ...op
 });
 after(() => { delete process.env.GRAPHYARD_REPOSITORY_ROOT; });
 
-const api = async (path: string) => {
-  const response = await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${tokens.get(operator.id)}` } });
-  const body = await response.json() as any;
-  if (!response.ok) throw Object.assign(new Error(body?.error ?? `HTTP ${response.status}`), { status: response.status });
-  return body;
-};
+const api = (path: string) => apiOk(url, tokens.get(operator.id)!, path);
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 const line = (status: any) => text(renderToStaticMarkup(createElement(ReleaseLine, { status }))!);
 

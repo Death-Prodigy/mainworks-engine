@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
+import { api as callApi } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { withEnv } from './helpers/env.js';
 import type { Engine } from '../src/engine.js';
@@ -27,18 +28,7 @@ const credentials = [
   { id: 'worker-1', role: 'worker' as const, token: 'worker-1-token' },
 ];
 
-async function api(baseUrl: string, path: string, token: string, body?: unknown) {
-  const res = await fetch(`${baseUrl}/api/${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(body === undefined ? {} : { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() }),
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const json = await res.json();
-  return { status: res.status, body: json };
-}
+const api = (baseUrl: string, path: string, token: string, body?: unknown) => callApi(baseUrl, token, path, { body });
 
 let baseUrl = '', engine: Engine;
 useTestStore('lead-repair-toolchain-e2e', { leaseSeconds: 300, repository: 'owner/repo', credentials }, async ctx => {

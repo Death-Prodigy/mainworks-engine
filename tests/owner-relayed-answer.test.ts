@@ -21,7 +21,7 @@ useTestStore('owner-relayed-answer', { credentials: [owner, master, worker].map(
 // Real CLI, control plane, Postgres and dashboard; no mocked answer or browser routes.
 test('e2e:owner-relayed-answer — owner direction relayed by the master is recorded and reversible', async () => {
   const post = (actor: Principal, path: string, body: unknown) => apiOk(url, token(actor), path, { body });
-  const read = async (path: string) => (await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${token(owner)}` } })).json();
+  const read = (path: string) => apiOk(url, token(owner), path);
   const cli = (...args: string[]) => promisify(execFile)(process.execPath, [resolve('bin/graphyard.mjs'), ...args], { env: { ...process.env, GRAPHYARD_URL: url, GRAPHYARD_TOKEN: token(master), GRAPHYARD_TOKEN_FILE: undefined } });
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   try {

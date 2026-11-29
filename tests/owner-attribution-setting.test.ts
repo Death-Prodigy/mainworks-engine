@@ -9,6 +9,7 @@ import { daemonStatePath } from '../src/daemon/state.js';
 import { applyInstall, buildPlan, installRequestFromArgs, prepareInstall } from '../src/install/index.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import { servedInstall } from './helpers/served-install.js';
+import { api } from './helpers/api.js';
 import { harness } from './install-harness.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { patchEnv } from './helpers/env.js';
@@ -77,7 +78,7 @@ test('integration:owner-attribution-setting — install records the owner from g
     assert.equal(printed.at(-1).author, 'Grace Hopper (Mainworks) <grace@example.com>');
     await assert.rejects(configCommand.run({ ...context, args: ['Only a name'] }, undefined), /Usage: mainworks config owner "NAME" EMAIL/);
 
-    const refused = await fetch(`${install.base}/api/owner`, { method: 'POST', headers: { Authorization: `Bearer ${install.loop}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Loop', email: 'loop@example.com' }) });
+    const refused = await api(install.base, install.loop, 'owner', { body: { name: 'Loop', email: 'loop@example.com' } });
     assert.equal(refused.status, 403);
     assert.equal((await install.call('/api/owner')).body.owner.name, 'Grace Hopper');
   } finally {

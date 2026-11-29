@@ -12,6 +12,7 @@ import { encodeLoopHosts, loopHosts, loopHostsHeader, loopPresenceHeader, loopSu
 import { shardHosts } from './helpers/shard-hosts.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 
 const proof = 'integration:helper-update-without-env e2e:helper-update-without-env';
 const loopToken = 'helper-update-loop-token-xxxxxxxxxxxxxxxx';
@@ -62,12 +63,8 @@ exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" SSH_ORIGINAL_COMMAND="$SSH_ORIGIN
     const reading = loopHosts(encodeLoopHosts(readings))!.find(entry => entry.host === target)!;
     assert.equal(reading.away, false, readings.find(entry => entry.host === target)?.reason);
     assert.equal(reading.older, undefined);
-    const published = await fetch(`${url}/api/work-snapshot`, { headers: {
-      Authorization: `Bearer ${token}`, [loopPresenceHeader]: '15',
-      [loopSupervisionHeader]: 'autonomous', [loopHostsHeader]: encodeLoopHosts(readings),
-    } });
-    assert.equal(published.status, 200);
-    const status = await (await fetch(`${url}/api/status`, { headers: { Authorization: `Bearer ${token}` } })).json() as { hosts: Array<{ host: string; away: boolean; older?: boolean }> };
+    await apiOk(url, token, 'work-snapshot', { headers: { [loopPresenceHeader]: '15', [loopSupervisionHeader]: 'autonomous', [loopHostsHeader]: encodeLoopHosts(readings) } });
+    const status = await apiOk(url, token, 'status') as { hosts: Array<{ host: string; away: boolean; older?: boolean }> };
     assert.equal(status.hosts.find(host => host.host === target)?.away, false);
     assert.equal(status.hosts.find(host => host.host === target)?.older, undefined);
     const probe = call('probe');

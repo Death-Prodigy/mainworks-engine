@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { bootstrapGate, gateRecordPath, gateSummary, readGateRecord, writeGateRecord } from '../src/batch-gate.js';
 import { deployRecordPath, readDeployRecord } from '../src/deploy-watch.js';
 import { adminToken, cycleUntil, deployPass, git, pipelineWorld, repository, worldLoop } from './helpers/pipeline-world.js';
+import { apiOk } from './helpers/api.js';
 
 // GY-3431: the real loop's batch gate over real trials. A batch whose only failure is a check with
 // an open "Flaky check on main" item reverts nothing: the failure is recorded on that item, the
@@ -13,10 +14,8 @@ test('e2e:gate-known-flaky-no-revert — a batch whose only failure is a check w
   const gateFile = gateRecordPath(world.checkout), gate = () => readGateRecord(gateFile)!;
   try {
     await writeGateRecord(gateFile, { ...bootstrapGate(repository, world.base), diagnosticsAt: new Date().toISOString() });
-    const filed = await fetch(`${world.url}/api/work`, { method: 'POST', headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'flake:e2e:smoke' },
-      body: JSON.stringify({ title: 'Flaky check on main: e2e:smoke', why: 'w', simplest: 's', type: 'bug', criteria: [{ id: 'AC-1', text: 'Deterministic', proofs: ['unit:smoke-pinned', 'e2e:fixture'] }] }) });
-    const flaky = (await filed.json()) as { key: string };
-    assert.ok(filed.ok, JSON.stringify(flaky));
+    const flaky = await apiOk(world.url, adminToken, 'work', { key: 'flake:e2e:smoke',
+      body: { title: 'Flaky check on main: e2e:smoke', why: 'w', simplest: 's', type: 'bug', criteria: [{ id: 'AC-1', text: 'Deterministic', proofs: ['unit:smoke-pinned', 'e2e:fixture'] }] } }) as { key: string };
 
     // The change fails smoke on the tip; its own trial runs only its bound case, so it lands.
     const change = await world.submit('A change the flaky smoke fails', { broken: 'yes\n' });

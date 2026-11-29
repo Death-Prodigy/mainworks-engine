@@ -18,6 +18,7 @@ import { runCases, type E2eReport } from '../src/e2e/runner.js';
 import { trialEnvironment } from '../src/merge-writer/trial.js';
 import { remoteableTestFile } from '../src/merge-writer/remote-shards.js';
 import { freePort } from './helpers/http-server.js';
+import { api, apiOk } from './helpers/api.js';
 
 
 // GY-2969: Mainworks's own graphyard.json declares e2e.serve, so its user-facing items can carry
@@ -80,7 +81,7 @@ test('unit:mainworks-repo-serves-its-head-for-e2e — the declared serve command
     await t.test('unit:graphyard-e2e-serve-pinned — the serve command answers on the port the run gives it, with the run\'s token, whatever holds the declared port, and this file never goes to a remote shard', async () => {
       assert.equal(remoteableTestFile(readFileSync(new URL(import.meta.url), 'utf8')), false, 'the delivery-pipeline case keeps this file on a local shard');
       assert.notEqual(url.port, new URL(serve.url).port);
-      const listed = await fetch(new URL('/api/scenarios', url), { headers: { Authorization: `Bearer ${token}` } });
+      const listed = await api(url.origin, token, 'scenarios');
       assert.equal(listed.status, 200, 'the server on the given port is this run\'s: it accepts the run\'s token');
       // The seed this run's cases read stays this serve's own after the other serve stops.
       try {
@@ -88,7 +89,7 @@ test('unit:mainworks-repo-serves-its-head-for-e2e — the declared serve command
         await other.stop();
       } finally { other.kill(); }
       const seed = JSON.parse(readFileSync(join(checkout, '.graphyard', `e2e-serve-${port}.json`), 'utf8'));
-      const own = await fetch(new URL('/api/scenarios', url), { headers: { Authorization: `Bearer ${seed.delivery.coordinatorToken}` } });
+      const own = await api(url.origin, seed.delivery.coordinatorToken, 'scenarios');
       assert.equal(own.status, 200, 'the seed names this serve\'s delivery credentials after another serve stopped');
     });
     const databases = readdirSync(scratch).filter(name => name.startsWith('graphyard-e2e-serve-'));
@@ -127,7 +128,7 @@ test('unit:mainworks-repo-serves-its-head-for-e2e — the declared serve command
       const failed = await runCases([{ file: deliveryFile, definition: broken }], deliveryOptions);
       assert.equal(failed.cases[0]?.verdict, 'failed', 'the same case fails with an unwritable origin');
       assert.match(failed.cases[0]?.failingStep?.reason ?? '', /permission denied|unpacker error|unable to create/i);
-      const items = await fetch(`${deliveryOptions.url}/api/work`, { headers: { Authorization: `Bearer ${token}` } }).then(response => response.json()) as any[];
+      const items = await apiOk(deliveryOptions.url, token, 'work') as any[];
       const refused = items.find(item => item.title.startsWith('Scratch delivery') && item.stage !== 'done');
       assert.ok(refused, 'the failed push leaves the item undelivered');
       assert.equal(refused.delivery, undefined);

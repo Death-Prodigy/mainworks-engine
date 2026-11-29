@@ -10,6 +10,7 @@ import * as executor from '../src/merge-writer/executor.js';
 import { flowItems } from '../src/server/flow.js';
 import { FlowLine } from '../web/pages/work.js';
 import { adminToken, cycleUntil, pipelineWorld, worldLoop } from './helpers/pipeline-world.js';
+import { apiOk } from './helpers/api.js';
 
 // GY-3849: the flow numbers list the five test files that most often failed a trial or release check
 // and passed on rerun, with the latest occurrence's first failing assertion line and when it last failed (GY-4069).
@@ -85,9 +86,7 @@ test('tests/flaky.test.cjs passes unless broken', () => {
     await cycleUntil(worldLoop(where, { gate: false, attribute: true }), `${change.key} merges`, async () => (await where.work()).find(item => item.id === change.id)?.stage === 'done');
     const status = await masterStatusReport(where.root, where.config, async path => {
       if (path !== 'flow') return { work: await where.work(), now: new Date().toISOString() };
-      const response = await fetch(`${where.url}/api/flow`, { headers: { Authorization: `Bearer ${adminToken}` } });
-      assert.ok(response.ok, await response.clone().text());
-      return response.json();
+      return apiOk(where.url, adminToken, 'flow');
     }, async () => { throw new Error('no git in the fixture'); });
     assert.ok(status.flow, `flow is shown (${status.flowError})`);
     assert.deepEqual(status.flow['6h'].flakyChecks.map(({ lastFailedAt, ...flaky }) => flaky), [{ check: 'tests/flaky.test.cjs', count: 1, assertion: 'the marker was not written' }]);
