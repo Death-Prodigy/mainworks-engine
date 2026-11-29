@@ -7,6 +7,7 @@ Paths: src/master/**, src/master.ts, src/daemon/**, src/reviewer.ts
 - `tests/launch-prompt-delivery.test.ts`, `tests/project-memory.test.ts`: session requests.
 - `tests/master.test.ts`, `tests/master-daemon.test.ts`, `tests/managed-worktree-root.test.ts`.
 - `tests/reviewer-session-release.test.ts`, `tests/review-verdict.test.ts`: review launch/settlement, no App credentials.
+- `tests/reviews-run-on-a-build-machine.test.ts`: code and product reviews on a host with session room, else here.
 - `tests/master-config-retired-keys.test.ts`: legacy `githubAppId`/`mergeMethod` and current files load without App IDs.
 - `tests/rework-review-findings.test.ts`: CHANGES_REQUESTED carries BLOCKING findings into `lastRework` and worker brief.
 - `tests/five-step-cycle.test.ts`: snapshot, close, dispatch, merge writer, persist.
