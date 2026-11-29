@@ -66,11 +66,9 @@ function ledgerItem(index: number, now: Date): Work {
   return work;
 }
 
-useTestStore('graphyard_hot_paths', { credentials: [{ id: 'coordinator', role: 'coordinator', token: coordinatorToken }] }, ctx => { ({ store: hotStore, url: hotOrigin } = ctx); });
+useTestStore('graphyard_hot_paths', { credentials: [{ id: 'coordinator', role: 'coordinator', token: coordinatorToken }] }, async ctx => { ({ store: hotStore, url: hotOrigin } = ctx); await hotPaths(); });
 useTestStore('work-snapshot-latency', { credentials: [{ id: 'coordinator', role: 'coordinator', token: coordinatorToken }] }, async ctx => {
   ({ store, url: origin } = ctx);
-  // The hot-path ledger is a database of its own: seeded beside this one, so the file waits for the longer seed, not both.
-  const hot = hotPaths();
   const now = new Date();
   for (let index = 0; index < ITEMS; index++) {
     const item = ledgerItem(index, now);
@@ -86,7 +84,6 @@ useTestStore('work-snapshot-latency', { credentials: [{ id: 'coordinator', role:
   directory = await temporaryDirectory('snapshot-master');
   const credentialFile = join(directory, 'coordinator.token'); await writeFile(credentialFile, coordinatorToken, { mode: 0o600 });
   config = masterConfigSchema.parse({ version: 1, url: origin, credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
-  await hot;
 });
 
 async function read(path: string, headers: Record<string, string> = {}) {
@@ -278,10 +275,10 @@ function openItem(index: number, now: Date): Work {
   return work;
 }
 
-// Seeded beside the snapshot ledger in `before`, and on demand when a hot-path test runs alone.
+// A database of its own, seeded in its `before` beside the snapshot ledger's, so the file waits for the longer seed, not both.
 let seeded: Promise<void> | null = null;
 const hotPaths = () => seeded ??= (async () => {
-  watchResults((store.pool as any).Client);
+  watchResults((hotStore.pool as any).Client);
   const now = new Date();
   for (let index = 0; index < HOT_SETTLED; index++) { const item = settledItem(index, now); await hotStore.pool.query('INSERT INTO work_items(id,document) VALUES($1,$2)', [item.id, JSON.stringify(item)]); }
   for (let index = 0; index < HOT_OPEN; index++) {
