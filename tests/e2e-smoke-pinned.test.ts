@@ -57,7 +57,7 @@ test('unit:e2e-smoke-pinned — startCluster resolves when Postgres readiness sp
     '',
   ].join('\n'), { mode: 0o755 });
   try {
-    const cluster = await startCluster({ data: dir } as LocalPaths, 54321, { initdb: fakePostgres, postgres: fakePostgres });
+    const cluster = await startCluster({ data: dir } as LocalPaths, 54321, { package: 'fake-postgres', initdb: fakePostgres, postgres: fakePostgres });
     try {
       assert.equal(cluster.port, 54321);
     } finally {
