@@ -95,7 +95,7 @@ Mainworks runs one coordinator per project. The heavy work, building, testing an
 3. Let it run builders as well as tests:
 
    ```sh
-   mainworks host sessions gy-compute@build-1 3
+   mainworks host sessions gy-compute@build-1:2222 3
    ```
 
 4. Running another project on the same machines? Share them, then add them from that project's coordinator. No sudo needed.
