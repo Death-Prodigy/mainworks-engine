@@ -77,7 +77,7 @@ const rowKeys = (page: Page, scope = page.locator('main')) => scope.locator('[da
 
 test('e2e:work-list — sign-in reads the board while the work snapshot is still arriving', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 900 });
-  const now = Date.now(), work = tasks(now);
+  const now = Date.now(), work = tasks(now), late = Number(process.env.WORK_LIST_SNAPSHOT_LATE_MS ?? 0);
   let releaseSnapshot!: () => void;
   const snapshotHeld = new Promise<void>(resolve => { releaseSnapshot = resolve; });
   await page.route('**/api/**', async route => {
@@ -85,6 +85,8 @@ test('e2e:work-list — sign-in reads the board while the work snapshot is still
     if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, repository: 'fixture/repository', jobs: [] } });
     if (path.endsWith('/work-snapshot')) {
       await snapshotHeld;
+      // Test seam (GY-4204): a loaded host delivers the snapshot late; the pinned test sets how late.
+      if (late) { await new Promise(resolve => setTimeout(resolve, late)); console.log(`work snapshot delivered ${late} ms late`); }
       return route.fulfill({ json: { work, now: new Date(now).toISOString() } });
     }
     if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus(work as never, now, null) });
@@ -92,12 +94,18 @@ test('e2e:work-list — sign-in reads the board while the work snapshot is still
   });
   await page.goto('/?sign-in#work');
   await page.getByLabel('Access token').fill('fixture');
+  // The dashboard starts its poll only once it has rendered the first snapshot, so the poll's snapshot read
+  // (the second) is the page's own signal that it is ready, however long the first one took (GY-4204).
+  let snapshots = 0, settleDashboard!: () => void;
+  const dashboardShown = new Promise<void>(resolve => { settleDashboard = resolve; });
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/work-snapshot' && ++snapshots === 2) settleDashboard(); });
   const snapshot = page.waitForRequest('**/api/work-snapshot');
   await page.getByRole('button', { name: 'Open control plane' }).click();
   await snapshot;
   try {
     await expect.poll(() => page.requests().then(requests => requests.some(request => request.url().endsWith('/api/board')))).toBe(true);
   } finally { releaseSnapshot(); }
+  await dashboardShown;
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible();
   await expect(page.locator('[data-goal="Six merges an hour"] [data-row]')).toHaveCount(3);
 });
