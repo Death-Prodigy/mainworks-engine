@@ -1,10 +1,40 @@
-import { appendFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import type { TerminalStream, terminalStream } from '../../src/master/terminal-session.js';
 import { cgroupBrowserWorkers } from './run-tests.js';
 
 const thousandLines = Array.from({ length: 1000 }, (_, i) => `earlier line ${String(i).padStart(4, '0')}\n`).join('');
+
+/** Parses a Linux CPU list like "0-3,8,10-11" into individual CPU indices. */
+function parseCpuList(list: string): number[] {
+  const cpus: number[] = [];
+  for (const part of list.trim().split(',')) {
+    if (!part) continue;
+    const [start, end] = part.split('-').map(Number);
+    if (!Number.isInteger(start)) continue;
+    for (let cpu = start; cpu <= (Number.isInteger(end) ? end : start); cpu++) cpus.push(cpu);
+  }
+  return cpus;
+}
+
+/** Reads the process's current allowed CPU list on Linux, or null elsewhere. */
+function currentCpuList(): string | null {
+  try {
+    return readFileSync('/proc/self/status', 'utf8').match(/^Cpus_allowed_list:\s*(.+)$/m)?.[1]?.trim() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Pins this process (and the threads/children it spawns) to `cpuList`; call the returned function in `finally` to restore. */
+function pinToCpus(cpuList: string | null, originalList: string | null): () => void {
+  if (!cpuList || !originalList) return () => {};
+  const result = spawnSync('taskset', ['-cp', cpuList, String(process.pid)], { stdio: 'ignore' });
+  if (result.status !== 0) return () => {};
+  return () => { spawnSync('taskset', ['-cp', originalList, String(process.pid)], { stdio: 'ignore' }); };
+}
 
 /**
  * Bounded Playwright worker count for tests/master-page-ux-stable.test.ts (GY-4264): caps at 4
@@ -27,12 +57,53 @@ export function masterUxPlaywrightWorkers(options: {
 }
 
 /**
+ * GY-4267: bounds both Playwright workers and Linux CPU affinity (`taskset`) to at most 4 cores
+ * and at most half the machine's allowed cores, mirroring GY-4209's browser-specs-stable-under-load
+ * so master-page-ux load tests never spill across every core and slow sibling trial shards.
+ */
+export function boundedMasterUxWorkers(options: {
+  env?: NodeJS.ProcessEnv;
+  cgroup?: number | null;
+  allowedCpus?: number[];
+  originalCpuList?: string | null;
+  pid?: number;
+} = {}): {
+  workers: number;
+  pinnedCpus: number[];
+  pinnedCpuList: string | null;
+  originalCpuList: string | null;
+  pin: () => () => void;
+} {
+  const originalCpuList = options.originalCpuList === undefined ? currentCpuList() : options.originalCpuList;
+  const allowedCpus = options.allowedCpus ?? (originalCpuList ? parseCpuList(originalCpuList) : []);
+  const totalCpus = allowedCpus.length || availableParallelism();
+  const halfCpus = Math.max(1, Math.floor(totalCpus / 2));
+  const workers = Math.min(masterUxPlaywrightWorkers({ env: options.env, cgroup: options.cgroup, cpus: totalCpus }), halfCpus);
+  const pid = options.pid ?? process.pid;
+  const maxOffset = Math.max(0, allowedCpus.length - workers);
+  const offset = maxOffset > 0 ? pid % (maxOffset + 1) : 0;
+  const pinnedCpus = allowedCpus.length ? allowedCpus.slice(offset, offset + workers) : [];
+  const pinnedCpuList = pinnedCpus.length ? pinnedCpus.join(',') : null;
+  return {
+    workers,
+    pinnedCpus,
+    pinnedCpuList,
+    originalCpuList,
+    pin: () => pinToCpus(pinnedCpuList, originalCpuList),
+  };
+}
+
+/**
  * In-process equivalent of fixtures/herdr-terminal-stub/herdr.cjs (GY-3856): produces the exact
  * same scrollback, session headers, live frames, resize and input echo/logging without spawning
  * ~240 Node.js subprocesses across 40 test runs under trial CPU contention, and tracks active
  * streams so slot.reset() ends them synchronously before switching logFile (GY-4264).
  */
-export function createInProcessHerdrStream(stateFile: string, getLogFile: () => string): {
+export function createInProcessHerdrStream(
+  stateFile: string,
+  getLogFile: () => string,
+  options: { skipScrollbackPanes?: ReadonlySet<string> } = {},
+): {
   open: typeof terminalStream;
   endAll: () => Promise<void>;
 } {
@@ -67,8 +138,10 @@ export function createInProcessHerdrStream(stateFile: string, getLogFile: () => 
           if (pane) {
             const state = await readState();
             if (stopped) return;
-            log({ args: ['pane', 'read', pane, '--source', 'recent', '--lines', '1000', '--ansi'] });
-            emit({ type: 'scrollback', data: state.gap ? `${thousandLines}${state.gap}\r\n` : thousandLines });
+            if (!options.skipScrollbackPanes?.has(pane)) {
+              log({ args: ['pane', 'read', pane, '--source', 'recent', '--lines', '1000', '--ansi'] });
+              emit({ type: 'scrollback', data: state.gap ? `${thousandLines}${state.gap}\r\n` : thousandLines });
+            }
             activePane = pane;
             log({ args: ['terminal', 'session', mode, pane, '--cols', String(cols), '--rows', String(rows)] });
             const master = state.master ?? { account: 'master-agent', runtime: 'claude', agentName: 'master' };
