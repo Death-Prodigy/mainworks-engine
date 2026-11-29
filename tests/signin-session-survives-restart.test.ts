@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
 import { HumanSignIn, maxSignInLinks, maxSignInSessions, signInLinkTtlMs, signInSessionTtlMs } from '../src/server/auth.js';
 import { signInDatabase } from './helpers/sign-in-database.js';
 import { signInProcess } from './helpers/sign-in-process.js';
-import { runTests } from './helpers/run-tests.js';
+import { ensureDashboardBuilt, runTests } from './helpers/run-tests.js';
 
 test('integration:signin-session-survives-restart — persisted digests authenticate after process restart, until expiry or sign-out', async () => {
   const database = await signInDatabase();
@@ -76,6 +77,13 @@ test('integration:signin-session-survives-restart-stable — the case runs five 
   // The case's own machinery — the dashboard polling across a deliberately restarted control plane —
   // is what had to become deterministic, so this proof runs the case itself, one worker, five
   // consecutive times; any failing run fails the command.
-  const finished = await runTests({ browser: true, args: ['--repeat-each=5', '--workers=1', 'browser-tests/signin-session-survives-restart.spec.ts'], stdio: 'pipe' });
+  // Reuse the already-built dashboard bundle and the parent runner's shared Postgres cluster (GY-4173).
+  await ensureDashboardBuilt(process.cwd());
+  const finished = await runTests({
+    browser: true,
+    args: ['--repeat-each=5', '--workers=1', 'browser-tests/signin-session-survives-restart.spec.ts'],
+    environment: { ...process.env, GRAPHYARD_BROWSER_DIST: resolve('dist') },
+    stdio: 'pipe',
+  });
   assert.equal(finished.code, 0, `a run of the case failed; five in a row must each pass:\n${finished.stderr.slice(-4_000)}\n${finished.stdout.slice(-4_000)}`);
 });
