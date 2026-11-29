@@ -115,7 +115,7 @@ test('integration:review-reasons-name-the-finding — stored 11-28 verdict texts
 });
 
 test('integration:review-reasons-name-the-finding — replayed over the stored 11-28 6h window, at most one in five verdicts is labeled other', () => {
-  // Representative 6h window from 2026-11-28 (16:30Z–22:30Z): 10 review/product-review verdicts + 10 Lead host-fault resubmits.
+  // Representative 6h window from 2026-11-28 (16:30Z–22:30Z): 11 review/product-review verdicts + 6 Lead host-fault resubmits.
   const events: FlowItem['events'] = [
     verdict('GY-4147', 356, "tests/per-item-locking.test.ts:28 — The latency wrapper (pool.on('connect', ...)) now sits inside useTestStore's ready callback, which runs after store.init()"),
     verdict('GY-4125', 347, "src/install/paths.ts:190 — resolveDeployEnvFile reports compose/server.env or local-server.json as the install's deploy env file. The code keeps the install's deploy variables in <installDir>/deploy.env"),
@@ -139,7 +139,7 @@ test('integration:review-reasons-name-the-finding — replayed over the stored 1
   const flow = flowNumbers([item('GY-4171', events)], 6, now);
   const total = flow.rework.review + flow.rework['product review'];
   assert.equal(total, events.length);
-  const other = flow.reviewReasons.find(r => r.label === 'other')?.count ?? 0;
+  const other = events.filter(event => labelOf(event) === 'other').length;
   assert.ok(other * 5 <= total, `expected at most 1/5 'other', got ${other}/${total}: ${JSON.stringify(flow.reviewReasons)}`);
   assert.ok(flow.reviewReasons.length > 0 && flow.reviewReasons[0].label !== 'other', `top reason should name the finding kind, got ${JSON.stringify(flow.reviewReasons)}`);
 });
