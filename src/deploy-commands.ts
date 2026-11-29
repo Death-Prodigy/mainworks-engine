@@ -5,6 +5,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { caseDirectory, loadCases } from './e2e/case.js';
 import { projectCaseSuite } from './release-project.js';
+import { setting } from './setting.js';
 
 export interface DeployRun { stage: 'uat' | 'production'; commit: string; startedAt: string; endedAt: string; exitCode: number | null; tail: string[] }
 /** What the loop recorded for one verified commit: each command it ran, or the one line naming what to add. */
@@ -78,8 +79,9 @@ export async function deployProject(root: string, installDirectory: string, comm
   return runDeployCommands({ deploy: declared, commit, root, envFile: deployEnvFile(installDirectory), uatCases: async env => {
     const cases = !existsSync(join(root, caseDirectory)) ? [] : (await loadCases(root)).filter(entry => entry.definition.target === 'uat');
     if (!cases.length) return null;
-    if (!env.GRAPHYARD_UAT_URL) return `Add GRAPHYARD_UAT_URL to ${deployEnvFile(installDirectory)} so the UAT e2e cases run before production.`;
-    const result = await projectCaseSuite(root, env.GRAPHYARD_UAT_TOKEN ?? '', { cases, select: () => true }).run(env.GRAPHYARD_UAT_URL, null);
+    const uatUrl = setting('UAT_URL', env);
+    if (!uatUrl) return `Add MAINWORKS_UAT_URL to ${deployEnvFile(installDirectory)} so the UAT e2e cases run before production.`;
+    const result = await projectCaseSuite(root, setting('UAT_TOKEN', env) ?? '', { cases, select: () => true }).run(uatUrl, null);
     return result.passed ? null : `UAT e2e cases failed on ${commit.slice(0, 12)}, so production was not deployed: ${result.detail ?? ''}`.slice(0, 500);
   } });
 }
