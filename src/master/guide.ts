@@ -56,7 +56,7 @@ The loop follows the Lead's live Herdr pane. Weekly/session limits or exhausted 
 
 ### Lead wake and delivery progress
 
-The systemd watchdog restarts a hung loop; completed cycles and a pane marked \`working\` prove no delivery progress. When merge validation refuses a queued head for a shared base failure, the loop sends the diagnosis and next repair to the Lead (or its launch handover), once per unchanged cause. The same handoff carries unresolved worker blockers, failed launch/review/proof operations, abandoned requests and failed deployments. While scoped work remains, \`run.masterHeartbeatMinutes\` (default 30) bounds the fallback re-prompt. \`lead status\` → \`delivery\` names a shared-base stall and its next action; file or advance the repair with every gate intact.
+The systemd watchdog restarts a hung loop; completed cycles and a pane marked \`working\` prove no delivery progress. When merge validation refuses a queued head for a shared base failure, the loop sends the diagnosis and next repair to the Lead (or its launch handover), once per unchanged cause. The same handoff carries unresolved worker blockers, failed launch/review/proof operations, abandoned requests and failed deployments. While movable scoped work remains (not held or waiting on an external release), \`run.masterHeartbeatMinutes\` (default 30) starts the fallback re-prompt, doubling up to 8 h on consecutive unchanged heartbeats and resetting on any real wake cause. \`lead status\` → \`delivery\` names a shared-base stall and its next action; file or advance the repair with every gate intact.
 
 ### System-driven items
 
