@@ -69,7 +69,11 @@ export const expiringRetentionMs = 7 * 24 * 60 * 60 * 1000;
  */
 export const boundedKinds = ['github.observed', 'github.queue', 'heartbeat', 'merge-writer.trial-step'] as const;
 const boundedSet = new Set<string>(boundedKinds);
-const routineOnlyKinds = routineSaveKinds.filter(kind => !boundedSet.has(kind));
+// Clear delta-only routine kinds before reconciled so expired deltas are deleted before their reconciled whole bases.
+const routineOnlyKinds = [
+  ...routineSaveKinds.filter(kind => !boundedSet.has(kind) && kind !== 'reconciled'),
+  ...routineSaveKinds.filter(kind => !boundedSet.has(kind) && kind === 'reconciled'),
+];
 /** Rows one retention batch deletes at most; each batch is its own short transaction. */
 const expiringBatch = 1_000;
 /**
@@ -145,7 +149,7 @@ const batchWholeSql = `${batchItems}
     AND NOT EXISTS (SELECT 1 FROM events x WHERE x.seq = e.seq AND ${DELIVERY_EVENT_PREDICATE})
   ORDER BY e.seq`;
 
-export interface LedgerCompaction { removed: Record<string, number>; total: number; batches: number; cutoff: string; cursor: number; skipped?: 'busy' }
+export interface LedgerCompaction { removed: Record<string, number>; total: number; batches: number; cutoff: string; cursor: number; skipped?: 'busy'; slowestBatchMs?: number }
 /** GY-4080: what one compaction run removed, rows and stored payload bytes per kind, for /healthz and master status. */
 export interface CompactionRun { at: string; rows: number; bytes: number; removed: Record<string, { rows: number; bytes: number }> }
 let lastRun: CompactionRun | null = null;
@@ -194,20 +198,22 @@ async function moveBasesForward(db: pg.PoolClient, wholeRows: { seq: string; wor
     else byBase.set(dep.base_seq, [dep]);
   }
 
+  const promoteSeqs: string[] = [];
+  const promoteDocs: string[] = [];
+  const rebaseSeqs: string[] = [];
+  const rebasePayloads: string[] = [];
   const deletable: string[] = [];
   for (const w of wholeRows) {
     const deps = byBase.get(w.seq);
     if (!deps?.length) { deletable.push(w.seq); continue; }
     const first = deps[0];
     if (!first.doc || deps.some(d => !d.doc)) continue;
-    const firstDocJson = JSON.stringify(first.doc);
-    await db.query(
-      `UPDATE events SET payload = (payload - 'delta' - 'stage') || jsonb_build_object('work', $2::jsonb), stage = $2::jsonb->>'stage' WHERE seq = $1`,
-      [first.seq, firstDocJson],
-    );
+    promoteSeqs.push(first.seq);
+    promoteDocs.push(JSON.stringify(first.doc));
     for (const dep of deps.slice(1)) {
       const { delta: _old, ...rest } = dep.payload;
-      const nextPayload = {
+      rebaseSeqs.push(dep.seq);
+      rebasePayloads.push(JSON.stringify({
         ...rest,
         delta: {
           base: Number(first.seq),
@@ -217,10 +223,28 @@ async function moveBasesForward(db: pg.PoolClient, wholeRows: { seq: string; wor
           submission: dep.doc!.submission ?? null,
           ops: workDiff(first.doc, dep.doc!),
         },
-      };
-      await db.query('UPDATE events SET payload = $2::jsonb WHERE seq = $1', [dep.seq, JSON.stringify(nextPayload)]);
+      }));
     }
     deletable.push(w.seq);
+  }
+  if (promoteSeqs.length) {
+    await db.query(
+      `UPDATE events e
+       SET payload = (e.payload - 'delta' - 'stage') || jsonb_build_object('work', u.doc),
+           stage = u.doc->>'stage'
+       FROM unnest($1::bigint[], $2::jsonb[]) AS u(seq, doc)
+       WHERE e.seq = u.seq`,
+      [promoteSeqs, promoteDocs],
+    );
+  }
+  if (rebaseSeqs.length) {
+    await db.query(
+      `UPDATE events e
+       SET payload = u.payload
+       FROM unnest($1::bigint[], $2::jsonb[]) AS u(seq, payload)
+       WHERE e.seq = u.seq`,
+      [rebaseSeqs, rebasePayloads],
+    );
   }
   return deletable;
 }
@@ -245,7 +269,7 @@ export async function compactLedger(
 
   const removed: Record<string, number> = {};
   const bytes: Record<string, number> = {};
-  let total = 0, ran = 0, inspected = 0, cutoff = new Date(startedAt - retentionMs), boundedCutoff = new Date(startedAt - boundedMs);
+  let total = 0, ran = 0, inspected = 0, slowestBatchMs = 0, cutoff = new Date(startedAt - retentionMs), boundedCutoff = new Date(startedAt - boundedMs);
   let measured = false, lastSeq = '0', stoppedEarly = false;
 
   const targets: { kind: string; window: 'bounded' | 'retention'; bookkeeping: boolean }[] = [
@@ -263,6 +287,7 @@ export async function compactLedger(
         stoppedEarly = true;
         break outer;
       }
+      const batchStartedAt = performance.now();
       const db = await pool.connect();
       let candidateCount = 0;
       const byKind: Record<string, number> = {};
@@ -362,6 +387,7 @@ export async function compactLedger(
         for (const [kind, n] of Object.entries(byKind)) { removed[kind] = (removed[kind] ?? 0) + n; bytes[kind] = (bytes[kind] ?? 0) + batchBytes[kind]; }
         total += rows.length;
         inspected++;
+        slowestBatchMs = Math.max(slowestBatchMs, performance.now() - batchStartedAt);
         if (rows.length) ran++;
       } catch (error) { await db.query('ROLLBACK').catch(() => {}); throw error; } finally { db.release(); }
 
@@ -376,7 +402,7 @@ export async function compactLedger(
   total += expired.total;
   const byKind = Object.fromEntries(Object.entries(removed).map(([kind, rows]) => [kind, { rows, bytes: bytes[kind] }]));
   lastRun = { at: new Date().toISOString(), rows: total, bytes: Object.values(bytes).reduce((sum, n) => sum + n, 0), removed: byKind };
-  return { removed, total, batches: ran, cutoff: new Date(cutoff).toISOString(), cursor: stoppedEarly ? Number(lastSeq) || 1 : 0 };
+  return { removed, total, batches: ran, cutoff: new Date(cutoff).toISOString(), cursor: stoppedEarly ? Number(lastSeq) || 1 : 0, slowestBatchMs };
 }
 
 let freedSinceRewrite = 0;
