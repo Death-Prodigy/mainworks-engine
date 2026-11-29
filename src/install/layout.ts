@@ -45,7 +45,11 @@ export type UnitPrefix = 'mainworks' | 'graphyard';
 /** The prefix of the units the install at ROOT names: `mainworks-*` for a fresh install, `graphyard-*` otherwise. */
 export const unitPrefix = (root: string): UnitPrefix => basename(stateDirectory(root)) === '.mainworks' ? 'mainworks' : 'graphyard';
 /** The prefix of host units named by install id alone (the local provider's server), from the config home the install chose. */
-export const configUnitPrefix = (home = homedir()): UnitPrefix => !setting('CONFIG_HOME') && basename(defaultConfigHome(home)) === 'mainworks' ? 'mainworks' : 'graphyard';
+export const configUnitPrefix = (home = homedir(), configHome?: string): UnitPrefix => {
+  const explicit = configHome ?? setting('CONFIG_HOME');
+  if (explicit) return standardConfigPair(explicit) && basename(resolve(explicit)) === 'mainworks' ? 'mainworks' : 'graphyard';
+  return basename(defaultConfigHome(home)) === 'mainworks' ? 'mainworks' : 'graphyard';
+};
 
 /**
  * The one install-time choice: a checkout with no `.graphyard` gets `.mainworks`, and a home with no
