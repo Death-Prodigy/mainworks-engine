@@ -174,6 +174,8 @@ export interface AcquireOptions {
   hwmon?: string;
   /** GY-4176: prefer a ready build machine's heavy-job slot before falling back to this machine's. */
   preferHost?: boolean;
+  /** Test seam: runs before reading the live queue when a slot appears free (GY-4286). */
+  onBeforeQueueRead?: () => Promise<void> | void;
 }
 
 /**
@@ -611,10 +613,19 @@ export async function acquireVerificationSlot(options: AcquireOptions): Promise<
       const reserved = options.reserved && !strict ? await tryTake(options.directory, 1, owner, gateSlot) : null;
       if (reserved) return reserved;
       const limit = options.slots ?? heavyJobLimit(options.directory);
-      const holders = await running(options.directory), free = limit - holders.length;
-      // A holder that just renamed its slot into place may still hold its queue ticket until finally leaves (GY-3868).
-      const holderTickets = new Set(holders.map(entry => entry.owner?.ticket).filter((name): name is string => !!name));
-      const waiters = free > 0 && ticket ? (await liveWaiters(options.directory, !!readHeavyDrain(options.directory))).filter(waiter => !holderTickets.has(waiter.name)) : [];
+      let holders = await running(options.directory), free = limit - holders.length;
+      let waiters: { name: string; project: string }[] = [];
+      if (free > 0 && ticket) {
+        await options.onBeforeQueueRead?.();
+        const live = await liveWaiters(options.directory, !!readHeavyDrain(options.directory));
+        // Re-read holders after scanning queue/: a waiter that took a slot and removed its ticket during
+        // liveWaiters would otherwise be absent from both holders and waiters (GY-4286).
+        holders = await running(options.directory);
+        free = limit - holders.length;
+        // A holder that just renamed its slot into place may still hold its queue ticket until finally leaves (GY-3868).
+        const holderTickets = new Set(holders.map(entry => entry.owner?.ticket).filter((name): name is string => !!name));
+        waiters = live.filter(waiter => !holderTickets.has(waiter.name));
+      }
       const project = options.project ?? '', holderProjects = holders.map(entry => entry.owner?.project ?? '');
       if (ticket && !options.reserved && !blocked && holderProjects.includes(project)) {
         const next = queuedProjects(options.directory).find(other => other !== project && !holderProjects.includes(other));
