@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { gitleaksSha256, gitleaksVersion, runSecretScan, secretScanCacheDirectory } from '../src/merge-writer/secret-scan.js';
@@ -28,6 +28,7 @@ import { heavyTrial } from '../src/daemon/cycle-merge-writer.js';
 import { hostableTrialCase, readShardHosts } from '../src/merge-writer/remote-shards.js';
 import { countByRunner, type RunnerCount } from '../src/proof-runner.js';
 import { testResultKeys, testResultKeysFromGit } from '../src/merge-writer/trial-caches.js';
+import { trialContainerWords } from '../src/merge-writer/trial-container.js';
 import { runTrial } from '../src/merge-writer/trial.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
@@ -614,4 +615,31 @@ test('GY-4176: remote trials use the same test-result cache and check E2E hostab
   assert.equal(second.build, 'pass', second.logTail);
   assert.equal(second.tests.passed, 2);
   assert.deepEqual(second.testCache, { cached: 2, ran: 0 }, 'second remote trial reuses cached passes from the first');
+});
+
+test('integration:merge-trials-run-whole-on-build-machines — nested trial containers mount every hop of a chained dependency symlink', async () => {
+  const base = await temporaryDirectory('symlink-chain');
+  const allocation = join(base, 'alloc'), checkout = join(allocation, 'repo');
+  const real = join(base, 'home-node-deps', 'node_modules');
+  const hop = join(base, 'deps', 'node_modules');
+  await mkdir(checkout, { recursive: true });
+  await mkdir(real, { recursive: true });
+  await mkdir(join(base, 'deps'), { recursive: true });
+  await symlink(real, hop);
+  const linked = join(checkout, 'node_modules');
+  await symlink(hop, linked);
+  const words = trialContainerWords([allocation, checkout], [linked]);
+  if (existsSync('/etc/graphyard-trial')) {
+    const binds: [string, string][] = [];
+    for (let i = 0; i < words.length; i++) {
+      if (words[i] === '--ro-bind' || words[i] === '--bind') binds.push([words[i + 1]!, words[i + 2]!]);
+    }
+    assert.ok(binds.some(([, target]) => target === hop), `expected intermediate symlink target ${hop} to be bound in bwrap`);
+    assert.ok(binds.some(([, target]) => target === real), `expected real target ${real} to be bound in bwrap`);
+    assert.ok(!binds.some(([, target]) => target === linked), `must not bind onto symlink ${linked} inside checkout`);
+  } else {
+    const spec = JSON.parse(words[5]!) as { mounts: [string, string, boolean][] };
+    assert.ok(spec.mounts.some(([source, target]) => source === real && target === hop), `expected intermediate symlink target ${hop} in container mounts`);
+    assert.ok(spec.mounts.some(([source, target]) => source === real && target === real), `expected real target ${real} in container mounts`);
+  }
 });
