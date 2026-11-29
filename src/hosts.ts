@@ -537,8 +537,9 @@ async function prepareOverSsh(target: string, script: string, knownHosts: string
 export async function addHost(target: string, options: { file?: string; knownHosts?: string; run?: ChildRun; terminal?: boolean; publicKey?: string; factory?: string } = {}) {
   const file = options.file ?? hostsFile(), run = options.run ?? defaultChildRun;
   const knownHosts = options.knownHosts ?? (options.file ? join(dirname(options.file), 'known_hosts') : hostKnownHostsFile());
+  const factory = options.factory ?? setting('REPOSITORY') ?? undefined;
   if (target.length > 300 || !hostTargetPattern.test(target)) throw new Error(`Name the host as USER@HOST, USER@HOST:PORT or an ssh-config alias, for example ${hostUser}@omarchypc:${computePort}: got ${JSON.stringify(target)}`);
-  if (['root', hostUser].includes(await loginUser(target, run))) return recordHost(target, file, run, knownHosts, true, undefined, options.factory);
+  if (['root', hostUser].includes(await loginUser(target, run))) return recordHost(target, file, run, knownHosts, true, undefined, factory);
   const existing = await readHosts(file);
   const login = await resolveLoginTarget(target, { run });
   const host = targetHost(login);
@@ -552,7 +553,7 @@ export async function addHost(target: string, options: { file?: string; knownHos
   const candidates = [...new Set([...(inCluster ? [inCluster.target] : []), `${hostUser}@${host}`, `${hostUser}@${host}:${computePort}`, target])];
   const probes = await Promise.all(candidates.map(candidate => probeHost(candidate, run, knownHosts, loginTarget)));
   const current = candidates.find((_, index) => { const probe = probes[index]!; return probe.ok && probe.shim === hostShimDigest && !probe.migrated; });
-  if (current) return { ...(await recordHost(current, file, run, knownHosts, false, loginTarget, options.factory)), target: current, prepared: true };
+  if (current) return { ...(await recordHost(current, file, run, knownHosts, false, loginTarget, factory)), target: current, prepared: true };
   const updatableIndex = candidates.findIndex((_, index) => { const probe = probes[index]!; return 'shim' in probe && probe.shim !== hostShimDigest && Boolean(probe.verbs?.includes('update-shim:2') || probe.verbs?.includes('update-shim:1')); });
   if (updatableIndex >= 0) {
     const updatable = candidates[updatableIndex]!, probed = probes[updatableIndex]!;
@@ -560,14 +561,14 @@ export async function addHost(target: string, options: { file?: string; knownHos
     const updateError = await updateHostShim(updatable, run, knownHosts, form);
     if (!updateError) {
       const updated = await probeHost(updatable, run, knownHosts, loginTarget);
-      if (updated.ok && updated.shim === hostShimDigest) return { ...(await recordHost(updatable, file, run, knownHosts, false, loginTarget, options.factory)), target: updatable, prepared: false };
+      if (updated.ok && updated.shim === hostShimDigest) return { ...(await recordHost(updatable, file, run, knownHosts, false, loginTarget, factory)), target: updatable, prepared: false };
     }
   }
   if (!(options.terminal ?? (process.stdin.isTTY && process.stdout.isTTY))) throw new Error(`Run this in a terminal: mainworks host add ${loginTarget}`);
   const output = await prepareOverSsh(loginTarget, hostPrepareScript(options.publicKey ?? await localPublicKey()), knownHosts);
   const port = /host add \S+?:(\d+)\s*$/m.exec(output)?.[1];
   const compute = `${hostUser}@${host}${port ? `:${port}` : ''}`;
-  return { ...(await recordHost(compute, file, run, knownHosts, false, loginTarget, options.factory)), target: compute, prepared: false };
+  return { ...(await recordHost(compute, file, run, knownHosts, false, loginTarget, factory)), target: compute, prepared: false };
 }
 
 /** GY-4009: the SSH host keys `target` answers with (ssh -G resolves an alias and its port); empty when none is read. */
@@ -580,17 +581,17 @@ async function hostKeys(target: string, run: ChildRun) {
 /** Check a gy-compute target answers only through the shim, as neither root nor the docker group, and record it. */
 async function recordHost(target: string, file: string, run: ChildRun, knownHosts: string, checkOperator = true, login?: string, factory?: string) {
   const hosts = await readHosts(file);
-  const existing = hosts.find(host => host.target === target);
+  const existing = hosts.find(host => host.target === target || machineName(host.target) === machineName(target));
   if (existing) {
     const nextFactories = mergeFactories(existing.factories, factory);
     const loginChanged = Boolean(login && existing.login !== login);
     const factoriesChanged = nextFactories.length !== (existing.factories?.length ?? 0);
     if (loginChanged || factoriesChanged) {
-      const updated = hosts.map(host => host.target === target ? { ...host, ...(login ? { login } : {}), ...(nextFactories.length ? { factories: nextFactories } : {}) } : host);
+      const updated = hosts.map(host => host.target === existing.target ? { ...host, ...(login ? { login } : {}), ...(nextFactories.length ? { factories: nextFactories } : {}) } : host);
       await writeHosts(file, updated);
-      return { added: false, target, hosts: updated };
+      return { added: false, target, ...(existing.target !== target ? { matched: existing.target } : {}), hosts: updated };
     }
-    return { added: false, target, hosts };
+    return { added: false, target, ...(existing.target !== target ? { matched: existing.target } : {}), hosts };
   }
   // GY-4009: one machine under another name or port is the host already recorded, matched by its SSH host keys.
   if (hosts.length) {
@@ -656,11 +657,11 @@ export async function shareHostKeySigned(target: string, publicKey: string, opti
   return trimmed.split(/\s+/)[2] ?? 'that key';
 }
 
-function mergeClusterHosts(local: readonly HostRecord[], remote: readonly HostRecord[]): HostRecord[] {
+function mergeClusterHosts(local: readonly HostRecord[], remote: readonly HostRecord[], factory?: string): HostRecord[] {
   const merged = local.map(entry => ({ ...entry }));
   for (const entry of remote) {
     if (typeof entry?.target !== 'string' || !hostTargetPattern.test(entry.target)) continue;
-    const remoteFactories = mergeFactories(entry.factories, entry.factory);
+    const remoteFactories = mergeFactories(entry.factories, entry.factory, factory);
     const existing = merged.find(item => item.target === entry.target || machineName(item.target) === machineName(entry.target));
     if (existing) {
       if (existing.sessions === undefined && entry.sessions !== undefined) existing.sessions = entry.sessions;
@@ -757,7 +758,7 @@ export async function syncClusterHosts(options: {
     if (Array.isArray(payload.results)) joined = payload.results;
   }
 
-  const merged = mergeClusterHosts(local, effectiveRemote);
+  const merged = mergeClusterHosts(local, effectiveRemote, options.factory);
   if (JSON.stringify(merged) !== JSON.stringify(local)) await writeHosts(file, merged);
   if (options.force && effectiveRemote.some(entry => removed.has(entry.target))) {
     for (const entry of effectiveRemote) removed.delete(entry.target);

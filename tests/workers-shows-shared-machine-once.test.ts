@@ -150,3 +150,23 @@ test(`${proof} — two real factories record themselves on the shared machine li
     assert.doesNotMatch(serialized, /host add/i, `lead status must never ask for host add on a listed machine: ${serialized}`);
   });
 });
+
+test(`${proof} — recordHost merges factories across calls for the same machine and reads MAINWORKS_REPOSITORY when factory is omitted`, async () => {
+  const dir = await temporaryDirectory('workers-shared-machine-record');
+  const file = join(dir, 'hosts.json');
+  const knownHosts = join(dir, 'known_hosts');
+  const run: ChildRun = async (command, args) => {
+    if (command === 'ssh' && args.includes('-G')) return 'user vish\nhostname shared-box\nport 22\n';
+    if (command === 'ssh' && args.includes('echo mainworks-plain-shell')) return '';
+    return probeOutput(hostShimDigest, hostShimVerbs.join(' '));
+  };
+  await withEnv({ MAINWORKS_REPOSITORY: 'owner/factory-one' }, async () => {
+    const first = await addHost(target, { file, knownHosts, run });
+    assert.equal(first.added, true);
+  });
+  const second = await addHost(`${target}:2222`, { file, knownHosts, run, factory: 'owner/factory-two' });
+  assert.equal(second.added, false);
+  const listed = await readHosts(file);
+  assert.equal(listed.length, 1, 'same machine under another port keeps one entry');
+  assert.deepEqual(listed[0]!.factories, ['owner/factory-one', 'owner/factory-two']);
+});
