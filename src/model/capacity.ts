@@ -65,7 +65,8 @@ export function parseResetTime(text: string, now: number): string | null {
     return new Date(wall - shift(wall - shift(wall)));
   };
   const parts = zone ? { year: today.getUTCFullYear(), month: today.getUTCMonth(), date: today.getUTCDate() } : { year: today.getFullYear(), month: today.getMonth(), date: today.getDate() };
-  const named = /\b([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})\b/.exec(clause), slashed = /\b(\d{1,2})\/(\d{1,2})\b/.exec(clause);
+  // `Dec 1st, 2026` (GY-4196): an ordinal suffix and a following year are read too.
+  const named = /\b([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s*(\d{4})\b)?/.exec(clause), slashed = /\b(\d{1,2})\/(\d{1,2})\b/.exec(clause);
   const month = named && months.includes(named[1].toLowerCase()) ? months.indexOf(named[1].toLowerCase()) : slashed ? Number(slashed[1]) - 1 : null;
   const day = named && month !== null && !slashed ? Number(named[2]) : slashed ? Number(slashed[2]) : null;
   const clock = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i.exec(clause) ?? /\b(\d{1,2}):(\d{2})\b()/.exec(clause);
@@ -75,9 +76,9 @@ export function parseResetTime(text: string, now: number): string | null {
     minutes = Number(clock[2] ?? 0);
   }
   if (month !== null && day !== null && month >= 0 && month < 12 && day >= 1 && day <= 31) {
-    // A date already behind the notice is next year's: a limit never resets in the past.
-    const candidate = at(parts.year, month, day, hours, minutes);
-    return (candidate.getTime() <= now ? at(parts.year + 1, month, day, hours, minutes) : candidate).toISOString();
+    // A year-less date already behind the notice is next year's: a limit never resets in the past.
+    const year = Number(named?.[3] ?? parts.year), candidate = at(year, month, day, hours, minutes);
+    return (!named?.[3] && candidate.getTime() <= now ? at(year + 1, month, day, hours, minutes) : candidate).toISOString();
   }
   if (!clock) return null;
   const candidate = at(parts.year, parts.month, parts.date, hours, minutes);
