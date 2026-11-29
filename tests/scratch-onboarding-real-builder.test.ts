@@ -1,6 +1,7 @@
-// GY-4215: the daily scratch onboarding run lets one real Builder account implement a one-line item,
-// and lead status shows the minutes from install start to that merge, or the first step that failed
-// and its sentence, beside the stand-in result.
+// GY-4215, GY-4291: the daily scratch onboarding run lets one real Builder account implement one
+// small function and one unit test that the merge trial runs, and lead status shows the minutes
+// from install start to that merge, or the first step that failed and its sentence, beside the
+// stand-in one-line result.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -45,23 +46,57 @@ async function leadStatusAfter(exec: HeadlessExec) {
   return { shown: report.batchGate.onboarding, real, home, seen, origin: join(scratch, 'onboarding_real_builder', 'origin.git') };
 }
 
-test('e2e:scratch-onboarding-real-builder — one real Builder account implements the one-line item and lead status shows its install-to-merge minutes beside the stand-in', async () => {
+test('e2e:scratch-onboarding-real-builder — one real Builder account implements a small function and unit test that the merge trial runs, and lead status shows its install-to-merge minutes beside the one-line stand-in', async () => {
   const requests: string[] = [];
   const { shown, real, home, seen, origin } = await leadStatusAfter(async (_command, args, options) => {
     requests.push(args.at(-1)!);
-    await writeFile(join(options.cwd, 'footer.txt'), 'v1.0.0\n');
+    await mkdir(join(options.cwd, 'src'), { recursive: true });
+    await mkdir(join(options.cwd, 'test'), { recursive: true });
+    await writeFile(join(options.cwd, 'src', 'version.js'), 'export function formatVersion(version) {\n  return version.startsWith(\'v\') ? version : `v${version}`;\n}\n');
+    await writeFile(join(options.cwd, 'test', 'version.test.js'), 'import assert from \'node:assert/strict\';\nimport test from \'node:test\';\nimport { formatVersion } from \'../src/version.js\';\n\ntest(\'unit:format-version\', () => {\n  assert.equal(formatVersion(\'1.0.0\'), \'v1.0.0\');\n  assert.equal(formatVersion(\'v2.0.0\'), \'v2.0.0\');\n});\n');
     return '{"type":"result","result":"Done"}';
   });
   assert.equal(requests.length, 1, 'the Builder ran once');
-  assert.match(requests[0]!, /Show the version number in the footer/);
+  assert.match(requests[0]!, /formatVersion/, 'the request asks for the small function');
+  assert.match(requests[0]!, /unit test/i, 'the request asks for a unit test');
   assert.equal(seen[0]!.env.CLAUDE_CONFIG_DIR, home, 'the run is on the chosen account\'s own login');
   assert.equal(real.run.result, 'passed', JSON.stringify(real.run));
   assert.equal(real.work[0]!.stage, 'done');
-  const pushed = execFileSync('git', ['--git-dir', origin, 'show', 'main:footer.txt'], { encoding: 'utf8' });
-  assert.equal(pushed, 'v1.0.0\n', 'the Builder\'s own change reached the scratch remote');
-  assert.equal(shown.result, 'passed', 'the stand-in result stays');
+  const pushedFn = execFileSync('git', ['--git-dir', origin, 'show', 'main:src/version.js'], { encoding: 'utf8' });
+  const pushedTest = execFileSync('git', ['--git-dir', origin, 'show', 'main:test/version.test.js'], { encoding: 'utf8' });
+  assert.match(pushedFn, /export function formatVersion/, 'the Builder\'s function reached the scratch remote');
+  assert.match(pushedTest, /unit:format-version/, 'the Builder\'s unit test reached the scratch remote');
+  assert.equal(shown.result, 'passed', 'the stand-in one-line result stays');
   assert.ok(shown.realBuilder!.minutes > 0, JSON.stringify(shown));
   assert.deepEqual({ result: shown.realBuilder!.result, failedStep: shown.realBuilder!.failedStep }, { result: 'passed', failedStep: null });
+});
+
+test('e2e:scratch-onboarding-real-builder — a failing unit test is refused by the merge trial and shown as the first failed step in lead status', async () => {
+  const { shown, real, origin } = await leadStatusAfter(async (_command, _args, options) => {
+    await mkdir(join(options.cwd, 'src'), { recursive: true });
+    await mkdir(join(options.cwd, 'test'), { recursive: true });
+    await writeFile(join(options.cwd, 'src', 'version.js'), 'export function formatVersion(version) { return version; }\n');
+    await writeFile(join(options.cwd, 'test', 'version.test.js'), 'import assert from \'node:assert/strict\';\nimport test from \'node:test\';\nimport { formatVersion } from \'../src/version.js\';\n\ntest(\'unit:format-version\', () => {\n  assert.equal(formatVersion(\'1.0.0\'), \'v1.0.0\');\n});\n');
+    return '{"type":"result","result":"Done"}';
+  });
+  assert.equal(shown.result, 'passed', 'the stand-in one-line result stays');
+  assert.equal(real.work[0]!.stage, 'review', 'the failing change did not merge');
+  assert.throws(() => execFileSync('git', ['--git-dir', origin, 'show', 'main:src/version.js'], { stdio: 'ignore' }), 'nothing pushed to main');
+  assert.equal(shown.realBuilder!.result, 'failed');
+  assert.match(shown.realBuilder!.failedStep ?? '', /^merge the first change: trial failed:.*unit:format-version/);
+});
+
+test('e2e:scratch-onboarding-real-builder — a change with no unit test is refused by the merge trial and shown in lead status', async () => {
+  const { shown, real, origin } = await leadStatusAfter(async (_command, _args, options) => {
+    await mkdir(join(options.cwd, 'src'), { recursive: true });
+    await writeFile(join(options.cwd, 'src', 'version.js'), 'export function formatVersion(version) { return `v${version}`; }\n');
+    return '{"type":"result","result":"Done"}';
+  });
+  assert.equal(shown.result, 'passed', 'the stand-in one-line result stays');
+  assert.equal(real.work[0]!.stage, 'review', 'the untested change did not merge');
+  assert.throws(() => execFileSync('git', ['--git-dir', origin, 'show', 'main:src/version.js'], { stdio: 'ignore' }), 'nothing pushed to main');
+  assert.equal(shown.realBuilder!.result, 'failed');
+  assert.equal(shown.realBuilder!.failedStep, 'merge the first change: The merge trial ran no passing unit test for unit:format-version');
 });
 
 test('e2e:scratch-onboarding-real-builder — a Builder that changes nothing shows the first failed step and its sentence in lead status', async () => {

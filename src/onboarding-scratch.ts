@@ -12,6 +12,7 @@ import { firstTaskInput, type FirstRunIssue } from './model/first-run.js';
 import { loopPresenceHeader } from './model/loop-presence.js';
 import { proposedRuntimes } from './model/registry.js';
 import { repositoryPolicy, setRepositoryPolicy } from './model-boundary/repository-policy.js';
+import { runMergeTrial, trialFailureReason } from './merge-writer/executor.js';
 import { gitRunnerFor } from './merge-writer/local-observation.js';
 import type { OnboardingBuilder } from './onboarding-builder.js';
 import type { OnboardingRun } from './onboarding-time.js';
@@ -22,8 +23,16 @@ import type { Store } from './store.js';
 
 const issue: FirstRunIssue = { number: 1, title: 'Show the version number in the footer', body: 'The footer should say which version runs.', labels: ['small'], url: 'https://github.com/fixture/onboarding/issues/1' };
 
-/** GY-4215: the one-line item a real Builder implements. */
-const builderRequest = `Implement this one-line item in the repository in your current directory, then stop. ${issue.title}: write the version number v1.0.0 as the only line of footer.txt. Do not commit.`;
+/** GY-4215, GY-4291: the real-Builder item asks for one small function and one unit test that the merge trial runs. */
+const builderProof = 'unit:format-version';
+const builderIssue: FirstRunIssue = {
+  number: 1,
+  title: 'Add a formatVersion function with one unit test',
+  body: 'Export formatVersion(version) from src/version.js returning version prefixed with "v" (unchanged if it already starts with "v"), and add one node:test unit test in test/version.test.js.',
+  labels: ['small'],
+  url: 'https://github.com/fixture/onboarding/issues/1',
+};
+const builderRequest = `Implement this item in the repository in your current directory, then stop. ${builderIssue.title}: export a small function formatVersion(version) from src/version.js that prefixes a version string with "v" (leaving it unchanged if it already starts with "v"), and add one unit test using node:test in test/version.test.js whose test name includes ${builderProof}. Run npm test to verify it passes. Do not commit.`;
 
 /**
  * The run itself, on `store` (a fresh scratch database), with its fixture repository under `scratch`.
@@ -37,7 +46,10 @@ export async function measureOnboarding(store: Store, input: { scratch: string; 
   git('init', '-q', '-b', 'main');
   git('config', 'user.name', 'Stub Builder'); git('config', 'user.email', 'builder@example.invalid');
   await writeFile(join(repo, 'README.md'), '# Onboarding fixture\n');
-  git('add', 'README.md'); git('commit', '-q', '-m', 'Initial commit');
+  if (input.builder) {
+    await writeFile(join(repo, 'package.json'), `${JSON.stringify({ name: 'onboarding-fixture', type: 'module', scripts: { test: 'node --test --test-reporter=tap' } }, null, 2)}\n`);
+  }
+  git('add', '-A'); git('commit', '-q', '-m', 'Initial commit');
   const origin = join(input.scratch, 'origin.git');
   // A copy of the fixture's own .git is its origin: no network git outside the merge writer.
   await cp(join(repo, '.git'), origin, { recursive: true });
@@ -73,7 +85,7 @@ export async function measureOnboarding(store: Store, input: { scratch: string; 
   const steps: [string, () => Promise<unknown>][] = [
     ['connect the repository', async () => {
       await api('work-snapshot', tokens.loop, undefined, { [loopPresenceHeader]: '5' });
-      await api('first-run/issues', tokens.loop, { issues: [issue] });
+      await api('first-run/issues', tokens.loop, { issues: [input.builder ? builderIssue : issue] });
     }],
     ['connect the Builder', async () => {
       await api('agent-registry/apply', tokens.admin, { runtimes: [proposedRuntimes.find(runtime => runtime.name === 'claude')!], models: [{ name: 'opus', id: 'claude-opus-5-5' }],
@@ -96,7 +108,7 @@ export async function measureOnboarding(store: Store, input: { scratch: string; 
       if (input.builder) await input.builder(repo, builderRequest);
       else await writeFile(join(repo, 'footer.txt'), 'v1.0.0\n');
       git('add', '-A');
-      if (git('status', '--porcelain')) git('commit', '-q', '-m', 'Show the version number in the footer');
+      if (git('status', '--porcelain')) git('commit', '-q', '-m', (input.builder ? builderIssue : issue).title);
       if (git('rev-parse', 'HEAD') === git('rev-parse', 'main')) throw new Error('The Builder changed no file');
       await api(`work/${task!.id}/submit`, tokens.builder, { epoch, head: git('rev-parse', 'HEAD') });
     }],
@@ -105,6 +117,20 @@ export async function measureOnboarding(store: Store, input: { scratch: string; 
       const merged = await writer.merge(git('rev-parse', branch()), baseTip);
       if ('conflict' in merged) throw new Error('The first change conflicts with main');
       const { mergeSha } = merged;
+      if (input.builder) {
+        const trial = await runMergeTrial({
+          root: repo, base: join(input.scratch, 'trial'), mergeSha, changedFiles: merged.files,
+          proofs: [builderProof], e2eProofs: [], proofFiles: [],
+          timeoutMs: 120_000, key: task!.key, reproduce: false, retries: 0, attribute: false,
+          environment: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
+        });
+        const refusal = trialFailureReason({ run: trial });
+        if (refusal) throw new Error(refusal.split('\n')[0]!);
+        const counted = trial.proofs[builderProof];
+        if (!counted || counted.executed < 1 || counted.failed > 0) {
+          throw new Error(`The merge trial ran no passing unit test for ${builderProof}`);
+        }
+      }
       if (await writer.push(mergeSha, baseTip) !== 'pushed') throw new Error('The first merge push was rejected');
       pushedAt = now();
       await store.transaction(async (db, at) => {
