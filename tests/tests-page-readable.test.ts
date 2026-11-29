@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { Store } from '../src/store.js';
@@ -53,9 +54,7 @@ test('e2e:tests-page-readable — each proof shows its item and criterion; unwri
   const manual = await item('Live dashboard', 'The live dashboard shows the release', 'manual:dashboard-checked', { stage: 'build',
     evidence: [{ id: 'att-1', proof: 'manual:dashboard-checked', sha: 'b'.repeat(40), baseSha: 'c'.repeat(40), policyRevision: 1, producer: 'master', trusted: true, result: 'pass', executed: 1, skipped: 0, at }] });
 
-  const response = await fetch(`${url}/api/tests`, { headers: { Authorization: `Bearer ${token}` } });
-  assert.equal(response.status, 200);
-  const data = await response.json() as any;
+  const data = await apiOk(url, token, 'tests') as any;
   const opened: string[] = [];
   const html = renderToStaticMarkup(createElement(TestsView, { data, view: 'cases', error: '', loading: false, filter: 'all', setFilter: noop, retry: noop, api: async () => ({}), canEdit: false, openItem: (id: string) => opened.push(id) }));
   const row = (id: string) => new RegExp(`<tr data-case="${id}">([\\s\\S]*?)</tr>`).exec(html)?.[1] ?? assert.fail(`no row for ${id}`);

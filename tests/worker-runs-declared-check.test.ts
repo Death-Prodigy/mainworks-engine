@@ -14,6 +14,7 @@ import { workerVerificationPump } from '../src/daemon/worker-verification.js';
 import { listen } from './helpers/http-server.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import type { Engine } from '../src/engine.js';
 
 // GY-3283: a confined worker runs its item's declared preMerge check, with the check's Compose
@@ -74,12 +75,7 @@ socket.write(${JSON.stringify(sql)});
   git(repository, 'add', '-A'); git(repository, 'commit', '-qm', 'a check with a postgres service');
   work = await engine.execute(worker, 'workspace', work.id, { epoch: 1, host: 'test', path: repository, branch }, randomUUID());
 
-  const mutate = async (path: string, data: unknown) => {
-    const response = await fetch(`${url}/api/${path}`, { method: 'POST', headers: { Authorization: 'Bearer host-test-token', 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
-    const result = await response.json();
-    if (!response.ok) throw new Error(JSON.stringify(result));
-    return result;
-  };
+  const mutate = (path: string, data: unknown) => apiOk(url, 'host-test-token', path, { method: 'POST', body: data });
   // The host loop's own pump, its trial children unwrapped and given the service-name resolver.
   const run: ChildRun = (command, args, options = {}) => command === 'git' ? defaultChildRun(command, args, options)
     : defaultChildRun(command, args, { ...options, wrapper: undefined, env: { ...options.env, NODE_OPTIONS: `--import=${resolver}` } });

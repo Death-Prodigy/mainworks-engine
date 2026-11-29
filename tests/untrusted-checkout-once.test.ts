@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -14,6 +13,7 @@ import { runUp, upExitCodes, upRequestFromArgs, upStateFile, type UpDependencies
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import type { Principal } from '../src/model.js';
 
 // GY-3225: a checkout that carries its own Claude configuration (.mcp.json, .claude/settings.json),
@@ -182,20 +182,13 @@ useTestStore('untrusted-checkout-once', { leaseSeconds: 7200, repository: 'owner
 
 test('unit:tests/untrusted-checkout-once.test.ts — the loop\'s read header carries the standing line into the status the Setup page shows', async () => {
   const detail = checkoutTrustLine(await checkoutTrustRefusals(checkout, fleet([{ name: 'master', accounts: ['claude-a', 'claude-b'], policy: { args: [] } }]), host));
-  const read = await fetch(`${url}/api/work-snapshot`, { headers: {
-    Authorization: `Bearer ${credentials[1]!.token}`,
-    'x-graphyard-loop-interval': '20',
-    'x-graphyard-loop-checkout-trust': encodeLoopCheckoutTrust(detail),
-  } });
-  assert.equal(read.status, 200);
-  const status = await fetch(`${url}/api/status`, { headers: { Authorization: `Bearer ${credentials[0]!.token}` } });
-  const body = await status.json() as any;
+  await apiOk(url, credentials[1]!.token, 'work-snapshot', { headers: { 'x-graphyard-loop-interval': '20', 'x-graphyard-loop-checkout-trust': encodeLoopCheckoutTrust(detail) } });
+  const body = await apiOk(url, credentials[0]!.token, 'status') as any;
   assert.equal(body.setup.checkoutTrust, detail);
   assert.deepEqual(setupChecklist(body).filter(item => item.id === 'checkout-trust').map(item => item.line), [detail], 'the Setup page shows one matching item');
   // A loop that names none (the hold lifted, or an older loop) shows no item.
-  const clear = await fetch(`${url}/api/work-snapshot`, { headers: { Authorization: `Bearer ${credentials[1]!.token}`, 'x-graphyard-loop-interval': '20', 'x-graphyard-loop-checkout-trust': 'off', 'Idempotency-Key': randomUUID() } });
-  assert.equal(clear.status, 200);
-  const after = await (await fetch(`${url}/api/status`, { headers: { Authorization: `Bearer ${credentials[0]!.token}` } })).json() as any;
+  await apiOk(url, credentials[1]!.token, 'work-snapshot', { headers: { 'x-graphyard-loop-interval': '20', 'x-graphyard-loop-checkout-trust': 'off' } });
+  const after = await apiOk(url, credentials[0]!.token, 'status') as any;
   assert.equal(after.setup.checkoutTrust, null);
   assert.ok(!setupChecklist(after).some(item => item.id === 'checkout-trust'));
 });

@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { renderPublicLink } from '../src/cli/team-access.js';
 import { servedInstall } from './helpers/served-install.js';
+import { api } from './helpers/api.js';
 
 // GY-3690: whether an install is reachable from the public internet is the owner's call: off by
 // default, changed only by the owner's human session, recorded with who and when, and readable by any agent.
@@ -11,10 +12,7 @@ import { servedInstall } from './helpers/served-install.js';
 test('unit:public-link-is-the-owners-explicit-choice — off by default, the loop makes no funnel call while off, and only the owner\'s human session changes it', async () => {
   const install = await servedInstall('public_link_setting', { funnel: true });
   try {
-    const as = async (token: string, path: string, body?: unknown) => {
-      const response = await fetch(install.base + path, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-      return { status: response.status, body: await response.json() as any };
-    };
+    const as = (token: string, path: string, body?: unknown) => api(install.base, token, path.replace(/^\/api\//, ''), { body });
     // Default off, as an agent reads it (`team-access status`).
     const initial = await as(install.loop, '/api/team-access/public-link');
     assert.deepEqual(initial.body, { on: false, by: null, at: null });

@@ -16,6 +16,7 @@ import { withDatabase } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { listen } from './helpers/http-server.js';
+import { api, apiOk } from './helpers/api.js';
 
 // GY-3515: an owner-approved infra task gives the confined master a credential limited to one
 // repository and one hosting project. With it the master creates and pushes the repository and
@@ -135,10 +136,10 @@ test('integration:scoped-infra-access — the credential is refused for any othe
     }
     assert.equal(install.providers.calls.length, 0, 'no provider was called for a name outside the credential');
     // A credential not issued here is refused as well, and a credential is no Mainworks identity.
-    const forged = await fetch(`${install.base}/api/infra/act`, { method: 'POST', headers: { Authorization: 'Bearer gyi_forged', 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'repo.create', repository: 'acme/new-app' }) });
+    const forged = await api(install.base, 'gyi_forged', 'infra/act', { body: { action: 'repo.create', repository: 'acme/new-app' } });
     assert.equal(forged.status, 401);
     const credential = JSON.parse(await readFile(join(install.checkout, '.graphyard', 'infra-credential'), 'utf8')).token;
-    assert.equal((await fetch(`${install.base}/api/work-snapshot`, { headers: { Authorization: `Bearer ${credential}` } })).status, 401);
+    assert.equal((await api(install.base, credential, 'work-snapshot')).status, 401);
   } finally { await install.close(); }
 });
 
@@ -152,8 +153,7 @@ test('e2e:scoped-infra-access — every call made with the credential is recorde
     assert.equal((await install.cli(install.master, 'env', 'create', 'new-app', 'staging')).code, 0);
     assert.equal((await install.cli(install.master, 'repo', 'create', 'acme/old-app')).code, 1);
 
-    const response = await fetch(`${install.base}/api/infra/actions`, { headers: { Authorization: `Bearer ${install.owner}` } });
-    const { actions } = await response.json() as { actions: InfraActionRow[] };
+    const { actions } = await apiOk(install.base, install.owner, 'infra/actions') as { actions: InfraActionRow[] };
     assert.deepEqual(actions.map(entry => [entry.who, entry.action, entry.target, entry.outcome]), [
       ['master', 'repo.create', 'acme/old-app', 'refused'],
       ['master', 'environment.create', 'new-app/staging', 'done'],

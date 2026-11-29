@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
@@ -320,11 +321,7 @@ async function sessionProviderContract() {
   assert.equal(item.gates.find(gate => gate.name === 'review')!.passed, false);
   const coordinator = { id: 'session-launcher', role: 'coordinator' as const, token: 'launcher-credential-'.padEnd(40, 'x') };
   const { url: baseUrl, close } = await listen(server(engine, [coordinator]));
-  const url = `${baseUrl}/api/work/${item.id}`;
-  const post = async (path: string, token: string, body: unknown) => {
-    const response = await fetch(`${url}/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() }, body: JSON.stringify(body) });
-    assert.equal(response.status, 200, JSON.stringify(await response.json()));
-  };
+  const post = (path: string, token: string, body: unknown) => apiOk(baseUrl, token, `work/${item.id}/${path}`, { method: 'POST', body });
   try {
     const token = randomBytes(32).toString('hex');
     await post('review-launch', coordinator.token, { reviewer: 'independent-session', head: H, baseTip: B, tokenHash: createHash('sha256').update(token).digest('hex'), expiresAt: new Date(Date.now() + 3600000).toISOString() });

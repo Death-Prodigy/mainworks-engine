@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { Engine } from '../src/engine.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
@@ -66,12 +67,7 @@ useTestStore('review-rework-reasons', { repository: 'owner/game', credentials: [
 });
 
 test('e2e:review-rework-reasons — with one changes-requested review, master status shows its reason label beside the rework causes', async () => {
-  const masterApi = async (path: string) => {
-    const response = await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${coordinatorToken}` }, signal: AbortSignal.timeout(30_000) });
-    const text = await response.text();
-    if (!response.ok) throw new Error(text);
-    return JSON.parse(text);
-  };
+  const masterApi = (path: string) => apiOk(url, coordinatorToken, path, { signal: AbortSignal.timeout(30_000) });
   const master: Principal = { id: 'graphyard-master-game-operator', role: 'operator-agent', scope: { repositories: ['owner/game'], workItems: ['*'] } };
   let work = await engine.execute(master, 'create', null, { reason: 'fixture', title: 'Reviewed change', type: 'chore', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['e2e:review-rework-reasons'] }] }, randomUUID());
   work = await engine.execute(master, 'ready', work.id, { reason: 'fixture', expectedRevision: work.revision }, randomUUID());
