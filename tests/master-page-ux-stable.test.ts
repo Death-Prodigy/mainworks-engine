@@ -16,10 +16,11 @@ import { useTestStore } from './helpers/test-store.js';
 import { ensureDashboardBuilt, runTests } from './helpers/run-tests.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
-import { createInProcessHerdrStream, masterUxPlaywrightWorkers } from './helpers/master-ux-harness.js';
+import { boundedMasterUxWorkers, createInProcessHerdrStream } from './helpers/master-ux-harness.js';
 
 // Match opensDashboard's `playwright` pattern in code so cold trial shards prebuild dist/ before timing this file.
-const playwrightWorkers = masterUxPlaywrightWorkers();
+const bound = boundedMasterUxWorkers();
+const playwrightWorkers = bound.workers;
 const initialMaster = () => ({ master: { agentName: 'master', pane: 'w1:master', account: 'test-account', runtime: 'codex' }, status: 'idle', gap: '' });
 
 let engine: Engine;
@@ -117,21 +118,24 @@ test('unit:master-page-ux-stable — master-page-ux passes 20 of 20 runs on para
   // share one started Postgres/Engine server with in-process terminal streams across workers (GY-3856).
   await ensureDashboardBuilt(process.cwd());
   const shared = await startSharedMasterUxServers(playwrightWorkers);
+  const restoreAffinity = bound.pin();
   try {
     const finished = await runTests({
       browser: true,
       args: [`--workers=${playwrightWorkers}`, 'browser-tests/master-page-ux.spec.ts'],
       environment: {
         ...process.env,
+        PLAYWRIGHT_WORKERS: String(playwrightWorkers),
         GRAPHYARD_BROWSER_DIST: resolve('dist'),
         GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER: '1',
         MASTER_UX_SHARED_SERVERS: shared.config,
-        MASTER_UX_REPEAT: '20',
+        MASTER_UX_REPEAT: process.env.MASTER_UX_REPEAT || '20',
       },
       stdio: 'pipe',
     });
     assert.equal(finished.code, 0, `a run of master-page-ux failed; 20 of 20 must pass:\n${finished.stderr.slice(-4_000)}\n${finished.stdout.slice(-6_000)}`);
   } finally {
+    restoreAffinity();
     await shared.close();
   }
 });

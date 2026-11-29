@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Duplex } from 'node:stream';
@@ -10,72 +9,21 @@ import { server } from '../src/server.js';
 import { loopPanesRegistry } from '../src/model/loop-presence.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { bridgeTerminals } from '../src/master/terminal-bridge.js';
-import type { SessionReader, TerminalStream, terminalStream } from '../src/master/terminal-session.js';
+import type { SessionReader } from '../src/master/terminal-session.js';
 import type { Principal } from '../src/model.js';
 import { listen } from './helpers/http-server.js';
 import { useTestStore } from './helpers/test-store.js';
 import { ensureDashboardBuilt, runTests } from './helpers/run-tests.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
+import { boundedMasterUxWorkers, createInProcessHerdrStream } from './helpers/master-ux-harness.js';
 
-const workers = 4;
 let engine: Engine;
 useTestStore('master_ux_pane_load', {}, ctx => { engine = ctx.engine; engine.gitRunner = null; });
-const thousandLines = Array.from({ length: 1000 }, (_, i) => `earlier line ${String(i).padStart(4, '0')}\n`).join('');
 const initialMaster = () => ({ master: { agentName: 'master', pane: 'w1:master', account: 'test-account', runtime: 'codex' }, status: 'idle', gap: '' });
-
-function inProcessHerdrStream(stateFile: string, getLogFile: () => string): typeof terminalStream {
-  return (request, handlers, session, _instance, refreshMs = 1_000): TerminalStream => {
-    let stopped = false, previous = '', pane: string | null | undefined, activePane: string | null = null;
-    let cols = Number(request.cols) || 80, rows = Number(request.rows) || 24;
-    const mode = request.control ? 'control' : 'observe';
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const log = (entry: unknown) => { const file = getLogFile(); if (file) appendFileSync(file, `${JSON.stringify(entry)}\n`); };
-    const emit = (value: unknown) => { if (!stopped) handlers.line(JSON.stringify(value)); };
-    const frame = (text: string) => emit({ type: 'terminal.frame', seq: 0, encoding: 'ansi', width: cols, height: rows, full: false, bytes: Buffer.from(text).toString('base64') });
-    const readState = async () => { try { return JSON.parse(await readFile(stateFile, 'utf8')); } catch { return {}; } };
-    const refresh = async () => {
-      try {
-        const current = request.master && session ? await session() : { pane: request.pane, account: null, runtime: null, state: request.pane ? 'unknown' : 'absent' };
-        if (stopped) return;
-        const serialized = JSON.stringify(current);
-        if (serialized !== previous) { emit({ type: previous ? 'session' : 'hello', session: current, pane: current.pane, mode }); previous = serialized; }
-        if (pane !== current.pane) {
-          if (activePane) { log({ mode, pane: activePane, detached: true }); activePane = null; }
-          pane = current.pane;
-          if (pane) {
-            const state = await readState();
-            if (stopped) return;
-            // w1:returned sends its opening live frame without a scrollback snapshot to prove the
-            // live terminal replaces the previous pane's history on the first frame after a pane
-            // change or dropped terminal, not only on scrollback.
-            if (pane !== 'w1:returned') {
-              emit({ type: 'scrollback', data: state.gap ? `${thousandLines}${state.gap}\r\n` : thousandLines });
-            }
-            activePane = pane;
-            const master = state.master ?? { account: 'master-agent', runtime: 'claude', agentName: 'master' };
-            emit({ type: 'session', session: { pane, account: master.account ?? null, runtime: master.runtime ?? null, state: state.status ?? 'working', since: state.since ?? null } });
-            frame(`\x1b[?2004hscreen of ${pane}\r\n`);
-          }
-        }
-      } catch (error) { if (!stopped) handlers.exit(error instanceof Error ? error.message : String(error)); }
-      if (!stopped && request.master) timer = setTimeout(refresh, refreshMs);
-    };
-    void refresh();
-    return {
-      send: (command: any) => {
-        if (command.type === 'terminal.resize') { cols = Number(command.cols); rows = Number(command.rows); }
-        if (command.type === 'terminal.release') { stopped = true; clearTimeout(timer); }
-      },
-      end: () => {
-        stopped = true;
-        clearTimeout(timer);
-        activePane = null;
-        return Promise.resolve();
-      },
-    };
-  };
-}
+// w1:returned sends its opening live frame without a scrollback snapshot to prove the live terminal
+// replaces the previous pane's history on the first frame after a pane change or dropped terminal.
+const skipScrollbackPanes = new Set(['w1:returned']);
 
 async function startSharedServers(count: number) {
   setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
@@ -110,12 +58,12 @@ async function startSharedServers(count: number) {
       const master = state.master ?? {};
       return { account: master.account ?? null, runtime: master.runtime ?? null, pane: master.pane ?? null, state: master.pane ? (state.status ?? 'idle') : 'absent', since: master.startedAt ?? null };
     };
-    const openStream = inProcessHerdrStream(stateFile, () => logFile);
+    const streams = createInProcessHerdrStream(stateFile, () => logFile, { skipScrollbackPanes });
     let bridgeStopping: AbortController | undefined;
     const startBridge = async () => {
       bridgeStopping?.abort();
       bridgeStopping = new AbortController();
-      await new Promise<void>(done => bridgeTerminals(url, 'test-coordinator', bridgeStopping!.signal, done, readSession, undefined, 20, openStream));
+      await new Promise<void>(done => bridgeTerminals(url, 'test-coordinator', bridgeStopping!.signal, done, readSession, undefined, 20, streams.open));
     };
     await startBridge();
     slots.push({
@@ -123,6 +71,7 @@ async function startSharedServers(count: number) {
       stopBridge: () => { bridgeStopping?.abort(); },
       dropTerminals: () => { for (const socket of sockets) socket.destroy(); },
       reset: async (nextLogFile: string) => {
+        await streams.endAll();
         for (const socket of sockets) socket.destroy();
         logFile = nextLogFile;
       },
@@ -152,24 +101,28 @@ async function startSharedServers(count: number) {
   };
 }
 
-test('integration:master-page-ux-pane-change-under-load — pane changes and drop-terminals replace the terminal screen 20 of 20 times across 4 Playwright workers under load', async () => {
+test('integration:master-page-ux-pane-change-under-load — pane changes and drop-terminals replace the terminal screen 20 of 20 times across bounded Playwright workers', async () => {
   await ensureDashboardBuilt(process.cwd());
-  const shared = await startSharedServers(workers);
+  const bound = boundedMasterUxWorkers();
+  const shared = await startSharedServers(bound.workers);
+  const restoreAffinity = bound.pin();
   try {
     const finished = await runTests({
       browser: true,
-      args: ['--config', 'tests/browser/playwright.config.ts', `--workers=${workers}`, 'master-page-ux-pane-change-under-load'],
+      args: ['--config', 'tests/browser/playwright.config.ts', `--workers=${bound.workers}`, 'master-page-ux-pane-change-under-load'],
       environment: {
         ...process.env,
+        PLAYWRIGHT_WORKERS: String(bound.workers),
         GRAPHYARD_BROWSER_DIST: resolve('dist'),
         GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER: '1',
         MASTER_UX_SHARED_SERVERS: shared.config,
-        MASTER_UX_REPEAT: '20',
+        MASTER_UX_REPEAT: process.env.MASTER_UX_REPEAT || '20',
       },
       stdio: 'pipe',
     });
     assert.equal(finished.code, 0, `pane-change under load failed; 20 of 20 must pass:\n${finished.stderr.slice(-4_000)}\n${finished.stdout.slice(-6_000)}`);
   } finally {
+    restoreAffinity();
     await shared.close();
   }
 });
