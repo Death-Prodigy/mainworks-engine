@@ -847,15 +847,16 @@ function awaitRun(state: DaemonState, handle: TrialRunHandle, ...watch: Paramete
  * A moved base tip is handled by the normal landing after the trial finishes. Reads without a launcher (a
  * test's substituted trial) trial in this process as before.
  */
-function mergeFlightTrials(reads: MergeWriterReads, state: DaemonState, persist: () => Promise<void>, adopted?: Map<string, TrialRunHandle>): MergePorts {
+function mergeFlightTrials(reads: MergeWriterReads, state: DaemonState, persist: () => Promise<void>, adopted?: Map<string, TrialRunHandle>, log?: (line: string) => void): MergePorts {
   const launch = reads.launchTrialRun;
+  const onLog = log ? (line: string) => log(`[mainworks-master] ${line}`) : undefined;
   return { ...reads, adoptedTrial: key => adopted?.has(key) ?? false, trial: (mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal, timeoutMs) => heavyTrial(item.key, onStep, signal, async () => {
     share = Math.max(1, flightSlots(state) + batchGateBusySlots(state));
     // GY-3921: the deadline follows the configured trials at once, never what else happens to run at launch.
     timeoutMs ??= trialShareAllowance(reads.parallel).timeoutMs;
     const handle = adopted?.get(item.key);
     if (handle) {
-      if (handle.mergeSha === mergeSha) return awaitRun(state, handle, onStep, onTiming, signal);
+      if (handle.mergeSha === mergeSha) return awaitRun(state, handle, onStep, onTiming, signal, onLog);
       handle.cancel(`the base tip moved under ${item.key}'s landing, so the adopted trial of ${handle.mergeSha.slice(0, 12)} no longer names its merge commit`);
     }
     if (!launch) return reads.trial(mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal, timeoutMs);
@@ -867,7 +868,7 @@ function mergeFlightTrials(reads: MergeWriterReads, state: DaemonState, persist:
     // The run's directory is persisted on the in-flight entry before its verdict can land, so a restart after it adopts the run.
     const entry = state.mergeWriter.inFlights?.find(candidate => candidate.key === item.key);
     if (entry) { entry.run = { directory: launched.directory, mergeSha }; await persist().catch(() => {}); }
-    return awaitRun(state, launched, onStep, onTiming, signal);
+    return awaitRun(state, launched, onStep, onTiming, signal, onLog);
   }) };
 }
 
@@ -878,7 +879,7 @@ function mergeFlightTrials(reads: MergeWriterReads, state: DaemonState, persist:
  * trialled alone on the current tip. `adopted` names the trial runs a restart left running, each
  * answered in place of a fresh launch.
  */
-async function startMergeFlight(cycle: Pick<Cycle, 'state' | 'effects' | 'now'>, reads: MergeWriterReads, heads: readonly Work[], options: { adopted?: Map<string, TrialRunHandle> } = {}) {
+async function startMergeFlight(cycle: Pick<Cycle, 'state' | 'effects' | 'now'> & Partial<Pick<Cycle, 'log'>>, reads: MergeWriterReads, heads: readonly Work[], options: { adopted?: Map<string, TrialRunHandle> } = {}) {
   const { state, effects, now } = cycle;
   const writer = state.mergeWriter;
   const live = flightsOf(state);
@@ -927,7 +928,7 @@ async function startMergeFlight(cycle: Pick<Cycle, 'state' | 'effects' | 'now'>,
     void recorder(reporting, { kind: 'trial-step', head: position.head, step, at: startedAt, ...(report?.output ? { output: report.output.slice(-4000) } : {}), ...(report?.tests ? { tests: report.tests } : {}) }).catch(() => {});
   };
   // Trials running at once divide the host's cores among every slot, not only this flight's heads (GY-3182).
-  void mergeHeads(timedMergePorts({ ...cancellableTrials(mergeFlightTrials(reads, state, () => effects.persist(state), options.adopted), entry.trials!), record: recorder }, writer, () => effects.persist(state)), heads, onStep)
+  void mergeHeads(timedMergePorts({ ...cancellableTrials(mergeFlightTrials(reads, state, () => effects.persist(state), options.adopted, cycle.log), entry.trials!), record: recorder }, writer, () => effects.persist(state)), heads, onStep)
     .then(results => { entry.settled = { results }; }, error => { entry.settled = { error }; });
 }
 

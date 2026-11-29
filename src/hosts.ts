@@ -55,6 +55,19 @@ export async function coolSessionHost(target: string, reason: string, file?: str
   await mkdir(dirname(path), { recursive: true });
   await atomicPrivateWrite(path, { reason: reason.slice(-500), until: new Date(Date.now() + 30 * 60_000).toISOString() });
 }
+/** GY-4198: a host benched for silent shards takes no shards until its cooldown expires. */
+export interface ShardCooldown { reason: string; until: string }
+export const shardCooldownMs = 15 * 60_000;
+const shardCooldownFile = (target: string, file = hostsFile()) => join(dirname(file), `shard-cooldown-${createHash('sha256').update(target).digest('hex')}.json`);
+export async function shardCooldown(target: string, file?: string): Promise<ShardCooldown | null> {
+  const cooldown = JSON.parse(await readFile(shardCooldownFile(target, file), 'utf8').catch(() => 'null')) as ShardCooldown | null;
+  return cooldown && Date.parse(cooldown.until) > Date.now() ? cooldown : null;
+}
+export async function coolShardHost(target: string, reason: string, file?: string, ms = shardCooldownMs): Promise<void> {
+  const path = shardCooldownFile(target, file);
+  await mkdir(dirname(path), { recursive: true });
+  await atomicPrivateWrite(path, { reason: reason.slice(-500), until: new Date(Date.now() + ms).toISOString() });
+}
 /** SSH options that pin compute host keys to the machine folder with accept-new. */
 const hostKeySshOptions = (knownHosts = hostKnownHostsFile()) => ['-o', `UserKnownHostsFile=${knownHosts}`, '-o', 'StrictHostKeyChecking=accept-new'];
 /** USER@HOST, USER@HOST:PORT, or an ssh-config alias. */
@@ -571,8 +584,12 @@ export async function readHostReadings(previous: HostReading[], options: { file?
       }
     }
     const cooldown = target ? await sessionCooldown(target, options.file) : null;
+    const benched = target ? await shardCooldown(target, options.file) : null;
     const failure = { ...(updateError ? { updateError, updateFailedAt } : {}), ...(cooldown ? { sessionCooldown: cooldown } : {}) };
     const at = new Date().toISOString();
+    if (benched) {
+      return { host, ...(login ? { login } : {}), at, away: true, since: was?.away ? was.since ?? was.at ?? at : at, ...failure, reason: benched.reason, cores: probe.ok ? probe.cores : null, celsius: probe.ok ? probe.celsius : null, steal: probe.ok ? stealPercent(was?.stat ?? null, probe.stat) : null, runs: probe.ok ? probe.runs : null, busy: probe.ok ? probe.load : null, stat: probe.ok ? probe.stat : null };
+    }
     if (!probe.ok) {
       if (target && !login) login = await resolveLoginTarget(target, { run: options.run });
       return { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), at, away: true, since: was?.away ? was.since ?? was.at ?? at : at, ...('update' in probe ? { update: true } : {}), ...failure, reason: probe.reason, cores: null, celsius: null, steal: null, runs: null, busy: null, stat: null };
