@@ -1,0 +1,18 @@
+{
+  "id": "project-header-open-app-link",
+  "title": "The project header shows an Open app link when graphyard.json sets app.url and nothing when unset",
+  "description": "A real browser opens the served dashboard over a repository whose graphyard.json declares app.url (parsed by parseRepositoryConfig) and verifies the project header shows an Open app link pointing to it at 1280 px and 390 px, and shows no link when app.url is unset.",
+  "tags": [
+    "dashboard"
+  ],
+  "target": "any",
+  "required": false,
+  "steps": [
+    {
+      "kind": "command",
+      "name": "project header Open app link with app.url set and unset",
+      "run": "npm run test:browser -- browser-tests/project-header-open-app-link.spec.ts",
+      "timeoutSeconds": 240
+    }
+  ]
+}
