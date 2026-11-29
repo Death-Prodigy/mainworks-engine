@@ -13,6 +13,7 @@ import { harness, type Harness } from './install-harness.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { freePort, listen } from './helpers/http-server.js';
+import { api, apiOk } from './helpers/api.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 
 /**
@@ -240,14 +241,14 @@ test('integration:local-runtime-restart — the supervised process starts the cl
     runtime = await startLocalRuntime(directory, { serve: async env => { const served = await serveControlPlane(env); order.push('served'); return { close: async () => { await served.close(); order.push('store closed'); } }; } });
     runtime.cluster.process.once('exit', () => order.push('cluster stopped'));
     // Mutations wait for startup validation (a retryable 503 until then).
-    let created!: Response;
+    let created!: { status: number; body: any };
     for (let attempt = 0; attempt < 120; attempt++) {
-      created = await fetch(`${url}/api/work`, { method: 'POST', headers: { Authorization: `Bearer ${admin.token}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'gy-1500-restart' }, body: JSON.stringify({ type: 'chore', title: 'Survives a restart', why: 'w', simplest: 's', criteria: [{ id: 'AC-1', text: 'Kept', proofs: ['unit:kept', 'e2e:create-work-item'] }] }) });
+      created = await api(url, admin.token, 'work', { key: 'gy-1500-restart', body: { type: 'chore', title: 'Survives a restart', why: 'w', simplest: 's', criteria: [{ id: 'AC-1', text: 'Kept', proofs: ['unit:kept', 'e2e:create-work-item'] }] } });
       if (created.status !== 503) break;
       await new Promise(accept => setTimeout(accept, 250));
     }
-    assert.equal(created.status, 200, await created.clone().text());
-    const item = await created.json() as any;
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    const item = created.body;
     await runtime.stop();
     runtime = null;
     assert.deepEqual(order, ['served', 'store closed', 'cluster stopped']);
@@ -271,7 +272,7 @@ test('integration:local-runtime-restart — the supervised process starts the cl
     };
     for (const round of [1, 2]) {
       child = await start();
-      const listed = await (await fetch(`${url}/api/work`, { headers: { Authorization: `Bearer ${admin.token}` } })).json() as any[];
+      const listed = await apiOk(url, admin.token, 'work') as any[];
       assert.ok(listed.some(work => work.id === item.id), `round ${round}: the restarted runtime serves the same ledger`);
       const exited = new Promise<number | null>(accept => child!.once('exit', code => accept(code)));
       child.kill('SIGTERM');

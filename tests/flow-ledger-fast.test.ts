@@ -13,7 +13,7 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { workTables } from '../src/store/tables/work.js';
-import { api } from './helpers/api.js';
+import { api, apiOk } from './helpers/api.js';
 
 // GY-3765: on the live install the flow's ledger read took about 9 s every minute: each of the
 // window's whole-document rows was read whole for its stage. The read now takes the stage, kind and
@@ -107,12 +107,7 @@ test('e2e:flow-ledger-fast — master status on the seeded install shows the flo
     githubAppId: 1234, masterAgentName: 'master', workers: [], run: { masterHeartbeatMinutes: 240 } });
   const root = await temporaryDirectory('flow-ledger-fast-root');
   execFileSync('git', ['init', '-q', root]);
-  const masterApi = async (path: string) => {
-    const response = await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${coordinatorToken}` }, signal: AbortSignal.timeout(30_000) });
-    const text = await response.text();
-    if (!response.ok) throw Object.assign(new Error(text), { status: response.status });
-    return JSON.parse(text);
-  };
+  const masterApi = (path: string) => apiOk(url, coordinatorToken, path, { signal: AbortSignal.timeout(30_000) });
   const status = await masterStatusReport(root, config, masterApi, async (command, args) => isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : '') : `${'b'.repeat(40)}\n`);
   assert.ok(status.flow, `flow is shown (${status.flowError})`);
   const since = new Date(Date.now() - 7 * 86_400_000);

@@ -6,6 +6,7 @@ import { fakeHosts } from './helpers/fake-hosts.js';
 import { main } from '../src/cli/index.js';
 import { readHostReadings } from '../src/hosts.js';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import { encodeLoopHosts, loopHostsHeader, loopPresenceHeader, loopSupervisionHeader } from '../src/model/loop-presence.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
 
@@ -61,9 +62,8 @@ test(`${proof} e2e:workers-host-list — each cycle reads this machine and every
   assert.equal(typeof second[1]!.steal, 'number', 'the second cycle measures steal from the first');
   assert.deepEqual((await readdir(hosts.home('box'))).sort(), ['.graphyard', '.ssh', 'bin'], 'two cycles of probes write nothing on the host');
 
-  const read = await fetch(`${url}/api/work-snapshot`, { headers: { Authorization: 'Bearer host-add-loop-token-xxxxxxxxxxxxxxxxxxxxx', [coordinationViewHeader]: 'coordination', [loopPresenceHeader]: '15', [loopSupervisionHeader]: 'autonomous', [loopHostsHeader]: encodeLoopHosts(second) } });
-  assert.equal(read.status, 200);
-  const status = await (await fetch(`${url}/api/status`, { headers: { Authorization: 'Bearer host-add-operator-token-xxxxxxxxxxxxxxxx' } })).json() as { hosts: Array<{ host: string; away: boolean; reason?: string; runs: number | null; local?: boolean }> };
+  await apiOk(url, 'host-add-loop-token-xxxxxxxxxxxxxxxxxxxxx', 'work-snapshot', { headers: { [coordinationViewHeader]: 'coordination', [loopPresenceHeader]: '15', [loopSupervisionHeader]: 'autonomous', [loopHostsHeader]: encodeLoopHosts(second) } });
+  const status = await apiOk(url, 'host-add-operator-token-xxxxxxxxxxxxxxxx', 'status') as { hosts: Array<{ host: string; away: boolean; reason?: string; runs: number | null; local?: boolean }> };
   assert.deepEqual(status.hosts.map(host => [host.host, host.away, host.local ?? false]), [['vishrog', false, true], ['gy-compute@box', false, false], ['gy-compute@gone', true, false]]);
   assert.equal(status.hosts[1]!.runs, 2);
   assert.match(status.hosts[2]!.reason!, /is unreachable over SSH/, "the away host's reason reaches the dashboard");

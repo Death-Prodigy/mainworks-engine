@@ -4,6 +4,7 @@ import { HumanSignIn, maxSignInSessions, signInSessionTtlMs, teammateSessionTtlM
 import { sessionExpiredCode } from '../src/model.js';
 import { signInDatabase } from './helpers/sign-in-database.js';
 import { signInProcess } from './helpers/sign-in-process.js';
+import { api } from './helpers/api.js';
 
 const day = 86_400_000;
 
@@ -28,9 +29,9 @@ test('unit:owner-session-180-days-and-expiry-code — the owner stays signed in 
     // The server, answering, says the session is unknown or expired with a stable code.
     await database.store.pool.query("UPDATE human_sign_in_sessions SET expires_at=clock_timestamp()-interval '1 second'");
     for (const token of ['gyh_never-issued', session.token]) {
-      const response = await fetch(http.url + '/api/status', { headers: { Authorization: `Bearer ${token}` } });
+      const response = await api(http.url, token, 'status');
       assert.equal(response.status, 401);
-      assert.equal((await response.json()).code, sessionExpiredCode);
+      assert.equal(response.body.code, sessionExpiredCode);
     }
     assert.equal(sessionExpiredCode, 'session_expired');
 

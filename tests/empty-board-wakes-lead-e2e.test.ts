@@ -10,6 +10,7 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import type { WorkerProfile } from '../src/master/profiles.js';
 import { coordinatorToken, pipelineWorld } from './helpers/pipeline-world.js';
+import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3778: on a running test install with no open items and free builder slots, master status shows
@@ -39,14 +40,7 @@ test('e2e:empty-board-wakes-lead — running test install with no open items and
       heartbeatAt: new Date(now).toISOString(),
     };
 
-    const masterApi = async (path: string) => {
-      const response = await fetch(`${world.url}/api/${path}`, {
-        headers: { Authorization: `Bearer ${coordinatorToken}` },
-      });
-      const text = await response.text();
-      if (!response.ok) throw Object.assign(new Error(text), { status: response.status });
-      return JSON.parse(text);
-    };
+    const masterApi = (path: string) => apiOk(world.url, coordinatorToken, path);
 
     const wakes: string[] = [];
     await runCycle(

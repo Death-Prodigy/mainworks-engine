@@ -21,6 +21,7 @@ import { workFixture } from './helpers/work-fixture.js';
 import { Store } from '../src/store.js';
 import { CostsView, ItemCostsView } from '../web/pages/costs.js';
 import { until } from './helpers/until.js';
+import { apiOk } from './helpers/api.js';
 
 // GY-3289: a fixture install whose stub runtimes report usage the way the real ones do — a Codex
 // worker's `turn.completed` event, a Claude Code reviewer's `result` object, the master session's
@@ -56,7 +57,7 @@ useTestStore('project-token-costs', { credentials: [{ ...coordinator, token: coo
 });
 
 const stub = (name: string, lines: unknown[]) => writeFile(join(bin, name), `#!${process.execPath}\nfor (const line of ${JSON.stringify(lines.map(line => typeof line === 'string' ? line : JSON.stringify(line)))}) console.log(line);\n`, { mode: 0o755 });
-const costs = async (query = ''): Promise<CostSummary> => (await fetch(`${url}/api/costs${query}`, { headers: { Authorization: `Bearer ${coordinatorToken}` } })).json() as Promise<CostSummary>;
+const costs = (query = ''): Promise<CostSummary> => apiOk(url, coordinatorToken, `costs${query}`);
 
 test('e2e:project-token-costs — the Costs section, the item page and master usage show what a worker, a reviewer and the master session spent, priced from the registry\'s price sheet', async () => {
   // A delivered item the worker and the reviewer ran for.

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { useTestStore } from './helpers/test-store.js';
+import { api } from './helpers/api.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import type { Principal } from '../src/model.js';
@@ -26,10 +27,7 @@ useTestStore('old-scope-history-loads', { credentials: principals.map(p => ({ ..
   ({ store, engine, url } = ctx);
 });
 
-const get = async (path: string, actor: Principal = coordinator) => {
-  const response = await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${tokens.get(actor.id)}` } });
-  return { status: response.status, body: await response.json() as any };
-};
+const get = (path: string, actor: Principal = coordinator) => api(url, tokens.get(actor.id)!, path);
 
 test('unit:retired-fields-migrated — startup removes retired document fields and scope-refusal blockers, keeps the stage and history, and the item still evaluates and dispatches', async () => {
   let work = await engine.execute(operator, 'create', null, { type: 'chore',  title: 'Stored before GY-1992', criteria: [{ id: 'AC-1', text: 'It works', proofs: ['unit:works', 'e2e:fixture'] }] }, randomUUID());
