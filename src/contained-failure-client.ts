@@ -18,9 +18,9 @@ export function preparedContainedStepPayload(step: ContainedStepInput) {
 }
 
 /** GY-4120: posts a failed or could-not-run contained step to the item on the control plane (best-effort caller). */
-export async function postContainedStepFailure(config: Pick<MasterConfig, 'url' | 'credentialFile'>, work: Pick<Work, 'id' | 'key'>, step: ContainedStepInput) {
+export async function postContainedStepFailure(config: Pick<MasterConfig, 'url' | 'credentialFile'>, work: Pick<Work, 'id' | 'key'>, step: ContainedStepInput, fetcher: typeof fetch = fetch) {
   const token = await readCredentialFile(config.credentialFile);
-  const response = await fetch(`${config.url}/api/work/${encodeURIComponent(work.id)}/contained-failure`, {
+  const response = await fetcher(`${config.url}/api/work/${encodeURIComponent(work.id)}/contained-failure`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(preparedContainedStepPayload(step)),

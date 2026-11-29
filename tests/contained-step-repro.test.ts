@@ -257,8 +257,8 @@ test('integration:contained-step-repro — enforces coordinator/admin auth, reje
     assert.equal(attempt.status, 403, `Expected 403 for role ${denied.role}, got ${attempt.status}`);
   }
 
-  // Proof, trial, and worker steps are out of scope for GY-4120 and rejected.
-  for (const outOfScope of ['proof', 'trial', 'worker']) {
+  // Trial steps are out of scope and rejected.
+  for (const outOfScope of ['trial']) {
     const refused = await api(url, tokenOf(coordinator), `work/${work.key}/contained-failure`, {
       method: 'POST',
       body: { step: outOfScope, argv: [fakeCmd], cwd: binDir, env: {}, error: 'boom' },

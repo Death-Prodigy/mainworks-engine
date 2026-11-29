@@ -37,6 +37,8 @@ import { liveInstallGuidance, liveInstallProof, liveInstallRequiredEnv, liveInst
 import { runRecordSchema, type RunRecord, type Runner } from './runner/types.js';
 import { projectMemoryDigest, type ProjectMemory } from './model/project-memory.js';
 import { readProjectMemory } from './project-memory.js';
+import { postContainedStepFailure } from './contained-failure-client.js';
+import { containedStepOf } from './model/contained-step.js';
 
 /**
  * The local secrets a live-install proof producer may receive from the repo-root .env
@@ -495,6 +497,8 @@ export async function launchProducer(root: string, work: Work, request: Dispatch
       // from the request file in the session's checkout so the typed line stays short (GY-121).
       ({ delivery, consent } = await launchSession({ name: agentName, kind: launch.kind!, args: [...launch.args, ...harness.args], text: producerPrompt(config, binding, profile, checkout, memory), workspace: config.herdrWorkspace, label: `${binding.key} ${binding.group} proofs · ${agentName}`, run: dependencies.run, onPane: (nextPane, nextTab) => { pane = nextPane; tabId = nextTab; }, start: { ...dependencies.prompt, ...dependencies.start, timeoutMs: dependencies.start?.timeoutMs ?? launchStartMs(config), directory: checkout.directory, cwd: checkout.directory, environment, prefix, role: harness.role, contract: launch.contract, coordinatorRoot: dependencies.coordinatorRoot, credentialMask } }));
     } catch (error) {
+      const failedStep = containedStepOf(error);
+      if (failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'proof', sha: binding.sha }, dependencies.fetcher).catch(() => {});
       // A launch that never became a session leaves no checkout behind.
       await removeSessionCheckout(root, dirname(checkout.directory), checkout.directory).catch(() => {});
       const malformedTab = (error as any)?.herdrTab as string | undefined;
@@ -572,14 +576,26 @@ async function launchHeadlessProducer(root: string, config: MasterConfig, work: 
       options: producerRunOptions(checkout.directory, binding, environment, timeoutMs),
       apply: async result => { const applied = []; for (const payload of result.payloads) applied.push(await submitEvidence(config.url, session.credential, { id: binding.id }, payload, via, dependencies.fetcher)); return applied; } });
   } catch (error) {
+    const failedStep = containedStepOf(error);
+    if (failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'proof', sha: binding.sha }, dependencies.fetcher).catch(() => {});
     await updateProducerRecord(root, session.id, entry => ({ ...entry, state: 'failed', resolution: `the headless run could not start: ${error instanceof Error ? error.message : String(error)}`.slice(0, 900), closedAt: new Date().toISOString() }));
     await removeSessionCheckout(root, dirname(checkout.directory), checkout.directory).catch(() => {});
     await registry?.release(`producer run for ${binding.key} failed to start`);
     throw error;
   }
   // A registry session is the run: its slot is given back the moment the run ends.
-  const settled = started.settled.then(async run => { await registry?.release(`the headless producer run for ${binding.key} ended`, runOutcome(run)); return run; },
-    async error => { await registry?.release(`the headless producer run for ${binding.key} ended`, 'no-result'); throw error; }).then(run => updateProducerRecord(root, session.id, entry => ({ ...entry, run })).then(() => run));
+  const settled = started.settled.then(async run => {
+    if (run.result && !run.result.ok && run.result.reason !== 'cancelled' && started.run.containedStep) {
+      await postContainedStepFailure(config, work, { ...started.run.containedStep, step: 'proof', sha: binding.sha, error: run.result.detail }, dependencies.fetcher).catch(() => {});
+    }
+    await registry?.release(`the headless producer run for ${binding.key} ended`, runOutcome(run));
+    return run;
+  }, async error => {
+    const failedStep = containedStepOf(error) ?? (started.run.containedStep ? { ...started.run.containedStep, step: 'proof' as const, error: error instanceof Error ? error.message : String(error) } : null);
+    if (failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'proof', sha: binding.sha }, dependencies.fetcher).catch(() => {});
+    await registry?.release(`the headless producer run for ${binding.key} ended`, 'no-result');
+    throw error;
+  }).then(run => updateProducerRecord(root, session.id, entry => ({ ...entry, run })).then(() => run));
   settled.catch(() => { /* reconciliation settles the record on its expiry */ });
   return { producer: record.id, requestId: request.id, attempt: record.attempt, work: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, group: binding.group, proofs: binding.proofs,
     profile: profile.name, principal: profile.principal, agentName: session.agentName, pane: null, checkout: checkout.directory, expiresAt: record.expiresAt, runtime: 'pi' as const, delivery: 'request' as const,

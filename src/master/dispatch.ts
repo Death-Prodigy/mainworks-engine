@@ -24,6 +24,8 @@ import { repinPath, type CanaryOffer } from '../model/registry.js';
 import { criteriaListing, featureCaseRule, reviewStandards } from '../review-prompt.js';
 import { launcherCoordinatorRoot, preservePartialWork, prepareConfinedGitPaths, sessionConfinement } from './launch.js';
 import { continuable, defaultHeadlessExec, HeadlessConfigurationError, liveSessionHosts, runSessionId, startHeadlessWorker, type HeadlessExec } from '../headless-session.js';
+import { postContainedStepFailure } from '../contained-failure-client.js';
+import { attachContainedStep, containedStepOf, type ContainedStepInput } from '../model/contained-step.js';
 import { remoteSessionHost } from '../remote-session.js';
 import { readAttemptLaunch } from './session-resume.js';
 import { liveRun } from '../runner/registry.js';
@@ -208,17 +210,29 @@ export async function dispatchWork(root: string, work: Work, profile: WorkerProf
     throw new Error(`${work.key}'s last worker launches each ended on ${repeatedLimitAccount(work, holdAt)?.account ?? 'one account'}'s limit notice, and the hold that keeps the next launch off it could not be placed: ${failureText(error).slice(0, 300)}; nothing was claimed`, { cause: error });
   });
   let startError: unknown = null;
+  let lastContainedStep: ContainedStepInput | null = null;
+  const recordWorkerFailure = async (error: unknown) => {
+    const step = containedStepOf(error) ?? lastContainedStep;
+    if (!step) return;
+    if (error && typeof error === 'object' && !containedStepOf(error)) attachContainedStep(error, step);
+    await postContainedStepFailure(config, work, { ...step, step: 'worker', sha: work.candidate?.sha ?? null }).catch(() => {});
+  };
   for (;;) {
     const accounts = profile.accounts?.length ? profile.accounts.filter(name => !startFailures.some(failure => failure.account === name)) : undefined;
-    if (accounts && !accounts.length)
-      throw new Error(`${describeStartFailures(startFailures, null)}; no further account of profile ${profile.name} to fall back to`, { cause: startError });
+    if (accounts && !accounts.length) {
+      const error = new Error(`${describeStartFailures(startFailures, null)}; no further account of profile ${profile.name} to fall back to`, { cause: startError });
+      await recordWorkerFailure(error);
+      throw error;
+    }
     try {
       prefer = workerPreference(work, startFailures.length);
       selected = await selectAccount(config, 'worker', accounts && accounts.length < (profile.accounts?.length ?? 0) ? { ...profile, accounts } : profile, { ...clock, ...options.probe, work: work.key, prefer, exclude: [...options.exclude ?? [], ...startFailures.map(failure => failure.account)], ...(continuing ? { only: continuing.account } : {}) });
     } catch (error) {
       if (continuing && error instanceof NoHealthyAccountError) { fresh = `${continuing.account} is not available: ${failureText(error).slice(0, 300)}`; continuing = null; continue; }
       if (!startFailures.length || !(error instanceof NoHealthyAccountError)) throw error;
-      throw new Error(`${describeStartFailures(startFailures, null)}; no further account of profile ${profile.name} could be launched: ${failureText(error).slice(0, 300)}`, { cause: error });
+      const exhausted = new Error(`${describeStartFailures(startFailures, null)}; no further account of profile ${profile.name} could be launched: ${failureText(error).slice(0, 300)}`, { cause: error });
+      await recordWorkerFailure(exhausted);
+      throw exhausted;
     }
     // The agent registry chooses from its own role order and never reads the profile's
     // `accounts`, so it can hand back the account whose run just failed. That session is given
@@ -226,7 +240,9 @@ export async function dispatchWork(root: string, work: Work, profile: WorkerProf
     const again = selected.account && startFailures.find(failure => failure.account === selected!.account!.name);
     if (again) {
       await selected.release?.(`worker launch for ${work.key}: ${again.account} already failed to start under this dispatch`);
-      throw new Error(`${describeStartFailures(startFailures, null)}; the agent registry chose ${again.account} again, so no further account of the worker role to fall back to`, { cause: startError });
+      const error = new Error(`${describeStartFailures(startFailures, null)}; the agent registry chose ${again.account} again, so no further account of the worker role to fall back to`, { cause: startError });
+      await recordWorkerFailure(error);
+      throw error;
     }
     // The repository root rides the choice, so an opencode launch derives its repository-tree
     // permission from the checkout the dispatch serves (GY-2959).
@@ -246,12 +262,17 @@ export async function dispatchWork(root: string, work: Work, profile: WorkerProf
         diagnosis: options.diagnosis ?? '', maskProbe: options.maskProbe, headless: options.headless ?? defaultHeadlessExec(), startupMs: options.startupMs, capacity: options.capacity, continuing: chosen.account?.name === continuing?.account ? continuing : null, remoteHost: options.remoteHost });
       fresh = result.fresh ?? (continuing && !result.resumedFrom ? `${chosen.account?.name ?? 'the chosen account'} is not ${continuing.account}` : fresh);
     } catch (error) {
+      const step = containedStepOf(error);
+      if (step) lastContainedStep = step;
       // The registry session chosen for this launch never ran on; its account is free again at once.
       await chosen.release?.(`worker launch for ${work.key} failed: ${failureText(error).slice(0, 300)}`);
       // A run that ended at once on its account's limit notice or logged-out login gives way to the
       // profile's next account in this same dispatch (GY-417); a write probe diagnoses the host, never the account.
       // So does a runtime with no one-task contract on this account.
-      if (!chosen.account || !(error instanceof HeadlessWorkerExit && error.moveOn || error instanceof HeadlessConfigurationError)) throw error;
+      if (!chosen.account || !(error instanceof HeadlessWorkerExit && error.moveOn || error instanceof HeadlessConfigurationError)) {
+        await recordWorkerFailure(error);
+        throw error;
+      }
       startError = error;
       const failure: AccountStartFailure = { account: chosen.account.name, kind: launch.kind ?? 'unknown', reason: failureText(error).slice(0, 500), at: new Date().toISOString() };
       if (offer && canary) canary.failed = failure.reason;
@@ -405,7 +426,11 @@ async function launchWorker(root: string, config: MasterConfig, work: Work, prof
         kind: launch.kind!, args: [...args, ...sessionHarness.args], contract: launch.contract, credentialMask, role: sessionHarness.role, directory: prepared.path, prompt: session ? continuedPrompt(config, work, prepared.epoch, rework!) : prompt, session, freshPrompt: prompt, root, exec: headless, coordinatorRoot,
         environment,
         supervisor: [process.execPath, config.cliPath, 'watch', work.key, String(prepared.epoch), '--'], timeoutMs: attemptCeilingMs(config.run), startupMs,
-        settle: async ({ output, ok }) => { await stoppedOnLimit(output, ok).catch(() => null); await settleReservation?.(`the ${launch.kind} worker run ended`); } });
+        settle: async ({ output, ok, containedStep }) => {
+          if (!ok && containedStep) await postContainedStepFailure(config, work, { ...containedStep, step: 'worker', sha: work.candidate?.sha ?? null }).catch(() => {});
+          await stoppedOnLimit(output, ok).catch(() => null);
+          await settleReservation?.(`the ${launch.kind} worker run ended`);
+        } });
       let started = await start(resume?.session ?? null);
       // A continue launch that fails at once, not on its limit or login, starts fresh in the same worktree.
       if (resume && started.ended && !started.ended.ok && !detectHeadlessExhaustion(started.ended.output, launch.kind!, Date.now(), false) && !detectLoggedOut(started.ended.output)) {
@@ -456,13 +481,14 @@ async function launchWorker(root: string, config: MasterConfig, work: Work, prof
    * is not logged in, refuses this account so the same dispatch starts the next one. One that exited
    * 0 simply finished early; any other early exit fails the launch.
    */
-  async function settleEarlyExit({ output, ok }: { output: string; ok: boolean }) {
+  async function settleEarlyExit({ output, ok, containedStep }: { output: string; ok: boolean; containedStep?: ContainedStepInput | null }) {
+    const withStep = (error: HeadlessWorkerExit) => containedStep ? attachContainedStep(error, { ...containedStep, step: 'worker', error: error.message }) : error;
     const notice = await stoppedOnLimit(output, ok);
-    if (notice) throw new HeadlessWorkerExit(`the ${launch.kind} worker stopped at once on its provider's limit notice: ${notice.reason}`, true, prepared.epoch);
+    if (notice) throw withStep(new HeadlessWorkerExit(`the ${launch.kind} worker stopped at once on its provider's limit notice: ${notice.reason}`, true, prepared.epoch));
     if (ok) return;
     const loggedOut = detectLoggedOut(output);
-    if (loggedOut) throw new HeadlessWorkerExit(`the ${launch.kind} worker exited at once: ${loggedOut}`, true, prepared.epoch);
-    throw new HeadlessWorkerExit(`the ${launch.kind} worker exited at once${output.trim() ? `: ${output.trim().slice(-300)}` : ' without output'}`, false, prepared.epoch);
+    if (loggedOut) throw withStep(new HeadlessWorkerExit(`the ${launch.kind} worker exited at once: ${loggedOut}`, true, prepared.epoch));
+    throw withStep(new HeadlessWorkerExit(`the ${launch.kind} worker exited at once${output.trim() ? `: ${output.trim().slice(-300)}` : ' without output'}`, false, prepared.epoch));
   }
 }
 /** GY-3632: the Builder of an item's last attempt: its account, runtime session and worktree. */

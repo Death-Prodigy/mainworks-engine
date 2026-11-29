@@ -357,11 +357,12 @@ export default function WorkDetails({ item, work, status, token, observedAt, job
     </details>
     {item.preview && <PreviewPanel preview={item.preview}/>}
     {(() => {
-      const reviewFailures = activeContainedFailures(item).filter(entry => entry.step === 'review');
-      if (!reviewFailures.length) return null;
-      return <section className="panel" aria-label="Product review failure" data-contained-failures>
-        <h2>Product review failure</h2>
-        {reviewFailures.map(failure => {
+      const failures = activeContainedFailures(item);
+      if (!failures.length) return null;
+      const heading = failures.length === 1 ? `${containedStepLabel[failures[0]!.step]} failure` : 'Contained step failures';
+      return <section className="panel" aria-label={heading} data-contained-failures>
+        <h2>{heading}</h2>
+        {failures.map(failure => {
           const head = failure.sha ?? item.candidate?.sha ?? null;
           return <div className="criterion" key={`${failure.step}:${failure.at}`}>
             <p><strong>{containedStepLabel[failure.step]} failed</strong>{head ? <> on <span className="mono">{head.slice(0, 8)}</span></> : null} · <code>{failure.repro}</code></p>
