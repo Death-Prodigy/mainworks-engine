@@ -142,7 +142,7 @@ test(`${proof} — a verification start that must wait prints the reason through
     context.repositoryRoot = () => root;
     const at = Date.now();
     const answer = requestWorkerVerification(context, work, { mode: 'verify', epoch: 1 }).then(() => null, (error: unknown) => error);
-    for (let tries = 0; tries < 100 && !taken; tries++) { await pump(); if (!taken) await new Promise(resolve => setTimeout(resolve, 50)); }
+    await until(async () => { await pump(); return taken; }, 'verify request is taken by the loop', 5_000, 50);
     await until(() => shown.some(entry => entry.line.includes('waiting: the machine-wide cap of 1 trial containers is reached')), 'verify prints why the start waits', 10_000, 50);
     const waiting = shown.find(entry => entry.line.includes('waiting: '))!;
     assert.ok(waiting.at - at < 6_000, `within seconds, not at the bound: ${waiting.at - at} ms`);

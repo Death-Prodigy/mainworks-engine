@@ -5,7 +5,6 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { deployRecordPath, readDeployRecord, servingReport, watchMain } from '../src/deploy-watch.js';
 import { MERGE_PROTOCOL } from '../src/protocol-version.js';
