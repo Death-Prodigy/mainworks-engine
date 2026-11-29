@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { publishedSourceImages, type AdapterContext } from './adapters.js';
 import type { PlanAction } from './types.js';
 import { legacyTrialContainerImage, pulledTrialImageFile, trialContainerImage, trialImage } from '../merge-writer/trial-container.js';
-import { localTransport, shellQuote } from './transport.js';
+import { localTransport, shellQuote, type Transport } from './transport.js';
 import { appArmorEnabled, trialAppArmorLoadCommand, trialAppArmorProfile, trialAppArmorProfilePath, trialAppArmorProfileText } from '../merge-writer/trial-apparmor.js';
 import { setting } from '../setting.js';
 import { timedPull } from './image-pulls.js';
@@ -106,10 +106,17 @@ export const trialImagePlan = (ctx: Pick<AdapterContext, 'sourceRoot'>, publishe
   command: (build => published ? `docker image pull ${published} || { ${build}; }` : build)(
     [`docker buildx inspect ${trialBuilder} >/dev/null 2>&1 || docker ${trialBuilderCreateArgs.join(' ')}`, `(archive=$(mktemp -d /tmp/mainworks-image-XXXXXX) && trap 'rm -rf "$archive"' EXIT && ${['docker', ...trialImageBuildArgs(ctx.sourceRoot, 'ARCHIVE/image.tar')].map(shellQuote).join(' ').replace("'type=docker,dest=ARCHIVE/image.tar'", '"type=docker,dest=$archive/image.tar"')} && docker load --input "$archive/image.tar")`].join('; ')),
 });
+const trialImageProbeArgs = (image: string) => ['run', '--rm', '--network', 'none', '--entrypoint', 'true', image];
 /** A stand-in move leaves image creation to the target's first start. Use the local image and
  * clear any copied published-image marker so subsequent trials use the image this command builds. */
 export const trialImageStartCommand = (root: string): string =>
-  `rm -f ${shellQuote(pulledTrialImageFile(root))} && { docker image inspect ${shellQuote(trialContainerImage)} >/dev/null 2>&1 || { ${trialImagePlan({ sourceRoot: root }, null).command}; }; }`;
+  `rm -f ${shellQuote(pulledTrialImageFile(root))} && { docker ${trialImageProbeArgs(trialContainerImage).map(shellQuote).join(' ')} >/dev/null 2>&1 || { docker image rm -f ${shellQuote(trialContainerImage)} >/dev/null 2>&1; ${trialImagePlan({ sourceRoot: root }, null).command}; }; }`;
+/**
+ * GY-4160: an image is usable only when a container can be created (and removed) from it; `docker image inspect` alone passes
+ * for a tag whose content is gone (0 B, platform unknown) while every create fails.
+ */
+export const trialImageUsable = async (transport: Transport, image: string) =>
+  (await transport.exec('docker', trialImageProbeArgs(image), { allowFailure: true, timeout: 60_000 })).code === 0;
 /** Pulls the published trial image and names it for the release tree's trials (trial-container.ts `trialImage`); builds it here otherwise. The marker is removed through the transport, so it goes where the image is provisioned — the target of a move, not the machine that ran it. */
 export const provisionTrialImage = async (ctx: Pick<AdapterContext, 'transport' | 'sourceRoot'>, published: string | null) => withHostLock(imageLock, async () => {
   const marker = pulledTrialImageFile(ctx.sourceRoot);
@@ -118,7 +125,10 @@ export const provisionTrialImage = async (ctx: Pick<AdapterContext, 'transport' 
   const inputsDigest = trialImageInputsDigest(ctx.sourceRoot);
   if (inputsDigest) {
     const existing = await ctx.transport.exec('docker', ['image', 'inspect', '--format', `{{index .Config.Labels "${trialInputsLabel}"}}`, trialContainerImage], { allowFailure: true });
-    if (existing.code === 0 && existing.stdout.trim() === inputsDigest) return;
+    if (existing.code === 0 && existing.stdout.trim() === inputsDigest) {
+      if (await trialImageUsable(ctx.transport, trialContainerImage)) return;
+      await ctx.transport.exec('docker', ['image', 'rm', '-f', trialContainerImage], { allowFailure: true });
+    }
   }
   if ((await ctx.transport.exec('docker', ['buildx', 'inspect', trialBuilder], { allowFailure: true })).code !== 0) await ctx.transport.exec('docker', trialBuilderCreateArgs);
   // GY-4117: --load streams an OCI export straight into Docker's containerd importer.
@@ -131,6 +141,12 @@ export const provisionTrialImage = async (ctx: Pick<AdapterContext, 'transport' 
       await ctx.transport.exec('docker', ['load', '--input', `${directory}/image.tar`], { timeout: 1_800_000 });
     };
     await retryImagePipe(buildAndLoad);
+    // GY-4160: a load that left the tag without its content is untagged and built and loaded once more.
+    if (!await trialImageUsable(ctx.transport, trialContainerImage)) {
+      await ctx.transport.exec('docker', ['image', 'rm', '-f', trialContainerImage], { allowFailure: true });
+      await retryImagePipe(buildAndLoad);
+      if (!await trialImageUsable(ctx.transport, trialContainerImage)) throw new Error(`${trialContainerImage} was loaded but no container can be created from it`);
+    }
   } finally {
     await ctx.transport.exec('rm', ['-rf', directory], { allowFailure: true });
   }
@@ -161,16 +177,18 @@ let provisioning: Promise<void> | null = null;
  * GY-3328: the image trials run is provisioned here when this host lacks it (a new host, a pruned
  * cache) — pulled, else built, by the install's own code. Concurrent callers wait on one provision.
  */
-export function ensureTrialImage(root = fileURLToPath(new URL('../..', import.meta.url))): Promise<void> {
+export function ensureTrialImage(root = fileURLToPath(new URL('../..', import.meta.url)), transport: Transport = localTransport()): Promise<void> {
   if (setting('TRIAL_IMAGE')) return Promise.resolve();
   return provisioning ??= (async () => {
-    const transport = localTransport(), image = trialImage(root);
-    if ((await transport.exec('docker', ['image', 'inspect', image], { allowFailure: true })).code === 0) return;
+    const image = trialImage(root);
+    if (await trialImageUsable(transport, image)) return;
     await withHostLock(imageLock, async () => {
-      if ((await transport.exec('docker', ['image', 'inspect', image], { allowFailure: true })).code === 0) return;
+      if (await trialImageUsable(transport, image)) return;
+      // GY-4160: a tag that inspects but cannot start a container is untagged, so it is provisioned again.
+      await transport.exec('docker', ['image', 'rm', '-f', image], { allowFailure: true });
       // GY-3594: a host from before the rename holds the same image under its old name.
       if (image === trialContainerImage
-        && (await transport.exec('docker', ['image', 'inspect', legacyTrialContainerImage], { allowFailure: true })).code === 0
+        && await trialImageUsable(transport, legacyTrialContainerImage)
         && (await transport.exec('docker', ['tag', legacyTrialContainerImage, image], { allowFailure: true })).code === 0) return;
       try { await provisionTrialImage({ sourceRoot: root, transport }, publishedSourceImages(root)?.trial ?? null); }
       catch (error) { throw new Error(`${trialImageMissingPrefix}${image} is missing on this host and could not be provisioned: ${error instanceof Error ? error.message : String(error)}`); }

@@ -129,6 +129,7 @@ test('integration:upgrade-keeps-old-names — an install from before the rename 
 echo "$*" >> ${dockerLog}
 case "$1 $2" in
   "image inspect") grep -qxF "$3" ${images} ;;
+  "run --rm") for last; do :; done; grep -qxF "$last" ${images} ;;
   "tag "*) grep -qxF "$2" ${images} && echo "$3" >> ${images} ;;
   *) exit 1 ;;
 esac

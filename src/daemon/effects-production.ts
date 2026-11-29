@@ -3,10 +3,13 @@ import { readHostReadings, type HostReading } from '../hosts.js';
 // Concern: the production wiring of the cycle's effects — every read, launch and write the loop runs, bound to one coordinator process.
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { accessSync, constants, type Dirent } from 'node:fs';
+import { accessSync, constants, existsSync, type Dirent } from 'node:fs';
+import { homedir } from 'node:os';
 import { workerVerificationPump, moveBranchToHead } from './worker-verification.js';
-import { basename, dirname, join } from 'node:path';
-import { type ChildRun, childRunner } from '../child-runner.js';
+import { basename, delimiter, dirname, join } from 'node:path';
+import { stripSystemdUnit } from '../model/contained-step.js';
+import { restoreReproSecrets } from '../cli/repro.js';
+import { ChildProcessError, type ChildRun, childRunner } from '../child-runner.js';
 import type { Work } from '../model.js';
 import { RefusedResponse } from '../model/refusal.js';
 import { sweepManagedCheckouts } from '../producer.js';
@@ -358,7 +361,7 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
     notify: async state => { await run('systemd-notify', state === 'ready' ? ['--ready'] : ['WATCHDOG=1']); },
     // GY-3233: control-plane faults go to the upstream install while the live configuration names one.
     get fileUpstream() { const upstream = current().upstream; return upstream ? upstreamFiler(upstream, fetcher) : undefined; },
-    // GY-4152, GY-4154: queued Lead host repairs run outside the Lead's sandbox.
+    // GY-4152, GY-4153, GY-4154: queued Lead host repairs run outside the Lead's sandbox.
     ...(deps.pendingRepairs ? {
       leadRepairs: {
         pending: deps.pendingRepairs,
@@ -390,6 +393,46 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
             if (dp?.failed) throw new Error(dp.reason ?? `deploy restart for ${commit.slice(0, 12)} did not clear`);
           }
         },
+        readMainFile: async file => {
+          const base = current().baseBranch ?? 'main';
+          for (const ref of [`origin/${base}`, base]) {
+            try {
+              return String(await run('git', ['-C', root, 'show', `${ref}:${file}`], { timeoutMs: 15_000 }));
+            } catch { /* try fallback ref */ }
+          }
+          return null;
+        },
+        findMise: async () => {
+          const dirs = [
+            ...(process.env.PATH?.split(delimiter) ?? []),
+            join(homedir(), '.local', 'bin'),
+          ].filter(Boolean);
+          for (const dir of dirs) {
+            const candidate = join(dir, 'mise');
+            try {
+              accessSync(candidate, constants.X_OK);
+              return candidate;
+            } catch { /* not here */ }
+          }
+          return null;
+        },
+        rerunContainedStep: async failure => {
+          const restored = restoreReproSecrets(failure.argv, failure.env, process.env);
+          const argv = stripSystemdUnit(restored.argv);
+          if (!argv.length) throw new Error('Recorded contained step has an empty argv');
+          const effectiveCwd = existsSync(failure.cwd) ? failure.cwd : root;
+          try {
+            return String(await run(argv[0]!, argv.slice(1), { cwd: effectiveCwd, env: restored.env, timeoutMs: 300_000 }));
+          } catch (error) {
+            if (error instanceof ChildProcessError) {
+              const combined = [error.stdout, error.stderr].filter(Boolean).join('\n').slice(-16_000);
+              const reason = error.timedOut ? 'timed out' : error.signal ? `signal ${error.signal}` : error.status !== null ? `exit ${error.status}` : error.message;
+              throw new Error(`${reason}${combined ? `\n${combined}` : ''}`);
+            }
+            throw error;
+          }
+        },
+        clearContainedFailure: (workId, step) => mutate(`work/${encodeURIComponent(workId)}/contained-failure/clear`, { step }, randomUUID()),
       },
     } : {}),
     alertWebhook: alert,

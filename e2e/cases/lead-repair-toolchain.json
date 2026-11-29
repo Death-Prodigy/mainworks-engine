@@ -1,0 +1,16 @@
+{
+  "id": "lead-repair-toolchain",
+  "title": "lead repair toolchain installs tool versions declared on main through mise, reruns the recorded contained step, clears on pass or escalates on fail, and refuses missing mise or undeclared versions",
+  "description": "Verifies AC-1 for GY-4153: mainworks lead repair toolchain STEP REASON queues a toolchain repair without accepting a version from the Lead, reads declared tool versions from main's .node-version, .tool-versions or mise.toml, installs only those exact versions through the host's mise (never sudo or system packages), reruns the failed contained step STEP in the exact confinement GY-4120 recorded, clears the fault only on pass, escalates the GY-4121 way with before and after output on failure, and refuses when mise is missing or main declares no version, naming what is missing.",
+  "tags": ["cli", "api", "daemon"],
+  "target": "any",
+  "required": false,
+  "steps": [
+    {
+      "kind": "command",
+      "name": "lead repair toolchain end-to-end (CLI/model validation, main version parsing, mise install, GY-4120 confined rerun, pass clear, GY-4121 fail escalation, missing mise & undeclared repo refusals)",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/lead-repair-toolchain.test.ts",
+      "timeoutSeconds": 120
+    }
+  ]
+}
