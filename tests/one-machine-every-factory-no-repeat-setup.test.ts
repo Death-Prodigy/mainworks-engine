@@ -232,7 +232,7 @@ test(`${proof} — prepare once from factory A, then factory B runs trials, Buil
   await rm(join(shards.home('box'), '.graphyard', 'shims'), { recursive: true, force: true });
   const addUpdatable = await withConfig(mainworksConfig, () => addHost(`${ownerLogin}@box`, { run: runB, terminal: false }));
   assert.equal(addUpdatable.target, 'gy-compute@box');
-  assert.equal(addUpdatable.prepared, false, 'host add updated the older helper without sudo');
+  assert.equal('prepared' in addUpdatable && addUpdatable.prepared, false, 'host add updated the older helper without sudo');
   const probeAfterAddUpdate = await probeHost('gy-compute@box', runB);
   assert.equal(probeAfterAddUpdate.ok, true);
   assert.equal(probeAfterAddUpdate.shim, hostShimDigest, 'host add updated the listed machine to this release helper');
