@@ -10,6 +10,7 @@ import { helperSigningKeyFile, readHostReadings } from '../src/hosts.js';
 import { outdatedShimAttention } from '../src/merge-writer/remote-shards.js';
 import { encodeLoopHosts, loopHosts } from '../src/model/loop-presence.js';
 import { shardHosts, type ShardHostsFixture } from './helpers/shard-hosts.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3891 AC-1: A host whose probe lists update-shim:1 without update-shim:2 is updated by the
@@ -74,23 +75,19 @@ const neitherFormHelperScript = previousHelperScript
   .replace(`shim ${oldDigest}`, `shim ${'2'.repeat(64)}`)
   .replace(' update-shim:1', '');
 
-let hosts: ShardHostsFixture, config: string, hostsJson: string;
-const savedConfig = process.env.GRAPHYARD_CONFIG_HOME;
+let hosts: ShardHostsFixture, config: string, hostsJson: string, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await shardHosts('previous-helper-migrates', ['box'], {});
   config = await temporaryDirectory('previous-helper-migrates-config');
-  process.env.GRAPHYARD_CONFIG_HOME = config;
+  restoreEnv = patchEnv({ GRAPHYARD_CONFIG_HOME: config });
   hostsJson = join(hosts.root, 'hosts.json');
   await writeFile(hostsJson, JSON.stringify([{ target, addedAt: '2026-11-20T00:00:00.000Z', login: 'vish@box' }]));
   await mkdir(join(hosts.home('box'), '.ssh'), { recursive: true });
   await writeFile(join(hosts.home('box'), '.ssh', 'authorized_keys'), `restrict,command="graphyard-host-shim" ${keyA}\n`);
 });
 
-after(() => {
-  if (savedConfig === undefined) delete process.env.GRAPHYARD_CONFIG_HOME;
-  else process.env.GRAPHYARD_CONFIG_HOME = savedConfig;
-});
+after(() => restoreEnv?.());
 
 const run: ChildRun = (command, args, options) =>
   defaultChildRun(command, args, { ...options, env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}` } });

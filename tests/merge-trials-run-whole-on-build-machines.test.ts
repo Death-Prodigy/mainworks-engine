@@ -35,6 +35,7 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-4176: Merge trials run whole on the build machines, so trials at once follow all machines,
 // not the Lead machine's slots. Checkout, install, build, scan and test shards run on one ready
@@ -46,7 +47,7 @@ let hosts: ShardHostsFixture;
 let slots: string;
 let eventsFile: string;
 let gateFile: string;
-const previous = { image: process.env.GRAPHYARD_TRIAL_IMAGE, slots: process.env[slotsDirectoryVariable] };
+let restoreEnv: (() => void) | undefined;
 
 const fakeGitleaksScript = (where: string, logFile = eventsFile) => `#!/bin/sh
 printf '{"step":"scan","where":%s}\\n' ${JSON.stringify(JSON.stringify(where))} >> ${JSON.stringify(logFile)}
@@ -101,16 +102,10 @@ before(async () => {
   gateFile = join(hosts.root, 'release-trials');
   mkdirSync(slots, { recursive: true });
   await seedHostBins(hosts, ['host-a', 'host-b'], eventsFile);
-  process.env[slotsDirectoryVariable] = slots;
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
+  restoreEnv = patchEnv({ [slotsDirectoryVariable]: slots, GRAPHYARD_TRIAL_IMAGE: image });
 });
 
-after(() => {
-  for (const [name, value] of [['GRAPHYARD_TRIAL_IMAGE', previous.image], [slotsDirectoryVariable, previous.slots]] as const) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
-});
+after(() => restoreEnv?.());
 
 const whereScript = `const where = process.cwd().match(/\\/hosts\\/([^/]+)\\/home\\//)?.[1] ?? 'here';`;
 

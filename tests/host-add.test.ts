@@ -7,6 +7,7 @@ import { main } from '../src/cli/index.js';
 import { readHostReadings } from '../src/hosts.js';
 import { useTestStore } from './helpers/test-store.js';
 import { apiOk } from './helpers/api.js';
+import { patchEnv } from './helpers/env.js';
 import { encodeLoopHosts, loopHostsHeader, loopPresenceHeader, loopSupervisionHeader } from '../src/model/loop-presence.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
 
@@ -15,17 +16,15 @@ import { coordinationViewHeader } from '../src/server/work-view.js';
 // remove` removes it; and the probe only reads, so nothing lands on the host (tests/helpers/fake-hosts.ts).
 
 const proof = 'integration:host-add';
-let hosts: Awaited<ReturnType<typeof fakeHosts>>, config: string, savedPath: string | undefined, savedConfig: string | undefined, url = '';
+let hosts: Awaited<ReturnType<typeof fakeHosts>>, config: string, restoreEnv: (() => void) | undefined, url = '';
 useTestStore('host_add', { repository: 'fixture/hosts', credentials: [{ id: 'operator', role: 'admin', sessionKind: 'human', token: 'host-add-operator-token-xxxxxxxxxxxxxxxx' }, { id: 'loop', role: 'coordinator', sessionKind: 'ai', token: 'host-add-loop-token-xxxxxxxxxxxxxxxxxxxxx' }] }, ctx => { ctx.engine.gitRunner = null; url = ctx.url; });
 
 before(async () => {
   hosts = await fakeHosts('host-add', [{ name: 'box' }, { name: 'bare', docker: false }]);
   config = join(hosts.root, 'config');
-  savedPath = process.env.PATH; savedConfig = process.env.GRAPHYARD_CONFIG_HOME;
-  process.env.PATH = `${hosts.bin}:${process.env.PATH}`;
-  process.env.GRAPHYARD_CONFIG_HOME = config;
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: config });
 });
-after(() => { process.env.PATH = savedPath; if (savedConfig === undefined) delete process.env.GRAPHYARD_CONFIG_HOME; else process.env.GRAPHYARD_CONFIG_HOME = savedConfig; });
+after(() => restoreEnv?.());
 
 const recorded = async () => JSON.parse(await readFile(join(config, 'machine', 'hosts.json'), 'utf8').catch(() => '[]')).map((host: { target: string }) => host.target);
 const output = async (argv: string[]) => {

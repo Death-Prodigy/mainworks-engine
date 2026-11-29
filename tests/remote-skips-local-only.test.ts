@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { readShardHosts } from '../src/merge-writer/remote-shards.js';
 import { runTrial } from '../src/merge-writer/trial.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { killTrees, shardHosts, shardRepository, sshdHost, type ShardHostsFixture } from './helpers/shard-hosts.js';
 
@@ -22,8 +23,7 @@ const image = 'mainworks-trial:remote-skips';
 const plain = Array.from({ length: 6 }, (_, index) => `tests/plain-${index}.test.ts`);
 const docker = Array.from({ length: 4 }, (_, index) => `tests/uses-docker-${index}.test.ts`);
 const files = [...plain, ...docker];
-let hosts: ShardHostsFixture, second: { target: string; kill(): void; start(): Promise<void> }, target: string, repository: { root: string; sha: string }, answers: string;
-const previous = process.env.GRAPHYARD_TRIAL_IMAGE;
+let hosts: ShardHostsFixture, second: { target: string; kill(): void; start(): Promise<void> }, target: string, repository: { root: string; sha: string }, answers: string, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await shardHosts('remote-skips', ['loopback'], { [image]: `sha256:${'5c1f'.repeat(16)}` });
@@ -52,9 +52,9 @@ process.exit(failed ? 1 : 0);
     // The local-only files name Docker in their own text; the plain ones name none of the words.
     ...Object.fromEntries([...plain.map(file => [file, 'test("adds", () => equal(1 + 1, 2))\n']), ...docker.map(file => [file, 'import { docker } from "docker"\ntest("runs a container", () => docker.run("alpine"))\n'])]),
   });
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
+  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image });
 });
-after(() => { second?.kill(); if (previous === undefined) delete process.env.GRAPHYARD_TRIAL_IMAGE; else process.env.GRAPHYARD_TRIAL_IMAGE = previous; });
+after(() => { second?.kill(); restoreEnv?.(); });
 
 /** This machine's shards run the runner directly; git, ssh and Docker calls find the fixture's ssh and Docker first on PATH. */
 const run: ChildRun = async (command, args, options) => {

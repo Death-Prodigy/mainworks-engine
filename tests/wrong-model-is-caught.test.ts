@@ -1,4 +1,5 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -16,12 +17,9 @@ import type { MasterConfig } from '../src/master/profiles.js';
 
 // GY-3596: an OpenCode account registered for a Z.AI model whose live request answered on the free
 // fallback (OpenCode's banner `build · big-pickle`) is broken, shown with both models, and skipped.
-const saved = process.env[hostAccountsVariable];
-after(() => { if (saved === undefined) delete process.env[hostAccountsVariable]; else process.env[hostAccountsVariable] = saved; });
-
-test('e2e:wrong-model-is-caught — a live check on another model marks the account faulty and keeps it from the next launch', async () => {
+test('e2e:wrong-model-is-caught — a live check on another model marks the account faulty and keeps it from the next launch', async t => {
   const scratch = await temporaryDirectory('wrong-model');
-  process.env[hostAccountsVariable] = join(scratch, 'host-records');
+  patchEnv({ [hostAccountsVariable]: join(scratch, 'host-records') }, t);
   const home = join(scratch, 'opencode-a');
   await mkdir(home);
   const registry: AgentRegistry = applyRegistryMutation(emptyRegistry(), 'apply', {

@@ -8,6 +8,7 @@ import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { useTestStore } from './helpers/test-store.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
@@ -40,8 +41,7 @@ const now = () => new Date().toISOString();
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 let store: Store, url: string;
 let root: string, credentials: string, stubBin: string, installs: string;
-let base: string, head: string;
-const originalHome = process.env.HOME, originalData = process.env.XDG_DATA_HOME, originalPath = process.env.PATH;
+let base: string, head: string, restoreEnv: (() => void) | undefined;
 
 useTestStore('product-review-browser-provisioned', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
   ({ store, url } = ctx);
@@ -78,14 +78,10 @@ mkdir -p "$prefix/node_modules/.bin"
 printf '#!/bin/sh\\necho agent-browser 0.43.0\\n' > "$prefix/node_modules/.bin/agent-browser"
 chmod 755 "$prefix/node_modules/.bin/agent-browser"
 `, { mode: 0o755 });
-  const hostPath = (originalPath ?? '').split(delimiter).filter(directory => directory && !existsSync(join(directory, 'agent-browser')));
-  process.env.PATH = [stubBin, ...hostPath].join(delimiter);
-  delete process.env.XDG_DATA_HOME;
+  const hostPath = (process.env.PATH ?? '').split(delimiter).filter(directory => directory && !existsSync(join(directory, 'agent-browser')));
+  restoreEnv = patchEnv({ PATH: [stubBin, ...hostPath].join(delimiter), XDG_DATA_HOME: undefined });
 });
-after(() => {
-  process.env.PATH = originalPath; process.env.HOME = originalHome;
-  if (originalData !== undefined) process.env.XDG_DATA_HOME = originalData;
-});
+after(() => restoreEnv?.());
 
 const stored = async (id: string) => (await store.pool.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document as Work;
 async function insert(key: string) {
@@ -131,8 +127,8 @@ const doctor = async () => {
 };
 const installRuns = async () => (await readFile(installs, 'utf8').catch(() => '')).split('\n').filter(Boolean).length;
 
-test('e2e:product-review-browser-provisioned — on a host without the browser tool the loop installs it once and the product reviews run', async () => {
-  process.env.HOME = await temporaryDirectory('browser-provisioned-home');
+test('e2e:product-review-browser-provisioned — on a host without the browser tool the loop installs it once and the product reviews run', async t => {
+  patchEnv({ HOME: await temporaryDirectory('browser-provisioned-home') }, t);
   const before = await doctor();
   assert.equal(before.present, false, 'doctor reports the tool missing');
   assert.match(before.install!, /npm install --prefix \S+ --no-save agent-browser@0\.43\.0 && \S+agent-browser install/, 'doctor names the one command that installs it');
@@ -155,29 +151,26 @@ test('e2e:product-review-browser-provisioned — on a host without the browser t
   assert.equal(await installRuns(), 1, 'the tool is installed once');
 });
 
-test('e2e:product-review-browser-provisioned — a failing installer keeps the item in review with no rework and one attention line naming its error', async () => {
-  process.env.HOME = await temporaryDirectory('browser-provisioned-failing-home');
-  process.env.STUB_NPM_FAIL = '1';
-  try {
-    const runsBefore = await installRuns();
-    const item = await insert('GY-9604');
-    const fake = runtime();
-    await cycle([item], fake.exec);
-    await until(async () => (await stored(item.id)).productReview?.verdict === 'could-not-run', 'the could-not-run record', 10_000, 25);
-    // The next cycle does not rerun the failed install.
-    await cycle([item], fake.exec);
-    assert.equal(await installRuns() - runsBefore, 1, 'the failed install ran once');
-    assert.equal(fake.runs.length, 0, 'no reviewer started without the tool');
-    const stuck = await stored(item.id);
-    assert.equal(stuck.stage, 'review', 'the item stays in review');
-    assert.equal(stuck.reworkRequested, false, 'no rework');
-    assert.equal(stuck.pipeline?.reworkRounds, 0);
-    assert.equal(standingVerdict(stuck), null, 'nothing sends the head back to a worker');
-    assert.match(stuck.productReview!.findings, /npm ERR! 404 Not Found/);
-    const report = await masterStatusReport(root, await loadMasterConfig(root), async () => ({ work: [stuck], now: now() }), async () => `${base}\n`);
-    const lines = report.attention.filter((entry: { text: string }) => /npm ERR! 404 Not Found/.test(entry.text));
-    assert.equal(lines.length, 1, JSON.stringify(report.attention));
-    assert.equal(lines[0]!.subject, item.key);
-    assert.match(lines[0]!.text, /installing agent-browser@0\.43\.0 failed: npm ERR! 404 Not Found/);
-  } finally { delete process.env.STUB_NPM_FAIL; }
+test('e2e:product-review-browser-provisioned — a failing installer keeps the item in review with no rework and one attention line naming its error', async t => {
+  patchEnv({ HOME: await temporaryDirectory('browser-provisioned-failing-home'), STUB_NPM_FAIL: '1' }, t);
+  const runsBefore = await installRuns();
+  const item = await insert('GY-9604');
+  const fake = runtime();
+  await cycle([item], fake.exec);
+  await until(async () => (await stored(item.id)).productReview?.verdict === 'could-not-run', 'the could-not-run record', 10_000, 25);
+  // The next cycle does not rerun the failed install.
+  await cycle([item], fake.exec);
+  assert.equal(await installRuns() - runsBefore, 1, 'the failed install ran once');
+  assert.equal(fake.runs.length, 0, 'no reviewer started without the tool');
+  const stuck = await stored(item.id);
+  assert.equal(stuck.stage, 'review', 'the item stays in review');
+  assert.equal(stuck.reworkRequested, false, 'no rework');
+  assert.equal(stuck.pipeline?.reworkRounds, 0);
+  assert.equal(standingVerdict(stuck), null, 'nothing sends the head back to a worker');
+  assert.match(stuck.productReview!.findings, /npm ERR! 404 Not Found/);
+  const report = await masterStatusReport(root, await loadMasterConfig(root), async () => ({ work: [stuck], now: now() }), async () => `${base}\n`);
+  const lines = report.attention.filter((entry: { text: string }) => /npm ERR! 404 Not Found/.test(entry.text));
+  assert.equal(lines.length, 1, JSON.stringify(report.attention));
+  assert.equal(lines[0]!.subject, item.key);
+  assert.match(lines[0]!.text, /installing agent-browser@0\.43\.0 failed: npm ERR! 404 Not Found/);
 });

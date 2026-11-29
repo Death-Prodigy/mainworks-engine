@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -120,13 +121,7 @@ test('e2e:worker-verification-error-details — forced runner failure surfaces e
   const timer = setInterval(() => { void pump().catch(() => {}); }, 50);
   t.after(() => clearInterval(timer));
 
-  const saved = { url: process.env.GRAPHYARD_URL, token: process.env.GRAPHYARD_TOKEN, file: process.env.GRAPHYARD_TOKEN_FILE };
-  process.env.GRAPHYARD_URL = url; process.env.GRAPHYARD_TOKEN = worker.token; delete process.env.GRAPHYARD_TOKEN_FILE;
-  t.after(() => {
-    if (saved.url === undefined) delete process.env.GRAPHYARD_URL; else process.env.GRAPHYARD_URL = saved.url;
-    if (saved.token === undefined) delete process.env.GRAPHYARD_TOKEN; else process.env.GRAPHYARD_TOKEN = saved.token;
-    if (saved.file !== undefined) process.env.GRAPHYARD_TOKEN_FILE = saved.file;
-  });
+  patchEnv({ GRAPHYARD_URL: url, GRAPHYARD_TOKEN: worker.token, GRAPHYARD_TOKEN_FILE: undefined }, t);
 
   const run = async (command: typeof verifyCommand, args: string[]) => {
     const printed: unknown[] = [];

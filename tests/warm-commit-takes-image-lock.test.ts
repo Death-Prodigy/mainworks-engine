@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -13,11 +14,10 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // One stand-in Docker shared by the loop and two installs: an overlapping export is recorded,
 // and only a finished build makes its tag inspectable. No real Docker or host lock is touched.
-test('integration:warm-commit-takes-image-lock — warm build and commit exclude deploy builds; a second install waits and reuses the first install’s tag', { timeout: 30_000 }, async () => {
-  const locks = process.env.MAINWORKS_LOCK_ROOT = await temporaryDirectory('warm-commit-locks');
+test('integration:warm-commit-takes-image-lock — warm build and commit exclude deploy builds; a second install waits and reuses the first install’s tag', { timeout: 30_000 }, async t => {
+  const locks = await temporaryDirectory('warm-commit-locks');
   const from = 'a'.repeat(40), commit = 'b'.repeat(40), image = 'mainworks-trial:fixture';
-  process.env.GRAPHYARD_VERSION = '2026.11.28';
-  process.env.GRAPHYARD_BUILD_REVISION = commit;
+  patchEnv({ MAINWORKS_LOCK_ROOT: locks, GRAPHYARD_VERSION: '2026.11.28', GRAPHYARD_BUILD_REVISION: commit }, t);
   const images = new Set([image]), events: string[] = [], overlaps: string[] = [], unlocked: string[] = [];
   let writing = '';
   let committed!: () => void, built!: () => void;
@@ -73,28 +73,22 @@ test('integration:warm-commit-takes-image-lock — warm build and commit exclude
     });
     return { file, controlFile: controlPlaneRecordPath(root), ports, actions, serving: () => serving };
   };
-  try {
-    const core = await install('core'), huck = await install('huck');
-    const warm = ensureWarmImage({ root: '/fixture', commit, image, run, deadline: Date.now() + 25_000 });
-    await committing;
-    const first = deployOnce(core.file, core.ports, () => {}, null);
-    await building;
-    const second = deployOnce(huck.file, huck.ports, () => {}, null);
-    const results = await Promise.all([warm, first, second]);
-    assert.deepEqual(overlaps, [], 'warm commit and deploy export must never overlap');
-    assert.deepEqual(unlocked, [], 'warm build and commit must hold the same host lock as deploy');
-    assert.ok(events.indexOf('deploy build:start') > events.indexOf('warm commit:end'));
-    assert.equal(events.filter(event => event === 'deploy build:start').length, 1, 'second install waits and reuses the completed tag');
-    assert.deepEqual(results.slice(1), ['deployed', 'deployed']);
-    for (const [name, one] of [['core', core], ['huck', huck]] as const) {
-      assert.equal(one.serving(), commit);
-      assert.equal(readDeployRecord(one.file)?.tip, commit);
-      assert.equal(readControlPlaneRecord(one.controlFile)?.commit, commit, 'each install keeps its control-plane record inside its own root');
-      assert.deepEqual(one.actions, [`${name}:restart`, `${name}:pin`], 'each install changes only its own service and release');
-    }
-  } finally {
-    delete process.env.MAINWORKS_LOCK_ROOT;
-    delete process.env.GRAPHYARD_VERSION;
-    delete process.env.GRAPHYARD_BUILD_REVISION;
+  const core = await install('core'), huck = await install('huck');
+  const warm = ensureWarmImage({ root: '/fixture', commit, image, run, deadline: Date.now() + 25_000 });
+  await committing;
+  const first = deployOnce(core.file, core.ports, () => {}, null);
+  await building;
+  const second = deployOnce(huck.file, huck.ports, () => {}, null);
+  const results = await Promise.all([warm, first, second]);
+  assert.deepEqual(overlaps, [], 'warm commit and deploy export must never overlap');
+  assert.deepEqual(unlocked, [], 'warm build and commit must hold the same host lock as deploy');
+  assert.ok(events.indexOf('deploy build:start') > events.indexOf('warm commit:end'));
+  assert.equal(events.filter(event => event === 'deploy build:start').length, 1, 'second install waits and reuses the completed tag');
+  assert.deepEqual(results.slice(1), ['deployed', 'deployed']);
+  for (const [name, one] of [['core', core], ['huck', huck]] as const) {
+    assert.equal(one.serving(), commit);
+    assert.equal(readDeployRecord(one.file)?.tip, commit);
+    assert.equal(readControlPlaneRecord(one.controlFile)?.commit, commit, 'each install keeps its control-plane record inside its own root');
+    assert.deepEqual(one.actions, [`${name}:restart`, `${name}:pin`], 'each install changes only its own service and release');
   }
 });

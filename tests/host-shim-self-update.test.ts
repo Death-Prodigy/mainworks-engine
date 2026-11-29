@@ -14,6 +14,7 @@ import { runTrial } from '../src/merge-writer/trial.js';
 import { fakeHosts } from './helpers/fake-hosts.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { dockerCreates, fixtureShim, shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3780: after a release changes graphyard-host-shim the loop updates each host over its restricted
 // key; nobody runs host prepare. A host that does not take the update reads away with the reason.
@@ -21,17 +22,15 @@ import { dockerCreates, fixtureShim, shardHosts, shardRepository, type ShardHost
 const proof = 'integration:host-shim-self-update';
 const image = 'mainworks-trial:self-update', target = 'gy-compute@box';
 const files = Array.from({ length: 4 }, (_, index) => `tests/plain-${index}.test.ts`);
-let hosts: ShardHostsFixture, file: string, repository: { root: string; sha: string };
-const previous = { image: process.env.GRAPHYARD_TRIAL_IMAGE, slots: process.env[slotsDirectoryVariable] };
+let hosts: ShardHostsFixture, file: string, repository: { root: string; sha: string }, restoreEnv: (() => void) | undefined;
 before(async () => {
   hosts = await shardHosts('host-shim-self-update', ['box'], { [image]: `sha256:${'3780'.repeat(16)}` });
   file = join(hosts.root, 'hosts.json');
   await writeFile(file, JSON.stringify([{ target, addedAt: 'x' }]));
   repository = await shardRepository('host-shim-self-update-repo', files, Object.fromEntries(files.map(name => [name, 'test("adds", () => {})\n'])));
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
-  process.env[slotsDirectoryVariable] = join(hosts.root, 'slots');
+  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image, [slotsDirectoryVariable]: join(hosts.root, 'slots') });
 });
-after(() => { for (const [name, value] of [['GRAPHYARD_TRIAL_IMAGE', previous.image], [slotsDirectoryVariable, previous.slots]] as const) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+after(() => restoreEnv?.());
 
 // GY-4112: one heat sample per probe, not five 0.5 s apart; each probe cost 2.6 s of sleep on a machine with sensors.
 const probeOnce = { GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' };

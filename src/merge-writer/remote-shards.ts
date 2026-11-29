@@ -12,7 +12,7 @@ import { availableParallelism, homedir, hostname, tmpdir } from 'node:os';
 import type { ChildRun } from '../child-runner.js';
 import { shellQuote } from '../shell-quote.js';
 import { allowedCpus } from '../reserved-cpus.js';
-import { probeShimVerbs, supportsCheckImages, supportsNetworkedE2e, supportsRunShardNonce, supportsWarmImageV2 } from '../host-shim.js';
+import { probeShimVerbs, supportsCheckImages, supportsHeatLimit, supportsNetworkedE2e, supportsRunShardNonce, supportsWarmImageV2 } from '../host-shim.js';
 import { benchHost, hostAddCommand, hostBench, hostKnownHostsFile, hostLoginTarget, probeHost, readHosts, sshTarget, type HostReading as HostProbe, type HostShareProbe } from '../hosts.js';
 import { generateTrialVerdictNonce, harnessModules, parseTrialVerdict, trialImage, trialVerdictMissingNonce } from './trial-container.js';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +25,7 @@ import { featureMapCaseId } from '../app-feature-check.js';
 import { machineName, mergeFactories, stripHostAdd } from '../model/machine-load.js';
 
 /** One host's reading: cores, cores busy (1-minute load), the share of CPU stolen, and its hottest CPU sensor against the heat limit. */
-export interface HostReading { name: string; cores: number; busy: number; steal: number; celsius: number | null; limit: number; away: boolean; reason?: string; /** GY-3645: its shim runs a check's Compose services. */ compose?: boolean; /** GY-4111: its probe says the confined runtime sandbox works there. */ sandbox?: boolean; /** GY-3804: the verbs this host's shim probe listed, so trials choose v1 or v2 calls per host. */ verbs?: readonly string[]; /** GY-4010: per-install share on the host when shares.json exists. */ share?: HostShareProbe | null }
+export interface HostReading { name: string; cores: number; busy: number; steal: number; celsius: number | null; limit: number; /** GY-4255: sensor name and label reported by the host probe. */ sensor?: string; /** GY-4255: explicit per-host heat limit override from hosts.json. */ hotCelsiusOverride?: number; away: boolean; reason?: string; /** GY-3645: its shim runs a check's Compose services. */ compose?: boolean; /** GY-4111: its probe says the confined runtime sandbox works there. */ sandbox?: boolean; /** GY-3804: the verbs this host's shim probe listed, so trials choose v1 or v2 calls per host. */ verbs?: readonly string[]; /** GY-4010: per-install share on the host when shares.json exists. */ share?: HostShareProbe | null }
 
 /** The targets of the hosts `mainworks host add` recorded; none when it recorded none. */
 export const shardHosts = async () => (await readHosts().catch(() => [])).map(host => host.target);
@@ -67,7 +67,7 @@ export async function rereadHotHosts(
     const reread = second.get(first.name);
     if (!reread) return first;
     if (!reread.away && reread.celsius !== null && reread.celsius >= reread.limit) {
-      return { ...reread, reason: `too hot (${first.celsius}°C, then ${reread.celsius}°C; limit ${reread.limit}°C)` };
+      return { ...reread, reason: `too hot (${first.celsius}°C, then ${reread.celsius}°C; limit ${reread.limit}°C)${reread.sensor ? ` (${reread.sensor})` : ''}` };
     }
     return reread;
   });
@@ -154,16 +154,19 @@ export async function splitLocalOnlyTests(
  * A trial passes its own `transport`, so the probe's connection carries its shards too. */
 export async function readShardHosts(targets: readonly string[], run: ChildRun, cores: number, transport?: ShardSshSession, hostsFile?: string): Promise<HostReading[]> {
   const ssh = transport ?? shardSshSession(run);
+  const overrides = new Map((await readHosts(hostsFile).catch(() => [])).flatMap(host => typeof host.hotCelsius === 'number' && Number.isFinite(host.hotCelsius) ? [[host.target, host.hotCelsius] as const] : []));
   try { return await Promise.all([null, ...targets].map(async target => {
     const name = target ?? hostname();
+    const override = target ? overrides.get(target) : undefined;
     // GY-4160, GY-4198: a benched host (missing image, pull denied, or silent shard) is skipped until its cooldown expires.
     const bench = target ? await hostBench(target, hostsFile) : null;
-    if (bench) return { name, cores: 0, busy: 0, steal: 0, celsius: null, limit: trialHotCelsius, away: true, reason: bench.reason };
+    if (bench) return { name, cores: 0, busy: 0, steal: 0, celsius: null, limit: override ?? trialHotCelsius, away: true, reason: bench.reason };
     const probe = await probeHost(target, async (program, args, options) => target && program === 'ssh' ? ssh.session(target, words => run(program, [...words, args.at(-1)!], options)) : run(program, args, options));
     // This machine always takes shards: an unreadable reading here means only that its Docker or sensors did not answer.
-    if (!probe.ok) return { name, cores: target ? 0 : cores, busy: 0, steal: 0, celsius: null, limit: trialHotCelsius, away: target !== null, ...(target ? { reason: probe.reason } : {}) };
+    if (!probe.ok) return { name, cores: target ? 0 : cores, busy: 0, steal: 0, celsius: null, limit: override ?? trialHotCelsius, away: target !== null, ...(target ? { reason: probe.reason } : {}) };
     const verbs = target ? probeShimVerbs(probe) : undefined;
-    return { name, cores: probe.cores ?? cores, busy: probe.load ?? 0, steal: probe.stat?.total ? probe.stat.steal / probe.stat.total : 0, celsius: probe.celsius, limit: trialHotCelsius, away: false, ...(target && probe.compose ? { compose: true } : {}), ...(target && probe.sandbox ? { sandbox: true } : {}), ...(verbs && (!supportsWarmImageV2(verbs) || !supportsCheckImages(verbs) || !supportsRunShardNonce(verbs) || !supportsNetworkedE2e(verbs)) ? { verbs } : {}), ...(target && probe.share ? { share: probe.share } : {}) };
+    const limit = override ?? probe.limit;
+    return { name, cores: probe.cores ?? cores, busy: probe.load ?? 0, steal: probe.stat?.total ? probe.stat.steal / probe.stat.total : 0, celsius: probe.celsius, limit, ...(probe.sensor ? { sensor: probe.sensor } : {}), ...(override !== undefined ? { hotCelsiusOverride: override } : {}), away: false, ...(target && probe.compose ? { compose: true } : {}), ...(target && probe.sandbox ? { sandbox: true } : {}), ...(verbs && (!supportsWarmImageV2(verbs) || !supportsCheckImages(verbs) || !supportsRunShardNonce(verbs) || !supportsNetworkedE2e(verbs) || !supportsHeatLimit(verbs)) ? { verbs } : {}), ...(target && probe.share ? { share: probe.share } : {}) };
   })); } finally { if (!transport) await ssh.close(); }
 }
 
@@ -579,7 +582,7 @@ export const warmInUseDirectory = (home = homedir()) => join(home, '.graphyard',
  * lacks, or the warm image, sent once per tag — then clones the commit into a run directory. Shards run
  * there through the shim's `run-shard`; `close` cleans every run directory.
  */
-export function remoteShardSession(input: { root: string; sha: string; baseTip?: string; image: string; run: ChildRun; deadline: number; signal?: AbortSignal; transport?: ShardSshSession; hosts?: readonly Pick<HostReading, 'name' | 'verbs'>[]; /** GY-3907: the image every host runs, in place of the trial's warm image, in the form the host's helper takes. */ warm?: (version: 'v1' | 'v2') => Promise<string>;
+export function remoteShardSession(input: { root: string; sha: string; baseTip?: string; image: string; run: ChildRun; deadline: number; signal?: AbortSignal; transport?: ShardSshSession; hosts?: readonly Pick<HostReading, 'name' | 'verbs' | 'hotCelsiusOverride'>[]; /** GY-3907: the image every host runs, in place of the trial's warm image, in the form the host's helper takes. */ warm?: (version: 'v1' | 'v2') => Promise<string>;
   /** GY-4053: hears what an image send waits for when it starts waiting for the host's image lock, and null once it holds it. */ onWait?: (reason: string | null) => unknown; hostsFile?: string;
   /** GY-4198: silence bound before a remote shard with no CPU use and no new output is dropped (default: 3 minutes). */ silenceMs?: number;
   /** GY-4198: how often a quiet remote shard checks host CPU use. */ silencePollMs?: number;
@@ -590,6 +593,11 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
   const local = async (command: string, args: string[]) => String(await input.run(command, args, { timeoutMs: remaining() })).trim();
   const transport = input.transport ?? shardSshSession(input.run);
   const verbsByHost = new Map((input.hosts ?? []).map(host => [host.name, host.verbs]));
+  const hotOverrideByHost = new Map((input.hosts ?? []).flatMap(host => host.hotCelsiusOverride !== undefined ? [[host.name, host.hotCelsiusOverride] as const] : []));
+  const hotOverride = (target: string) => {
+    const override = hotOverrideByHost.get(target);
+    return override !== undefined && supportsHeatLimit(verbsByHost.get(target)) ? { hotCelsius: override } : {};
+  };
   /** GY-4160: record a missing-image or pull-denied fault on `target` by benching it with a one-line reason naming the image. */
   const noteMissingImage = async (target: string, output: string) => {
     const missing = missingImageFault(output);
@@ -661,9 +669,11 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
       const run = await ready.get(target)!, shard = index + 1;
       // GY-3928: only helpers advertising run-shard:3 accept a per-run nonce and emit a nonce-authenticated verdict; older helpers (run-shard:2) use the previous form with fetch-records.
       const nonce = supportsRunShardNonce(verbsByHost.get(target)) ? generateTrialVerdictNonce() : null;
-      const request = JSON.stringify(nonce
-        ? { files, argv: argv('{list}', '{records}'), cpus, deadline: input.deadline, nonce }
-        : { files, argv: argv('{list}', '{records}'), cpus, deadline: input.deadline });
+      const request = JSON.stringify({
+        files, argv: argv('{list}', '{records}'), cpus, deadline: input.deadline,
+        ...(nonce ? { nonce } : {}),
+        ...hotOverride(target),
+      });
       const silenceMs = input.silenceMs ?? remoteShardSilenceMs;
       const pollMs = input.silencePollMs ?? Math.min(30_000, Math.max(50, Math.floor(silenceMs / 3)));
       const readHost = input.readHost ?? (async (name: string) => (await readShardHosts([name], input.run, availableParallelism(), transport, input.hostsFile))[1] ?? null);
@@ -754,9 +764,11 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
       }
       const verb = network ? 'run-e2e' : 'run-shard';
       const nonce = supportsRunShardNonce(verbsByHost.get(target)) ? generateTrialVerdictNonce() : null;
-      const request = JSON.stringify(nonce
-        ? { files: ['-'], argv: [...argv], cpus, deadline: input.deadline, nonce }
-        : { files: ['-'], argv: [...argv], cpus, deadline: input.deadline });
+      const request = JSON.stringify({
+        files: ['-'], argv: [...argv], cpus, deadline: input.deadline,
+        ...(nonce ? { nonce } : {}),
+        ...hotOverride(target),
+      });
       let end: { ok: boolean; out: string; status: number | null };
       try { end = { ok: true, out: String(await transport.session(target, words => input.run('sh', ['-c', `printf '%s' ${shellQuote(request)} | ${['ssh', ...words, `${verb} ${run} ${index}`].map(shellQuote).join(' ')}`], { timeoutMs: remaining(), ...(input.signal ? { signal: input.signal } : {}) }))), status: 0 }; }
       catch (error) {
@@ -795,7 +807,7 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
           }
         }
       }
-      const out = await shim(target, `run-check ${run}`, `printf '%s' ${shellQuote(JSON.stringify({ ...check, deadline: input.deadline }))}`);
+      const out = await shim(target, `run-check ${run}`, `printf '%s' ${shellQuote(JSON.stringify({ ...check, deadline: input.deadline, ...hotOverride(target) }))}`);
       try { return remoteCheckEnd(target, out); }
       catch (error) {
         if (error instanceof HostDroppedError) await noteMissingImage(target, out);
@@ -866,7 +878,7 @@ export function remoteCheckEnd(target: string, out: string): RemoteCheckEnd {
 }
 
 /** One trial's shard record, for master status: what ran them, wall time, shards run and run remotely, waits while a host idled, and each host's reading. */
-export interface RemoteShardRun { /** GY-3526: the worker verification that ran them; absent for a merge trial. */ label?: string; at: string; wallMs: number; shards: number; remote: number; /** GY-4002: the trial's e2e cases, and those run on a test machine. */ e2e?: { cases: number; remote: number }; queuedWhileIdle: number; host: string; celsius: number | null; hosts: { name: string; away: boolean; reason?: string; celsius: number | null; freeCores: number }[] }
+export interface RemoteShardRun { /** GY-3526: the worker verification that ran them; absent for a merge trial. */ label?: string; at: string; wallMs: number; shards: number; remote: number; /** GY-4002: the trial's e2e cases, and those run on a test machine. */ e2e?: { cases: number; remote: number }; queuedWhileIdle: number; host: string; celsius: number | null; hosts: { name: string; away: boolean; reason?: string; celsius: number | null; limit?: number; freeCores: number }[] }
 const remoteShardRecordPath = (root: string) => join(stateDirectory(root), 'remote-shards.json');
 const keptRuns = 20;
 
@@ -921,7 +933,7 @@ export function remoteShardSummary(runs: readonly RemoteShardRun[], probes?: rea
     ? probes.filter(probe => !probe.local).map(probe => {
       const reason = probe.reason && listed?.has(machineName(probe.host)) ? stripHostAdd(probe.reason) : probe.reason;
       const factories = mergeFactories(probe.factories, factoriesByMachine?.get(machineName(probe.host)));
-      return { name: probe.host, away: probe.away, ...(reason ? { reason } : {}), celsius: probe.celsius, readAt: probe.at ?? null, state: probe.away ? 'away' : 'ready', ...(factories.length ? { factories } : {}) };
+      return { name: probe.host, away: probe.away, ...(reason ? { reason } : {}), celsius: probe.celsius, ...(probe.limit === undefined ? {} : { limit: probe.limit }), ...(probe.sensor ? { sensor: probe.sensor } : {}), readAt: probe.at ?? null, state: probe.away ? 'away' : 'ready', ...(factories.length ? { factories } : {}) };
     })
     : latest.hosts.map(host => {
       const reason = host.reason && listed?.has(machineName(host.name)) ? stripHostAdd(host.reason) : host.reason;
@@ -1008,7 +1020,7 @@ export function zeroRemoteShareAttention(
   )];
   const detail = reasons.length
     ? reasons.join('; ')
-    : latest.hosts.some(host => readyNames.has(host.name) && host.celsius !== null && host.celsius >= trialHotCelsius)
+    : latest.hosts.some(host => readyNames.has(host.name) && host.celsius !== null && host.celsius >= (host.limit ?? trialHotCelsius))
       ? 'every ready host was at or above its heat limit'
       : 'no shard was placed remotely';
   return [{

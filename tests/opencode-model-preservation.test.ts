@@ -8,6 +8,7 @@ import { emptyRegistry, proposedRuntimes, repinRuntime, type AgentRegistry } fro
 import { accountLaunch, registryLaunchArgs } from '../src/master/environments.js';
 import { registryHeadlessLaunch } from '../src/runner/roles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { patchEnv } from './helpers/env.js';
 
 /**
  * GY-3301: an account's explicitly selected model survives every writer that touches the fleet
@@ -73,9 +74,7 @@ const interactiveModel = () => {
 const selectedModel = () => registry.accounts.find(account => account.name === 'opencode-a')!.model;
 
 test('e2e:opencode-model-preservation — an explicit glm-5.3 account selection survives fleet refresh, canary repin and unrelated partial updates, keeps feeding launches its concrete id, and an explicit model change still works', async t => {
-  const savedDataHome = process.env.XDG_DATA_HOME;
-  delete process.env.XDG_DATA_HOME; // discovery sees only the fixture's logins, never this host's own
-  t.after(() => { if (savedDataHome !== undefined) process.env.XDG_DATA_HOME = savedDataHome; });
+  patchEnv({ XDG_DATA_HOME: undefined }, t); // discovery sees only the fixture's logins, never this host's own
 
   // The fleet as production held it: an OpenCode account on the id-less default, and glm-5.3 named.
   registry = applyRegistryMutation(registry, 'apply', {

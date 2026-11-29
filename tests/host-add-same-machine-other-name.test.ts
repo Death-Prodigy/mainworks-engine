@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fakeHosts } from './helpers/fake-hosts.js';
+import { patchEnv } from './helpers/env.js';
 import { main } from '../src/cli/index.js';
 
 // GY-4009: one machine added under a second name (an ssh-config alias) or another port is the host
 // already recorded, matched by its SSH host key: hosts.json keeps one entry and host add names it.
 // A genuinely new machine is still added.
 
-let hosts: Awaited<ReturnType<typeof fakeHosts>>, config: string;
-const saved = { PATH: process.env.PATH, GRAPHYARD_CONFIG_HOME: process.env.GRAPHYARD_CONFIG_HOME, HOME: process.env.HOME };
+let hosts: Awaited<ReturnType<typeof fakeHosts>>, config: string, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await fakeHosts('host-add-same-machine', [{ name: 'box', tailscale: true }, { name: 'other' }]);
@@ -18,11 +18,9 @@ before(async () => {
   const home = join(hosts.root, 'operator-home');
   await mkdir(join(home, '.ssh'), { recursive: true });
   await writeFile(join(home, '.ssh', 'config'), 'Host boxy\n  HostName box\n  User gy-compute\n  Port 2222\n');
-  process.env.PATH = `${hosts.bin}:${process.env.PATH}`;
-  process.env.GRAPHYARD_CONFIG_HOME = config;
-  process.env.HOME = home;
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: config, HOME: home });
 });
-after(() => { for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+after(() => restoreEnv?.());
 
 const recorded = async () => JSON.parse(await readFile(join(config, 'machine', 'hosts.json'), 'utf8').catch(() => '[]')).map((host: { target: string }) => host.target);
 const output = async (argv: string[]) => {

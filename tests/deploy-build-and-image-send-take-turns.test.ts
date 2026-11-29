@@ -9,6 +9,7 @@ import { remoteShardSession, type ShardSshSession } from '../src/merge-writer/re
 import { deployPorts } from './helpers/deploy-ports.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
+import { withEnv } from './helpers/env.js';
 
 const a = 'a'.repeat(40), b = 'b'.repeat(40), sha = 'c'.repeat(40);
 
@@ -29,8 +30,7 @@ function fakeDocker(ms: number) {
 }
 
 test('integration:deploy-build-and-image-send-take-turns — a deploy build and a warm image save started one second apart both succeed in turn, each status naming what it waits for', { timeout: 60_000 }, async () => {
-  process.env.MAINWORKS_LOCK_ROOT = await temporaryDirectory('send-turns-locks');
-  try {
+  await withEnv({ MAINWORKS_LOCK_ROOT: await temporaryDirectory('send-turns-locks') }, async () => {
     const docker = fakeDocker(2500), root = await temporaryDirectory('send-turns-deploy');
     let running = a;
     const deploy = deployOnce(deployRecordPath(root), deployPorts(b, a, {
@@ -72,5 +72,5 @@ test('integration:deploy-build-and-image-send-take-turns — a deploy build and 
     assert.equal(deployWait, 'Waits for a warm image send to vish-msi to finish', 'the deploy says what it waits for');
     assert.deepEqual(docker.spans.slice(2).map(span => span.what), ['save', 'build']);
     assert.ok(docker.spans[3]!.start >= docker.spans[2]!.end, 'the save and the build never overlap');
-  } finally { delete process.env.MAINWORKS_LOCK_ROOT; }
+  });
 });

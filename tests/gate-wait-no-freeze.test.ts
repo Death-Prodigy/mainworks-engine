@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -18,6 +18,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { until } from './helpers/until.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3518: one batch gate waiting for a host heavy-job slot paused every new implementation launch,
 // so the items that would have cleared the jam could not start either. A gate that only waits for
@@ -29,16 +30,13 @@ const start = Date.parse('2030-06-01T00:00:00Z');
 const iso = (at: number) => new Date(at).toISOString();
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
 const passing = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {}, e2e: [] } as unknown as MergeTrialRun;
-const previous = process.env[slotsDirectoryVariable];
-after(() => { if (previous === undefined) delete process.env[slotsDirectoryVariable]; else process.env[slotsDirectoryVariable] = previous; });
-
 /** Every host heavy-job slot held, a gate waiting for one, a ready item and a free worker. */
-async function world(label: string) {
+async function world(t: TestContext, label: string) {
   const base = await temporaryDirectory(label);
   const slots = join(base, 'heavy-jobs');
   await mkdir(slots, { recursive: true });
   await writeFile(join(slots, 'limit'), '1\n');
-  process.env[slotsDirectoryVariable] = slots;
+  patchEnv({ [slotsDirectoryVariable]: slots }, t);
   const pusher = join(base, 'pusher'), coordinator = join(base, 'coordinator');
   const { origin, head: verified } = await gitRepo({ root: pusher, label: 'pusher', files: { 'graphyard.json': '{}' }, origin: true });
   await writeFile(join(pusher, 'f1.ts'), 'ok\n');
@@ -89,8 +87,8 @@ async function world(label: string) {
   return { coordinator, tip, config, state, effects, loop, held, checks, dispatched, work, summary };
 }
 
-test('integration:gate-wait-no-freeze — with every heavy-job slot held and the gate waiting for one, a free worker launches the ready item; the gate takes the next slot that frees', { timeout: 120_000 }, async () => {
-  const yard = await world('gate-wait-no-freeze');
+test('integration:gate-wait-no-freeze — with every heavy-job slot held and the gate waiting for one, a free worker launches the ready item; the gate takes the next slot that frees', { timeout: 120_000 }, async t => {
+  const yard = await world(t, 'gate-wait-no-freeze');
   const flight = (await batchGateStep(yard.loop))!.gate!;
   await until(() => /waiting for a host heavy-job slot/.test(yard.summary()?.progress ?? ''), 'the gate waits for a slot', 15_000);
 
@@ -107,8 +105,8 @@ test('integration:gate-wait-no-freeze — with every heavy-job slot held and the
   assert.equal(readGateRecord(gateRecordPath(yard.coordinator))!.verified, yard.tip, 'the gate verified main');
 });
 
-test('e2e:gate-wait-no-freeze — with the gate waiting for a slot a ready item is claimed, and master status shows both the waiting gate and the claimed item', { timeout: 120_000 }, async () => {
-  const yard = await world('gate-wait-no-freeze-status');
+test('e2e:gate-wait-no-freeze — with the gate waiting for a slot a ready item is claimed, and master status shows both the waiting gate and the claimed item', { timeout: 120_000 }, async t => {
+  const yard = await world(t, 'gate-wait-no-freeze-status');
   const flight = (await batchGateStep(yard.loop))!.gate!;
   await until(() => /waiting for a host heavy-job slot/.test(yard.summary()?.progress ?? ''), 'the gate waits for a slot', 15_000);
   await runCycle(yard.config, yard.state, yard.effects, () => start);

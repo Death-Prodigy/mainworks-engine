@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { runRemoteSession } from '../src/remote-session.js';
 import { supervise } from '../src/session-watch.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { dockerCreates, git, killTrees, shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 
@@ -35,8 +36,7 @@ printf 'half a line, no newline yet' >&2
 node "$GRAPHYARD_CLI" complete GY-1 1 --head
 echo "the runtime finished"
 `;
-let hosts: ShardHostsFixture, worktree: string, account: string, cli: string, calls: string, token: string;
-const previousPath = process.env.PATH;
+let hosts: ShardHostsFixture, worktree: string, account: string, cli: string, calls: string, token: string, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await shardHosts('remote-session', ['sessionhost'], { [image]: `sha256:${'5e55'.repeat(16)}` });
@@ -59,9 +59,9 @@ appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ argv: process.argv.sli
 console.log('GY-1 epoch 1 submitted');
 `);
   // The fixture's ssh and Docker first; the runtime and node for the session, which is given this PATH.
-  process.env.PATH = `${hosts.bin}:${worktree}/bin:${join(process.execPath, '..')}:${previousPath}`;
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${worktree}/bin:${join(process.execPath, '..')}:${process.env.PATH}` });
 });
-after(() => { process.env.PATH = previousPath; });
+after(() => restoreEnv?.());
 
 // No Git identity is forwarded by hand: the session commits under this worktree's own.
 const env = () => ({ CODEX_HOME: account, PATH: process.env.PATH! });
@@ -124,12 +124,12 @@ test(`${proof} — a session on an added host uses its account, no login file is
   for (const flag of ['--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges']) assert.ok(create.includes(flag), `the session container is created ${flag}, as a trial's is, so its root is no disk it writes to`);
 });
 
-test(`${proof} — a host that drops ends the session, and its supervisor releases the lease so the item returns to the queue`, { timeout: 300_000 }, async () => {
+test(`${proof} — a host that drops ends the session, and its supervisor releases the lease so the item returns to the queue`, { timeout: 300_000 }, async t => {
   const released: string[] = [];
   const renew = async () => ({ lease: { epoch: 1, expiresAt: new Date(Date.now() + 120_000).toISOString() }, updatedAt: new Date().toISOString() });
   const forwarded = env();
   const words = [...Object.keys(forwarded).flatMap(name => ['--env', name]), '--home', account, '--cli', cli, '--', join(worktree, 'bin', 'codex')];
-  Object.assign(process.env, forwarded, { GRAPHYARD_TRIAL_IMAGE: image });
+  patchEnv({ ...forwarded, GRAPHYARD_TRIAL_IMAGE: image }, t);
   const cwd = process.cwd();
   process.chdir(worktree);
   try {

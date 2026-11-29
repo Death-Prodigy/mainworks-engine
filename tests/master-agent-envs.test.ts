@@ -28,6 +28,7 @@ import type { FleetClient, FleetProbe } from '../src/fleet.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { chooseSession, emptyRegistry, foldObservations, proposedRuntimes, type AgentRegistry, type FleetRoleName, type FleetSession } from '../src/model/registry.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { patchEnv } from './helpers/env.js';
 
 /**
  * The control-plane registry every launch takes its account and slot from (GY-3030), in memory:
@@ -69,10 +70,9 @@ const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id:
 const hour = 3_600_000, future = (ms = hour) => new Date(Date.now() + ms).toISOString();
 
 // A private directory of agent environments for the whole file, so nothing reads the machine's own.
-let environments = '';
-const previousRoot = process.env.GRAPHYARD_AGENT_ENVIRONMENTS;
-before(async () => { environments = await temporaryDirectory('agent-environments'); process.env.GRAPHYARD_AGENT_ENVIRONMENTS = environments; });
-after(async () => { if (previousRoot === undefined) delete process.env.GRAPHYARD_AGENT_ENVIRONMENTS; else process.env.GRAPHYARD_AGENT_ENVIRONMENTS = previousRoot; });
+let environments = '', restoreEnv: (() => void) | undefined;
+before(async () => { environments = await temporaryDirectory('agent-environments'); restoreEnv = patchEnv({ GRAPHYARD_AGENT_ENVIRONMENTS: environments }); });
+after(() => restoreEnv?.());
 
 async function account(directory: string, name: string, login: 'claude' | 'codex' | 'opencode' | 'cursor' | null, token = `${name}-oauth-token`) {
   const home = join(directory, name); await mkdir(home, { recursive: true });

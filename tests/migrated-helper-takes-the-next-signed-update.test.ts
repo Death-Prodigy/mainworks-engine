@@ -9,6 +9,7 @@ import { hostShimDigest, hostShimScript, hostShimVerbs } from '../src/host-shim.
 import { helperSigner, helperSigningKeyFile, readHostReadings } from '../src/hosts.js';
 import { shardHosts, type ShardHostsFixture } from './helpers/shard-hosts.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3896 AC-2: the copy a migration installs stores the coordinator's signer in the compute user's
 // own state, so the next release's signed update applies through it with no person involved. A copy
@@ -40,16 +41,15 @@ os.replace(file.name, own)
 esac
 `;
 
-let hosts: ShardHostsFixture, config: string, hostsJson: string;
-const saved = process.env.GRAPHYARD_CONFIG_HOME;
+let hosts: ShardHostsFixture, config: string, hostsJson: string, restoreEnv: (() => void) | undefined;
 before(async () => {
   hosts = await shardHosts('migrated-helper-next-update', ['box'], {});
   config = await temporaryDirectory('migrated-helper-next-update-config');
-  process.env.GRAPHYARD_CONFIG_HOME = config;
+  restoreEnv = patchEnv({ GRAPHYARD_CONFIG_HOME: config });
   hostsJson = join(hosts.root, 'hosts.json');
   await writeFile(hostsJson, JSON.stringify([{ target, addedAt: '2026-11-20T00:00:00.000Z', login: 'vish@box' }]));
 });
-after(() => { if (saved === undefined) delete process.env.GRAPHYARD_CONFIG_HOME; else process.env.GRAPHYARD_CONFIG_HOME = saved; });
+after(() => restoreEnv?.());
 
 const run: ChildRun = (command, args, options) =>
   defaultChildRun(command, args, { ...options, env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}` } });

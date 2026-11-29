@@ -10,6 +10,7 @@ import { deployRecordPath } from '../src/deploy-watch.js';
 import type { Principal } from '../src/model.js';
 import { ReleaseLine } from '../web/components/top-bar.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-2964: the dashboard header of a managed install names the managed repository's own serving —
 // what a deploy record naming it serves — never the control plane's own commit, and "not live yet"
@@ -20,7 +21,7 @@ const game = 'owner/openworld', plane = 'f'.repeat(40);
 const operator: Principal = { id: 'operator', role: 'admin' };
 const tokens = new Map([[operator.id, `operator-${'t'.repeat(32)}`]]);
 
-let url: string, root: string;
+let url: string, root: string, restoreEnv: (() => void) | undefined;
 let tipB = '', main = '';
 
 /** One commit on main; returns its sha. */
@@ -40,10 +41,10 @@ useTestStore('managed-header-serving', { repository: game, credentials: [{ ...op
   ({ root } = await gitRepo({ label: 'managed-header-root', files: { 'game.txt': 'the game\n' }, message: 'the game' }));
   tipB = await commit('second');
   main = await commit('third');
-  process.env.GRAPHYARD_REPOSITORY_ROOT = root;
+  restoreEnv = patchEnv({ GRAPHYARD_REPOSITORY_ROOT: root });
   ({ url } = ctx);
 });
-after(() => { delete process.env.GRAPHYARD_REPOSITORY_ROOT; });
+after(() => restoreEnv?.());
 
 const api = (path: string) => apiOk(url, tokens.get(operator.id)!, path);
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');

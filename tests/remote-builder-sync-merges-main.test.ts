@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { runRemoteSession } from '../src/remote-session.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 
@@ -20,8 +21,7 @@ const target = 'gy-compute@synchost';
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const tsxLoader = createRequire(join(repoRoot, 'package.json')).resolve('tsx');
 
-let worktree: string, mirror: string, remoteCheckout: string, cli: string, calls: string, baseTip: string, hostsFile: string, fakeBin: string;
-const previousPath = process.env.PATH;
+let worktree: string, mirror: string, remoteCheckout: string, cli: string, calls: string, baseTip: string, hostsFile: string, fakeBin: string, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   const dir = await temporaryDirectory('remote-builder-sync');
@@ -165,11 +165,11 @@ rl.on('line', line => {
 rl.on('close', () => { if (child) child.stdin.end(); });
 `, { mode: 0o755 });
 
-  process.env.PATH = `${fakeBin}:${remoteCheckout}/bin:${join(process.execPath, '..')}:${previousPath}`;
+  restoreEnv = patchEnv({ PATH: `${fakeBin}:${remoteCheckout}/bin:${join(process.execPath, '..')}:${process.env.PATH}` });
 });
 
 after(async () => {
-  process.env.PATH = previousPath;
+  restoreEnv?.();
   if (mirror) await chmod(mirror, 0o755).catch(() => {});
 });
 

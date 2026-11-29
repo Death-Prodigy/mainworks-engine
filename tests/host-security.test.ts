@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fakeHosts } from './helpers/fake-hosts.js';
+import { patchEnv } from './helpers/env.js';
 import { main } from '../src/cli/index.js';
 import { hostShimDigest } from '../src/host-shim.js';
 
@@ -14,8 +15,7 @@ import { hostShimDigest } from '../src/host-shim.js';
 // docker-group user, and records the prepared host in the one host list.
 
 const proof = 'integration:host-security';
-let hosts: Awaited<ReturnType<typeof fakeHosts>>, config: string;
-const saved = { PATH: process.env.PATH, HOME: process.env.HOME, GRAPHYARD_CONFIG_HOME: process.env.GRAPHYARD_CONFIG_HOME };
+let hosts: Awaited<ReturnType<typeof fakeHosts>>, config: string, restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await fakeHosts('host-security', [{ name: 'box' }, { name: 'open', unrestricted: true }, { name: 'rooty', root: true }, { name: 'dockery', dockerGroup: true }]);
@@ -23,9 +23,9 @@ before(async () => {
   const home = join(hosts.root, 'operator');
   await mkdir(join(home, '.ssh'), { recursive: true });
   await writeFile(join(home, '.ssh', 'id_ed25519.pub'), 'ssh-ed25519 AAAAC3NzaOperatorKey operator@vishrog\n');
-  Object.assign(process.env, { PATH: `${hosts.bin}:${saved.PATH}`, HOME: home, GRAPHYARD_CONFIG_HOME: config });
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, HOME: home, GRAPHYARD_CONFIG_HOME: config });
 });
-after(() => { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+after(() => restoreEnv?.());
 
 const printed = async (argv: string[]) => {
   const chunks: string[] = [], write = process.stdout.write;

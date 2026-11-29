@@ -144,11 +144,10 @@ async function host() {
   writeFileSync(join(sensors, 'hwmon0', 'temp1_label'), 'Package id 0\n');
   celsius(60);
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, GRAPHYARD_DATA_HOME: data, GRAPHYARD_HWMON: sensors, RUN_GO: go, RUN_LOG: log };
-  const started: ChildProcess[] = [], hwmon = process.env.GRAPHYARD_HWMON;
-  process.env.GRAPHYARD_HWMON = sensors;
+  const started: ChildProcess[] = [], restoreEnv = patchEnv({ GRAPHYARD_HWMON: sensors });
   after(() => {
     for (const child of started) child.kill('SIGKILL');
-    if (hwmon === undefined) delete process.env.GRAPHYARD_HWMON; else process.env.GRAPHYARD_HWMON = hwmon;
+    restoreEnv();
   });
   const track = (id: string, child: ChildProcess) => {
     let stderr = '';

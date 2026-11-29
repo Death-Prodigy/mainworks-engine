@@ -1,4 +1,5 @@
 import { after } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -29,7 +30,7 @@ const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
 const reviewer = 'review-claude-1', message = 'Not logged in · Please run /login';
 const now = () => new Date().toISOString();
 let store: Store, registry: AgentRegistry, hostId: string;
-let root: string, scratch: string, base: string, head: string, lapsed: string, working: string, previousPath: string | undefined;
+let root: string, scratch: string, base: string, head: string, lapsed: string, working: string, restoreEnv: (() => void) | undefined;
 
 useTestStore('unauthenticated-account', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
   ({ store } = ctx); const { url } = ctx;
@@ -63,15 +64,14 @@ if (process.argv.includes('Reply with the single word OK.')) { console.log('OK')
 appendFileSync(${JSON.stringify(join(scratch, 'answered'))}, home + '\\n');
 console.log('{"verdict": "APPROVE", "body": "Reviewed head ${head} against base ${base}. AC-1 met: feature.ts sets the flag.", "findings": []}');
 `, { mode: 0o755 });
-  previousPath = process.env.PATH;
-  process.env.PATH = `${bin}${delimiter}${previousPath}`;
+  restoreEnv = patchEnv({ PATH: `${bin}${delimiter}${process.env.PATH}` });
   registry = new AgentRegistry(store);
   await registry.mutate(coordinator, 'apply', { runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'), models: [{ name: 'opus', id: 'opus' }],
     accounts: [{ name: 'lapsed-account', runtime: 'claude', model: 'opus', credential: { host: hostId, home: lapsed } }, { name: 'working-account', runtime: 'claude', model: 'opus', credential: { host: hostId, home: working } }],
     roles: [{ name: 'reviewer', accounts: ['lapsed-account', 'working-account'], concurrency: 4, policy: { args: ['--setting-sources', 'user'] } }], reason: 'two reviewer accounts, the first lapsed' }, randomUUID());
   await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: reviewer, kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
 });
-after(() => { process.env.PATH = previousPath; });
+after(() => restoreEnv?.());
 
 const insert = async (work: Work) => { await store.pool.query('INSERT INTO work_items(id, document) VALUES ($1,$2)', [work.id, JSON.stringify(work)]); return work; };
 function reviewItem(key: string): Work {

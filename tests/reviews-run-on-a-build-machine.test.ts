@@ -6,6 +6,7 @@ import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { until } from './helpers/until.js';
@@ -43,8 +44,7 @@ const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
 const now = () => new Date().toISOString();
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 let store: Store, url: string;
-let hosts: ShardHostsFixture, hostsFile: string, root: string, base: string, head: string, depHead: string, gate: string;
-const previous = { PATH: process.env.PATH, HOME: process.env.HOME };
+let hosts: ShardHostsFixture, hostsFile: string, root: string, base: string, head: string, depHead: string, gate: string, restoreEnv: (() => void) | undefined;
 
 /** The stand-in reviewer: it waits for the test's go, walks the served head when its request names one, and answers with one verdict. */
 const reviewer = (gateDirectory: string) => `#!/usr/bin/env node
@@ -106,9 +106,8 @@ createServer((request, response) => { response.writeHead(200, { 'content-type': 
   const hostBin = join(hosts.root, 'hosts', 'reviewhost', 'bin');
   await writeFile(join(hostBin, 'claude'), reviewer(gate), { mode: 0o755 });
   for (const program of ['node', 'npm']) await symlink(join(process.execPath, '..', program), join(hostBin, program)).catch(() => {});
-  process.env.PATH = `${hosts.bin}:${tools}:${join(process.execPath, '..')}:${previous.PATH}`;
   // The loop's `host session` child keeps its session pauses under its own home: this one, never the user's.
-  process.env.HOME = await temporaryDirectory('reviews-on-host-home');
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${tools}:${join(process.execPath, '..')}:${process.env.PATH}`, HOME: await temporaryDirectory('reviews-on-host-home') });
   await setupMaster(root, { url, token: coordinatorToken, cliPath: launcher, credentialDirectory: await temporaryDirectory('reviews-on-host-credentials'), herdrWorkspace: 'w',
     run: { worktreeRoot: await temporaryDirectory('reviews-on-host-checkouts'), reviewerProfile: 'review-claude' } });
   const config = await loadMasterConfig(root);
@@ -120,7 +119,7 @@ createServer((request, response) => { response.writeHead(200, { 'content-type': 
 });
 after(() => {
   clearRuns();
-  Object.assign(process.env, previous);
+  restoreEnv?.();
 });
 
 async function item(key: string, options: { sha?: string; criteriaText?: string } = {}): Promise<Work> {

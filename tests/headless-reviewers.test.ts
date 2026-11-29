@@ -23,6 +23,7 @@ import { dispatchEffects } from '../src/dispatch/effects.js';
 import type { Store } from '../src/store.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { apiOk } from './helpers/api.js';
+import { withEnv } from './helpers/env.js';
 
 const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const coordinatorToken = `${coordinator.id}-token-${'x'.repeat(32)}`;
@@ -108,12 +109,11 @@ async function dispatch(work: Work, confined = false) {
   await insert(work);
   const mutate = (path: string, body: unknown) => apiOk(url, coordinatorToken, path, { body });
   if (confined) {
-    process.env.GRAPHYARD_CONFINEMENT = 'master';
-    try {
+    await withEnv({ GRAPHYARD_CONFINEMENT: 'master' }, async () => {
       const queued = await registeredReview(config, [work.key, 'reviewer'], { work: [work] }, mutate, async () => assert.fail('confined caller attempted a launch'));
       assert.equal(queued.queued, true);
       assert.equal((queued as { previous?: string }).previous, request.id, 'master review renews the request');
-    } finally { delete process.env.GRAPHYARD_CONFINEMENT; }
+    });
   }
   let calls = 0, dispatchCalls = 0;
   const run = (command: string, args: string[], options?: { cwd?: string }) => {

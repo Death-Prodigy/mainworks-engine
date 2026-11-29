@@ -10,6 +10,7 @@ import { runTrial } from '../src/merge-writer/trial.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git as gitInRepo, gitRepo } from './helpers/git-repo.js';
 import { shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
+import { patchEnv } from './helpers/env.js';
 
 // GY-3914 AC-2: A trial's test and E2E verdict is taken from the harness's own output stream
 // carrying a nonce generated per run and never passed into the candidate's environment or files;
@@ -123,15 +124,13 @@ http.createServer((req, res) => {
 const image = 'mainworks-trial:verdict-fixture', digest = `sha256:${'cd34'.repeat(16)}`;
 const box = 'gy-compute@box:2222';
 let hosts: ShardHostsFixture;
-const savedPath = process.env.PATH;
+let restorePath: (() => void) | undefined;
 
 before(async () => {
   hosts = await shardHosts('verdict-remote', ['box'], { [image]: digest });
-  process.env.PATH = `${hosts.bin}:${savedPath}`;
+  restorePath = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}` });
 });
-after(() => {
-  process.env.PATH = savedPath;
-});
+after(() => restorePath?.());
 
 test('integration:candidate-cannot-forge-the-trial-verdict — local and remote test shards ignore forged result files, fail on missing/wrong nonce, and pass honest runs', { timeout: 120_000 }, async () => {
   // Repository where a failing test rewrites its --durations result file to passed:true!

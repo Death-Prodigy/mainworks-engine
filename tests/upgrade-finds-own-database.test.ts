@@ -75,8 +75,7 @@ test('integration:upgrade-finds-own-database — with no DATABASE_URL, upgrade b
       assert.ok(!existsSync(bare.backupFile));
     });
     // An explicit DATABASE_URL still wins over the record.
-    process.env.DATABASE_URL = 'postgres://explicit@example.invalid/db';
-    try { assert.equal(await installDatabaseUrl(directory, localRecord), 'postgres://explicit@example.invalid/db'); } finally { delete process.env.DATABASE_URL; }
+    await withEnv({ DATABASE_URL: 'postgres://explicit@example.invalid/db' }, async () => { assert.equal(await installDatabaseUrl(directory, localRecord), 'postgres://explicit@example.invalid/db'); });
   } finally { await cluster.stop(); }
 });
 

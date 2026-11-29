@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withDatabase } from './helpers/postgres.js';
+import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { Store } from '../src/store.js';
@@ -34,7 +35,7 @@ test('unit:served-app-verified-case — the release line names the served commit
   await mkdir(join(root, 'scripts')); await copyFile(join(process.cwd(), 'scripts', 'e2e-serve-record.mjs'), join(root, 'scripts', 'e2e-serve-record.mjs'));
   const written = join(root, '.graphyard', 'served.json');
   let close: (() => Promise<void>) | undefined, store: Store | null = null;
-  process.env.GRAPHYARD_REPOSITORY_ROOT = root;
+  const restoreEnv = patchEnv({ GRAPHYARD_REPOSITORY_ROOT: root });
   try {
     store = await withDatabase('served-app-verified-case'); await store.init();
     const engine = new Engine(store, 120, '');
@@ -47,7 +48,7 @@ test('unit:served-app-verified-case — the release line names the served commit
       .run(origin, null);
     const outcome = (report as E2eReport | null)?.cases.find(entry => entry.id === 'served-app-verified');
     assert.equal(outcome?.verdict, 'passed', JSON.stringify(outcome?.failingStep ?? outcome));
-  } finally { delete process.env.GRAPHYARD_REPOSITORY_ROOT; await rm(written, { force: true }); await close?.(); if (store) await store.close(); }
+  } finally { restoreEnv(); await rm(written, { force: true }); await close?.(); if (store) await store.close(); }
 });
 
 after(async () => { /* temporaryDirectory's own hook removes the database directories */ });

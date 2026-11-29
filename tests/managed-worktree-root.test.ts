@@ -33,6 +33,7 @@ import { gitRepo } from './helpers/git-repo.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { hostname } from 'node:os';
 import { workFixture } from './helpers/work-fixture.js';
+import { withEnv } from './helpers/env.js';
 /** The control-plane registry each launch takes its slot from (GY-3030): a fresh one per launch. */
 const fleet = (role: 'producer' | 'reviewer') => registryFixture(hostname(), ['codex'], [role]).probe;
 
@@ -628,9 +629,7 @@ test('unit:host-verification-slots — a sandboxed session is granted the lock d
   // Codex under workspace-write refuses `mkdir slot-N` outside its grants, and the run would go
   // ahead unbounded: every session role grants the lock directory, created before launch.
   const worktree = join(scratch, 'worktree'), directory = join(scratch, 'heavy-jobs');
-  process.env.GRAPHYARD_VERIFICATION_SLOTS_DIR = directory;
-  const grant = sessionSlotsGrant();
-  delete process.env.GRAPHYARD_VERIFICATION_SLOTS_DIR;
+  const grant = withEnv({ GRAPHYARD_VERIFICATION_SLOTS_DIR: directory }, () => sessionSlotsGrant());
   assert.deepEqual(grant, [directory], 'the host lock directory is the only path the budget grants');
   assert.ok(existsSync(directory), 'the lock directory exists before the sandbox is asked to grant it');
 

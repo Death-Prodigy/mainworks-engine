@@ -1,5 +1,5 @@
 import { after, before, test } from 'node:test';
-import { withEnv } from './helpers/env.js';
+import { patchEnv, withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmod, writeFile } from 'node:fs/promises';
@@ -22,8 +22,7 @@ import { dockerCreates, shardHosts, shardRepository, sshdHost, type ShardHostsFi
 const proof = 'integration:ssh-reuse-per-host';
 const image = 'mainworks-trial:ssh-reuse';
 const files = Array.from({ length: 30 }, (_, index) => `tests/plain-${index}.test.ts`);
-let hosts: ShardHostsFixture, repository: { root: string; sha: string }, server: { kill(): void }, closeProxy: (() => Promise<void>) | undefined, target: string;
-const previous = process.env.GRAPHYARD_TRIAL_IMAGE;
+let hosts: ShardHostsFixture, repository: { root: string; sha: string }, server: { kill(): void }, closeProxy: (() => Promise<void>) | undefined, target: string, restoreEnv: (() => void) | undefined;
 const counts = { opened: 0, open: 0, reset: 0 };
 let limit = 5;
 
@@ -48,9 +47,9 @@ before(async () => {
   const text = execFileSync('cat', [wrapper], { encoding: 'utf8' }).replace(` -p ${sshd.port} `, ` -p ${listening.port} `);
   await writeFile(wrapper, text); await chmod(wrapper, 0o755);
   repository = await shardRepository('ssh-reuse-per-host-repo', files);
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
+  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image });
 });
-after(async () => { server?.kill(); await closeProxy?.(); if (previous === undefined) delete process.env.GRAPHYARD_TRIAL_IMAGE; else process.env.GRAPHYARD_TRIAL_IMAGE = previous; });
+after(async () => { server?.kill(); await closeProxy?.(); restoreEnv?.(); });
 
 const run: ChildRun = async (command, args, options) => {
   if (command === 'npm') return '';

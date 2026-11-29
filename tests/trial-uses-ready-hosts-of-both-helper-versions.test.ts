@@ -1,4 +1,5 @@
 import { after, before, test } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { chmod, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -22,7 +23,7 @@ const files = Array.from({ length: 6 }, (_, index) => `tests/case-${index + 1}.t
 let hosts: ShardHostsFixture;
 let repository: { root: string; sha: string };
 let executionsLog: string;
-const previousImage = process.env.GRAPHYARD_TRIAL_IMAGE;
+let restoreEnv: (() => void) | undefined;
 
 before(async () => {
   hosts = await shardHosts('gy-3928-helpers', ['modern', 'oldest', 'current'], { [image]: `sha256:${'9b9b'.repeat(16)}` });
@@ -70,13 +71,10 @@ for (const file of files) {
     'scripts/tests.mjs': runner,
     'scripts/select.mjs': `console.log(${JSON.stringify(files.join('\n'))});\n`,
   });
-  process.env.GRAPHYARD_TRIAL_IMAGE = image;
+  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image });
 });
 
-after(() => {
-  if (previousImage === undefined) delete process.env.GRAPHYARD_TRIAL_IMAGE;
-  else process.env.GRAPHYARD_TRIAL_IMAGE = previousImage;
-});
+after(() => restoreEnv?.());
 
 const runWithHosts: ChildRun = async (command, args, options) => {
   if (command === 'npm') return '';

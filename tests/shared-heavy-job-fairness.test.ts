@@ -1,4 +1,5 @@
-import { after, test } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
+import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -16,16 +17,15 @@ import { until } from './helpers/until.js';
 
 const sleep = (ms: number) => new Promise(done => setTimeout(done, ms));
 const ordinary = (directory: string) => heldSlots(directory).filter(entry => entry.slot < gateSlot);
-const previous = { ...process.env }, stop = new AbortController();
-after(() => { stop.abort(); process.env[slotsDirectoryVariable] = previous[slotsDirectoryVariable]; process.env[projectVariable] = previous[projectVariable]; });
+const stop = new AbortController();
+after(() => { stop.abort(); });
 
 /** One host with a budget of one ordinary slot; this process is the first install's loop (`acme/core`). */
-async function host(label: string) {
+async function host(label: string, t: TestContext) {
   const scratch = await temporaryDirectory(label), directory = join(scratch, 'heavy-jobs');
   mkdirSync(directory);
   writeFileSync(join(directory, 'limit'), '1\n');
-  process.env[slotsDirectoryVariable] = directory;
-  process.env[projectVariable] = 'acme/core';
+  patchEnv({ [slotsDirectoryVariable]: directory, [projectVariable]: 'acme/core' }, t);
   let peak = 0;
   const watch = setInterval(() => { peak = Math.max(peak, ordinary(directory).length); }, 2);
   after(() => clearInterval(watch));
@@ -57,8 +57,8 @@ function arrival(fixture: Awaited<ReturnType<typeof host>>, label: string, signa
   return { taken, held: () => held };
 }
 
-test('integration:shared-heavy-job-fairness — with one shared slot, a second install\'s older worker verification gets the freed slot ahead of the first install\'s newer arrivals, which then run oldest first, never more than the limit at once', { timeout: 120_000 }, async () => {
-  const fixture = await host('heavy-fairness');
+test('integration:shared-heavy-job-fairness — with one shared slot, a second install\'s older worker verification gets the freed slot ahead of the first install\'s newer arrivals, which then run oldest first, never more than the limit at once', { timeout: 120_000 }, async t => {
+  const fixture = await host('heavy-fairness', t);
   const first = await acquireVerificationSlot({ directory: fixture.directory, label: 'merge trial GY-3450', project: 'acme/core' });
   const verification = secondInstall(fixture, 'verification', 'GY-30');
   await until(verification.waiting, 'the second install\'s worker verification waits', 20_000, 10);
@@ -80,8 +80,8 @@ test('integration:shared-heavy-job-fairness — with one shared slot, a second i
   assert.equal(fixture.peak(), 1, 'never more than the host limit at once');
 });
 
-test('e2e:shared-heavy-job-fairness — a reviewed candidate from a second install gets its merge trial when the shared slot frees, while the first install keeps submitting trials and its batch gate runs at once in the reserved slot', { timeout: 120_000 }, async () => {
-  const fixture = await host('heavy-fairness-e2e');
+test('e2e:shared-heavy-job-fairness — a reviewed candidate from a second install gets its merge trial when the shared slot frees, while the first install keeps submitting trials and its batch gate runs at once in the reserved slot', { timeout: 120_000 }, async t => {
+  const fixture = await host('heavy-fairness-e2e', t);
   const holder = await acquireVerificationSlot({ directory: fixture.directory, label: 'merge trial GY-3450', project: 'acme/core' });
   const candidate = secondInstall(fixture, 'trial', 'GY-31');
   await until(candidate.waiting, 'the candidate\'s trial waits for the shared slot', 20_000, 10);
