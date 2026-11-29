@@ -84,7 +84,7 @@ async function installed(options: { reviewer?: boolean; herdrWorkspace?: string 
   const root = await repository(), credentials = await temporaryDirectory('resilience-credentials');
   await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: options.herdrWorkspace ?? 'wE' }, coordinatorStatus as typeof fetch);
   const token = async (name: string) => { const file = join(credentials, `${name}.token`); await writeFile(file, `${name}-token-`.padEnd(40, 'x'), { mode: 0o600 }); return file; };
-  return { root, credentials, token, cleanup: async () => { await rm(root, { recursive: true, force: true }); await rm(credentials, { recursive: true, force: true }); } };
+  return { root, credentials, token };
 }
 const herdr = (calls: string[][], extra: (args: string[]) => unknown = () => undefined) => (_command: string, args: string[]) => {
   calls.push(args);
@@ -133,48 +133,46 @@ test('integration:producer-session-retry — a failed or expired producer sessio
   const exhausted = sessionRetry([...thrice, failedAt(80)], 'r1', clock + 86_400_000);
   assert.deepEqual([exhausted.attempts, exhausted.launch, exhausted.exhausted], [4, false, true]);
 
-  const { root, credentials, token, cleanup } = await installed();
-  try {
-    const credential = await token('producer');
-    await saveProducerProfile(root, { name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', agentArgs: ['--setting-sources', 'user'], credentialFile: credential, concurrency: 1 }, producerVerify('proof-runner'));
-    const config = await loadMasterConfig(root);
-    const item = requested();
-    const request = item.autoDispatch!.producers.find(entry => entry.group === 'integration')!;
-    const calls: string[][] = [];
-    const first = await launchProducer(root, item, request, config.producers[0], [], new Date().toISOString(), { run: herdr(calls), probe: fleet() });
-    assert.equal(first.attempt, 1);
-    // The session takes up its request (GY-93: acknowledged after sustained activity), then
-    // finishes without submitting; after the grace period it is recorded failed, not left pending.
-    // Every session's Herdr name is derived per request and attempt (GY-3030: no local slot count keeps the fixed name).
-    const { agentName: firstName, requestedAt: firstAt } = (await readProducerLedger(root)).producers[0];
-    const working = [{ name: firstName, pane_id: 'pane-1', agent_status: 'working' }];
-    const idle = [{ name: firstName, pane_id: 'pane-1', agent_status: 'done' }];
-    const start = Date.parse(firstAt);
-    await reconcileProducers(root, config, [item], working, { run: herdr([]), now: () => new Date(start + 1000) });
-    const acknowledged = await reconcileProducers(root, config, [item], working, { run: herdr([]), now: () => new Date(start + 1000 + sustainedActivityMs) });
-    assert.equal(acknowledged.producers[0].acknowledgedAt, new Date(start + 1000 + sustainedActivityMs).toISOString());
-    const finishedAt = start + 2000 + sustainedActivityMs;
-    await reconcileProducers(root, config, [item], idle, { run: herdr([]), now: () => new Date(finishedAt) });
-    const settled = await reconcileProducers(root, config, [item], idle, { run: herdr([]), now: () => new Date(finishedAt + producerIdleGraceMs) });
-    assert.equal(settled.producers[0].state, 'failed');
-    assert.match(settled.producers[0].resolution!, /^the session finished \(done\) without trusted evidence/);
-    // The same request is launched again: the next attempt, not a refusal.
-    // The old pane, still visible, does not hold the retry back: the next attempt has a name of its own.
-    const second = await launchProducer(root, item, request, config.producers[0], idle, new Date().toISOString(), { run: herdr([]), probe: fleet() });
-    assert.equal(second.attempt, 2); assert.equal(second.requestId, request.id);
-    await assert.rejects(launchProducer(root, item, request, config.producers[0], [], new Date().toISOString(), { run: herdr([]), probe: fleet() }), /already pending/);
-    const ledger = await readProducerLedger(root);
-    assert.deepEqual(ledger.producers.map(record => [record.requestId, record.attempt, record.state]), [[request.id, 1, 'failed'], [request.id, 2, 'pending']]);
-    // At the limit the launcher refuses the request itself, whatever the loop asks.
-    ledger.producers = [1, 2, 3, 4].map(attempt => ({ ...ledger.producers[0], id: randomUUID(), attempt, state: 'expired' as const }));
-    await saveProducerLedger(root, ledger);
-    await assert.rejects(launchProducer(root, item, request, config.producers[0], [], new Date().toISOString(), { run: herdr([]), probe: fleet() }), /no further automatic attempt/);
-    void credentials;
-  } finally { await cleanup(); }
+  const { root, credentials, token } = await installed();
+  const credential = await token('producer');
+  await saveProducerProfile(root, { name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', agentArgs: ['--setting-sources', 'user'], credentialFile: credential, concurrency: 1 }, producerVerify('proof-runner'));
+  const config = await loadMasterConfig(root);
+  const item = requested();
+  const request = item.autoDispatch!.producers.find(entry => entry.group === 'integration')!;
+  const calls: string[][] = [];
+  const first = await launchProducer(root, item, request, config.producers[0], [], new Date().toISOString(), { run: herdr(calls), probe: fleet() });
+  assert.equal(first.attempt, 1);
+  // The session takes up its request (GY-93: acknowledged after sustained activity), then
+  // finishes without submitting; after the grace period it is recorded failed, not left pending.
+  // Every session's Herdr name is derived per request and attempt (GY-3030: no local slot count keeps the fixed name).
+  const { agentName: firstName, requestedAt: firstAt } = (await readProducerLedger(root)).producers[0];
+  const working = [{ name: firstName, pane_id: 'pane-1', agent_status: 'working' }];
+  const idle = [{ name: firstName, pane_id: 'pane-1', agent_status: 'done' }];
+  const start = Date.parse(firstAt);
+  await reconcileProducers(root, config, [item], working, { run: herdr([]), now: () => new Date(start + 1000) });
+  const acknowledged = await reconcileProducers(root, config, [item], working, { run: herdr([]), now: () => new Date(start + 1000 + sustainedActivityMs) });
+  assert.equal(acknowledged.producers[0].acknowledgedAt, new Date(start + 1000 + sustainedActivityMs).toISOString());
+  const finishedAt = start + 2000 + sustainedActivityMs;
+  await reconcileProducers(root, config, [item], idle, { run: herdr([]), now: () => new Date(finishedAt) });
+  const settled = await reconcileProducers(root, config, [item], idle, { run: herdr([]), now: () => new Date(finishedAt + producerIdleGraceMs) });
+  assert.equal(settled.producers[0].state, 'failed');
+  assert.match(settled.producers[0].resolution!, /^the session finished \(done\) without trusted evidence/);
+  // The same request is launched again: the next attempt, not a refusal.
+  // The old pane, still visible, does not hold the retry back: the next attempt has a name of its own.
+  const second = await launchProducer(root, item, request, config.producers[0], idle, new Date().toISOString(), { run: herdr([]), probe: fleet() });
+  assert.equal(second.attempt, 2); assert.equal(second.requestId, request.id);
+  await assert.rejects(launchProducer(root, item, request, config.producers[0], [], new Date().toISOString(), { run: herdr([]), probe: fleet() }), /already pending/);
+  const ledger = await readProducerLedger(root);
+  assert.deepEqual(ledger.producers.map(record => [record.requestId, record.attempt, record.state]), [[request.id, 1, 'failed'], [request.id, 2, 'pending']]);
+  // At the limit the launcher refuses the request itself, whatever the loop asks.
+  ledger.producers = [1, 2, 3, 4].map(attempt => ({ ...ledger.producers[0], id: randomUUID(), attempt, state: 'expired' as const }));
+  await saveProducerLedger(root, ledger);
+  await assert.rejects(launchProducer(root, item, request, config.producers[0], [], new Date().toISOString(), { run: herdr([]), probe: fleet() }), /no further automatic attempt/);
+  void credentials;
 
   // The loop: a failed session waits for its retry time, then is relaunched for the same request; a reviewer session likewise.
   const directory = await temporaryDirectory('resilience-loop');
-  try {
+  {
     const coordinator = join(directory, 'coordinator.token'); await writeFile(coordinator, coordinatorToken, { mode: 0o600 });
     const config = masterConfig(coordinator, { reviewer: { appId: 5678, installationId: 91011, slug: 'graphyard-reviewer', credentialFile: join(directory, 'reviewer.json'), boundAt: at }, reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', agentArgs: [], approvals: 'auto', environment: {} }] });
     const item = requested();
@@ -211,116 +209,108 @@ test('integration:producer-session-retry — a failed or expired producer sessio
     await runDispatchTick(config, cursor, effects, () => t0 + sessionRetryBaseMs + 2);
     assert.deepEqual(log.slice(4), ['producer:unit:producer-a'], 'the same request is launched again once a slot frees');
     assert.deepEqual(effects.producers.filter(record => record.requestId === unit.requestId).map(record => record.state), ['failed', 'pending']);
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  }
 });
 
 test('integration:master-config-reload — a running loop adopts master.json changes to profiles, workspace, run settings without a restart, and refuses a change to what it is bound to by name', async () => {
-  const { root, token, cleanup } = await installed();
-  try {
-    const initial = await loadMasterConfig(root);
-    const live = liveMasterConfig(root, initial);
-    const file = join(root, '.graphyard/master.json');
-    const write = async (change: (config: any) => void) => { const config = JSON.parse(await readFile(file, 'utf8')); change(config); await writeFile(file, JSON.stringify(config, null, 2), { mode: 0o600 }); await chmod(file, 0o600); };
-    assert.deepEqual((await live.reload()).changed, [], 'an unchanged file changes nothing');
-    const credential = await token('producer-b');
-    await write(config => { config.producers = [{ name: 'producer-b', principal: 'proof-runner-b', agentName: 'produce-b', kind: 'claude', credentialFile: credential }]; config.herdrWorkspace = 'wF'; config.autoMerge = false; config.run.intervalSeconds = 31; config.run.reviewerProfile = 'claude-reviewer'; });
-    const adopted = await live.reload();
-    assert.equal(adopted.refused, null);
-    assert.deepEqual(adopted.changed, ['herdrWorkspace', 'producers', 'run.intervalSeconds', 'run.reviewerProfile']);
-    assert.deepEqual([live.current.producers.map(profile => profile.name), live.current.herdrWorkspace, live.current.run.intervalSeconds], [['producer-b'], 'wF', 31]);
-    // A change to what the loop is bound to is refused by name; every other change in the same write waits with it.
-    await write(config => { config.url = 'https://elsewhere.example'; config.baseBranch = 'release'; config.autoMerge = true; });
-    const refused = await live.reload();
-    assert.match(refused.refused!, /master\.json changes baseBranch, url, which a running master loop is bound to; restart master run to adopt them/);
-    assert.equal(live.current.url, 'https://graphyard.example');
-    await writeFile(file, '{ not json', { mode: 0o600 });
-    assert.match((await live.reload()).refused!, /could not be reloaded .*keeps the settings it last loaded/);
-    assert.deepEqual(masterConfigChanges(initial, { ...initial, run: { ...initial.run, intervalSeconds: 30 } }), { changed: ['run.intervalSeconds'], bound: [] });
-  } finally { await cleanup(); }
+  const { root, token } = await installed();
+  const initial = await loadMasterConfig(root);
+  const live = liveMasterConfig(root, initial);
+  const file = join(root, '.graphyard/master.json');
+  const write = async (change: (config: any) => void) => { const config = JSON.parse(await readFile(file, 'utf8')); change(config); await writeFile(file, JSON.stringify(config, null, 2), { mode: 0o600 }); await chmod(file, 0o600); };
+  assert.deepEqual((await live.reload()).changed, [], 'an unchanged file changes nothing');
+  const credential = await token('producer-b');
+  await write(config => { config.producers = [{ name: 'producer-b', principal: 'proof-runner-b', agentName: 'produce-b', kind: 'claude', credentialFile: credential }]; config.herdrWorkspace = 'wF'; config.autoMerge = false; config.run.intervalSeconds = 31; config.run.reviewerProfile = 'claude-reviewer'; });
+  const adopted = await live.reload();
+  assert.equal(adopted.refused, null);
+  assert.deepEqual(adopted.changed, ['herdrWorkspace', 'producers', 'run.intervalSeconds', 'run.reviewerProfile']);
+  assert.deepEqual([live.current.producers.map(profile => profile.name), live.current.herdrWorkspace, live.current.run.intervalSeconds], [['producer-b'], 'wF', 31]);
+  // A change to what the loop is bound to is refused by name; every other change in the same write waits with it.
+  await write(config => { config.url = 'https://elsewhere.example'; config.baseBranch = 'release'; config.autoMerge = true; });
+  const refused = await live.reload();
+  assert.match(refused.refused!, /master\.json changes baseBranch, url, which a running master loop is bound to; restart master run to adopt them/);
+  assert.equal(live.current.url, 'https://graphyard.example');
+  await writeFile(file, '{ not json', { mode: 0o600 });
+  assert.match((await live.reload()).refused!, /could not be reloaded .*keeps the settings it last loaded/);
+  assert.deepEqual(masterConfigChanges(initial, { ...initial, run: { ...initial.run, intervalSeconds: 30 } }), { changed: ['run.intervalSeconds'], bound: [] });
 
   // The coordination loop adopts configuration between cycles and records a standing refusal once.
   const directory = await temporaryDirectory('resilience-daemon');
-  try {
-    const coordinator = join(directory, 'coordinator.token'); await writeFile(coordinator, coordinatorToken, { mode: 0o600 });
-    const manual = masterConfig(coordinator, {}), automatic = masterConfig(coordinator, { herdrWorkspace: 'wF' });
-    const mergeable = work({ stage: 'merge', gates: [{ name: 'merge', passed: true, reasons: [] }] });
-    const log: string[] = [];
-    let cycles = 0;
-    const reloads = [
-      { config: manual, changed: [], refused: null, at: iso(0) },
-      { config: automatic, changed: ['herdrWorkspace'], refused: null, at: iso(1000) },
-      { config: automatic, changed: [], refused: '.graphyard/master.json changes url, which a running master loop is bound to; restart master run to adopt it', at: iso(2000) },
-      { config: automatic, changed: [], refused: '.graphyard/master.json changes url, which a running master loop is bound to; restart master run to adopt it', at: iso(3000) },
-    ];
-    const state = emptyDaemonState(manual);
-    // Cycles are counted at the reload that opens each one, not per snapshot read.
-    const effects = daemonEffects({ snapshot: async () => { if (cycles >= 4) process.emit('SIGUSR2' as NodeJS.Signals); return { work: [mergeable], now: iso(0) }; } }, log);
-    const result = await runDaemon(manual, state, effects, { intervalMs: 5, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: () => {}, reload: async () => reloads[Math.min(cycles++, reloads.length - 1)] });
-    assert.equal(result.cycles.length, 4);
-    const actions = Object.values(state.actions);
-    assert.ok(actions.some(action => action.kind === 'config' && /Adopted .*herdrWorkspace/.test(action.detail)));
-    assert.equal(actions.filter(action => action.kind === 'config' && action.state === 'failed' && /bound to; restart master run/.test(action.detail)).length, 1, 'a standing refusal is recorded once');
-    assert.equal(state.config!.refused, reloads[3].refused);
-    const noted = await noteConfigReload(emptyDaemonState(manual), reloads[2], async () => {});
-    assert.equal(noted[0].state, 'failed');
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  const coordinator = join(directory, 'coordinator.token'); await writeFile(coordinator, coordinatorToken, { mode: 0o600 });
+  const manual = masterConfig(coordinator, {}), automatic = masterConfig(coordinator, { herdrWorkspace: 'wF' });
+  const mergeable = work({ stage: 'merge', gates: [{ name: 'merge', passed: true, reasons: [] }] });
+  const log: string[] = [];
+  let cycles = 0;
+  const reloads = [
+    { config: manual, changed: [], refused: null, at: iso(0) },
+    { config: automatic, changed: ['herdrWorkspace'], refused: null, at: iso(1000) },
+    { config: automatic, changed: [], refused: '.graphyard/master.json changes url, which a running master loop is bound to; restart master run to adopt it', at: iso(2000) },
+    { config: automatic, changed: [], refused: '.graphyard/master.json changes url, which a running master loop is bound to; restart master run to adopt it', at: iso(3000) },
+  ];
+  const state = emptyDaemonState(manual);
+  // Cycles are counted at the reload that opens each one, not per snapshot read.
+  const effects = daemonEffects({ snapshot: async () => { if (cycles >= 4) process.emit('SIGUSR2' as NodeJS.Signals); return { work: [mergeable], now: iso(0) }; } }, log);
+  const result = await runDaemon(manual, state, effects, { intervalMs: 5, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: () => {}, reload: async () => reloads[Math.min(cycles++, reloads.length - 1)] });
+  assert.equal(result.cycles.length, 4);
+  const actions = Object.values(state.actions);
+  assert.ok(actions.some(action => action.kind === 'config' && /Adopted .*herdrWorkspace/.test(action.detail)));
+  assert.equal(actions.filter(action => action.kind === 'config' && action.state === 'failed' && /bound to; restart master run/.test(action.detail)).length, 1, 'a standing refusal is recorded once');
+  assert.equal(state.config!.refused, reloads[3].refused);
+  const noted = await noteConfigReload(emptyDaemonState(manual), reloads[2], async () => {});
+  assert.equal(noted[0].state, 'failed');
 
 });
 
 test('integration:master-profile-management — producer profiles can be replaced and removed, reviewer profiles removed, and status flags an unbound reviewer App', async () => {
-  const { root, token, cleanup } = await installed({ herdrWorkspace: 'w1V' });
-  try {
-    const a = await token('producer-a'), b = await token('producer-b'), c = await token('producer-c');
-    await saveProducerProfile(root, { name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', credentialFile: a }, producerVerify('proof-runner'));
-    await saveProducerProfile(root, { name: 'producer-b', principal: 'proof-runner-b', agentName: 'produce-b', kind: 'claude', credentialFile: b }, producerVerify('proof-runner-b'));
-    // Replace keeps the name and re-verifies the credential against the new principal.
-    await assert.rejects(replaceProducerProfile(root, { name: 'producer-a', principal: 'proof-runner-c', agentName: 'produce-c', kind: 'codex', credentialFile: c }, producerVerify('someone-else')), /does not match the profile principal/);
-    await assert.rejects(replaceProducerProfile(root, { name: 'producer-a', principal: 'proof-runner-b', agentName: 'produce-c', kind: 'codex', credentialFile: c }, producerVerify('proof-runner-b')), /must be unique/);
-    await assert.rejects(replaceProducerProfile(root, { name: 'missing', principal: 'proof-runner-c', agentName: 'produce-c', kind: 'codex', credentialFile: c }, producerVerify('proof-runner-c')), /Unknown producer profile missing; add it with master producer add/);
-    const replaced = await replaceProducerProfile(root, { name: 'producer-a', principal: 'proof-runner-c', agentName: 'produce-c', kind: 'codex', credentialFile: c }, producerVerify('proof-runner-c'));
-    assert.deepEqual([replaced.replaced, replaced.principal, replaced.agentName], ['producer-a', { from: 'proof-runner', to: 'proof-runner-c' }, { from: 'produce-a', to: 'produce-c' }]);
-    assert.deepEqual((await loadMasterConfig(root)).producers.map(profile => [profile.name, profile.principal, profile.kind]), [['producer-a', 'proof-runner-c', 'codex'], ['producer-b', 'proof-runner-b', 'claude']]);
-    const removed = await removeProducerProfile(root, 'producer-b');
-    assert.deepEqual([removed.removed, removed.producers], ['producer-b', 1]);
-    await assert.rejects(removeProducerProfile(root, 'producer-b'), /Unknown producer profile producer-b/);
-    assert.match((await removeProducerProfile(root, 'producer-a')).next, /No producer profile remains/);
+  const { root, token } = await installed({ herdrWorkspace: 'w1V' });
+  const a = await token('producer-a'), b = await token('producer-b'), c = await token('producer-c');
+  await saveProducerProfile(root, { name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', credentialFile: a }, producerVerify('proof-runner'));
+  await saveProducerProfile(root, { name: 'producer-b', principal: 'proof-runner-b', agentName: 'produce-b', kind: 'claude', credentialFile: b }, producerVerify('proof-runner-b'));
+  // Replace keeps the name and re-verifies the credential against the new principal.
+  await assert.rejects(replaceProducerProfile(root, { name: 'producer-a', principal: 'proof-runner-c', agentName: 'produce-c', kind: 'codex', credentialFile: c }, producerVerify('someone-else')), /does not match the profile principal/);
+  await assert.rejects(replaceProducerProfile(root, { name: 'producer-a', principal: 'proof-runner-b', agentName: 'produce-c', kind: 'codex', credentialFile: c }, producerVerify('proof-runner-b')), /must be unique/);
+  await assert.rejects(replaceProducerProfile(root, { name: 'missing', principal: 'proof-runner-c', agentName: 'produce-c', kind: 'codex', credentialFile: c }, producerVerify('proof-runner-c')), /Unknown producer profile missing; add it with master producer add/);
+  const replaced = await replaceProducerProfile(root, { name: 'producer-a', principal: 'proof-runner-c', agentName: 'produce-c', kind: 'codex', credentialFile: c }, producerVerify('proof-runner-c'));
+  assert.deepEqual([replaced.replaced, replaced.principal, replaced.agentName], ['producer-a', { from: 'proof-runner', to: 'proof-runner-c' }, { from: 'produce-a', to: 'produce-c' }]);
+  assert.deepEqual((await loadMasterConfig(root)).producers.map(profile => [profile.name, profile.principal, profile.kind]), [['producer-a', 'proof-runner-c', 'codex'], ['producer-b', 'proof-runner-b', 'claude']]);
+  const removed = await removeProducerProfile(root, 'producer-b');
+  assert.deepEqual([removed.removed, removed.producers], ['producer-b', 1]);
+  await assert.rejects(removeProducerProfile(root, 'producer-b'), /Unknown producer profile producer-b/);
+  assert.match((await removeProducerProfile(root, 'producer-a')).next, /No producer profile remains/);
 
-    // Reviewer profiles: removing the automatic one clears the setting that named it.
-    await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' });
-    await saveReviewerProfile(root, { name: 'cursor-reviewer', agentName: 'review-cursor-1', kind: 'cursor' });
-    const file = join(root, '.graphyard/master.json'); const config = JSON.parse(await readFile(file, 'utf8')); config.run.reviewerProfile = 'claude-reviewer'; await writeFile(file, JSON.stringify(config), { mode: 0o600 });
-    const reviewer = await removeReviewerProfile(root, 'claude-reviewer');
-    assert.deepEqual([reviewer.removed, reviewer.clearedAutomatic, reviewer.automatic], ['claude-reviewer', true, 'cursor-reviewer']);
-    assert.equal((await loadMasterConfig(root)).run.reviewerProfile, undefined);
-    await assert.rejects(removeReviewerProfile(root, 'claude-reviewer'), /Unknown reviewer profile/);
-    // The commands are part of the CLI and the guide.
-    const help = await readFile(new URL('../src/cli/master.ts', import.meta.url), 'utf8');
-    for (const command of ['lead producer add FILE | replace FILE | remove NAME', 'lead reviewer add FILE | remove NAME']) assert.ok(help.includes(command), `${command} is in CLI help`);
-  } finally { await cleanup(); }
+  // Reviewer profiles: removing the automatic one clears the setting that named it.
+  await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' });
+  await saveReviewerProfile(root, { name: 'cursor-reviewer', agentName: 'review-cursor-1', kind: 'cursor' });
+  const file = join(root, '.graphyard/master.json'); const config = JSON.parse(await readFile(file, 'utf8')); config.run.reviewerProfile = 'claude-reviewer'; await writeFile(file, JSON.stringify(config), { mode: 0o600 });
+  const reviewer = await removeReviewerProfile(root, 'claude-reviewer');
+  assert.deepEqual([reviewer.removed, reviewer.clearedAutomatic, reviewer.automatic], ['claude-reviewer', true, 'cursor-reviewer']);
+  assert.equal((await loadMasterConfig(root)).run.reviewerProfile, undefined);
+  await assert.rejects(removeReviewerProfile(root, 'claude-reviewer'), /Unknown reviewer profile/);
+  // The commands are part of the CLI and the guide.
+  const help = await readFile(new URL('../src/cli/master.ts', import.meta.url), 'utf8');
+  for (const command of ['lead producer add FILE | replace FILE | remove NAME', 'lead reviewer add FILE | remove NAME']) assert.ok(help.includes(command), `${command} is in CLI help`);
 });
 
 test('integration:loop-missing-worktree — the loop survives a registered worktree whose path is missing or hidden, and the example unit does not hide proof worktrees', async () => {
-  const { root, credentials, cleanup } = await installed();
+  const { root, credentials } = await installed();
   const outside = await temporaryDirectory('resilience-proof');
+  execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: root });
+  const missing = join(outside, 'graphyard-proof-gy-69-missing'), hiddenParent = join(outside, 'private'), hidden = join(hiddenParent, 'graphyard-proof-gy-69-hidden');
+  execFileSync('git', ['worktree', 'add', '-q', '--detach', missing], { cwd: root });
+  await mkdir(hiddenParent);
+  execFileSync('git', ['worktree', 'add', '-q', '--detach', hidden], { cwd: root });
+  await rm(missing, { recursive: true, force: true });
+  await chmod(hiddenParent, 0o000);
   try {
-    execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: root });
-    const missing = join(outside, 'graphyard-proof-gy-69-missing'), hiddenParent = join(outside, 'private'), hidden = join(hiddenParent, 'graphyard-proof-gy-69-hidden');
-    execFileSync('git', ['worktree', 'add', '-q', '--detach', missing], { cwd: root });
-    await mkdir(hiddenParent);
-    execFileSync('git', ['worktree', 'add', '-q', '--detach', hidden], { cwd: root });
-    await rm(missing, { recursive: true, force: true });
-    await chmod(hiddenParent, 0o000);
-    try {
-      assert.match(execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: root, encoding: 'utf8' }), /graphyard-proof-gy-69-missing/, 'git still registers the removed worktree');
-      // Everything the loop reads at start and on every cycle resolves the worktree inventory.
-      const config = await loadMasterConfig(root);
-      assert.equal((await readDaemonState(root, config)).cycle, 0);
-      assert.equal((await readDispatchCursor(root, config)).ticks, 0);
-      await assertOutsideWorktrees(root, credentials, 'Credential directory');
-      // A target inside an existing worktree is still refused.
-      await assert.rejects(assertOutsideWorktrees(root, join(root, '.graphyard'), 'Credential directory'), /must be outside every worktree/);
-    } finally { await chmod(hiddenParent, 0o700); }
-  } finally { await cleanup(); await rm(outside, { recursive: true, force: true }); }
+    assert.match(execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: root, encoding: 'utf8' }), /graphyard-proof-gy-69-missing/, 'git still registers the removed worktree');
+    // Everything the loop reads at start and on every cycle resolves the worktree inventory.
+    const config = await loadMasterConfig(root);
+    assert.equal((await readDaemonState(root, config)).cycle, 0);
+    assert.equal((await readDispatchCursor(root, config)).ticks, 0);
+    await assertOutsideWorktrees(root, credentials, 'Credential directory');
+    // A target inside an existing worktree is still refused.
+    await assert.rejects(assertOutsideWorktrees(root, join(root, '.graphyard'), 'Credential directory'), /must be outside every worktree/);
+  } finally { await chmod(hiddenParent, 0o700); }
   const unit = await readFile(new URL('../examples/master/graphyard-master.service', import.meta.url), 'utf8');
   assert.doesNotMatch(unit, /^PrivateTmp=yes/m, 'a private /tmp would hide every proof worktree from the loop');
   assert.match(unit, /^PrivateTmp=no$/m);
@@ -356,20 +346,20 @@ test('integration:role-scoped-harness-rules — worker, reviewer and producer se
   assert.equal(sessionHarnessPlan({ ...input, role: 'worker', kind: 'codex', branch: 'b' }).allow.length, 0, 'runtimes that do not read Claude settings get no generated rules');
   assert.throws(() => sessionHarnessPlan({ ...input, role: 'worker', kind: 'claude' }), /names the assigned branch/);
 
-  const { root, credentials, token, cleanup } = await installed({ reviewer: true });
-  try {
-    const config = await loadMasterConfig(root);
-    const master = masterHarness(root, config, 'claude');
-    const masterDeny = rules(master, 'deny');
-    assert.equal(denied(masterDeny, 'git push origin graphyard/gy-69-4'), true, 'the master cannot push');
-    assert.equal(denied(masterDeny, `gh api --method POST repos/owner/project/pulls/69/reviews -f commit_id=${H} -f event=APPROVE`), true, 'the master cannot post a verdict');
-    // An ancestor's settings also require isolation, even before this repository has its own.
-    const inherited = await prepareSessionHarness(root, config, { role: 'producer', kind: 'claude', profile: 'p' });
-    assert.deepEqual(inherited.args, await repositoryClaudeConfig(root) ? ['--setting-sources', 'user', '--settings', inherited.file] : []);
-    // Install the master's rules where Claude Code loads them for every session under the repository.
-    await writeHarnessPermissions(root, master, true);
+  const { root, credentials, token } = await installed({ reviewer: true });
+  const config = await loadMasterConfig(root);
+  const master = masterHarness(root, config, 'claude');
+  const masterDeny = rules(master, 'deny');
+  assert.equal(denied(masterDeny, 'git push origin graphyard/gy-69-4'), true, 'the master cannot push');
+  assert.equal(denied(masterDeny, `gh api --method POST repos/owner/project/pulls/69/reviews -f commit_id=${H} -f event=APPROVE`), true, 'the master cannot post a verdict');
+  // An ancestor's settings also require isolation, even before this repository has its own.
+  const inherited = await prepareSessionHarness(root, config, { role: 'producer', kind: 'claude', profile: 'p' });
+  assert.deepEqual(inherited.args, await repositoryClaudeConfig(root) ? ['--setting-sources', 'user', '--settings', inherited.file] : []);
+  // Install the master's rules where Claude Code loads them for every session under the repository.
+  await writeHarnessPermissions(root, master, true);
 
-    // Worker: launched under watch with only user settings plus its own file.
+  // Worker: launched under watch with only user settings plus its own file.
+  {
     const credential = await token('worker');
     const profile: WorkerProfile = { name: 'claude-worker', principal: 'graphyard-claude-1', agentName: 'engineering-claude-1', mode: 'launch', kind: 'claude', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {} };
     const worker = recordedRuns();
@@ -420,16 +410,16 @@ test('integration:role-scoped-harness-rules — worker, reviewer and producer se
     assert.ok(producerSettings.permissions.deny.includes('Bash(git push:*)'));
     // Each file lives under the ignored .graphyard directory, never in a worktree it is launched for.
     for (const file of [workerFile, reviewerFile, producerFile]) assert.ok(file.startsWith(join(root, '.graphyard/harness/')));
-    // A runtime that does not read Claude settings is launched with its profile arguments unchanged.
-    await saveReviewerProfile(root, { name: 'cursor-reviewer', agentName: 'review-cursor-1', kind: 'cursor' });
-    const ledger = await readReviewLedger(root); ledger.reviews = []; await saveReviewLedger(root, ledger);
-    const cursorCalls: string[][] = []; let cursorArgs: string[] = [];
-    await launchReview(root, work(), 'cursor-reviewer', [], new Date().toISOString(), { headless: (command, args, options) => { cursorArgs = args; return pendingHeadless(command, args, options); }, run: herdr(cursorCalls), probe: fleet('cursor'), registerLaunch });
-    assert.equal(cursorCalls.some(args => args[0] === 'pane'), false);
-    assert.deepEqual(cursorArgs.slice(0, -1), ['--force', '--trust', '-p', '--output-format', 'json']);
-    assert.ok(cursorArgs.at(-1)!.startsWith(`${autonomyContract} You are the independent Mainworks reviewer`));
+  }
+  // A runtime that does not read Claude settings is launched with its profile arguments unchanged.
+  await saveReviewerProfile(root, { name: 'cursor-reviewer', agentName: 'review-cursor-1', kind: 'cursor' });
+  const ledger = await readReviewLedger(root); ledger.reviews = []; await saveReviewLedger(root, ledger);
+  const cursorCalls: string[][] = []; let cursorArgs: string[] = [];
+  await launchReview(root, work(), 'cursor-reviewer', [], new Date().toISOString(), { headless: (command, args, options) => { cursorArgs = args; return pendingHeadless(command, args, options); }, run: herdr(cursorCalls), probe: fleet('cursor'), registerLaunch });
+  assert.equal(cursorCalls.some(args => args[0] === 'pane'), false);
+  assert.deepEqual(cursorArgs.slice(0, -1), ['--force', '--trust', '-p', '--output-format', 'json']);
+  assert.ok(cursorArgs.at(-1)!.startsWith(`${autonomyContract} You are the independent Mainworks reviewer`));
 
-  } finally { await cleanup(); }
 });
 
 test('unit:autonomous-session-prompts — reviewer, producer and worker sessions are told to decide and act on their own, and one that ends waiting on input is recorded as failed with the reason', async () => {
@@ -448,37 +438,35 @@ test('unit:autonomous-session-prompts — reviewer, producer and worker sessions
   assert.equal(autonomousSession('x', 'y').startsWith('Decide and act on your own: x.'), true);
 
   // A producer or reviewer session Herdr reports blocked is recorded failed with that reason.
-  const { root, token, cleanup } = await installed({ reviewer: true });
-  try {
-    const credential = await token('producer');
-    await saveProducerProfile(root, { name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', agentArgs: ['--setting-sources', 'user'], credentialFile: credential, concurrency: 1 }, producerVerify('proof-runner'));
-    const master = await loadMasterConfig(root);
-    const item = requested();
-    await launchProducer(root, item, item.autoDispatch!.producers[0], master.producers[0], [], new Date().toISOString(), { run: herdr([]), probe: fleet() });
-    const { agentName: producerName, requestedAt: producerAt } = (await readProducerLedger(root)).producers[0];
-    const started = Date.parse(producerAt);
-    const blocked = [{ name: producerName, pane_id: 'pane-1', agent_status: 'blocked' }];
-    await reconcileProducers(root, master, [item], blocked, { run: herdr([]), now: () => new Date(started + 1000) });
-    const producer: ProducerRecord = (await reconcileProducers(root, master, [item], blocked, { run: herdr([]), now: () => new Date(started + 1000 + producerIdleGraceMs) })).producers[0];
-    assert.equal(producer.state, 'failed');
-    assert.match(producer.resolution!, /ended waiting on input \(Herdr reports it blocked\) instead of deciding on its own/);
+  const { root, token } = await installed({ reviewer: true });
+  const credential = await token('producer');
+  await saveProducerProfile(root, { name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', agentArgs: ['--setting-sources', 'user'], credentialFile: credential, concurrency: 1 }, producerVerify('proof-runner'));
+  const master = await loadMasterConfig(root);
+  const item = requested();
+  await launchProducer(root, item, item.autoDispatch!.producers[0], master.producers[0], [], new Date().toISOString(), { run: herdr([]), probe: fleet() });
+  const { agentName: producerName, requestedAt: producerAt } = (await readProducerLedger(root)).producers[0];
+  const started = Date.parse(producerAt);
+  const blocked = [{ name: producerName, pane_id: 'pane-1', agent_status: 'blocked' }];
+  await reconcileProducers(root, master, [item], blocked, { run: herdr([]), now: () => new Date(started + 1000) });
+  const producer: ProducerRecord = (await reconcileProducers(root, master, [item], blocked, { run: herdr([]), now: () => new Date(started + 1000 + producerIdleGraceMs) })).producers[0];
+  assert.equal(producer.state, 'failed');
+  assert.match(producer.resolution!, /ended waiting on input \(Herdr reports it blocked\) instead of deciding on its own/);
 
-    await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
-    await launchReview(root, work(), 'claude-reviewer', [], new Date().toISOString(), { run: herdr([]), probe: fleet(), registerLaunch, requestId: 'review-request' });
-    const { agentName: reviewName, requestedAt: reviewAt } = (await readReviewLedger(root)).reviews[0];
-    const reviewStart = Date.parse(reviewAt);
-    const reviewAgents = [{ name: reviewName, pane_id: 'pane-1', agent_status: 'blocked' }];
-    const pending = await reconcileReviews(root, master, { run: herdr([]), observe: () => null, work: [work()], agents: reviewAgents, now: () => new Date(reviewStart + 1000) });
-    assert.equal(pending.reviews[0].state, 'pending', 'a grace period first');
-    const review: ReviewRecord = (await reconcileReviews(root, master, { run: herdr([]), observe: () => null, work: [work()], agents: reviewAgents, now: () => new Date(reviewStart + 1000 + reviewIdleGraceMs) })).reviews[0];
-    assert.equal(review.state, 'failed'); assert.equal(review.attempt, 1);
-    assert.match(review.resolution!, /the reviewer session ended waiting on input \(Herdr reports it blocked\) instead of deciding on its own, without a verdict/);
-    // A session Herdr cannot read is never judged finished.
-    const reviewLedger = await readReviewLedger(root); reviewLedger.reviews[0] = { ...reviewLedger.reviews[0], state: 'pending', idleSince: undefined, closedAt: undefined, resolution: undefined };
-    await saveReviewLedger(root, reviewLedger);
-    const blind = await reconcileReviews(root, master, { run: herdr([]), observe: () => null, work: [work()], agents: null, now: () => new Date(reviewStart + 10 * 60_000) });
-    assert.equal(blind.reviews[0].state, 'pending'); assert.equal(blind.reviews[0].idleSince, undefined);
-  } finally { await cleanup(); }
+  await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
+  await launchReview(root, work(), 'claude-reviewer', [], new Date().toISOString(), { run: herdr([]), probe: fleet(), registerLaunch, requestId: 'review-request' });
+  const { agentName: reviewName, requestedAt: reviewAt } = (await readReviewLedger(root)).reviews[0];
+  const reviewStart = Date.parse(reviewAt);
+  const reviewAgents = [{ name: reviewName, pane_id: 'pane-1', agent_status: 'blocked' }];
+  const pending = await reconcileReviews(root, master, { run: herdr([]), observe: () => null, work: [work()], agents: reviewAgents, now: () => new Date(reviewStart + 1000) });
+  assert.equal(pending.reviews[0].state, 'pending', 'a grace period first');
+  const review: ReviewRecord = (await reconcileReviews(root, master, { run: herdr([]), observe: () => null, work: [work()], agents: reviewAgents, now: () => new Date(reviewStart + 1000 + reviewIdleGraceMs) })).reviews[0];
+  assert.equal(review.state, 'failed'); assert.equal(review.attempt, 1);
+  assert.match(review.resolution!, /the reviewer session ended waiting on input \(Herdr reports it blocked\) instead of deciding on its own, without a verdict/);
+  // A session Herdr cannot read is never judged finished.
+  const reviewLedger = await readReviewLedger(root); reviewLedger.reviews[0] = { ...reviewLedger.reviews[0], state: 'pending', idleSince: undefined, closedAt: undefined, resolution: undefined };
+  await saveReviewLedger(root, reviewLedger);
+  const blind = await reconcileReviews(root, master, { run: herdr([]), observe: () => null, work: [work()], agents: null, now: () => new Date(reviewStart + 10 * 60_000) });
+  assert.equal(blind.reviews[0].state, 'pending'); assert.equal(blind.reviews[0].idleSince, undefined);
 });
 
 test('unit:master-restart-supervised — master restart goes through this install\'s active unit and reports its new MainPID, a stopped loop\'s process exits within its bound, and a holder outside the unit is named in status', async () => {
@@ -584,25 +572,23 @@ test('unit:master-restart-supervised — master restart goes through this instal
 
 test('unit:master-early-stop — a stop signal received during the loop\'s startup ends it before any cycle, and a startup that fails leaves no listener', async () => {
   const directory = await temporaryDirectory('early-stop');
-  try {
-    const coordinator = join(directory, 'coordinator.token'); await writeFile(coordinator, coordinatorToken, { mode: 0o600 });
-    const master = masterConfig(coordinator);
-    const listeners = () => process.listenerCount('SIGUSR2');
-    const before = listeners();
-    // The supervisor's SIGTERM arrives while startup awaits its first cursor write, before any cycle:
-    // the loop records it and runs no cycle, reads no snapshot, dispatches nothing, and logs its stop.
-    let snapshots = 0, persisted = 0;
-    const log: string[] = [];
-    const effects = daemonEffects({ persist: async () => { if (persisted++ === 0) process.emit('SIGUSR2' as NodeJS.Signals); }, snapshot: async () => { snapshots++; return { work: [], now: iso(0) }; } });
-    // A loop that missed the early stop would cycle and wait for one: the backstop stops it, so a regression fails here rather than hangs.
-    const backstop = setTimeout(() => process.emit('SIGUSR2' as NodeJS.Signals), 5_000);
-    const result = await runDaemon(master, emptyDaemonState(master), effects, { intervalMs: 60_000, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: line => log.push(line) }).finally(() => clearTimeout(backstop));
-    assert.equal(result.stopped, true); assert.equal(result.cycles.length, 0, 'no cycle runs after a stop received during startup'); assert.equal(snapshots, 0);
-    assert.ok(log.some(line => /stopping: left/.test(line)), 'an orderly stop is logged');
-    assert.equal(listeners(), before, 'the stop listener is removed');
-    // A startup refused on another host's live loop lock rejects and leaves no listener behind.
-    const held = emptyDaemonState(master); held.lock = { pid: process.pid + 1, host: 'machine-b', heartbeatAt: new Date().toISOString() } as any;
-    await assert.rejects(runDaemon(master, held, daemonEffects(), { intervalMs: 60_000, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: () => {} }), /Another Mainworks master loop holds/);
-    assert.equal(listeners(), before, 'a failed startup removes its listener');
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  const coordinator = join(directory, 'coordinator.token'); await writeFile(coordinator, coordinatorToken, { mode: 0o600 });
+  const master = masterConfig(coordinator);
+  const listeners = () => process.listenerCount('SIGUSR2');
+  const before = listeners();
+  // The supervisor's SIGTERM arrives while startup awaits its first cursor write, before any cycle:
+  // the loop records it and runs no cycle, reads no snapshot, dispatches nothing, and logs its stop.
+  let snapshots = 0, persisted = 0;
+  const log: string[] = [];
+  const effects = daemonEffects({ persist: async () => { if (persisted++ === 0) process.emit('SIGUSR2' as NodeJS.Signals); }, snapshot: async () => { snapshots++; return { work: [], now: iso(0) }; } });
+  // A loop that missed the early stop would cycle and wait for one: the backstop stops it, so a regression fails here rather than hangs.
+  const backstop = setTimeout(() => process.emit('SIGUSR2' as NodeJS.Signals), 5_000);
+  const result = await runDaemon(master, emptyDaemonState(master), effects, { intervalMs: 60_000, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: line => log.push(line) }).finally(() => clearTimeout(backstop));
+  assert.equal(result.stopped, true); assert.equal(result.cycles.length, 0, 'no cycle runs after a stop received during startup'); assert.equal(snapshots, 0);
+  assert.ok(log.some(line => /stopping: left/.test(line)), 'an orderly stop is logged');
+  assert.equal(listeners(), before, 'the stop listener is removed');
+  // A startup refused on another host's live loop lock rejects and leaves no listener behind.
+  const held = emptyDaemonState(master); held.lock = { pid: process.pid + 1, host: 'machine-b', heartbeatAt: new Date().toISOString() } as any;
+  await assert.rejects(runDaemon(master, held, daemonEffects(), { intervalMs: 60_000, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: () => {} }), /Another Mainworks master loop holds/);
+  assert.equal(listeners(), before, 'a failed startup removes its listener');
 });

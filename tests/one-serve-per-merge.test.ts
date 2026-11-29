@@ -1,7 +1,7 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, realpath, rm } from 'node:fs/promises';
+import { mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { mergeOne, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
@@ -17,11 +17,9 @@ import { workFixture } from './helpers/work-fixture.js';
 // the loop's environment still names the retired GRAPHYARD_UAT_STATIC preview. Each serve of the
 // static site runs its build, which appends one line to a counter outside the checkout.
 
-const made: string[] = [];
-after(async () => { for (const directory of made) await rm(directory, { recursive: true, force: true }); });
 
 test('unit:one-serve-per-merge — one merge of a static-site head starts one serve: the trial\'s, whose bound case passes, and none after it', { timeout: 60_000 }, async () => {
-  const root = await realpath(await temporaryDirectory('one-serve')); made.push(root);
+  const root = await realpath(await temporaryDirectory('one-serve'));
   const base = join(root, 'worktrees'), counter = join(root, 'serves');
   await mkdir(base);
   const build = `echo serve >> ${counter} && mkdir -p dist && cp -R site/. dist/`;

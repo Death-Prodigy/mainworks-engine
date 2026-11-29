@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { listen } from './helpers/http-server.js';
@@ -39,5 +38,5 @@ test('integration:cli-resolves-one-item — claim, heartbeat and status resolve 
     assert.ok(!requests.some(line => /^GET \/api\/work(\?|$)/.test(line)), `GET /api/work was requested: ${requests.join(', ')}`);
     assert.ok(requests.includes('GET /api/work/GY-7') && requests.includes('GET /api/work/task-id') && requests.includes('GET /api/work/GY-404'));
     assert.ok(requests.includes('POST /api/work/task-id/claim') && requests.includes('POST /api/work/task-id/heartbeat'));
-  } finally { await close(); await rm(cwd, { recursive: true, force: true }); }
+  } finally { await close(); }
 });

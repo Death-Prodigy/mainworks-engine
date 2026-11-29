@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { cp, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -66,4 +66,4 @@ test('integration:cli-identity-in-sandbox — after an in-place upgrade, a CLI t
     assert.equal(JSON.parse(status.stdout).key, 'GY-1');
     const complete = await cli('complete', 'GY-1', '1', '--head');
     assert.doesNotMatch(complete.stderr, /differ: run mainworks upgrade/, `complete meets no version refusal: ${complete.stderr}`);
-  } finally { await close(); await rm(base, { recursive: true, force: true }); } });
+  } finally { await close(); } });

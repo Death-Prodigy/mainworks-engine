@@ -1,7 +1,7 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, realpath, rm } from 'node:fs/promises';
+import { mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Docker } from '../src/compose-preview.js';
 import { itemPreviewStep, type ItemPreviewPorts, type LivePreview, type OpenedPreview } from '../src/merge-writer/preview.js';
@@ -21,8 +21,6 @@ const idleStacks = () => import('../src/idle-stacks.js').catch(() => assert.fail
 
 const minute = 60_000, t0 = Date.parse('2030-06-01T00:00:00Z'), iso = (at: number) => new Date(at).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const made: string[] = [];
-after(async () => { for (const directory of made) await rm(directory, { recursive: true, force: true }); });
 
 /** This process as an owner label records it: alive. A pid no process holds: gone. */
 const liveOwner = (): TempOwner => ({ pid: process.pid, startedAt: processStartTicks(process.pid), pidNamespace: processPidNamespace(), at: iso(t0) });
@@ -131,7 +129,7 @@ const settled = async (work: Work[], keys: string[], state: string) => {
 
 test('unit:idle-stack-cleanup — the loop stops an item preview nobody opened for 30 minutes, keeps one opened through its link and one under review, records it ended idle with its last use, restarts and serves it once its link is opened, and after a loop restart resumes cleanup without touching a live trial', async () => {
   await idleStacks();
-  const root = await realpath(await temporaryDirectory('idle-stack-cleanup')); made.push(root);
+  const root = await realpath(await temporaryDirectory('idle-stack-cleanup'));
   await mkdir(join(root, 'worktrees'), { recursive: true });
   let now = t0;
   const work = [item(57), item(58), item(59)], containers: Container[] = [...untouchable(), { id: 'trial-db', project: 'graphyard-preview-trial-services-gy-60-cccccccc', owner: liveOwner(), running: true }];

@@ -2,7 +2,6 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -104,7 +103,7 @@ before(async () => {
   engine.principals = [operator, worker];
   ({ url, close } = await listen(server(engine, credentials)));
 });
-after(async () => { await close?.(); if (store) await store.close(); if (scratch) await rm(scratch, { recursive: true, force: true }); });
+after(async () => { await close?.(); if (store) await store.close(); });
 
 const identity = { GIT_AUTHOR_NAME: 'Push Rights', GIT_AUTHOR_EMAIL: 'push-rights@example.invalid', GIT_COMMITTER_NAME: 'Push Rights', GIT_COMMITTER_EMAIL: 'push-rights@example.invalid' };
 const commit = (cwd: string, file: string, text: string, message: string) => { writeFileSync(join(cwd, file), `${text}\n`); git(cwd, 'add', '--', file); git(cwd, 'commit', '-q', '-m', message); };

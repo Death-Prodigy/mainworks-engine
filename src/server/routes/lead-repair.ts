@@ -1,11 +1,11 @@
-// Concern: GY-4152 — server API for queueing and recording typed Lead host repairs.
+// Concern: GY-4152, GY-4154 — server API for queueing and recording typed Lead host repairs.
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { demand } from '../../model.js';
 import {
-  isRepairKind, isRepairStep, leadRepairEvent, leadRepairRequestEvent,
-  unknownRepairKindMessage, unknownRepairStepMessage,
-  type LeadRepairEventDetails, type QueuedLeadRepair,
+  disallowedLoopEnvVarMessage, invalidLoopEnvToolMessage, isLoopEnvVar, isRepairKind, isRepairStepFor, isValidLoopEnvTool,
+  leadRepairEvent, leadRepairRequestEvent, unknownRepairKindMessage, unknownRepairStepMessage,
+  type LeadRepairEventDetails, type LoopEnvVar, type QueuedLeadRepair,
 } from '../../model/lead-repair.js';
 import { defineRoutes, parseJson } from '../routes.js';
 
@@ -14,6 +14,8 @@ const requestSchema = z.object({
   step: z.string().min(1).max(100),
   reason: z.string().trim().min(1, 'A reason is required').max(1000),
   faultFingerprint: z.string().max(700).nullish(),
+  envVar: z.string().min(1).max(100).optional(),
+  tool: z.string().min(1).max(120).optional(),
 }).strict();
 
 const completeSchema = z.object({
@@ -63,9 +65,29 @@ export const leadRepairRoutes = defineRoutes('lead-repair', [
     async handle(context) {
       const { actor, services } = context;
       demand(actor.role === 'operator-agent', 'Only the Lead (operator-agent) may request a host repair', 403);
-      const input = requestSchema.parse(await parseJson(context));
+      const raw = await parseJson(context);
+      if (raw && typeof raw === 'object') {
+        demand(!('value' in raw), 'loop-env values must come from the host mise, not caller input', 400);
+        demand(!('unit' in raw), 'loop-env targets only the requesting install\'s own loop unit', 400);
+      }
+      const input = requestSchema.parse(raw);
       demand(isRepairKind(input.kind), unknownRepairKindMessage(input.kind), 400);
-      demand(isRepairStep(input.step), unknownRepairStepMessage(input.step), 400);
+      demand(isRepairStepFor(input.kind, input.step), unknownRepairStepMessage(input.step, input.kind), 400);
+      let envVar: LoopEnvVar | undefined;
+      let tool: string | undefined;
+      if (input.kind === 'loop-env') {
+        demand(typeof input.envVar === 'string' && isLoopEnvVar(input.envVar), disallowedLoopEnvVarMessage(input.envVar ?? ''), 400);
+        demand(typeof input.tool === 'string' && isValidLoopEnvTool(input.tool), invalidLoopEnvToolMessage(input.tool ?? ''), 400);
+        envVar = input.envVar;
+        tool = input.tool;
+      } else {
+        demand(input.envVar === undefined && input.tool === undefined, `${input.kind} does not accept envVar or tool`, 400);
+      }
+
+      const sameTarget = (entry: { kind: string; step: string; envVar?: string | null; tool?: string | null }) =>
+        entry.kind === input.kind && entry.step === input.step
+        && (entry.envVar ?? null) === (envVar ?? null)
+        && (entry.tool ?? null) === (tool ?? null);
 
       const client = await services.engine.store.pool.connect();
       try {
@@ -74,10 +96,10 @@ export const leadRepairRoutes = defineRoutes('lead-repair', [
         await client.query(`SELECT pg_advisory_xact_lock(hashtext('lead.repair'))`);
         const { pending, completed } = await readRepairHistory((sql, params) => client.query(sql, params));
 
-        const alreadyQueued = pending.find(req => req.kind === input.kind && req.step === input.step);
+        const alreadyQueued = pending.find(sameTarget);
         demand(!alreadyQueued, `Repair ${alreadyQueued?.id} is already queued for ${input.kind} on ${input.step}`, 409);
 
-        const lastForStep = [...completed].reverse().find(entry => entry.kind === input.kind && entry.step === input.step);
+        const lastForStep = [...completed].reverse().find(sameTarget);
         if (lastForStep && lastForStep.verdict === 'failed') {
           const incoming = input.faultFingerprint ?? null;
           const sameFault = !incoming
@@ -100,6 +122,7 @@ export const leadRepairRoutes = defineRoutes('lead-repair', [
           requestedBy: actor.id,
           requestedAt,
           faultFingerprint: input.faultFingerprint ?? null,
+          ...(envVar ? { envVar, tool } : {}),
         };
         await client.query(
           'INSERT INTO events(work_id,actor,kind,payload) VALUES(NULL,$1,$2,$3)',
@@ -151,6 +174,7 @@ export const leadRepairRoutes = defineRoutes('lead-repair', [
           step: req!.step,
           reason: req!.reason,
           requestedBy: req!.requestedBy,
+          ...(req!.envVar ? { envVar: req!.envVar, tool: req!.tool ?? null } : {}),
           command: input.command,
           outputTail: input.outputTail,
           verdict: input.verdict,

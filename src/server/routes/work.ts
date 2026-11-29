@@ -21,7 +21,7 @@ import { itemDocument } from '../../store/bounded-snapshot.js';
 import { applyPreviewRecord, previewRecordBodySchema, previewSiteByteLimit, previewSiteFileLimit } from '../../project-previews.js';
 import type { Services } from '../routes.js';
 import { recordInvestigatorNote } from '../investigator-note.js';
-import { clearContainedFailure, recordContainedFailure } from '../contained-failure.js';
+import { clearContainedFailureRecord, recordContainedFailure } from '../contained-failure.js';
 
 /** GY-3415: the address the owner opens this install at — the address Tailscale serves it at once the host reported one (routes/team-access.ts), else the address this request reached. */
 async function installAddress(context: RouteContext) {
@@ -191,11 +191,12 @@ export const workRoutes = defineRoutes('work', [
       return recordContainedFailure(context.services, context.actor, decodeURIComponent(id!), await parseJson(context));
     },
   },
+  // GY-4153: clears a recorded contained-step failure once a repair rerun passes.
   {
     method: 'POST', path: /^\/api\/work\/([^/]+)\/contained-failure\/clear$/,
     async handle(context, [id]) {
-      await refuseLead(context, id, 'contained-failure');
-      return clearContainedFailure(context.services, context.actor, decodeURIComponent(id!), await parseJson(context));
+      await refuseLead(context, id, 'contained-failure/clear');
+      return clearContainedFailureRecord(context.services, context.actor, decodeURIComponent(id!), await parseJson(context));
     },
   },
   // The merge writer's ledger (GY-1524): intent, trial, pushed, reconciled and refused, recorded by the

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Work } from '../src/model.js';
@@ -32,20 +32,18 @@ const shotOf = (screenshots: string[]): Pick<StepRecord, 'screenshots'> => ({ sc
 
 test('unit:trial-kept-screenshot — the last screenshot of a case\'s last attempt is kept as base64 when it is a PNG within the byte bound; a larger file, another format or none is kept not', async () => {
   const directory = await temporaryDirectory('trial-shot-kept');
-  try {
-    const png = join(directory, 'a.png'), text = join(directory, 'a.txt'), big = join(directory, 'big.png');
-    await writeFile(png, Buffer.concat([pngSignature, Buffer.from('image-bytes')]));
-    await writeFile(text, 'png');
-    await writeFile(big, Buffer.concat([pngSignature, Buffer.alloc(trialScreenshotBytesMax + 1)]));
-    const run = (screenshots: string[] | undefined) => ({ attemptResults: [{ attempt: 1, outcome: 'pass' as const, durationMs: 1, executed: 1, failingStep: null, steps: [
-      { index: 0, name: 'earlier', kind: 'agent' as const, outcome: 'pass' as const, output: [], ...(screenshots ? shotOf(screenshots) : {}) }] }] });
-    assert.equal(await keptScreenshot(run([join(directory, 'gone.png'), png])), Buffer.concat([pngSignature, Buffer.from('image-bytes')]).toString('base64'), 'the last screenshot of the last attempt wins');
-    assert.equal(await keptScreenshot(run([text])), undefined, 'a file that is not a PNG is kept not');
-    assert.equal(await keptScreenshot(run([big])), undefined, 'a PNG past the byte bound is kept not');
-    assert.equal(await keptScreenshot(run([])), undefined);
-    assert.equal(await keptScreenshot(run(undefined)), undefined);
-    assert.equal(await keptScreenshot({ attemptResults: [] }), undefined);
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  const png = join(directory, 'a.png'), text = join(directory, 'a.txt'), big = join(directory, 'big.png');
+  await writeFile(png, Buffer.concat([pngSignature, Buffer.from('image-bytes')]));
+  await writeFile(text, 'png');
+  await writeFile(big, Buffer.concat([pngSignature, Buffer.alloc(trialScreenshotBytesMax + 1)]));
+  const run = (screenshots: string[] | undefined) => ({ attemptResults: [{ attempt: 1, outcome: 'pass' as const, durationMs: 1, executed: 1, failingStep: null, steps: [
+    { index: 0, name: 'earlier', kind: 'agent' as const, outcome: 'pass' as const, output: [], ...(screenshots ? shotOf(screenshots) : {}) }] }] });
+  assert.equal(await keptScreenshot(run([join(directory, 'gone.png'), png])), Buffer.concat([pngSignature, Buffer.from('image-bytes')]).toString('base64'), 'the last screenshot of the last attempt wins');
+  assert.equal(await keptScreenshot(run([text])), undefined, 'a file that is not a PNG is kept not');
+  assert.equal(await keptScreenshot(run([big])), undefined, 'a PNG past the byte bound is kept not');
+  assert.equal(await keptScreenshot(run([])), undefined);
+  assert.equal(await keptScreenshot(run(undefined)), undefined);
+  assert.equal(await keptScreenshot({ attemptResults: [] }), undefined);
 });
 
 /** A fake `agent-browser` on PATH that answers every session with a pass and writes a PNG where the screenshot is asked for. */
@@ -77,7 +75,7 @@ test('integration:trial-e2e-group-keeps-last-screenshot — the trial\'s e2e gro
     assert.equal(drives.screenshot, Buffer.concat([pngSignature, Buffer.from('last')]).toString('base64'), 'a browser-driving command step keeps its newest screenshot');
     assert.equal(asks.failed, 0, asks.failingStep ?? '');
     assert.equal(asks.screenshot, undefined, 'a case whose steps drove no browser keeps none');
-  } finally { await close(); await rm(directory, { recursive: true, force: true }); }
+  } finally { await close(); }
 });
 
 test('unit:trial-case-shots — the candidate run\'s kept screenshots are the after side and the base tip\'s are added as the before, bounded as the trial record accepts', () => {

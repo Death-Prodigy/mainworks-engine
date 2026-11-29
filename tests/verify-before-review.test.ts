@@ -159,5 +159,5 @@ test('integration:worker-self-verifies — mainworks verify runs exactly the aut
     // A missing optional record does not prevent submission.
     await rm(join(repository.root, '.graphyard'), { recursive: true });
     assert.equal((await cli(repository.root, control.url, 'complete', 'GY-7', '1')).output.selfVerification.state, 'not-run');
-  } finally { await control.close(); await rm(repository.root, { recursive: true, force: true }); }
+  } finally { await control.close(); }
 });

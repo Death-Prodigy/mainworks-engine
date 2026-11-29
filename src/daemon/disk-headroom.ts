@@ -5,7 +5,7 @@ import { stat, statfs } from 'node:fs/promises';
 import type { ChildRun } from '../child-runner.js';
 import type { MasterConfig } from '../master/profiles.js';
 import { freeBytes } from '../master/worktrees.js';
-import { trialImage } from '../merge-writer/trial-container.js';
+import { trialContainerImage, trialImage } from '../merge-writer/trial-container.js';
 import { diskFloorBytes } from '../merge-writer/trial-load.js';
 import { reclaimTrialCheckouts, trialCheckoutPrefix, trialCheckoutRoots, trialTemporaryPrefix, trialTemporaryRoots } from '../merge-writer/trial.js';
 import { dockerBytes, pathsBytes, tallyLeftovers } from './leftovers.js';
@@ -196,13 +196,13 @@ export async function reclaimJobLeftovers(run: ChildRun, roots: ReclaimRoots = {
   const removed = await leftoversBesideImages(run, roots);
   return withImageReclaim(removed, roots.slots, async () => {
     await pruneComposePreviewImages({ docker: async (args, options) => String(await run('docker', args, options)) });
-    return [...await pruneWarmImages(run, roots.warmInUse), ...await pruneTrialBuildCache(run)];
+    return [...await pruneWarmImages(run, roots.warmInUse, roots.protectedImages), ...await pruneTrialBuildCache(run)];
   });
 }
 
 /** What a reclaim removed, by name; `skipped` says why its image and build-cache part did not run. */
 export type Reclaimed = string[] & { skipped?: string };
-export interface ReclaimRoots { temporary?: string[]; checkouts?: string[]; verification?: string[]; warmInUse?: string; /** The host heavy-job slots; absent, the joined budget's. */ slots?: string }
+export interface ReclaimRoots { temporary?: string[]; checkouts?: string[]; verification?: string[]; warmInUse?: string; /** GY-4160: warm or base images named by running or queued trials that reclaim must keep. */ protectedImages?: readonly string[]; /** The host heavy-job slots; absent, the joined budget's. */ slots?: string }
 
 /**
  * GY-4026/GY-4151: images and build cache are removed only while no heavy job (deploy build, merge trial,
@@ -252,18 +252,22 @@ async function leftoversBesideImages(run: ChildRun, roots: ReclaimRoots): Promis
  * removed except those for the current trial image's digest, the two newest and any a running trial uses
  * (never forced: Docker also keeps one a container uses). What was removed, by name.
  */
-export async function pruneWarmImages(run: ChildRun, inUseDirectory = warmInUseDirectory()): Promise<string[]> {
+export async function pruneWarmImages(run: ChildRun, inUseDirectory = warmInUseDirectory(), protectedImages: readonly string[] = []): Promise<string[]> {
   return withHostLock(imageLock, async () => {
-    const inUse = await warmImagesInUse(inUseDirectory);
+    const inUse = new Set([...await warmImagesInUse(inUseDirectory), ...protectedImages]);
     const docker = async (args: string[]) => String(await run('docker', args, { timeoutMs: 60_000 })).split('\n').map(line => line.trim()).filter(Boolean);
     const removed: string[] = [];
     try {
-      const digest = (await docker(['image', 'inspect', '--format', '{{.Id}}', trialImage()]).catch(() => []))[0]?.replace(/^sha256:/, '').slice(0, 12);
+      const baseDigests = new Set<string>();
+      for (const base of new Set([trialImage(), trialContainerImage])) {
+        const id = (await docker(['image', 'inspect', '--format', '{{.Id}}', base]).catch(() => []))[0];
+        if (id?.startsWith('sha256:')) baseDigests.add(id.slice('sha256:'.length, 'sha256:'.length + 12));
+      }
       const images = (await docker(['images', 'graphyard-warm', '--format', '{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}']))
         .map(line => line.split('\t')).filter(([, image]) => image?.startsWith('graphyard-warm:') && !image.endsWith(':<none>'))
         .sort(([a = ''], [b = '']) => b.localeCompare(a)).map(([, image]) => image!);
       for (const image of images.slice(2)) {
-        if ((digest && image.startsWith(`graphyard-warm:${digest}-`)) || inUse.has(image)) continue;
+        if ([...baseDigests].some(digest => image.startsWith(`graphyard-warm:${digest}-`)) || inUse.has(image)) continue;
         try { await docker(['image', 'rm', image]); removed.push(`image ${image}`); } catch { /* in use, or already gone */ }
       }
     } catch { /* no Docker on this host */ }
@@ -280,25 +284,37 @@ export async function reclaimMainworksLeftovers(run: ChildRun, roots: ReclaimRoo
   const removed = await leftoversBesideImages(run, roots);
   return withImageReclaim(removed, roots.slots, async () => {
     await pruneComposePreviewImages({ docker: async (args, options) => String(await run('docker', args, options)) });
-    return [...await pruneTrialBuildCache(run), ...await unusedImages(run, roots.warmInUse)];
+    return [...await pruneTrialBuildCache(run), ...await unusedImages(run, roots.warmInUse, roots.protectedImages)];
   });
 }
 
-async function unusedImages(run: ChildRun, warmInUse?: string): Promise<string[]> {
+async function unusedImages(run: ChildRun, warmInUse?: string, protectedImages: readonly string[] = []): Promise<string[]> {
   const removed: string[] = [];
-  const inUse = await warmImagesInUse(warmInUse);
+  const inUse = new Set([...await warmImagesInUse(warmInUse), ...protectedImages]);
   const docker = async (args: string[]) => String(await run('docker', args, { timeoutMs: 20_000 })).split('\n').map(line => line.trim()).filter(Boolean);
   try {
-    const current = trialImage();
+    // GY-4160: never remove the current trial base image (trialImage() or mainworks-trial:local), any tag sharing its ID,
+    // or warm images built from it or named by running/queued trials.
+    const protectedBaseNames = new Set([trialImage(), trialContainerImage]);
+    const protectedIds = new Set<string>();
+    const protectedDigests = new Set<string>();
+    for (const base of protectedBaseNames) {
+      const id = (await docker(['image', 'inspect', '--format', '{{.Id}}', base]).catch(() => []))[0];
+      if (id) {
+        protectedIds.add(id);
+        if (id.startsWith('sha256:')) protectedDigests.add(id.slice('sha256:'.length, 'sha256:'.length + 12));
+      }
+    }
     // Resolve every container's image ID: removing a tag can otherwise succeed even when
     // another tag of that image belongs to a container (including a stopped container).
     const containers = await docker(['ps', '--all', '--quiet']);
     const usedIds = new Set(containers.length ? await docker(['inspect', '--format', '{{.Image}}', ...containers]) : []);
     for (const repository of ['mainworks-trial', 'graphyard-trial', 'graphyard-warm']) {
       for (const image of await docker(['images', repository, '--format', '{{.Repository}}:{{.Tag}}'])) {
-        if (image === current || inUse.has(image) || !image.startsWith(`${repository}:`) || image.endsWith(':<none>')) continue;
+        if (protectedBaseNames.has(image) || inUse.has(image) || !image.startsWith(`${repository}:`) || image.endsWith(':<none>')) continue;
+        if (repository === 'graphyard-warm' && [...protectedDigests].some(digest => image.startsWith(`graphyard-warm:${digest}-`))) continue;
         const id = (await docker(['image', 'inspect', '--format', '{{.Id}}', image]))[0];
-        if (id && (usedIds.has(id) || [...inUse].some(warm => warm.startsWith(`graphyard-warm:${id.replace(/^sha256:/, '').slice(0, 12)}-`)))) continue;
+        if (id && (usedIds.has(id) || protectedIds.has(id) || [...inUse].some(warm => warm.startsWith(`graphyard-warm:${id.replace(/^sha256:/, '').slice(0, 12)}-`)))) continue;
         try { await docker(['image', 'rm', image]); removed.push(`image ${image}`); } catch { /* in use, or already gone */ }
       }
     }

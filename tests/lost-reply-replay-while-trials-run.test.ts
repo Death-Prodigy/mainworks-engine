@@ -1,8 +1,8 @@
 import './helpers/temp-dirs.js';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -359,7 +359,6 @@ useTestStore('lost-reply-integration', { repository, credentials }, async ctx =>
   engine.baseBranch = 'main';
 });
 
-after(async () => { if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true }); });
 
 async function apiRequest(credential: string, path: string, body?: unknown, key: string = randomUUID(), method = 'POST') {
   const response = await fetch(`${url}/api/${path}`, {

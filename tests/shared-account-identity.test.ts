@@ -1,6 +1,6 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FleetClient, FleetSelection } from '../src/fleet.js';
@@ -20,8 +20,6 @@ const spentAt = Date.parse('2026-10-09T05:30:28Z');
 const resetsAt = new Date(Date.UTC(2026, 9, 11, 5)).toISOString();
 const notice = `You've hit your weekly limit · resets Oct 10, 10pm (America/Los_Angeles)`;
 const shared = 'claude:' + 'a'.repeat(32), other = 'claude:' + 'b'.repeat(32);
-const directories: string[] = [];
-after(async () => { for (const directory of directories) await rm(directory, { recursive: true, force: true }); });
 
 function registryOf(accounts: { name: string; home?: string | null }[]): AgentRegistry {
   return applyRegistryMutation(emptyRegistry(), 'apply', {
@@ -102,7 +100,7 @@ test('unit:shared-identity-exhaustion-is-local — matching identities do not sp
   const hosts = applyRegistryMutation(registryOf([{ name: 'claude-a' }]), 'account.set', { account: { name: 'claude', runtime: 'claude', model: 'opus', credential: { host: 'otherhost', home: '/home/operator/.coding_agents/claude' } }, reason: 'fixture' }, { actor: 'operator', at: new Date(spentAt).toISOString() }).registry;
   observe(hosts, [{ account: 'claude-a', state: 'unknown', identity: shared }], spentAt);
   foldObservations(hosts, { host: 'otherhost', observations: [{ account: 'claude', quota: { loggedIn: true, state: 'unknown', usage: [], resetsAt: null, reason: null, identity: shared } }] }, { actor: 'executor', at: new Date(spentAt).toISOString() });
-  const reported = await temporaryDirectory('shared-identity-report'); directories.push(reported);
+  const reported = await temporaryDirectory('shared-identity-report');
   const registryClient = { document: async () => hosts, observe: async (request: { host: string; observations: { account: string; quota: QuotaObservation }[] }) => foldObservations(hosts, request, { actor: 'executor', at: new Date(now).toISOString() }) };
   await recordObservedExhaustion({ credentialFile: join(reported, 'coordinator.token'), hostId: HOST }, 'claude-a', { at: new Date(spentAt).toISOString(), resetsAt, reason: notice, role: 'worker', profile: 'builder', work: 'GY-1571' }, now, { registry: registryClient, smoke: async () => ({ ok: false, error: `Usage limit reached; resets at ${resetsAt}` }) });
   assert.equal(accountIneligibility(hosts, hosts.accounts.find(account => account.name === 'claude')!, now, 'otherhost'), null);
@@ -122,7 +120,7 @@ async function claudeHomes(root: string) {
 }
 
 test('unit:shared-identity-dispatch-replay — dispatch skips only the account whose own request failed', async () => {
-  const scratch = await temporaryDirectory('shared-identity-replay'); directories.push(scratch);
+  const scratch = await temporaryDirectory('shared-identity-replay');
   const homes = await claudeHomes(scratch);
   const config: MasterConfig = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: join(scratch, 'coordinator.token'), cliPath: launcher,
     repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: HOST, masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });

@@ -1,13 +1,11 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
 import { withDatabase } from './helpers/postgres.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
 import type { Principal } from '../src/model.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { releaseLedgerGit } from './helpers/release-ledger-git.js';
 import { listen } from './helpers/http-server.js';
 import { api } from './helpers/api.js';
@@ -43,16 +41,14 @@ const tagObject = (index: number) => String(index + 1).repeat(40);
 /** The release ledger the import reads from the coordinator checkout: the `rc/` tag refs, and each annotated tag carrying its candidate record. `down` fails every read. */
 const github = releaseLedgerGit(() => candidates, tagObject);
 
-let store: Store, close: (() => Promise<void>) | undefined, url: string, scratch: string;
+let store: Store, close: (() => Promise<void>) | undefined, url: string;
 
 before(async () => {
-  scratch = await temporaryDirectory('validation-import');
-
   store = await withDatabase('validation-import-route'); await store.init();
   const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = github.run;
   ({ url, close } = await listen(server(engine, principals.map(p => ({ ...p, token: tokens.get(p.id)! })))));
 });
-after(async () => { await close?.(); if (store) await store.close(); if (scratch) await rm(scratch, { recursive: true, force: true }); });
+after(async () => { await close?.(); if (store) await store.close(); });
 
 const call = (path: string, actor: Principal, data?: unknown, key?: string) => api(url, tokens.get(actor.id)!, path, { body: data, key });
 const imported = async (data: unknown, actor = producer) => { const result = await call('validation/import', actor, data); assert.equal(result.status, 200, JSON.stringify(result.body)); return result.body; };

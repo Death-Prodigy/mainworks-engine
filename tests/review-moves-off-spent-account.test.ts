@@ -3,7 +3,7 @@ import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withDatabase } from './helpers/postgres.js';
@@ -108,7 +108,6 @@ after(async () => {
   process.env.PATH = previousPath;
   await close?.();
   if (store) await store.close();
-  for (const dir of [root, scratch]) if (dir) await rm(dir, { recursive: true, force: true });
 });
 
 const gitRun = (command: string, args: string[], options?: { cwd?: string }) => {

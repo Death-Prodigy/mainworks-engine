@@ -15,6 +15,10 @@ export const containedStepBodySchema = z.object({
   sha: z.string().max(64).nullable().optional(),
 }).strict();
 
+const clearContainedStepSchema = z.object({
+  step: z.enum(containedStepKinds).optional(),
+}).strict();
+
 const allowedRoles = new Set<Principal['role']>(['coordinator', 'admin']);
 
 /**
@@ -34,22 +38,20 @@ export async function recordContainedFailure(services: Services, actor: Principa
     return { recorded: true, key: work!.key, failure: entry };
   }, { coordinationLock: false, itemLock: id });
 }
-
 /**
- * Clears a recorded contained-step failure once a later run of that step succeeds so the item page
- * and `master status` never keep reporting a failure that is no longer true.
+ * GY-4153: clears a recorded contained-step failure on a work item once a repair rerun passes.
  */
-export async function clearContainedFailure(services: Services, actor: Principal, id: string, body: unknown) {
+export async function clearContainedFailureRecord(services: Services, actor: Principal, id: string, body: unknown) {
   demand(allowedRoles.has(actor.role), 'Only the coordinator or an admin may clear a failed contained step', 403);
-  const { step } = z.object({ step: z.enum(containedStepKinds) }).strict().parse(body);
+  const data = clearContainedStepSchema.parse(body ?? {});
   return services.engine.store.transaction(async (db, now) => {
     const work = await itemDocument(db, id);
     demand(work, 'Work item not found', 404);
     const before = work!.containedFailures?.length ?? 0;
-    work!.containedFailures = clearContainedFailures(work!.containedFailures, step);
+    work!.containedFailures = clearContainedFailures(work!.containedFailures, data.step);
     if ((work!.containedFailures?.length ?? 0) !== before) {
-      await save(db, work!, actor.id, 'contained-step.cleared', now, { step });
+      await save(db, work!, actor.id, 'contained-step.cleared', now, { step: data.step ?? null });
     }
-    return { cleared: true, key: work!.key, step };
+    return { cleared: true, key: work!.key };
   }, { coordinationLock: false, itemLock: id });
 }

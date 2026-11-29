@@ -1,7 +1,7 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -49,8 +49,6 @@ const secondHead = (n: number) => n % 3 === 0 || breaksFirst(n);
 const closed = (n: number) => n % 4 === 0;
 const head = (n: number, attempt: number) => sha(`head${n}-${attempt}`);
 
-const made: string[] = [];
-after(async () => { for (const directory of made) await rm(directory, { recursive: true, force: true }); });
 
 class World {
   docs = new Map<number, Work>();
@@ -170,7 +168,7 @@ class World {
 }
 
 test('unit:soak-item-preview — a simulated day of item previews on the real loop: base, head, superseded, failed, cancelled and delivered previews under refused records, lost replies and two loop restarts each start once per loop, are written once per state, end recorded with their checkouts, servers and published sites removed, and stay bounded', { timeout: 300_000 }, async () => {
-  const root = await realpath(await temporaryDirectory('soak-item-preview')); made.push(root);
+  const root = await realpath(await temporaryDirectory('soak-item-preview'));
   const base = join(root, 'worktrees'); await mkdir(base);
   let now = start;
   const world = new World(() => now, root, base);
