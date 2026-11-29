@@ -11,7 +11,7 @@ import { shortShas } from '../candidate';
 import { Agent } from '../fun';
 import { EmptyState, PageHeader } from '../components/page-layout';
 import { overloadAlarm, overloaded } from '../../src/model/session-usage';
-import { budgetLine, fallbackLine, machineName } from '../../src/model/machine-load';
+import { budgetLine, fallbackLine, machineName, mergeFactories, stripHostAdd } from '../../src/model/machine-load';
 import { formatAge } from '../../src/model/duration';
 import type { FleetAccountView } from '../../src/model/registry';
 import { localTime } from '../agent-status';
@@ -203,29 +203,49 @@ export function AccountAvailability({ accounts, now }: { accounts: FleetAccountV
   </ul></section>;
 }
 
-type HostRow = { sessionCooldown?: { reason: string; until: string }; host: string; local?: boolean; at?: string; away: boolean; update?: boolean; reason?: string; cores: number | null; celsius: number | null; steal: number | null; runs: number | null; busy?: number | null; slots?: number; turboOff?: boolean; fallback?: { reason: string; at: string } };
+type HostRow = { sessionCooldown?: { reason: string; until: string }; host: string; local?: boolean; at?: string; away: boolean; update?: boolean; factories?: string[]; reason?: string; cores: number | null; celsius: number | null; steal: number | null; runs: number | null; busy?: number | null; slots?: number; turboOff?: boolean; fallback?: { reason: string; at: string } };
+/** GY-4245: group duplicate rows for the same build machine into one row, merging factories. */
+function groupHosts(hosts: readonly HostRow[]): HostRow[] {
+  const byMachine = new Map<string, HostRow>();
+  for (const host of hosts) {
+    const key = host.local ? '__local__' : machineName(host.host);
+    const factories = mergeFactories(host.factories);
+    const prev = byMachine.get(key);
+    if (!prev) {
+      byMachine.set(key, { ...host, ...(factories.length ? { factories } : {}) });
+    } else {
+      const merged = mergeFactories(prev.factories, factories);
+      const base = prev.away && !host.away ? host : prev;
+      byMachine.set(key, { ...base, ...(base.slots === undefined && prev.slots !== undefined ? { slots: prev.slots } : {}), ...(merged.length ? { factories: merged } : {}) });
+    }
+  }
+  return [...byMachine.values()];
+}
 /**
- * GY-3407: the hosts the loop watches — this machine first, then each one added with
- * `mainworks host add USER@HOST` — as the loop read them this cycle. A host that does not answer
- * reads Away and is read again next cycle. Merge trials send test shards to added hosts (GY-3412).
+ * GY-3407: the hosts the loop watches — this machine first, then each added build machine — as the
+ * loop read them this cycle. A host that does not answer reads Away and is read again next cycle.
+ * Merge trials send test shards to added hosts (GY-3412).
  * GY-3517: each row is the latest probe, with how long ago it was read; one away only because its helper is too old says so.
+ * GY-4245: each build machine appears once, naming the factories using it, with no host add prompt.
  */
 function Hosts({ hosts, now }: { hosts: HostRow[]; now: number }) {
-  if (!hosts.length) return null;
+  const grouped = groupHosts(hosts);
+  if (!grouped.length) return null;
   const figure = (value: number | null, unit = '') => value === null ? '—' : `${Math.round(value)}${unit}`;
   const cores = (host: HostRow) => host.cores === null ? '—' : host.busy == null ? `${Math.round(host.cores)}` : `${Math.round(host.busy)} of ${Math.round(host.cores)} busy`;
   // GY-3528: the heavy-job budget the ready machines share, above the hosts table with each machine's short name and cores busy of total.
-  const slotted = hosts.filter(host => host.slots !== undefined).map(host => ({ name: host.host, local: host.local, slots: host.slots! }));
+  const slotted = grouped.filter(host => host.slots !== undefined).map(host => ({ name: host.host, local: host.local, slots: host.slots! }));
   return <section className="hosts-section"><h2>Hosts</h2>
     {slotted.length ? <p data-heavy-budget>{budgetLine(slotted)}</p> : null}
     <table className="sessions-table hosts" aria-label="Hosts" data-hosts>
     <thead><tr><th scope="col">Host</th><th scope="col">Cores</th><th scope="col">Temperature</th><th scope="col">Steal</th><th scope="col">Runs now</th><th scope="col">Read</th></tr></thead>
-    <tbody>{hosts.map(host => <tr key={host.host} data-host={host.host} data-away={host.away || undefined}>
+    <tbody>{grouped.map(host => <tr key={host.local ? '__local__' : machineName(host.host)} data-host={host.host} data-away={host.away || undefined}>
       <th scope="row" data-label="Host">{machineName(host.host)}{host.local ? <span className="muted"> (this machine)</span> : null}
+        {host.factories?.length ? <div className="muted" data-host-factories>Used by {host.factories.join(', ')}</div> : null}
         {host.turboOff === undefined || host.away ? null : <div className="muted" data-host-turbo>{host.turboOff ? 'Turbo off' : 'Turbo on'}</div>}
         {host.sessionCooldown && Date.parse(host.sessionCooldown.until) > now ? <div className="muted" data-session-cooldown>Sessions paused for {Math.ceil((Date.parse(host.sessionCooldown.until) - now) / 60_000)} min: {host.sessionCooldown.reason}</div> : null}
         {host.fallback ? <div className="muted" data-host-fallback>{fallbackLine(host.fallback)}</div> : null}</th>
-      {host.away ? <td data-label="State" colSpan={4}><span className="muted" title={host.reason}>{host.update ? 'Away: needs an update, see the line at the top' : 'Away: not answering, tried again each cycle'}</span></td> : <>
+      {host.away ? <td data-label="State" colSpan={4}><span className="muted" title={host.reason ? stripHostAdd(host.reason) : undefined}>{host.update ? 'Away: needs an update, see the line at the top' : 'Away: not answering, tried again each cycle'}</span></td> : <>
         <td data-label="Cores">{cores(host)}</td>
         <td data-label="Temperature">{figure(host.celsius, '°C')}</td>
         <td data-label="Steal">{figure(host.steal, '%')}</td>

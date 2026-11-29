@@ -26,6 +26,7 @@ import { cpuStatTotals, stealPercent } from './daemon/cpu-pressure.js';
 import { cpuSysfs, hasSharedTrialSlots, hostProbeScript, hostShimDigest, hostShimScript, hostShimScriptWithSigner, missingHelperVerbs, missingTrialVerbs, probeShimVerbs, supportsNetworkedE2e, trialVerbs } from './host-shim.js';
 import { trialAppArmorProfilePath, trialAppArmorProfileText } from './merge-writer/trial-apparmor.js';
 import { shellQuote } from './install/transport.js';
+import { machineName, mergeFactories } from './model/machine-load.js';
 
 /** GY-4010: this install's share on a shared compute host, reported by its helper when ~/.graphyard/shares.json exists. */
 export interface HostShareProbe {
@@ -34,10 +35,10 @@ export interface HostShareProbe {
   containers: number; containersTotal: number; containersUsed: number;
   sessions: number; sessionsTotal: number; sessionsUsed: number; sessionsOthers: number;
 }
-/** `sessions` (GY-3405): how many agent sessions the host takes at once; absent or 0, it takes test shards only. `login` (GY-3836): the owner's USER@HOST login the host was added with. */
-export interface HostRecord { target: string; addedAt: string; sessions?: number; login?: string }
+/** `sessions` (GY-3405): how many agent sessions the host takes at once; absent or 0, it takes test shards only. `login` (GY-3836): the owner's USER@HOST login the host was added with. `factories` (GY-4245): factories using this build machine. */
+export interface HostRecord { target: string; addedAt: string; sessions?: number; login?: string; factory?: string; factories?: string[] }
 /** GY-3517: `at` is when this probe read the host; `update` marks one away only because its shim lacks a trial verb. */
-export interface HostReading { sessionCooldown?: SessionCooldown; /** GY-4160: benched after a missing-image or pull-denied fault. */ bench?: HostBench; /** GY-4062: why a host opened to sessions takes none while its helper lacks run-session; it keeps taking test shards. */ takesNone?: string; host: string; local?: boolean; at?: string; away: boolean; /** GY-3601: when an away host stopped answering. */ since?: string; update?: boolean; /** GY-3780: why it did not take this release's helper; GY-3896: when, so the loop retries at most hourly. */ updateError?: string; updateFailedAt?: string; /** GY-3744: its helper's digest is not this release's. */ older?: boolean; /** GY-4150: its helper still counts trial slots per install instead of in gy-compute's shared pool. */ perInstallPool?: boolean; /** GY-4140: its helper has no run-e2e, so e2e cases run on this machine; it keeps taking test shards. */ e2eLocal?: boolean; /** GY-3891: updated through update-shim:1 without sudo; the root-installed helper is still the previous one. */ migrated?: boolean; /** GY-3836: the owner's login target (`USER@HOST`) for hints. */ login?: string; reason?: string; cores: number | null; celsius: number | null; steal: number | null; runs: number | null; /** GY-3528: cores busy (the 1-minute load). */ busy?: number | null; /** GY-4008: turbo or boost is off; absent on a CPU with neither. */ turboOff?: boolean; stat?: { total: number; steal: number } | null; /** GY-4010: this install's share on the host when shares.json is present. */ share?: HostShareProbe | null }
+export interface HostReading { sessionCooldown?: SessionCooldown; /** GY-4160: benched after a missing-image or pull-denied fault. */ bench?: HostBench; /** GY-4062: why a host opened to sessions takes none while its helper lacks run-session; it keeps taking test shards. */ takesNone?: string; host: string; local?: boolean; at?: string; away: boolean; /** GY-3601: when an away host stopped answering. */ since?: string; update?: boolean; /** GY-3780: why it did not take this release's helper; GY-3896: when, so the loop retries at most hourly. */ updateError?: string; updateFailedAt?: string; /** GY-3744: its helper's digest is not this release's. */ older?: boolean; /** GY-4150: its helper still counts trial slots per install instead of in gy-compute's shared pool. */ perInstallPool?: boolean; /** GY-4140: its helper has no run-e2e, so e2e cases run on this machine; it keeps taking test shards. */ e2eLocal?: boolean; /** GY-3891: updated through update-shim:1 without sudo; the root-installed helper is still the previous one. */ migrated?: boolean; /** GY-3836: the owner's login target (`USER@HOST`) for hints. */ login?: string; /** GY-4245: factories using this build machine. */ factories?: string[]; reason?: string; cores: number | null; celsius: number | null; steal: number | null; runs: number | null; /** GY-3528: cores busy (the 1-minute load). */ busy?: number | null; /** GY-4008: turbo or boost is off; absent on a CPU with neither. */ turboOff?: boolean; stat?: { total: number; steal: number } | null; /** GY-4010: this install's share on the host when shares.json is present. */ share?: HostShareProbe | null }
 
 /** Machine-wide, beside the machine-share link (team-access.ts): every install's loop on this machine reads the same hosts. */
 export const hostsFile = (home = configHome()) => join(home, 'machine', 'hosts.json');
@@ -86,7 +87,23 @@ export const hostUser = 'gy-compute';
 export async function readHosts(file = hostsFile()): Promise<HostRecord[]> {
   const text = await readFile(file, 'utf8').catch(() => '[]');
   const parsed = JSON.parse(text) as unknown;
-  return Array.isArray(parsed) ? parsed.filter((entry): entry is HostRecord => typeof entry?.target === 'string') : [];
+  if (!Array.isArray(parsed)) return [];
+  // GY-4245: group entries for the same build machine into one record, merging factories.
+  const byMachine = new Map<string, HostRecord>();
+  for (const entry of parsed) {
+    if (typeof entry?.target !== 'string') continue;
+    const key = machineName(entry.target);
+    const factories = mergeFactories(entry.factory, entry.factories);
+    const prev = byMachine.get(key);
+    if (!prev) {
+      const record: HostRecord = { target: entry.target, addedAt: entry.addedAt, ...(entry.sessions !== undefined ? { sessions: entry.sessions } : {}), ...(entry.login ? { login: entry.login } : {}), ...(factories.length ? { factories } : {}) };
+      byMachine.set(key, record);
+    } else {
+      const merged = mergeFactories(prev.factories, factories);
+      byMachine.set(key, { ...prev, ...(prev.sessions === undefined && entry.sessions !== undefined ? { sessions: entry.sessions } : {}), ...(prev.login ? {} : entry.login ? { login: entry.login } : {}), ...(merged.length ? { factories: merged } : {}) });
+    }
+  }
+  return [...byMachine.values()];
 }
 const writeHosts = async (file: string, hosts: HostRecord[]) => { if (!existsSync(dirname(file))) await mkdir(dirname(file), { recursive: true }); await writeFile(file, JSON.stringify(hosts, null, 2) + '\n'); };
 
@@ -595,9 +612,10 @@ export async function readHostReadings(previous: HostReading[], options: { file?
     const [cooldown, bench] = await Promise.all([target ? sessionCooldown(target, options.file) : null, hostBench(target ?? localBenchKey, options.file)]);
     const failure = { ...(updateError ? { updateError, updateFailedAt } : {}), ...(cooldown ? { sessionCooldown: cooldown } : {}), ...(bench ? { bench } : {}) };
     const at = new Date().toISOString();
+    const factories = record?.factories?.length ? { factories: record.factories } : {};
     if (!probe.ok) {
       if (target && !login) login = await resolveLoginTarget(target, { run: options.run });
-      return { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), at, away: true, since: was?.away ? was.since ?? was.at ?? at : at, ...('update' in probe ? { update: true } : {}), ...failure, reason: probe.reason, cores: null, celsius: null, steal: null, runs: null, busy: null, stat: null };
+      return { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), ...factories, at, away: true, since: was?.away ? was.since ?? was.at ?? at : at, ...('update' in probe ? { update: true } : {}), ...failure, reason: probe.reason, cores: null, celsius: null, steal: null, runs: null, busy: null, stat: null };
     }
     const before = was?.stat ?? null;
     const older = Boolean(target && (probe.shim !== hostShimDigest || (probe.verbs !== null && trialVerbs.some(verb => !probe.verbs!.includes(verb)))));
@@ -607,7 +625,7 @@ export async function readHostReadings(previous: HostReading[], options: { file?
     if (target && (older || perInstallPool || migrated) && !login) login = await resolveLoginTarget(target, { run: options.run });
     // GY-4062: a host opened to sessions whose helper lacks run-session takes none, and status says why; it keeps taking test shards.
     const takesNone = record?.sessions && target ? sessionHelperReason(target, probe, login) : null;
-    const reading = { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), at, away: false, ...(older ? { older: true } : {}), ...(perInstallPool ? { perInstallPool: true } : {}), ...(e2eLocal ? { e2eLocal: true } : {}), ...failure, ...(migrated ? { migrated: true } : {}), ...(takesNone ? { takesNone } : {}), cores: probe.cores, celsius: probe.celsius, steal: stealPercent(before, probe.stat), runs: probe.runs, busy: probe.load, ...(probe.turboOff === null ? {} : { turboOff: probe.turboOff }), stat: probe.stat, ...(probe.share ? { share: probe.share } : {}) };
+    const reading = { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), ...factories, at, away: false, ...(older ? { older: true } : {}), ...(perInstallPool ? { perInstallPool: true } : {}), ...(e2eLocal ? { e2eLocal: true } : {}), ...failure, ...(migrated ? { migrated: true } : {}), ...(takesNone ? { takesNone } : {}), cores: probe.cores, celsius: probe.celsius, steal: stealPercent(before, probe.stat), runs: probe.runs, busy: probe.load, ...(probe.turboOff === null ? {} : { turboOff: probe.turboOff }), stat: probe.stat, ...(probe.share ? { share: probe.share } : {}) };
     return bench && target ? { ...reading, away: true, since: was?.away ? was.since ?? was.at ?? at : at, reason: bench.reason } : reading;
   }));
 }

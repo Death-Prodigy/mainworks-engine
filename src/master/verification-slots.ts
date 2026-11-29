@@ -8,7 +8,7 @@ import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { availableParallelism } from 'node:os';
 import { cpuCelsius, heatReading, heatWindowMs, trialHotCelsius } from '../merge-writer/trial-load.js';
-import { budgetLine, machineName } from '../model/machine-load.js';
+import { budgetLine, machineName, mergeFactories } from '../model/machine-load.js';
 import { setting } from '../setting.js';
 import { busiestLocalJobs, forgetLocalJobs, localJobsText, type LocalJob } from './local-jobs.js';
 
@@ -61,12 +61,12 @@ const ordinaryLimit = (directory: string) => limitFile(directory) ?? heavyJobBud
  * GY-3528: the machines the loop read last — this machine first, then every added compute host —
  * written beside the slots each cycle, so every install on this machine budgets from the same readings.
  */
-export interface Machine { name: string; local?: boolean; away: boolean; cores: number | null; busy: number | null; celsius: number | null; share?: { shards: number; shardsTotal: number; shardsOthers: number } | null }
+export interface Machine { name: string; local?: boolean; away: boolean; cores: number | null; busy: number | null; celsius: number | null; share?: { shards: number; shardsTotal: number; shardsOthers: number } | null; factories?: string[] }
 export const machinesFile = (directory: string) => join(directory, 'machines.json');
 export function writeMachines(directory: string, machines: readonly Machine[], now = new Date(), proc = '/proc') {
   const pending = `${machinesFile(directory)}.${randomUUID()}`;
   mkdirSync(directory, { recursive: true });
-  writeFileSync(pending, JSON.stringify(machines.map(({ name, local, away, cores, busy, celsius, share }) => ({ name, ...(local ? { local } : {}), away, cores, busy, celsius, ...(share ? { share } : {}) }))));
+  writeFileSync(pending, JSON.stringify(machines.map(({ name, local, away, cores, busy, celsius, share, factories }) => ({ name, ...(local ? { local } : {}), away, cores, busy, celsius, ...(share ? { share } : {}), ...(factories?.length ? { factories: mergeFactories(factories) } : {}) }))));
   renameSync(pending, machinesFile(directory));
   // GY-3706: since when this machine is above its cores in load while a ready host has more than half its cores free.
   const local = machines[0], idle = machines.slice(1).find(host => !host.away && host.cores && host.busy !== null && host.cores - host.busy > host.cores / 2);
@@ -88,7 +88,22 @@ export function imbalanceLine(directory: string, now = Date.now()): string | nul
   return `This machine is at load ${Math.round(local.busy!)} on ${local.cores} cores while ${machineName(idle.name)} has ${Math.round(idle.cores! - idle.busy!)} of ${idle.cores} cores free, for ${Math.floor((now - since) / 60_000)} minutes.${imbalance?.jobs?.length ? ` Busiest here: ${localJobsText(imbalance.jobs)}.` : ''}`;
 }
 export function readMachines(directory: string): Machine[] | null {
-  try { const machines = JSON.parse(readFileSync(machinesFile(directory), 'utf8')); return Array.isArray(machines) && machines[0]?.local ? machines : null; } catch { return null; }
+  try {
+    const machines = JSON.parse(readFileSync(machinesFile(directory), 'utf8'));
+    if (!Array.isArray(machines) || !machines[0]?.local) return null;
+    const byMachine = new Map<string, Machine>();
+    for (const entry of machines as Machine[]) {
+      const key = entry.local ? '__local__' : machineName(entry.name);
+      const factories = mergeFactories(entry.factories);
+      const prev = byMachine.get(key);
+      if (!prev) byMachine.set(key, { ...entry, ...(factories.length ? { factories } : {}) });
+      else {
+        const merged = mergeFactories(prev.factories, factories);
+        byMachine.set(key, { ...(prev.away && !entry.away ? entry : prev), ...(merged.length ? { factories: merged } : {}) });
+      }
+    }
+    return [...byMachine.values()];
+  } catch { return null; }
 }
 /** A machine's heavy-job share: one job per six cores. */
 export const machineSlots = (cores: number) => Math.floor(cores / 6);
