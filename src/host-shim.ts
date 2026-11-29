@@ -126,9 +126,9 @@ const shimTemplate = `#!/bin/sh
 # graphyard-host-shim: the only command Mainworks's SSH key may run here (mainworks host prepare).
 refuse() { echo "graphyard-host-shim refuses: $SSH_ORIGINAL_COMMAND" >&2; exit 1; }
 [ $# -eq 0 ] || { [ $# -eq 2 ] && [ "$1" = --home ]; } || refuse
-# GY-3780: run this user's own updated copy when there is one, one per installed helper and coordinator address: another install's update is not this one's.
+# GY-3780, GY-4243: run gy-compute's own updated helper when there is one, shared across every factory using this machine.
 if [ -z "$MAINWORKS_SHIM" ]; then
-  export MAINWORKS_SHIM="\${2:-$HOME}/.graphyard/shims/\${0##*/}-\${SSH_CLIENT%% *}" MAINWORKS_SIGNERS=/etc/ssh/graphyard_helper_signers
+  export MAINWORKS_SHIM="$HOME/.graphyard/shims/current" MAINWORKS_SHIM_NAME="\${0##*/}" MAINWORKS_SIGNERS=/etc/ssh/graphyard_helper_signers
   [ ! -f "$MAINWORKS_SHIM" ] || exec sh "$MAINWORKS_SHIM" "$@"
 fi
 # GY-3896: a copy migrated without sudo stores the coordinator's signer beside itself when it first runs; later signed updates verify against it.
@@ -554,18 +554,45 @@ elif verb == 'update-shim':
         sys.exit('graphyard-host-shim refuses the update: its content does not match ' + args[0])
     if not signed:
         sys.exit('graphyard-host-shim refuses the update: no key this host was prepared with signed it')
-    signers = os.environ.get('MAINWORKS_SIGNERS') or own + '.signers'
-    if not os.path.isfile(signers) and os.path.isfile('/etc/ssh/graphyard_helper_signers'):
-        signers = '/etc/ssh/graphyard_helper_signers'
-    if not os.path.isfile(signers):
+    extra_signers = os.path.join(base_home, '.graphyard', 'helper-signers')
+    signer_sources = []
+    for candidate in (os.environ.get('MAINWORKS_SIGNERS'), '/etc/ssh/graphyard_helper_signers', extra_signers, own + '.signers'):
+        if candidate and candidate not in signer_sources and os.path.isfile(candidate):
+            signer_sources.append(candidate)
+    if not signer_sources:
         sys.exit('this helper has no trusted signer: run mainworks host add USER@HOST once')
-    with tempfile.NamedTemporaryFile() as sig_file:
+    signer_lines = []
+    for path in signer_sources:
+        try:
+            for line in open(path).read().splitlines():
+                s = line.strip()
+                if s and s not in signer_lines:
+                    signer_lines.append(s)
+        except OSError:
+            pass
+    if not signer_lines:
+        sys.exit('this helper has no trusted signer: run mainworks host add USER@HOST once')
+    with tempfile.NamedTemporaryFile('w') as combined, tempfile.NamedTemporaryFile() as sig_file:
+        combined.write('\\n'.join(signer_lines) + '\\n')
+        combined.flush()
         sig_file.write(signature + signed)
         sig_file.flush()
-        verified = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', signers, '-I', 'mainworks-helper', '-n', 'mainworks-helper', '-s', sig_file.name],
+        verified = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', combined.name, '-I', 'mainworks-helper', '-n', 'mainworks-helper', '-s', sig_file.name],
                                   input=content, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if verified.returncode != 0 or b'Good "mainworks-helper" signature' not in verified.stdout:
         sys.exit('graphyard-host-shim refuses the update: no key this host was prepared with signed it')
+    # GY-4243: a verified signed helper carrying a new signer adds it to gy-compute's helper-signers with no sudo.
+    embedded = re.search(rb'^signer="((?:ssh|ecdsa|sk)-[A-Za-z0-9@._-]+ [A-Za-z0-9+/=]+)"$', content, re.M)
+    if embedded:
+        new_line = 'mainworks-helper namespaces="mainworks-helper" ' + embedded.group(1).decode('ascii')
+        if new_line not in signer_lines:
+            os.makedirs(os.path.dirname(extra_signers), exist_ok=True)
+            existing_extra = open(extra_signers).read().splitlines() if os.path.isfile(extra_signers) else []
+            if new_line not in existing_extra:
+                with tempfile.NamedTemporaryFile('w', dir=os.path.dirname(extra_signers), delete=False) as sf:
+                    sf.write('\\n'.join([l for l in existing_extra if l.strip()] + [new_line]) + '\\n')
+                os.chmod(sf.name, 0o600)
+                os.replace(sf.name, extra_signers)
     os.makedirs(os.path.dirname(own), exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=os.path.dirname(own), delete=False) as file:
         file.write(content)
@@ -583,7 +610,8 @@ elif verb in ('share', 'unshare'):
     # Only a shared line goes: the host's own lines stay whatever key is named.
     lines = [line for line in lines if line and not (holds(line) and ' --home ' in line)]
     if verb == 'share':
-        helper = re.match(r'graphyard-host-shim(?:-[0-9a-f]{64})?', os.path.basename(os.environ['MAINWORKS_SHIM'])).group(0)
+        matched_helper = re.match(r'graphyard-host-shim(?:-[0-9a-f]{64})?', os.environ.get('MAINWORKS_SHIM_NAME') or os.path.basename(os.environ['MAINWORKS_SHIM']))
+        helper = matched_helper.group(0) if matched_helper else 'graphyard-host-shim'
         state = os.path.join(os.path.expanduser('~'), '.graphyard', 'installs', hashlib.sha256(key.encode()).hexdigest()[:12])
         os.makedirs(state, exist_ok=True)
         lines.append('restrict,command="' + helper + ' --home ' + state + '" ' + key + (found.group(2) or ''))
