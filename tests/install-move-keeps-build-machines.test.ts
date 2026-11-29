@@ -270,4 +270,84 @@ test(`${proof} — install move carries hosts.json, known_hosts and helper-signi
   assert.deepEqual(sshMergedHosts.map(h => h.target).sort(), ['gy-compute@box', 'gy-compute@existing-box'], 'SSH move merges hosts.json on target');
   const sshMergedKnown = await readFile(join(sshTargetMachine, 'known_hosts'), 'utf8');
   assert.ok(sshMergedKnown.includes(existingKnownLine) && sshMergedKnown.includes(sourceKnownText.trim()), 'SSH move merges known_hosts on target');
+
+  // 4. Target already has a DIFFERENT helper-signing-key: plan refuses and move rejects without overwriting it (--into and SSH).
+  const conflictTarget = join(scratch, 'target-key-conflict');
+  const conflictMachineDir = join(conflictTarget, sourceHome, '.config', 'mainworks', 'machine');
+  await mkdir(conflictMachineDir, { recursive: true, mode: 0o700 });
+  const targetOwnKey = '-----BEGIN OPENSSH PRIVATE KEY-----\ntarget-existing-private-key-fixture\n-----END OPENSSH PRIVATE KEY-----\n';
+  await writeFile(join(conflictMachineDir, 'helper-signing-key'), targetOwnKey, { mode: 0o600 });
+  await writeFile(join(conflictMachineDir, 'hosts.json'), `${JSON.stringify([existingHostEntry], null, 2)}\n`, { mode: 0o644 });
+
+  let stoppedOnConflict = false;
+  const conflictPlan = await moveInstall(root, { to: 'target-host', into: conflictTarget, plan: true }, {
+    configHome: sourceConfigHome, unitDirectory: units, stop: async () => { stoppedOnConflict = true; }, transport: fakeTransport(),
+  });
+  assert.equal(conflictPlan.applied, false);
+  assert.ok(conflictPlan.refusals.some(r => r.includes('helper-signing-key')), `expected helper-signing-key refusal in plan, got: ${JSON.stringify(conflictPlan.refusals)}`);
+
+  await assert.rejects(
+    moveInstall(root, { to: 'target-host', into: conflictTarget }, {
+      configHome: sourceConfigHome, unitDirectory: units, stop: async () => { stoppedOnConflict = true; }, transport: fakeTransport(),
+    }),
+    /helper-signing-key/,
+  );
+  assert.equal(stoppedOnConflict, false, 'move refused before stopping anything');
+  assert.equal(await readFile(join(conflictMachineDir, 'helper-signing-key'), 'utf8'), targetOwnKey, 'target helper-signing-key is not overwritten');
+  assert.deepEqual((await readHosts(join(conflictMachineDir, 'hosts.json'))).map(h => h.target), ['gy-compute@existing-box'], 'target hosts.json is untouched after refusal');
+
+  // Same refusal on the SSH move path when the remote target already holds a different helper-signing-key.
+  const sshConflictRoot = join(scratch, 'target-ssh-key-conflict');
+  const sshConflictMachine = join(sshConflictRoot, sourceHome, '.config', 'mainworks', 'machine');
+  await mkdir(sshConflictMachine, { recursive: true, mode: 0o700 });
+  await writeFile(join(sshConflictMachine, 'helper-signing-key'), targetOwnKey, { mode: 0o600 });
+  let sshRanRsync = false;
+  const sshConflictTransport = fakeTransport({
+    responses: [
+      { match: `test -d ${join(sourceHome, '.config', 'mainworks')}`, result: { code: 0, stdout: '', stderr: '' } },
+      { match: 'sh -c test -f', result: { code: 1, stdout: '', stderr: '' } },
+      {
+        match: 'cat ',
+        result: (line) => {
+          const remotePath = line.slice('cat '.length);
+          const localPath = join(sshConflictRoot, remotePath);
+          return existsSync(localPath)
+            ? { code: 0, stdout: readFileSync(localPath, 'utf8'), stderr: '' }
+            : { code: 1, stdout: '', stderr: 'No such file' };
+        },
+      },
+    ],
+  });
+  await assert.rejects(
+    moveInstall(root, { to: 'target-host' }, {
+      configHome: sourceConfigHome,
+      unitDirectory: units,
+      stop: async () => { stoppedOnConflict = true; },
+      transport: sshConflictTransport,
+      run: async () => { sshRanRsync = true; },
+    }),
+    /helper-signing-key/,
+  );
+  assert.equal(stoppedOnConflict, false, 'SSH move refused before stopping anything');
+  assert.equal(sshRanRsync, false, 'SSH move refused before running rsync');
+  assert.equal(await readFile(join(sshConflictMachine, 'helper-signing-key'), 'utf8'), targetOwnKey, 'SSH target helper-signing-key is untouched');
+
+  // 5. Target already has the SAME helper-signing-key (e.g. second install moved from the same laptop): succeeds and keeps it.
+  const sameKeyTarget = join(scratch, 'target-same-key');
+  const sameKeyMachineDir = join(sameKeyTarget, sourceHome, '.config', 'mainworks', 'machine');
+  await mkdir(sameKeyMachineDir, { recursive: true, mode: 0o700 });
+  await writeFile(join(sameKeyMachineDir, 'helper-signing-key'), sourceKeyText, { mode: 0o600 });
+  await writeFile(join(sameKeyMachineDir, 'hosts.json'), `${JSON.stringify([existingHostEntry], null, 2)}\n`, { mode: 0o644 });
+
+  const movedSameKey = await moveInstall(root, { to: 'target-host', into: sameKeyTarget }, {
+    configHome: sourceConfigHome, unitDirectory: units, stop: async () => {}, transport: fakeTransport(),
+  });
+  assert.equal(movedSameKey.applied, true);
+  assert.equal(await readFile(join(sameKeyMachineDir, 'helper-signing-key'), 'utf8'), sourceKeyText, 'matching helper-signing-key is kept');
+  assert.equal((await stat(join(sameKeyMachineDir, 'helper-signing-key'))).mode & 0o777, 0o600, 'matching helper-signing-key keeps mode 0600');
+  assert.deepEqual(
+    (await readHosts(join(sameKeyMachineDir, 'hosts.json'))).map(h => h.target).sort(),
+    ['gy-compute@box', 'gy-compute@existing-box'],
+    'same-key move still merges hosts.json',
+  );
 });

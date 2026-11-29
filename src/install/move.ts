@@ -246,17 +246,35 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const published = publishedSourceImages(root)?.trial ?? null;
   const trialImage = trialImagePlan({ sourceRoot: root }, published);
 
+  const destination = (path: string) => options.into ? join(resolve(options.into), path) : `${to}:${path}`;
+  const readTargetText = async (destPath: string): Promise<string | null> => {
+    if (options.into) return readFile(destination(destPath), 'utf8').catch(() => null);
+    const result = dependencies.transport
+      ? await dependencies.transport.exec('cat', [destPath], { allowFailure: true })
+      : await capture('ssh', [to, `cat ${shellQuote(destPath)}`]);
+    return result.code === 0 ? result.stdout : null;
+  };
+  const sourceKey = join(sourceMachineDir, 'helper-signing-key');
+  const targetKey = join(targetMachineDir, 'helper-signing-key');
+  const sourceKeyText = hasMachineDir && existsSync(sourceKey) ? await readFile(sourceKey, 'utf8').catch(() => null) : null;
+  const targetKeyText = sourceKeyText !== null ? await readTargetText(targetKey) : null;
+  const targetKeyExists = sourceKeyText !== null && (targetKeyText !== null || (!!options.into && existsSync(destination(targetKey))));
+  const signingKeyConflict = targetKeyExists && (targetKeyText === null || targetKeyText.trim() !== sourceKeyText!.trim());
+
   const api = dependencies.api ?? masterApi(config.url, await readCredentialFile(config.credentialFile));
   const { work } = await api.read('work-snapshot') as { work: { key: string; lease?: { owner: string } | null }[] };
   const state = await readDaemonState(root, config).catch(() => null);
-  const refusals = [
+  const workRefusals = [
     ...work.filter(item => item.lease).map(item => `${item.key} is leased to ${item.lease!.owner}`),
     ...(state?.mergeWriter.inFlight ? [`${state.mergeWriter.inFlight.key} is in a merge trial`] : []),
     ...(state?.mergeWriter.queue ?? []).map(entry => `${entry.key} is queued to merge`),
   ];
+  const refusals = [
+    ...workRefusals,
+    ...(signingKeyConflict ? [`${targetKey} on ${to} differs from ${sourceKey}; refusing to overwrite the target's helper signing key`] : []),
+  ];
   const registry = await api.read('agent-registry/document') as AgentRegistry;
   const accounts = registry.accounts.filter(account => account.credential.host === from).map(account => account.name);
-  const destination = (path: string) => options.into ? join(resolve(options.into), path) : `${to}:${path}`;
   // A loop unit with no unit file is not installed here, so there is nothing of it to stop.
   const loopStop = (units ? [units.master, units.deploy] : []).filter(name => existsSync(join(unitDirectory, name))).map(name => ['systemctl', '--user', 'stop', name]);
   const planeStop = local ? [['systemctl', '--user', 'stop', localUnit(installId, dirname(directory))]] : [['docker', 'compose', '--project-directory', join(directory, 'compose'), 'stop']];
@@ -278,8 +296,19 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   ];
   const plan = { from, to, target: options.into ? resolve(options.into) : `${to} over SSH`, database, files, worktrees, credentials, accounts, refusals, unreadable, skipped,
     trialImage: { title: trialImage.title, command: trialImage.command }, stop: stop.map(command => command.join(' ')), start };
-  if (options.plan) return { ...plan, applied: false, next: refusals.length ? 'Wait until nothing is leased, trialled or queued, then rerun without --plan' : 'Rerun without --plan to move the install' };
-  if (refusals.length) throw new Error(`The install cannot move while work is in flight: ${refusals.join('; ')}`);
+  if (options.plan) {
+    const next = !refusals.length
+      ? 'Rerun without --plan to move the install'
+      : workRefusals.length && !signingKeyConflict
+        ? 'Wait until nothing is leased, trialled or queued, then rerun without --plan'
+        : `Resolve the refusals above on ${to}, then rerun without --plan`;
+    return { ...plan, applied: false, next };
+  }
+  if (refusals.length) {
+    throw new Error(workRefusals.length && !signingKeyConflict
+      ? `The install cannot move while work is in flight: ${refusals.join('; ')}`
+      : `The install cannot move: ${refusals.join('; ')}`);
+  }
   if (unreadable.length) throw new Error(`Nothing was moved: the move cannot read ${unreadable.join(', ')}; make each readable or remove it, then rerun`);
 
   await persistLoopStateScope(masterFile, stored);
@@ -313,13 +342,6 @@ export async function moveInstall(root: string, options: { to: string; into?: st
       } finally { await rm(scratch, { recursive: true, force: true }); }
     }
   };
-  const readTargetText = async (destPath: string): Promise<string | null> => {
-    if (options.into) return readFile(destination(destPath), 'utf8').catch(() => null);
-    const result = dependencies.transport
-      ? await dependencies.transport.exec('cat', [destPath], { allowFailure: true })
-      : await capture('ssh', [to, `cat ${shellQuote(destPath)}`]);
-    return result.code === 0 ? result.stdout : null;
-  };
   // The loop stops first and the control plane last: the accounts are re-pointed through the
   // control plane once every file is on the target, and only then is the database stopped and copied.
   const stopped = new Set<string[][]>(), repointed: string[] = [];
@@ -342,8 +364,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
       // GY-4290: carry the owner machine directory (hosts.json, known_hosts, helper-signing-key, mode 0600),
       // merging hosts.json and known_hosts into any existing target machine directory so target entries stay.
       await copy(sourceMachineDir, { dest: targetMachineDir, contents: true, exclude: ['hosts.json', 'known_hosts', 'helper-signing-key'] });
-      const sourceKey = join(sourceMachineDir, 'helper-signing-key');
-      if (existsSync(sourceKey)) await copy(sourceKey, { dest: join(targetMachineDir, 'helper-signing-key'), mode: 0o600 });
+      if (sourceKeyText !== null && !targetKeyExists) await copy(sourceKey, { dest: targetKey, mode: 0o600 });
       const sourceHosts = join(sourceMachineDir, 'hosts.json');
       if (existsSync(sourceHosts)) {
         const mode = (await lstat(sourceHosts)).mode & 0o777;
