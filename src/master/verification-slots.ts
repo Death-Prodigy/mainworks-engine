@@ -61,12 +61,12 @@ const ordinaryLimit = (directory: string) => limitFile(directory) ?? heavyJobBud
  * GY-3528: the machines the loop read last — this machine first, then every added compute host —
  * written beside the slots each cycle, so every install on this machine budgets from the same readings.
  */
-export interface Machine { name: string; local?: boolean; away: boolean; cores: number | null; busy: number | null; celsius: number | null; share?: { shards: number; shardsTotal: number; shardsOthers: number } | null }
+export interface Machine { name: string; local?: boolean; away: boolean; cores: number | null; busy: number | null; celsius: number | null; limit?: number | null; sensor?: string; share?: { shards: number; shardsTotal: number; shardsOthers: number } | null }
 export const machinesFile = (directory: string) => join(directory, 'machines.json');
 export function writeMachines(directory: string, machines: readonly Machine[], now = new Date(), proc = '/proc') {
   const pending = `${machinesFile(directory)}.${randomUUID()}`;
   mkdirSync(directory, { recursive: true });
-  writeFileSync(pending, JSON.stringify(machines.map(({ name, local, away, cores, busy, celsius, share }) => ({ name, ...(local ? { local } : {}), away, cores, busy, celsius, ...(share ? { share } : {}) }))));
+  writeFileSync(pending, JSON.stringify(machines.map(({ name, local, away, cores, busy, celsius, limit, sensor, share }) => ({ name, ...(local ? { local } : {}), away, cores, busy, celsius, ...(limit != null ? { limit } : {}), ...(sensor ? { sensor } : {}), ...(share ? { share } : {}) }))));
   renameSync(pending, machinesFile(directory));
   // GY-3706: since when this machine is above its cores in load while a ready host has more than half its cores free.
   const local = machines[0], idle = machines.slice(1).find(host => !host.away && host.cores && host.busy !== null && host.cores - host.busy > host.cores / 2);
@@ -389,7 +389,7 @@ export function readyTrialHosts(directory: string): { name: string; slots: numbe
   if (!machines) return [];
   return machines.slice(1).flatMap(machine => {
     if (machine.away || !machine.cores) return [];
-    if (machine.celsius !== null && machine.celsius >= trialHotCelsius) return [];
+    if (machine.celsius !== null && machine.celsius >= (machine.limit ?? trialHotCelsius)) return [];
     const slots = machineSlots(machine.cores);
     const busyShards = shardsOnHost(directory, machine.name);
     const freeCores = Math.max(0, machine.cores - (machine.busy ?? 0) - busyShards);

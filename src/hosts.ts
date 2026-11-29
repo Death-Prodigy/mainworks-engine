@@ -23,7 +23,7 @@ import { atomicPrivateWrite } from './private-file.js';
 import { standardConfigPair } from './install/layout.js';
 import { configHome } from './install/secrets.js';
 import { setting } from './setting.js';
-import { cpuSensorNames } from './merge-writer/trial-load.js';
+import { cpuSensorNames, trialHotCelsius } from './merge-writer/trial-load.js';
 import { cpuStatTotals, stealPercent } from './daemon/cpu-pressure.js';
 import { cpuSysfs, hasSharedTrialSlots, hostProbeScript, hostShimDigest, hostShimScript, hostShimScriptWithSigner, missingHelperVerbs, missingTrialVerbs, probeShimVerbs, supportsNetworkedE2e, trialVerbs } from './host-shim.js';
 import { trialAppArmorProfilePath, trialAppArmorProfileText } from './merge-writer/trial-apparmor.js';
@@ -36,10 +36,10 @@ export interface HostShareProbe {
   containers: number; containersTotal: number; containersUsed: number;
   sessions: number; sessionsTotal: number; sessionsUsed: number; sessionsOthers: number;
 }
-/** `sessions` (GY-3405): how many agent sessions the host takes at once; absent or 0, it takes test shards only. `login` (GY-3836): the owner's USER@HOST login the host was added with. */
-export interface HostRecord { target: string; addedAt: string; sessions?: number; login?: string }
+/** `sessions` (GY-3405): how many agent sessions the host takes at once; absent or 0, it takes test shards only. `login` (GY-3836): the owner's USER@HOST login the host was added with. `hotCelsius` (GY-4255): optional per-host heat limit override in °C. */
+export interface HostRecord { target: string; addedAt: string; sessions?: number; login?: string; hotCelsius?: number }
 /** GY-3517: `at` is when this probe read the host; `update` marks one away only because its shim lacks a trial verb. */
-export interface HostReading { sessionCooldown?: SessionCooldown; /** GY-4160: benched after a missing-image or pull-denied fault. */ bench?: HostBench; /** GY-4062: why a host opened to sessions takes none while its helper lacks run-session; it keeps taking test shards. */ takesNone?: string; host: string; local?: boolean; at?: string; away: boolean; /** GY-3601: when an away host stopped answering. */ since?: string; update?: boolean; /** GY-3780: why it did not take this release's helper; GY-3896: when, so the loop retries at most hourly. */ updateError?: string; updateFailedAt?: string; /** GY-3744: its helper's digest is not this release's. */ older?: boolean; /** GY-4150: its helper still counts trial slots per install instead of in gy-compute's shared pool. */ perInstallPool?: boolean; /** GY-4140: its helper has no run-e2e, so e2e cases run on this machine; it keeps taking test shards. */ e2eLocal?: boolean; /** GY-3891: updated through update-shim:1 without sudo; the root-installed helper is still the previous one. */ migrated?: boolean; /** GY-3836: the owner's login target (`USER@HOST`) for hints. */ login?: string; reason?: string; cores: number | null; celsius: number | null; steal: number | null; runs: number | null; /** GY-3528: cores busy (the 1-minute load). */ busy?: number | null; /** GY-4008: turbo or boost is off; absent on a CPU with neither. */ turboOff?: boolean; stat?: { total: number; steal: number } | null; /** GY-4010: this install's share on the host when shares.json is present. */ share?: HostShareProbe | null }
+export interface HostReading { sessionCooldown?: SessionCooldown; /** GY-4160: benched after a missing-image or pull-denied fault. */ bench?: HostBench; /** GY-4062: why a host opened to sessions takes none while its helper lacks run-session; it keeps taking test shards. */ takesNone?: string; host: string; local?: boolean; at?: string; away: boolean; /** GY-3601: when an away host stopped answering. */ since?: string; update?: boolean; /** GY-3780: why it did not take this release's helper; GY-3896: when, so the loop retries at most hourly. */ updateError?: string; updateFailedAt?: string; /** GY-3744: its helper's digest is not this release's. */ older?: boolean; /** GY-4150: its helper still counts trial slots per install instead of in gy-compute's shared pool. */ perInstallPool?: boolean; /** GY-4140: its helper has no run-e2e, so e2e cases run on this machine; it keeps taking test shards. */ e2eLocal?: boolean; /** GY-3891: updated through update-shim:1 without sudo; the root-installed helper is still the previous one. */ migrated?: boolean; /** GY-3836: the owner's login target (`USER@HOST`) for hints. */ login?: string; reason?: string; cores: number | null; celsius: number | null; /** GY-4255: this machine's heat limit in °C (from its CPU sensor or host-list override). */ limit?: number; /** GY-4255: the CPU sensor name and label the probe read. */ sensor?: string; steal: number | null; runs: number | null; /** GY-3528: cores busy (the 1-minute load). */ busy?: number | null; /** GY-4008: turbo or boost is off; absent on a CPU with neither. */ turboOff?: boolean; stat?: { total: number; steal: number } | null; /** GY-4010: this install's share on the host when shares.json is present. */ share?: HostShareProbe | null }
 
 /**
  * GY-4243: one machine directory per owner, shared by every factory on this machine whether under
@@ -120,7 +120,8 @@ function deduplicateHostRecords(records: HostRecord[]): HostRecord[] {
     } else {
       const sessions = prev.sessions ?? entry.sessions;
       const login = prev.login ?? entry.login;
-      byTarget.set(entry.target, { ...prev, ...(sessions !== undefined ? { sessions } : {}), ...(login ? { login } : {}) });
+      const hotCelsius = prev.hotCelsius ?? entry.hotCelsius;
+      byTarget.set(entry.target, { ...prev, ...(sessions !== undefined ? { sessions } : {}), ...(login ? { login } : {}), ...(hotCelsius !== undefined ? { hotCelsius } : {}) });
     }
   }
   return [...byTarget.values()];
@@ -389,11 +390,12 @@ export function parseHostProbe(text: string) {
   if (/^(?:graphyard|mainworks)-no-docker$/m.test(text)) return null;
   const number = (pattern: RegExp) => { const value = Number(pattern.exec(text)?.[1]); return Number.isFinite(value) ? value : null; };
   const tempMedian = number(/^temp-median (\d+)$/m);
+  const tempLimit = /^temp-limit (\d+)(?: (.+))?$/m.exec(text);
   const temps = [...text.matchAll(/^temp (\S+) (\d+)$/gm)].filter(match => cpuSensorNames.includes(match[1]!)).map(match => Math.floor(Number(match[2]) / 1000));
   const user = /^user (\d+) ?(.*)$/m.exec(text);
   const verbs = /^verbs (.*)$/m.exec(text)?.[1]?.split(' ').filter(Boolean) ?? null;
   const share = parseHostShare(text);
-  return { shim: /^shim ([0-9a-f]{64})$/m.exec(text)?.[1] ?? null, verbs, migrated: /^migrated 1$/m.test(text), compose: /^compose \S/m.test(text), sandbox: /^sandbox 1$/m.test(text), cores: number(/^cores (\d+)$/m), load: number(/^load ([\d.]+)$/m), runs: number(/^runs\s+(\d+)$/m), celsius: tempMedian ?? (temps.length ? Math.max(...temps) : null), stat: cpuStatTotals(text),
+  return { shim: /^shim ([0-9a-f]{64})$/m.exec(text)?.[1] ?? null, verbs, migrated: /^migrated 1$/m.test(text), compose: /^compose \S/m.test(text), sandbox: /^sandbox 1$/m.test(text), cores: number(/^cores (\d+)$/m), load: number(/^load ([\d.]+)$/m), runs: number(/^runs\s+(\d+)$/m), celsius: tempMedian ?? (temps.length ? Math.max(...temps) : null), limit: tempLimit ? Number(tempLimit[1]) : trialHotCelsius, sensor: tempLimit?.[2]?.trim() || null, stat: cpuStatTotals(text),
     /** GY-4008: turbo or boost off now; null on a CPU with neither. */
     turboOff: /^turbo-off ([01])$/m.exec(text) ? /^turbo-off 1$/m.test(text) : null,
     uid: user ? Number(user[1]) : null, groups: user ? user[2]!.split(/\s+/).filter(Boolean) : [], ...(share ? { share } : {}) };
@@ -646,12 +648,14 @@ function mergeClusterHosts(local: readonly HostRecord[], remote: readonly HostRe
     if (existing) {
       if (existing.sessions === undefined && entry.sessions !== undefined) existing.sessions = entry.sessions;
       if (!existing.login && entry.login) existing.login = entry.login;
+      if (existing.hotCelsius === undefined && typeof entry.hotCelsius === 'number') existing.hotCelsius = entry.hotCelsius;
     } else {
       merged.push({
         target: entry.target,
         addedAt: typeof entry.addedAt === 'string' && entry.addedAt ? entry.addedAt : new Date().toISOString(),
         ...(typeof entry.sessions === 'number' ? { sessions: entry.sessions } : {}),
         ...(typeof entry.login === 'string' && entry.login ? { login: entry.login } : {}),
+        ...(typeof entry.hotCelsius === 'number' ? { hotCelsius: entry.hotCelsius } : {}),
       });
     }
   }
@@ -824,7 +828,8 @@ export async function readHostReadings(previous: HostReading[], options: { file?
     if (target && (older || perInstallPool || migrated) && !login) login = await resolveLoginTarget(target, { run: options.run });
     // GY-4062: a host opened to sessions whose helper lacks run-session takes none, and status says why; it keeps taking test shards.
     const takesNone = record?.sessions && target ? sessionHelperReason(target, probe, login) : null;
-    const reading = { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), at, away: false, ...(older ? { older: true } : {}), ...(perInstallPool ? { perInstallPool: true } : {}), ...(e2eLocal ? { e2eLocal: true } : {}), ...failure, ...(migrated ? { migrated: true } : {}), ...(takesNone ? { takesNone } : {}), cores: probe.cores, celsius: probe.celsius, steal: stealPercent(before, probe.stat), runs: probe.runs, busy: probe.load, ...(probe.turboOff === null ? {} : { turboOff: probe.turboOff }), stat: probe.stat, ...(probe.share ? { share: probe.share } : {}) };
+    const limit = typeof record?.hotCelsius === 'number' && Number.isFinite(record.hotCelsius) ? record.hotCelsius : probe.limit;
+    const reading = { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), at, away: false, ...(older ? { older: true } : {}), ...(perInstallPool ? { perInstallPool: true } : {}), ...(e2eLocal ? { e2eLocal: true } : {}), ...failure, ...(migrated ? { migrated: true } : {}), ...(takesNone ? { takesNone } : {}), cores: probe.cores, celsius: probe.celsius, limit, ...(probe.sensor ? { sensor: probe.sensor } : {}), steal: stealPercent(before, probe.stat), runs: probe.runs, busy: probe.load, ...(probe.turboOff === null ? {} : { turboOff: probe.turboOff }), stat: probe.stat, ...(probe.share ? { share: probe.share } : {}) };
     return bench && target ? { ...reading, away: true, since: was?.away ? was.since ?? was.at ?? at : at, reason: bench.reason } : reading;
   }));
 }

@@ -203,7 +203,7 @@ export function AccountAvailability({ accounts, now }: { accounts: FleetAccountV
   </ul></section>;
 }
 
-type HostRow = { sessionCooldown?: { reason: string; until: string }; host: string; local?: boolean; at?: string; away: boolean; update?: boolean; reason?: string; cores: number | null; celsius: number | null; steal: number | null; runs: number | null; busy?: number | null; slots?: number; turboOff?: boolean; fallback?: { reason: string; at: string } };
+type HostRow = { sessionCooldown?: { reason: string; until: string }; host: string; local?: boolean; at?: string; away: boolean; update?: boolean; reason?: string; cores: number | null; celsius: number | null; limit?: number; sensor?: string; steal: number | null; runs: number | null; busy?: number | null; slots?: number; turboOff?: boolean; fallback?: { reason: string; at: string } };
 /**
  * GY-3407: the hosts the loop watches — this machine first, then each one added with
  * `mainworks host add USER@HOST` — as the loop read them this cycle. A host that does not answer
@@ -227,7 +227,7 @@ function Hosts({ hosts, now }: { hosts: HostRow[]; now: number }) {
         {host.fallback ? <div className="muted" data-host-fallback>{fallbackLine(host.fallback)}</div> : null}</th>
       {host.away ? <td data-label="State" colSpan={4}><span className="muted" title={host.reason}>{host.update ? 'Away: needs an update, see the line at the top' : 'Away: not answering, tried again each cycle'}</span></td> : <>
         <td data-label="Cores">{cores(host)}</td>
-        <td data-label="Temperature">{figure(host.celsius, '°C')}</td>
+        <td data-label="Temperature">{host.celsius == null ? '—' : `${Math.round(host.celsius)}°C${host.limit == null ? '' : ` / ${Math.round(host.limit)}°C`}`}</td>
         <td data-label="Steal">{figure(host.steal, '%')}</td>
         <td data-label="Runs now">{figure(host.runs)}</td></>}
       <td data-label="Read">{host.at ? `${formatAge(host.at, now)} ago` : '—'}</td>
