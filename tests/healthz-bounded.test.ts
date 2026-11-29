@@ -2,9 +2,13 @@ import { describe, test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { mkdir } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { healthCheckQueryGraceMs, healthCheckWaitMs, healthRoutes, repositoryRootCause } from '../src/server/routes/health.js';
+
+const execFileAsync = promisify(execFile);
 
 // On a fresh process the reconciliation step can hold every pooled connection for minutes; an
 // unbounded SELECT 1 then failed the deploy's health check. The probe is bounded like the resource checks.
@@ -30,7 +34,8 @@ function probe(query: () => Promise<unknown>, options: { queued?: boolean; hande
 }
 
 // Keep individual proof names and bind the complete suite to GY-3035's regression proof.
-describe('unit:healthz-bounded', () => {
+// Each case creates its own pool (outstandingProbes is keyed by pool), so the 3 s bound waits run concurrently.
+describe('unit:healthz-bounded', { concurrency: true }, () => {
 test('unit:healthz-select-bounded — /healthz answers within its bound while the pool is busy, naming the busy pool as the cause', async () => {
   const started = Date.now();
   const body = await probe(() => new Promise(() => {})) as any;
@@ -100,49 +105,25 @@ test('unit:healthz-select-bounded — while a probe is still queued behind the s
   assert.equal(connects, 1, 'one acquisition waits in the pool queue, however many requests asked');
 });
 
-test('unit:healthz-unreadable-repository-root — a GRAPHYARD_REPOSITORY_ROOT that is missing or not a readable Git work tree is a /healthz cause naming the path and the plane is not healthy; a readable one adds none (GY-2054)', async t => {
+test('unit:healthz-unreadable-repository-root — a GRAPHYARD_REPOSITORY_ROOT that is missing or not a readable Git work tree is a /healthz cause naming the path and the plane is not healthy; a readable one adds none (GY-2054)', async () => {
   const scratch = await temporaryDirectory('healthz-repository-root');
-  patchEnv({ GRAPHYARD_REPOSITORY_ROOT: process.env.GRAPHYARD_REPOSITORY_ROOT }, t);
+  // Set and restore GRAPHYARD_REPOSITORY_ROOT synchronously around each route call (repositoryRootCause reads it before the first await), so concurrent cases never observe it.
+  const withRoot = <T>(root: string, fn: () => T): T => {
+    const restore = patchEnv({ GRAPHYARD_REPOSITORY_ROOT: root });
+    try { return fn(); } finally { restore(); }
+  };
   const missing = join(scratch, 'reclaimed-worktree'), plain = join(scratch, 'plain'), checkout = join(scratch, 'checkout');
-    execFileSync('mkdir', [plain]);
-    execFileSync('git', ['init', '-q', checkout]);
+    await Promise.all([mkdir(plain), execFileAsync('git', ['init', '-q', checkout])]);
     assert.equal(await repositoryRootCause(missing), `repository root ${missing} (GRAPHYARD_REPOSITORY_ROOT) is missing; submitted heads cannot be observed`);
     assert.equal(await repositoryRootCause(plain), `repository root ${plain} (GRAPHYARD_REPOSITORY_ROOT) is not a readable Git work tree; submitted heads cannot be observed`);
     assert.equal(await repositoryRootCause(checkout), null);
     assert.equal(await repositoryRootCause(''), null, 'a server given no repository root reports nothing about one');
     // The route itself: the cause joins the others and the plane is unhealthy; a readable root leaves the verdict alone.
-    process.env.GRAPHYARD_REPOSITORY_ROOT = missing;
-    const unreadable = probe(() => new Promise(() => {}));
-    process.env.GRAPHYARD_REPOSITORY_ROOT = checkout;
-    const readable = probe(() => new Promise(() => {}));
-    const [broken, fine] = await Promise.all([unreadable, readable]) as any[];
-    assert.equal(broken.healthy, false);
-    assert.equal(broken.ok, false);
-    assert.ok(broken.causes.some((cause: string) => cause.includes(missing)), broken.causes.join('; '));
-    assert.equal(fine.healthy, true);
-    assert.deepEqual(fine.causes, [`database probe did not finish within ${healthCheckWaitMs} ms; the pool is busy`]);
-    // `?ready` before startup validation completes: the 503 body names the unreadable root too, never healthy.
-    const ready = (root: string) => {
-      process.env.GRAPHYARD_REPOSITORY_ROOT = root;
-      const pool = { waitingCount: 0, idleCount: 1, connect: () => Promise.resolve({ query: async () => ({}), release: () => {} }) };
-      const services = { engine: { store: { pool } }, github: null, readiness: false, build: { commit: 'c'.repeat(40), protocol: 1 } } as any;
-      let answered: { status: number; body: any } | null = null;
-      const context = { services, url: new URL('http://plane/healthz?ready'), send: (status: number, body: any) => { answered = { status, body }; return body; } } as any;
-      return Promise.resolve(healthRoutes.routes[0].handle(context, [])).then(() => answered!);
-    };
-    const notReady = await ready(missing);
-    assert.equal(notReady.status, 503);
-    assert.equal(notReady.body.healthy, false);
-    assert.equal(notReady.body.ok, false);
-    assert.deepEqual(notReady.body.causes, ['startup validation has not completed', `repository root ${missing} (GRAPHYARD_REPOSITORY_ROOT) is missing; submitted heads cannot be observed`]);
-    const readyFine = await ready(checkout);
-    assert.equal(readyFine.status, 503);
-    assert.equal(readyFine.body.healthy, true);
-    assert.deepEqual(readyFine.body.causes, ['startup validation has not completed']);
+    const unreadable = withRoot(missing, () => probe(() => new Promise(() => {})));
+    const readable = withRoot(checkout, () => probe(() => new Promise(() => {})));
     // `?strict` with an unreadable root answers 503 on both busy answers — the probe queued behind a
     // saturated pool, and resource checks past their bound — while a readable root's busy answer stays 200.
-    const strict = (root: string, path: 'probe' | 'resources') => {
-      process.env.GRAPHYARD_REPOSITORY_ROOT = root;
+    const strict = (root: string, path: 'probe' | 'resources') => withRoot(root, () => {
       const hang = () => new Promise<never>(() => {});
       const client = { query: (sql: string) => sql === 'SELECT 1' ? Promise.resolve({}) : hang(), release: () => {} };
       let waiting = 0;
@@ -153,8 +134,31 @@ test('unit:healthz-unreadable-repository-root — a GRAPHYARD_REPOSITORY_ROOT th
       let answered: { status: number; body: any } = { status: 200, body: null };
       const context = { services, url: new URL('http://plane/healthz?strict'), send: (status: number, body: any) => { answered = { status, body }; return body; } } as any;
       return Promise.resolve(healthRoutes.routes[0].handle(context, [])).then(body => answered.body ? answered : { status: 200, body });
-    };
-    const [queuedBroken, resourcesBroken, queuedFine, resourcesFine] = await Promise.all([strict(missing, 'probe'), strict(plain, 'resources'), strict(checkout, 'probe'), strict(checkout, 'resources')]);
+    });
+    const slowChecks = Promise.all([unreadable, readable, strict(missing, 'probe'), strict(plain, 'resources'), strict(checkout, 'probe'), strict(checkout, 'resources')]);
+    // `?ready` before startup validation completes: the 503 body names the unreadable root too, never healthy.
+    const ready = (root: string) => withRoot(root, () => {
+      const pool = { waitingCount: 0, idleCount: 1, connect: () => Promise.resolve({ query: async () => ({}), release: () => {} }) };
+      const services = { engine: { store: { pool } }, github: null, readiness: false, build: { commit: 'c'.repeat(40), protocol: 1 } } as any;
+      let answered: { status: number; body: any } | null = null;
+      const context = { services, url: new URL('http://plane/healthz?ready'), send: (status: number, body: any) => { answered = { status, body }; return body; } } as any;
+      return Promise.resolve(healthRoutes.routes[0].handle(context, [])).then(() => answered!);
+    });
+    const notReady = await ready(missing);
+    assert.equal(notReady.status, 503);
+    assert.equal(notReady.body.healthy, false);
+    assert.equal(notReady.body.ok, false);
+    assert.deepEqual(notReady.body.causes, ['startup validation has not completed', `repository root ${missing} (GRAPHYARD_REPOSITORY_ROOT) is missing; submitted heads cannot be observed`]);
+    const readyFine = await ready(checkout);
+    assert.equal(readyFine.status, 503);
+    assert.equal(readyFine.body.healthy, true);
+    assert.deepEqual(readyFine.body.causes, ['startup validation has not completed']);
+    const [broken, fine, queuedBroken, resourcesBroken, queuedFine, resourcesFine] = await slowChecks as any[];
+    assert.equal(broken.healthy, false);
+    assert.equal(broken.ok, false);
+    assert.ok(broken.causes.some((cause: string) => cause.includes(missing)), broken.causes.join('; '));
+    assert.equal(fine.healthy, true);
+    assert.deepEqual(fine.causes, [`database probe did not finish within ${healthCheckWaitMs} ms; the pool is busy`]);
     for (const [answered, root, cause] of [[queuedBroken, missing, 'the pool is busy'], [resourcesBroken, plain, 'the database pool is busy']] as const) {
       assert.equal(answered.status, 503, `strict answers 503 when ${cause} and the root is unreadable`);
       assert.equal(answered.body.healthy, false);

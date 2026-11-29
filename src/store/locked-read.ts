@@ -211,13 +211,13 @@ export async function savedVersions(db: Queryable, works: readonly Work[]): Prom
   if (!works.length) return [];
   const rows = (await db.query(`SELECT w.id::text AS id, w.xmin::text AS wx, ${revisionSql} AS rev, ${clusterSql} AS cluster
     FROM work_items w JOIN work_index i ON i.id = w.id WHERE w.id::text = ANY($1::text[]) AND w.xmin::text = (pg_current_xact_id()::xid)::text AND COALESCE(i.settled AND i.summary IS NOT NULL, false) = false`, [works.map(work => work.id)])).rows;
-  const versions = new Map<string, { version: string; revision: number }>(rows.map(row => [row.id, { version: `${row.cluster}/w/${row.id}:${row.wx}@${row.rev}`, revision: Number(row.rev) }]));
+  const versions = new Map<string, { version: string; rowVersion: string; revision: number }>(rows.map(row => [row.id, { version: `${row.cluster}/w/${row.id}:${row.wx}@${row.rev}`, rowVersion: row.wx as string, revision: Number(row.rev) }]));
   return works.flatMap(work => {
     const row = versions.get(work.id), written = savedTexts.get(work);
-    return row && written && row.revision === work.revision && written.revision === work.revision ? [{ version: row.version, text: written.text }] : [];
+    return row && written && row.revision === work.revision && written.revision === work.revision ? [{ version: row.version, rowVersion: row.rowVersion, text: written.text }] : [];
   });
 }
-export type SavedVersion = { version: string; text: string };
+export type SavedVersion = { version: string; rowVersion: string; text: string };
 /**
  * Cache what a committed transaction saved (`savedVersions`) as those rows' stand-ins: the text each
  * save wrote projected in-process exactly as `coordinationDocumentSql` projects it from the row
