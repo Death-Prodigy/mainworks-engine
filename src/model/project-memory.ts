@@ -111,7 +111,7 @@ export function masterLessonsSection(memory: ProjectMemory | null | undefined): 
 }
 
 /** One `## Heading` section of the brief's Markdown, or null when the brief lacks it. */
-function briefSection(markdown: string, heading: string): string | null {
+export function briefSection(markdown: string, heading: string): string | null {
   const section = new RegExp(`^##+\\s+${heading}\\s*$`, 'im').exec(markdown);
   if (!section) return null;
   const rest = markdown.slice(section.index! + section[0].length);
