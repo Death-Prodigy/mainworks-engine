@@ -1,0 +1,14 @@
+{
+  "id": "scratch-onboarding-real-builder",
+  "title": "The daily scratch onboarding run times one real Builder from install to first merged change",
+  "description": "Beside the stand-in run, the daily scratch onboarding run installs a fresh scratch repository, files one one-line item, lets one worker-role Builder account implement it in one run, merges it, and lead status shows the minutes from install start to that merge, or the first step that failed and its sentence.",
+  "tags": ["onboarding", "diagnostics"],
+  "target": "any",
+  "required": false,
+  "steps": [{
+    "kind": "command",
+    "name": "run the scratch onboarding with one real Builder and read its minutes or failed step in lead status",
+    "run": "node --import tsx tests/helpers/run-tests.ts --test-name-pattern=e2e:scratch-onboarding-real-builder tests/scratch-onboarding-real-builder.test.ts",
+    "timeoutSeconds": 600
+  }]
+}

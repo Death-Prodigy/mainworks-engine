@@ -846,7 +846,9 @@ export function gateSummary(record: GateRecord | null) {
     // GY-3193: each preview case's last daily run and verdict; `not covered` when it did not run.
     previewCases: Object.values(record.previewCases ?? {}).map(run => ({ ...run, commit: run.commit.slice(0, 12) })),
     // GY-3747: the last daily onboarding run: minutes from connect to first merge, its result and date.
-    onboarding: record.onboarding ? { minutes: record.onboarding.minutes, result: record.onboarding.result, at: record.onboarding.at, commit: record.onboarding.commit.slice(0, 12), handFixes: record.onboarding.handFixes } : null,
+    onboarding: record.onboarding ? { minutes: record.onboarding.minutes, result: record.onboarding.result, at: record.onboarding.at, commit: record.onboarding.commit.slice(0, 12), handFixes: record.onboarding.handFixes,
+      // GY-4215: the same run with one real Builder: install start to merged change, or the first step that failed and its sentence.
+      ...(record.onboarding.realBuilder ? { realBuilder: { minutes: record.onboarding.realBuilder.minutes, result: record.onboarding.realBuilder.result, at: record.onboarding.realBuilder.at, failedStep: record.onboarding.realBuilder.handFixes[0] ?? null } } : {}) } : null,
     // GY-3264: the latest diagnostic failures with the exact commit, failing step and the item that owns each.
     diagnosticFailures: Object.entries(record.diagnosticFailures ?? {}).map(([check, failure]) => {
       const cause = failure.detail ? hostCause(failure.detail) : null;
