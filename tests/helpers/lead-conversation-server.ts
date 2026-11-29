@@ -11,6 +11,7 @@ import { loopPanesRegistry } from '../../src/model/loop-presence.js';
 import { proposedRuntimes } from '../../src/model/registry-proposal.js';
 import { terminalInputEvent } from '../../src/server/terminal.js';
 import type { Principal } from '../../src/model.js';
+import { listen } from './http-server.js';
 
 /**
  * The real control plane e2e:lead-conversation drives (GY-3602), forked with the stub herdr first on
@@ -88,5 +89,6 @@ const http = server(engine, credentials, { production: watch });
 // Upgraded connections survive closeAllConnections; a page still open must not hold the server open.
 const sockets = new Set<import('node:stream').Duplex>();
 http.on('upgrade', (request, socket) => { if (request.url?.startsWith('/api/terminal')) { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); } });
-http.listen(0, '127.0.0.1', () => process.send!({ url: `http://127.0.0.1:${(http.address() as { port: number }).port}`, items: { watch: watchItem.id, fix: fixItem.id, fixKey: fixItem.key } }));
-process.on('message', message => { if (message !== 'stop') return; console.log('[lead-conversation-server] stop received'); for (const socket of sockets) socket.destroy(); http.closeAllConnections(); http.close(() => { void store.close().finally(() => process.exit(0)); }); });
+const { url, close } = await listen(http);
+process.send!({ url, items: { watch: watchItem.id, fix: fixItem.id, fixKey: fixItem.key } });
+process.on('message', message => { if (message !== 'stop') return; console.log('[lead-conversation-server] stop received'); for (const socket of sockets) socket.destroy(); void close().then(() => store.close()).finally(() => process.exit(0)); });

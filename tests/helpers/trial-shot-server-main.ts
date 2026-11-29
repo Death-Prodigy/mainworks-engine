@@ -2,6 +2,7 @@ import { Store } from '../../src/store.js';
 import { Engine } from '../../src/engine.js';
 import { server } from '../../src/server.js';
 import { gitRunnerFor } from '../../src/merge-writer/local-observation.js';
+import { listen } from './http-server.js';
 
 const store = new Store(process.argv[2]!);
 const engine = new Engine(store, 120, 'owner/project');
@@ -12,5 +13,6 @@ const http = server(engine, [
   { id: 'implementer', role: 'worker', token: 'test-worker-operator' },
   { id: 'graphyard-merge-writer', role: 'coordinator', token: 'test-merge-writer-operator' },
 ]);
-http.listen(0, '127.0.0.1', () => process.send!({ url: `http://127.0.0.1:${(http.address() as { port: number }).port}` }));
-process.on('message', () => { http.close(() => { void store.close().finally(() => process.exit(0)); }); http.closeAllConnections(); });
+const { url, close } = await listen(http);
+process.send!({ url });
+process.on('message', () => { void close().then(() => store.close()).finally(() => process.exit(0)); });

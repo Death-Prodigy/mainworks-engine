@@ -2,17 +2,18 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { chmod, readFile, writeFile } from 'node:fs/promises';
-import { createServer, connect, type Server } from 'node:net';
+import { createServer, connect } from 'node:net';
 import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { shardSshSession } from '../src/merge-writer/remote-shards.js';
+import { listen } from './helpers/http-server.js';
 import { shardHosts, sshdHost } from './helpers/shard-hosts.js';
 
 // GY-3824: sshd frees a session only after its client exits, so it may refuse the next session over a shared
 // connection; ssh then connected directly, past the trial's 3-connection bound. The host here is a real OpenSSH
 // server with MaxSessions 1 behind a proxy that counts connections.
 
-let bin: string, target: string, server: { kill(): void }, proxy: Server, opened = 0;
+let bin: string, target: string, server: { kill(): void }, closeProxy: (() => Promise<void>) | undefined, opened = 0;
 
 before(async () => {
   const hosts = await shardHosts('ssh-session-refused', ['compute']);
@@ -20,18 +21,18 @@ before(async () => {
   server = sshd; bin = hosts.bin; target = `${sshd.user}@127.0.0.1`;
   const config = join(hosts.root, 'sshd', 'sshd_config');
   sshd.kill(); await writeFile(config, `${await readFile(config, 'utf8')}MaxSessions 1\n`); await sshd.start();
-  proxy = createServer(socket => {
+  const listening = await listen(createServer(socket => {
     opened++;
     const upstream = connect(sshd.port, '127.0.0.1');
     socket.pipe(upstream).pipe(socket);
     const done = () => { socket.destroy(); upstream.destroy(); };
     socket.once('close', done); upstream.once('close', done); socket.on('error', done); upstream.on('error', done);
-  });
-  await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
-  const wrapper = join(bin, 'ssh'), port = (proxy.address() as { port: number }).port;
-  await writeFile(wrapper, execFileSync('cat', [wrapper], { encoding: 'utf8' }).replace(` -p ${sshd.port} `, ` -p ${port} `)); await chmod(wrapper, 0o755);
+  }));
+  closeProxy = listening.close;
+  const wrapper = join(bin, 'ssh');
+  await writeFile(wrapper, execFileSync('cat', [wrapper], { encoding: 'utf8' }).replace(` -p ${sshd.port} `, ` -p ${listening.port} `)); await chmod(wrapper, 0o755);
 });
-after(() => { server?.kill(); proxy?.close(); });
+after(async () => { server?.kill(); await closeProxy?.(); });
 
 const run: ChildRun = (command, args, options) => defaultChildRun(command, args, { ...options, env: { ...process.env, ...options?.env, PATH: `${bin}:${process.env.PATH}` } });
 

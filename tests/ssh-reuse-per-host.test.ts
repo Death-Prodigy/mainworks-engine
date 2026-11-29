@@ -3,12 +3,13 @@ import { withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmod, writeFile } from 'node:fs/promises';
-import { createServer, connect, type Server } from 'node:net';
+import { createServer, connect } from 'node:net';
 import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { connectionResetAttention, readRemoteShardRuns, readShardHosts, remoteShardSummary, shardSshSession } from '../src/merge-writer/remote-shards.js';
 import { runTrial } from '../src/merge-writer/trial.js';
 import { writeMachines } from '../src/master/verification-slots.js';
+import { listen } from './helpers/http-server.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { dockerCreates, shardHosts, shardRepository, sshdHost, type ShardHostsFixture } from './helpers/shard-hosts.js';
 
@@ -21,7 +22,7 @@ import { dockerCreates, shardHosts, shardRepository, sshdHost, type ShardHostsFi
 const proof = 'integration:ssh-reuse-per-host';
 const image = 'mainworks-trial:ssh-reuse';
 const files = Array.from({ length: 30 }, (_, index) => `tests/plain-${index}.test.ts`);
-let hosts: ShardHostsFixture, repository: { root: string; sha: string }, server: { kill(): void }, proxy: Server, target: string;
+let hosts: ShardHostsFixture, repository: { root: string; sha: string }, server: { kill(): void }, closeProxy: (() => Promise<void>) | undefined, target: string;
 const previous = process.env.GRAPHYARD_TRIAL_IMAGE;
 const counts = { opened: 0, open: 0, reset: 0 };
 let limit = 5;
@@ -31,7 +32,7 @@ before(async () => {
   const sshd = await sshdHost(hosts.root, hosts.shim, hosts.home('compute'), join(hosts.root, 'hosts', 'compute', 'bin'), hosts.bin);
   server = sshd;
   target = `${sshd.user}@127.0.0.1`;
-  proxy = createServer(socket => {
+  const listening = await listen(createServer(socket => {
     counts.opened++;
     if (counts.open >= limit) { counts.reset++; socket.resetAndDestroy(); return; }
     counts.open++;
@@ -40,17 +41,16 @@ before(async () => {
     const done = () => { socket.destroy(); upstream.destroy(); };
     socket.once('close', done); upstream.once('close', done); socket.on('error', done); upstream.on('error', done);
     socket.once('close', () => counts.open--);
-  });
-  await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  }));
+  closeProxy = listening.close;
   // The fixture's ssh reaches the proxy instead of the server.
   const wrapper = join(hosts.bin, 'ssh');
-  const port = (proxy.address() as { port: number }).port;
-  const text = execFileSync('cat', [wrapper], { encoding: 'utf8' }).replace(` -p ${sshd.port} `, ` -p ${port} `);
+  const text = execFileSync('cat', [wrapper], { encoding: 'utf8' }).replace(` -p ${sshd.port} `, ` -p ${listening.port} `);
   await writeFile(wrapper, text); await chmod(wrapper, 0o755);
   repository = await shardRepository('ssh-reuse-per-host-repo', files);
   process.env.GRAPHYARD_TRIAL_IMAGE = image;
 });
-after(() => { server?.kill(); proxy?.close(); if (previous === undefined) delete process.env.GRAPHYARD_TRIAL_IMAGE; else process.env.GRAPHYARD_TRIAL_IMAGE = previous; });
+after(async () => { server?.kill(); await closeProxy?.(); if (previous === undefined) delete process.env.GRAPHYARD_TRIAL_IMAGE; else process.env.GRAPHYARD_TRIAL_IMAGE = previous; });
 
 const run: ChildRun = async (command, args, options) => {
   if (command === 'npm') return '';

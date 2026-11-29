@@ -2,8 +2,9 @@
 // users.info, chat.postMessage) and a Socket Mode WebSocket the test pushes envelopes down. The
 // app only ever dials out to it, as it dials out to Slack.
 import { createHash } from 'node:crypto';
-import { createServer, type IncomingMessage } from 'node:http';
+import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { listen } from './http-server.js';
 
 export interface SlackPost { channel: string; text: string; thread_ts?: string; blocks?: any[] }
 
@@ -38,7 +39,8 @@ export async function fakeSlack(options: { appToken: string; botToken: string; n
   let socket: Duplex | null = null;
   let connected: () => void = () => {};
   let ready = new Promise<void>(resolve => { connected = resolve; });
-  const server = createServer(async (req: IncomingMessage, res) => {
+  let wsUrl = '';
+  const { server, port, url, close } = await listen(async (req: IncomingMessage, res) => {
     let body = ''; for await (const chunk of req) body += chunk;
     const params = Object.fromEntries(new URLSearchParams(body));
     const bearer = req.headers.authorization?.replace(/^Bearer /, '');
@@ -47,7 +49,7 @@ export async function fakeSlack(options: { appToken: string; botToken: string; n
     if (method === 'apps.connections.open') {
       if (bearer !== options.appToken) return answer({ ok: false, error: 'invalid_auth' });
       opened.push(method);
-      return answer({ ok: true, url: `ws://127.0.0.1:${(server.address() as any).port}/socket` });
+      return answer({ ok: true, url: wsUrl });
     }
     if (bearer !== options.botToken) return answer({ ok: false, error: 'invalid_auth' });
     if (method === 'auth.test') return answer({ ok: true, team: 'Factory Team', user: 'mainworks', user_id: 'UAPP' });
@@ -60,6 +62,7 @@ export async function fakeSlack(options: { appToken: string; botToken: string; n
     }
     answer({ ok: false, error: 'unknown_method' });
   });
+  wsUrl = `ws://127.0.0.1:${port}/socket`;
   server.on('upgrade', (req, upgraded) => {
     const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
     upgraded.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
@@ -76,7 +79,6 @@ export async function fakeSlack(options: { appToken: string; botToken: string; n
     upgraded.write(frame(JSON.stringify({ type: 'hello' })));
     connected();
   });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   let envelopes = 0;
   /** Push one Socket Mode envelope to the connected app; resolves with its envelope id. */
   const push = (type: 'events_api' | 'interactive', payload: unknown) => {
@@ -85,11 +87,11 @@ export async function fakeSlack(options: { appToken: string; botToken: string; n
     return id;
   };
   return {
-    api: `http://127.0.0.1:${(server.address() as any).port}/api`, posts, acks, opened, push,
+    api: `${url}/api`, posts, acks, opened, push,
     connected: () => ready,
     message: (event: Record<string, unknown>) => push('events_api', { type: 'event_callback', event: { type: 'message', ...event } }),
     click: (user: string, channel: string, ts: string, value: string) => push('interactive', { type: 'block_actions', user: { id: user }, channel: { id: channel }, message: { ts }, actions: [{ action_id: 'answer-0', value }] }),
-    close: async () => { socket?.destroy(); ready = Promise.resolve(); await new Promise<void>(resolve => server.close(() => resolve())); },
+    close: async () => { socket?.destroy(); ready = Promise.resolve(); await close(); },
   };
 }
 
