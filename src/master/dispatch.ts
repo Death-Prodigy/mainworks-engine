@@ -531,7 +531,7 @@ export function autonomousSession(outcome: string, blocker: string, failureExcep
  * whose target it cannot resolve, even with its permission checks skipped — and a session stopped
  * on one waits for a person (GY-197). Worker and producer requests say how to never trigger it.
  */
-export const destructivePromptGuidance = 'Never give rm or mv a glob or variable target outside your mktemp -d directory; its prompt waits for nobody. A refused cleanup of untracked files is not a blocker: leave them, git add only your own paths and submit; stop only when a refusal blocks the change. ';
+export const destructivePromptGuidance = 'Never give rm or mv a glob or variable outside your mktemp -d directory; its prompt hangs. A refused cleanup of untracked files is not a blocker: leave them, git add only your own paths and submit; stop only when a refusal blocks the change. ';
 /**
  * OpenCode asks before reaching any path outside its launch directory — a worker reaches one as
  * soon as it creates a second worktree (a bisect) or reads a sibling path (GY-2959) — so the
@@ -560,8 +560,8 @@ export function workerPrompt(
   const installed = dependencies?.shared.length ? `The assigned worktree needs no dependency install: ${dependencies.shared.map(entry => `${entry.name} ${entry.how === 'reachable' ? 'already resolves to' : 'is shared with'} the install at ${entry.source}`).join(', ')}, for this exact lockfile. Do not install dependencies again unless you change the lockfile. ` : '';
   const memoryDigest = projectMemoryDigest(memory, 'worker', { baseSha: baseSha ?? undefined });
   const standards = reviewStandards(work), criteria = criteriaListing(work.criteria, work.scenarioRequirements);
-  return `Implement ${work.key}: ${work.title}. ${workerLeadSection(work)}Done when every criterion below holds on a commit on your assigned branch, submitted with node ${config.cliPath} complete ${work.key} ${epoch} --head as your last action; on lease loss, stop (node ${config.cliPath} guide complete). `
-    + `Run node ${config.cliPath} status ${work.key} before editing, node ${config.cliPath} ask ${work.key} QUESTION to investigate, and never weaken criteria. Write the bound proof first and see it fail without the change. Trace every caller, sibling path, consumer and fallback of what you change; test the real entrypoint. `
+  return `Implement ${work.key}: ${work.title}. ${workerLeadSection(work)}Done when every criterion below holds on a commit on your assigned branch, submitted with node ${config.cliPath} complete ${work.key} ${epoch} --head as your last action; on lease loss, stop (guide complete). `
+    + `Run node ${config.cliPath} status ${work.key} before editing, node ${config.cliPath} ask ${work.key} QUESTION to investigate, and never weaken criteria. Write the bound proof first and see it fail without the change. Trace every caller, sibling path, consumer and fallback of what you change; test the real entrypoint. Prove real writes, failures, inverse actions and full workloads—never hand-seeded or happy-path-only fixtures. `
     + attemptBoundSection(config.run, work, epoch)
     + installed
     + (memoryDigest || '')
@@ -581,7 +581,7 @@ export function workerPrompt(
     + (work.messages?.some(message => !message.acknowledged) ? `Unread messages from the master (your next sync ${work.key} acknowledges them): ${work.messages.filter(message => !message.acknowledged).map(message => `[${message.at} ${message.by}] ${message.text}`).join(' ')} ` : '')
     // GY-1726: a follow-up whose reading cannot exist yet waits for it rather than escalating.
     + (work.criteria?.some(criterion => criterion.proofs.some(servingReleaseProof)) ? `If the observation this item owes cannot exist yet (its window has not elapsed on the serving release), do not record a blocker: defer it with node ${config.cliPath} defer ${work.key} ${epoch} NOT-BEFORE REASON (NOT-BEFORE is the ISO instant the reading can first exist, at most 30 days away), which ends your lease and holds dispatch until then, then stop. ` : '')
-    + `Park a human-only decision with node ${config.cliPath} park ${work.key} ${epoch} and stop (see guide park). `
+    + `Park human-only decisions with node ${config.cliPath} park ${work.key} ${epoch} (guide park). `
     // GY-3166: the criteria the reviewers judge; review self prints the rest of their standards.
     + (work.criteria?.length ? `Criteria: ${criteria.listed}. ${criteria.proofs ? `Proof bindings: ${criteria.proofs}. ${featureCaseRule}` : ''}` : '')
     // GY-3489: the one pre-submit list; GY-1987: review self judges the diff by the reviewer's standard, so a blocking finding costs a push, not a review round.
