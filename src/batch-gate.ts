@@ -31,6 +31,7 @@
 // the next batch, and only the gate's own failure or timeout recuts. Each settled run is the
 // record's lastOutcome — tip, outcome, reason or failing check, end time — and the run in flight
 // names its current step; master status shows both (GY-3141).
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { trialAssertionBound } from './model/merge-ledger.js';
@@ -361,6 +362,34 @@ const hostCauseFiling = (cause: HostCause, checks: readonly string[], context: s
   title: `Host cause: ${cause.key}`,
   description: `next: operator — ${cause.fix}\n\n${context} hit one host cause (${cause.key}) across ${checks.length} case${checks.length === 1 ? '' : 's'}: ${checks.join(', ')}. This is a host fault, not a code bug; do not dispatch to a worker.${tail}`,
 });
+
+/** GY-4247: the shared build step a diagnostic failure's detail names, or null if not a build step failure. */
+const sharedBuildStep = (detail: string | null | undefined): string | null => {
+  if (!detail) return null;
+  const match = /^(the build step .+?) failed(?:\s*\([^)]*\))?:/i.exec(detail.trim())
+    ?? /^(the node application's `[^`]+`) failed(?:\s*\([^)]*\))?:/i.exec(detail.trim());
+  return match ? match[1]!.trim() : null;
+};
+const sharedBuildKey = (step: string) => `diagnostic:build:${createHash('sha256').update(step).digest('hex').slice(0, 12)}`;
+/** GY-4247: collapses two or more full-run failures stopped by the same shared build step into one group. */
+function partitionSharedBuildSteps(checks: readonly string[], detailFor: (check: string) => string | null | undefined) {
+  const byStep = new Map<string, string[]>();
+  for (const check of checks) {
+    const step = sharedBuildStep(detailFor(check));
+    if (!step) continue;
+    const list = byStep.get(step);
+    if (list) list.push(check);
+    else byStep.set(step, [check]);
+  }
+  const collapsed = new Set<string>();
+  const buildGroups: { step: string; checks: string[] }[] = [];
+  for (const [step, hit] of byStep) {
+    if (hit.length < 2) continue;
+    buildGroups.push({ step, checks: hit });
+    for (const check of hit) collapsed.add(check);
+  }
+  return { buildGroups, individual: checks.filter(check => !collapsed.has(check)) };
+}
 
 /** The filings of two concurrent writers — the gate beside the diagnostics — merged: the newest binding per case wins, and each writer keeps its own notes so a cleared note is never resurrected by the other. */
 export function mergeFilings(latest: Pick<GateRecord, 'filed' | 'notes'> | null, mine: Pick<GateRecord, 'filed' | 'notes'>, writer: 'gate' | 'diagnostics' = 'gate'): Pick<GateRecord, 'filed' | 'notes'> {
@@ -805,10 +834,20 @@ export async function runDiagnostics(ports: Pick<GatePorts, 'now' | 'file' | 'fa
   record.diagnosticFailures = Object.fromEntries(failed.map(check => [check, { commit: verified, detail: details[check]?.slice(0, trialAssertionBound) ?? null, at }]));
   if (record.notes?.length) record.notes = record.notes.filter(note => !isDiagnosticNote(note));
   const { groups, rest } = partitionHostCauses(failed, check => [record.diagnosticFailures![check]!.detail ?? '', ...(outputs[check] ?? [])].join('\n'));
-  for (const check of rest) {
+  const { buildGroups, individual } = partitionSharedBuildSteps(rest, check => record.diagnosticFailures![check]!.detail);
+  for (const check of individual) {
     const detail = record.diagnosticFailures[check]!.detail, output = outputs[check]?.length ? `\n\nThe last lines of its output:\n\n\`\`\`\n${outputs[check]!.join('\n').slice(-12_000)}\n\`\`\`` : '';
     await fileFailure(ports, record, at, { key: `diagnostic:${check}`, title: `Diagnostic failure on main: ${check}`,
       description: `The scheduled full run against the verified commit ${verified} failed ${check}${detail ? `: ${detail}` : ''}. It never blocks a gate or a merge; fix it at its cause.${output}` });
+  }
+  for (const { step, checks: hit } of buildGroups) {
+    const first = hit[0]!, detail = record.diagnosticFailures[first]!.detail;
+    const output = outputs[first]?.length ? `\n\nThe last lines of its output:\n\n\`\`\`\n${outputs[first]!.join('\n').slice(-12_000)}\n\`\`\`` : '';
+    await fileFailure(ports, record, at, {
+      key: sharedBuildKey(step),
+      title: `Diagnostic failure on main: ${step} (${hit.length} cases)`,
+      description: `The scheduled full run against the verified commit ${verified} failed at ${step}, stopping ${hit.length} cases: ${hit.join(', ')}.${detail ? ` ${detail}.` : ''} It never blocks a gate or a merge; fix it at its cause.${output}`,
+    });
   }
   for (const { cause, checks: hit } of groups) {
     const first = hit[0]!, detail = record.diagnosticFailures[first]!.detail;
@@ -852,7 +891,8 @@ export function gateSummary(record: GateRecord | null) {
     // GY-3264: the latest diagnostic failures with the exact commit, failing step and the item that owns each.
     diagnosticFailures: Object.entries(record.diagnosticFailures ?? {}).map(([check, failure]) => {
       const cause = failure.detail ? hostCause(failure.detail) : null;
-      return { check, ...failure, item: record.filed?.[`diagnostic:${check}`]?.item ?? (cause ? record.filed?.[`host-cause:${cause.key}`]?.item ?? null : null) };
+      const step = sharedBuildStep(failure.detail);
+      return { check, ...failure, item: record.filed?.[`diagnostic:${check}`]?.item ?? (step ? record.filed?.[sharedBuildKey(step)]?.item ?? null : null) ?? (cause ? record.filed?.[`host-cause:${cause.key}`]?.item ?? null : null) };
     }),
     // GY-3147: the filing failures that never aborted a run, newest last.
     notes: record.notes ?? [],
