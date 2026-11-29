@@ -1,5 +1,5 @@
 import { sessionInventory } from '../session-inventory.js';
-import { readHostReadings, syncClusterHosts, type HostReading } from '../hosts.js';
+import { readHostReadings, refreshHostHelper, syncClusterHosts, type HostReading } from '../hosts.js';
 import { defaultLoginHomeTokenFile } from '../login-home.js';
 import { setting } from '../setting.js';
 // Concern: the production wiring of the cycle's effects — every read, launch and write the loop runs, bound to one coordinator process.
@@ -295,6 +295,7 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
       })().catch(() => {}).finally(() => { hostsReading = null; });
       return hostsLatest ?? previous;
     },
+    refreshHostHelper: (host, login) => refreshHostHelper(host, { run, login }),
     stopOrphanTrials: () => stopOrphanTrialContainers(run, trialContainerMaxAgeMs(current().run)),
     // GY-3188: hourly, so the builder and Docker are not asked every cycle.
     reclaimJobLeftovers: async () => { if (Date.now() - leftoversSweptAt < 3_600_000) return null; leftoversSweptAt = Date.now(); return reclaimJobLeftovers(run); },

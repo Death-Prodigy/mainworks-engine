@@ -108,6 +108,8 @@ export interface DaemonEffects {
   cpuPressure?: () => Promise<{ pressure: string | null; stat: string | null; celsius?: number | null } | null>;
   /** GY-3407: this machine and every added host read once, steal measured from the previous readings. */
   hostReadings?: (previous: HostReading[]) => Promise<HostReading[]>;
+  /** GY-4262: install this Lead's host helper on a build machine marked older; null once current, else the command's error. */
+  refreshHostHelper?: (host: string, login?: string) => Promise<string | null | void>;
   /** GY-3438: every live agent session's scope with its cgroup counters, and the session a scope holds where this process knows it. */
   sessionScopes?: () => import('../session-share.js').SessionScope[];
   sessionName?: (unit: string) => string | undefined;
