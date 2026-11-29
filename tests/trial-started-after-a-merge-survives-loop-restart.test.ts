@@ -7,21 +7,15 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pipelineWorld } from './helpers/pipeline-world.js';
+import { until } from './helpers/until.js';
 import { trialRunsDirectory, stopTrialRun } from '../src/merge-writer/trial-run.js';
 import type { DaemonState } from '../src/daemon/state.js';
 
 // GY-3965: a merge landing in a cycle no longer holds the next trial back. With one trial slot, the
 // waiting head's trial starts in the cycle the first head lands; a loop restarted onto a new release
 // while it runs adopts it and reaches its verdict without running it twice.
-const waitFor = async <T>(read: () => Promise<T>, ready: (value: T) => boolean, label: string, ms = 60000): Promise<T> => {
-  const start = Date.now();
-  for (;;) {
-    const value = await read();
-    if (ready(value)) return value;
-    assert.ok(Date.now() - start < ms, label + ': ' + JSON.stringify(value));
-    await delay(100);
-  }
-};
+const waitFor = async <T>(read: () => Promise<T>, ready: (value: T) => boolean, label: string, ms = 60000): Promise<T> =>
+  (await until(async () => { const value = await read(); return ready(value) ? { value } : null; }, label, ms, 100)).value;
 
 test('integration:trial-started-after-a-merge-survives-loop-restart — the trial a merge-landing cycle starts is adopted after a restart and runs once', { timeout: 180000 }, async () => {
   const world = await pipelineWorld('trial-after-merge-restart');

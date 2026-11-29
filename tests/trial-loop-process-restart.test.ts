@@ -7,18 +7,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pipelineWorld, git } from './helpers/pipeline-world.js';
+import { until } from './helpers/until.js';
 import { trialRunsDirectory, stopTrialRun } from '../src/merge-writer/trial-run.js';
 import type { DaemonState } from '../src/daemon/state.js';
 
-const waitFor = async <T>(read: () => Promise<T>, ready: (value: T) => boolean, label: string, ms = 60000): Promise<T> => {
-  const start = Date.now();
-  for (;;) {
-    const value = await read();
-    if (ready(value)) return value;
-    assert.ok(Date.now() - start < ms, label + ': ' + JSON.stringify(value));
-    await delay(100);
-  }
-};
+const waitFor = async <T>(read: () => Promise<T>, ready: (value: T) => boolean, label: string, ms = 60000): Promise<T> =>
+  (await until(async () => { const value = await read(); return ready(value) ? { value } : null; }, label, ms, 100)).value;
 
 test('e2e:trial-survives-loop-restart — one and three SIGTERM restarts retain the running trial while main moves', { timeout: 240000 }, async () => {
   // GY-3715: the three worlds are independent, so they run at once.

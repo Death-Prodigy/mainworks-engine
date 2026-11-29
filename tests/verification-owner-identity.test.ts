@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { until } from './helpers/until.js';
 import { acquireVerificationSlot, declareSlotFiles, heldSlots, othersDeclaredFiles } from '../src/master/verification-slots.js';
 import { declareTrialFiles, trialAffordableFiles, trialEnvironment, trialShardBreadth } from '../src/merge-writer/trial.js';
 import { trialContainerWords } from '../src/merge-writer/trial-container.js';
@@ -32,12 +33,10 @@ function ownedGroupStop(child: ReturnType<typeof spawn>) {
 }
 
 async function waitFor(file: string, child: ReturnType<typeof spawn>, output: () => string) {
-  const deadline = Date.now() + 30_000;
-  while (!existsSync(file)) {
+  await until(() => {
     assert.equal(child.exitCode, null, output());
-    assert.ok(Date.now() < deadline, output());
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
+    return existsSync(file);
+  }, `${file} exists`, 30_000);
 }
 
 test('integration:verification-owner-identity — host release, live safety and interrupted trial breadth', async () => {
