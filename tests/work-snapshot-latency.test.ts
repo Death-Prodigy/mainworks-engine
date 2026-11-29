@@ -1,7 +1,7 @@
 import { listen } from './helpers/http-server.js';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -96,7 +96,6 @@ after(async () => {
   if (hotStore) await hotStore.close();
   await close?.();
   if (store) await store.close();
-  if (directory) await rm(directory, { recursive: true, force: true });
 });
 
 async function read(path: string, headers: Record<string, string> = {}) {

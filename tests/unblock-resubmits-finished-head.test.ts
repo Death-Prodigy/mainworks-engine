@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withDatabase } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -64,7 +64,7 @@ before(async () => {
     workers: [{ name: 'worker-1', principal: 'graphyard-worker-1', agentName: 'gy-worker-1', mode: 'launch', kind: 'codex', credentialFile: join(fixtureRoot, 'worker-1.token') }],
     run: { masterHeartbeatMinutes: 240 } });
 });
-after(async () => { if (store) await store.close(); if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true }); });
+after(async () => { if (store) await store.close(); });
 
 /** An item claimed by the worker with its workspace registered on a real worktree of its own branch. */
 async function assigned(n: number): Promise<Work> {

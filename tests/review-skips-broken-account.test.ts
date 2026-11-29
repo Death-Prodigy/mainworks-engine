@@ -3,7 +3,7 @@ import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withDatabase } from './helpers/postgres.js';
@@ -81,7 +81,6 @@ after(async () => {
   process.env.PATH = previousPath;
   await close?.();
   if (store) await store.close();
-  for (const directory of [root, scratch]) if (directory) await rm(directory, { recursive: true, force: true });
 });
 
 const insert = async (work: Work) => { await store.pool.query('INSERT INTO work_items(id, document) VALUES ($1,$2)', [work.id, JSON.stringify(work)]); return work; };

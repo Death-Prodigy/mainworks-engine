@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { execFile, spawn } from 'node:child_process';
@@ -13,25 +13,21 @@ import { startLoginHomeServer, createLoginHomeClient, ensureLoginHomeTokenFile, 
 
 test('integration:login-home-rework-resumes-conversation — a custom one-shot contract does not retain worker transcripts', async () => {
   const dir = await temporaryDirectory('login-home-one-shot');
-  try {
-    let words: string[] = [];
-    const started = await startHeadlessWorker({
-      name: 'worker', work: 'GY-9904', subject: 'one shot', epoch: 1,
-      principal: 'worker', account: 'claude-a', kind: 'claude', args: [], environment: {},
-      contract: { args: [], headlessArgs: ['--print', '{request}'] },
-      directory: dir, root: dir, prompt: 'perform one task', supervisor: [],
-      timeoutMs: 30_000, startupMs: 30_000,
-      loginHome: { url: 'http://host-a:1234', host: 'host-a', tokenFile: join(dir, 'token'),
-        account: 'claude-a', home: '/host-a-only/login', sessionId: 'one-shot', holder: 'host-b',
-        cliPath: resolve('bin/graphyard.mjs') },
-      exec: async (_command, args) => { words = args; return ''; },
-    });
-    assert.equal(started.ended?.ok, true);
-    assert.ok(words.includes('login-home'), 'one-shot sessions still borrow the account login');
-    assert.equal(words.includes('--conversation'), false, 'a contract with no continue form must not retain transcripts');
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  let words: string[] = [];
+  const started = await startHeadlessWorker({
+    name: 'worker', work: 'GY-9904', subject: 'one shot', epoch: 1,
+    principal: 'worker', account: 'claude-a', kind: 'claude', args: [], environment: {},
+    contract: { args: [], headlessArgs: ['--print', '{request}'] },
+    directory: dir, root: dir, prompt: 'perform one task', supervisor: [],
+    timeoutMs: 30_000, startupMs: 30_000,
+    loginHome: { url: 'http://host-a:1234', host: 'host-a', tokenFile: join(dir, 'token'),
+      account: 'claude-a', home: '/host-a-only/login', sessionId: 'one-shot', holder: 'host-b',
+      cliPath: resolve('bin/graphyard.mjs') },
+    exec: async (_command, args) => { words = args; return ''; },
+  });
+  assert.equal(started.ended?.ok, true);
+  assert.ok(words.includes('login-home'), 'one-shot sessions still borrow the account login');
+  assert.equal(words.includes('--conversation'), false, 'a contract with no continue form must not retain transcripts');
 });
 
 for (const [kind, variable, state] of [
@@ -114,7 +110,6 @@ if (process.argv.includes('--resume') || process.argv.includes('resume') || proc
     await client.release({ account: 'claude-a', leaseId: next.leaseId! });
   } finally {
     await loginHome.close();
-    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -143,7 +138,6 @@ test('integration:login-home-rework-resumes-conversation — another work item r
     await client.release({ account: 'codex', leaseId: other.leaseId! });
   } finally {
     await server.close();
-    await rm(home, { recursive: true, force: true });
   }
 });
 
@@ -153,24 +147,19 @@ test('integration:login-home-rework-resumes-conversation — build-machine hando
   const repo = await gitRepo({ label: 'login-home-remote-state', files: { 'README.md': 'fixture' } });
   const transcript = join(memory, 'sessions', 'conversation.jsonl');
   const unchanged = join(memory, 'sessions', 'prior.jsonl');
-  try {
-    const output = await new Promise<string>((done, reject) => {
-      const child = spawn('python3', ['-I', '-c', sessionBoot.replaceAll('/tmp/mainworks-session', join(dir, 'session')),
-        process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(transcript)}, 'new conversation')`],
-      { cwd: repo.root, env: { ...process.env, HOME: memory }, stdio: ['pipe', 'pipe', 'pipe'] });
-      let printed = '';
-      child.stderr.on('data', data => { printed += data; });
-      child.on('error', reject);
-      child.on('close', code => code === 0 ? done(printed) : reject(new Error(printed)));
-      child.stdin.write(JSON.stringify({ files: { [unchanged]: Buffer.from('prior context').toString('base64') }, back: [], conversation: [join(memory, 'sessions')] }) + '\n');
-    });
-    const frame = output.split('\n').find(line => line.startsWith('\u001emainworks-login '));
-    assert.ok(frame, 'remote session sends its final home state');
-    const files = JSON.parse(frame.slice('\u001emainworks-login '.length));
-    assert.equal(Buffer.from(files[transcript], 'base64').toString(), 'new conversation');
-    assert.equal(Buffer.from(files[unchanged], 'base64').toString(), 'prior context', 'snapshot retains unchanged transcripts too');
-  } finally {
-    await rm(memory, { recursive: true, force: true });
-    await rm(dir, { recursive: true, force: true });
-  }
+  const output = await new Promise<string>((done, reject) => {
+    const child = spawn('python3', ['-I', '-c', sessionBoot.replaceAll('/tmp/mainworks-session', join(dir, 'session')),
+      process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(transcript)}, 'new conversation')`],
+    { cwd: repo.root, env: { ...process.env, HOME: memory }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let printed = '';
+    child.stderr.on('data', data => { printed += data; });
+    child.on('error', reject);
+    child.on('close', code => code === 0 ? done(printed) : reject(new Error(printed)));
+    child.stdin.write(JSON.stringify({ files: { [unchanged]: Buffer.from('prior context').toString('base64') }, back: [], conversation: [join(memory, 'sessions')] }) + '\n');
+  });
+  const frame = output.split('\n').find(line => line.startsWith('\u001emainworks-login '));
+  assert.ok(frame, 'remote session sends its final home state');
+  const files = JSON.parse(frame.slice('\u001emainworks-login '.length));
+  assert.equal(Buffer.from(files[transcript], 'base64').toString(), 'new conversation');
+  assert.equal(Buffer.from(files[unchanged], 'base64').toString(), 'prior context', 'snapshot retains unchanged transcripts too');
 });

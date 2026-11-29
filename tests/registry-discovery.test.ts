@@ -1,7 +1,7 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { registryCommand } from '../src/cli/master-registry.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
@@ -18,7 +18,6 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 const HOST = 'agent-host-1';
 const scratch = await temporaryDirectory('registry-discovery');
-after(() => rm(scratch, { recursive: true, force: true }));
 
 const secrets: string[] = [];
 const secret = (label: string) => { const value = `sk-ant-${label}-${'x'.repeat(24)}-SECRET`; secrets.push(value); return value; };

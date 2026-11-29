@@ -3,7 +3,7 @@ import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withDatabase } from './helpers/postgres.js';
@@ -56,7 +56,7 @@ before(async () => {
   registry = new AgentRegistry(store);
 });
 
-after(async () => { await close?.(); if (store) await store.close(); for (const dir of [root, scratch]) if (dir) await rm(dir, { recursive: true, force: true }); });
+after(async () => { await close?.(); if (store) await store.close(); });
 
 const gitRun = (command: string, args: string[], options?: { cwd?: string }) => {
   if (command === 'git') return execFileSync(command, args, { encoding: 'utf8', cwd: options?.cwd });

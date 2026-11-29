@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { changedDeclarations, changedExports, dependencyMap, listTestFiles, repositoryRoot, selectAffected } from '../scripts/ci-tests.mjs';
 import { gitRepo } from './helpers/git-repo.js';
@@ -19,11 +18,9 @@ test('unit:schema-guard-always-selected — an item trial of a body-only change 
   const stripped = "`d.document - '{";
   assert.ok(text.includes(stripped), `${file} no longer strips a key list from the document: move this edit to its SQL`);
   const { root, head: base } = await gitRepo({ label: 'schema-guard-selection', files: { [file]: text } });
-  try {
-    writeFileSync(join(root, file), text.replace(stripped, "`d.document - '{gy4067,"));
-    // What the merge writer's trial asks its selector: against the base tip, one hop from the changed file.
-    const changed = [file], tests = listTestFiles(), trial = selectAffected(changed, dependencyMap(repositoryRoot, tests), tests, changedDeclarations(changed, base, root), changedExports(changed, base, root));
-    assert.equal(trial.mode, 'affected', trial.reason);
-    assert.ok(trial.files.includes(guard), `the trial selects ${trial.files.length} files for this change, and ${guard} is not one of them: ${trial.files.join(', ')}`);
-  } finally { await rm(root, { recursive: true, force: true }); }
+  writeFileSync(join(root, file), text.replace(stripped, "`d.document - '{gy4067,"));
+  // What the merge writer's trial asks its selector: against the base tip, one hop from the changed file.
+  const changed = [file], tests = listTestFiles(), trial = selectAffected(changed, dependencyMap(repositoryRoot, tests), tests, changedDeclarations(changed, base, root), changedExports(changed, base, root));
+  assert.equal(trial.mode, 'affected', trial.reason);
+  assert.ok(trial.files.includes(guard), `the trial selects ${trial.files.length} files for this change, and ${guard} is not one of them: ${trial.files.join(', ')}`);
 });

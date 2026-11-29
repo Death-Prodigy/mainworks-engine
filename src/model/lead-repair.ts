@@ -1,15 +1,19 @@
-// Concern: GY-4152 / GY-4153 — typed host repairs the Lead may queue for the loop (fixed list of kinds, no arbitrary shell arguments).
+// Concern: GY-4152, GY-4153, GY-4154 — typed host repairs the Lead may queue for the loop (fixed list of kinds, no arbitrary shell arguments).
 import { containedStepKinds, type ContainedStepKind } from './contained-step.js';
 
 /** The fixed list of repair kinds the Lead may request. */
-export const repairKinds = ['docker-builder-prune', 'toolchain'] as const;
+export const repairKinds = ['docker-builder-prune', 'toolchain', 'loop-env'] as const;
 export type RepairKind = typeof repairKinds[number];
 
-/** The failed steps a docker-builder-prune repair may rerun. */
-const dockerPruneSteps = ['deploy-restart', 'trial-image'] as const;
+/** The failed host steps `docker-builder-prune` and `loop-env` may rerun. */
+const hostRepairSteps = ['deploy-restart', 'trial-image'] as const;
+
+/** The fixed list of environment variables `loop-env` may set on the loop unit. */
+export const loopEnvVars = ['PATH', 'MISE_DATA_DIR'] as const;
+export type LoopEnvVar = typeof loopEnvVars[number];
 
 /** The failed steps a repair may rerun. */
-export const repairSteps = [...dockerPruneSteps, ...containedStepKinds] as const;
+export const repairSteps = [...hostRepairSteps, ...containedStepKinds] as const;
 export type RepairStep = typeof repairSteps[number] | `${ContainedStepKind}:${string}`;
 
 /** Ledger event kinds for queueing and recording a completed repair. */
@@ -48,17 +52,22 @@ export function parseContainedRepairStep(value: string): { step: ContainedStepKi
 }
 
 export const isRepairKind = (value: string): value is RepairKind => (repairKinds as readonly string[]).includes(value);
+export const isRepairStep = (value: string): value is RepairStep =>
+  (hostRepairSteps as readonly string[]).includes(value) || parseContainedRepairStep(value) !== null;
 
 export function isRepairStepFor(kind: RepairKind, step: string): step is RepairStep {
-  if (kind === 'docker-builder-prune') return (dockerPruneSteps as readonly string[]).includes(step);
-  return parseContainedRepairStep(step) !== null;
+  if (kind === 'toolchain') return parseContainedRepairStep(step) !== null;
+  return (hostRepairSteps as readonly string[]).includes(step);
 }
+
+export const isLoopEnvVar = (value: string): value is LoopEnvVar => (loopEnvVars as readonly string[]).includes(value);
+export const isValidLoopEnvTool = (value: string): boolean => /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,120}$/.test(value);
 
 export const unknownRepairKindMessage = (kind: string) =>
   `Unknown repair kind "${kind}". Allowed kinds: ${repairKinds.join(', ')}`;
 
 export const unknownRepairStepMessage = (step: string, kind?: RepairKind) => {
-  if (kind === 'docker-builder-prune') return `Unknown repair step "${step}" for ${kind}. Supported steps: ${dockerPruneSteps.join(', ')}`;
+  if (kind === 'docker-builder-prune' || kind === 'loop-env') return `Unknown repair step "${step}" for ${kind}. Supported steps: ${hostRepairSteps.join(', ')}`;
   if (kind === 'toolchain') return `Unknown repair step "${step}" for ${kind}. Supported steps: ${containedStepKinds.join(', ')} (or STEP:KEY)`;
   return `Unknown repair step "${step}". Supported steps: ${repairSteps.join(', ')}`;
 };
@@ -69,17 +78,40 @@ export const missingToolchainDeclarationMessage =
 export const missingMiseMessage = (host: string) =>
   `Refused: mise is missing on ${host}; install mise on the host (sudo and system packages are never used)`;
 
+export const disallowedLoopEnvVarMessage = (envVar: string) =>
+  `Disallowed loop-env variable "${envVar}". Allowed variables: ${loopEnvVars.join(', ')}`;
+
+export const invalidLoopEnvToolMessage = (tool: string) =>
+  `Invalid tool name "${tool}" for loop-env`;
+
 export const repairCommand = (kind: 'docker-builder-prune'): RepairCommandSpec => commands[kind];
 
-/** Parse and validate `mainworks lead repair KIND STEP REASON`. */
-export function parseRepairArgs(args: readonly string[]): { kind: RepairKind; step: RepairStep; reason: string } {
-  const [kind, step, ...rest] = args;
+export type ParsedRepairArgs =
+  | { kind: 'docker-builder-prune' | 'toolchain'; step: RepairStep; reason: string }
+  | { kind: 'loop-env'; envVar: LoopEnvVar; tool: string; step: RepairStep; reason: string };
+
+/** Parse and validate `mainworks lead repair KIND ...`. */
+export function parseRepairArgs(args: readonly string[]): ParsedRepairArgs {
+  const [kind, ...rest] = args;
   if (!kind) throw new Error(`Use mainworks lead repair KIND STEP REASON (kinds: ${repairKinds.join(', ')}; steps: ${repairSteps.join(', ')})`);
   if (!isRepairKind(kind)) throw new Error(unknownRepairKindMessage(kind));
-  const supported = kind === 'toolchain' ? `${containedStepKinds.join(', ')} (or STEP:KEY)` : dockerPruneSteps.join(', ');
+  if (kind === 'loop-env') {
+    const [envVar, tool, step, ...reasonParts] = rest;
+    if (!envVar) throw new Error(`Use mainworks lead repair loop-env VAR TOOL STEP REASON (vars: ${loopEnvVars.join(', ')}; steps: ${hostRepairSteps.join(', ')})`);
+    if (!isLoopEnvVar(envVar)) throw new Error(disallowedLoopEnvVarMessage(envVar));
+    if (!tool) throw new Error(`Use mainworks lead repair loop-env ${envVar} TOOL STEP REASON (steps: ${hostRepairSteps.join(', ')})`);
+    if (!isValidLoopEnvTool(tool)) throw new Error(invalidLoopEnvToolMessage(tool));
+    if (!step) throw new Error(`Use mainworks lead repair loop-env ${envVar} ${tool} STEP REASON (steps: ${hostRepairSteps.join(', ')})`);
+    if (!isRepairStepFor(kind, step)) throw new Error(unknownRepairStepMessage(step, kind));
+    const reason = reasonParts.join(' ').trim();
+    if (!reason) throw new Error('lead repair needs a REASON; every agent decision is attributable');
+    return { kind, envVar, tool, step, reason };
+  }
+  const [step, ...reasonParts] = rest;
+  const supported = kind === 'toolchain' ? `${containedStepKinds.join(', ')} (or STEP:KEY)` : hostRepairSteps.join(', ');
   if (!step) throw new Error(`Use mainworks lead repair ${kind} STEP REASON (steps: ${supported})`);
   if (!isRepairStepFor(kind, step)) throw new Error(unknownRepairStepMessage(step, kind));
-  const reason = rest.join(' ').trim();
+  const reason = reasonParts.join(' ').trim();
   if (!reason) throw new Error('lead repair needs a REASON; every agent decision is attributable');
   return { kind, step, reason };
 }
@@ -226,6 +258,8 @@ export interface QueuedLeadRepair {
   requestedBy: string;
   requestedAt: string;
   faultFingerprint: string | null;
+  envVar?: LoopEnvVar | null;
+  tool?: string | null;
 }
 
 export interface LeadRepairCompletion {
@@ -247,4 +281,6 @@ export interface LeadRepairEventDetails extends LeadRepairCompletion {
   requestedBy: string;
   completedBy: string;
   completedAt: string;
+  envVar?: LoopEnvVar | null;
+  tool?: string | null;
 }

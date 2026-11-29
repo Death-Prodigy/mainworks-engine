@@ -1,7 +1,7 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { realpath, rm, writeFile } from 'node:fs/promises';
+import { realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
@@ -43,7 +43,6 @@ useTestStore('onboarding-submits-head-sha', { repository, principals: [operator]
   // The control plane is the merge writer: it observes submitted heads from this checkout's own object store.
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
 });
-after(async () => { if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true }); });
 
 /** The substituted host: real git, gh recorded — `repo view` answers, anything else is a failure. */
 let ghCalls: string[][] = [];

@@ -42,40 +42,38 @@ const addedDirectories = (args: string[], cwd: string) => args.flatMap((arg, ind
 
 test('unit:worker-sandbox-grants-git-admin-dir — every runtime that takes a sandbox argument grants the worktree and its resolved .git/worktrees/<name> admin directory', async () => {
   const fixture = await linkedWorktree();
-  try {
-    const paths = workerPaths(fixture.worktree);
-    assert.deepEqual(paths, { worktree: fixture.worktree, gitDir: fixture.gitDir, commonDir: fixture.commonDir }, 'the admin directory is read from Git, not guessed');
-    // Every runtime whose launch contract selects a sandbox has a grant; none is left to assume one.
-    const sandboxed = runtimeAdapters().filter(adapter => adapter.recipe?.args.includes('--sandbox')).map(adapter => adapter.kind);
-    assert.deepEqual(sandboxed, ['codex']);
-    for (const kind of runtimeAdapters().filter(adapter => adapter.recipe).map(adapter => adapter.kind)) {
-      const launch = accountLaunch({ kind, approvals: 'auto', agentArgs: [], environment: {} }, null);
-      const args = grantWorkerPaths(kind, launch.args, writablePaths(paths), fixture.worktree);
-      if (!sandboxed.includes(kind)) { assert.deepEqual(args, launch.args, `${kind} takes no sandbox argument, so nothing is added`); continue; }
-      assert.ok(runtimeSandboxes[kind], `${kind} has a sandbox grant`);
-      const granted = addedDirectories(args, fixture.worktree);
-      assert.ok(granted.includes(fixture.gitDir), `${kind} grants ${fixture.gitDir}: ${args.join(' ')}`);
-      assert.ok(granted.includes(join(fixture.commonDir, 'objects')), `${kind} grants the shared object store`);
-      // The session starts in the worktree, which the workspace-write sandbox makes writable as its root.
-      assert.equal(runtimeSandboxes[kind].mode(args), 'workspace-write');
-      assert.equal(new Set(granted).size, granted.length, 'each path is granted once');
-      // Already-granted paths are not repeated, and the relative form stays short for the bounded launch line.
-      assert.deepEqual(grantWorkerPaths(kind, args, writablePaths(paths), fixture.worktree), args);
-      assert.ok(args.includes('../../../.git/worktrees/GY-1-1'), 'the admin directory is written relative to the worktree');
-    }
-    // A profile that turns the sandbox off, or that is not Codex, is left exactly as configured.
-    assert.deepEqual(grantWorkerPaths('codex', ['--sandbox', 'danger-full-access'], writablePaths(paths), fixture.worktree), ['--sandbox', 'danger-full-access']);
-    // Real Codex, when this host has it: the old grant (shared directory only) is refused on the
-    // admin directory, and the built grant writes every path.
-    if (codexInstalled) {
-      const base = accountLaunch({ kind: 'codex', approvals: 'auto', agentArgs: [], environment: {} }, null, { writable: [fixture.commonDir] }).args;
-      const environment = { TMPDIR: fixture.root };
-      // Give this standalone native-sandbox fixture private app-server socket storage too.
-      const native: SandboxExec = (command, args, options) => execFileSync('bwrap', ['--unshare-pid', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--bind', fixture.root, fixture.root, '--bind', fixture.root, '/tmp', '--', command, ...args], { ...options, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-      assert.throws(() => verifyWorkerSandbox({ kind: 'codex', args: base, environment }, fixture.worktree, writablePaths(paths), native), (error: any) => error instanceof WorkerSandboxError && error.path === fixture.gitDir);
-      assert.deepEqual(verifyWorkerSandbox({ kind: 'codex', args: grantWorkerPaths('codex', base, writablePaths(paths), fixture.worktree), environment }, fixture.worktree, writablePaths(paths), native).verified, writablePaths(paths));
-    }
-  } finally { await rm(fixture.root, { recursive: true, force: true }); }
+  const paths = workerPaths(fixture.worktree);
+  assert.deepEqual(paths, { worktree: fixture.worktree, gitDir: fixture.gitDir, commonDir: fixture.commonDir }, 'the admin directory is read from Git, not guessed');
+  // Every runtime whose launch contract selects a sandbox has a grant; none is left to assume one.
+  const sandboxed = runtimeAdapters().filter(adapter => adapter.recipe?.args.includes('--sandbox')).map(adapter => adapter.kind);
+  assert.deepEqual(sandboxed, ['codex']);
+  for (const kind of runtimeAdapters().filter(adapter => adapter.recipe).map(adapter => adapter.kind)) {
+    const launch = accountLaunch({ kind, approvals: 'auto', agentArgs: [], environment: {} }, null);
+    const args = grantWorkerPaths(kind, launch.args, writablePaths(paths), fixture.worktree);
+    if (!sandboxed.includes(kind)) { assert.deepEqual(args, launch.args, `${kind} takes no sandbox argument, so nothing is added`); continue; }
+    assert.ok(runtimeSandboxes[kind], `${kind} has a sandbox grant`);
+    const granted = addedDirectories(args, fixture.worktree);
+    assert.ok(granted.includes(fixture.gitDir), `${kind} grants ${fixture.gitDir}: ${args.join(' ')}`);
+    assert.ok(granted.includes(join(fixture.commonDir, 'objects')), `${kind} grants the shared object store`);
+    // The session starts in the worktree, which the workspace-write sandbox makes writable as its root.
+    assert.equal(runtimeSandboxes[kind].mode(args), 'workspace-write');
+    assert.equal(new Set(granted).size, granted.length, 'each path is granted once');
+    // Already-granted paths are not repeated, and the relative form stays short for the bounded launch line.
+    assert.deepEqual(grantWorkerPaths(kind, args, writablePaths(paths), fixture.worktree), args);
+    assert.ok(args.includes('../../../.git/worktrees/GY-1-1'), 'the admin directory is written relative to the worktree');
+  }
+  // A profile that turns the sandbox off, or that is not Codex, is left exactly as configured.
+  assert.deepEqual(grantWorkerPaths('codex', ['--sandbox', 'danger-full-access'], writablePaths(paths), fixture.worktree), ['--sandbox', 'danger-full-access']);
+  // Real Codex, when this host has it: the old grant (shared directory only) is refused on the
+  // admin directory, and the built grant writes every path.
+  if (codexInstalled) {
+    const base = accountLaunch({ kind: 'codex', approvals: 'auto', agentArgs: [], environment: {} }, null, { writable: [fixture.commonDir] }).args;
+    const environment = { TMPDIR: fixture.root };
+    // Give this standalone native-sandbox fixture private app-server socket storage too.
+    const native: SandboxExec = (command, args, options) => execFileSync('bwrap', ['--unshare-pid', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--bind', fixture.root, fixture.root, '--bind', fixture.root, '/tmp', '--', command, ...args], { ...options, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    assert.throws(() => verifyWorkerSandbox({ kind: 'codex', args: base, environment }, fixture.worktree, writablePaths(paths), native), (error: any) => error instanceof WorkerSandboxError && error.path === fixture.gitDir);
+    assert.deepEqual(verifyWorkerSandbox({ kind: 'codex', args: grantWorkerPaths('codex', base, writablePaths(paths), fixture.worktree), environment }, fixture.worktree, writablePaths(paths), native).verified, writablePaths(paths));
+  }
 });
 
 /**
@@ -110,67 +108,63 @@ async function dispatchFixture() {
   const profile: WorkerProfile = { name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {} };
   const item = workFixture({ key: 'GY-7', criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }] });
   const { probe } = registryFixture((await loadMasterConfig(fixture.main)).hostId!, ['codex']);
-  return { ...fixture, profile, item, probe, cleanup: async () => { await rm(fixture.root, { recursive: true, force: true }); await rm(credentialDirectory, { recursive: true, force: true }); } };
+  return { ...fixture, profile, item, probe };
 }
 
 test('integration:unwritable-workspace-fails-launch — a sandbox that denies the git admin directory fails the launch naming that path, before any session starts, and releases the claim', async () => {
   const fixture = await dispatchFixture();
-  try {
-    const sandboxCalls: string[][] = [], released: number[] = [], worker = recordedRuns();
-    const prepare = async () => ({ epoch: 3, path: fixture.worktree, base: 'c'.repeat(40) });
-    const release = async (_root: string, _key: string, epoch: number) => { released.push(epoch); };
-    // The sandbox denies the admin directory even though the launch grants it.
-    const denying: SandboxExec = (command, args, options) => (sandboxCalls.push([command, ...args]), codexLikeSandbox([])(command, args.map(arg => arg.replace(`"${fixture.gitDir}"="write"`, `"${fixture.gitDir}"="read"`)), options));
-    await assert.rejects(dispatchWork(fixture.main, fixture.item, fixture.profile, { allWork: [fixture.item], prepare, release, headless: worker.exec, sandbox: denying, probe: fixture.probe }),
-      (error: any) => { assert.ok(error instanceof WorkerSandboxError, error.message); assert.equal(error.path, fixture.gitDir); assert.match(error.message, new RegExp(`codex sandbox cannot write ${fixture.gitDir.replaceAll('/', '\\/')} .*Read-only file system`)); return true; });
-    assert.equal(worker.runs.length, 0, 'no run: the worker is never reported started');
-    assert.deepEqual(released, [3], 'the claim is released like any failed launch');
-    // The probe ran in the sandbox the launch built: every grant of the launch is in its policy.
-    const policy = sandboxCalls[0][sandboxCalls[0].indexOf('-c') + 1];
-    for (const path of [fixture.gitDir, join(fixture.commonDir, 'objects')]) assert.ok(policy.includes(`"${path}"="write"`), `the probe's policy grants ${path}`);
-    assert.ok(policy.includes(`"${fixture.commonDir}"="write"`), 'the common Git directory is granted for the packed-refs lock (GY-2977)');
-    assert.equal(sandboxCalls[0][sandboxCalls[0].indexOf('-C') + 1], fixture.worktree, 'the probe runs in the worktree the session starts in');
+  const sandboxCalls: string[][] = [], released: number[] = [], worker = recordedRuns();
+  const prepare = async () => ({ epoch: 3, path: fixture.worktree, base: 'c'.repeat(40) });
+  const release = async (_root: string, _key: string, epoch: number) => { released.push(epoch); };
+  // The sandbox denies the admin directory even though the launch grants it.
+  const denying: SandboxExec = (command, args, options) => (sandboxCalls.push([command, ...args]), codexLikeSandbox([])(command, args.map(arg => arg.replace(`"${fixture.gitDir}"="write"`, `"${fixture.gitDir}"="read"`)), options));
+  await assert.rejects(dispatchWork(fixture.main, fixture.item, fixture.profile, { allWork: [fixture.item], prepare, release, headless: worker.exec, sandbox: denying, probe: fixture.probe }),
+    (error: any) => { assert.ok(error instanceof WorkerSandboxError, error.message); assert.equal(error.path, fixture.gitDir); assert.match(error.message, new RegExp(`codex sandbox cannot write ${fixture.gitDir.replaceAll('/', '\\/')} .*Read-only file system`)); return true; });
+  assert.equal(worker.runs.length, 0, 'no run: the worker is never reported started');
+  assert.deepEqual(released, [3], 'the claim is released like any failed launch');
+  // The probe ran in the sandbox the launch built: every grant of the launch is in its policy.
+  const policy = sandboxCalls[0][sandboxCalls[0].indexOf('-c') + 1];
+  for (const path of [fixture.gitDir, join(fixture.commonDir, 'objects')]) assert.ok(policy.includes(`"${path}"="write"`), `the probe's policy grants ${path}`);
+  assert.ok(policy.includes(`"${fixture.commonDir}"="write"`), 'the common Git directory is granted for the packed-refs lock (GY-2977)');
+  assert.equal(sandboxCalls[0][sandboxCalls[0].indexOf('-C') + 1], fixture.worktree, 'the probe runs in the worktree the session starts in');
 
-    // The same launch in a sandbox that honours the grant starts, and its run carries the grant.
-    sandboxCalls.length = 0;
-    const started = await dispatchWork(fixture.main, fixture.item, fixture.profile, { allWork: [fixture.item], prepare, release, headless: worker.exec, sandbox: codexLikeSandbox(sandboxCalls), probe: fixture.probe });
-    // GY-3290: the host heavy-job lock directory is the one path the budget adds to the session's writable roots.
-    assert.deepEqual(started.sandbox?.verified, [...writablePaths(workerPaths(fixture.worktree)), ...sessionSlotsGrant()]);
-    const [run] = worker.runs;
-    assert.equal(run!.runtime, 'codex');
-    assert.ok(addedDirectories(run!.args.slice(6), fixture.worktree).includes(fixture.gitDir), `the session is started with the admin directory granted: ${run!.args.join(' ')}`);
+  // The same launch in a sandbox that honours the grant starts, and its run carries the grant.
+  sandboxCalls.length = 0;
+  const started = await dispatchWork(fixture.main, fixture.item, fixture.profile, { allWork: [fixture.item], prepare, release, headless: worker.exec, sandbox: codexLikeSandbox(sandboxCalls), probe: fixture.probe });
+  // GY-3290: the host heavy-job lock directory is the one path the budget adds to the session's writable roots.
+  assert.deepEqual(started.sandbox?.verified, [...writablePaths(workerPaths(fixture.worktree)), ...sessionSlotsGrant()]);
+  const [run] = worker.runs;
+  assert.equal(run!.runtime, 'codex');
+  assert.ok(addedDirectories(run!.args.slice(6), fixture.worktree).includes(fixture.gitDir), `the session is started with the admin directory granted: ${run!.args.join(' ')}`);
 
-    // Without the grant (the launcher before GY-134), the same Codex rule refuses the admin directory.
-    assert.throws(() => verifyWorkerSandbox({ kind: 'codex', args: ['--sandbox', 'workspace-write', '--add-dir', fixture.commonDir] }, fixture.worktree, writablePaths(workerPaths(fixture.worktree)), codexLikeSandbox([])),
-      (error: any) => error.path === fixture.gitDir);
-    // A runtime with no sandbox argument is probed from the launcher itself, and a read-only path still fails the launch.
-    if (process.getuid?.() !== 0) {
-      await chmod(fixture.gitDir, 0o555);
-      try { assert.throws(() => verifyWorkerSandbox({ kind: 'claude', args: [] }, fixture.worktree, writablePaths(workerPaths(fixture.worktree))), (error: any) => error instanceof WorkerSandboxError && error.path === fixture.gitDir); }
-      finally { await chmod(fixture.gitDir, 0o755); }
-    }
-  } finally { await fixture.cleanup(); }
+  // Without the grant (the launcher before GY-134), the same Codex rule refuses the admin directory.
+  assert.throws(() => verifyWorkerSandbox({ kind: 'codex', args: ['--sandbox', 'workspace-write', '--add-dir', fixture.commonDir] }, fixture.worktree, writablePaths(workerPaths(fixture.worktree)), codexLikeSandbox([])),
+    (error: any) => error.path === fixture.gitDir);
+  // A runtime with no sandbox argument is probed from the launcher itself, and a read-only path still fails the launch.
+  if (process.getuid?.() !== 0) {
+    await chmod(fixture.gitDir, 0o555);
+    try { assert.throws(() => verifyWorkerSandbox({ kind: 'claude', args: [] }, fixture.worktree, writablePaths(workerPaths(fixture.worktree))), (error: any) => error instanceof WorkerSandboxError && error.path === fixture.gitDir); }
+    finally { await chmod(fixture.gitDir, 0o755); }
+  }
 });
 
 test('unit:codex-grant-includes-common-git-dir — a linked worktree\'s codex launch grants the common Git directory (GY-2977: packed-refs lock) and the shared paths the confinement re-exposes beside it', async () => {
   const fixture = await linkedWorktree('GY-2977-2');
-  try {
-    // GY-2977: GY-1321 kept the common directory off the grant list because the confinement then
-    // bound it read-only and Codex's bwrap refused to create <common>/.git; GY-2967 re-exposes it
-    // writable, so the runtime sandbox must grant it for packed-refs.lock.
-    const launch = accountLaunch({ kind: 'codex', approvals: 'auto', agentArgs: [], environment: {} }, null);
-    const args = grantWorkerPaths('codex', launch.args, writablePaths(workerPaths(fixture.worktree)), fixture.worktree);
-    const granted = addedDirectories(args, fixture.worktree);
-    assert.ok(granted.includes(fixture.commonDir), `--add-dir names ${fixture.commonDir}: ${args.join(' ')}`);
-    assert.ok(args.includes('../../../.git'), 'its relative form keeps the launch line short');
-    const shared = [fixture.commonDir, ...['objects', 'refs/remotes', 'logs/refs/remotes', 'refs/heads/graphyard', 'logs/refs/heads/graphyard'].map(path => join(fixture.commonDir, path))];
-    assert.deepEqual(granted, [fixture.gitDir, ...shared], 'the admin directory (FETCH_HEAD, index, HEAD), the common directory, and the shared paths, each once');
-    // A shared path that does not exist is not granted: the confinement re-exposes only existing ones.
-    await rm(join(fixture.commonDir, 'logs/refs/remotes'), { recursive: true, force: true });
-    assert.ok(!writablePaths(workerPaths(fixture.worktree)).includes(join(fixture.commonDir, 'logs/refs/remotes')));
-    // A checkout that is not a linked worktree writes through its own Git directory, which stays granted.
-    assert.deepEqual(writablePaths({ worktree: fixture.main, gitDir: fixture.commonDir, commonDir: fixture.commonDir }), [fixture.main, fixture.commonDir]);
-  } finally { await rm(fixture.root, { recursive: true, force: true }); }
+  // GY-2977: GY-1321 kept the common directory off the grant list because the confinement then
+  // bound it read-only and Codex's bwrap refused to create <common>/.git; GY-2967 re-exposes it
+  // writable, so the runtime sandbox must grant it for packed-refs.lock.
+  const launch = accountLaunch({ kind: 'codex', approvals: 'auto', agentArgs: [], environment: {} }, null);
+  const args = grantWorkerPaths('codex', launch.args, writablePaths(workerPaths(fixture.worktree)), fixture.worktree);
+  const granted = addedDirectories(args, fixture.worktree);
+  assert.ok(granted.includes(fixture.commonDir), `--add-dir names ${fixture.commonDir}: ${args.join(' ')}`);
+  assert.ok(args.includes('../../../.git'), 'its relative form keeps the launch line short');
+  const shared = [fixture.commonDir, ...['objects', 'refs/remotes', 'logs/refs/remotes', 'refs/heads/graphyard', 'logs/refs/heads/graphyard'].map(path => join(fixture.commonDir, path))];
+  assert.deepEqual(granted, [fixture.gitDir, ...shared], 'the admin directory (FETCH_HEAD, index, HEAD), the common directory, and the shared paths, each once');
+  // A shared path that does not exist is not granted: the confinement re-exposes only existing ones.
+  await rm(join(fixture.commonDir, 'logs/refs/remotes'), { recursive: true, force: true });
+  assert.ok(!writablePaths(workerPaths(fixture.worktree)).includes(join(fixture.commonDir, 'logs/refs/remotes')));
+  // A checkout that is not a linked worktree writes through its own Git directory, which stays granted.
+  assert.deepEqual(writablePaths({ worktree: fixture.main, gitDir: fixture.commonDir, commonDir: fixture.commonDir }), [fixture.main, fixture.commonDir]);
 });
 
 test('integration:sandbox-probe-inside-confinement-fails-launch — the sandbox probe runs under the launch\'s coordinator-confinement words, and a sandbox that cannot start there fails the launch naming the path and the runtime', async () => {
@@ -220,7 +214,7 @@ test('integration:sandbox-probe-inside-confinement-fails-launch — the sandbox 
     // A runtime with no sandbox of its own is probed inside the confinement too, not from the launcher.
     const shell: SandboxExec = (cmd, words) => { assert.equal(cmd, bwrap); assert.equal(words[4], '/bin/sh'); throw Object.assign(new Error('failed'), { stdout: `unwritable\t${fixture.gitDir}\tsh: Read-only file system\n`, stderr: '' }); };
     assert.throws(() => verifyWorkerSandbox({ kind: 'claude', args: [], confinement: wrapper }, fixture.worktree, writablePaths(workerPaths(fixture.worktree)), shell), (error: any) => error instanceof WorkerSandboxError && error.path === fixture.gitDir);
-  } finally { restorePath(); await fixture.cleanup(); }
+  } finally { restorePath(); }
 });
 
 async function fakeServer(item: () => any, blocked: any[]) {
@@ -274,5 +268,5 @@ test('integration:environment-failure-attributed — a sync that fails on a read
     assert.deepEqual(environmentFailure(Object.assign(new Error('EROFS: read-only file system, open'), { code: 'EROFS', path: '.git/index.lock' }), '/w'), { path: '/w/.git/index.lock', detail: 'EROFS: read-only file system, open' });
     assert.equal(environmentFailure(new Error("fatal: Unable to create '/r/.git/worktrees/x/index.lock': Read-only file system."))?.path, '/r/.git/worktrees/x/index.lock');
     assert.match(environmentBlocker('sync GY-9', undefined, { path: '/p', detail: 'd' }), /the worker sandbox cannot write \/p/);
-  } finally { await server.close(); await rm(fixture.root, { recursive: true, force: true }); }
+  } finally { await server.close(); }
 });

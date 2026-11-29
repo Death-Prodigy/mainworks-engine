@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withDatabase } from './helpers/postgres.js';
@@ -92,9 +92,6 @@ srv.listen(port, '127.0.0.1', () => {
 after(async () => {
   await close?.();
   if (store) await store.close();
-  for (const dir of [root, credentials, browserBin, helperDir]) {
-    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
-  }
 });
 
 async function productItem(key: string): Promise<Work> {

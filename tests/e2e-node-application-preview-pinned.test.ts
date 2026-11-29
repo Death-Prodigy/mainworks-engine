@@ -1,7 +1,7 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runTrialE2eCases } from '../src/merge-writer/e2e-trial.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -14,11 +14,9 @@ import { freePort } from './helpers/http-server.js';
 // running 15 s after it is first asked has 200 cases after it: a shared budget leaves it ~9 s, and
 // the trial's own budget lets it wait as it would alone.
 
-const made: string[] = [];
-after(async () => { for (const directory of made) await rm(directory, { recursive: true, force: true }); });
 
 test('unit:e2e-node-application-preview-pinned — a case with a whole catalog after it in one trial waits as its steps declare, not a share of a release run\'s wait budget', { timeout: 120_000 }, async () => {
-  const worktree = await temporaryDirectory('catalog-waits'); made.push(worktree);
+  const worktree = await temporaryDirectory('catalog-waits');
   const port = await freePort();
   await mkdir(join(worktree, 'e2e/cases'), { recursive: true });
   await writeFile(join(worktree, 'serve.mjs'), `import { createServer } from 'node:http';

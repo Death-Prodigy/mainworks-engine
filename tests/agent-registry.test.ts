@@ -4,7 +4,7 @@ import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
@@ -62,7 +62,7 @@ before(async () => {
   engine = new Engine(store, 120, 'owner/project');
   ({ url, close } = await listen(server(engine, principals.map(p => ({ ...p, token: tokens.get(p.id)! })))));
 });
-after(async () => { if (inheritedCodexHome !== undefined) process.env.CODEX_HOME = inheritedCodexHome; await close?.(); if (store) await store.close(); if (scratch) await rm(scratch, { recursive: true, force: true }); });
+after(async () => { if (inheritedCodexHome !== undefined) process.env.CODEX_HOME = inheritedCodexHome; await close?.(); if (store) await store.close(); });
 
 const call = (path: string, actor: Principal, data?: unknown, key?: string) => api(url, tokens.get(actor.id)!, path, { body: data, key });
 const ok = (path: string, actor: Principal, data?: unknown) => apiOk(url, tokens.get(actor.id)!, path, { body: data });

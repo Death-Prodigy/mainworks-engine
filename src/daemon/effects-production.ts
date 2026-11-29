@@ -70,6 +70,7 @@ import { durableTemporaryRoot, trialCheckoutRoots } from '../merge-writer/trial.
 import { catalogHosts, warmCommitOnHosts } from '../merge-writer/remote-shards.js';
 import { installDirectory, readInstallRecord } from '../install/secrets.js';
 import { installIdFor } from '../install/types.js';
+import { awaitSupervisorRestart, detectLoopSupervisorUnit, loopUnitDirectory, loopUnitOf, restartEndedBySupervisorStop } from '../install/loop-unit.js';
 import { deployProject } from '../deploy-commands.js';
 
 /** Effects bound to the real coordinator process; `config` may be a live source the loop reloads. */
@@ -360,12 +361,19 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
     notify: async state => { await run('systemd-notify', state === 'ready' ? ['--ready'] : ['WATCHDOG=1']); },
     // GY-3233: control-plane faults go to the upstream install while the live configuration names one.
     get fileUpstream() { const upstream = current().upstream; return upstream ? upstreamFiler(upstream, fetcher) : undefined; },
-    // GY-4152 / GY-4153: queued Lead host repairs run outside the Lead's sandbox on the host.
+    // GY-4152, GY-4153, GY-4154: queued Lead host repairs run outside the Lead's sandbox.
     ...(deps.pendingRepairs ? {
       leadRepairs: {
         pending: deps.pendingRepairs,
         complete: (id, payload) => mutate(`lead/repairs/${encodeURIComponent(id)}/complete`, payload, `lead-repair-complete:${id}`),
         runCommand: (bin, args) => Promise.resolve(run(bin, [...args], { timeoutMs: 300_000 })).then(String),
+        loopUnitDirectory: () => loopUnitDirectory(),
+        ownLoopUnit: () => detectLoopSupervisorUnit() ?? loopUnitOf(root, loopUnitDirectory()),
+        restartLoopUnit: async unit => {
+          try { await awaitSupervisorRestart(() => run('systemctl', ['--user', '--no-block', 'restart', unit])); }
+          catch (error) { if (!restartEndedBySupervisorStop(error)) throw error; }
+          return 'restarting';
+        },
         rerunTrialImage: () => ensureTrialImage(),
         rerunDeployRestart: async commit => {
           const config = current();
