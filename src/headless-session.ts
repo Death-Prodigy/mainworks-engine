@@ -194,6 +194,8 @@ export interface HeadlessSession<T> {
   onRun?: (run: { id: string; kind: string; reason?: string }) => Promise<void>;
   /** GY-4131: the added host the run goes to, as a builder's does (`mainworks host session`), and this machine's CLI that runs it; `prefix` runs on the host only, and `onLocalFallback` prepares local dependencies/serving when the run stays on or falls back to this machine. */
   remote?: { host: string; cli: string; prefix?: string[]; onLocalFallback?: () => Promise<string | void> };
+  /** Startup observation window before declaring a headless child running; defaults to headlessStartupMs. */
+  startupMs?: number;
 }
 /** What the account a headless run is on decides of its launch. */
 export type HeadlessAccountLaunch = Pick<HeadlessSession<unknown>, 'kind' | 'account' | 'args' | 'environment' | 'contract' | 'credentialMask' | 'role'> & {
@@ -311,7 +313,7 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
       let startup: NodeJS.Timeout | undefined;
       try {
         const running = input.exec(argv[0]!, argv.slice(1), { cwd: input.directory, env, timeoutMs: headlessRunMs, signal: controller.signal, run: runDirectory, detached: detached.signal, ...(stdin !== undefined ? { stdin } : {}) });
-        startup = setTimeout(ready, headlessStartupMs);
+        startup = setTimeout(ready, input.startupMs ?? headlessStartupMs);
         output = await running.finally(() => clearTimeout(startup));
         noteUsage();
         // A runtime asked for its JSON report wraps the answer in it.

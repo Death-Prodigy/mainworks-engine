@@ -90,16 +90,28 @@ test('unit:master-session-resumes — an adopted pre-upgrade Claude record impor
 
 test('integration:master-large-transcript-wake — actual >2 GiB transcripts recover native events and retain every byte', async () => {
   const { largeTranscript } = await import('./helpers/large-transcript.js');
-  const { createReadStream } = await import('node:fs');
-  const { createHash } = await import('node:crypto');
-  const { rm, stat } = await import('node:fs/promises');
-  const digest = async (path: string) => {
-    const hash = createHash('sha256');
-    for await (const chunk of createReadStream(path, { highWaterMark: 1 << 20 })) hash.update(chunk);
-    return hash.digest('hex');
+  const { open, rm, stat } = await import('node:fs/promises');
+  const { dirname } = await import('node:path');
+  const bytesEqual = async (left: string, right: string) => {
+    const [a, b] = await Promise.all([open(left, 'r'), open(right, 'r')]);
+    const size = 256 << 10;
+    const ba = Buffer.allocUnsafe(size), bb = Buffer.allocUnsafe(size);
+    try {
+      for (;;) {
+        const [ra, rb] = await Promise.all([a.read(ba, 0, size), b.read(bb, 0, size)]);
+        if (ra.bytesRead !== rb.bytesRead) return false;
+        if (ra.bytesRead === 0) return true;
+        if (!ba.subarray(0, ra.bytesRead).equals(bb.subarray(0, rb.bytesRead))) return false;
+      }
+    } finally { await Promise.all([a.close(), b.close()]); }
   };
   for (const runtime of ['claude', 'codex']) {
-    const root = await temporaryDirectory('large-native-record'), home = await temporaryDirectory('large-native-home');
+    const root = await temporaryDirectory('large-native-record');
+    const recordsParent = dirname(masterRecords(root));
+    await mkdir(recordsParent, { recursive: true });
+    // Keep the native home on the same volume as master-records (as ~/.claude and ~/.local/share are)
+    // so COPYFILE_FICLONE can reflink instead of materializing 2 GiB across mounts six times (GY-4219).
+    const home = await temporaryDirectory('large-native-home', recordsParent);
     const folder = runtime === 'claude' ? join(home, 'projects', root.replace(/[^A-Za-z0-9]/g, '-')) : join(home, 'sessions');
     await mkdir(folder, { recursive: true });
     const transcript = join(folder, 'native.jsonl');
@@ -119,7 +131,7 @@ test('integration:master-large-transcript-wake — actual >2 GiB transcripts rec
     const record = await stat(adopted.current.record);
     assert.ok(record.size > 2 ** 31);
     assert.equal(record.mode & 0o777, 0o400);
-    assert.equal(await digest(adopted.current.record), await digest(transcript));
+    assert.equal(await bytesEqual(adopted.current.record, transcript), true);
     // Resolve an inherited original input from the large read-only record too.
     const successor = { ...adopted.current, transcript: join(root, 'successor.jsonl'), record: join(root, 'successor-record.jsonl'),
       inherited: { record: adopted.current.record, runtime, event: 'pending', delivery: '' } };
@@ -128,7 +140,7 @@ test('integration:master-large-transcript-wake — actual >2 GiB transcripts rec
     await appendFile(transcript, '\n' + JSON.stringify(runtime === 'claude' ? { ...final, uuid: 'pending-final', parentUuid: 'pending' } : final) + '\n');
     assert.equal(await captureConversation(adopted.current), null, 'native finals beyond the size boundary answer the pending input');
     // A record copy on a tmpfs holds every padding byte in memory: release this runtime's before the next (GY-3637).
-    await Promise.all([root, home].map(path => rm(path, { recursive: true, force: true })));
+    await Promise.all([root, home, adopted.current.record].map(path => rm(path, { recursive: true, force: true })));
   }
 });
 
