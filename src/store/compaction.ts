@@ -34,6 +34,10 @@ export function configuredLedgerRetentionMs(env: NodeJS.ProcessEnv = process.env
 }
 /** Ledger rows one batch reads (and so deletes at most); each batch is its own short transaction. */
 export const ledgerCompactionBatch = 2_000;
+/** Hard per-statement ceiling inside every compaction batch transaction (under the 5 s bound). */
+const compactionStatementTimeoutMs = 4_500;
+/** Distinct work items processed per delta-base lookup in `moveBasesForward`, keeping every query small. */
+const moveBasesChunkWorkIds = 25;
 /** Time budget for one compaction pass; the next pass continues if expired rows remain. */
 const ledgerCompactionBudgetMs = 60_000;
 /** Batches `expireEvents` takes at most per call when no override is given. */
@@ -164,68 +168,90 @@ export function compactionLine(run: CompactionRun | null, now = Date.now()) {
 }
 
 type DependentDelta = { work_id: string; base_seq: string; seq: string; payload: Record<string, unknown>; doc: Work | null };
+type CompactionProgress = { kind: string; afterAt: string | null; keptAtSame: string[]; retentionMs: number };
+
+const saveProgressSql = `INSERT INTO ledger_compaction_cursor(id, seq, progress) VALUES(true, $1, $2)
+  ON CONFLICT (id) DO UPDATE SET seq = EXCLUDED.seq, progress = EXCLUDED.progress`;
 
 /**
  * Move any surviving deltas referencing `wholeRows` forward before those whole saves are deleted:
- * one batched lookup scans each locked item's events at most once (skipping whole rows via
- * `stage IS NULL`), then for each base with dependents promotes the earliest surviving delta to a
- * whole save and re-bases any later deltas onto it.
+ * processes items in small chunks and uses Index-Only Scans on `events_work` EXCEPT
+ * `events_work_whole` so old pre-GY-3765 whole rows (whose `stage` column is NULL and payloads are
+ * ~35 KB TOASTed) are never fetched or detoasted. For each base with dependents, promotes the
+ * earliest surviving delta to a whole save and re-bases any later deltas onto it.
  * Caller must hold row locks on `work_items` for every `work_id` in `wholeRows`.
  */
 async function moveBasesForward(db: pg.PoolClient, wholeRows: { seq: string; work_id: string }[]): Promise<string[]> {
   if (!wholeRows.length) return [];
-  const workIds = wholeRows.map(w => w.work_id);
-  const wholeSeqs = wholeRows.map(w => w.seq);
-  const dependents = (await db.query(
-    `SELECT e.work_id, e.payload->'delta'->>'base' AS base_seq, e.seq, e.payload, graphyard_event_work(e.work_id, e.payload) AS doc
-     FROM events e
-     JOIN (
-       SELECT work_id, min(seq) AS min_seq
-       FROM unnest($1::uuid[], $2::bigint[]) AS w(work_id, seq)
-       GROUP BY work_id
-     ) lo ON lo.work_id = e.work_id AND e.seq > lo.min_seq
-     WHERE e.stage IS NULL
-       AND e.payload ? 'delta'
-       AND e.payload->'delta'->>'base' = ANY($3::text[])
-     ORDER BY e.work_id, e.seq`,
-    [workIds, wholeSeqs, wholeSeqs],
-  )).rows as DependentDelta[];
-
-  const byBase = new Map<string, DependentDelta[]>();
-  for (const dep of dependents) {
-    const list = byBase.get(dep.base_seq);
-    if (list) list.push(dep);
-    else byBase.set(dep.base_seq, [dep]);
+  const byWork = new Map<string, { seq: string; work_id: string }[]>();
+  for (const row of wholeRows) {
+    const list = byWork.get(row.work_id);
+    if (list) list.push(row);
+    else byWork.set(row.work_id, [row]);
   }
-
+  const workGroups = [...byWork.values()];
   const promoteSeqs: string[] = [];
   const promoteDocs: string[] = [];
   const rebaseSeqs: string[] = [];
   const rebasePayloads: string[] = [];
   const deletable: string[] = [];
-  for (const w of wholeRows) {
-    const deps = byBase.get(w.seq);
-    if (!deps?.length) { deletable.push(w.seq); continue; }
-    const first = deps[0];
-    if (!first.doc || deps.some(d => !d.doc)) continue;
-    promoteSeqs.push(first.seq);
-    promoteDocs.push(JSON.stringify(first.doc));
-    for (const dep of deps.slice(1)) {
-      const { delta: _old, ...rest } = dep.payload;
-      rebaseSeqs.push(dep.seq);
-      rebasePayloads.push(JSON.stringify({
-        ...rest,
-        delta: {
-          base: Number(first.seq),
-          revision: dep.doc!.revision,
-          updatedAt: dep.doc!.updatedAt,
-          lease: dep.doc!.lease ?? null,
-          submission: dep.doc!.submission ?? null,
-          ops: workDiff(first.doc, dep.doc!),
-        },
-      }));
+
+  for (let i = 0; i < workGroups.length; i += moveBasesChunkWorkIds) {
+    const chunk = workGroups.slice(i, i + moveBasesChunkWorkIds).flat();
+    const workIds = chunk.map(w => w.work_id);
+    const wholeSeqs = chunk.map(w => w.seq);
+    const dependents = (await db.query(
+      `WITH items AS MATERIALIZED (
+         SELECT work_id, min(seq) AS min_seq
+         FROM unnest($1::uuid[], $2::bigint[]) AS w(work_id, seq)
+         GROUP BY work_id
+       ),
+       non_whole AS MATERIALIZED (
+         SELECT e.seq FROM items lo JOIN events e ON e.work_id = lo.work_id AND e.seq > lo.min_seq
+         EXCEPT
+         SELECT w.seq FROM items lo JOIN events w ON w.work_id = lo.work_id AND w.seq > lo.min_seq AND w.payload ? 'work'
+       )
+       SELECT e.work_id, e.payload->'delta'->>'base' AS base_seq, e.seq, e.payload, graphyard_event_work(e.work_id, e.payload) AS doc
+       FROM non_whole nw
+       JOIN events e ON e.seq = nw.seq
+       WHERE e.stage IS NULL
+         AND e.payload ? 'delta'
+         AND e.payload->'delta'->>'base' = ANY($3::text[])
+       ORDER BY e.work_id, e.seq`,
+      [workIds, wholeSeqs, wholeSeqs],
+    )).rows as DependentDelta[];
+
+    const byBase = new Map<string, DependentDelta[]>();
+    for (const dep of dependents) {
+      const list = byBase.get(dep.base_seq);
+      if (list) list.push(dep);
+      else byBase.set(dep.base_seq, [dep]);
     }
-    deletable.push(w.seq);
+
+    for (const w of chunk) {
+      const deps = byBase.get(w.seq);
+      if (!deps?.length) { deletable.push(w.seq); continue; }
+      const first = deps[0];
+      if (!first.doc || deps.some(d => !d.doc)) continue;
+      promoteSeqs.push(first.seq);
+      promoteDocs.push(JSON.stringify(first.doc));
+      for (const dep of deps.slice(1)) {
+        const { delta: _old, ...rest } = dep.payload;
+        rebaseSeqs.push(dep.seq);
+        rebasePayloads.push(JSON.stringify({
+          ...rest,
+          delta: {
+            base: Number(first.seq),
+            revision: dep.doc!.revision,
+            updatedAt: dep.doc!.updatedAt,
+            lease: dep.doc!.lease ?? null,
+            submission: dep.doc!.submission ?? null,
+            ops: workDiff(first.doc, dep.doc!),
+          },
+        }));
+      }
+      deletable.push(w.seq);
+    }
   }
   if (promoteSeqs.length) {
     await db.query(
@@ -250,10 +276,10 @@ async function moveBasesForward(db: pg.PoolClient, wholeRows: { seq: string; wor
 }
 
 /**
- * Compact expired rows of every compactable kind by kind and age (`events_kind_created`),
- * regardless of where any saved cursor stands. Runs in short independent transactions of at most
- * `batch` rows with a pause between batches until no expired row remains or `budgetMs` (or an
- * explicit `batches` limit) is spent; the next pass continues from whatever remains.
+ * Compact expired rows of every compactable kind by kind and age (`events_kind_created`).
+ * Runs in short independent transactions of at most `batch` rows with a hard statement timeout
+ * under 5 s, persists progress in `ledger_compaction_cursor.progress` so a restarted server
+ * resumes where it stopped, and records `lastRun` after every committed batch round.
  */
 export async function compactLedger(
   pool: pg.Pool,
@@ -272,136 +298,189 @@ export async function compactLedger(
   let total = 0, ran = 0, inspected = 0, slowestBatchMs = 0, cutoff = new Date(startedAt - retentionMs), boundedCutoff = new Date(startedAt - boundedMs);
   let measured = false, lastSeq = '0', stoppedEarly = false;
 
+  const recordRun = () => {
+    const byKind = Object.fromEntries(Object.entries(removed).map(([kind, rows]) => [kind, { rows, bytes: bytes[kind] }]));
+    lastRun = { at: new Date().toISOString(), rows: total, bytes: Object.values(bytes).reduce((sum, n) => sum + n, 0), removed: byKind };
+  };
+
   const targets: { kind: string; window: 'bounded' | 'retention'; bookkeeping: boolean }[] = [
     ...boundedKinds.map(kind => ({ kind, window: 'bounded' as const, bookkeeping: false })),
     ...routineOnlyKinds.map(kind => ({ kind, window: 'retention' as const, bookkeeping: false })),
     ...bookkeepingKinds.map(kind => ({ kind, window: 'retention' as const, bookkeeping: true })),
   ];
 
-  outer: for (const target of targets) {
-    let afterAt: string | null = null;
-    let keptAtSame: string[] = [];
+  let targetIndex = 0;
+  let afterAt: string | null = null;
+  let keptAtSame: string[] = [];
+  let loadedProgress = false;
 
-    for (;;) {
-      if (ran >= maxBatches || (inspected > 0 && Date.now() - startedAt >= budgetMs)) {
-        stoppedEarly = true;
-        break outer;
+  while (targetIndex < targets.length) {
+    if (ran >= maxBatches || (inspected > 0 && Date.now() - startedAt >= budgetMs)) {
+      stoppedEarly = true;
+      break;
+    }
+    const batchStartedAt = performance.now();
+    const db = await pool.connect();
+    let candidateCount = 0;
+    const byKind: Record<string, number> = {};
+    const batchBytes: Record<string, number> = {};
+    let nextIndex = targetIndex;
+    let nextAfterAt: string | null = afterAt;
+    let nextKeptAtSame: string[] = keptAtSame;
+    let batchLastSeq = lastSeq;
+    try {
+      await db.query('BEGIN');
+      if (!(await db.query('SELECT pg_try_advisory_xact_lock($1) AS ok', [advisoryLocks.ledgerCompaction])).rows[0].ok) {
+        await db.query('ROLLBACK');
+        return { removed, total, batches: ran, cutoff: new Date(cutoff).toISOString(), cursor: Number(lastSeq), skipped: 'busy' };
       }
-      const batchStartedAt = performance.now();
-      const db = await pool.connect();
-      let candidateCount = 0;
-      const byKind: Record<string, number> = {};
-      const batchBytes: Record<string, number> = {};
-      try {
-        await db.query('BEGIN');
-        if (!(await db.query('SELECT pg_try_advisory_xact_lock($1) AS ok', [advisoryLocks.ledgerCompaction])).rows[0].ok) {
-          await db.query('ROLLBACK');
-          return { removed, total, batches: ran, cutoff: new Date(cutoff).toISOString(), cursor: Number(lastSeq), skipped: 'busy' };
+      await db.query(`SET LOCAL statement_timeout = '${compactionStatementTimeoutMs}ms'`);
+      if (!loadedProgress) {
+        loadedProgress = true;
+        const saved = (await db.query('SELECT progress FROM ledger_compaction_cursor WHERE id = true')).rows[0]?.progress as CompactionProgress | null | undefined;
+        if (saved && saved.retentionMs === retentionMs && typeof saved.kind === 'string') {
+          const idx = targets.findIndex(t => t.kind === saved.kind);
+          if (idx >= 0) {
+            targetIndex = idx;
+            nextIndex = idx;
+            afterAt = typeof saved.afterAt === 'string' ? saved.afterAt : null;
+            nextAfterAt = afterAt;
+            keptAtSame = Array.isArray(saved.keptAtSame) ? saved.keptAtSame.map(String) : [];
+            nextKeptAtSame = keptAtSame;
+          }
         }
-        if (!measured) {
-          measured = true;
-          ({ cutoff, boundedCutoff } = (await db.query(
-            `SELECT clock_timestamp() - ($1::text||' milliseconds')::interval AS cutoff, clock_timestamp() - ($2::text||' milliseconds')::interval AS "boundedCutoff"`,
-            [String(retentionMs), String(boundedMs)],
-          )).rows[0]);
-        }
-        const kindCutoff = target.window === 'bounded' ? boundedCutoff : cutoff;
-        const candidates = (afterAt === null
-          ? await db.query(batchLookupSql, [target.kind, kindCutoff, batch])
-          : await db.query(batchLookupNextSql, [target.kind, kindCutoff, afterAt, keptAtSame, batch])
-        ).rows as { seq: string; work_id: string | null; created_at_text: string }[];
-        candidateCount = candidates.length;
-        if (!candidateCount) {
-          await db.query('COMMIT');
-          break;
-        }
+      }
+      if (!measured) {
+        measured = true;
+        ({ cutoff, boundedCutoff } = (await db.query(
+          `SELECT clock_timestamp() - ($1::text||' milliseconds')::interval AS cutoff, clock_timestamp() - ($2::text||' milliseconds')::interval AS "boundedCutoff"`,
+          [String(retentionMs), String(boundedMs)],
+        )).rows[0]);
+      }
+      const target = targets[targetIndex];
+      const kindCutoff = target.window === 'bounded' ? boundedCutoff : cutoff;
+      const candidates = (afterAt === null
+        ? await db.query(batchLookupSql, [target.kind, kindCutoff, batch])
+        : await db.query(batchLookupNextSql, [target.kind, kindCutoff, afterAt, keptAtSame, batch])
+      ).rows as { seq: string; work_id: string | null; created_at_text: string }[];
+      candidateCount = candidates.length;
+      if (!candidateCount) {
+        nextIndex = targetIndex + 1;
+        nextAfterAt = null;
+        nextKeptAtSame = [];
+        const nextProgress: CompactionProgress | null = nextIndex < targets.length
+          ? { kind: targets[nextIndex].kind, afterAt: null, keptAtSame: [], retentionMs }
+          : null;
+        await db.query(saveProgressSql, [lastSeq, nextProgress ? JSON.stringify(nextProgress) : null]);
+        await db.query('COMMIT');
+        targetIndex = nextIndex;
+        afterAt = nextAfterAt;
+        keptAtSame = nextKeptAtSame;
+        continue;
+      }
 
-        await db.query("SET LOCAL graphyard.ledger_compaction = 'on'");
-        const candidateSeqs = candidates.map(c => c.seq);
-        const rows: { seq: string; kind: string; bytes: number }[] = [];
+      await db.query("SET LOCAL graphyard.ledger_compaction = 'on'");
+      const candidateSeqs = candidates.map(c => c.seq);
+      const rows: { seq: string; kind: string; bytes: number }[] = [];
 
-        if (target.bookkeeping) {
+      if (target.bookkeeping) {
+        rows.push(...(await db.query(
+          'DELETE FROM events WHERE seq = ANY($1::bigint[]) AND work_id IS NULL RETURNING seq, kind, pg_column_size(payload) AS bytes',
+          [candidateSeqs],
+        )).rows);
+      } else {
+        // 1. Delete loose (delta and document-less) rows first, so whole rows in this batch see fewer dependents.
+        const looseSeqs = (await db.query(batchLooseSql, [candidateSeqs])).rows.map(r => r.seq as string);
+        if (looseSeqs.length) {
           rows.push(...(await db.query(
-            'DELETE FROM events WHERE seq = ANY($1::bigint[]) AND work_id IS NULL RETURNING seq, kind, pg_column_size(payload) AS bytes',
-            [candidateSeqs],
+            'DELETE FROM events WHERE seq = ANY($1::bigint[]) RETURNING seq, kind, pg_column_size(payload) AS bytes',
+            [looseSeqs],
           )).rows);
-        } else {
-          // 1. Delete loose (delta and document-less) rows first, so whole rows in this batch see fewer dependents.
-          const looseSeqs = (await db.query(batchLooseSql, [candidateSeqs])).rows.map(r => r.seq as string);
-          if (looseSeqs.length) {
+        }
+        // 2. Delete eligible whole rows after locking their items and moving any surviving delta bases forward.
+        const wholeRows = (await db.query(batchWholeSql, [candidateSeqs])).rows as { seq: string; work_id: string }[];
+        if (wholeRows.length) {
+          const workIds = [...new Set(wholeRows.map(w => w.work_id))];
+          const locked = new Set(
+            (await db.query('SELECT id FROM work_items WHERE id = ANY($1::uuid[]) FOR UPDATE SKIP LOCKED', [workIds])).rows.map(r => r.id as string),
+          );
+          const lockedWhole = wholeRows.filter(w => locked.has(w.work_id));
+          const deletableWhole = await moveBasesForward(db, lockedWhole);
+          if (deletableWhole.length) {
             rows.push(...(await db.query(
               'DELETE FROM events WHERE seq = ANY($1::bigint[]) RETURNING seq, kind, pg_column_size(payload) AS bytes',
-              [looseSeqs],
+              [deletableWhole],
             )).rows);
           }
-          // 2. Delete eligible whole rows after locking their items and moving any surviving delta bases forward.
-          const wholeRows = (await db.query(batchWholeSql, [candidateSeqs])).rows as { seq: string; work_id: string }[];
-          if (wholeRows.length) {
-            const workIds = [...new Set(wholeRows.map(w => w.work_id))];
-            const locked = new Set(
-              (await db.query('SELECT id FROM work_items WHERE id = ANY($1::uuid[]) FOR UPDATE SKIP LOCKED', [workIds])).rows.map(r => r.id as string),
-            );
-            const lockedWhole = wholeRows.filter(w => locked.has(w.work_id));
-            const deletableWhole = await moveBasesForward(db, lockedWhole);
-            if (deletableWhole.length) {
-              rows.push(...(await db.query(
-                'DELETE FROM events WHERE seq = ANY($1::bigint[]) RETURNING seq, kind, pg_column_size(payload) AS bytes',
-                [deletableWhole],
-              )).rows);
-            }
-          }
         }
+      }
 
-        for (const row of rows) {
-          byKind[row.kind] = (byKind[row.kind] ?? 0) + 1;
-          batchBytes[row.kind] = (batchBytes[row.kind] ?? 0) + Number(row.bytes);
-        }
-        if (rows.length) {
-          const seqs = rows.map(row => Number(row.seq));
-          await db.query('INSERT INTO events(work_id,actor,kind,payload) VALUES(NULL,$1,$2,$3)', [
-            options.actor ?? 'graphyard',
-            ledgerCompactedKind,
-            JSON.stringify({
-              details: {
-                removed: byKind,
-                total: rows.length,
-                bytes: Object.values(batchBytes).reduce((sum, n) => sum + n, 0),
-                bytesByKind: batchBytes,
-                cutoff: new Date(kindCutoff).toISOString(),
-                retentionMs: target.window === 'bounded' ? boundedMs : retentionMs,
-                firstSeq: Math.min(...seqs),
-                lastSeq: Math.max(...seqs),
-              },
-            }),
-          ]);
-        }
-        await db.query('COMMIT');
+      for (const row of rows) {
+        byKind[row.kind] = (byKind[row.kind] ?? 0) + 1;
+        batchBytes[row.kind] = (batchBytes[row.kind] ?? 0) + Number(row.bytes);
+      }
+      if (rows.length) {
+        const seqs = rows.map(row => Number(row.seq));
+        await db.query('INSERT INTO events(work_id,actor,kind,payload) VALUES(NULL,$1,$2,$3)', [
+          options.actor ?? 'graphyard',
+          ledgerCompactedKind,
+          JSON.stringify({
+            details: {
+              removed: byKind,
+              total: rows.length,
+              bytes: Object.values(batchBytes).reduce((sum, n) => sum + n, 0),
+              bytesByKind: batchBytes,
+              cutoff: new Date(kindCutoff).toISOString(),
+              retentionMs: target.window === 'bounded' ? boundedMs : retentionMs,
+              firstSeq: Math.min(...seqs),
+              lastSeq: Math.max(...seqs),
+            },
+          }),
+        ]);
+      }
 
+      const lastCandidate = candidates[candidates.length - 1];
+      batchLastSeq = lastCandidate.seq;
+      let nextProgress: CompactionProgress | null;
+      if (candidateCount < batch) {
+        nextIndex = targetIndex + 1;
+        nextAfterAt = null;
+        nextKeptAtSame = [];
+        nextProgress = nextIndex < targets.length
+          ? { kind: targets[nextIndex].kind, afterAt: null, keptAtSame: [], retentionMs }
+          : null;
+      } else {
         const deletedSet = new Set(rows.map(r => r.seq));
-        const lastCandidate = candidates[candidates.length - 1];
-        lastSeq = lastCandidate.seq;
         const keptAtLast = candidates.filter(c => c.created_at_text === lastCandidate.created_at_text && !deletedSet.has(c.seq)).map(c => c.seq);
-        if (lastCandidate.created_at_text === afterAt) keptAtSame.push(...keptAtLast);
-        else { afterAt = lastCandidate.created_at_text; keptAtSame = keptAtLast; }
+        nextAfterAt = lastCandidate.created_at_text;
+        nextKeptAtSame = lastCandidate.created_at_text === afterAt ? [...keptAtSame, ...keptAtLast] : keptAtLast;
+        nextProgress = { kind: target.kind, afterAt: nextAfterAt, keptAtSame: nextKeptAtSame, retentionMs };
+      }
+      await db.query(saveProgressSql, [batchLastSeq, nextProgress ? JSON.stringify(nextProgress) : null]);
+      await db.query('COMMIT');
 
-        for (const [kind, n] of Object.entries(byKind)) { removed[kind] = (removed[kind] ?? 0) + n; bytes[kind] = (bytes[kind] ?? 0) + batchBytes[kind]; }
-        total += rows.length;
-        inspected++;
-        slowestBatchMs = Math.max(slowestBatchMs, performance.now() - batchStartedAt);
-        if (rows.length) ran++;
-      } catch (error) { await db.query('ROLLBACK').catch(() => {}); throw error; } finally { db.release(); }
+      targetIndex = nextIndex;
+      afterAt = nextAfterAt;
+      keptAtSame = nextKeptAtSame;
+      lastSeq = batchLastSeq;
+      for (const [kind, n] of Object.entries(byKind)) { removed[kind] = (removed[kind] ?? 0) + n; bytes[kind] = (bytes[kind] ?? 0) + batchBytes[kind]; }
+      total += rows.length;
+      inspected++;
+      slowestBatchMs = Math.max(slowestBatchMs, performance.now() - batchStartedAt);
+      if (rows.length) ran++;
+      recordRun();
+    } catch (error) { await db.query('ROLLBACK').catch(() => {}); throw error; } finally { db.release(); }
 
-      if (candidateCount < batch) break;
-      if (pauseMs > 0) await new Promise(resolve => setTimeout(resolve, pauseMs));
-    }
+    if (candidateCount >= batch && pauseMs > 0) await new Promise(resolve => setTimeout(resolve, pauseMs));
   }
 
-  // The registry kinds nothing reads past a week go in the same run (GY-4005), and the run is what /healthz shows.
-  const expired = await expireEvents(pool, { pauseMs });
-  for (const [kind, n] of Object.entries(expired.removed)) { removed[kind] = (removed[kind] ?? 0) + n; bytes[kind] = (bytes[kind] ?? 0) + expired.bytes[kind]; }
-  total += expired.total;
-  const byKind = Object.fromEntries(Object.entries(removed).map(([kind, rows]) => [kind, { rows, bytes: bytes[kind] }]));
-  lastRun = { at: new Date().toISOString(), rows: total, bytes: Object.values(bytes).reduce((sum, n) => sum + n, 0), removed: byKind };
+  // The registry kinds nothing reads past a week go once the routine pass finishes (GY-4005).
+  if (!stoppedEarly) {
+    const expired = await expireEvents(pool, { pauseMs });
+    for (const [kind, n] of Object.entries(expired.removed)) { removed[kind] = (removed[kind] ?? 0) + n; bytes[kind] = (bytes[kind] ?? 0) + expired.bytes[kind]; }
+    total += expired.total;
+  }
+  recordRun();
   return { removed, total, batches: ran, cutoff: new Date(cutoff).toISOString(), cursor: stoppedEarly ? Number(lastSeq) || 1 : 0, slowestBatchMs };
 }
 
@@ -421,6 +500,7 @@ export async function expireEvents(pool: pg.Pool, options: { retentionMs?: numbe
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
+      await db.query(`SET LOCAL statement_timeout = '${compactionStatementTimeoutMs}ms'`);
       await db.query("SET LOCAL graphyard.ledger_compaction = 'on'");
       const rows = (await db.query(`DELETE FROM events WHERE seq = ANY(ARRAY(SELECT seq FROM events WHERE kind = ANY($1::text[]) AND work_id IS NULL
         AND created_at < clock_timestamp() - ($2::text||' milliseconds')::interval LIMIT $3)) RETURNING kind, pg_column_size(payload) AS bytes`, [[...expiringKinds], String(retentionMs), batch])).rows as { kind: string; bytes: number }[];
