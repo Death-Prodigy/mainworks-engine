@@ -165,7 +165,7 @@ export async function recordReviewLaunch(services: Services, actor: Principal, i
     await db.query('INSERT INTO events(work_id,actor,kind,payload) VALUES($1,$2,$3,$4)', [work!.id, actor.id, reviewLaunchEvent, JSON.stringify({ key: work!.key, ...launch })]);
     await save(db, work!, actor.id, `${reviewLaunchEvent}.recorded`, now, { launch: launch.id, reviewer: launch.reviewer, head: launch.head, postMerge: launch.postMerge });
     return { registered: true, key: work!.key, launch: launch.id, reviewer: launch.reviewer, head: launch.head, baseTip: launch.baseTip, expiresAt, postMerge: launch.postMerge };
-  }));
+  }), { itemLock: id });
   return result;
 }
 
@@ -198,7 +198,7 @@ export async function renewReviewRequest(services: Services, actor: Principal, i
     await recordDispatch(db, work!, now);
     await save(db, work!, actor.id, 'dispatch.renewed', now, { previous: previous!.id, requestId: work!.autoDispatch?.review?.id ?? null });
     return { renewed: true, key: work!.key, previous: previous!.id, requestId: work!.autoDispatch?.review?.id ?? null };
-  }));
+  }), { itemLock: id });
 }
 
 type Judged = { refusal: { reason: string; status: number } } | { result: unknown };
@@ -292,7 +292,7 @@ export async function recordReviewVerdict(services: Services, actor: Principal, 
     }
     await save(db, work!, actor.id, `${product ? productReviewVerdictEvent : reviewVerdictEvent}.recorded`, now, { launch: launch!.id, reviewer: launch!.reviewer, sha: data.sha, state, reviewId, postMerge: launch!.postMerge, product });
     return { result: { recorded: true, key: work!.key, launch: launch!.id, reviewId, state: product ? productVerdict : state, sha: data.sha, reviewer: launch!.reviewer, stage: work!.stage, postMerge: launch!.postMerge, product } };
-  }));
+  }), { itemLock: id });
   if ('refusal' in judged) demand(false, judged.refusal.reason, judged.refusal.status);
   return (judged as { result: unknown }).result;
 }
@@ -332,5 +332,5 @@ export async function recordProductReviewByHand(services: Services, actor: Princ
     }
     await save(db, work!, actor.id, `${productReviewVerdictEvent}.recorded`, now, { reviewer: data.reviewer, sha: data.sha, verdict: data.verdict });
     return { recorded: true, key: work!.key, verdict: data.verdict, sha: data.sha, reviewer: data.reviewer, stage: work!.stage };
-  }));
+  }), { itemLock: id });
 }
