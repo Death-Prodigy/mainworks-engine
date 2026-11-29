@@ -18,7 +18,7 @@ import type { DaemonEffects } from '../../src/daemon/effects.js';
 import { emptyDaemonState, type DaemonState } from '../../src/daemon/state.js';
 import { deployOnce, deployRecordPath, type DeployWatchPorts } from '../../src/deploy-watch.js';
 import { Engine } from '../../src/engine.js';
-import { mergeCandidateHold, mergeOpeningHold, openFlakyItem, runMergeTrial, trialAheadOfReviewPrefix } from '../../src/merge-writer/executor.js';
+import { mergeCandidateHoldCause, mergeOpeningHold, openFlakyItem, runMergeTrial } from '../../src/merge-writer/executor.js';
 import { gitRunnerFor } from '../../src/merge-writer/local-observation.js';
 import { masterConfigSchema, type MasterConfig } from '../../src/master/profiles.js';
 import type { Principal, Work } from '../../src/model.js';
@@ -158,7 +158,7 @@ export function loopReads(where: Where, options: { gate: boolean; attribute?: bo
   const reads = mergeWriterReads(where.config, where.checkout, fixtureRun, {
     base: where.trials,
     // GY-3164: the build gate alone opens a flight (the trial runs beside review); both gates land it.
-    hold: async work => mergeCandidateHold((await where.snapshot()).find(item => item.id === work.id), work),
+    hold: async work => mergeCandidateHoldCause((await where.snapshot()).find(item => item.id === work.id), work),
     holdOpening: async work => mergeOpeningHold((await where.snapshot()).find(item => item.id === work.id), work),
     // The trial reports a verdict at once: a failure is not re-run or attributed on the base, unless `attribute` asks for production's rerun (GY-3735).
     trial: input => runMergeTrial({ ...input, retries: 0, attribute: options.attribute ?? false }),
@@ -207,7 +207,7 @@ export async function cycleUntil(loop: Omit<ReturnType<typeof pipelineLoop>, 're
     // A head the merge writer refused never lands: fail now, naming why. GY-3164: the settle that
     // keeps a passing trial for its head's review (`trial passed ahead of review`) is a head waiting
     // for approval, not a failed landing — its head lands once the same head is approved.
-    const refused = loop.lastSnapshot.find(item => item.mergeLedger?.state === 'refused' && !item.mergeLedger.refusal?.reason.startsWith(trialAheadOfReviewPrefix));
+    const refused = loop.lastSnapshot.find(item => item.mergeLedger?.state === 'refused' && item.mergeLedger.refusal?.cause !== 'ahead-of-review');
     if (refused) throw new Error(`${what}: ${refused.key} was refused: ${refused.mergeLedger!.refusal?.reason}`);
     if (Date.now() - start > deadlineMs) {
       const actions = Object.entries(loop.state.actions).slice(-15).map(([key, action]) => `${key} ${action.state}: ${action.detail ?? ''}`);

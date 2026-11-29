@@ -8,7 +8,6 @@ import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeBatches, mergeHeads, mergeRecordKinds, type MergeRecordEvent, type MergeTrialInput } from '../src/merge-writer/executor.js';
 import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import { defaultChildRun } from '../src/child-runner.js';
-import { trialFailurePrefix } from '../src/model/rework-ground.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
@@ -97,10 +96,10 @@ test('integration:batch-trial-merges-three — one failing head among four: the 
   assert.ok(f.trials.length <= 4, `${f.trials.length} trials ran`);
   assert.deepEqual(landings(f.origin, f.baseTip).map(entry => entry.subject.split(':')[0]), ['Merge GY-1', 'Merge GY-2', 'Merge GY-3']);
   const refused = results[3]!;
-  assert.ok('outcome' in refused && refused.outcome.outcome === 'refused' && refused.outcome.reason === `${trialFailurePrefix}: tests tests/item.test.ts`, JSON.stringify(refused));
+  assert.ok('outcome' in refused && refused.outcome.outcome === 'refused' && refused.outcome.reason === 'trial failed: tests tests/item.test.ts', JSON.stringify(refused));
   const ledger = foldMergeLedger(f.events);
   assert.equal(ledger['GY-4']!.state, 'refused');
-  assert.equal(ledger['GY-4']!.refusal?.reason, `${trialFailurePrefix}: tests tests/item.test.ts`, 'sent back with its own trial\'s reason');
+  assert.equal(ledger['GY-4']!.refusal?.reason, 'trial failed: tests tests/item.test.ts', 'sent back with its own trial\'s reason');
   const own = f.events.filter(event => event.kind === 'merge.trial' && event.work === 'GY-4').map(event => event.payload as { mergeSha: string; batch?: string[] });
   assert.equal(own.length, 1); assert.equal(own[0]!.batch, undefined, 'its own trial, alone');
   for (const item of f.work.slice(0, 3)) {

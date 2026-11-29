@@ -47,7 +47,7 @@ test('integration:reviewer-stage-order — approval starts the GY-3044 trial wit
   // with the settle's marker) is owed nothing until the review gate passes for that head.
   assert.equal(mergeQueue([work], {}, 0).next, work, 'the build-passed head is owed its trial beside its review');
   const kept: MergeLedgerState = { key: binding.key, state: 'refused', head, baseTip: base, mergeSha: head, risk: 'sensitive', intentAt: at, pushedAt: null, observedTip: null,
-    refusal: { kind: 'merge', reason: trialAheadOfReviewReason(binding.key) }, trial: { head, mergeSha: head, proofs: {} }, events: 3 };
+    refusal: { kind: 'merge', reason: trialAheadOfReviewReason(binding.key), cause: 'ahead-of-review' }, trial: { head, mergeSha: head, proofs: {} }, events: 3 };
   assert.equal(mergeQueue([work], { 'GY-3044': kept }, 0).next, null, 'the review approval is needed before the kept trial lands');
   work.gates.find(gate => gate.name === 'review')!.passed = true;
   assert.equal(mergeQueue([work], {}, 0).next, work, 'approval starts the trial with no trusted results yet');

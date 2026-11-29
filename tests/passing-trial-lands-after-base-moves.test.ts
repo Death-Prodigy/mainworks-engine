@@ -113,7 +113,7 @@ test('integration:passing-trial-lands-after-base-moves — a kept passing trial 
     mergeLedger: {
       key: 'GY-1', state: 'refused', head: f.head, baseTip: f.baseTip, mergeSha: f.head, risk: 'sensitive',
       intentAt: '2026-11-28T18:00:00.000Z', pushedAt: null, observedTip: null, events: 2,
-      refusal: { kind: 'merge', reason: trialAheadOfReviewReason('GY-1') },
+      refusal: { kind: 'merge', reason: trialAheadOfReviewReason('GY-1'), cause: 'ahead-of-review' },
       trial: { head: f.head, mergeSha: f.head, passedBaseTip: f.baseTip, files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } },
     },
   };

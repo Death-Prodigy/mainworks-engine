@@ -28,7 +28,7 @@ const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.ex
   repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 
 const reason = baseFailureReason({ tip: broken, files: [failingTest], tests: ['unit:failing'] });
-const refusedOn = (key: string, head: string, why: string): MergeLedgerState => ({ key, state: 'refused', head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason: why }, events: 1 });
+const refusedOn = (key: string, head: string, why: string): MergeLedgerState => ({ key, state: 'refused', head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason: why, cause: 'host-fault' }, events: 1 });
 
 const item = (id: string, key: string, head: string, created: number, extra: Partial<Work> = {}): Work => workFixture({
   id, key, priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }], stage: 'build', epoch: 1, submission: { epoch: 1, pr: 7 },
@@ -75,7 +75,7 @@ test('unit:base-failure-holds-unrelated-trials — while main fails, only the ba
   await step();
   assert.deepEqual(trialled, ['GY-2'], 'only the repair head is trialled while main fails');
   const held = recorded.filter(entry => entry.key === 'GY-1');
-  assert.deepEqual(held.map(entry => entry.event), [{ kind: 'refused', head: unrelated, reason }], 'the unrelated head is refused at once with the base failure, no intent and no trial');
+  assert.deepEqual(held.map(entry => entry.event), [{ kind: 'refused', head: unrelated, reason, cause: 'host-fault' }], 'the unrelated head is refused at once with the base failure, no intent and no trial');
   assert.match(state.actions[`merge-writer-base-hold:GY-1:${unrelated}`]!.detail, /the trial slots go to its hotfixes and base repairs/);
   assert.ok(recorded.some(entry => entry.key === 'GY-2' && entry.event.kind === 'pushed'), 'the repair head is trialled and lands');
 

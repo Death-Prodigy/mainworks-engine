@@ -1,14 +1,11 @@
 // Concern: the merge writer's queue (GY-1524), pure over the work and its folded ledger: it only orders which head starts its trial next (GY-3120), so the board reads that order.
 import type { Work } from './work.js';
-import type { MergeLedgerState } from './merge-ledger.js';
-import { trialFailurePrefix } from './rework-ground.js';
+import { isReworkCause, type MergeLedgerState, type MergeRefusalCause } from './merge-ledger.js';
 
 /**
- * GY-1834: the refusal of a head whose every failing test file fails on the base tip too. It grounds
- * no rework (it does not start `trialFailurePrefix`) and leaves the head queued, held
- * `baseFailureHoldMs`; the loop's base-failure step files the fix item from it.
+ * GY-1834: how long a head held for a base failure waits before it is trialled again on whatever
+ * the tip then is; the loop's base-failure step files the fix item from it.
  */
-export const baseFailurePrefix = 'base failure';
 export const baseFailureHoldMs = 30 * 60_000;
 
 /**
@@ -69,23 +66,22 @@ const mergesFirst = (item: Pick<Work, 'title' | 'yardRepair' | 'criteria'>) => i
  * (requestPendingReworks re-derives the debt from here, GY-2166: the settlement that first owed a
  * refusal's rework lives only in memory, and the restart that kept the ledger lost it).
  */
-export function trialRefusalHeld(candidate: Work['candidate'], state: MergeLedgerState | null | undefined): { reason: string } | null {
+export function trialRefusalHeld(candidate: Work['candidate'], state: MergeLedgerState | null | undefined): { reason: string; cause: MergeRefusalCause } | null {
   const head = candidate?.sha.toLowerCase();
   return state && head && state.state === 'refused' && state.head === head
-    && state.refusal?.kind === 'merge' && state.refusal.reason.startsWith(trialFailurePrefix)
-    ? { reason: state.refusal.reason } : null;
+    && state.refusal?.kind === 'merge' && isReworkCause(state.refusal.cause)
+    ? { reason: state.refusal.reason, cause: state.refusal.cause! } : null;
 }
 /**
- * GY-3164: the settle of a flight whose trial passed while the review gate had not. It grounds no
- * rework (it does not start `trialFailurePrefix`) and holds nothing: the fold keeps the passing
+ * GY-3164: the settle of a flight whose trial passed while the review gate had not. It carries
+ * cause `ahead-of-review`, grounds no rework and holds nothing: the fold keeps the passing
  * trial on the refused state, the head is owed nothing while its review gate has not passed, and
  * once it passes the next flight lands the head reusing that kept result — no second trial. A new
  * head carries a different `head`, so the same marker on it never applies.
  */
-export const trialAheadOfReviewPrefix = 'trial passed ahead of review';
 export const trialAheadOfReviewReason = (key: string, proofs?: string[]) => proofs
-  ? `${trialAheadOfReviewPrefix}: ${key}'s acceptance gate awaits ${proofs.join('; ')}; the passing trial is kept until the missing proof is recorded`
-  : `${trialAheadOfReviewPrefix}: ${key}'s review gate has not passed for this head; the trial that passed is kept and the head lands once the same head is approved`;
+  ? `trial passed ahead of review: ${key}'s acceptance gate awaits ${proofs.join('; ')}; the passing trial is kept until the missing proof is recorded`
+  : `trial passed ahead of review: ${key}'s review gate has not passed for this head; the trial that passed is kept and the head lands once the same head is approved`;
 /**
  * The trial this head already passed ahead of its review, kept on its ledger (the settle's refusal
  * marker plus the fold's kept trial for the same head), or null. Only a flight that found no
@@ -94,7 +90,7 @@ export const trialAheadOfReviewReason = (key: string, proofs?: string[]) => proo
 export function keptTrialAheadOfReview(candidate: Work['candidate'], state: MergeLedgerState | null | undefined): boolean {
   const head = candidate?.sha.toLowerCase();
   return !!head && !!state && state.state === 'refused' && state.head === head
-    && state.refusal?.kind === 'merge' && state.refusal.reason.startsWith(trialAheadOfReviewPrefix)
+    && state.refusal?.kind === 'merge' && state.refusal.cause === 'ahead-of-review'
     && state.trial?.head.toLowerCase() === head;
 }
 /**
@@ -120,7 +116,7 @@ export function awaitsMerge(item: Work, ledger: Readonly<Record<string, MergeLed
   if (keptTrialAheadOfReview(candidate, state)) return gate(item, 'review') && item.gates.find(g => g.name === 'acceptance')?.passed !== false;
   if (trialRefusalHeld(candidate, state)) return false;
   if (state && state.head === candidate.sha.toLowerCase() && state.state === 'reconciled') return false;
-  if (state && state.head === candidate.sha.toLowerCase() && state.state === 'refused' && state.refusal?.reason.startsWith(baseFailurePrefix) && state.intentAt && now - Date.parse(state.intentAt) < baseFailureHoldMs) return false;
+  if (state && state.head === candidate.sha.toLowerCase() && state.state === 'refused' && state.refusal?.cause === 'host-fault' && state.intentAt && now - Date.parse(state.intentAt) < baseFailureHoldMs) return false;
   return true;
 }
 

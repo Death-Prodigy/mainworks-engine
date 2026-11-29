@@ -54,12 +54,14 @@ export interface UpgradePlan {
   rollforward: string | null;
 }
 
-const cli = (root: string, ...args: string[]) => ['node', JSON.stringify(join(root, 'bin/graphyard.mjs')), ...args].join(' ');
+/** A shell word: plain when it needs no quoting, otherwise single-quoted. */
+const shellWord = (value: string) => /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+const cli = (root: string, ...args: string[]) => ['node', JSON.stringify(join(root, 'bin/graphyard.mjs')), ...args.map(shellWord)].join(' ');
 const npmCiCommand = (root: string) => `npm ci --prefix ${JSON.stringify(root)}`;
 /** The command that returns to `previous`: the same upgrade towards its release, or its commit when it had none. */
 export const rollbackCommand = (previous: Release, cliRoot: string) => previous.released
-  ? `mainworks upgrade --to ${previous.version}`
-  : `git -C ${JSON.stringify(cliRoot)} checkout --detach ${previous.revision} && npm ci --prefix ${JSON.stringify(cliRoot)}, then redeploy the image the server ran before`;
+  ? `mainworks upgrade --to ${shellWord(previous.version)}`
+  : `git -C ${JSON.stringify(cliRoot)} checkout --detach ${shellWord(previous.revision)} && npm ci --prefix ${JSON.stringify(cliRoot)}, then redeploy the image the server ran before`;
 
 /**
  * The ordered steps from the current release to the target, acting on nothing. A target whose
@@ -70,18 +72,18 @@ export function upgradePlan(inputs: UpgradeInputs): UpgradePlan {
   const { cliRoot, target, databaseSchema } = inputs;
   if (target.schema !== null && databaseSchema !== null && target.schema < databaseSchema)
     throw new Error(`Refusing ${target.version}: its schema generation ${target.schema} is older than the database's (${databaseSchema}); that release would refuse this database. Upgrade to a release at generation ${databaseSchema} or newer`);
-  const image = inputs.image ?? `${imageRepository}:${target.version}`;
+  const image = inputs.image ?? (datedVersionPattern.test(target.version) ? `${imageRepository}:${target.version}` : `mainworks-local:${target.revision.slice(0, 12)}`);
   // The install preview runs first, so the redeploy prints what it changes before it applies it.
   // GY-2168: the redeploy builds the image from this checkout — the one the checkout step moved to
   // the target (or deployTip moved to the deployed commit) — never from whatever root the running
   // CLI's own code was loaded from, which a held pin may hold at another commit.
   const install = inputs.install && redeployArguments(inputs.install, image, inputs.cliRoot);
-  const redeploy = install ? `${cli(cliRoot, 'install', ...install.slice(0, -1), '--plan')} && ${cli(cliRoot, 'install', ...install)}` : `no install record for this repository: redeploy ${image} by hand`;
+  const redeploy = install ? `${cli(cliRoot, 'install', ...install.slice(0, -1), '--plan')} && ${cli(cliRoot, 'install', ...install)}` : `no install record for this repository: redeploy ${shellWord(image)} by hand`;
   const url = inputs.url ? ['--url', inputs.url] : [];
   const steps: UpgradeStep[] = [
     // GY-3538: the backup runs first, with the running release's CLI, before the checkout moves the code.
-    { id: 'backup', title: `Back up the database at generation ${databaseSchema ?? 'unknown'} (DATABASE_URL) with the running release, before anything changes`, command: `mainworks db backup ${inputs.backupFile}` },
-    { id: 'checkout', title: `Check out ${target.version} (${target.revision.slice(0, 12)}) detached in the CLI checkout`, command: `git -C ${JSON.stringify(cliRoot)} checkout --detach ${target.revision}` },
+    { id: 'backup', title: `Back up the database at generation ${databaseSchema ?? 'unknown'} (DATABASE_URL) with the running release, before anything changes`, command: `mainworks db backup ${shellWord(inputs.backupFile)}` },
+    { id: 'checkout', title: `Check out ${target.version} (${target.revision.slice(0, 12)}) detached in the CLI checkout`, command: `git -C ${JSON.stringify(cliRoot)} checkout --detach ${shellWord(target.revision)}` },
     { id: 'npm-ci', title: 'Install the dependencies the target\'s lockfile names', command: npmCiCommand(cliRoot) },
     { id: 'redeploy', title: `Redeploy the server at ${image} through the install adapter`, command: redeploy },
     { id: 'restart', title: 'Restart the master loop on the target code', command: cli(cliRoot, 'master', 'restart') },
@@ -95,7 +97,7 @@ export function upgradePlan(inputs: UpgradeInputs): UpgradePlan {
   const previous = behind && databaseRelease ? databaseRelease : inputs.current;
   const restoreRelease = behind ? (databaseRelease?.version ?? `a release at schema generation ${databaseSchema}`) : inputs.current.version;
   return { from: inputs.current, to: target, databaseSchema, steps, rollback: rollbackCommand(previous, cliRoot), cliChanges: inputs.cliChanges,
-    rollforward: migrates ? `the server migrates the database from generation ${databaseSchema} to ${target.schema} when it redeploys, and ${restoreRelease} refuses it after that: fix the failing step and rerun mainworks upgrade --to ${target.version}, or restore ${inputs.backupFile} with mainworks db restore into an empty database migrated by ${restoreRelease} before rolling back` : null };
+    rollforward: migrates ? `the server migrates the database from generation ${databaseSchema} to ${target.schema} when it redeploys, and ${restoreRelease} refuses it after that: fix the failing step and rerun mainworks upgrade --to ${shellWord(target.version)}, or restore ${shellWord(inputs.backupFile)} with mainworks db restore into an empty database migrated by ${restoreRelease} before rolling back` : null };
 }
 
 export interface UpgradeEffects {
@@ -211,7 +213,7 @@ export async function installDatabaseUrl(directory: string | null, install: Inst
 async function databaseSchemaOf(url: string | null): Promise<number | null> {
   if (process.env.DATABASE_URL) { const store = new Store(process.env.DATABASE_URL); try { return await store.schema(); } finally { await store.close(); } }
   if (!url) return null;
-  try { const body = await (await fetch(`${url}/healthz`, { signal: AbortSignal.timeout(5_000) })).json() as { schema?: unknown }; return typeof body.schema === 'number' ? body.schema : null; }
+  try { const body = await (await fetch(`${url}/healthz`, { headers: { connection: 'close' }, signal: AbortSignal.timeout(5_000) })).json() as { schema?: unknown }; return typeof body.schema === 'number' ? body.schema : null; }
   catch { return null; }
 }
 
@@ -566,8 +568,7 @@ export async function watchPorts(input: { cliRoot: string; repoRoot: string; rep
       const stamp = releaseOfCommit(cliRoot, commit);
       const build = buildFor(commit);
       const loader = createRequire(join(build, 'package.json')).resolve('tsx');
-      // redeployArguments quotes sourceRoot for shell commands; this invocation takes literal argv.
-      const args = [...redeployArguments(install, inputs.image!).slice(0, -1), '--source-root', build, '--apply'];
+      const args = redeployArguments(install, inputs.image!, build);
       // GY-4030: the deploy watch holds the host's image lock over this restart; the install it runs builds under it.
       const invoke = (flags: string[]) => run(process.execPath, ['--import', loader, join(build, 'src', 'cli.ts'), 'install', ...flags], repoRoot, { ...process.env, GRAPHYARD_VERSION: stamp.version, GRAPHYARD_BUILD_REVISION: stamp.revision, [heldLocksVariable]: imageLock, MAINWORKS_BUILD_NO_CACHE: options?.noCache ? '1' : '' });
       await invoke([...args.slice(0, -1), '--plan']);

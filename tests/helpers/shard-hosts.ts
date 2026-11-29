@@ -23,8 +23,8 @@ import { harnessModules } from '../../src/merge-writer/trial-container.js';
 const executable = async (path: string, text: string) => { await writeFile(path, text); await chmod(path, 0o755); };
 
 /** A Docker CLI keeping its state under `state`. */
-const dockerStandIn = (state: string) => `#!/usr/bin/python3
-import fcntl, hashlib, io, json, os, re, shutil, subprocess, sys, tarfile
+const dockerStandIn = (state: string) => `#!/usr/bin/python3 -S
+import fcntl, json, os, sys
 STATE = ${JSON.stringify(state)}
 args = sys.argv[1:]
 if args[:1] == ['--host']:
@@ -53,6 +53,7 @@ if command == 'compose':
     elif verb == 'config':
         print(open(file).read())
     elif verb == 'up':
+        import subprocess
         if os.path.exists(os.path.join(STATE, 'compose-up-fails')):
             sys.exit('Error response from daemon: fixture refuses to start services')
         names = args[args.index('--quiet-pull') + 1:]
@@ -89,6 +90,7 @@ elif command == 'images':
         if repo is None or name.split(':', 1)[0] == repo:
             print(name)
 elif command == 'build':
+    import hashlib
     log('build')
     tag = args[args.index('-t') + 1]
     digest = 'sha256:' + hashlib.sha256((tag + ':' + str(len(s['image_ids']))).encode()).hexdigest()
@@ -134,6 +136,7 @@ elif command == 'load':
     if data['id'] not in s['image_ids']:
         s['image_ids'].append(data['id'])
     if data.get('warm') and os.path.isdir(data['warm']):
+        import hashlib, shutil
         dest = os.path.join(STATE, 'warm', hashlib.sha256(data['name'].encode()).hexdigest()[:16])
         if os.path.exists(dest):
             shutil.rmtree(dest)
@@ -154,6 +157,7 @@ elif command == 'run' and '--rm' in args:
     # GY-3936: the warm image's test database check; the stand-in image has no Postgres to start.
     log('check')
 elif command == 'run':
+    import io, re, shutil, subprocess, tarfile
     log('install')
     data = sys.stdin.buffer.read()
     name = args[args.index('--name') + 1]
@@ -210,6 +214,7 @@ elif command == 'run':
     s['containers'][name] = {'warm': warm_dir, 'deps': os.environ.get('GRAPHYARD_STANDIN_NODE_MODULES')}
     save()
 elif command == 'commit':
+    import hashlib, shutil
     log('commit')
     cname, tag = args[-2], args[-1]
     s['images'][tag] = 'sha256:' + hashlib.sha256(tag.encode()).hexdigest()
@@ -239,6 +244,7 @@ elif command == 'rm':
             except OSError:
                 pass
         if isinstance(gone, dict) and gone.get('env', {}).get('TMPDIR', '').startswith('/dev/shm/standin-tmp-'):
+            import shutil
             shutil.rmtree(gone['env']['TMPDIR'], ignore_errors=True)
     save()
 elif command == 'create':
@@ -246,7 +252,7 @@ elif command == 'create':
     env = dict(value.split('=', 1) for flag, value in zip(args, args[1:]) if flag == '--env')
     # Loopback needs a capability to come up; bubblewrap refuses to start holding one, so the ambient set is cleared before the command runs.
     lo_up = "import ctypes, fcntl, os, socket, struct, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); fcntl.ioctl(s, 0x8914, struct.pack('16sH', b'lo', 1)); s.close(); ctypes.CDLL(None).prctl(47, 4, 0, 0, 0); os.execvp(sys.argv[1], sys.argv[1:])"
-    workdir, isolate = args[args.index('--workdir') + 1], ['unshare', '-cn', '--keep-caps', sys.executable, '-c', lo_up] if '--network=none' in args else []
+    workdir, isolate = args[args.index('--workdir') + 1], ['unshare', '-cn', '--keep-caps', sys.executable, '-S', '-c', lo_up] if '--network=none' in args else []
     joined = next((word[len('--network=container:'):].split('.')[0] for word in args if word.startswith('--network=container:')), None)
     if joined:
         # glibc resolves each of the project's service names to this machine through HOSTALIASES.
@@ -291,6 +297,7 @@ elif command == 'create':
     open(os.path.join(STATE, 'creates.jsonl'), 'a').write(json.dumps(sys.argv[1:]) + '\\n')
     save()
 elif command == 'start':
+    import subprocess
     container = s['containers'][args[-1]]
     nm = container.get('deps') or os.environ.get('GRAPHYARD_STANDIN_NODE_MODULES')
     nm_link = os.path.join(container['workdir'], 'node_modules')

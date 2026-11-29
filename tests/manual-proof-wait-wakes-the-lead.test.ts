@@ -38,7 +38,7 @@ function signoffItem(overrides: Partial<Work> = {}): Work {
       intentAt: at,
       pushedAt: null,
       observedTip: null,
-      refusal: { kind: 'merge', reason: trialAheadOfReviewReason('GY-42', [acceptanceRefusal()]) },
+      refusal: { kind: 'merge', reason: trialAheadOfReviewReason('GY-42', [acceptanceRefusal()]), cause: 'ahead-of-review' },
       trial: { head, mergeSha: 'c'.repeat(40), proofs: {} },
       events: 3,
     },

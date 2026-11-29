@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { batchLimit, maxMergeWriterParallel } from '../master/merge-writer-settings.js';
+import { mergeRefusalCauseSchema } from '../model-boundary/merge-ledger.js';
 import { boundDetail } from './text.js';
 /** How many queued heads, how many refusals, how many pending rework requests and how many trial-timeout records `state.mergeWriter` keeps. */
 export const mergeWriterKeptQueue = 50, mergeWriterKeptRefusals = 20, mergeWriterKeptReworks = 50, mergeWriterKeptTimeouts = 50;
@@ -14,7 +15,7 @@ const shaField = z.string().max(64), instant = z.string().max(64);
  * and requested again every cycle until then. A refused head leaves the queue, so nothing but this
  * record would ask again.
  */
-const pendingReworkSchema = z.object({ key: z.string().max(100), id: z.string().max(100), head: shaField, reason: z.string().max(2000), refusedAt: instant, attempts: z.number().int().min(0).max(100_000), lastError: z.string().max(2000).nullable() }).strict();
+const pendingReworkSchema = z.object({ key: z.string().max(100), id: z.string().max(100), head: shaField, reason: z.string().max(2000), cause: mergeRefusalCauseSchema.optional(), refusedAt: instant, attempts: z.number().int().min(0).max(100_000), lastError: z.string().max(2000).nullable() }).strict();
 export type PendingRework = z.infer<typeof pendingReworkSchema>;
 /**
  * GY-1852: a merge record write whose reply the loop never saw (a transport failure or a 5xx): the
@@ -52,7 +53,7 @@ export const mergeWriterStateSchema = z.object({
   inFlights: z.array(z.object({ key: z.string().max(100), id: z.string().max(100), head: shaField, startedAt: instant, attempt: z.string().max(100).optional(), step: z.string().max(100), stepStartedAt: instant, host: z.string().max(200).optional(),
     /** GY-3159: the head's detached trial run, whose directory the next loop adopts the run from after a restart. */
     run: z.object({ directory: z.string().max(1000), mergeSha: shaField }).strict().optional() }).strict()).max(Math.max(maxMergeWriterParallel * batchLimit, 100)).optional(),
-  refusals: z.array(z.object({ key: z.string().max(100), head: shaField, reason: z.string().max(2000), at: instant }).strict()).max(mergeWriterKeptRefusals).default([]),
+  refusals: z.array(z.object({ key: z.string().max(100), head: shaField, reason: z.string().max(2000), cause: mergeRefusalCauseSchema.optional(), at: instant }).strict()).max(mergeWriterKeptRefusals).default([]),
   reworks: z.array(pendingReworkSchema).max(mergeWriterKeptReworks).default([]),
   /** GY-2053: the newest attempt progress — a retrial's intent, a trial verdict, a push, a reconcile — recorded beside every ledger write a flight or reconcile makes, so the movement the summary reports advances inside a long flight. Absent until a write records it. */
   progress: attemptProgressSchema.optional(),

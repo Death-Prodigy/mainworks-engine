@@ -6,7 +6,6 @@ import { daemonStateSchema, emptyDaemonState, type DaemonState } from '../src/da
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { masterCauses } from '../src/daemon/master-stalled-delivery.js';
-import { trialFailurePrefix } from '../src/model/rework-ground.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -95,8 +94,8 @@ test(`${proof} — the second equal failure wakes the master once and asks the n
 test(`${proof} — a different signature or a success of the same kind ends the run; per-failure causes give way to the run's one cause`, async () => {
   const { advanceFailureRuns, diagnosisSection } = await repeated();
   const state = emptyDaemonState(config), accounts = ['graphyard-codex-a'];
-  const trial = (head: string, reason: string, intentAt: string) => ({ key: 'GY-9', state: 'refused', head, baseTip: null, mergeSha: null, risk: null, intentAt, pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason }, events: 2 }) as unknown as Work['mergeLedger'];
-  const refused = (n: number, reason = `${trialFailurePrefix}: tests ${n} failed`) => item(n, null, { mergeLedger: trial(String(n).repeat(40), reason, minute(n)) });
+  const trial = (head: string, reason: string, intentAt: string) => ({ key: 'GY-9', state: 'refused', head, baseTip: null, mergeSha: null, risk: null, intentAt, pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason, cause: 'trial-failed' }, events: 2 }) as unknown as Work['mergeLedger'];
+  const refused = (n: number, reason = `trial failed: tests ${n} failed`) => item(n, null, { mergeLedger: trial(String(n).repeat(40), reason, minute(n)) });
   advanceFailureRuns(state, [refused(1)], accounts);
   advanceFailureRuns(state, [refused(2)], accounts);
   assert.equal(state.failureRuns['id-GY-9'].count, 2);
@@ -107,15 +106,15 @@ test(`${proof} — a different signature or a success of the same kind ends the 
   assert.match(causes[0].key, /^repeat:/);
   delete state.actions['early-exit:id-GY-9'];
 
-  advanceFailureRuns(state, [refused(3, `${trialFailurePrefix}: build failed`)], accounts);
+  advanceFailureRuns(state, [refused(3, 'trial failed: build failed')], accounts);
   assert.equal(state.failureRuns['id-GY-9'].count, 1, 'a different signature starts a new run');
-  advanceFailureRuns(state, [refused(4, `${trialFailurePrefix}: build failed`)], accounts);
+  advanceFailureRuns(state, [refused(4, 'trial failed: build failed')], accounts);
   assert.equal(state.failureRuns['id-GY-9'].count, 2);
-  const pushed = refused(4, `${trialFailurePrefix}: build failed`);
+  const pushed = refused(4, 'trial failed: build failed');
   pushed.mergeLedger = { ...pushed.mergeLedger!, state: 'pushed', refusal: null };
   advanceFailureRuns(state, [pushed], accounts);
   assert.equal(state.failureRuns['id-GY-9'].count, 0, 'a pushed merge ends a trial run');
-  advanceFailureRuns(state, [refused(4, `${trialFailurePrefix}: build failed`)], accounts);
+  advanceFailureRuns(state, [refused(4, 'trial failed: build failed')], accounts);
   assert.equal(state.failureRuns['id-GY-9'].count, 0, 'an occurrence already counted is not counted again');
   advanceFailureRuns(state, [{ ...pushed, stage: 'done' } as Work], accounts);
   assert.equal(state.failureRuns['id-GY-9'], undefined, 'a done item drops its run');

@@ -12,7 +12,7 @@ const noisy = Array.from({ length: 400 }, (_, i) => `not ok ${i} - noisy line ${
 
 test('e2e:rework-next-action a conflict trial failure tells the worker to sync, resolve and complete', () => {
   const reason = trialFailureReason({ conflict: ['src/a.ts', 'src/b.ts'] } as never)!;
-  const { reason: brief } = trialFailureRework(work, head, reason);
+  const { reason: brief } = trialFailureRework(work, head, reason, 'conflict');
   assert.match(brief, /run sync GY-7/);
   assert.match(brief, /complete GY-7 EPOCH --head NEWSHA\.$/);
   assert.doesNotMatch(brief, /returns to a worker/);

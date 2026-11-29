@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type MergeReconciled, type MergeLedgerEvent, type MergeLedgerState, mergeLedgerKinds, mergeTrialStepKind, mergeTrialKind, mergeLedgerFlakeLimit, trialAssertionBound } from '../model/merge-ledger.js';
+import { type MergeReconciled, type MergeLedgerEvent, type MergeLedgerState, mergeLedgerKinds, mergeRefusalCauses, mergeTrialStepKind, mergeTrialKind, mergeLedgerFlakeLimit, trialAssertionBound } from '../model/merge-ledger.js';
 const sha = z.string().trim().regex(/^[0-9a-f]{40}$/i).transform(value => value.toLowerCase());
 const instant = z.string().refine(value => Number.isFinite(Date.parse(value)), 'an ISO 8601 instant');
 
@@ -9,8 +9,9 @@ export const mergeIntentSchema = z.object({ key: z.string().min(1).max(100), hea
 export const mergePushedSchema = z.object({ mergeSha: sha, pushedAt: instant }).strict();
 /** `merge.reconciled`: the base branch was observed holding the merge commit, at `observedTip`. */
 export const mergeReconciledSchema = z.object({ mergeSha: sha, observedTip: sha }).strict();
+export const mergeRefusalCauseSchema = z.enum(mergeRefusalCauses);
 /** `merge.refused`: a merge or a revert of `head` was refused, with why. */
-export const mergeRefusedSchema = z.object({ head: sha, reason: z.string().min(1).max(2000), kind: z.enum(['merge', 'revert']) }).strict();
+export const mergeRefusedSchema = z.object({ head: sha, reason: z.string().min(1).max(2000), kind: z.enum(['merge', 'revert']), cause: mergeRefusalCauseSchema.optional() }).strict();
 const proofCounts = z.record(z.string().max(200), z.object({ executed: z.number().int().min(0), failed: z.number().int().min(0) }).passthrough());
 /** GY-1718: the preview of a passing trial (merge-writer/preview.ts) — its result, each required and uat case's verdict, the failing ones named. */
 export const previewVerdictSchema = z.object({
@@ -89,7 +90,7 @@ export function foldMergeLedger(events: readonly MergeLedgerEvent[]): Record<str
       const refused = parsed(mergeRefusedSchema, event.payload);
       const state = refused && find(event, byHead, refused.head);
       if (!refused || !state) continue;
-      Object.assign(state, { state: 'refused', head: refused.head, refusal: { kind: refused.kind, reason: refused.reason }, events: state.events + 1 });
+      Object.assign(state, { state: 'refused', head: refused.head, refusal: { kind: refused.kind, reason: refused.reason, ...(refused.cause ? { cause: refused.cause } : {}) }, events: state.events + 1 });
     } else if (event.kind === mergeTrialStepKind) {
       // A step moves no state and counts no event: it is the trial's newest reported step (GY-2963).
       const step = parsed(mergeTrialStepSchema, event.payload);

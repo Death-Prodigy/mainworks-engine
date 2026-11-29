@@ -56,7 +56,7 @@ function coordinator(options: { loseReply?: (event: MergeRecordEvent) => boolean
     if (event.kind === 'intent') ledger = { key: item.key, state: 'intent', head: event.head, baseTip: event.baseTip, mergeSha: event.mergeSha, risk: event.risk, intentAt: event.at, pushedAt: null, observedTip: null, refusal: null, events: (ledger?.events ?? 0) + 1 };
     else if (event.kind === 'pushed' && ledger) ledger = { ...ledger, state: 'pushed', pushedAt: event.pushedAt, events: ledger.events + 1 };
     else if (event.kind === 'reconciled' && ledger) ledger = { ...ledger, state: 'reconciled', observedTip: event.observedTip, events: ledger.events + 1 };
-    else if (event.kind === 'refused') ledger = { key: item.key, head: event.head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, events: 1, ...ledger, state: 'refused', refusal: { kind: 'merge', reason: event.reason } };
+    else if (event.kind === 'refused') ledger = { key: item.key, head: event.head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, events: 1, ...ledger, state: 'refused', refusal: { kind: 'merge', reason: event.reason, ...(event.cause ? { cause: event.cause } : {}) } };
     if (!lost.has(event.kind) && options.loseReply?.(event)) { lost.add(event.kind); sent.push({ key, input, answer: 'lost' }); throw new Error('socket hang up'); }
     sent.push({ key, input, answer: 'stored' });
     return { stored: key };

@@ -12,7 +12,8 @@
 import { createHash } from 'node:crypto';
 import type { Work } from '../model.js';
 import type { WorkerProfile } from '../master/profiles.js';
-import { proofPassesOnBasePrefix, trialFailurePrefix } from '../model/rework-ground.js';
+import { isReworkCause } from '../model/merge-ledger.js';
+import { proofPassesOnBasePrefix } from '../model/rework-ground.js';
 import type { DaemonState, FailureRun } from './state.js';
 
 /** The cursor key of an item's early-exit incident (worker-launch-health.ts records it). */
@@ -55,7 +56,7 @@ export function itemFailures(item: Work, actions: DaemonState['actions']): Failu
       reason: lost ? `${item.key} epoch ${exit.epoch}: ${leaseLossReason}` : exit.detail });
   }
   const ledger = item.mergeLedger;
-  if (ledger?.state === 'refused' && ledger.refusal?.kind === 'merge' && ledger.refusal.reason.startsWith(trialFailurePrefix))
+  if (ledger?.state === 'refused' && ledger.refusal?.kind === 'merge' && isReworkCause(ledger.refusal.cause))
     failures.push({ id: `trial:${ledger.head}:${ledger.intentAt}`, kind: 'trial', reason: ledger.refusal.reason });
   const rework = item.lastRework;
   if (rework?.binding?.includes(':verdict:')) failures.push({ id: `review:${rework.at}`, kind: 'review', reason: rework.reason });

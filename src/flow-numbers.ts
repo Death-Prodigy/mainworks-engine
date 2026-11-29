@@ -1,7 +1,6 @@
 // Concern: GY-3624 flow numbers — attempts and merges an hour, first-pass yield with rework causes, wait per station, flaky rate and reverts, for a window, from item histories and trial ledgers. Nothing is stored.
 import { plainDuration, spread } from './pipeline-speed.js';
 import { mergeWriterTrialGround } from './model/rework-ground.js';
-import { trialAheadOfReviewPrefix } from './model/merge-queue.js';
 
 export const flowWindows = { '6h': 6, '24h': 24, '7d': 168 } as const;
 export type FlowWindow = keyof typeof flowWindows;
@@ -16,7 +15,7 @@ type ReworkCause = typeof reworkCauses[number];
  * ends) and whether it flaked (its failing tests passed on the rerun, or failed the same way on the
  * base); a `merge.serve-revert` whether it reverted.
  */
-export interface FlowEvent { kind: string; at: string; stage?: string | null; reason?: string | null; binding?: string | null; head?: string | null; base?: string | null; durationMs?: number | null; flaky?: boolean; flakes?: FlakeEvent[]; failures?: FlakeEvent[]; reverted?: boolean }
+export interface FlowEvent { kind: string; at: string; stage?: string | null; reason?: string | null; cause?: string | null; binding?: string | null; head?: string | null; base?: string | null; durationMs?: number | null; flaky?: boolean; flakes?: FlakeEvent[]; failures?: FlakeEvent[]; reverted?: boolean }
 /** GY-3849: one test file that failed a trial or release check then passed on its rerun, with its first failing assertion line when the run named one. */
 export interface FlakeEvent { file: string; at: string; assertion: string | null }
 export interface FlowItem {
@@ -91,8 +90,8 @@ function reviewReason(reason: string): string {
 const ms = (iso: string | null | undefined) => iso ? Date.parse(iso) : Number.NaN;
 const stationOf: Record<string, FlowStation> = { ready: 'ready', build: 'build', review: 'review', acceptance: 'acceptance', merge: 'merge' };
 const isSignoffRefusal = (event: FlowEvent) => event.kind === 'merge.refused'
-  && !!event.reason?.startsWith(trialAheadOfReviewPrefix)
-  && /acceptance gate awaits .*manual:/.test(event.reason);
+  && (event.cause ? event.cause === 'ahead-of-review' : !!event.reason?.startsWith('trial passed ahead of review'))
+  && /acceptance gate awaits .*manual:/.test(event.reason ?? '');
 interface Visit { station: FlowStation; start: number; end: number; open: boolean }
 
 /**

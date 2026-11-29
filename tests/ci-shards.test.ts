@@ -37,6 +37,15 @@ test('unit:ci-sharded — shards balanced by file count, every file on exactly o
   assert.ok(nodeTestArgs(cwd, ['--durations', 'd.jsonl', '--files-from', 'list.txt']).args.some(arg => arg.endsWith('file-durations.mjs')));
 });
 
+let cachedRepoGraph: { tests: string[]; map: ReturnType<typeof dependencyMap> } | null = null;
+function repoGraph() {
+  if (!cachedRepoGraph) {
+    const tests = listTestFiles();
+    cachedRepoGraph = { tests, map: dependencyMap(undefined, tests) };
+  }
+  return cachedRepoGraph;
+}
+
 async function fixture(files: Record<string, string>) {
   const root = await temporaryDirectory('affected');
   for (const [path, text] of Object.entries(files)) { await mkdir(dirname(join(root, path)), { recursive: true }); await writeFile(join(root, path), text); }
@@ -76,7 +85,7 @@ test('unit:affected-tests-selected — a pull request runs only the tests that r
 
   // On this repository: a test that imports a module is selected by a change to it, a module
   // imported only through another is followed, and a change reaching no test runs everything.
-  const repoTests = listTestFiles(), repoMap = dependencyMap(undefined, repoTests);
+  const { tests: repoTests, map: repoMap } = repoGraph();
   const direct = selectAffected(['src/tmp-reclaim.ts'], repoMap, repoTests);
   assert.equal(direct.mode, 'affected');
   assert.ok(direct.files.includes('tests/ci-shards.test.ts'), 'imported through tests/helpers/run-tests.ts');
@@ -88,7 +97,7 @@ test('unit:affected-tests-selected — a pull request runs only the tests that r
 });
 
 test('unit:ci-shards — a changed src file maps to its affected tests and a docs-only change to none', () => {
-  const tests = listTestFiles(), map = dependencyMap(undefined, tests);
+  const { tests, map } = repoGraph();
   const direct = selectAffected(['src/tmp-reclaim.ts'], map, tests);
   assert.equal(direct.mode, 'affected');
   assert.ok(direct.files.includes('tests/ci-shards.test.ts'), 'imported through tests/helpers/run-tests.ts');

@@ -109,7 +109,8 @@ test('unit:declared', () => assert.ok(!(fs.existsSync('change-0.txt') && fs.exis
         // GY-3164: the build gate alone opens a flight, so the held review does not stop the trial;
         // the landing hold names the settle that keeps the passing trial for the head.
         assert.equal(await production.mergeWriter!.holdOpening!(target), null);
-        assert.match((await production.mergeWriter!.hold!(target))!, /^trial passed ahead of review/);
+        const firstHold = await production.mergeWriter!.hold!(target);
+        assert.match(typeof firstHold === 'string' ? firstHold : firstHold!.reason, /^trial passed ahead of review/);
         const merged = await reads.merge(head, baseTip, target);
         assert.ok('mergeSha' in merged);
         const { mergeSha } = merged;
@@ -122,7 +123,8 @@ test('unit:declared', () => assert.ok(!(fs.existsSync('change-0.txt') && fs.exis
         const current: Work = (await store.workDocument(target.id))!;
         assert.ok(current.evidence.some(entry => entry.proof === 'e2e:fixture' && entry.sha === mergeSha && entry.result === 'pass'), 'current trial retains trusted case history while review is pending');
         assert.equal(current.gates.find(gate => gate.name === 'review')?.passed, false);
-        assert.match((await production.mergeWriter!.hold!(target))!, /^trial passed ahead of review/, 'the held review still refuses the landing, keeping the trial that passed');
+        const secondHold = await production.mergeWriter!.hold!(target);
+        assert.match(typeof secondHold === 'string' ? secondHold : secondHold!.reason, /^trial passed ahead of review/, 'the held review still refuses the landing, keeping the trial that passed');
         assert.equal(pushes, 0);
         assert.equal(current.delivery ?? null, null);
         continue;

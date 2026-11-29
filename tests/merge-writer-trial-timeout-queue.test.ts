@@ -7,7 +7,6 @@ import { mergeWriterIdle, mergeWriterStep, trialTimeoutReason, type MergeWriterR
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { TrialTimeoutError } from '../src/merge-writer/trial.js';
-import { trialFailurePrefix } from '../src/model/rework-ground.js';
 import { mergeRecordKinds, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Observation, Work } from '../src/model/work.js';
@@ -124,9 +123,9 @@ test('unit:repeated-trial-timeout-refused-to-rework — a head that times out it
   await step();
   assert.deepEqual(made.trials, ['GY-1', 'GY-1']);
   assert.deepEqual(state.mergeWriter.timeouts?.map(entry => [entry.key, entry.count, entry.othersPassed]) ?? [], [['GY-1', 2, false]]);
-  const refusals = made.events.filter(({ key, event }) => key === 'GY-1' && (event as { kind: string }).kind === 'refused' && String((event as { reason?: string }).reason ?? '').startsWith(trialFailurePrefix)).map(({ event }) => event as { reason: string });
+  const refusals = made.events.filter(({ key, event }) => key === 'GY-1' && (event as { kind: string }).kind === 'refused' && String((event as { reason?: string }).reason ?? '').startsWith('trial failed')).map(({ event }) => event as { reason: string });
   assert.deepEqual(refusals.map(entry => entry.reason), [trialTimeoutReason(2, ['tests/fast.test.ts', 'tests/slow.test.ts'])], 'the refusal names the slow test files where the runner reported them');
-  assert.ok(refusals[0]!.reason.startsWith(`${trialFailurePrefix}: the trial timed out 2 times while other heads passed or waited`));
+  assert.ok(refusals[0]!.reason.startsWith('trial failed: the trial timed out 2 times while other heads passed or waited'));
   assert.deepEqual(state.mergeWriter.refusals.map(entry => [entry.key, entry.reason]), [['GY-1', refusals[0]!.reason]]);
   assert.deepEqual(state.mergeWriter.reworks.map(entry => [entry.key, entry.head, entry.reason]), [['GY-1', head, refusals[0]!.reason]]);
   assert.match(state.actions[`merge-writer:GY-1:${head}`]?.detail ?? '', /timed out its trial 2 times while other heads passed or waited: refused/);
@@ -153,6 +152,6 @@ test('unit:repeated-trial-timeout-refused-to-rework — a timeout where no other
   await step();
   assert.deepEqual(made.trials, ['GY-9', 'GY-9'], 'alone on the queue the head keeps being tried');
   assert.deepEqual(state.mergeWriter.timeouts?.map(entry => [entry.key, entry.count, entry.othersPassed, entry.reason]) ?? [], [['GY-9', 1, false, null]], 'the second timeout counted nothing: no other head passed since the first');
-  assert.equal(made.events.filter(({ event }) => (event as { kind: string }).kind === 'refused' && String((event as { reason?: string }).reason ?? '').startsWith(trialFailurePrefix)).length, 0);
+  assert.equal(made.events.filter(({ event }) => (event as { kind: string }).kind === 'refused' && String((event as { reason?: string }).reason ?? '').startsWith('trial failed')).length, 0);
   assert.deepEqual([state.mergeWriter.refusals, state.mergeWriter.reworks, made.reworked], [[], [], []]);
 });

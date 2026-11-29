@@ -78,7 +78,7 @@ test('unit:human-proof-request-and-answer — the head waits at its gate with on
   // the review gate holds for the person.
   assert.deepEqual(mergeQueue([work], {}, Date.now()).due.map(item => item.key), ['GY-9101'], 'the head is owed its trial beside the person\'s check');
   const kept = { key: 'GY-9101', state: 'refused' as const, head: H, baseTip: B, mergeSha: H, risk: 'normal', intentAt: new Date(0).toISOString(), pushedAt: null, observedTip: null,
-    refusal: { kind: 'merge' as const, reason: trialAheadOfReviewReason('GY-9101') }, trial: { head: H, mergeSha: H, proofs: {} }, events: 3 };
+    refusal: { kind: 'merge' as const, reason: trialAheadOfReviewReason('GY-9101'), cause: 'ahead-of-review' as const }, trial: { head: H, mergeSha: H, proofs: {} }, events: 3 };
   assert.deepEqual(mergeQueue([work], { 'GY-9101': kept }, Date.now()).due, [], 'the person\'s pass still gates the landing');
   assert.deepEqual(dueHumanProofs(work), [proof], 'the loop owes the request');
 

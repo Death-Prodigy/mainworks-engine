@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluate } from '../src/model-boundary/gates.js';
 import { type Work } from '../src/model.js';
-import { mergeCandidateHold, mergeOne, mergeOpeningHold, mergeQueue, mergeRecordKinds, trialAheadOfReviewPrefix, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
+import { mergeCandidateHoldCause, mergeOne, mergeOpeningHold, mergeQueue, mergeRecordKinds, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import { riskOf } from '../src/model-boundary/risk-class.js';
@@ -52,7 +52,7 @@ function writer(items: Work[]) {
     holds: async sha => pushed.has(sha),
     // The production wiring (effects-production.ts): the build gate alone opens a flight; both gates land it.
     holdOpening: async selected => mergeOpeningHold(items.find(entry => entry.key === selected.key), selected),
-    hold: async selected => mergeCandidateHold(items.find(entry => entry.key === selected.key), selected),
+    hold: async selected => mergeCandidateHoldCause(items.find(entry => entry.key === selected.key), selected),
     record: async (target, event: MergeRecordEvent) => {
       events.set(target.key, [...(events.get(target.key) ?? []), event]);
       const item = items.find(entry => entry.key === target.key)!;
@@ -86,7 +86,7 @@ test('unit:one-merge-rule — a sensitive head waits for one reviewer approval b
   assert.match(sensitive.gates.find(gate => gate.name === 'review')!.reasons.join('\n'), /package-lock\.json/);
   assert.deepEqual(await turn(), { key: 'GY-1', outcome: 'requeued' });
   assert.equal(sensitive.mergeLedger?.state, 'refused');
-  assert.ok(sensitive.mergeLedger!.refusal!.reason.startsWith(trialAheadOfReviewPrefix), sensitive.mergeLedger!.refusal!.reason);
+  assert.ok(sensitive.mergeLedger!.refusal!.reason.startsWith('trial passed ahead of review'), sensitive.mergeLedger!.refusal!.reason);
   assert.equal(sensitive.mergeLedger!.trial?.head, H, 'the passing trial is kept for exactly this head');
   assert.equal((sensitive.observation!.reviews ?? []).length, 0, 'the sensitive head has no approval');
   // The normal head merges on its trial with no approval at all, and owes its review after the merge.
