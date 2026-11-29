@@ -1,6 +1,6 @@
 // The outer trial has a private filesystem, rather than a host Landlock domain:
 // its tests can establish their own mount namespaces before applying Landlock.
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkoutGitDirectory, checkoutGitProblem } from '../master/checkout-git.js';
@@ -122,7 +122,7 @@ export const trialContainerLaunch = (spec: { image: string; mounts: [string, str
   ['/usr/bin/python3', '-I', '-S', '-c', trialLauncher, JSON.stringify({ ...spec, allowedCpus: allowedCpus(), apparmor: appArmorEnabled() ? trialAppArmorProfile : null })];
 
 /** The first writable directory is the disposable allocation that owns boundary scratch; `deadline` (epoch ms) is when the trial's container stops. */
-export function trialContainerWords(writable: readonly (string | null)[], dependencies: readonly string[] = [], image = trialImage(), network = 'bridge', deadline?: number, load?: TrialLoad, privateDirectories: readonly string[] = []): string[] {
+export function trialContainerWords(writable: readonly (string | null)[], dependencies: readonly string[] = [], image = trialImage(), network = 'bridge', deadline?: number, load?: TrialLoad, overlays: readonly [string, string][] = []): string[] {
   // The managed allocation is durable. Give this boundary its own empty, sticky
   // /var/tmp, reclaimed with that allocation; never mount the host's /var/tmp.
   const allocation = writable.find((path): path is string => !!path)!;
@@ -136,13 +136,7 @@ export function trialContainerWords(writable: readonly (string | null)[], depend
   };
   add(scratch, false, '/var/tmp');
   for (const directory of writable) if (directory) add(directory, false);
-  // GY-4227: concurrent trials sharing a kept built tree each get a private writable directory over
-  // shared checkout state paths (such as .graphyard) so parallel e2e serves never overwrite each other's seed file.
-  for (const target of privateDirectories) {
-    const overlay = mkdtempSync(join(allocation, 'private-'));
-    mkdirSync(target, { recursive: true });
-    add(overlay, false, target);
-  }
+  for (const [source, target] of overlays) add(source, false, target);
   for (const directory of dependencies) {
     add(directory, true);
     if (existsSync(directory)) {
@@ -193,8 +187,8 @@ export function trialContainerWords(writable: readonly (string | null)[], depend
 }
 
 /** One trial's container words for any network: every container of the trial stops at `deadline` and counts under `load` (GY-3189), a compose-network group's too, unless it starts unqueued (GY-3787). `image` is the image the trial runs in — the repository's own (GY-3275) — else the standard one. */
-export const trialContainerBoundary = (writable: readonly (string | null)[], dependencies: readonly string[], deadline: number, load: TrialLoad, image?: string, privateDirectories: readonly string[] = []) =>
-  (network?: string, queued = true) => trialContainerWords(writable, dependencies, image, network, deadline, queued ? load : undefined, privateDirectories);
+export const trialContainerBoundary = (writable: readonly (string | null)[], dependencies: readonly string[], deadline: number, load: TrialLoad, image?: string, overlays: readonly [string, string][] = []) =>
+  (network?: string, queued = true) => trialContainerWords(writable, dependencies, image, network, deadline, queued ? load : undefined, overlays);
 
 /** Dependencies referenced by a linked checkout and its shared install: the checkout's Git directory when it resolves — a root that names none contributes nothing. */
 export function trialContainerDependencies(root: string): string[] {

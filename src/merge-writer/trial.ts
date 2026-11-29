@@ -1380,7 +1380,17 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       caches = resolve(input.root, String(await run('git', ['-C', input.root, 'rev-parse', '--git-common-dir'], { timeoutMs: remaining() })).trim());
       dependencies = dependencyKey(chosen ?? trialImage(), lockfile); warm = warmDependencies(caches, dependencies);
     }
-    boundary = trialContainerBoundary([checkout!.directory, place, kept, temporary, home], [...trialContainerDependencies(input.root), ...(warm ? [warm] : [])], Date.now() + remaining(), { ...await trialLoad(input.root, input.key === gateTrialKey ? 'gate' : 'merge', cpu.cores(), input.cores ?? availableParallelism()), owner: trialStartOwner(input.root, input.mergeSha) }, chosen ?? undefined, kept ? [join(kept, '.graphyard')] : []);
+    // GY-4226: concurrent local trials sharing a kept built tree (such as the daily catalog's local
+    // lanes) each run e2e-serve on 127.0.0.1:4391 inside their own container network namespace, so
+    // they would overwrite and delete each other's .graphyard/e2e-serve-4391.json on the shared tree.
+    // Give each trial its own private .graphyard bind mount over the shared kept tree.
+    const keptOverlays: [string, string][] = [];
+    if (kept) {
+      const privateState = await mkdtemp(join(checkout!.directory, 'state-'));
+      await mkdir(join(kept, '.graphyard'), { recursive: true });
+      keptOverlays.push([privateState, join(kept, '.graphyard')]);
+    }
+    boundary = trialContainerBoundary([checkout!.directory, place, kept, temporary, home], [...trialContainerDependencies(input.root), ...(warm ? [warm] : [])], Date.now() + remaining(), { ...await trialLoad(input.root, input.key === gateTrialKey ? 'gate' : 'merge', cpu.cores(), input.cores ?? availableParallelism()), owner: trialStartOwner(input.root, input.mergeSha) }, chosen ?? undefined, keptOverlays);
     wrapper = boundary();
     unqueued = boundary(undefined, false);
     runImage = chosen ?? undefined;
