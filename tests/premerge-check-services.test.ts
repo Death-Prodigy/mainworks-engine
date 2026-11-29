@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { freePort } from './helpers/http-server.js';
+import { freePort, listen } from './helpers/http-server.js';
 import { createServer } from 'node:net';
 import assert from 'node:assert/strict';
 import { execFileSync, execFile } from 'node:child_process';
@@ -142,9 +142,8 @@ test('unit:tests/premerge-check-services.test.ts — the TCP readiness wait conn
 // service name to it as the Compose network's DNS would. Children run unwrapped: nested bubblewrap cannot start
 // inside the trial, and joining a container's network is the unit tests' concern.
 test('e2e:premerge-check-services — a real trial runs a check beside its stubbed db service: it reaches db through its variables and passes, a failing query fails, and the stack is torn down both times', { timeout: 300_000 }, async () => {
-  const listener = createServer(socket => socket.once('data', query => socket.end(/no_such_table/.test(String(query)) ? 'ERROR: relation "no_such_table" does not exist\n' : '[{"answer":1}]\n')));
-  await new Promise<void>(done => listener.listen(0, '127.0.0.1', done));
-  const port = (listener.address() as { port: number }).port, execPath = process.execPath;
+  const { port, close } = await listen(createServer(socket => socket.once('data', query => socket.end(/no_such_table/.test(String(query)) ? 'ERROR: relation "no_such_table" does not exist\n' : '[{"answer":1}]\n'))));
+  const execPath = process.execPath;
   try {
     const stub = await temporaryDirectory('check-services-docker'), log = join(stub, 'docker.log');
     writeFileSync(join(stub, 'docker'), `#!/bin/sh
@@ -197,7 +196,7 @@ socket.write(${JSON.stringify(sql)});
     assert.deepEqual(failing.tests.failed, ['db'], failing.logTail);
     assert.match(failing.logTail, /no_such_table/);
     assert.equal(teardowns(), 2, 'the stack is torn down after a failure');
-  } finally { process.execPath = execPath; listener.close(); }
+  } finally { process.execPath = execPath; await close(); }
 });
 
 // AC-3: the same against a real Docker engine and a stock postgres service, run by hand post-deploy with GRAPHYARD_SERVICES_E2E=1.

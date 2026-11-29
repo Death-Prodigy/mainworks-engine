@@ -8,6 +8,7 @@ import { bridgeTerminals } from '../../src/master/terminal-bridge.js';
 import { workerRunsDirectory } from '../../src/headless-session.js';
 import { runTranscript } from '../../src/model/sessions.js';
 import type { Principal } from '../../src/model.js';
+import { listen } from './http-server.js';
 
 /**
  * The real control plane e2e:headless-workers' browser step drives (GY-3259): argv is the database
@@ -39,8 +40,6 @@ for (const run of runs) {
 // The dashboard is served from ./dist, as an install serves it.
 process.chdir(site);
 const stop = new AbortController();
-http.listen(0, '127.0.0.1', () => {
-  const url = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
-  void bridgeTerminals(url, 'test-coordinator', stop.signal, () => process.send!({ url, item: item.id, key: item.key }), undefined, site);
-});
-process.on('message', () => { stop.abort(); http.close(() => { void store.close().finally(() => process.exit(0)); }); http.closeAllConnections(); });
+const { url, close } = await listen(http);
+void bridgeTerminals(url, 'test-coordinator', stop.signal, () => process.send!({ url, item: item.id, key: item.key }), undefined, site);
+process.on('message', () => { stop.abort(); void close().then(() => store.close()).finally(() => process.exit(0)); });

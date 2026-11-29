@@ -18,6 +18,7 @@ import { runtimeLoginHomes } from '../src/master/profiles.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { patchEnv, withEnv } from './helpers/env.js';
+import { listen } from './helpers/http-server.js';
 
 async function fixture(maskedCoordinator = false) {
   // Outside /tmp: these protected files remain visible through the read-only host mount.
@@ -356,11 +357,8 @@ test('integration:worker-home-deletion-regression — cold-cache dashboard trial
 test('integration:worker-control-socket-isolation — declared TCP host executors refuse every sandbox launch before a command can connect', async () => {
   const f = await fixture();
   let reached = 0, launched = 0;
-  const server = createServer(connection => { reached++; connection.end('host executor'); });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert.ok(address && typeof address !== 'string');
-  const endpoint = `tcp://127.0.0.1:${address.port}`;
+  const { port, close } = await listen(createServer(connection => { reached++; connection.end('host executor'); }));
+  const endpoint = `tcp://127.0.0.1:${port}`;
   try {
     for (const variable of ['DOCKER_HOST', 'CONTAINER_HOST', 'BUILDKIT_HOST']) {
       await withEnv({ [variable]: endpoint }, async () => {
@@ -391,7 +389,7 @@ test('integration:worker-control-socket-isolation — declared TCP host executor
     assert.equal(launched, 0, 'no command reached a pane');
     assert.equal(reached, 0, 'the disposable TCP host executor received no connection');
     assert.equal(readFileSync(join(f.home, 'sentinel'), 'utf8'), 'protected\n');
-  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+  } finally { await close(); }
 });
 
 for (const kind of ['codex', 'claude'] as const) for (const inherited of [false, true]) test(`integration:worker-home-deletion-regression — master start ${kind} preserves its ${inherited ? 'inherited' : 'default'} login without granting operator HOME`, async () => {
