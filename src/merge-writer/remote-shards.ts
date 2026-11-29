@@ -35,6 +35,11 @@ export const realFreeCores = (reading: HostReading) => Math.max(0, reading.cores
 export const underHeatLimit = (reading: HostReading) => !reading.away && (reading.celsius === null || reading.celsius < reading.limit);
 /** GY-3948: how long the coordinator waits before reading a hot host with free cores a second time. */
 export const heatRereadDelayMs = 10_000;
+/** GY-4198: how long a remote shard with no CPU use and no new output runs before it is dropped and its host benched. */
+export const remoteShardSilenceMs = 3 * 60_000;
+/** GY-4198: 1-minute load (busy cores) at or above which a host counts as using CPU, so a quiet shard is never dropped. */
+export const remoteHostBusyThreshold = 0.25;
+const formatSilenceDuration = (ms: number) => ms >= 60_000 ? `${(ms / 60_000).toFixed(1)} min` : `${(ms / 1_000).toFixed(1)}s`;
 
 /**
  * GY-3948: when a remote host's first smoothed reading is at or over its heat limit and it has
@@ -146,12 +151,12 @@ export async function splitLocalOnlyTests(
 
 /** This machine's reading and every host's, read at once through the shim's probe; a host that does not answer is away for this trial.
  * A trial passes its own `transport`, so the probe's connection carries its shards too. */
-export async function readShardHosts(targets: readonly string[], run: ChildRun, cores: number, transport?: ShardSshSession): Promise<HostReading[]> {
+export async function readShardHosts(targets: readonly string[], run: ChildRun, cores: number, transport?: ShardSshSession, hostsFile?: string): Promise<HostReading[]> {
   const ssh = transport ?? shardSshSession(run);
   try { return await Promise.all([null, ...targets].map(async target => {
     const name = target ?? hostname();
-    // GY-4160: a host benched after a missing-image or pull-denied fault is skipped until its bench expires.
-    const bench = target ? await hostBench(target) : null;
+    // GY-4160, GY-4198: a benched host (missing image, pull denied, or silent shard) is skipped until its cooldown expires.
+    const bench = target ? await hostBench(target, hostsFile) : null;
     if (bench) return { name, cores: 0, busy: 0, steal: 0, celsius: null, limit: trialHotCelsius, away: true, reason: bench.reason };
     const probe = await probeHost(target, async (program, args, options) => target && program === 'ssh' ? ssh.session(target, words => run(program, [...words, args.at(-1)!], options)) : run(program, args, options));
     // This machine always takes shards: an unreadable reading here means only that its Docker or sensors did not answer.
@@ -574,7 +579,11 @@ export const warmInUseDirectory = (home = homedir()) => join(home, '.graphyard',
  * there through the shim's `run-shard`; `close` cleans every run directory.
  */
 export function remoteShardSession(input: { root: string; sha: string; baseTip?: string; image: string; run: ChildRun; deadline: number; signal?: AbortSignal; transport?: ShardSshSession; hosts?: readonly Pick<HostReading, 'name' | 'verbs'>[]; /** GY-3907: the image every host runs, in place of the trial's warm image, in the form the host's helper takes. */ warm?: (version: 'v1' | 'v2') => Promise<string>;
-  /** GY-4053: hears what an image send waits for when it starts waiting for the host's image lock, and null once it holds it. */ onWait?: (reason: string | null) => unknown; hostsFile?: string }) {
+  /** GY-4053: hears what an image send waits for when it starts waiting for the host's image lock, and null once it holds it. */ onWait?: (reason: string | null) => unknown; hostsFile?: string;
+  /** GY-4198: silence bound before a remote shard with no CPU use and no new output is dropped (default: 3 minutes). */ silenceMs?: number;
+  /** GY-4198: how often a quiet remote shard checks host CPU use. */ silencePollMs?: number;
+  /** GY-4198: host reading used to check whether a quiet shard's host is using CPU. */ readHost?: (target: string) => Promise<HostReading | null>;
+  /** GY-4198: one loop line when a silent remote shard is dropped. */ onLog?: (line: string) => void }) {
   const repo = mirrorName(input.root);
   const remaining = () => Math.max(1_000, input.deadline - Date.now());
   const local = async (command: string, args: string[]) => String(await input.run(command, args, { timeoutMs: remaining() })).trim();
@@ -654,12 +663,49 @@ export function remoteShardSession(input: { root: string; sha: string; baseTip?:
       const request = JSON.stringify(nonce
         ? { files, argv: argv('{list}', '{records}'), cpus, deadline: input.deadline, nonce }
         : { files, argv: argv('{list}', '{records}'), cpus, deadline: input.deadline });
+      const silenceMs = input.silenceMs ?? remoteShardSilenceMs;
+      const pollMs = input.silencePollMs ?? Math.min(30_000, Math.max(50, Math.floor(silenceMs / 3)));
+      const readHost = input.readHost ?? (async (name: string) => (await readShardHosts([name], input.run, availableParallelism(), transport, input.hostsFile))[1] ?? null);
+      const shardAbort = new AbortController();
+      const onParentAbort = () => shardAbort.abort(input.signal?.reason);
+      if (input.signal?.aborted) onParentAbort();
+      else input.signal?.addEventListener('abort', onParentAbort, { once: true });
+      let lastOutputAt = Date.now(), lastActiveAt = lastOutputAt, finished = false, silentReason: string | null = null;
+      let watchTimer: NodeJS.Timeout | undefined;
+      const noteOutput = (chunk: string) => { if (chunk.length) { lastOutputAt = Date.now(); lastActiveAt = lastOutputAt; } };
+      const watch = silenceMs > 0 && Number.isFinite(silenceMs) ? (async () => {
+        while (!finished && !input.signal?.aborted && !shardAbort.signal.aborted) {
+          const wait = Math.min(pollMs, Math.max(10, lastActiveAt + silenceMs - Date.now()));
+          await new Promise<void>(resolve => { watchTimer = setTimeout(resolve, wait); watchTimer.unref?.(); });
+          if (finished || input.signal?.aborted || shardAbort.signal.aborted) break;
+          if (Date.now() - lastOutputAt < pollMs) { lastActiveAt = Math.max(lastActiveAt, lastOutputAt); continue; }
+          const reading = await readHost(target).catch(() => null);
+          if (finished || input.signal?.aborted || shardAbort.signal.aborted) break;
+          if (reading && !reading.away && reading.busy >= remoteHostBusyThreshold) { lastActiveAt = Date.now(); continue; }
+          if (Date.now() - lastActiveAt >= silenceMs) {
+            const silentFor = Date.now() - lastActiveAt;
+            const duration = formatSilenceDuration(silentFor);
+            silentReason = `shard ${shard} silent for ${duration} with no CPU use or output`;
+            input.onLog?.(`[remote] dropped shard ${shard} on ${target} after ${duration} with no CPU use or output; re-running elsewhere and benching ${target}`);
+            await benchHost(target, silentReason, { file: input.hostsFile }).catch(() => {});
+            shardAbort.abort();
+            break;
+          }
+        }
+      })() : Promise.resolve();
       let end: Omit<RemoteShardEnd, 'records'>;
-      try { end = { ok: true, out: String(await transport.session(target, words => input.run('sh', ['-c', `printf '%s' ${shellQuote(request)} | ${['ssh', ...words, `${verb} ${run} ${shard}`].map(shellQuote).join(' ')}`], { timeoutMs: remaining(), ...(input.signal ? { signal: input.signal } : {}) }))), status: 0 }; }
-      catch (error) {
+      try {
+        end = { ok: true, out: String(await transport.session(target, words => input.run('sh', ['-c', `printf '%s' ${shellQuote(request)} | ${['ssh', ...words, `${verb} ${run} ${shard}`].map(shellQuote).join(' ')}`], { timeoutMs: remaining(), signal: shardAbort.signal, group: true, onStdout: noteOutput, onStderr: noteOutput }))), status: 0 };
+      } catch (error) {
+        if (silentReason !== null) throw new HostDroppedError(target, silentReason);
         const failed = error as { status?: number | null; stdout?: unknown; stderr?: unknown; timedOut?: boolean };
         if (failed.timedOut) throw error;
         end = { ok: false, out: `${String(failed.stdout ?? '')}${String(failed.stderr ?? '')}`, status: failed.status ?? null };
+      } finally {
+        finished = true;
+        if (watchTimer) clearTimeout(watchTimer);
+        input.signal?.removeEventListener('abort', onParentAbort);
+        void watch;
       }
       // GY-4010: a shard running on a borrowed share that yielded to the share's owner is capacity, never a fault or a dropped host.
       if (!end.ok && /graphyard-host-shim: yielded borrowed share/i.test(end.out)) throw new HostBusyError(target);

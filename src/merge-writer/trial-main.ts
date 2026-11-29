@@ -31,6 +31,7 @@ try {
     ...(spec.baseTip ? { baseTip: spec.baseTip } : {}), ...(spec.cores ? { cores: spec.cores } : {}), ...(spec.selectorApproved ? { selectorApproved: true } : {}), ...(spec.trialHost ? { trialHost: spec.trialHost } : {}),
     onStep: (step, report) => void record({ step, at: new Date().toISOString(), ...report }),
     onTiming: (step, durationMs) => void record({ timing: step, durationMs }),
+    onLog: line => void record({ log: line }),
     onHostCheck: entry => void record({ ...entry, at: new Date().toISOString() }),
     environment: process.env, signal: stop.signal, runDirectory: directory, caches: true,
     ensureTrialImage: () => ensureTrialImage(),

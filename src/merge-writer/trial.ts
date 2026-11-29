@@ -844,6 +844,8 @@ export interface RunTrialInput {
   /** GY-2963: called at each step's start — checkout, install, build, selection, the tests, each repository check by name — so the merge writer records where the trial is. GY-3599: called again under the same step as each test shard ends, with the trial's counts so far and what it printed so far. */
   onStep?: (step: string, report?: TrialStepReport) => void;
   onTiming?: (step: string, durationMs: number) => void;
+  /** GY-4198: one loop line when a remote shard is dropped for silence. */
+  onLog?: (line: string) => void;
   /** GY-3099: aborting it kills the trial's install, build and test children and starts no more, rejecting with its reason (`TrialCancelledError`), never retried. */
   signal?: AbortSignal;
   /** Where the trial's temporary directory may go; `trialTemporaryRoots()` unless a test names others. */
@@ -883,7 +885,7 @@ export interface RunTrialInput {
   /** GY-3283: run only the declared check of this name, whatever paths it is limited to (a worker's `mainworks check NAME`). */
   only?: string;
   /** GY-3412: the hosts a selection's shards fan out to — those `mainworks host add` recorded unless a test names others — and how they are read. */
-  remote?: { hosts: readonly string[]; read?: (hosts: readonly string[], transport: ShardSshSession) => Promise<HostReading[]>; transport?: ShardSshSession; heatRereadMs?: number; /** GY-3953: the heat reread's wait, a fake clock in tests. */ heatSleep?: (ms: number) => Promise<void> };
+  remote?: { hosts: readonly string[]; read?: (hosts: readonly string[], transport: ShardSshSession) => Promise<HostReading[]>; transport?: ShardSshSession; heatRereadMs?: number; /** GY-3953: the heat reread's wait, a fake clock in tests. */ heatSleep?: (ms: number) => Promise<void>; /** GY-4198: silence bound before a quiet idle remote shard is dropped. */ silenceMs?: number; /** GY-4198: host CPU poll interval for quiet remote shards. */ silencePollMs?: number; /** GY-4198: hosts file whose directory holds shard cooldown markers. */ hostsFile?: string };
   /** GY-4176: the ready build machine this trial is placed whole on (checkout, install, build, scan, selection and shards), holding that machine's heavy-job slot; absent, runs on this machine. */
   trialHost?: string;
   /** GY-3704: a check with services ran on `host`, or fell back from it to this machine for `fallback` (at most 500 characters). */
@@ -1578,7 +1580,10 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
           dependencies = dependencyKey(runImage ?? trialImage(), lockfile);
         }
       }
-      session = remoteShardSession({ root: input.root, sha: input.mergeSha, baseTip: input.baseTip, image: runImage ?? trialImage(), run, deadline, signal: input.signal, transport, hosts: [reading], onWait: imageWait });
+      session = remoteShardSession({ root: input.root, sha: input.mergeSha, baseTip: input.baseTip, image: runImage ?? trialImage(), run, deadline, signal: input.signal, transport, hosts: [reading], onWait: imageWait,
+        // GY-4198: a silent shard on the trial host is dropped and its host benched; it re-runs on this machine.
+        silenceMs: input.remote?.silenceMs, silencePollMs: input.remote?.silencePollMs, hostsFile: input.remote?.hostsFile,
+        onLog: line => { log.push(line); input.onLog?.(line); } });
       await session.ready(target);
       remoteTrial = { host: target, shortHost, reading, transport, session, stepIndex: firstRemoteStepIndex };
       return true;
@@ -2164,7 +2169,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     const hosts = localOnly ? [] : wholeRemote ? [wholeRemote.host] : (input.remote?.hosts ?? await shardHosts());
     // GY-3534: one SSH transport carries the probe and every shard, over a few multiplexed connections per host.
     const transport = wholeRemote ? wholeRemote.transport : hosts.length ? shardSshSession(run) : undefined;
-    const readHosts = (named: readonly string[]) => (input.remote?.read ?? ((targets, shared) => readShardHosts(targets, run, cores, shared)))(named, transport!);
+    const readHosts = (named: readonly string[]) => (input.remote?.read ?? ((targets, shared) => readShardHosts(targets, run, cores, shared, input.remote?.hostsFile)))(named, transport!);
     const initialReadings = wholeRemote
       ? [{ name: hostname(), cores, busy: 0, steal: 0, celsius: null, limit: Infinity, away: false }, wholeRemote.reading]
       : hosts.length ? await readHosts(hosts) : [];
@@ -2203,7 +2208,10 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     let outputShown = false;
     // A shard a host turned away is noted after every shard's output, so the note stays in the log tail kept on the item.
     const dropped = new Map<string, HostDroppedError>();
-    const session = wholeRemote ? wholeRemote.session : hosts.length ? remoteShardSession({ root: input.root, sha: input.mergeSha, baseTip: input.baseTip, image: runImage ?? trialImage(), run, deadline, signal: input.signal, transport, hosts: readings, onWait: imageWait }) : null;
+    const session = wholeRemote ? wholeRemote.session : hosts.length ? remoteShardSession({ root: input.root, sha: input.mergeSha, baseTip: input.baseTip, image: runImage ?? trialImage(), run, deadline, signal: input.signal, transport, hosts: readings, onWait: imageWait,
+      silenceMs: input.remote?.silenceMs, silencePollMs: input.remote?.silencePollMs, hostsFile: input.remote?.hostsFile,
+      readHost: async target => (await readHosts([target]))[1] ?? null,
+      onLog: line => { log.push(line); input.onLog?.(line); } }) : null;
     // One shard on this machine, or on `remote`; a remote host that turned it away rethrows, so it runs elsewhere.
     const shard = async (index: number, remote?: string) => {
       const group = shards[index]!, entries: string[] = [];
