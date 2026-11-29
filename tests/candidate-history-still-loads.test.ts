@@ -1,12 +1,9 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { daemonStateSchema } from '../src/daemon/state.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import type { Store } from '../src/store.js';
 import type { Principal } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 
 // GY-1983 removed the release-candidate drive without a migration: a cursor it wrote, and the
 // candidate events it recorded, still load. GY-3006 removed the promotion reader: the event is
@@ -15,8 +12,8 @@ import { listen } from './helpers/http-server.js';
 const admin: Principal = { id: 'history-admin', role: 'admin', sessionKind: 'human' };
 const credential = { ...admin, token: `history-admin-${'h'.repeat(32)}` };
 const sha = 'a'.repeat(40), promoted = 'b'.repeat(40);
-let store: Store | null = null, close: (() => Promise<void>) | undefined;
-after(async () => { await close?.(); await store?.close(); });
+let store: Store, url = '';
+useTestStore('candidate-history-still-loads', { repository: 'owner/history', credentials: [credential] }, ctx => { ({ store, url } = ctx); });
 
 test('unit:candidate-history-still-loads — a cursor carrying the removed candidate, soak, seal-check, dispatch and run fields still loads; a retired candidate promotion event is history no read acts on', { timeout: 120_000 }, async () => {
   const promotion = {
@@ -32,11 +29,8 @@ test('unit:candidate-history-still-loads — a cursor carrying the removed candi
     mainWatch: { checkedAt: '2026-10-18T00:00:00.000Z', tip: sha, unknown: [], frozen: { sha, since: '2026-10-17T00:00:00.000Z' } } });
   assert.ok(!('promotion' in cursor) && !('mainWatch' in cursor), 'the retired promotion reading and main watch load and are stripped');
 
-  store = await withDatabase('candidate-history-still-loads'); await store.init();
   await store.pool.query('INSERT INTO events(work_id,actor,kind,payload) VALUES(NULL,$1,$2,$3)', ['graphyard-coordinator', 'release.candidate.promotion',
     JSON.stringify({ candidate: '20261017T235000Z', promotion: { environment: 'production', releaseId: 'release-1', sourceSha: sha, artifact: `sha256:${'c'.repeat(64)}`, at: '2026-10-17T23:58:00.000Z', by: 'graphyard-coordinator' } })]);
-  const engine = new Engine(store, 120, 'owner/history');
-  const { url, close: stop } = await listen(server(engine, [credential])); close = stop;
   const response = await fetch(`${url}/api/delivery`, { headers: { Authorization: `Bearer ${credential.token}` } });
   assert.equal(response.status, 200);
   const { environments } = await response.json() as { environments: { environmentId: string }[] };

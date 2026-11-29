@@ -9,7 +9,9 @@ import { applyPreviewRecord, previewRecordBodySchema, type ItemPreview } from '.
 import type { ProjectDelivery } from '../src/project-applications.js';
 import type { Principal, Work } from '../src/model.js';
 import { processPidNamespace, processStartTicks, type TempOwner } from '../src/tmp-reclaim.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -195,13 +197,13 @@ test('unit:idle-stack-cleanup — the loop stops an item preview nobody opened f
   } finally { console.log = print; }
 });
 
+let previewStore: Store, previewEngine: Engine;
+useTestStore('idle-stack-cleanup', {}, ctx => { previewStore = ctx.store; previewEngine = ctx.engine; });
+
 test('unit:idle-stack-cleanup — opening a running preview\'s link renews its last use at most once a minute, and opening a preview stopped idle records the request and answers a page that reloads until it serves again', async () => {
   const { staticRoutes } = await import('../src/server/static.js');
-  const { Engine } = await import('../src/engine.js');
   const { save } = await import('../src/store.js');
-  const store = await withDatabase('idle-stack-cleanup'); await store.init();
-  try {
-    const engine = new Engine(store, 120, 'owner/project'), operator: Principal = { id: 'operator', role: 'admin', sessionKind: 'human' };
+  const store = previewStore, engine = previewEngine, operator: Principal = { id: 'operator', role: 'admin', sessionKind: 'human' };
     const created = await engine.execute(operator, 'create', null, { type: 'feature', title: 'Previewed', criteria: [{ id: 'AC-1', text: 'Shown', proofs: ['e2e:app-home'] }] }, randomUUID()) as Work;
     const at = iso(Date.now() - 40 * minute), id = randomUUID();
     const running: ItemPreview = { id, path: `/preview/${created.key}`, state: 'running', runner: 'local', application: 'app', sha: sha('head'), source: 'head', origin: 'http://127.0.0.1:41000',
@@ -241,5 +243,4 @@ test('unit:idle-stack-cleanup — opening a running preview\'s link renews its l
     assert.ok(requested && Date.parse(requested) > Date.parse(cleanedAt), 'the request is recorded after the stop, which the loop reads as restart it');
     await open();
     assert.equal(await used(), requested, 'a pending request is written once');
-  } finally { await store.close(); }
 });

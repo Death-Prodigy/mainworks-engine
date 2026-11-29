@@ -12,10 +12,11 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Server } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import { server } from '../src/server.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { workerRunsDirectory } from '../src/headless-session.js';
@@ -32,6 +33,8 @@ import { deployPorts } from './helpers/deploy-ports.js';
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
+let store: Store;
+useTestStore('builder-survives-update', {}, ctx => { store = ctx.store; });
 
 test('e2e:builder-survives-update — quiet-update wait counts running builder sessions as in flight with a 4-hour upper bound', async t => {
   const root = await temporaryDirectory('quiet-builder-wait');
@@ -96,8 +99,6 @@ test('e2e:builder-survives-update — restarts the control plane mid-item and as
   const worktree = await temporaryDirectory('builder-survives-wt');
   const startedMarker = join(worktree, 'started');
   const submitMarker = join(worktree, 'submit-now');
-  const store = await withDatabase('builder-survives-update');
-  await store.init();
 
   const { git } = await gitRepo({ root: worktree, files: {} });
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
@@ -206,7 +207,6 @@ test('e2e:builder-survives-update — restarts the control plane mid-item and as
     try { watchChild?.kill('SIGKILL'); } catch {}
     stopBeat();
     if (http) await close();
-    await store.close();
   }
 });
 

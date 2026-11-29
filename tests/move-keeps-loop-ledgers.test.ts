@@ -4,12 +4,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { listen } from './helpers/http-server.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Store } from '../src/store.js';
 import { atomicPrivateWrite, atomicPrivateText, loadMasterConfig } from '../src/master/config.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { loopStateClient, type LoopStateKind } from '../src/loop-state.js';
@@ -18,11 +16,11 @@ import { fakeTransport } from '../src/install/transport.js';
 import { installDirectory } from '../src/install/secrets.js';
 import { installIdFor } from '../src/install/types.js';
 
-test('integration:move-keeps-loop-ledgers — a move and credential rename retain the legacy review, producer and dispatch scope', async t => {
-  const store = await withDatabase('move_loop_ledgers'); await store.init();
-  const token = 'move-coordinator-'.padEnd(40, 'x');
-  const { url, close } = await listen(server(new Engine(store, 120, 'owner/project'), [{ id: 'coordinator', role: 'coordinator', token }]));
-  t.after(async () => { await close(); await store.close(); });
+const token = 'move-coordinator-'.padEnd(40, 'x');
+let store: Store, url = '';
+useTestStore('move_loop_ledgers', { credentials: [{ id: 'coordinator', role: 'coordinator', token }] }, ctx => { ({ store, url } = ctx); });
+
+test('integration:move-keeps-loop-ledgers — a move and credential rename retain the legacy review, producer and dispatch scope', async () => {
   const scratch = await temporaryDirectory('move-loop-ledgers');
   const root = join(scratch, 'checkout'), configHome = join(scratch, 'config'), target = join(scratch, 'target');
   await gitRepo({ root, files: { 'README.md': 'fixture' } });

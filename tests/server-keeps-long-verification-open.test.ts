@@ -1,24 +1,25 @@
-import { listen } from './helpers/http-server.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
+import type { server } from '../src/server.js';
 import { workerVerificationTimeoutMs } from '../src/merge-writer/worker-verification.js';
 import { verificationRequest, verificationRequestTimeoutMs } from '../src/cli/verification-request.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 
-test('unit:server-keeps-long-verification-open — a simulated verification past 300 seconds receives its HTTP reply', async t => {
-  const store = await withDatabase('long-verification');
-  await store.init(); t.after(() => store.close());
-  const engine = new Engine(store, 600, 'owner/project'); engine.gitRunner = null;
-  const operator = { id: 'operator', role: 'admin' as const, sessionKind: 'human' as const };
-  const worker = { id: 'worker', role: 'worker' as const, token: 'worker-test-token' };
-  const host = { id: 'host', role: 'coordinator' as const, token: 'host-test-token' };
-  engine.principals = [operator, worker, host];
+const operator = { id: 'operator', role: 'admin' as const, sessionKind: 'human' as const };
+const worker = { id: 'worker', role: 'worker' as const, token: 'worker-test-token' };
+const host = { id: 'host', role: 'coordinator' as const, token: 'host-test-token' };
+let store: Store, engine: Engine, http: ReturnType<typeof server>, url = '';
+useTestStore('long-verification', { leaseSeconds: 600, principals: [operator, worker, host], credentials: [worker, host] }, ctx => {
+  ({ store, engine, http, url } = ctx);
+  engine.gitRunner = null;
+});
+
+test('unit:server-keeps-long-verification-open — a simulated verification past 300 seconds receives its HTTP reply', async () => {
   let work = await lifecycle(engine, operator, { type: 'chore', title: 'Long verification', criteria: [{ id: 'AC-1', text: 'Replies', proofs: ['unit:server-keeps-long-verification-open', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'test', path: process.cwd(), branch: 'graphyard/test' } });
-  const http = server(engine, [worker, host]);
   // Scale socket time by 1000: 300 ms represents the reported 300 s cutoff.
   // Use real socket timers and a real delayed host reply, not a mocked response.
   http.setTimeout(300);
@@ -30,7 +31,6 @@ test('unit:server-keeps-long-verification-open — a simulated verification past
       return original.call(this, ms / 1000, callback);
     };
   });
-  const { url } = await listen(http, t);
   const api = async (path: string, body: unknown, token = host.token) => {
     const response = await fetch(`${url}/api/${path}`, { method: 'POST', headers: {
       Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',

@@ -12,18 +12,15 @@ import { herdrSessionPaths } from '../src/master/herdr.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { saveReviewerProfile } from '../src/reviewer.js';
 import { migrateHerdr } from '../src/herdr-migration.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import type { Store } from '../src/store.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { worktreeRoot } from '../src/install/worktree-root.js';
 import type { Principal } from '../src/model.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { expandTypedCommand } from './helpers/launch-shell.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { listen } from './helpers/http-server.js';
 
 // GY-3237: after a GY-3212 migration moved an install from its private Herdr to the host's main
 // one, the master session's confinement still granted only the private instance's socket and
@@ -54,6 +51,11 @@ const shellAnswers = (args: string[]): string | null => {
   return null;
 };
 
+const e2eOperator: Principal = { id: 'operator', role: 'admin' }, e2eCoordinator: Principal = { id: 'master', role: 'coordinator' };
+const e2eTokens = new Map([[e2eOperator.id, `operator-${'t'.repeat(32)}`], [e2eCoordinator.id, `coordinator-${'t'.repeat(32)}`]]);
+let e2eStore: Store, e2eUrl = '';
+useTestStore('confined-master-main-herdr', { credentials: [e2eOperator, e2eCoordinator].map(entry => ({ ...entry, token: e2eTokens.get(entry.id)! })) }, ctx => { e2eStore = ctx.store; e2eUrl = ctx.url; });
+
 test(`e2e:confined-master-main-herdr — a fixture install migrated from its private Herdr to the main one launches a confined master session that runs herdr agent list and master review GY-N against the main server's socket`, { timeout: 600_000 }, async () => {
   assert.ok(await sessionMountNamespaceWorks(), 'mount namespaces work on this host');
   // The fixture HOME lives in this checkout, not the host's tmpdir: the confinement replaces /tmp
@@ -62,18 +64,12 @@ test(`e2e:confined-master-main-herdr — a fixture install migrated from its pri
   mkdirSync(join(checkout, '.graphyard'), { recursive: true });
   const home = await temporaryDirectory('herdr-home', checkout);
   const root = await temporaryDirectory('herdr-checkout', checkout);
-  const operator: Principal = { id: 'operator', role: 'admin' }, coordinator: Principal = { id: 'master', role: 'coordinator' };
-  const tokens = new Map([[operator.id, `operator-${'t'.repeat(32)}`], [coordinator.id, `coordinator-${'t'.repeat(32)}`]]);
+  const operator = e2eOperator, coordinator = e2eCoordinator, tokens = e2eTokens, store = e2eStore, url = e2eUrl;
 
-  let store: Store | null = null, closeHttp: (() => Promise<void>) | undefined, url = '';
   let herdrServer: ReturnType<typeof createServer> | null = null;
   const restoreEnv = patchEnv({ HOME: home, GRAPHYARD_CONFIG_HOME: join(home, '.config', 'graphyard'), PATH: process.env.PATH });
   try {
     // The control plane the fixture install answers to, with the item its master session reviews.
-    store = await withDatabase('confined-master-main-herdr');
-    await store.init();
-    const engine = new Engine(store, 120, 'owner/project');
-    ({ url, close: closeHttp } = await listen(server(engine, [operator, coordinator].map(entry => ({ ...entry, token: tokens.get(entry.id)! })))));
     const at = new Date().toISOString();
     const candidate = { sha: HEAD, baseSha: BASE, pr: 7, branch: 'graphyard/gy-1-1', author: 'implementer' };
     const work = workFixture({ id: '1f0c9a5e-7b2d-4c8a-9f3e-6d5b4a3c2d10', key: 'GY-1', title: 'Migrated review', type: 'bug', priority: 1,
@@ -245,7 +241,6 @@ test(`e2e:confined-master-main-herdr — a fixture install migrated from its pri
 
   } finally {
     if (herdrServer) await new Promise<void>(resolve => (herdrServer as NonNullable<typeof herdrServer>).close(() => resolve()));
-    await closeHttp?.();
     restoreEnv();
   }
 });

@@ -4,23 +4,22 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolve } from 'node:path';
 import { chromium, expect } from '@playwright/test';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import type { Principal } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { apiOk } from './helpers/api.js';
 
+const owner: Principal = { id: 'owner', role: 'admin', sessionKind: 'human' };
+const master: Principal = { id: 'master', role: 'operator-agent', sessionKind: 'ai', scope: { repositories: ['owner/project'], workItems: ['*'] } };
+const worker: Principal = { id: 'worker', role: 'worker', sessionKind: 'ai' };
+const token = (actor: Principal) => `${actor.id}-${'x'.repeat(32)}`;
+let store: Store, engine: Engine, url = '';
+useTestStore('owner-relayed-answer', { credentials: [owner, master, worker].map(actor => ({ ...actor, token: token(actor) })) }, ctx => { ({ store, engine, url } = ctx); engine.gitRunner = null; });
+
 // Real CLI, control plane, Postgres and dashboard; no mocked answer or browser routes.
 test('e2e:owner-relayed-answer — owner direction relayed by the master is recorded and reversible', async () => {
-  const store = await withDatabase('owner-relayed-answer'); await store.init();
-  const owner: Principal = { id: 'owner', role: 'admin', sessionKind: 'human' };
-  const master: Principal = { id: 'master', role: 'operator-agent', sessionKind: 'ai', scope: { repositories: ['owner/project'], workItems: ['*'] } };
-  const worker: Principal = { id: 'worker', role: 'worker', sessionKind: 'ai' };
-  const token = (actor: Principal) => `${actor.id}-${'x'.repeat(32)}`;
-  const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = null;
-  const { url, close } = await listen(server(engine, [owner, master, worker].map(actor => ({ ...actor, token: token(actor) }))));
   const post = (actor: Principal, path: string, body: unknown) => apiOk(url, token(actor), path, { body });
   const read = async (path: string) => (await fetch(`${url}/api/${path}`, { headers: { Authorization: `Bearer ${token(owner)}` } })).json();
   const cli = (...args: string[]) => promisify(execFile)(process.execPath, [resolve('bin/graphyard.mjs'), ...args], { env: { ...process.env, GRAPHYARD_URL: url, GRAPHYARD_TOKEN: token(master), GRAPHYARD_TOKEN_FILE: undefined } });
@@ -76,5 +75,5 @@ test('e2e:owner-relayed-answer — owner direction relayed by the master is reco
     await expect(history).toContainText('relayed by master from the owner: "Not yet"');
     await expect(history).toContainText('relayed by master from the owner: "It printed cleanly"');
     await expect(history).toContainText('Owner reversed the relayed answer');
-  } finally { await browser?.close(); await close(); await store.close(); }
+  } finally { await browser?.close(); }
 });

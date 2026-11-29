@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
+import type { Store } from '../src/store.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { processControlPlaneJob } from '../src/server/control-plane-observation.js';
 import { observationFixture } from './helpers/observation-fixture.js';
@@ -18,6 +19,8 @@ import type { Principal, Work } from '../src/model.js';
 // the item stuck on an old base tip and untriallable.
 
 const proof = 'e2e:resubmitted-epoch-observation-saves';
+let store: Store, engine: Engine;
+useTestStore('resubmitted-epoch-observation-saves', { leaseSeconds: 600 }, ctx => { ({ store, engine } = ctx); });
 
 async function commit(cwd: string, path: string, text: string, message: string) {
   await mkdir(join(cwd, path, '..'), { recursive: true });
@@ -27,14 +30,10 @@ async function commit(cwd: string, path: string, text: string, message: string) 
   return git(cwd, 'rev-parse', 'HEAD');
 }
 
-test(`${proof} — resubmission records its epoch workspace, observation jobs save on a moved base, and an already-stuck item recovers without an operator`, { timeout: 120_000 }, async t => {
+test(`${proof} — resubmission records its epoch workspace, observation jobs save on a moved base, and an already-stuck item recovers without an operator`, { timeout: 120_000 }, async () => {
   const base = await realpath(await temporaryDirectory('resubmitted-epoch-observation-saves'));
   const { root: checkout } = await gitRepo({ root: join(base, 'checkout'), files: { 'README.md': '# Fixture\n' }, origin: true });
 
-  const store = await withDatabase('resubmitted-epoch-observation-saves');
-  await store.init();
-  t.after(() => store.close());
-  const engine = new Engine(store, 600, 'owner/project');
   engine.gitRunner = gitRunnerFor(checkout);
   engine.baseBranch = 'main';
 

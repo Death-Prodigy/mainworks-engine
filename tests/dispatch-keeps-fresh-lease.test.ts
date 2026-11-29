@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { save } from '../src/store.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Engine } from '../src/engine.js';
+import { save, type Store } from '../src/store.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { earlyExitKey, failureHeld } from '../src/daemon/repeated-failure.js';
@@ -14,15 +14,14 @@ import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/rep
 
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
+let store: Store, engine: Engine;
+useTestStore('dispatch-keeps-fresh-lease', {}, ctx => { ({ store, engine } = ctx); });
+
 // What happened to GY-3498, GY-3502, GY-3542 and GY-3581 on 21 November 2026: one dispatch started
 // the worker on an account that exited at once, its supervisor released the epoch, and the same
 // dispatch started the next account under the next epoch. The loop's snapshot keeps only the newest
 // attempt's end, so the close step read each earlier epoch as a lease loss; two of them stop dispatch.
 test('integration:dispatch-keeps-fresh-lease — a released item builds on its running worker with no lease-loss session', { timeout: 120_000 }, async () => {
-  const store = await withDatabase('dispatch-keeps-fresh-lease');
-  await store.init();
-  try {
-    const engine = new Engine(store, 120, 'owner/project');
     const operator = { id: 'operator', role: 'admin', sessionKind: 'human' } as const;
     const coordinator = { id: 'loop', role: 'coordinator', sessionKind: 'ai' } as const;
     const worker = { id: 'worker-a', role: 'worker', sessionKind: 'ai' } as const;
@@ -82,5 +81,4 @@ test('integration:dispatch-keeps-fresh-lease — a released item builds on its r
     const second = await runCycle(config, state, effects, Date.now, undefined, () => {});
     assert.ok(second.actions.some(action => action.kind === 'close' && action.state === 'done' && action.detail.includes(`${worker.id}:${running}`)), 'the leaseless session is closed');
     assert.equal((await store.list())[0].sessions!.find(handle => handle.id === `${worker.id}:${running}`)?.state, 'finished');
-  } finally { await store.close(); }
 });

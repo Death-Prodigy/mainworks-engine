@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
+import type { Store } from '../src/store.js';
 import { compactLedger, ledgerCompactedKind } from '../src/store/compaction.js';
 
 /**
@@ -13,10 +14,10 @@ import { compactLedger, ledgerCompactedKind } from '../src/store/compaction.js';
 const routine = ['github.observed', 'github.queue', 'heartbeat', 'merge-writer.trial-step'];
 const history = ['stage', 'claim', 'review.verdict.recorded', 'merge.trial-step'];
 
-test('integration:events-routine-kinds-bounded — compaction removes only routine rows older than 7 days, keeps every history row and every newer row, and records the run', async t => {
-  const store = await withDatabase('events-routine-kinds-bounded');
-  t.after(() => store.close());
-  await store.init();
+let store: Store;
+useTestStore('events-routine-kinds-bounded', {}, ctx => { store = ctx.store; });
+
+test('integration:events-routine-kinds-bounded — compaction removes only routine rows older than 7 days, keeps every history row and every newer row, and records the run', async () => {
   const id = randomUUID();
   const now = new Date().toISOString();
   const work = { id, key: 'GY-R1', title: 'Routine kinds', type: 'feature', priority: 3, stage: 'build', ready: true, revision: 1, createdAt: now, updatedAt: now,

@@ -1,15 +1,11 @@
-import { listen } from './helpers/http-server.js';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
-import { Engine } from '../src/engine.js';
 import { setupMaster } from '../src/master/config.js';
 import { awaitRuntimeStart, launchSession, observeStart, SessionStartError } from '../src/master/launch.js';
 import type { Principal } from '../src/model.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 
@@ -46,21 +42,17 @@ test('integration:runtime-kind-basename — observeStart matches runtime kind by
   assert.ok(now <= 1000, 'a different runtime is refused at the start bound without extending to the ceiling');
 });
 
+const e2eCoordinator: Principal = { id: 'master', role: 'coordinator' };
+const e2eToken = `coordinator-${'t'.repeat(32)}`;
+let e2eUrl = '';
+useTestStore('runtime-kind-basename', { credentials: [{ ...e2eCoordinator, token: e2eToken }] }, ctx => { e2eUrl = ctx.url; });
+
 test('e2e:runtime-kind-basename — on a running test install a session launched by absolute path reads as started when Herdr reports its basename', async () => {
   const root = await temporaryDirectory('runtime-kind-basename-repo');
   const installDir = await temporaryDirectory('runtime-kind-basename-install');
-  const coordinator: Principal = { id: 'master', role: 'coordinator' };
-  const token = `coordinator-${'t'.repeat(32)}`;
-  let store: Store | null = null;
-  let close: (() => Promise<void>) | undefined;
+  const token = e2eToken, url = e2eUrl;
 
-  try {
-    store = await withDatabase('runtime-kind-basename');
-    await store.init();
-    const engine = new Engine(store, 120, 'owner/project');
-    const endpoint = await listen(server(engine, [{ ...coordinator, token }]));
-    const { url } = endpoint; close = endpoint.close;
-
+  {
     const { git } = await gitRepo({ root, files: { '.gitignore': '.mainworks/\n' } });
     git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
 
@@ -113,7 +105,5 @@ test('e2e:runtime-kind-basename — on a running test install a session launched
     });
 
     assert.equal(launched.started.state, 'started', launched.started.detail);
-  } finally {
-    await close?.();
   }
 });

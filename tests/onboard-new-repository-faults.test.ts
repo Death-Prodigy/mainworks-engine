@@ -17,13 +17,9 @@ import { awaitRuntimeStart, SessionStartError, startAgentSession } from '../src/
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { setupChecklist } from '../src/model/setup-checklist.js';
 import { encodeLoopCheckoutTrust, loopFetchRefusalHeader } from '../src/model/loop-presence.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 // GY-3336: three faults that left the lumina-investor install failing every cycle. (1) A remote
@@ -149,17 +145,14 @@ test('e2e:onboard-new-repository-faults — a remote refusing the fetch is one s
 
 // The standing line reaches the owner where they look: master status, and the Setup page through the
 // loop's coordination header. One engine serves both.
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string;
+let url = '';
 const operator: Principal = { id: 'human-operator', role: 'admin', sessionKind: 'human' };
 const coordinatorPrincipal: Principal = { id: 'master-loop', role: 'coordinator', sessionKind: 'ai' };
 const credentials = [operator, coordinatorPrincipal].map(entry => ({ ...entry, token: `${entry.id}-${'x'.repeat(32)}` }));
+useTestStore('onboard-new-repository-faults', { leaseSeconds: 7200, repository, credentials }, ctx => { url = ctx.url; });
 
 test('e2e:onboard-new-repository-faults — master status shows one attention line quoting the refusal while the backoff stands', async () => {
-  store = await withDatabase('onboard-new-repository-faults');
-  await store.init();
-  engine = new Engine(store, 7200, repository);
-  ({ url, close } = await listen(server(engine, credentials)));
-  try {
+  {
     const root = await temporaryDirectory('onboard-refused-status'), credentialsDir = await temporaryDirectory('onboard-refused-credentials');
     execFileSync('git', ['init', '-q', root]);
     const credentialFile = join(credentialsDir, 'coordinator.token');
@@ -198,7 +191,7 @@ test('e2e:onboard-new-repository-faults — master status shows one attention li
     const after = await (await fetch(`${url}/api/status`, { headers: { Authorization: `Bearer ${credentials[0]!.token}` } })).json() as any;
     assert.equal(after.setup.fetchRefusal, null);
     assert.ok(!setupChecklist(after).some(item => item.id === 'fetch-refusal'));
-  } finally { await close?.(); await store.close(); }
+  }
 });
 
 /** A Herdr pane on a virtual clock: `screen` until the keys it accepts are sent, then the runtime at work. */

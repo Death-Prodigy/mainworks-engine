@@ -5,11 +5,8 @@ import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 import { runCaretaker } from '../src/master/caretaker.js';
 import { runPlanner } from '../src/master/planner.js';
@@ -22,12 +19,12 @@ import { credentialMaskFor, masterCredentialMask, credentialMaskWords, readOnlyM
 const operator: Principal = { id: 'operator', role: 'admin' };
 const coordinator: Principal = { id: 'master', role: 'coordinator' };
 const tokens = new Map([['operator', 'operator-' + 'r'.repeat(40)], ['master', 'master-' + 'r'.repeat(40)]]);
+let planeUrl = '';
+useTestStore('login-home-roles', { credentials: [{ ...operator, token: tokens.get('operator')! }, { ...coordinator, token: tokens.get('master')! }] }, ctx => { planeUrl = ctx.url; });
 
 test('integration:login-home-every-role-borrows — caretaker and planner on host B borrow host A login in memory', async () => {
   const dir = await temporaryDirectory('login-home-roles', process.cwd());
   const hostAHome = join(dir, 'host-a-claude'), hostBRoot = join(dir, 'host-b'), worktree = join(dir, 'worktree');
-  const store = await withDatabase('login-home-roles');
-  let closePlane: (() => Promise<void>) | undefined;
   let closeLoginHome: (() => Promise<void>) | undefined;
   try {
     await mkdir(hostAHome, { recursive: true, mode: 0o700 });
@@ -37,14 +34,7 @@ test('integration:login-home-every-role-borrows — caretaker and planner on hos
     const credPath = join(hostAHome, '.credentials.json');
     await writeFile(credPath, v1Body, { mode: 0o600 });
 
-    await store.init();
-    const engine = new Engine(store, 120, 'owner/project');
-    const plane = await listen(server(engine, [
-      { ...operator, token: tokens.get('operator')! },
-      { ...coordinator, token: tokens.get('master')! },
-    ]));
-    closePlane = plane.close;
-
+    const plane = { url: planeUrl };
     const ok = (path: string, actor: Principal, body?: unknown) =>
       apiOk(plane.url, tokens.get(actor.id)!, path, { body });
 
@@ -130,8 +120,6 @@ console.log('[]');
     assert.equal(existsSync(join(hostBRoot, '.credentials.json')), false);
   } finally {
     await closeLoginHome?.();
-    await closePlane?.();
-    await store.close();
   }
 });
 

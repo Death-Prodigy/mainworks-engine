@@ -4,9 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { builderFixture } from './helpers/builder-fixture.js';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { dispatchWork } from '../src/master/dispatch.js';
 import { itemLine } from '../src/cli/master-status.js';
@@ -20,17 +20,16 @@ import type { Principal, Work } from '../src/model.js';
 // on the same account in the same worktree, and master status shows 'rework by the same Builder'.
 
 const proof = 'e2e:rework-returns-to-its-builder';
+let engine: Engine;
+useTestStore('rework-returns-to-its-builder', { leaseSeconds: 600 }, ctx => { engine = ctx.engine; });
 
-test(`${proof} — a refused head's rework continues its Builder's session on the same account in the same worktree`, { timeout: 120_000 }, async t => {
+test(`${proof} — a refused head's rework continues its Builder's session on the same account in the same worktree`, { timeout: 120_000 }, async () => {
   const yard = await builderFixture('rework-returns-to-its-builder');
   const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   await writeFile(join(yard.root, 'README.md'), '# Fixture\n');
   git(yard.root, 'add', 'README.md'); git(yard.root, 'commit', '-q', '-m', 'base');
   git(yard.root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
 
-  const store = await withDatabase('rework-returns-to-its-builder');
-  await store.init(); t.after(() => store.close());
-  const engine = new Engine(store, 600, 'owner/project');
   engine.gitRunner = gitRunnerFor(yard.root); engine.baseBranch = 'main';
   const operator: Principal = { id: 'operator', role: 'admin' }, worker: Principal = { id: yard.profile.principal, role: 'worker' };
   const run = (actor: Principal, command: string, id: string | null, data: unknown) => engine.execute(actor, command as never, id, data, randomUUID());

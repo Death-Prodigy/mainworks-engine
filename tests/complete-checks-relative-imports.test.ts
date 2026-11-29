@@ -8,13 +8,12 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { completeCommand } from '../src/cli/complete.js';
 import type { CliContext } from '../src/cli/context.js';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import type { Principal } from '../src/model.js';
-import { server } from '../src/server.js';
-import { withDatabase } from './helpers/postgres.js';
+import type { Store } from '../src/store.js';
+import { useTestStore } from './helpers/test-store.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { listen } from './helpers/http-server.js';
 
 const exec = promisify(execFile);
 const launcher = fileURLToPath(new URL('../bin/mainworks.mjs', import.meta.url));
@@ -107,23 +106,20 @@ test('integration:complete-checks-relative-imports — complete refuses a head a
   }
 });
 
+const e2eOperator: Principal = { id: 'operator', role: 'admin' };
+const e2eWorker: Principal = { id: 'worker-1', role: 'worker' };
+const e2eAdminToken = `e2e-admin-${'a'.repeat(32)}`;
+const e2eWorkerToken = `e2e-worker-${'w'.repeat(32)}`;
+let e2eStore: Store, e2eEngine: Engine, e2eUrl = '';
+useTestStore('complete-checks-relative-imports-e2e', { repository: 'owner/mainworks-e2e', credentials: [{ ...e2eOperator, token: e2eAdminToken }, { ...e2eWorker, token: e2eWorkerToken }] }, ctx => { e2eStore = ctx.store; e2eEngine = ctx.engine; e2eUrl = ctx.url; });
+
 test('e2e:complete-checks-relative-imports — on a running test install a worker completing a head with a missing relative import is refused at complete, before any trial', async () => {
   const { root } = await seedImportRepo('complete-checks-relative-imports-e2e');
-  const store = await withDatabase('complete-checks-relative-imports-e2e');
-  await store.init();
-  const operator: Principal = { id: 'operator', role: 'admin' };
-  const worker: Principal = { id: 'worker-1', role: 'worker' };
-  const adminToken = `e2e-admin-${'a'.repeat(32)}`;
-  const workerToken = `e2e-worker-${'w'.repeat(32)}`;
-  const engine = new Engine(store, 120, 'owner/mainworks-e2e');
+  const operator = e2eOperator, worker = e2eWorker, workerToken = e2eWorkerToken, store = e2eStore, engine = e2eEngine, url = e2eUrl;
   engine.gitRunner = gitRunnerFor(root);
   engine.baseBranch = 'main';
-  const { url, close } = await listen(server(engine, [
-    { ...operator, token: adminToken },
-    { ...worker, token: workerToken },
-  ]));
 
-  try {
+  {
     let item = await engine.execute(operator, 'create', null, {
       type: 'chore',
       title: 'Relative import check at complete',
@@ -185,4 +181,4 @@ test('e2e:complete-checks-relative-imports — on a running test install a worke
     const afterAccept = (await store.workDocument(item.id))!;
     assert.notEqual(afterAccept.stage, 'build', 'clean head leaves build stage');
     assert.equal(afterAccept.submission?.epoch, item.epoch, 'clean head submission recorded for epoch');
-  } finally { await close(); await store.close(); } });
+  } });

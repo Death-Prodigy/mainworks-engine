@@ -1,13 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { DEPLOYMENT_GRACE_MS, ENDPOINT_FRESH_MS, productionProvider, ProductionWatch } from '../src/production-watch.js';
 import { buildIdentity } from '../src/protocol-version.js';
-import { Engine } from '../src/engine.js';
+import type { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
 import { type Store as StoreType } from '../src/store.js';
 import type { Principal, Work } from '../src/model.js';
 import { listen } from './helpers/http-server.js';
+
+let store: StoreType, engine: Engine;
+useTestStore('production-watch-build-serving', { repository: 'owner/history' }, ctx => { ({ store, engine } = ctx); });
 
 // What production serves is observed from the deploy record and the watch alone: a fresh endpoint
 // observation of the exact release outranks the provider's newest successful deployment, which
@@ -82,13 +85,11 @@ test('unit:production-watch-build-serving — the watch observes the serving com
   // record `POST /api/production-environment` used to write (the route is gone, the read with it).
   {
 
-    const store = await withDatabase('production-watch-build-serving'); await store.init();
     const deployments = [deployment('d-live', 'success', sha(4))];
     const { watch } = watchOf({ built: 1, deployments });
     await watch.tick(true);
     const admin: Principal = { id: 'serving-admin', role: 'admin', sessionKind: 'human' };
     const credential = { ...admin, token: `serving-admin-${'s'.repeat(32)}` };
-    const engine = new Engine(store, 120, 'owner/history');
     const { url, close } = await listen(server(engine, [credential], { production: watch }));
     try {
       assert.equal((await store.pool.query("SELECT count(*)::int AS count FROM events WHERE kind='production.environment'")).rows[0].count, 0);
@@ -123,7 +124,7 @@ test('unit:production-watch-build-serving — the watch observes the serving com
       deployments.length = 0;
       await watch.tick(true);
       await readStatus(sha(1), 'build');
-    } finally { await close(); await store.close(); } }
+    } finally { await close(); } }
   // The provider's newest successful deployment outranks the running build: no ancestry is
   // compared, so a record older than the build still stands as what production serves.
   {

@@ -6,13 +6,10 @@ import { createServer } from 'node:net';
 import { chmod, mkdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { atomicPrivateWrite, atomicPrivateText } from '../src/master/config.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { readOnlyMountWrapper } from '../src/master/confinement.js';
@@ -23,12 +20,11 @@ import { installDirectory } from '../src/install/secrets.js';
 import { installIdFor } from '../src/install/types.js';
 import { deployUnitOf, proposedInstallUnits, recordInstallUnits } from '../src/install/units.js';
 
+const admin = 'move-admin-'.padEnd(40, 'a'), token = 'move-coordinator-'.padEnd(40, 'x');
+let url = '';
+useTestStore('move_skips_mask', { credentials: [{ id: 'operator', role: 'admin', sessionKind: 'human', token: admin }, { id: 'coordinator', role: 'coordinator', token }] }, ctx => { url = ctx.url; });
+
 test('integration:install-move-skips-mask-and-never-strands-an-install — the mask file stays behind, an unreadable file changes nothing, a failed copy is undone', async t => {
-  const store = await withDatabase('move_skips_mask'); await store.init();
-  const admin = 'move-admin-'.padEnd(40, 'a'), token = 'move-coordinator-'.padEnd(40, 'x');
-  const { url, close } = await listen(server(new Engine(store, 120, 'owner/project'), [
-    { id: 'operator', role: 'admin', sessionKind: 'human', token: admin }, { id: 'coordinator', role: 'coordinator', token }]));
-  t.after(async () => { await close(); await store.close(); });
   const scratch = await temporaryDirectory('move-skips-mask');
   const root = join(scratch, 'checkout'), configHome = join(scratch, 'config'), units = join(scratch, 'units');
   const directory = installDirectory(installIdFor('owner/project'), configHome);

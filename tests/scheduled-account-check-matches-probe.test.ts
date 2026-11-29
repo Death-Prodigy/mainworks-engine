@@ -1,15 +1,12 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import type { Store } from '../src/store.js';
 import type { Principal } from '../src/model.js';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { runCaretaker } from '../src/master/caretaker.js';
@@ -19,15 +16,15 @@ import { parseProbeFailure } from '../src/model/account-quota.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { smokeRegistryAccount } from '../src/runner/roles.js';
 import { shellQuote } from '../src/shell-quote.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 const exec = promisify(execFile);
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-
-const stores: Store[] = [];
-const servers: (() => Promise<void>)[] = [];
-after(async () => { for (const stop of servers) await stop(); for (const store of stores) await store.close(); });
+const schedOperator: Principal = { id: 'sched-operator', role: 'admin', sessionKind: 'human' };
+const schedCoordinator: Principal = { id: 'sched-loop', role: 'coordinator', sessionKind: 'ai' };
+const schedCredentials = [schedOperator, schedCoordinator].map(p => ({ ...p, token: `sched-${p.id}-${'x'.repeat(32)}` }));
+let schedUrl = '';
+useTestStore('e2e-sched-check-probe', { leaseSeconds: 7200, repository: 'owner/sched-probe', credentials: schedCredentials }, ctx => { schedUrl = ctx.url; });
 
 function writeStubAgy(binDir: string, name: string, mode: 'ok-noisy' | 'fail-noisy', providerError = '') {
   const file = join(binDir, `${name}.cjs`);
@@ -125,15 +122,8 @@ test('e2e:scheduled-account-check-matches-probe — scheduled check matches care
   assert.equal(parsedFail.reason, agyProviderError, 'file_watcher stderr log line must not replace the provider sentence');
 
   // Spin up a fixture control plane.
-  const operator: Principal = { id: 'sched-operator', role: 'admin', sessionKind: 'human' };
-  const coordinator: Principal = { id: 'sched-loop', role: 'coordinator', sessionKind: 'ai' };
-  const credentials = [operator, coordinator].map(p => ({ ...p, token: `sched-${p.id}-${'x'.repeat(32)}` }));
-  const token = (actor: Principal) => credentials.find(entry => entry.id === actor.id)!.token;
-  const store = await withDatabase('e2e-sched-check-probe');
-  stores.push(store);
-  await store.init();
-  const { url, close } = await listen(server(new Engine(store, 7200, 'owner/sched-probe'), credentials));
-  servers.push(close);
+  const operator = schedOperator, coordinator = schedCoordinator, url = schedUrl;
+  const token = (actor: Principal) => schedCredentials.find(entry => entry.id === actor.id)!.token;
 
   const apiCall = (bearer: string, path: string, body?: unknown) => apiOk(url, bearer, path, { body });
 

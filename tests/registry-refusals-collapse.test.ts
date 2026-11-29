@@ -1,8 +1,7 @@
-import { before, after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
-import { Store } from '../src/store.js';
+import { useTestStore } from './helpers/test-store.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import type { Principal } from '../src/model.js';
 
@@ -16,13 +15,9 @@ import type { Principal } from '../src/model.js';
 const operator: Principal = { id: 'operator', role: 'admin' };
 const coordinator: Principal = { id: 'master', role: 'coordinator' };
 const HOST = 'machine-a';
-let store: Store, registry: AgentRegistry;
+let registry: AgentRegistry;
 
-before(async () => {
-  store = await withDatabase('refusals'); await store.init();
-  registry = new AgentRegistry(store);
-});
-after(async () => { await store?.close(); });
+useTestStore('refusals', {}, ctx => { registry = new AgentRegistry(ctx.store); });
 
 const select = (role: string, work: string) => registry.select(coordinator, { role, host: HOST, work }, randomUUID());
 

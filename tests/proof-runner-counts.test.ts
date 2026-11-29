@@ -7,12 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { freePort } from '../src/cli/test-isolation.js';
 import { defaultRepositoryPolicy } from '../src/model/repository-policy.js';
 import { setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import type { Store } from '../src/store.js';
+import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeOne, runMergeTrial, type MergeRecordEvent } from '../src/merge-writer/executor.js';
@@ -21,7 +20,6 @@ import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { countJunitCases, countProofCases, junitCases } from '../src/proof-runner.js';
 import { runProof } from '../src/cli/verify.js';
 import type { Principal, Work } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { apiOk } from './helpers/api.js';
 
@@ -75,14 +73,13 @@ async function trial(fixture: Fixture, directory: string, proofs: string[], run:
   return runMergeTrial({ root: fixture.checkout, base: join(directory, 'managed'), mergeSha: git(fixture.checkout, 'rev-parse', 'HEAD'), changedFiles: ['change.txt'], proofs, proofFiles: [], baseTip: fixture.baseTip, timeoutMs: 120_000, key: 'GY-1', retries: 0, attribute: false, reproduce, environment: { PATH: process.env.PATH! }, run, remove: async () => {} });
 }
 
+const token = 'fixture-coordinator-' + 'x'.repeat(32);
+let store: Store, engine: Engine, url = '';
+useTestStore('proof-runner-counts', { repository: 'owner/proofs', credentials: [{ ...coordinator, token }] }, ctx => { ({ store, engine, url } = ctx); });
+
 test(`${own} — a vitest repository's passing proof records executed >= 1 and the head merges; a failing one is refused with its count; a proof no test names is refused with that reason`, { timeout: 600_000 }, async () => {
   const root = await temporaryDirectory('proof-runner-counts'), servePort = await freePort();
-  let store: Store | undefined, close: (() => Promise<void>) | undefined;
-  try {
-    store = await withDatabase('proof-runner-counts'); await store.init();
-    const engine = new Engine(store, 120, 'owner/proofs');
-    const token = 'fixture-coordinator-' + 'x'.repeat(32);
-    const { url, close: stop } = await listen(server(engine, [{ ...coordinator, token }])); close = stop;
+  {
     setRepositoryPolicy({ ...defaultRepositoryPolicy, e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
     let branchNumber = 0;
     for (const mode of ['passing', 'failing', 'unnamed'] as const) {
@@ -119,7 +116,7 @@ test(`${own} — a vitest repository's passing proof records executed >= 1 and t
       if (mode === 'failing') { assert.deepEqual(counts, { executed: 1, failed: 1 }); assert.match(recorded.mergeLedger!.refusal!.reason, /unit:declared.*the trial ran 1 and 1 failed/); }
       if (mode === 'unnamed') { assert.deepEqual(counts, { executed: 0, failed: 0, reason: 'no test file names it' }); assert.match(recorded.mergeLedger!.refusal!.reason, /unit:absent.*no test file names it/); }
     }
-  } finally { await close?.(); if (store) await store.close(); } });
+  } });
 
 test(`${own} — a failing check and a crashing runner each keep what the runner said: its count, or that it ended abnormally`, { timeout: 120_000 }, async () => {
   const root = await temporaryDirectory('proof-runner-abnormal');
