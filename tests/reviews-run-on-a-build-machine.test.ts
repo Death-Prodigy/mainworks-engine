@@ -143,8 +143,8 @@ const run: ChildRun = async (command, args, options) => command.endsWith('bwrap'
 /** Launch a code review and a product review, see where status says each runs, let them answer, and return both recorded verdicts. */
 async function reviewBoth(codeKey: string, productKey: string) {
   const [code, product] = [await item(codeKey), await item(productKey)];
-  const codeLaunch = await launchReview(root, code, 'review-claude', [], now(), { run, headless: spawnHeadless, sessionHost: placement });
-  const productLaunch = await launchReview(root, product, 'review-claude', [], now(), { run, headless: spawnHeadless, sessionHost: placement, product: true });
+  const codeLaunch = await launchReview(root, code, 'review-claude', [], now(), { run, headless: spawnHeadless, headlessStartupMs: 50, sessionHost: placement });
+  const productLaunch = await launchReview(root, product, 'review-claude', [], now(), { run, headless: spawnHeadless, headlessStartupMs: 50, sessionHost: placement, product: true });
   await until(async () => runningReviewPlaces(root).length === 2, 'both review runs to start', 120_000, 50);
   const places = runningReviewPlaces(root).sort((a, b) => a.work.localeCompare(b.work));
   await Promise.all([codeKey, productKey].map(key => writeFile(join(gate, key), '')));
@@ -204,7 +204,7 @@ test(`${proof} — product review fallback to Lead machine prepares dependencies
   await setHostSessions(target, 2, { file: hostsFile });
   // Case 1: prompt exceeds 64 KiB, so startHeadlessSession keeps the product review local even when a host was chosen.
   const large = await item('GY-9505', { sha: depHead, criteriaText: `The feature works ${'x'.repeat(70 * 1024)}` });
-  const largeLaunch = await launchReview(root, large, 'review-claude', [], now(), { run, headless: spawnHeadless, sessionHost: async () => target, product: true });
+  const largeLaunch = await launchReview(root, large, 'review-claude', [], now(), { run, headless: spawnHeadless, headlessStartupMs: 50, sessionHost: async () => target, product: true });
   await writeFile(join(gate, 'GY-9505'), '');
   await until(async () => {
     const record = (await readReviewLedger(root)).reviews.find(entry => entry.id === largeLaunch.review);
@@ -218,7 +218,7 @@ test(`${proof} — product review fallback to Lead machine prepares dependencies
   // Case 2: host is cooled down when runRemoteSession runs, so host session falls back to this machine.
   await coolSessionHost(target, 'host busy');
   const cooled = await item('GY-9506', { sha: depHead });
-  const cooledLaunch = await launchReview(root, cooled, 'review-claude', [], now(), { run, headless: spawnHeadless, sessionHost: async () => target, product: true });
+  const cooledLaunch = await launchReview(root, cooled, 'review-claude', [], now(), { run, headless: spawnHeadless, headlessStartupMs: 50, sessionHost: async () => target, product: true });
   await writeFile(join(gate, 'GY-9506'), '');
   await until(async () => {
     const record = (await readReviewLedger(root)).reviews.find(entry => entry.id === cooledLaunch.review);

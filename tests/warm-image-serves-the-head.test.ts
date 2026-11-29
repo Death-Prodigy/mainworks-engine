@@ -50,6 +50,7 @@ const runWithHosts: ChildRun = (command, args, options) =>
       ...options?.env,
       PATH: `${hosts.bin}:${process.env.PATH}`,
       GRAPHYARD_STANDIN_NODE_MODULES: join(source, 'node_modules'),
+      GRAPHYARD_PROBE_SAMPLE_SECONDS: '0',
     },
   });
 
@@ -149,7 +150,7 @@ test('integration:warm-image-serves-the-head — warm image is keyed to lockfile
     const seen = () => ['cli', 'server'].map(name => { const { ino, mtimeMs } = statSync('dist/' + name + '.mjs'); return ino + ':' + mtimeMs; }).join(',');
     const before = seen();
     const help = execFileSync(process.execPath, ['bin/graphyard.mjs', '--help'], { encoding: 'utf8' });
-    await new Promise(resolve => setTimeout(resolve, 1500));
+    await new Promise(resolve => setTimeout(resolve, 300));
     const hasMarker = help.includes(${JSON.stringify(marker)});
     console.log('HEAD_SEEN=' + hasMarker);
     console.log('DIST=' + before + '>' + seen());
@@ -178,6 +179,8 @@ test('integration:warm-image-serves-the-head — warm image is keyed to lockfile
   const family = warmImageTag(digest, lockHash);
   const warmImages = async (state: string) => Object.keys(JSON.parse(await readFile(join(state, 'state.json'), 'utf8')).images).filter(name => name.startsWith(`${family}-`)).sort();
   const verified = [base];
+  // Retention depends only on the lockfile hash and commit tag; drop src/ and the entry builder on the follow-up commits so stand-in Docker does not archive and re-bundle src/ twice more.
+  await runWithHosts('git', ['-C', root, 'rm', '-rq', 'src', 'bin/built-entry.mjs']);
   for (const label of ['third', 'fourth']) {
     const commit = await commitFile(root, 'tests/cli.test.ts', `// ${label} base\nexport {};\n`);
     const warmed = await warmCommitOnHosts({
@@ -203,7 +206,7 @@ test('integration:warm-image-serves-the-head — warm image is keyed to lockfile
     const child = spawn(process.execPath, [join(launcher, 'bin', 'graphyard.mjs')], { env: { ...process.env, NODE_COMPILE_CACHE: join(launcher, 'cache') }, stdio: ['ignore', 'pipe', 'inherit'] });
     await new Promise<void>(resolve => child.stdout!.on('data', chunk => { if (String(chunk).includes('waiting')) resolve(); }));
     child.kill(signal);
-    const ended = await Promise.race([once(child, 'exit').then(([code, by]) => by ?? code), new Promise(resolve => setTimeout(() => resolve('still running'), 5_000))]);
+    const ended = await Promise.race([once(child, 'exit').then(([code, by]) => by ?? code), new Promise(resolve => setTimeout(() => resolve('still running'), 5_000).unref())]);
     if (ended === 'still running') child.kill('SIGKILL');
     assert.equal(ended, signal, `${signal} ends the in-process command`);
   }
