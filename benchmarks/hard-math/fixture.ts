@@ -22,7 +22,7 @@ import { defaultChildRun } from '../../src/child-runner.js';
 import { git, command } from './process.js';
 import { generate } from './generator.js';
 import { components } from './work.js';
-import { oracle } from './oracle.js';
+import { oracle, type OracleSession } from './oracle.js';
 import type { RunContext } from './runner.js';
 
 // Keep regexp/string escapes literal in the emitted controlled ES module.
@@ -34,9 +34,10 @@ const app=String.raw`document.querySelector('#form').addEventListener('submit',a
  */
 export const controlledWallClockSeconds={standard:90,repair:270};
 /** An oracle lookup fixture for controlled tests only; never an implementation solver. */
-export async function writeControlledArtifact(root:string,python:string,oracleFile:string,signal?:AbortSignal,seeds:readonly number[]=[1,2,3]) {
+export async function writeControlledArtifact(root:string,python:string,oracleFile:string,signal?:AbortSignal,seeds:readonly number[]=[1,2,3],oracleSession?:OracleSession) {
   const samples=seeds.flatMap(seed=>generate(seed));
-  const refs=await oracle(python,samples.map(request=>({request,reference:true})),oracleFile,signal);
+  const inputs=samples.map(request=>({request,reference:true}));
+  const refs=oracleSession?await oracleSession.call(inputs,signal):await oracle(python,inputs,oracleFile,signal);
   const {parseRequest}=await import(new URL('./seed/src/contract.mjs',import.meta.url).href);
   const table=Object.fromEntries(samples.map((sample,i)=>[parseRequest(sample).coefficients.map(String).join(','),refs[i]]));
   await writeFile(join(root,'src/solver.mjs'),`import {parseRequest} from './contract.mjs';\nconst table=${JSON.stringify(table)};\nexport function solve(value){const {coefficients}=parseRequest(value);if(coefficients.length===1)return {roots:[]};const result=table[coefficients.map(String).join(',')];if(!result)throw {code:'INVALID_REQUEST'};return result;}\n`);
@@ -111,7 +112,7 @@ export async function fixtureExecutor(c:RunContext,options:{missingDelivery?:boo
     await writeFile(join(a.directory,'fixture',`${a.work.component}.txt`),`Controlled executor fixture: ${a.work.component}; correct=${correct}\n`);
     if(a.work.component==='integration'||a.work.component==='single') {
       if(correct) {
-        await writeControlledArtifact(a.directory,c.config.oraclePython,c.oracleFile,c.signal,[c.config.seed]);
+        await writeControlledArtifact(a.directory,c.config.oraclePython,c.oracleFile,c.signal,[c.config.seed],c.oracle);
       }
     }
     await git(a.directory,'add','.');await git(a.directory,'commit','-q','-m',`Controlled ${a.work.component} ${correct?'fixture':'negative fixture'}`);
@@ -154,26 +155,52 @@ export async function fixtureExecutor(c:RunContext,options:{missingDelivery?:boo
     for(const result of await mergeHeads(writer,ready.map(r=>r.item))) {if('error' in result) throw result.error;assert.equal(result.outcome.outcome,'merged',JSON.stringify(result.outcome));}
     ready=[];
   };
-  for(let i=0;i<c.receipt.work.length;i++) {
-    const work=c.receipt.work[i],depends:readonly string[]=components.find(x=>x.id===work.component)?.depends??[];
-    // Its dependencies just landed: re-read the graph now, as the loop's reclaim does, not at the plane's next 2 s tick.
-    if(ready.some(r=>depends.includes(r.component))) {await land();await c.plane.call(`work/${work.id}/resync`,c.coordinator,{});}
-    let attempt=i<3?first[i]:await claim(work,i);
-    let item=await submit(attempt,!(options.incorrectArtifact || options.injectRepair && work.component==='integration'));
-    if(work.component==='integration'||work.component==='single') {
-      if(options.injectRepair && work.component==='integration') {
-        assert.equal(await c.certify(item),false,`known bad starter must fail the external producer: ${certificationFailure(c)}`);
-        item=await c.plane.call(`work/${item.id}`,c.coordinator);
-        assert.ok(item.evidence.some((e:any)=>e.proof==='manual:certified-artifact' && e.trusted && e.result==='fail'));
-        assert.equal(item.delivery??null,null,'controlled failed certification is retained before rework and any canonical merge call');
-        await c.plane.call(`work/${item.id}/rework`,c.operator,{reason:'External exact oracle rejected controlled integration fault',previousWorkerStopped:true});
-        attempt=await claim(work,i);item=await submit(attempt,true);
-      }
-      if(!options.incorrectArtifact) assert.equal(await c.certify(item),true,`correct fixture is independently certified: ${certificationFailure(c)}`);
-      else {assert.equal(await c.certify(item),false);return;}
-      if(options.missingDelivery) return;
+  let index=0;
+  while(index<c.receipt.work.length) {
+    const wave:{work:typeof c.receipt.work[number];i:number}[]=[];
+    while(index<c.receipt.work.length) {
+      const work=c.receipt.work[index],depends:readonly string[]=components.find(x=>x.id===work.component)?.depends??[];
+      if(ready.some(r=>depends.includes(r.component)) || wave.some(w=>depends.includes(w.work.component))) break;
+      wave.push({work,i:index++});
     }
-    ready.push({component:work.component,item:await proofAndReview(item)});
+    const runOne=async({work,i}:{work:typeof c.receipt.work[number];i:number},slot:number)=>{
+      let attempt=i<3?first[i]:await claim(work,slot);
+      let item=await submit(attempt,!(options.incorrectArtifact || options.injectRepair && work.component==='integration'));
+      if(work.component==='integration'||work.component==='single') {
+        if(options.injectRepair && work.component==='integration') {
+          assert.equal(await c.certify(item),false,`known bad starter must fail the external producer: ${certificationFailure(c)}`);
+          item=await c.plane.call(`work/${item.id}`,c.coordinator);
+          assert.ok(item.evidence.some((e:any)=>e.proof==='manual:certified-artifact' && e.trusted && e.result==='fail'));
+          assert.equal(item.delivery??null,null,'controlled failed certification is retained before rework and any canonical merge call');
+          await c.plane.call(`work/${item.id}/rework`,c.operator,{reason:'External exact oracle rejected controlled integration fault',previousWorkerStopped:true});
+          attempt=await claim(work,slot);item=await submit(attempt,true);
+        }
+        if(!options.incorrectArtifact) assert.equal(await c.certify(item),true,`correct fixture is independently certified: ${certificationFailure(c)}`);
+        else {assert.equal(await c.certify(item),false);return 'stop' as const;}
+        if(options.missingDelivery) return 'stop' as const;
+      }
+      ready.push({component:work.component,item:await proofAndReview(item)});
+      return 'ok' as const;
+    };
+    // Run independent wave items concurrently on distinct worker slots instead of serially (GY-4219).
+    let cursor=0,stopped=false;
+    await Promise.all(Array.from({length:Math.min(c.workers.length,wave.length)},async(_,slot)=>{
+      while(cursor<wave.length && !stopped) {
+        const entry=wave[cursor++];
+        if(await runOne(entry,entry.i<3?entry.i:slot)==='stop') stopped=true;
+      }
+    }));
+    if(stopped) return;
+    if(index<c.receipt.work.length) {
+      await land();
+      const nextIds:string[]=[];
+      for(let j=index;j<c.receipt.work.length;j++) {
+        const w=c.receipt.work[j],depends:readonly string[]=components.find(x=>x.id===w.component)?.depends??[];
+        if(c.receipt.work.slice(index,j).some(prev=>depends.includes(prev.component))) break;
+        nextIds.push(w.id);
+      }
+      await Promise.all(nextIds.map(id=>c.plane.call(`work/${id}/resync`,c.coordinator,{})));
+    }
   }
   await land();
   await c.snapshot();
@@ -207,7 +234,7 @@ export async function fixtureExecutor(c:RunContext,options:{missingDelivery?:boo
     const effects={snapshot:async()=>({work:await c.snapshot(),now:new Date().toISOString()}),agents:()=>[],
       credentials:async(profiles:{name:string}[])=>Object.fromEntries(profiles.map(p=>[p.name,{available:true,reason:null}])),
       reconcileReviews:async()=>reconcileReviews(c.root,config,{run:runtime,work:await c.snapshot(),agents:[]}),reconcileProducers:async()=>({producers:[]}),launchReview:async()=>{},launchProducer:async()=>{},persist:async()=>{},
-      launchPostMergeReview:(item:any,request:any,profile:any,_agents:any,at:string)=>launchReview(c.root,item,profile.name,[],at,{run:runtime,headless,requestId:request.id,postMerge:{mergeSha:request.sha,baseTip:request.baseSha}}),
+      launchPostMergeReview:(item:any,request:any,profile:any,_agents:any,at:string)=>launchReview(c.root,item,profile.name,[],at,{run:runtime,headless,headlessStartupMs:0,requestId:request.id,postMerge:{mergeSha:request.sha,baseTip:request.baseSha}}),
     };
     const tick=await runDispatchTick(config,cursor,effects);
     assert.deepEqual(tick.refused,[],JSON.stringify(tick.refused));
