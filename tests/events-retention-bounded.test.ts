@@ -61,18 +61,28 @@ test('e2e:events-retention-bounded — one retention pass over 200,000 events de
   const loopPayload = await sample('loop-state.saved'), heartbeatPayload = await sample('heartbeat');
   assert.ok(heartbeatPayload.delta, 'a routine save stores a delta');
 
-  // 200,000 events, each a copy of its writer's row: 400 items with a create row, 300 old heartbeats and one recent;
-  // 70,000 old loop-state saves and 10,000 recent ones.
+  // 200,000 events, each a copy of its writer's row, seeded in two bulk statements: 400 items with a create row,
+  // 300 old heartbeats and one recent; 70,000 old loop-state saves and 10,000 recent ones.
   const items = 400, oldBeats = 300, oldLoop = 70_000, recentLoop = 10_000;
-  for (let n = 1; n <= items; n++) {
-    const item = randomUUID(), doc = { id: item, key: `GY-S${n}`, title: `Seed ${n}`, type: 'chore', stage: 'build', ready: true, priority: 3, epoch: 1, evidence: [], revision: 0 };
-    await store.pool.query('INSERT INTO work_items(id, document) VALUES($1,$2)', [item, JSON.stringify(doc)]);
-    const created = (await store.pool.query(`INSERT INTO events(work_id, actor, kind, payload, created_at) VALUES($1, 'graphyard', 'create', $2, now() - interval '30 days') RETURNING seq`, [item, JSON.stringify({ work: doc })])).rows[0].seq;
-    await store.pool.query(`INSERT INTO events(work_id, actor, kind, payload, created_at)
-      SELECT $1, 'graphyard', 'heartbeat', jsonb_set(jsonb_set($2::jsonb, '{delta,base}', to_jsonb($3::bigint)), '{delta,revision}', to_jsonb(d)),
-        CASE WHEN d > $4::int THEN now() - interval '1 hour' ELSE now() - interval '30 days' + d * interval '1 second' END
-      FROM generate_series(1, $4::int + 1) d`, [item, JSON.stringify(heartbeatPayload), created, oldBeats]);
-  }
+  const itemIds = Array.from({ length: items }, () => randomUUID());
+  await store.pool.query(`WITH seeded AS (
+      INSERT INTO work_items(id, document)
+      SELECT id, jsonb_build_object('id', id, 'key', 'GY-S' || n, 'title', 'Seed ' || n, 'type', 'chore', 'stage', 'build', 'ready', true, 'priority', 3, 'epoch', 1, 'evidence', '[]'::jsonb, 'revision', 0)
+      FROM unnest($1::uuid[]) WITH ORDINALITY AS t(id, n)
+      RETURNING id, document
+    ),
+    created AS (
+      INSERT INTO events(work_id, actor, kind, payload, created_at)
+      SELECT id, 'graphyard', 'create', jsonb_build_object('work', document), now() - interval '30 days'
+      FROM seeded
+      RETURNING work_id, seq
+    )
+    INSERT INTO events(work_id, actor, kind, payload, created_at)
+    SELECT c.work_id, 'graphyard', 'heartbeat',
+      jsonb_set(jsonb_set($2::jsonb, '{delta,base}', to_jsonb(c.seq::bigint)), '{delta,revision}', to_jsonb(d)),
+      CASE WHEN d > $3::int THEN now() - interval '1 hour' ELSE now() - interval '30 days' + d * interval '1 second' END
+    FROM created c
+    CROSS JOIN generate_series(1, $3::int + 1) d`, [itemIds, JSON.stringify(heartbeatPayload), oldBeats]);
   await store.pool.query(`INSERT INTO events(actor, kind, payload, created_at)
     SELECT 'fixture-coordinator', 'loop-state.saved', $1, CASE WHEN d > $2::int THEN now() - interval '1 hour' ELSE now() - interval '30 days' + d * interval '10 milliseconds' END
     FROM generate_series(1, $2::int + $3::int) d`, [JSON.stringify(loopPayload), oldLoop, recentLoop]);
@@ -120,7 +130,7 @@ test('e2e:events-retention-bounded — one retention pass over 200,000 events de
   const started = performance.now();
   let runs = 0;
   try {
-    for (let run = await compactLedger(timed); runs++, run.cursor !== 0; run = await compactLedger(timed)) assert.ok(runs < 50, 'one pass finishes');
+    for (let run = await compactLedger(timed, { pauseMs: 0 }); runs++, run.cursor !== 0; run = await compactLedger(timed, { pauseMs: 0 })) assert.ok(runs < 50, 'one pass finishes');
   } finally { running = false; await reader; }
   const passMs = performance.now() - started;
 
