@@ -4,6 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { useTestStore } from './helpers/test-store.js';
+import { apiOk } from './helpers/api.js';
 import { Store } from '../src/store.js';
 import type { Work } from '../src/model.js';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
@@ -76,12 +77,7 @@ useTestStore('loop-cycle-cost', { credentials: [{ id: 'coordinator', role: 'coor
 
 
 /** The loop's own read: the coordination view, named to the control plane as the live loop's poll. */
-async function loopSnapshot() {
-  const response = await fetch(`${origin}/api/work-snapshot`, { headers: { Authorization: `Bearer ${coordinatorToken}`, [coordinationViewHeader]: 'coordination', [loopPresenceHeader]: '30' }, signal: AbortSignal.timeout(60_000) });
-  const text = await response.text();
-  assert.equal(response.status, 200, text.slice(0, 500));
-  return JSON.parse(text) as { work: Work[]; now: string };
-}
+const loopSnapshot = () => apiOk(origin, coordinatorToken, 'work-snapshot', { headers: { [coordinationViewHeader]: 'coordination', [loopPresenceHeader]: '30' }, signal: AbortSignal.timeout(60_000) }) as Promise<{ work: Work[]; now: string }>;
 
 test('integration:loop-cycle-cost — one cycle on a 3,300-done 34-open ledger loads no done item and stays cheap', async () => {
   await loopSnapshot(); // warm-up: connection setup, plans and JIT never enter the measurement
@@ -108,8 +104,7 @@ test('integration:loop-cycle-cost — one cycle on a 3,300-done 34-open ledger l
   assert.equal(snapshot.work.filter(item => item.stage !== 'done').length, OPEN, 'every open item is in the loop\'s snapshot');
   assert.deepEqual(done.map(item => item.key).sort(), ['GY-D1', 'GY-D2'], 'the done items in the loop\'s snapshot are the one an open item references and the one that merged within the recent-changes window');
   // A read by any other coordination reader (the worker's sync) still sees every settled summary.
-  const workerRead = await fetch(`${origin}/api/work-snapshot`, { headers: { Authorization: `Bearer ${coordinatorToken}`, [coordinationViewHeader]: 'coordination' } });
-  const workerView = await workerRead.json() as { work: Work[] };
+  const workerView = await apiOk(origin, coordinatorToken, 'work-snapshot', { headers: { [coordinationViewHeader]: 'coordination' } }) as { work: Work[] };
   assert.equal(workerView.work.length, DONE + OPEN, 'a coordination read that is not the loop\'s own poll still holds every item');
   // The bounds, set from the measured after value (41 ms CPU, +0.9 MB on the loaded host this was
   // written on; the base tip measured 423 ms CPU over the same cycle, every done item in the read).
