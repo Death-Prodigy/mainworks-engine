@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { writeFileSync } from 'node:fs';
+import { symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { priorityServer } from './helpers/priority-server.js';
@@ -26,8 +26,9 @@ test('integration:ask-delivers-question — ask gives the investigator its quest
     const { root: repo } = await gitRepo({ label: 'ask-delivers-question-repo', files: { 'README.md': 'hello\n' } });
     const bin = await temporaryDirectory('ask-delivers-question-bin');
     writeFileSync(join(bin, 'claude'), stubRuntime, { mode: 0o755 });
-    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, NODE_COMPILE_CACHE: join(bin, 'compile-cache'), GRAPHYARD_URL: f.url, GRAPHYARD_TOKEN: f.tokens.worker };
-    delete env.GRAPHYARD_TOKEN_FILE; delete env.GRAPHYARD_ASK_RUNTIME;
+    symlinkSync(process.execPath, join(bin, 'node')); // the stand-in's node, without host runtimes beside it
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: [bin, '/usr/bin', '/bin'].join(':'), NODE_COMPILE_CACHE: join(bin, 'compile-cache'), GRAPHYARD_URL: f.url, GRAPHYARD_TOKEN: f.tokens.worker };
+    for (const key of ['GRAPHYARD_TOKEN_FILE', 'GRAPHYARD_ASK_RUNTIME', 'MAINWORKS_URL', 'MAINWORKS_TOKEN', 'MAINWORKS_TOKEN_FILE', 'MAINWORKS_ASK_RUNTIME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CURSOR_CONFIG_DIR', 'XDG_DATA_HOME']) delete env[key];
 
     const { stdout } = await promisify(execFile)(process.execPath, [cli, 'ask', item.key, 'Where', 'is', 'the', 'readme?'], { cwd: repo, env });
     const printed = JSON.parse(stdout);
