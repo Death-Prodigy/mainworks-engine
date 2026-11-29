@@ -97,7 +97,6 @@ export function runChild(command: string, args: string[], options: ChildRunOptio
     const [file, ...argv] = [...(options.wrapper ?? []), command, ...args];
     try { child = spawn(file!, argv, { cwd: options.cwd, env, detached: !!options.group, stdio: [options.input !== undefined ? 'pipe' : 'ignore', options.stdout === 'inherit' ? 'inherit' : 'pipe', options.stderr === 'inherit' ? 'inherit' : 'pipe', ...(options.extraFds ?? [])] }); }
     catch (error) { reject(new ChildProcessError(command, args, { stdout: '', stderr: '', status: null, signal: null, timedOut: false, cause: error })); return; }
-    if (options.input !== undefined) child.stdin?.end(options.input);
     const out: Buffer[] = [], err: Buffer[] = [];
     let outBytes = 0, errBytes = 0, timedOut = false, startupTimedOut = false, settled = false, spawnFailure: unknown;
     let killTimer: NodeJS.Timeout | undefined;
@@ -125,6 +124,11 @@ export function runChild(command: string, args: string[], options: ChildRunOptio
       else if (status === 0) resolve(stdout);
       else reject(new ChildProcessError(command, args, { stdout, stderr, status, signal, timedOut: false }));
     };
+    if (options.input !== undefined) {
+      // A child that exits without reading its stdin closes the pipe; EPIPE on stdin is not a runner crash, and close reports the child's exit (GY-4178).
+      child.stdin?.on('error', error => { if ((error as NodeJS.ErrnoException).code !== 'EPIPE') { spawnFailure ??= error; finish(null, null); } });
+      child.stdin?.end(options.input);
+    }
     child.on('error', error => { spawnFailure ??= error; finish(null, null); });
     child.on('close', (status, signal) => finish(status, signal));
   });
