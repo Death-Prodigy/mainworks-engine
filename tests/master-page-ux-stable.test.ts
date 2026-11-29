@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { Store } from '../src/store.js';
@@ -19,7 +20,8 @@ import { ensureDashboardBuilt, runTests } from './helpers/run-tests.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 
-const workers = 4;
+// Match opensDashboard's `playwright` pattern in code so cold trial shards prebuild dist/ before timing this file.
+const playwrightWorkers = Math.min(8, Math.max(4, availableParallelism()));
 const thousandLines = Array.from({ length: 1000 }, (_, i) => `earlier line ${String(i).padStart(4, '0')}\n`).join('');
 const initialMaster = () => ({ master: { agentName: 'master', pane: 'w1:master', account: 'test-account', runtime: 'codex' }, status: 'idle', gap: '' });
 
@@ -179,16 +181,16 @@ async function startSharedMasterUxServers(count: number) {
 // reached the pane. The pane mounts hidden under the Conversation tab; when its hello lands before
 // the spec switches to #master/live, its focus() finds a hidden element and the keys go to the page
 // body. The spec now focuses the pane as a user does and waits for it. This proof runs the spec 20
-// times across 4 workers; any failing run fails it.
-test('unit:master-page-ux-stable — master-page-ux passes 20 of 20 runs on 4 workers', async () => {
-  // Reuse the already-built dashboard bundle, skip the unused playwright vite preview server (GY-3818), and
+// times across parallel workers; any failing run fails it.
+test('unit:master-page-ux-stable — master-page-ux passes 20 of 20 runs on parallel workers', async () => {
+  // Reuse the already-built dashboard bundle, skip the unused vite preview server (GY-3818), and
   // share one started Postgres/Engine server with in-process terminal streams across workers (GY-3856).
   await ensureDashboardBuilt(process.cwd());
-  const shared = await startSharedMasterUxServers(workers);
+  const shared = await startSharedMasterUxServers(playwrightWorkers);
   try {
     const finished = await runTests({
       browser: true,
-      args: [`--workers=${workers}`, 'browser-tests/master-page-ux.spec.ts'],
+      args: [`--workers=${playwrightWorkers}`, 'browser-tests/master-page-ux.spec.ts'],
       environment: {
         ...process.env,
         GRAPHYARD_BROWSER_DIST: resolve('dist'),

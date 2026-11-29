@@ -105,32 +105,14 @@ const test = base.extend<{}, { server: SharedServer }>({
 async function fixture(shared: SharedServer, phone = false) {
   const { site, url, context, page } = shared;
   await context.setOffline(false);
-  // Reuse the already-loaded dashboard shell and xterm bundle across runs: switching to #work
-  // unmounts MasterPage and LiveTerminal cleanly (closing the socket and disposing xterm) without
-  // re-parsing the >500 KB React + xterm bundles 40 times.
-  const onShell = page.url().startsWith(url) && await page.evaluate(() => !!document.querySelector('.shell'));
-  if (onShell) {
-    const hasNotice = await page.evaluate(() => {
-      location.hash = '#work';
-      (window as any).terminalStates.length = 0;
-      delete (window as any).survivedDrop;
-      const notice = !!document.querySelector('.notice.danger');
-      if (notice) document.dispatchEvent(new Event('visibilitychange'));
-      return notice;
-    });
-    await expect(page.locator('.live-terminal')).toHaveCount(0, settled);
-    if (hasNotice) await expect(page.locator('.notice.danger')).toHaveCount(0, settled);
-  } else {
-    await page.goto('about:blank');
-  }
   await page.setViewportSize(phone ? { width: 390, height: 844 } : { width: 1280, height: 900 });
+  await page.goto('about:blank');
   const logFile = join(site, `herdr-${randomUUID()}.log`);
   const current = initialMaster();
   const save = () => saveMasterState(join(site, 'master.daemon.json'), current);
   await save();
   await shared.reset(logFile);
-  if (onShell) await page.evaluate(() => { location.hash = '#master'; });
-  else await page.goto(`${url}/#master`);
+  await page.goto(`${url}/#master`);
   await openLiveSession(page);
   const calls = async () => (await readFile(logFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const inputs = async () => (await calls()).filter(entry => entry.command?.type === 'terminal.input').map(entry => entry.command.text);
@@ -234,11 +216,7 @@ test(`e2e:master-page-ux — history, fitting, native input, clipboard, reconnec
     await expect(page.locator('.xterm-rows')).toContainText('screen of w1:returned');
   } finally { await f.stop(); }
 });
-}
 
-// Schedule the shorter phone tests after all desktop runs so every worker gets an even share of
-// the longer desktop runs instead of a 6-vs-4 tail imbalance across 4 workers.
-for (let run = 0; run < repeatCount; run++) {
 test(`e2e:master-page-phone — fits 390x844 and phone keys reach the pane${suffix(run)}`, async ({ server }) => {
   const f = await fixture(server, true), { page } = f;
   try {
