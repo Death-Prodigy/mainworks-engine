@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import { checkoutTrustLine, checkoutTrustRefusals, type CheckoutTrustFleet } from '../src/harness.js';
 import { checkoutTrustKey, runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
@@ -13,12 +13,8 @@ import { setupChecklist } from '../src/model/setup-checklist.js';
 import { runUp, upExitCodes, upRequestFromArgs, upStateFile, type UpDependencies, type UpEvent } from '../src/up.js';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import type { Principal } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 
 // GY-3225: a checkout that carries its own Claude configuration (.mcp.json, .claude/settings.json),
 // untrusted in a registered Claude account's config, refuses every launch of that account — the
@@ -177,18 +173,12 @@ test('unit:tests/untrusted-checkout-once.test.ts — the loop holds the named ro
 });
 
 // The standing line rides the loop's coordination-read header into /api/status, where the Setup page reads it.
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string;
+let url: string;
 const operator: Principal = { id: 'human-operator', role: 'admin', sessionKind: 'human' };
 const coordinator: Principal = { id: 'master-loop', role: 'coordinator', sessionKind: 'ai' };
 const credentials = [operator, coordinator].map(principal => ({ ...principal, token: `${principal.id}-${'x'.repeat(32)}` }));
 
-before(async () => {
-  store = await withDatabase('untrusted-checkout-once');
-  await store.init();
-  engine = new Engine(store, 7200, 'owner/untrusted-checkout');
-  ({ url, close } = await listen(server(engine, credentials)));
-});
-after(async () => { await close?.(); await store?.close(); });
+useTestStore('untrusted-checkout-once', { leaseSeconds: 7200, repository: 'owner/untrusted-checkout', credentials }, ctx => { ({ url } = ctx); });
 
 test('unit:tests/untrusted-checkout-once.test.ts — the loop\'s read header carries the standing line into the status the Setup page shows', async () => {
   const detail = checkoutTrustLine(await checkoutTrustRefusals(checkout, fleet([{ name: 'master', accounts: ['claude-a', 'claude-b'], policy: { args: [] } }]), host));

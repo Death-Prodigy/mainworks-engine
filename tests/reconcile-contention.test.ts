@@ -1,7 +1,7 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import { wakeJob, wakeJobs } from '../src/store/store.js';
@@ -55,19 +55,15 @@ async function traffic(stop: Promise<void>, errors: unknown[], { rawMoves = true
   ]);
 }
 
-before(async () => {
+useTestStore('reconcile-contention', { principals: [operator, ...workers], storeOptions: { max: 6 } }, async ctx => {
+  ({ store, engine } = ctx);
   // A small pool, so a tick that took more than its share would starve requests at once.
-  store = await withDatabase('reconcile-contention', { max: 6 });
-  await store.init();
-  engine = new Engine(store, 120, 'owner/project');
-  engine.principals = [operator, ...workers];
   for (let n = 0; n < 100; n++) {
     const work = await engine.execute(operator, 'create', null, { type: 'chore',  title: `Contended item ${n}`, criteria: [{ id: 'AC-1', text: 'Proven', proofs: ['unit:reconcile-contention', 'e2e:fixture'] }] }, randomUUID());
     items.push(await engine.execute(operator, 'ready', work.id, {}, randomUUID()));
   }
   for (const [n, actor] of workers.entries()) leased.push({ work: await engine.execute(actor, 'claim', items[n].id, {}, randomUUID()), actor });
 });
-after(async () => { if (store) await store.close(); });
 
 // Proven at a 20 ms batch, which makes the most batches contend, and at the 250 ms production default (GY-1212).
 for (const batchMs of [20, 250]) test(`unit:reconcile-tick-bounded-under-contention — a tick over 100 live items under continuous mutation completes within 30 s, evaluating or deferring every candidate, no batch rerun more than twice (reconcileBatchMs ${batchMs})`, { timeout: 180_000 }, async () => {

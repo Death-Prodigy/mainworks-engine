@@ -1,19 +1,17 @@
-import { after, before, test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { publishOnboarding } from '../src/up.js';
 import { fileOnboardingWork } from '../src/onboarding.js';
 import { onboardingBranch } from '../src/model/onboarding-work.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { listen } from './helpers/http-server.js';
 
 /**
  * GY-2938: `mainworks up`'s onboarding apply publishes the files `init --scan --apply` wrote as one
@@ -28,9 +26,10 @@ const token = 'o'.repeat(40);
 const git = (args: readonly string[], cwd?: string) => execFileSync('git', cwd ? ['-C', cwd, ...args] : [...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 let fixtureRoot: string, checkout: string, baseTip: string;
-let store: Store, engine: Engine, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, engine: Engine, url: string;
 
-before(async () => {
+useTestStore('onboarding-submits-head-sha', { repository, principals: [operator], credentials: [{ ...operator, token }] }, async ctx => {
+  ({ store, engine, url } = ctx);
   // The operator's checkout and its origin, laid out as a fresh repository is: main pushed, and the
   // onboarding files `init --scan --apply` wrote sitting untracked in the checkout.
   fixtureRoot = await realpath(await temporaryDirectory('onboarding-head'));
@@ -41,14 +40,10 @@ before(async () => {
   await writeFile(join(checkout, '.gitignore'), '.graphyard/\n');
   await writeFile(join(checkout, 'graphyard.json'), '{}\n');
 
-  store = await withDatabase('onboarding-submits-head-sha'); await store.init();
   // The control plane is the merge writer: it observes submitted heads from this checkout's own object store.
-  engine = new Engine(store, 120, repository);
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
-  engine.principals = [operator];
-  ({ url, close } = await listen(server(engine, [{ ...operator, token }])));
 });
-after(async () => { await close?.(); if (store) await store.close(); if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true }); });
+after(async () => { if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true }); });
 
 /** The substituted host: real git, gh recorded — `repo view` answers, anything else is a failure. */
 let ghCalls: string[][] = [];

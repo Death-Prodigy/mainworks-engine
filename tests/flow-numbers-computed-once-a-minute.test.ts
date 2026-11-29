@@ -1,11 +1,9 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planAsRows, withDatabase } from './helpers/postgres.js';
+import { planAsRows } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import type { Store } from '../src/store.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
 import { flowAttemptsSql, flowLedgerSql, readFlow } from '../src/server/flow.js';
-import { listen } from './helpers/http-server.js';
 import { api, apiOk } from './helpers/api.js';
 
 // GY-3763: the flow numbers were one of the heaviest reads on the install they measure. They are now
@@ -14,12 +12,11 @@ import { api, apiOk } from './helpers/api.js';
 const adminToken = `operator-${'f'.repeat(32)}`;
 const ITEMS = 2000, EVENTS = 50_000, WINDOW = 2000;
 const flowKinds = ['rework', 'merge.intent', 'merge.trial', 'merge.refused', 'merge.serve-revert'];
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let store: Store, url: string;
 
-before(async () => {
-  store = await withDatabase('flow-numbers-computed-once-a-minute'); await store.init();
-  const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = null;
-  ({ url, close } = await listen(server(engine, [{ id: 'operator', role: 'admin', sessionKind: 'human', token: adminToken }])));
+useTestStore('flow-numbers-computed-once-a-minute', { credentials: [{ id: 'operator', role: 'admin', sessionKind: 'human', token: adminToken }] }, async ctx => {
+  ({ store, url } = ctx);
+  ctx.engine.gitRunner = null;
   const { id } = (await api(url, adminToken, 'work', { body: { title: 'Template', why: 'Flow is measured.', simplest: 'Read it.', type: 'feature', criteria: [{ id: 'AC-1', text: 'It works', proofs: ['e2e:fixture'] }] } })).body as { id: string };
   const template = (await store.pool.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document;
   await store.pool.query(`INSERT INTO work_items(id, document) SELECT g.id, $1::jsonb || jsonb_build_object('id', g.id::text, 'key', 'GY-' || (g.n + 100))
@@ -40,7 +37,6 @@ before(async () => {
   await planAsRows(store.pool, 'events', 2_000_000);
 });
 
-after(async () => { await close?.(); await store?.close(); });
 
 const get = (path: string) => apiOk(url, adminToken, path, { signal: AbortSignal.timeout(60_000) });
 

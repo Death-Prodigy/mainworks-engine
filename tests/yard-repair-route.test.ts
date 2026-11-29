@@ -1,10 +1,7 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
-import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
-import { Store } from '../src/store.js';
+import { useTestStore } from './helpers/test-store.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
@@ -16,7 +13,6 @@ import { createSchema } from '../src/model-boundary/work.js';
 import { dispatchSort } from '../src/model/coordination.js';
 import { mergeQueue } from '../src/model/merge-queue.js';
 import type { Work } from '../src/model.js';
-import { listen } from './helpers/http-server.js';
 import { apiOk } from './helpers/api.js';
 
 // GY-3102: a yard-repair item takes its own route past a broken pipeline.
@@ -57,21 +53,18 @@ const coordinator: Principal = { id: 'master-loop', role: 'coordinator', session
 const loopId = 'graphyard-master-yard-operator';
 const credentials = [operator, coordinator].map(principal => ({ ...principal, token: `yard-${principal.id}-${'x'.repeat(32)}` }));
 const agentToken = `yard-agent-${randomUUID()}`;
-let store: Store, close: (() => Promise<void>) | undefined, url: string;
+let url: string;
 
 const call = (bearer: string, path: string, body?: unknown, headers: Record<string, string> = {}) => apiOk(url, bearer, path, { body, headers });
 const file = (title: string, extra: Record<string, unknown> = {}) => call(credentials[0].token, 'work', { why: 'w', simplest: 's',
   title, type: 'chore', priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:yard-repair-route', 'e2e:fixture'] }], policy: { checks: ['test'], review: true }, ...extra,
 }) as Promise<Work>;
 
-before(async () => {
-  store = await withDatabase('yard-repair-route');
-  await store.init();
-  ({ url, close } = await listen(server(new Engine(store, 300, repository), credentials)));
+useTestStore('yard-repair-route', { leaseSeconds: 300, repository, credentials }, async ctx => {
+  ({ url } = ctx);
   await call(credentials[0].token, 'operator-agents', { id: loopId, displayName: 'Master loop', capabilities: [],
     scope: { repositories: [repository], workItems: ['*'] }, token: agentToken, reason: 'the loop releases under its own identity' });
 });
-after(async () => { await close?.(); await store?.close(); });
 
 test('unit:yard-repair-route releaseBacklog releases a yard repair past a full pipeline and holds ordinary backlog', async () => {
   const inFlight = await file('In flight');

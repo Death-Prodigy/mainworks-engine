@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
@@ -20,7 +20,7 @@ import { Store } from '../src/store.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { mergeDelivered } from './helpers/merge-ledger.js';
 import { itemObservation } from './helpers/observation-fixture.js';
-import { withDatabase } from './helpers/postgres.js';
+import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
@@ -43,13 +43,7 @@ const worker: Principal = { id: 'agent-a', role: 'worker', runtime: 'claude' };
 const writer: Principal = { id: 'merge-writer', role: 'coordinator', sessionKind: 'ai' };
 
 let store: Store, engine: Engine;
-before(async () => {
-  store = await withDatabase('gate-revert-counted-in-flow');
-  await store.init();
-  engine = new Engine(store, 120, repository);
-  engine.principals = [operator, worker, writer];
-});
-after(async () => { await store?.close(); });
+useTestStore('gate-revert-counted-in-flow', { repository, principals: [operator, worker, writer] }, ctx => { ({ store, engine } = ctx); });
 
 /** The ledger's record through the control plane's own merge-record handler, as the loop's coordinator writes it. */
 const recordOnPlane = (item: Parameters<MergeWriterReads['record']>[0], event: MergeRecordEvent) => recordMergeEvent({ engine } as unknown as Services, writer, item.id, event, mergeRecordKey(item, event));
