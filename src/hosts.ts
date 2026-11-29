@@ -660,16 +660,20 @@ function mergeClusterHosts(local: readonly HostRecord[], remote: readonly HostRe
   const merged = local.map(entry => ({ ...entry }));
   for (const entry of remote) {
     if (typeof entry?.target !== 'string' || !hostTargetPattern.test(entry.target)) continue;
-    const existing = merged.find(item => item.target === entry.target);
+    const remoteFactories = mergeFactories(entry.factories, entry.factory);
+    const existing = merged.find(item => item.target === entry.target || machineName(item.target) === machineName(entry.target));
     if (existing) {
       if (existing.sessions === undefined && entry.sessions !== undefined) existing.sessions = entry.sessions;
       if (!existing.login && entry.login) existing.login = entry.login;
+      const factories = mergeFactories(existing.factories, existing.factory, remoteFactories);
+      if (factories.length) existing.factories = factories;
     } else {
       merged.push({
         target: entry.target,
         addedAt: typeof entry.addedAt === 'string' && entry.addedAt ? entry.addedAt : new Date().toISOString(),
         ...(typeof entry.sessions === 'number' ? { sessions: entry.sessions } : {}),
         ...(typeof entry.login === 'string' && entry.login ? { login: entry.login } : {}),
+        ...(remoteFactories.length ? { factories: remoteFactories } : {}),
       });
     }
   }
