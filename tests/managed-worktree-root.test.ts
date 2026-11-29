@@ -294,6 +294,22 @@ test('integration:ephemeral-checkout-reclaim — every checkout is removed when 
   const last = await allocateSessionCheckout(managed, 'proof', 'GY-115', H, randomUUID());
   await removeSessionCheckout(root, managed, last.directory);
   assert.deepEqual(await readdir(managed).catch(() => []), [], 'an installation with no session leaves nothing behind: the host lock directory lives outside the root (GY-3290)');
+
+  // A short trial checkout removed outside the managed session directory still has its stale
+  // worktree registration pruned when the session directory is removed (trial.ts short-checkout path);
+  // when no checkout and no stale registration exist, git is not spawned at all.
+  const external = join(dirname(root), 'short-trial', 'checkout');
+  await mkdir(dirname(external), { recursive: true });
+  git('worktree', 'add', '--detach', external, 'HEAD');
+  assert.equal(git('worktree', 'list').split('\n').length, 2);
+  await rm(dirname(external), { recursive: true, force: true });
+  const shortSession = await allocateSessionCheckout(managed, 'trial', 'GY-116', H, randomUUID());
+  await removeSessionCheckout(root, managed, shortSession.directory);
+  assert.equal(git('worktree', 'list').split('\n').length, 1, 'stale registration from deleted external checkout is pruned');
+  const cleanSession = await allocateSessionCheckout(managed, 'review', 'GY-117', H, randomUUID());
+  const gitCalls: string[][] = [];
+  await removeSessionCheckout(root, managed, cleanSession.directory, async (_cmd, args) => { gitCalls.push(args); return ''; });
+  assert.deepEqual(gitCalls, [], 'no git worktree remove/prune when checkout never existed and no registration is stale');
 });
 
 test('integration:ephemeral-checkout-reclaim — a managed checkout no live session owns is removed past its grace: one a dead session or a failed settlement left', async () => {

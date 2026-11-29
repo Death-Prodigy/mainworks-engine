@@ -1,6 +1,6 @@
 import { defaultChildRun, type ChildRun } from '../child-runner.js';
-import { statfsSync, type Dirent } from 'node:fs';
-import { chmod, lstat, mkdir, readdir, rm, rmdir, statfs } from 'node:fs/promises';
+import { existsSync, statfsSync, type Dirent } from 'node:fs';
+import { chmod, lstat, mkdir, readdir, readFile, rm, rmdir, statfs } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -150,13 +150,36 @@ export async function removeTree(path: string): Promise<void> {
  * registration goes with the files; a worktree the session never created, or already removed, is
  * not an error, and the prune afterwards drops whatever registration is left pointing at nothing.
  */
+/** Whether `repository` may hold a stale worktree registration needing `git worktree prune`. */
+async function needsWorktreePrune(repository: string): Promise<boolean> {
+  const gitPath = join(repository, '.git');
+  const gitStat = await lstat(gitPath).catch(() => null);
+  // Bare repo or linked worktree (.git is a file): let git decide.
+  if (!gitStat?.isDirectory()) return true;
+  const worktreesDir = join(gitPath, 'worktrees');
+  const entries = await readdir(worktreesDir).catch(() => null);
+  if (!entries?.length) return false;
+  for (const entry of entries) {
+    const entryDir = join(worktreesDir, entry);
+    const gitdir = (await readFile(join(entryDir, 'gitdir'), 'utf8').catch(() => '')).trim();
+    if (!gitdir || !existsSync(resolve(entryDir, gitdir))) return true;
+  }
+  return false;
+}
+
 export async function removeSessionCheckout(repository: string, base: string, directory: string, run?: Run) {
   assertManaged(base, directory);
   await stopProcessesUnder(directory);
   const execute = run ?? git(repository);
-  try { await execute('git', ['-C', repository, 'worktree', 'remove', '--force', resolve(directory, 'checkout')]); } catch { /* never created, or already gone */ }
+  const checkout = resolve(directory, 'checkout');
+  const hadCheckout = existsSync(checkout);
+  if (hadCheckout) {
+    try { await execute('git', ['-C', repository, 'worktree', 'remove', '--force', checkout]); } catch { /* never created, or already gone */ }
+  }
   await removeTree(directory);
-  try { await execute('git', ['-C', repository, 'worktree', 'prune']); } catch { /* a stale registration is harmless and pruned next time */ }
+  if (hadCheckout || await needsWorktreePrune(repository)) {
+    try { await execute('git', ['-C', repository, 'worktree', 'prune']); } catch { /* a stale registration is harmless and pruned next time */ }
+  }
   // An installation with no session leaves nothing behind, not even its empty root.
   await rmdir(base).catch(() => {});
 }

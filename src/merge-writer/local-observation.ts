@@ -56,17 +56,19 @@ export const absentHeadRefusal = (head: string, branch: string) =>
  */
 export async function observeHead(git: GitRunner, input: HeadObservationInput): Promise<Observation> {
   const { head, base, branch, author } = input;
-  const commit = await git(['rev-parse', '--verify', '--quiet', `${head}^{commit}`]);
-  demand(commit.status === 0 && commit.stdout.trim() === head, absentHeadRefusal(head, branch), 422);
   const baseRef = `refs/remotes/origin/${base}`;
-  let tip = await git(['rev-parse', '--verify', '--quiet', baseRef]);
+  const [commit, remoteTip] = await Promise.all([
+    git(['rev-parse', '--verify', '--quiet', `${head}^{commit}`]),
+    git(['rev-parse', '--verify', '--quiet', baseRef]),
+  ]);
+  demand(commit.status === 0 && commit.stdout.trim() === head, absentHeadRefusal(head, branch), 422);
+  let tip = remoteTip;
   if (tip.status !== 0 || !/^[0-9a-f]{40}$/.test(tip.stdout.trim())) {
     tip = await git(['rev-parse', '--verify', '--quiet', `refs/heads/${base}`]);
   }
   // The checkout's own HEAD is never a stand-in: it may be any branch, so the scope and ancestry read against it would be false.
   demand(tip.status === 0 && /^[0-9a-f]{40}$/.test(tip.stdout.trim()), `The control plane's checkout holds no ${baseRef} or refs/heads/${base} to observe ${head.slice(0, 12)} against`, 503);
   const baseTip = tip.stdout.trim();
-  const baseTipContained = (await git(['merge-base', '--is-ancestor', baseTip, head])).status === 0;
   // The candidate's delta is what merging it adds onto the base tip: the diff from its merge base
   // with the tip, never the two-dot diff from the tip itself. A tip that moved past the head's
   // base carries files the base gained, and a two-dot diff names them as the head's own — the
@@ -74,9 +76,13 @@ export async function observeHead(git: GitRunner, input: HeadObservationInput): 
   // a rework round they did not owe (GY-2082). Unrelated histories have no merge base; the tip
   // stands in for it, as the two-dot diff stood before.
   const ancestor = await git(['merge-base', baseTip, head]);
-  const mergeBase = /^[0-9a-f]{40}$/.test(ancestor.stdout.trim()) ? ancestor.stdout.trim() : baseTip;
-  const raw = await git(['diff', '--raw', '-M', '-z', '--no-abbrev', mergeBase, head]);
-  const numstat = await git(['diff', '--numstat', '-M', '-z', mergeBase, head]);
+  const ancestorSha = ancestor.stdout.trim();
+  const baseTipContained = ancestor.status === 0 && ancestorSha === baseTip;
+  const mergeBase = /^[0-9a-f]{40}$/.test(ancestorSha) ? ancestorSha : baseTip;
+  const [raw, numstat] = await Promise.all([
+    git(['diff', '--raw', '-M', '-z', '--no-abbrev', mergeBase, head]),
+    git(['diff', '--numstat', '-M', '-z', mergeBase, head]),
+  ]);
   demand(raw.status === 0 && numstat.status === 0, `The control plane could not diff ${head.slice(0, 12)} against ${baseRef}: ${(raw.stderr || numstat.stderr).trim()}`, 503);
   const scopeFiles = parseLocalScopeDiff(raw.stdout, numstat.stdout);
   // The diff's old side is the merge base; the base blobs the scope judgement reads are the base

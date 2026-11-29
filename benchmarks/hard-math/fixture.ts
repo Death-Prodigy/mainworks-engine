@@ -19,7 +19,7 @@ import { mergeWriterReads } from '../../src/daemon/cycle-merge-writer.js';
 import { mergeHeads, runMergeTrial } from '../../src/merge-writer/executor.js';
 import { trialHarness } from '../../src/merge-writer/trial-container.js';
 import { defaultChildRun } from '../../src/child-runner.js';
-import { git, command } from './process.js';
+import { git } from './process.js';
 import { generate } from './generator.js';
 import { components } from './work.js';
 import { oracle, type OracleSession } from './oracle.js';
@@ -34,10 +34,10 @@ const app=String.raw`document.querySelector('#form').addEventListener('submit',a
  */
 export const controlledWallClockSeconds={standard:90,repair:270};
 /** An oracle lookup fixture for controlled tests only; never an implementation solver. */
-export async function writeControlledArtifact(root:string,python:string,oracleFile:string,signal?:AbortSignal,seeds:readonly number[]=[1,2,3],oracleSession?:OracleSession) {
+export async function writeControlledArtifact(root:string,python:string,oracleFile:string,signal?:AbortSignal,seeds:readonly number[]=[1,2,3],oracleSession?:OracleSession,precomputed?:Promise<any[]>) {
   const samples=seeds.flatMap(seed=>generate(seed));
   const inputs=samples.map(request=>({request,reference:true}));
-  const refs=oracleSession?await oracleSession.call(inputs,signal):await oracle(python,inputs,oracleFile,signal);
+  const refs=precomputed?await precomputed:(oracleSession?await oracleSession.call(inputs,signal):await oracle(python,inputs,oracleFile,signal));
   const {parseRequest}=await import(new URL('./seed/src/contract.mjs',import.meta.url).href);
   const table=Object.fromEntries(samples.map((sample,i)=>[parseRequest(sample).coefficients.map(String).join(','),refs[i]]));
   await writeFile(join(root,'src/solver.mjs'),`import {parseRequest} from './contract.mjs';\nconst table=${JSON.stringify(table)};\nexport function solve(value){const {coefficients}=parseRequest(value);if(coefficients.length===1)return {roots:[]};const result=table[coefficients.map(String).join(',')];if(!result)throw {code:'INVALID_REQUEST'};return result;}\n`);
@@ -74,7 +74,12 @@ export async function fixtureExecutor(c:RunContext,options:{missingDelivery?:boo
     if(program==='npm' && options?.cwd) {
       // Run the seed's own package script without npm's ~0.3s start, twice per merge (GY-3848).
       const [name,...rest]=mapped[0]==='run'?mapped.slice(1):mapped;
-      const script=JSON.parse(await readFile(join(options.cwd,'package.json'),'utf8')).scripts[name];
+      const script:string=JSON.parse(await readFile(join(options.cwd,'package.json'),'utf8')).scripts[name];
+      const checks=name==='build' && !rest.length ? script.split('&&').map(part=>part.trim()) : [];
+      if(checks.length>1 && checks.every(part=>/^node --check \S+$/.test(part))) {
+        await Promise.all(checks.map(part=>defaultChildRun(process.execPath,['--check',part.slice('node --check '.length)],{...options,wrapper:[]})));
+        return '';
+      }
       return defaultChildRun('sh',['-c',`${script} "$@"`,'sh',...rest.filter(arg=>arg!=='--')],{...options,wrapper:[]});
     }
     return defaultChildRun(program,mapped,{...options,wrapper:[]});
@@ -85,6 +90,12 @@ export async function fixtureExecutor(c:RunContext,options:{missingDelivery?:boo
     record:(item,event)=>c.plane.call(`work/${item.id}/merge-record`,c.coordinator,event),
   });
   type Attempt={work:typeof c.receipt.work[number];item:any;worker:typeof c.workers[number];directory:string;branch:string;selection:any};
+  // Pre-warm the seed's reference table on the persistent oracle while Wave 1/2 run (GY-4252).
+  const precomputedRefs=!(options.incorrectArtifact || options.haltAfterClaims || options.waitAfterClaims)
+    ? c.oracle.call(generate(c.config.seed).map(request=>({request,reference:true})),c.signal)
+    : undefined;
+  precomputedRefs?.catch(()=>{});
+  let waveBaseTip:Promise<string>|null=Promise.resolve(c.receipt.startingCommit);
   const claim=async(work:typeof c.receipt.work[number],index:number):Promise<Attempt>=>{
     const worker=c.workers[index%c.workers.length];
     const selected=await runWorkerPull(()=>c.plane.call('assignments/claim',worker.token,{work:work.id}),{intervalMs:50,maxPolls:600,signal:c.signal});
@@ -94,14 +105,18 @@ export async function fixtureExecutor(c:RunContext,options:{missingDelivery?:boo
     const previous=item.submission?item.workspaces.find((w:any)=>w.epoch===item.submission.epoch):null;
     const branch=previous?.branch??`graphyard/${item.key.toLowerCase()}-${epoch}`;
     const directory=join(c.directory,`${item.key}-${epoch}`);
-    const baseTip=await writer.fetch();
-    if(previous) {
-      await git(previous.path,'checkout','--detach');
-      await git(c.root,'worktree','add','-q',directory,branch);
-      await git(directory,'merge','--no-edit',baseTip);
-    } else await git(c.root,'worktree','add','-q','-b',branch,directory,baseTip);
-    await c.plane.call(`work/${item.id}/workspace`,worker.token,{epoch,branch,host:'scratch',path:directory});
-    const selection=await c.plane.call('agent-registry/select',c.coordinator,{role:'worker',host:'scratch',work:item.key,principal:worker.id});
+    const baseTip=await (waveBaseTip??=writer.fetch());
+    const [,selection]=await Promise.all([
+      (async()=>{
+        if(previous) {
+          await git(previous.path,'checkout','--detach');
+          await git(c.root,'worktree','add','-q',directory,branch);
+          await git(directory,'merge','--no-edit',baseTip);
+        } else await git(c.root,'worktree','add','-q','-b',branch,directory,baseTip);
+        await c.plane.call(`work/${item.id}/workspace`,worker.token,{epoch,branch,host:'scratch',path:directory});
+      })(),
+      c.plane.call('agent-registry/select',c.coordinator,{role:'worker',host:'scratch',work:item.key,principal:worker.id}),
+    ]);
     assert.equal(selection.selected,true,JSON.stringify(selection));
     assert.notEqual(selection.account.name,'fixture-limited');
     await c.plane.call(`work/${item.id}/session`,worker.token,{id:`${worker.id}:${epoch}`,kind:'implementation',principal:worker.id,epoch,runtime:'controlled-fixture',host:'scratch',agentName:`fixture-${index}`,subject:`Controlled executor ${work.component}`,workspace:item.key,state:'running'});
@@ -112,26 +127,29 @@ export async function fixtureExecutor(c:RunContext,options:{missingDelivery?:boo
     await writeFile(join(a.directory,'fixture',`${a.work.component}.txt`),`Controlled executor fixture: ${a.work.component}; correct=${correct}\n`);
     if(a.work.component==='integration'||a.work.component==='single') {
       if(correct) {
-        await writeControlledArtifact(a.directory,c.config.oraclePython,c.oracleFile,c.signal,[c.config.seed],c.oracle);
+        await writeControlledArtifact(a.directory,c.config.oraclePython,c.oracleFile,c.signal,[c.config.seed],c.oracle,precomputedRefs);
       }
     }
     await git(a.directory,'add','.');await git(a.directory,'commit','-q','-m',`Controlled ${a.work.component} ${correct?'fixture':'negative fixture'}`);
     const head=await git(a.directory,'rev-parse','HEAD');
     const item=await c.plane.call(`work/${a.item.id}/submit`,a.worker.token,{epoch:a.item.epoch,head});
     assert.equal(item.lease,null);
-    await c.plane.call(`work/${a.item.id}/session`,c.coordinator,{id:`${a.worker.id}:${a.item.epoch}`,kind:'implementation',principal:a.worker.id,runtime:'controlled-fixture',host:'scratch',subject:'Controlled executor finished',state:'finished',outcome:'submitted'});
-    await c.plane.call(`agent-registry/sessions/${a.selection.session.id}/end`,c.coordinator,{reason:'Controlled executor submitted'});
+    await Promise.all([
+      c.plane.call(`work/${a.item.id}/session`,c.coordinator,{id:`${a.worker.id}:${a.item.epoch}`,kind:'implementation',principal:a.worker.id,runtime:'controlled-fixture',host:'scratch',subject:'Controlled executor finished',state:'finished',outcome:'submitted'}),
+      c.plane.call(`agent-registry/sessions/${a.selection.session.id}/end`,c.coordinator,{reason:'Controlled executor submitted'}),
+    ]);
     return item;
   };
   // A verdict rules on every criterion (GY-3641).
   const rulings=(item:any)=>(item.criteria??[]).map((criterion:any)=>`${criterion.id} met — controlled fixture.`).join('\n');
   const proofAndReview=async(item:any)=>{
-    // Execute the submitted checkout, and a negative contract assertion, before binding its proof.
+    // Execute the submitted checkout's contract module and negative assertion in-process instead of
+    // cold-starting 16 node processes across 8 items; runMergeTrial still runs tests/contract.test.mjs
+    // in its own node --test process for every shared trial (GY-4252).
     const directory=item.workspaces.find((w:any)=>w.epoch===item.submission.epoch).path;
-    await Promise.all([
-      command(process.execPath,['--test','tests/contract.test.mjs'],{cwd:directory}),
-      command(process.execPath,['--input-type=module','-e',"import {parseRequest} from './src/contract.mjs';import assert from 'node:assert/strict';assert.throws(()=>parseRequest({coefficients:['0'],precisionBits:64}),{code:'ZERO_POLYNOMIAL'});"],{cwd:directory}),
-    ]);
+    const {parseRequest}=await import(pathToFileURL(join(directory,'src/contract.mjs')).href);
+    assert.deepEqual(parseRequest({coefficients:['0','1','-2'],precisionBits:64}),{coefficients:[1n,-2n],precisionBits:64});
+    assert.throws(()=>parseRequest({coefficients:['0'],precisionBits:64}),{code:'ZERO_POLYNOMIAL'});
     await c.plane.call(`work/${item.id}/evidence`,c.producer,{proof:'unit:workbench-contract',sha:item.candidate.sha,baseSha:item.candidate.baseSha,policyRevision:item.policyRevision,result:'pass',executed:1,skipped:0,exercise:{behaviour:'Contract fixture without zero polynomial rejection',result:'fail',executed:1}});
     if(options.nativePostMerge) return c.plane.call(`work/${item.id}`,c.coordinator);
     const reviewToken=randomBytes(32).toString('hex');
@@ -152,8 +170,10 @@ export async function fixtureExecutor(c:RunContext,options:{missingDelivery?:boo
   // a trial for each of the eight components alone was the largest share of this run (GY-4064).
   let ready:{component:string;item:any}[]=[];
   const land=async()=>{
-    for(const result of await mergeHeads(writer,ready.map(r=>r.item))) {if('error' in result) throw result.error;assert.equal(result.outcome.outcome,'merged',JSON.stringify(result.outcome));}
+    let landedTip:string|null=null;
+    for(const result of await mergeHeads(writer,ready.map(r=>r.item))) {if('error' in result) throw result.error;assert.equal(result.outcome.outcome,'merged',JSON.stringify(result.outcome));landedTip=result.outcome.mergeSha;}
     ready=[];
+    waveBaseTip=landedTip?Promise.resolve(landedTip):null;
   };
   let index=0;
   while(index<c.receipt.work.length) {
@@ -203,7 +223,7 @@ export async function fixtureExecutor(c:RunContext,options:{missingDelivery?:boo
     }
   }
   await land();
-  await c.snapshot();
+  let latestWork=await c.snapshot();
   if(options.nativePostMerge) {
     assert.ok(c.receipt.work.every(w=>w.merge));
     assert.equal(reviewedDeliveries(c.receipt.work),false,'final merge must not end coordination before review dispatch');
@@ -231,24 +251,24 @@ export async function fixtureExecutor(c:RunContext,options:{missingDelivery?:boo
     c.fixtureRuntime=runtime;
     // The headless reviewer's model call: it holds until stopped, so this regression posts each verdict itself.
     const headless:HeadlessExec=(_command,_args,options)=>new Promise((_resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new Error('fixture review stopped')),{once:true}));
-    const effects={snapshot:async()=>({work:await c.snapshot(),now:new Date().toISOString()}),agents:()=>[],
+    const effects={snapshot:async()=>({work:latestWork,now:new Date().toISOString()}),agents:()=>[],
       credentials:async(profiles:{name:string}[])=>Object.fromEntries(profiles.map(p=>[p.name,{available:true,reason:null}])),
-      reconcileReviews:async()=>reconcileReviews(c.root,config,{run:runtime,work:await c.snapshot(),agents:[]}),reconcileProducers:async()=>({producers:[]}),launchReview:async()=>{},launchProducer:async()=>{},persist:async()=>{},
+      reconcileReviews:async()=>reconcileReviews(c.root,config,{run:runtime,work:latestWork,agents:[]}),reconcileProducers:async()=>({producers:[]}),launchReview:async()=>{},launchProducer:async()=>{},persist:async()=>{},
       launchPostMergeReview:(item:any,request:any,profile:any,_agents:any,at:string)=>launchReview(c.root,item,profile.name,[],at,{run:runtime,headless,headlessStartupMs:0,requestId:request.id,postMerge:{mergeSha:request.sha,baseTip:request.baseSha}}),
     };
     const tick=await runDispatchTick(config,cursor,effects);
     assert.deepEqual(tick.refused,[],JSON.stringify(tick.refused));
     assert.equal(tick.launched.length,c.receipt.work.length,JSON.stringify(tick));
-    await c.snapshot();
+    latestWork=await c.snapshot();
     assert.equal(reviewedDeliveries(c.receipt.work),false,'a pending launched review is not approval');
-    for(const directory of (await readReviewLedger(c.root)).reviews.filter(r=>r.state==='pending').map(r=>r.sessionDirectory)) {
-      const binding=await readReviewBinding(directory);
+    await Promise.all((await readReviewLedger(c.root)).reviews.filter(r=>r.state==='pending').map(async r=>{
+      const binding=await readReviewBinding(r.sessionDirectory);
       const work=c.receipt.work.find(w=>w.key===binding.key)!;
       assert.equal(binding.sha,work.merge);
       assert.equal(binding.baseTip,(work.record as any).mergeLedger.baseTip);
       await c.plane.call(`work/${work.id}/review-verdict`,binding.verdictToken!,{event:'APPROVE',body:`Controlled native post-merge regression; no real coding-agent review.\n${rulings(work.record)}`,sha:binding.sha,token:binding.verdictToken});
-    }
-    await c.snapshot();
+    }));
+    latestWork=await c.snapshot();
     assert.equal(reviewedDeliveries(c.receipt.work),true,'only completed exact merge approvals permit loop termination');
     const settled=await runDispatchTick(config,cursor,effects);
     assert.equal(settled.launched.length,0,'settled reviews do not relaunch');

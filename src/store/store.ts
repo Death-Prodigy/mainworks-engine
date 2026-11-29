@@ -85,11 +85,12 @@ export class Store {
   pool: pg.Pool;
   /** Lease commands only (pools.ts `leaseCommands`); `background` bounds the tick to half the main pool; `reportPool` serves report reads only (report-pool.ts). */
   leasePool: pg.Pool; readonly background: BackgroundLane; reportPool: pg.Pool;
-  constructor(url: string, options: { max?: number; leaseMax?: number } & ReportPoolOptions = {}) {
+  constructor(url: string, options: { max?: number; leaseMax?: number; connectionTimeoutMs?: number } & ReportPoolOptions = {}) {
     const max = Math.max(2, Math.floor(options.max ?? 12));
-    this.pool = namedPool(url, max, storeConnectionTimeoutMs, storeStatementTimeoutMs);
-    this.leasePool = namedPool(url, Math.max(1, Math.floor(options.leaseMax ?? leasePoolConnections)), storeConnectionTimeoutMs, storeStatementTimeoutMs);
-    this.background = new BackgroundLane(Math.max(1, Math.floor(max / 2))); this.reportPool = reportPool(url, options, storeConnectionTimeoutMs, storeStatementTimeoutMs);
+    const connectMs = options.connectionTimeoutMs ?? storeConnectionTimeoutMs;
+    this.pool = namedPool(url, max, connectMs, storeStatementTimeoutMs);
+    this.leasePool = namedPool(url, Math.max(1, Math.floor(options.leaseMax ?? leasePoolConnections)), connectMs, storeStatementTimeoutMs);
+    this.background = new BackgroundLane(Math.max(1, Math.floor(max / 2))); this.reportPool = reportPool(url, options, connectMs, storeStatementTimeoutMs);
   }
   /**
    * Apply the additive migration and record the schema generation it reached (migration-locks.ts

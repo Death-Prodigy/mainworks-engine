@@ -66,7 +66,7 @@ const timed = async <T>(run: () => Promise<T>) => { const started = performance.
 test('unit:lease-pool-isolated — renewal, claim, complete, blocked and defer obtain a connection within 2 s while every other pool is exhausted', async () => {
   assert.ok(leasePoolConnections >= 2, 'the product default gives lease commands more than one connection');
   assert.deepEqual([...leaseCommands].sort(), ['blocked', 'claim', 'defer', 'heartbeat', 'submit'], 'renewal, claim, complete (submit), blocked and defer are the lease commands');
-  const store = new Store(connection, { max: 2 });
+  const store = new Store(connection, { max: 2, connectionTimeoutMs: 500 });
   assert.equal((store.leasePool as unknown as { options: { max: number } }).options.max, leasePoolConnections, 'the lease pool is sized by the product default in store/pools.ts');
   const engine = engineOn(store);
   const http = await listening(engine);
@@ -113,7 +113,7 @@ test('unit:lease-pool-isolated — renewal, claim, complete, blocked and defer o
 });
 
 test('integration:minted-worker-heartbeat-uses-the-lease-pool — with the general pool exhausted, a loop-minted worker renews its lease within one second', async () => {
-  const store = new Store(connection, { max: 2 });
+  const store = new Store(connection, { max: 2, connectionTimeoutMs: 500 });
   const engine = engineOn(store);
   const loop = { id: 'lease-pool-loop', role: 'coordinator' as const, sessionKind: 'ai' as const, token: `loop-token-${'l'.repeat(32)}` };
   const { url, close } = await listen(server(engine, [...credentials, loop]));
@@ -137,7 +137,7 @@ test('integration:minted-worker-heartbeat-uses-the-lease-pool — with the gener
 });
 
 test('unit:server-fault-keeps-lease — a renewal that failed server-side keeps its lease for one more period; a lease nobody renews still expires', async () => {
-  const leaseSeconds = 3;
+  const leaseSeconds = 2;
   const store = new Store(connection);
   const engine = engineOn(store, leaseSeconds);
   // A renewal fails server-side the way the incident's did: the transaction cannot get a connection.
@@ -147,10 +147,19 @@ test('unit:server-fault-keeps-lease — a renewal that failed server-side keeps 
   };
   const reload = async (work: Work) => (await store.list()).find(item => item.id === work.id)!;
 
-  // Kept: the fault is recorded with its time, and the lease outlives its expiry by one period from it.
+  // Overlap all three 2 s lease windows: silent and graced are claimed first so they never shrink
+  // kept's grace window; graced faults early (~0.2 s) so its grace ends before reconcile (~2.4 s),
+  // while kept faults late (~1.2 s) so its grace still has ~0.8 s left when reconcile runs.
+  const silent = await claimed(engine, 'stopped-renewing');
+  const graced = await claimed(engine, 'fault-lapses');
   const kept = await claimed(engine, 'fault-kept');
+  const gracedAt = Date.parse(graced.lease!.expiresAt) - leaseSeconds * 1000;
   const claimedAt = Date.parse(kept.lease!.expiresAt) - leaseSeconds * 1000;
-  await wait(claimedAt + 2000);
+  await wait(gracedAt + 200);
+  failNext();
+  await assert.rejects(engine.execute(engineer, 'heartbeat', graced.id, { epoch: graced.epoch }, randomUUID()), RenewalFault);
+  const gracedFault = Date.parse((await store.events(graced.id)).find(event => event.kind === renewalFaultEvent)!.payload.at);
+  await wait(claimedAt + 1200);
   failNext();
   const refusal = await engine.execute(engineer, 'heartbeat', kept.id, { epoch: kept.epoch }, randomUUID()).then(() => null, error => error);
   assert.ok(refusal instanceof RenewalFault, `the failed renewal is answered as a server-side fault: ${refusal}`);
@@ -163,8 +172,8 @@ test('unit:server-fault-keeps-lease — a renewal that failed server-side keeps 
   assert.equal(refusal.grace!.at, faults[0].payload.at, 'the record carries the time the renewal arrived');
   assert.equal(Date.parse(refusal.grace!.graceUntil), faultAt + leaseSeconds * 1000, 'the grace is one lease period from the failure');
   assert.equal(renewalGraceMs(Object.assign(new Error(JSON.stringify({ error: refusal.message, renewalFault: refusal.grace }))))! > 0, true, 'the supervisor reads the grace from the 503 body');
-  // Past the lease's own expiry, reconciliation keeps it, and nobody else can claim it.
-  await wait(claimedAt + leaseSeconds * 1000 + 300);
+  // Past all three leases' own expiry and graced's grace, reconciliation keeps kept (still inside its grace) and expires graced and silent.
+  await wait(Math.max(claimedAt + leaseSeconds * 1000, Date.parse(silent.lease!.expiresAt), gracedFault + leaseSeconds * 1000) + 200);
   await engine.reconcile();
   let stored = await reload(kept);
   assert.ok(stored.lease, 'the lease survived its expiry');
@@ -182,21 +191,10 @@ test('unit:server-fault-keeps-lease — a renewal that failed server-side keeps 
   assert.equal((renewed.lease as { renewalFault?: unknown }).renewalFault, undefined, 'and clears the fault');
 
   // Lapsed after the grace: a fault extends by one period only, and then the lease is lost.
-  const graced = await claimed(engine, 'fault-lapses');
-  const gracedAt = Date.parse(graced.lease!.expiresAt) - leaseSeconds * 1000;
-  await wait(gracedAt + 500);
-  failNext();
-  await assert.rejects(engine.execute(engineer, 'heartbeat', graced.id, { epoch: graced.epoch }, randomUUID()), RenewalFault);
-  const gracedFault = Date.parse((await store.events(graced.id)).find(event => event.kind === renewalFaultEvent)!.payload.at);
-  await wait(gracedFault + leaseSeconds * 1000 + 300);
-  await engine.reconcile();
   stored = await reload(graced);
   assert.equal(stored.lease, null, 'the lease is lost one period after the failure without a renewal');
 
   // Stopped renewing: no failure recorded, and the lease expires exactly as before.
-  const silent = await claimed(engine, 'stopped-renewing');
-  await wait(Date.parse(silent.lease!.expiresAt) + 300);
-  await engine.reconcile();
   stored = await reload(silent);
   assert.equal(stored.lease, null, 'a lease nobody renews still expires');
   assert.ok((await store.events(silent.id)).some(event => event.kind === 'lease.expired'), 'and its loss is recorded as today');
@@ -205,7 +203,7 @@ test('unit:server-fault-keeps-lease — a renewal that failed server-side keeps 
 
 test('unit:server-fault-keeps-lease — the supervisor keeps renewing through a recorded server-side failure past its local deadline', async () => {
   const dir = await temporaryDirectory('lease-pool'); const marker = join(dir, 'done');
-  const leaseMs = 1500;
+  const leaseMs = 800;
   let calls = 0, renewedAfterDeadline = false;
   const started = performance.now();
   const fault = () => {
@@ -216,13 +214,13 @@ test('unit:server-fault-keeps-lease — the supervisor keeps renewing through a 
     calls++;
     const elapsed = performance.now() - started;
     // The launch renewal succeeds; every renewal fails server-side until well past the local deadline.
-    if (calls > 1 && elapsed < leaseMs + 700) throw fault();
+    if (calls > 1 && elapsed < leaseMs + 400) throw fault();
     if (calls > 1) renewedAfterDeadline = true;
     return { updatedAt: new Date().toISOString(), lease: { epoch: 1, expiresAt: new Date(Date.now() + leaseMs).toISOString() } };
-  }, { intervalMs: 100, retryMs: 50, retryMaxMs: 150, safetyMarginMs: 300, graceMs: 50, session: {} });
+  }, { intervalMs: 60, retryMs: 30, retryMaxMs: 80, safetyMarginMs: 150, graceMs: 50, session: {} });
   let settled = false; void supervising.then(() => { settled = true; }, () => { settled = true; });
   await until(() => renewedAfterDeadline || settled, 'renewal retries past the original deadline', 10_000);
-  await delay(200);
+  await delay(100);
   assert.equal(settled, false, 'the worker was not stopped at its local deadline');
   assert.ok(renewedAfterDeadline, `renewal was retried past the original ${leaseMs} ms deadline and succeeded (${calls} calls)`);
   await writeFile(marker, '');
