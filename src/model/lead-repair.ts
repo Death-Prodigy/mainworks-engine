@@ -52,9 +52,6 @@ export function parseContainedRepairStep(value: string): { step: ContainedStepKi
 }
 
 export const isRepairKind = (value: string): value is RepairKind => (repairKinds as readonly string[]).includes(value);
-export const isRepairStep = (value: string): value is RepairStep =>
-  (hostRepairSteps as readonly string[]).includes(value) || parseContainedRepairStep(value) !== null;
-
 export function isRepairStepFor(kind: RepairKind, step: string): step is RepairStep {
   if (kind === 'toolchain') return parseContainedRepairStep(step) !== null;
   return (hostRepairSteps as readonly string[]).includes(step);
