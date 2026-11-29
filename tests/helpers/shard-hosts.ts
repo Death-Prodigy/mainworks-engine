@@ -261,6 +261,9 @@ elif command == 'create':
             preload.write("const dns = require('node:dns'), names = new Set(" + json.dumps(services) + "), lookup = dns.lookup;\\n"
                 "dns.lookup = function (host, ...rest) { return lookup.call(this, names.has(host) ? '127.0.0.1' : host, ...rest); };\\n")
         env['NODE_OPTIONS'] = (env.get('NODE_OPTIONS', '') + ' --require ' + json.dumps(resolve)).strip()
+    if any(word.startswith('mainworks-session-') for word in args):
+        # GY-4131: an agent session's PATH is its image's, which holds the runtimes; here the host's own programs stand in for them.
+        env.setdefault('PATH', os.environ.get('PATH', '/usr/bin:/bin'))
     image_name = args[at + 2]
     # As Docker does (it would try to pull), a container is never created from an image this host lacks.
     if image_name not in s['images'] and image_name not in s['image_ids']:
