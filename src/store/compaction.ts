@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import type { Work } from '../model.js';
 import { advisoryLocks } from './locks.js';
-import { routineSaveKinds, workDiff } from './snapshot-delta.js';
+import { applyWorkDelta, routineSaveKinds, workDiff } from './snapshot-delta.js';
 import { DELIVERY_EVENT_PREDICATE } from './tables/production.js';
 import { setting } from '../setting.js';
 
@@ -23,7 +23,12 @@ export const expiringRetentionMs = 7 * 24 * 60 * 60 * 1000;
 export const boundedKinds = ['github.observed', 'github.queue', 'heartbeat', 'merge-writer.trial-step'] as const;
 
 const compactionStatementTimeoutMs = 4_500;
-const maxDependents = 500;
+const maxDependents = 100;
+const moveBasesSpanChunk = 250;
+const moveBasesDepRows = 100;
+const moveBasesBaseChunk = 10;
+const moveBasesPromoteChunk = 10;
+const moveBasesRebaseChunk = 50;
 const ledgerCompactionBudgetMs = 60_000;
 const ledgerCompactionBatches = 20;
 const ledgerCompactionPauseMs = 100;
@@ -102,7 +107,9 @@ export function compactionLine(run: CompactionRun | null, now = Date.now(), fail
   return `Compaction ran ${ago(run.at)}: removed ${run.rows} rows, ${size(run.bytes)}${top.length ? ` (${top.join(', ')})` : ''}${failed ? `. ${failed}` : ''}`;
 }
 
-type DependentDelta = { base_seq: string; seq: string; payload: Record<string, unknown>; doc: Work | null };
+type DependentDelta = { base_seq: string; seq: string; payload: Record<string, unknown> };
+type SpanRow = { seq: string; work_id: string; next_seq: string | null; span_count: number };
+type StepContext = { step: string; kind: string; batch: number };
 type CompactionProgress = { kind: string; afterAt: string | null; keptAtSame: string[]; retentionMs: number };
 type CompactionOptions = { retentionMs?: number; batch?: number; batches?: number; budgetMs?: number; actor?: string; pauseMs?: number };
 type DeletedRow = { seq?: string; kind: string; bytes: number };
@@ -151,64 +158,116 @@ const deleteEvents = async (db: pg.PoolClient, seqs: string[], unowned = false) 
 const writeAudit = (db: pg.PoolClient, actor: string, details: Record<string, unknown>) =>
   db.query('INSERT INTO events(work_id,actor,kind,payload) VALUES(NULL,$1,$2,$3)', [actor, ledgerCompactedKind, JSON.stringify({ details })]);
 
+function wrapFailure(ctx: StepContext, error: unknown) {
+  const raw = error instanceof Error ? error.message : String(error);
+  const wrapped = new Error(`${ctx.step} on ${ctx.kind} (batch ${ctx.batch}): ${raw}`, { cause: error });
+  if (error && typeof error === 'object' && 'code' in error) (wrapped as { code?: unknown }).code = (error as { code?: unknown }).code;
+  return wrapped;
+}
+
 /**
  * Promote/rebase surviving deltas off `wholeRows`. A save extends the item's newest whole row and a promotion
  * re-bases every later delta, so a whole row's dependents all lie before the item's next whole row (GY-4407):
- * a whole row with more than `maxDependents` rows in that span is kept, so no statement grows past the batch.
+ * a whole row with more than `maxDependents` rows in that span is kept, every read/write is chunked by rows,
+ * and deltas are resolved in memory from one base read instead of calling `graphyard_event_work` per row (GY-4415).
  */
-async function moveBasesForward(db: pg.PoolClient, wholeRows: { seq: string; work_id: string }[]): Promise<string[]> {
+async function moveBasesForward(db: pg.PoolClient, wholeRows: { seq: string; work_id: string }[], ctx: StepContext): Promise<string[]> {
   if (!wholeRows.length) return [];
-  const spans = (await db.query(
-    `SELECT w.seq, w.work_id, nxt.seq AS next_seq FROM unnest($1::uuid[], $2::bigint[]) AS w(work_id, seq)
-     LEFT JOIN LATERAL (SELECT n.seq FROM events n WHERE n.work_id = w.work_id AND n.seq > w.seq AND n.payload ? 'work' ORDER BY n.seq LIMIT 1) nxt ON true
-     WHERE (SELECT count(*) FROM (SELECT 1 FROM events d WHERE d.work_id = w.work_id AND d.seq > w.seq AND (nxt.seq IS NULL OR d.seq < nxt.seq) LIMIT $3) span) < $3`,
-    [wholeRows.map(w => w.work_id), wholeRows.map(w => w.seq), maxDependents + 1],
-  )).rows as { seq: string; work_id: string; next_seq: string | null }[];
-  const dependents = (await db.query(
-    `SELECT w.seq::text AS base_seq, e.seq, e.payload, graphyard_event_work(e.work_id, e.payload) AS doc
-     FROM unnest($1::uuid[], $2::bigint[], $3::bigint[]) AS w(work_id, seq, next_seq)
-     JOIN events e ON e.work_id = w.work_id AND e.seq > w.seq AND (w.next_seq IS NULL OR e.seq < w.next_seq)
-     WHERE e.payload ? 'delta' AND e.payload->'delta'->>'base' = w.seq::text
-     ORDER BY e.seq`,
-    [spans.map(w => w.work_id), spans.map(w => w.seq), spans.map(w => w.next_seq)],
-  )).rows as DependentDelta[];
+  const spans: SpanRow[] = [];
+  for (let i = 0; i < wholeRows.length; i += moveBasesSpanChunk) {
+    const chunk = wholeRows.slice(i, i + moveBasesSpanChunk);
+    ctx.step = 'moveBases.spans';
+    spans.push(...(await db.query(
+      `SELECT w.seq, w.work_id, nxt.seq AS next_seq, span.n AS span_count FROM unnest($1::uuid[], $2::bigint[]) AS w(work_id, seq)
+       LEFT JOIN LATERAL (SELECT n.seq FROM events n WHERE n.work_id = w.work_id AND n.seq > w.seq AND n.payload ? 'work' ORDER BY n.seq LIMIT 1) nxt ON true
+       CROSS JOIN LATERAL (SELECT count(*)::int AS n FROM (SELECT 1 FROM events d WHERE d.work_id = w.work_id AND d.seq > w.seq AND (nxt.seq IS NULL OR d.seq < nxt.seq) LIMIT $3) s) span
+       WHERE span.n < $3`,
+      [chunk.map(w => w.work_id), chunk.map(w => w.seq), maxDependents + 1],
+    )).rows as SpanRow[]);
+  }
+  const withSpan = spans.filter(s => s.span_count > 0);
+  const dependents: DependentDelta[] = [];
+  for (let i = 0; i < withSpan.length; ) {
+    const chunk: SpanRow[] = [];
+    let rowsBudget = 0;
+    while (i < withSpan.length && chunk.length < moveBasesSpanChunk && (!chunk.length || rowsBudget + withSpan[i].span_count <= moveBasesDepRows)) {
+      rowsBudget += withSpan[i].span_count;
+      chunk.push(withSpan[i++]);
+    }
+    ctx.step = 'moveBases.dependents';
+    dependents.push(...(await db.query(
+      `SELECT w.seq::text AS base_seq, e.seq, e.payload
+       FROM unnest($1::uuid[], $2::bigint[], $3::bigint[]) AS w(work_id, seq, next_seq)
+       JOIN events e ON e.work_id = w.work_id AND e.seq > w.seq AND (w.next_seq IS NULL OR e.seq < w.next_seq)
+       WHERE e.payload ? 'delta' AND e.payload->'delta'->>'base' = w.seq::text
+       ORDER BY e.seq`,
+      [chunk.map(w => w.work_id), chunk.map(w => w.seq), chunk.map(w => w.next_seq)],
+    )).rows as DependentDelta[]);
+  }
   const byBase = groupBy(dependents, d => d.base_seq);
+  const baseSeqs = [...byBase.keys()];
+  const baseDocs = new Map<string, Work>();
+  for (let i = 0; i < baseSeqs.length; i += moveBasesBaseChunk) {
+    ctx.step = 'moveBases.bases';
+    const chunk = baseSeqs.slice(i, i + moveBasesBaseChunk);
+    for (const row of (await db.query(`SELECT seq::text AS seq, payload->'work' AS work FROM events WHERE seq = ANY($1::bigint[])`, [chunk])).rows as { seq: string; work: Work | null }[]) {
+      if (row.work) baseDocs.set(row.seq, row.work);
+    }
+  }
   const promoteSeqs: string[] = [], promoteDocs: string[] = [], rebaseSeqs: string[] = [], rebasePayloads: string[] = [], deletable: string[] = [];
   for (const w of spans) {
     const deps = byBase.get(String(w.seq));
     if (!deps?.length) { deletable.push(w.seq); continue; }
-    const first = deps[0];
-    if (!first.doc || deps.some(d => !d.doc)) continue;
-    promoteSeqs.push(first.seq);
-    promoteDocs.push(JSON.stringify(first.doc));
-    for (const dep of deps.slice(1)) {
+    const baseWork = baseDocs.get(String(w.seq));
+    if (!baseWork) continue;
+    const docs = deps.map(d => applyWorkDelta(baseWork, d.payload));
+    if (docs.some(d => !d)) continue;
+    const firstDoc = docs[0]!;
+    promoteSeqs.push(deps[0].seq);
+    promoteDocs.push(JSON.stringify(firstDoc));
+    for (let j = 1; j < deps.length; j++) {
+      const dep = deps[j], doc = docs[j]!;
       const { delta: _old, ...rest } = dep.payload;
       rebaseSeqs.push(dep.seq);
       rebasePayloads.push(JSON.stringify({
         ...rest,
-        delta: { base: Number(first.seq), revision: dep.doc!.revision, updatedAt: dep.doc!.updatedAt, lease: dep.doc!.lease ?? null, submission: dep.doc!.submission ?? null, ops: workDiff(first.doc, dep.doc!) },
+        delta: { base: Number(deps[0].seq), revision: doc.revision, updatedAt: doc.updatedAt, lease: doc.lease ?? null, submission: doc.submission ?? null, ops: workDiff(firstDoc, doc) },
       }));
     }
     deletable.push(w.seq);
   }
-  if (promoteSeqs.length) {
-    await db.query(`UPDATE events e SET payload = (e.payload - 'delta' - 'stage') || jsonb_build_object('work', u.doc), stage = u.doc->>'stage' FROM unnest($1::bigint[], $2::jsonb[]) AS u(seq, doc) WHERE e.seq = u.seq`, [promoteSeqs, promoteDocs]);
+  for (let i = 0; i < promoteSeqs.length; i += moveBasesPromoteChunk) {
+    ctx.step = 'moveBases.promote';
+    await db.query(
+      `UPDATE events e SET payload = (e.payload - 'delta' - 'stage') || jsonb_build_object('work', u.doc), stage = u.doc->>'stage' FROM unnest($1::bigint[], $2::jsonb[]) AS u(seq, doc) WHERE e.seq = u.seq`,
+      [promoteSeqs.slice(i, i + moveBasesPromoteChunk), promoteDocs.slice(i, i + moveBasesPromoteChunk)],
+    );
   }
-  if (rebaseSeqs.length) {
-    await db.query(`UPDATE events e SET payload = u.payload FROM unnest($1::bigint[], $2::jsonb[]) AS u(seq, payload) WHERE e.seq = u.seq`, [rebaseSeqs, rebasePayloads]);
+  for (let i = 0; i < rebaseSeqs.length; i += moveBasesRebaseChunk) {
+    ctx.step = 'moveBases.rebase';
+    await db.query(
+      `UPDATE events e SET payload = u.payload FROM unnest($1::bigint[], $2::jsonb[]) AS u(seq, payload) WHERE e.seq = u.seq`,
+      [rebaseSeqs.slice(i, i + moveBasesRebaseChunk), rebasePayloads.slice(i, i + moveBasesRebaseChunk)],
+    );
   }
   return deletable;
 }
 
-async function deleteBatch(db: pg.PoolClient, seqs: string[], unowned: boolean): Promise<DeletedRow[]> {
-  if (unowned) return deleteEvents(db, seqs, true);
+async function deleteBatch(db: pg.PoolClient, seqs: string[], unowned: boolean, ctx: StepContext): Promise<DeletedRow[]> {
+  if (unowned) { ctx.step = 'deleteUnowned'; return deleteEvents(db, seqs, true); }
+  ctx.step = 'selectLoose';
   const looseSeqs = (await db.query(batchLooseSql, [seqs])).rows.map(r => r.seq as string);
+  ctx.step = 'deleteLoose';
   const rows = await deleteEvents(db, looseSeqs);
+  ctx.step = 'selectWhole';
   const wholeRows = (await db.query(batchWholeSql, [seqs])).rows as { seq: string; work_id: string }[];
   if (wholeRows.length) {
     const workIds = [...new Set(wholeRows.map(w => w.work_id))];
+    ctx.step = 'lockItems';
     const locked = new Set((await db.query('SELECT id FROM work_items WHERE id = ANY($1::uuid[]) FOR UPDATE SKIP LOCKED', [workIds])).rows.map(r => r.id as string));
-    rows.push(...await deleteEvents(db, await moveBasesForward(db, wholeRows.filter(w => locked.has(w.work_id)))));
+    const deletable = await moveBasesForward(db, wholeRows.filter(w => locked.has(w.work_id)), ctx);
+    ctx.step = 'deleteWhole';
+    rows.push(...await deleteEvents(db, deletable));
   }
   return rows;
 }
@@ -255,6 +314,7 @@ async function compactBatches(pool: pg.Pool, options: CompactionOptions): Promis
   while (cursor.index < targets.length) {
     if (ran >= maxBatches || (inspected > 0 && Date.now() - startedAt >= budgetMs)) { stoppedEarly = true; break; }
     const batchStartedAt = performance.now();
+    const ctx: StepContext = { step: 'lock', kind: targets[cursor.index].kind, batch };
     let step: { busy: true } | { busy: false; next: Cursor; candidates: number; rows: DeletedRow[]; lastSeq: string };
     try {
       step = await withTx(pool, async db => {
@@ -262,18 +322,22 @@ async function compactBatches(pool: pg.Pool, options: CompactionOptions): Promis
         await db.query(`SET LOCAL statement_timeout = '${compactionStatementTimeoutMs}ms'`);
         if (!loadedProgress) {
           loadedProgress = true;
+          ctx.step = 'loadProgress';
           const saved = (await db.query('SELECT progress FROM ledger_compaction_cursor WHERE id = true')).rows[0]?.progress as CompactionProgress | null | undefined;
           const idx = saved?.retentionMs === retentionMs && typeof saved.kind === 'string' ? targets.findIndex(t => t.kind === saved.kind) : -1;
           if (idx >= 0) cursor = { index: idx, afterAt: typeof saved!.afterAt === 'string' ? saved!.afterAt : null, keptAtSame: Array.isArray(saved!.keptAtSame) ? saved!.keptAtSame.map(String) : [] };
         }
         if (!measured) {
           measured = true;
+          ctx.step = 'measureCutoff';
           ({ cutoff, boundedCutoff } = (await db.query(
             `SELECT clock_timestamp() - ($1::text||' milliseconds')::interval AS cutoff, clock_timestamp() - ($2::text||' milliseconds')::interval AS "boundedCutoff"`,
             [String(retentionMs), String(boundedMs)],
           )).rows[0]);
         }
         const target = targets[cursor.index];
+        ctx.kind = target.kind;
+        ctx.step = 'lookup';
         const kindCutoff = target.window === 'bounded' ? boundedCutoff : cutoff;
         const candidates = (cursor.afterAt === null
           ? await db.query(batchLookupSql, [target.kind, kindCutoff, batch])
@@ -284,8 +348,9 @@ async function compactBatches(pool: pg.Pool, options: CompactionOptions): Promis
         let batchLastSeq = lastSeq;
         if (candidates.length) {
           await db.query("SET LOCAL graphyard.ledger_compaction = 'on'");
-          rows = await deleteBatch(db, candidates.map(c => c.seq), target.unowned);
+          rows = await deleteBatch(db, candidates.map(c => c.seq), target.unowned, ctx);
           if (rows.length) {
+            ctx.step = 'writeAudit';
             const t = tallyRows(rows);
             const seqs = rows.map(r => Number(r.seq));
             await writeAudit(db, options.actor ?? 'graphyard', {
@@ -297,11 +362,12 @@ async function compactBatches(pool: pg.Pool, options: CompactionOptions): Promis
           batchLastSeq = candidates[candidates.length - 1].seq;
         }
         const { next, progress } = advanceCursor(cursor, candidates, new Set(rows.map(r => r.seq!)), batch, retentionMs);
+        ctx.step = 'saveProgress';
         await db.query(saveProgressSql, [batchLastSeq, progress ? JSON.stringify(progress) : null]);
         return { busy: false as const, next, candidates: candidates.length, rows, lastSeq: batchLastSeq };
       });
     } catch (error) {
-      if ((error as { code?: string }).code !== '57014' || batch === 1) throw error;
+      if ((error as { code?: string }).code !== '57014' || batch === 1) throw wrapFailure(ctx, error);
       batch = Math.ceil(batch / 2);
       continue;
     }
@@ -333,30 +399,45 @@ async function compactBatches(pool: pg.Pool, options: CompactionOptions): Promis
 let freedSinceRewrite = 0;
 /** Delete expired `expiringKinds` rows in short audited batches; rewrites the events table once a large catch-up finishes. */
 export async function expireEvents(pool: pg.Pool, options: { retentionMs?: number; batch?: number; batches?: number; pauseMs?: number; rewriteAfterBytes?: number } = {}) {
-  const retentionMs = options.retentionMs ?? expiringRetentionMs, batch = options.batch ?? expiringBatch;
+  const retentionMs = options.retentionMs ?? expiringRetentionMs;
+  let batch = Math.max(1, Math.floor(options.batch ?? expiringBatch));
+  const maxBatches = options.batches ?? ledgerCompactionBatches;
   const removed: Record<string, number> = {}, bytes: Record<string, number> = {};
-  let total = 0, done = false;
-  for (let ran = 0; ran < (options.batches ?? ledgerCompactionBatches) && !done; ran++) {
-    const rows = await withTx(pool, async db => {
-      await db.query(`SET LOCAL statement_timeout = '${compactionStatementTimeoutMs}ms'`);
-      await db.query("SET LOCAL graphyard.ledger_compaction = 'on'");
-      const deleted = (await db.query(
-        `DELETE FROM events WHERE seq = ANY(ARRAY(SELECT seq FROM events WHERE kind = ANY($1::text[]) AND work_id IS NULL
-          AND created_at < clock_timestamp() - ($2::text||' milliseconds')::interval LIMIT $3)) RETURNING kind, pg_column_size(payload) AS bytes`,
-        [[...expiringKinds], String(retentionMs), batch],
-      )).rows as DeletedRow[];
-      if (deleted.length) {
-        const t = tallyRows(deleted);
-        await writeAudit(db, 'graphyard', { removed: t.removed, total: deleted.length, bytes: t.totalBytes, bytesByKind: t.bytes, retentionMs });
-      }
-      return deleted;
-    });
+  let total = 0, ran = 0, kindIndex = 0;
+  while (ran < maxBatches && kindIndex < expiringKinds.length) {
+    const kind = expiringKinds[kindIndex];
+    const ctx: StepContext = { step: 'expire', kind, batch };
+    let rows: DeletedRow[];
+    try {
+      rows = await withTx(pool, async db => {
+        await db.query(`SET LOCAL statement_timeout = '${compactionStatementTimeoutMs}ms'`);
+        await db.query("SET LOCAL graphyard.ledger_compaction = 'on'");
+        const deleted = (await db.query(
+          `DELETE FROM events WHERE seq = ANY(ARRAY(SELECT seq FROM events WHERE kind = $1 AND work_id IS NULL
+            AND created_at < clock_timestamp() - ($2::text||' milliseconds')::interval ORDER BY created_at LIMIT $3)) RETURNING kind, pg_column_size(payload) AS bytes`,
+          [kind, String(retentionMs), batch],
+        )).rows as DeletedRow[];
+        if (deleted.length) {
+          ctx.step = 'expire.audit';
+          const t = tallyRows(deleted);
+          await writeAudit(db, 'graphyard', { removed: t.removed, total: deleted.length, bytes: t.totalBytes, bytesByKind: t.bytes, retentionMs });
+        }
+        return deleted;
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code !== '57014' || batch === 1) throw wrapFailure(ctx, error);
+      batch = Math.ceil(batch / 2);
+      continue;
+    }
     const t = tallyRows(rows);
     freedSinceRewrite += t.totalBytes;
     addTotals(removed, t.removed); addTotals(bytes, t.bytes);
-    total += rows.length; done = rows.length < batch;
-    if (!done) await sleep(options.pauseMs ?? ledgerCompactionPauseMs);
+    total += rows.length;
+    if (rows.length) ran++;
+    if (rows.length < batch) kindIndex++;
+    else if (ran < maxBatches) await sleep(options.pauseMs ?? ledgerCompactionPauseMs);
   }
+  const done = kindIndex >= expiringKinds.length;
   let rewritten = false;
   if (done && freedSinceRewrite >= (options.rewriteAfterBytes ?? rewriteAfterBytes)) {
     const db = await pool.connect();
