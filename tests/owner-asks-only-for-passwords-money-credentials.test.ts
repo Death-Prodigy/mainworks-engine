@@ -90,7 +90,7 @@ const OWNER_COMMAND_ASK_ALLOWLIST: readonly AllowlistEntry[] = [
   { file: 'src/guide/setup.ts', match: /Add a compute machine with \\`\$\{COMMAND_NAME\} host add YOU@HOST\\`/, needs: 'password', reason: 'Preparing a new build machine may require a sudo password once' },
   { file: 'src/guide/infra.ts', match: /Add a machine once with \\`\$\{COMMAND_NAME\} host add YOU@HOST\\`/, needs: 'password', reason: 'Preparing a new build machine may require a sudo password once' },
   { file: 'src/host-shim.ts', match: /this helper has no trusted signer: run mainworks host add/, needs: 'password', reason: 'A host without a trusted signer file requires one-time sudo preparation' },
-  { file: 'src/merge-writer/remote-shards.ts', match: /Run mainworks host add .*sudo asked once|Run \$\{hostAddCommand|run \$\{hostAddCommand/, needs: 'password', reason: 'A host whose helper cannot self-update requires one-time sudo preparation' },
+  { file: 'src/merge-writer/remote-shards.ts', match: /Run mainworks host add .*sudo asked once|hostAddCommand\(/, needs: 'password', reason: 'A host whose helper cannot self-update requires one-time sudo preparation' },
   // Agent CLI login on host
   { file: 'src/cli/master-registry.ts', match: /No agent CLI login was found on this host; log one in/, needs: 'credential', reason: 'Logging into an agent CLI requires the person account credentials' },
   // Database restore after failed migration / install migration over SSH
