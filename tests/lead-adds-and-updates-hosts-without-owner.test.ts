@@ -382,9 +382,10 @@ esac
   // Part D: once brokenbox's sshd config explicitly has AcceptEnv MAINWORKS_SIGNERS, SetEnv is forwarded and update succeeds with NO sudo.
   await mkdir(join(hosts.root, 'hosts', 'brokenbox', 'etc', 'ssh'), { recursive: true });
   await writeFile(join(hosts.root, 'hosts', 'brokenbox', 'etc', 'ssh', 'sshd_graphyard_config'), 'AcceptEnv MAINWORKS_SIGNERS\n');
+  const sudoBeforePartD = sudoInvoked;
   const acceptedError = await refreshHostHelper(brokenTarget, { run, knownHosts, login: 'vish@brokenbox' });
   assert.equal(acceptedError, null, `sshd with AcceptEnv MAINWORKS_SIGNERS updates with no sudo, got: ${acceptedError}`);
-  assert.equal(sudoInvoked, 0, 'no sudo invoked when sshd accepts MAINWORKS_SIGNERS');
+  assert.equal(sudoInvoked, sudoBeforePartD, 'no sudo invoked when sshd accepts MAINWORKS_SIGNERS');
 });
 
 test(`${proof} — status lists any remaining owner ask in one line with the reason it needs a person`, () => {
