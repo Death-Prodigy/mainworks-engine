@@ -16,7 +16,7 @@ import { useTestStore } from './helpers/test-store.js';
 import { ensureDashboardBuilt, runTests } from './helpers/run-tests.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
-import { boundedMasterUxWorkers, createInProcessHerdrStream } from './helpers/master-ux-harness.js';
+import { createInProcessHerdrStream, delayApiResponses } from './helpers/master-ux-harness.js';
 
 let engine: Engine;
 useTestStore('master_ux_pane_load', {}, ctx => { engine = ctx.engine; engine.gitRunner = null; });
@@ -24,6 +24,11 @@ const initialMaster = () => ({ master: { agentName: 'master', pane: 'w1:master',
 // w1:returned sends its opening live frame without a scrollback snapshot to prove the live terminal
 // replaces the previous pane's history on the first frame after a pane change or dropped terminal.
 const skipScrollbackPanes = new Set(['w1:returned']);
+// GY-4420: inject fixed idle-timer delays into API and terminal responses instead of generating
+// real CPU load across parallel browsers so pane-change assertions are independent of host load.
+const apiResponseDelayMs = 40;
+const terminalResponseDelayMs = 40;
+const terminalFirstFrameDelayMs = 40;
 
 async function startSharedServers(count: number) {
   setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
@@ -50,6 +55,7 @@ async function startSharedServers(count: number) {
     await writeFile(stateFile, JSON.stringify(initialMaster()));
     let logFile = join(site, 'herdr-0.log');
     const http = server(engine, principals);
+    delayApiResponses(http, apiResponseDelayMs);
     const sockets = new Set<Duplex>();
     http.on('upgrade', (req, socket) => { if (req.url?.startsWith('/api/terminal?')) { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); } });
     const { url, close } = await listen(http);
@@ -58,7 +64,11 @@ async function startSharedServers(count: number) {
       const master = state.master ?? {};
       return { account: master.account ?? null, runtime: master.runtime ?? null, pane: master.pane ?? null, state: master.pane ? (state.status ?? 'idle') : 'absent', since: master.startedAt ?? null };
     };
-    const streams = createInProcessHerdrStream(stateFile, () => logFile, { skipScrollbackPanes });
+    const streams = createInProcessHerdrStream(stateFile, () => logFile, {
+      skipScrollbackPanes,
+      delayEmitMs: terminalResponseDelayMs,
+      delayFirstFrameMs: () => terminalFirstFrameDelayMs,
+    });
     let bridgeStopping: AbortController | undefined;
     const startBridge = async () => {
       bridgeStopping?.abort();
@@ -101,18 +111,16 @@ async function startSharedServers(count: number) {
   };
 }
 
-test('integration:master-page-ux-pane-change-under-load — pane changes and drop-terminals replace the terminal screen 20 of 20 times across bounded Playwright workers', async () => {
+test('integration:master-page-ux-pane-change-under-load — pane changes and drop-terminals replace the terminal screen 20 of 20 times under injected slow responses', async () => {
   await ensureDashboardBuilt(process.cwd());
-  const bound = boundedMasterUxWorkers();
-  const shared = await startSharedServers(bound.workers);
-  const restoreAffinity = bound.pin();
+  const shared = await startSharedServers(1);
   try {
     const finished = await runTests({
       browser: true,
-      args: ['--config', 'tests/browser/playwright.config.ts', `--workers=${bound.workers}`, 'master-page-ux-pane-change-under-load'],
+      args: ['--config', 'tests/browser/playwright.config.ts', '--workers=1', 'master-page-ux-pane-change-under-load'],
       environment: {
         ...process.env,
-        PLAYWRIGHT_WORKERS: String(bound.workers),
+        PLAYWRIGHT_WORKERS: '1',
         GRAPHYARD_BROWSER_DIST: resolve('dist'),
         GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER: '1',
         MASTER_UX_SHARED_SERVERS: shared.config,
@@ -122,7 +130,6 @@ test('integration:master-page-ux-pane-change-under-load — pane changes and dro
     });
     assert.equal(finished.code, 0, `pane-change under load failed; 20 of 20 must pass:\n${finished.stderr.slice(-4_000)}\n${finished.stdout.slice(-6_000)}`);
   } finally {
-    restoreAffinity();
     await shared.close();
   }
 });

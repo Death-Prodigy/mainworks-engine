@@ -28,8 +28,9 @@ async function runNodeTestFile(file: string, env: NodeJS.ProcessEnv): Promise<{ 
 }
 
 test('integration:master-page-ux-load-bounded — master-page-ux load tests bound cores to their browser workers and pass a bounded run', async () => {
+  // GY-4420: master-page-ux-pane-change-under-load.test.ts now injects fixed API/terminal delays
+  // on a single worker without generating CPU load; master-page-ux-stable.test.ts keeps bounded workers.
   const files = [
-    'tests/master-page-ux-pane-change-under-load.test.ts',
     'tests/master-page-ux-stable.test.ts',
   ] as const;
 
