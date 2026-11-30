@@ -130,12 +130,12 @@ export const reconcileRowsSql = `SELECT w.id, w.number, w.xmin::text AS version,
 /** Items a pass reads whole after its opening stand-ins (GY-727, GY-1027, GY-1124): the rows that moved since the view the pass keeps. */
 export const reconcileRereadSql = 'SELECT w.id, w.number, w.xmin::text AS version, w.document FROM work_items w WHERE w.id = ANY($1::uuid[])';
 /**
- * The versions of the rows a pass can be affected by, never their documents: the pass's own
- * candidates (`$1`) and every row not settled now, which takes in an item created or reopened
- * since. `xmin` changes with every write to the row, including the writes that bump no revision
- * (a claim renewal), so a pass that compares it with what it read knows exactly which items moved
- * since. A settled delivery that stays settled is never visited, so a batch's check grows with
- * the live items, not with the history (GY-727).
+ * The versions of every row not settled now, never their documents: `xmin` changes with every
+ * write to the row, including writes that bump no revision (a claim renewal), so a pass that
+ * compares these with what it read (and notices any previously unsettled candidate that left this
+ * set by becoming settled or deleted) knows exactly which items moved since. A settled delivery
+ * that stays settled is never visited, so a batch's check grows with the live items, not with the
+ * history (GY-727).
  */
 export const reconcileVersionsSql = `SELECT w.id, w.xmin::text AS version FROM work_items w
   JOIN (SELECT unnest($1::uuid[]) AS id UNION SELECT i.id FROM work_index i WHERE NOT i.settled) live ON live.id = w.id`;
@@ -159,7 +159,7 @@ export const reconcileCommitBlockingSql = `SELECT EXISTS (SELECT 1 FROM pg_locks
   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
   AND l.classid = ($1::bigint >> 32)::oid AND l.objid = ($1::bigint & 4294967295)::oid AND l.objsubid = 1
   AND pg_backend_pid() = ANY(pg_blocking_pids(l.pid))) AS blocking,
-  (SELECT setting::int FROM pg_settings WHERE name = 'deadlock_timeout') AS deadlock_ms`;
+  round(EXTRACT(EPOCH FROM current_setting('deadlock_timeout')::interval) * 1000)::int AS deadlock_ms`;
 /**
  * The `lock_timeout` a batch's wait for the coordination lock uses (GY-1212): `wantedMs`, at most
  * half of `deadlockMs`, so the wait always gives up before a deadlock check would fire.

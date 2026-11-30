@@ -3,7 +3,7 @@ import { listen } from './http-server.js';
 import { withDatabase } from './postgres.js';
 import { Store } from '../../src/store.js';
 import { Engine } from '../../src/engine.js';
-import { server } from '../../src/server.js';
+import type { server } from '../../src/server.js';
 import type { Principal } from '../../src/model.js';
 
 interface TestStoreContext {
@@ -40,6 +40,7 @@ export function useTestStore(
     if (options.principals) engine.principals = options.principals;
     let url = '', http: ReturnType<typeof server> | undefined;
     if (options.credentials) {
+      const { server } = await import('../../src/server.js');
       const bound = await listen(server(engine, options.credentials, options.serverOptions));
       http = bound.server; url = bound.url; close = bound.close;
     }

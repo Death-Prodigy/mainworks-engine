@@ -1,9 +1,11 @@
-import { describe, test } from 'node:test';
+import { before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { useTestStore } from './helpers/test-store.js';
 import { withDatabase } from './helpers/postgres.js';
 import { Store, save } from '../src/store.js';
@@ -101,6 +103,7 @@ const syntheticUuid = (tag: number, n: number, index: number) =>
   `${tag.toString(16).padStart(8, '0')}-${(n & 0xffff).toString(16).padStart(4, '0')}-4000-8000-${index.toString(16).padStart(12, '0')}`;
 const stamp = (minutes: number) => new Date(Date.parse('2026-09-01T00:00:00Z') + minutes * 60_000).toISOString();
 const paths = (n: number, count: number) => Array.from({ length: count }, (_, index) => `src/area-${n % 37}/module-${index}.ts`);
+const sharedScopeFiles = Array.from({ length: 300 }, (_, index) => ({ path: `src/area-${index}/file.ts`, digest: sha(index, 'f') }));
 const cloneTemplate = (template: Work): Work => ({ ...template, criteria: template.criteria.map(criterion => ({ ...criterion, proofs: [...criterion.proofs] })) });
 
 /**
@@ -133,7 +136,7 @@ function delivered(template: Work, n: number): Work {
       deployment: { sha: sha(n, 'm'), mergeSha: sha(n, 'm'), source: 'endpoint', observedAt: at, covers: 'exact', at, observer: 'graphyard' } } as Work['delivery'],
     observation: { candidate: { sha: sha(n), baseSha: sha(n, 'b'), pr: 1000 + n, branch: `graphyard/done-${n}-2`, author: 'engineer-a' }, merged: true, mergeSha: sha(n, 'm'), mergedAt: at, mergeable: true, protected: true,
       checks: [{ name: 'test', result: 'success', appId: 15368 }, { name: 'typecheck', result: 'success', appId: 15368 }], reviews: [{ author: 'reviewer', state: 'APPROVED', commitId: sha(n), submittedAt: at }],
-      files: paths(n, 40), scopeFiles: Array.from({ length: 300 }, (_, index) => ({ path: `src/area-${index}/file.ts`, digest: sha(index, 'f') })), baseTip: sha(n, 'b'), at } as unknown as Work['observation'],
+      files: paths(n, 40), scopeFiles: sharedScopeFiles, baseTip: sha(n, 'b'), at } as unknown as Work['observation'],
     ...histories(n, at, 1),
   } as Work;
 }
@@ -145,21 +148,23 @@ function open(template: Work, n: number, exclusiveResources: string[] = []): Wor
 let seedTemplate: Work | null = null;
 const deliveredDocCache: Work[] = [];
 const openDocCache: Work[] = [];
-const chunkJsonCache = new Map<string, string[]>();
+const chunkJsonCache = new Map<string, string>();
 function cachedChunksJson(kind: 'delivered' | 'open', template: Work, from: number, count: number): string[] {
   seedTemplate ??= template;
-  const key = `${kind}:${from}:${count}`;
-  let chunks = chunkJsonCache.get(key);
-  if (!chunks) {
-    const pool = kind === 'delivered' ? deliveredDocCache : openDocCache;
-    while (pool.length < from + count) {
-      pool.push(kind === 'delivered' ? delivered(seedTemplate, pool.length) : open(seedTemplate, pool.length));
+  const pool = kind === 'delivered' ? deliveredDocCache : openDocCache;
+  while (pool.length < from + count) {
+    pool.push(kind === 'delivered' ? delivered(seedTemplate, pool.length) : open(seedTemplate, pool.length));
+  }
+  const chunks: string[] = [];
+  for (let offset = from; offset < from + count; offset += 50) {
+    const end = Math.min(offset + 50, from + count);
+    const key = `${kind}:${offset}:${end}`;
+    let json = chunkJsonCache.get(key);
+    if (!json) {
+      json = JSON.stringify(pool.slice(offset, end));
+      chunkJsonCache.set(key, json);
     }
-    chunks = [];
-    for (let offset = from; offset < from + count; offset += 100) {
-      chunks.push(JSON.stringify(pool.slice(offset, Math.min(offset + 100, from + count))));
-    }
-    chunkJsonCache.set(key, chunks);
+    chunks.push(json);
   }
   return chunks;
 }
@@ -203,7 +208,6 @@ async function createBench(name: string) {
   const benchSeed = async (open_: number, closed_: number) => {
     const openChunks = open_ ? cachedChunksJson('open', benchTemplate, benchOpened, open_) : [];
     benchOpened += open_;
-    await new Promise(resolve => setImmediate(resolve));
     const closedChunks = closed_ ? cachedChunksJson('delivered', benchTemplate, benchClosed, closed_) : [];
     benchClosed += closed_;
     await insertJsonChunks(benchStore, [...openChunks, ...closedChunks]);
@@ -271,11 +275,19 @@ async function measure(round: string) {
   return Object.fromEntries((['claim', 'renew', 'submit', 'select'] as const).map(name => [name, median(runs.map(run => run[name]))])) as Record<'claim' | 'renew' | 'submit' | 'select', number>;
 }
 
-// GY-4289: keep the suite sequential. Running `locked-read:core` concurrently in the same process
-// (GY-4260) blocked the shared event loop and issued parallel bulk inserts + CREATE DATABASE calls
-// while `unit:locked-read-relative-bound` held `pg_advisory_xact_lock`, stretching two locked
-// batches past the 250 ms budget under trial load (GY-4262: 1612/1862 ms; GY-4285: 1747/2796 ms).
-describe('locked-read', { concurrency: false }, () => {
+const execFileAsync = promisify(execFile);
+const isCoreChild = process.env.GRAPHYARD_LOCKED_READ_CORE_CHILD === '1';
+const thisFile = fileURLToPath(import.meta.url);
+const coreMarker = '__LOCKED_READ_CORE__:';
+type CoreResult = { id: string; ok: boolean; error?: string; logs: string[] };
+
+// GY-4306: run `unit:locked-read-relative-bound` in the main process and `locked-read:core` in an
+// isolated child process on its own warm Postgres cluster. Unlike GY-4260's in-process concurrency
+// (reverted in GY-4289), the two lanes share neither a V8 event loop nor a Postgres cluster, so
+// `unit:locked-read-relative-bound`'s 250 ms lock-hold budget never contends with core seeding or
+// bulk inserts, while `--test-name-pattern=^unit:locked-read-relative-bound` skips the child.
+describe('locked-read', { concurrency: !isCoreChild }, () => {
+if (!isCoreChild) {
 test('unit:locked-read-relative-bound — a full reconciliation pass over 1000 items (600 delivered) holds the coordination lock within a fixed multiple of the trivial-lock baseline the host measures plus the batch budget, the opening read and every locked batch beyond a single transient outlier within the batch budget', async () => {
   const bench = await createBench('locked-read-relative');
   try {
@@ -348,13 +360,54 @@ test('unit:locked-read-relative-bound — a full reconciliation pass over 1000 i
   assert.ok(slowRead < opened_ * 2, `with every batch yielding on its budget the pass read ${slowRead} open documents whole for ${opened_} open items`);
   } finally { await bench.close(); }
 });
+}
 
 describe('locked-read:core', { concurrency: false }, () => {
-useTestStore('locked-read', { repository: 'owner/locked', principals: [operator, coordinator, worker] }, ctx => {
-  ({ store, engine } = ctx);
-  registry = new AgentRegistry(store);
-});
-test('unit:locked-transactions-read-bounded — no transaction client reads every work item\'s document; each former call site reads whole only the item, its overlapping open items and its dependencies', async () => {
+let coreResults: Map<string, CoreResult> | undefined;
+if (!isCoreChild) {
+  before(async () => {
+    const { NODE_TEST_CONTEXT: _ctx, GRAPHYARD_TEST_DATABASE_URL: _db, ...childEnv } = process.env;
+    const { stdout, stderr } = await execFileAsync(
+      process.execPath,
+      ['--import', 'tsx', '--test', thisFile],
+      { env: { ...childEnv, GRAPHYARD_LOCKED_READ_CORE_CHILD: '1' }, maxBuffer: 10 * 1024 * 1024 },
+    ).catch((err: { stdout?: string; stderr?: string; message?: string }) => ({ stdout: err.stdout ?? '', stderr: `${err.stderr ?? ''}\n${err.message ?? ''}` }));
+    coreResults = new Map();
+    for (const line of `${stdout}\n${stderr}`.split('\n')) {
+      const idx = line.indexOf(coreMarker);
+      if (idx === -1) continue;
+      const entry = JSON.parse(line.slice(idx + coreMarker.length)) as CoreResult;
+      coreResults.set(entry.id, entry);
+    }
+  });
+} else {
+  useTestStore('locked-read', { repository: 'owner/locked', principals: [operator, coordinator, worker] }, ctx => {
+    ({ store, engine } = ctx);
+    registry = new AgentRegistry(store);
+  });
+}
+function coreTest(id: string, name: string, fn: (log: (line: string) => void) => Promise<void>) {
+  test(name, async () => {
+    if (!isCoreChild) {
+      const result = coreResults?.get(id);
+      assert.ok(result, `locked-read:core child produced no result for ${id}`);
+      for (const line of result.logs) console.log(line);
+      if (!result.ok) assert.fail(result.error ?? `${id} failed in locked-read:core child`);
+      return;
+    }
+    const logs: string[] = [];
+    const log = (line: string) => { logs.push(line); };
+    try {
+      await fn(log);
+      process.stdout.write(`${coreMarker}${JSON.stringify({ id, ok: true, logs })}\n`);
+    } catch (error) {
+      const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
+      process.stdout.write(`${coreMarker}${JSON.stringify({ id, ok: false, error: message, logs })}\n`);
+      throw error;
+    }
+  });
+}
+coreTest('bounded-reads', 'unit:locked-transactions-read-bounded — no transaction client reads every work item\'s document; each former call site reads whole only the item, its overlapping open items and its dependencies', async () => {
   const offenders: string[] = [];
   for (const file of sources(src)) {
     const text = readFileSync(file, 'utf8');
@@ -420,7 +473,7 @@ test('unit:locked-transactions-read-bounded — no transaction client reads ever
   await assert.rejects(store.transaction(async (db, now) => save(db, board.find(entry => entry.key === unrelated[0].key)!, 'test', 'test', now)), /compact projection/);
 });
 
-test('unit:lock-hold-bounded-by-open-items — with 1000 items (600 delivered) claim, renew, submit and registry select each hold the lock under 500 ms, and the hold does not grow with the delivered history', async () => {
+coreTest('lock-hold-open', 'unit:lock-hold-bounded-by-open-items — with 1000 items (600 delivered) claim, renew, submit and registry select each hold the lock under 500 ms, and the hold does not grow with the delivered history', async (log) => {
   await ensureTemplate();
   timeTransactions();
   await seed(400, 60);
@@ -437,7 +490,7 @@ test('unit:lock-hold-bounded-by-open-items — with 1000 items (600 delivered) c
   // by these commands: each reads the history as summaries and the other open items as projections.
   const reread = holds.slice(fromMany).filter(entry => entry.label !== 'other' && (seededDelivered(entry) || seededOpen(entry)));
   assert.deepEqual(reread.map(entry => `${entry.label}: ${seededDelivered(entry)} delivered, ${seededOpen(entry)} open`), [], 'claim, renew, submit and select read no delivered document and no unrelated open document whole');
-  console.log(`lock hold (median ms) with 60 delivered: ${JSON.stringify(few)}; with 600 delivered: ${JSON.stringify(many)}`);
+  log(`lock hold (median ms) with 60 delivered: ${JSON.stringify(few)}; with 600 delivered: ${JSON.stringify(many)}`);
   for (const name of ['claim', 'renew', 'submit', 'select'] as const) {
     assert.ok(many[name] < 500, `${name} held the coordination lock ${many[name].toFixed(0)} ms with 600 delivered items`);
     // Ten times the delivered history: the hold stays within noise of the small ledger's (a loaded
@@ -461,7 +514,7 @@ test('unit:lock-hold-bounded-by-open-items — with 1000 items (600 delivered) c
   await assert.rejects(store.transaction(async (db, now) => save(db, summary, 'test', 'test', now)), /settled summary/);
 });
 
-test('unit:reconcile-lock-hold-bounded — a full reconciliation pass over 1000 items (600 delivered) holds the coordination lock within a per-batch budget, the opening read bounded on its own, every locked batch beyond a single transient outlier within the batch budget', async () => {
+coreTest('reconcile-per-batch', 'unit:reconcile-lock-hold-bounded — a full reconciliation pass over 1000 items (600 delivered) holds the coordination lock within a per-batch budget, the opening read bounded on its own, every locked batch beyond a single transient outlier within the batch budget', async (log) => {
   // This test seeds its own unreconciled rows and starts from a reset view: its pass is a full,
   // writing pass — every seeded row reprojected, as a restarted server's first pass over an
   // unprojected ledger is (GY-1124) — whatever ran before it. The seed is small enough that the
@@ -479,7 +532,7 @@ test('unit:reconcile-lock-hold-bounded — a full reconciliation pass over 1000 
   const total = batches.reduce((sum, entry) => sum + entry.ms, 0), longest = Math.max(...batches.map(entry => entry.ms));
   const reread = batches.reduce((sum, entry) => sum + seededDelivered(entry), 0);
   const openRead = batches.map(seededOpen), opened_ = Number((await store.pool.query("SELECT count(*) FROM work_items WHERE document->>'key' LIKE 'OPEN-%'")).rows[0].count);
-  console.log(`reconcile pass: ${batches.length} batches, ${total.toFixed(0)} ms of lock hold, longest ${longest.toFixed(0)} ms, ${reread} delivered and ${openRead.reduce((a, b) => a + b, 0)} open documents read whole (${opened_} open)`);
+  log(`reconcile pass: ${batches.length} batches, ${total.toFixed(0)} ms of lock hold, longest ${longest.toFixed(0)} ms, ${reread} delivered and ${openRead.reduce((a, b) => a + b, 0)} open documents read whole (${opened_} open)`);
   // The pass opens under the lock on every item's compact stand-in and reads no document whole
   // there; each batch reads its own open rows whole: not one of the 600 delivered documents is read
   // in any batch, and the pass reads each open document whole about once — not once per batch, as
@@ -520,7 +573,7 @@ test('unit:reconcile-lock-hold-bounded — a full reconciliation pass over 1000 
   await engine.reconcile(); setLabel('other');
   const secondBatches = holds.slice(again).filter(entry => entry.label === 'reconcile');
   const second = secondBatches.reduce((sum, entry) => sum + entry.ms, 0);
-  console.log(`second reconcile pass: ${secondBatches.length} batches, ${second.toFixed(0)} ms of lock hold`);
+  log(`second reconcile pass: ${secondBatches.length} batches, ${second.toFixed(0)} ms of lock hold`);
   assert.ok(secondBatches.length === 0 || second / secondBatches.length < engine.reconcileBatchMs, `a second pass held the lock ${(second / Math.max(1, secondBatches.length)).toFixed(1)} ms per batch over ${secondBatches.length} batches (total ${second.toFixed(0)} ms)`);
   const secondLongest = Math.max(0, ...secondBatches.map(entry => entry.ms));
   assert.ok(secondLongest < engine.reconcileBatchMs + 250, `a second pass's longest batch held the lock ${secondLongest.toFixed(0)} ms against a ${engine.reconcileBatchMs} ms budget`);
@@ -535,7 +588,7 @@ test('unit:reconcile-lock-hold-bounded — a full reconciliation pass over 1000 
   engine.reconcileBatchMs = 1; setLabel('reconcile');
   try { await engine.reconcile(); } finally { engine.reconcileBatchMs = budget; setLabel('other'); }
   const slowBatches = holds.slice(slow), slowRead = slowBatches.reduce((sum, entry) => sum + seededOpen(entry), 0);
-  console.log(`slow reconcile pass: ${slowBatches.length} batches, ${slowRead} open documents read whole (${opened_} open)`);
+  log(`slow reconcile pass: ${slowBatches.length} batches, ${slowRead} open documents read whole (${opened_} open)`);
   // Each planned write commits in a transaction of its own under the lock (GY-1290), and the reset pass
   // writes almost nothing: the budget is counted on the evaluating batches, which hold no lock.
   const evaluating = (entries: typeof holds) => entries.filter(entry => !entry.locked).length;
@@ -544,7 +597,7 @@ test('unit:reconcile-lock-hold-bounded — a full reconciliation pass over 1000 
   } finally { await bench.close(); }
 });
 
-test('unit:reconcile-opening-builds-no-stand-in — rows another process wrote after this one warmed its cache are projected before a pass takes the coordination lock, never under it', async () => {
+coreTest('opening-stand-in', 'unit:reconcile-opening-builds-no-stand-in — rows another process wrote after this one warmed its cache are projected before a pass takes the coordination lock, never under it', async () => {
   // GY-1939: the engine warmed the stand-in cache once per process, so every row another writer
   // inserted or rewrote since was projected inside the pass's opening read, under the lock — on
   // main's CI on 2026-10-17 100 freshly seeded open rows held it 517 ms against a 500 ms bound.
@@ -562,7 +615,7 @@ test('unit:reconcile-opening-builds-no-stand-in — rows another process wrote a
   } finally { await bench.close(); }
 });
 
-test('a row a reconciliation batch saved stands in as exactly the projection the database would build from it', async () => {
+coreTest('saved-projection', 'a row a reconciliation batch saved stands in as exactly the projection the database would build from it', async () => {
   const bench = await createBench('locked-read-saved');
   try {
   const { store, engine, template, insert } = bench;
