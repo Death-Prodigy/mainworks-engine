@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { runChild } from './child-runner.js';
 import { accessSync, constants as fsConstants } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
@@ -36,9 +37,8 @@ export function assertRepository(repository: string | null, configured: unknown)
   if (repository.toLowerCase() !== configured.toLowerCase()) throw new Error('This checkout and Mainworks server are configured for different repositories');
 }
 export async function discover(root: string) {
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   let repository: string | null = null;
-  try { repository = repositoryFromRemote(git('remote', 'get-url', 'origin')); } catch { /* no remote */ }
+  try { repository = repositoryFromRemote((await runChild('git', ['remote', 'get-url', 'origin'], { cwd: root })).trim()); } catch { /* no remote */ }
   let pkg: any = {};
   try { pkg = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8')); } catch { /* non-Node repository */ }
   let workflows: string[] = [];
