@@ -542,7 +542,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   }
 
   const stopped = new Set<string[][]>(), repointed: string[] = [];
-  let targetPlaneStarted = false, targetUnitsStarted = false;
+  let targetPlaneStarted = false, targetUnitsStarted = false, targetVolumeCreated = false;
   const stopNow = async (commands: string[][]) => { if (!commands.length) return; stopped.add(commands); await stopping(commands); };
   const runTargetStep = async (step: string, program: string, args: string[], runOptions: RunOptions = {}) => {
     const result = await remoteExec(program, args, runOptions);
@@ -606,6 +606,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     if (options.start) {
       if (!local) {
         await runTargetStep('create database volume on target', 'docker', ['volume', 'create', volume], { timeout: 60_000 });
+        targetVolumeCreated = true;
         await runTargetStep('restore database volume on target', 'docker', ['run', '--rm', '-v', `${volume}:/data`, '-v', `${targetDirectory}:/in`, 'postgres:17-alpine', 'tar', '-C', '/data', '-xf', '/in/graphyard-data.tar'], { timeout: 300_000 });
         await runTargetStep('prepare server image on target', 'sh', ['-c', `docker image inspect ${shellQuote(serverImage!)} >/dev/null 2>&1 || docker build --tag ${shellQuote(serverImage!)} ${shellQuote(mappedServerImageSource)}`], { timeout: 300_000 });
         targetPlaneStarted = true;
@@ -628,7 +629,11 @@ export async function moveInstall(root: string, options: { to: string; into?: st
         undone.push(what);
       };
       if (targetUnitsStarted && unitNames.length) await stopRemote('systemctl', ['--user', 'stop', ...unitNames], `stopped ${unitNames.join(', ')} on ${to}`);
-      if (targetPlaneStarted && !local) await stopRemote('docker', ['compose', '--project-directory', join(targetDirectory, 'compose'), 'stop'], `stopped the control plane on ${to}`);
+      if (targetPlaneStarted && !local) {
+        await stopRemote('docker', ['compose', '--project-directory', join(targetDirectory, 'compose'), 'stop'], `stopped the control plane on ${to}`);
+        await stopRemote('docker', ['compose', '--project-directory', join(targetDirectory, 'compose'), 'down'], `removed the control plane containers on ${to}`);
+      }
+      if (targetVolumeCreated && !local) await stopRemote('docker', ['volume', 'rm', volume], `removed Docker volume ${volume} on ${to}`);
       const restart = async (commands: string[][], what: string) => {
         if (!stopped.has(commands)) return;
         await starting(commands.map(([program, ...args]) => [program!, ...args.map(word => word === 'stop' ? 'start' : word)]));
