@@ -156,9 +156,10 @@ export async function createContext(command: string, id: string | undefined, arg
     const deadline = Date.now() + 60_000;
     let response: Response;
     let retrying = false;
+    const longRunning = path.endsWith('/worker-verification') || path.endsWith('/ask');
     for (;;) {
       try {
-        response = path.endsWith('/worker-verification')
+        response = longRunning
           ? await verificationRequest(url, request)
           : await fetch(url, { ...request, signal: AbortSignal.timeout(retrying ? Math.max(1, deadline - Date.now()) : resolvedCliRequestTimeoutMs()) });
         break;
@@ -166,7 +167,7 @@ export async function createContext(command: string, id: string | undefined, arg
         // Only a failed connection is replayed, with the original body and idempotency key.
         // HTTP responses and body-reading failures never enter this retry loop.
         if (!(error instanceof TypeError && error.message === 'fetch failed')) {
-          if (retrying && Date.now() >= deadline && !path.endsWith('/worker-verification')) throw new Error(`Control plane unreachable at ${url} after 60 seconds`, { cause: error });
+          if (retrying && Date.now() >= deadline && !longRunning) throw new Error(`Control plane unreachable at ${url} after 60 seconds`, { cause: error });
           throw error;
         }
         const remaining = deadline - Date.now();

@@ -8,6 +8,7 @@ import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { accessSync, constants, existsSync, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
 import { workerVerificationPump, moveBranchToHead } from './worker-verification.js';
+import { investigatorAskPump } from './investigator-ask.js';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { stripSystemdUnit } from '../model/contained-step.js';
 import { restoreReproSecrets } from '../cli/repro.js';
@@ -146,12 +147,14 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
   // GY-3691: where the working copies live: the attempt worktrees and the managed worktree root.
   const workingCopyRoots = () => [worktreesDirectory(root), worktreeRoot(root, current())];
   const verifyWorkers = workerVerificationPump(root, () => current().hostId, mutate, () => worktreeRoot(root, current()));
+  const askInvestigator = investigatorAskPump(root, () => current().hostId, mutate);
   let cursor: DispatchCursor | null = null, ticking: Promise<unknown> | null = null;
   return Object.defineProperties({
     snapshot: async () => {
       const snapshot = await deps.snapshot();
       // Never holds up or fails the cycle; a missed take is retried on the next snapshot.
       void verifyWorkers(snapshot.work).catch(() => {});
+      void askInvestigator().catch(() => {});
       return snapshot;
     },
     // GY-3274: the lessons and product brief the master session wrote straight to the file, adopted each cycle.
