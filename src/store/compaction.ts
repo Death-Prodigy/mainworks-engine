@@ -157,14 +157,18 @@ export interface LedgerCompaction { removed: Record<string, number>; total: numb
 /** GY-4080: what one compaction run removed, rows and stored payload bytes per kind, for /healthz and master status. */
 export interface CompactionRun { at: string; rows: number; bytes: number; removed: Record<string, { rows: number; bytes: number }> }
 let lastRun: CompactionRun | null = null;
+/** GY-4326: the last run that threw, so status shows a failing compaction instead of 'has not run'. */
+let lastFailure: { at: string; message: string } | null = null;
 /** The last compaction run this process finished, or null before its first. */
 export const lastCompaction = () => lastRun;
 const size = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${(bytes / 1e3).toFixed(1)} KB`;
 /** One line for master status: when the last run was and what it removed, largest kinds first. */
-export function compactionLine(run: CompactionRun | null, now = Date.now()) {
-  if (!run) return 'Compaction has not run since the server started';
+export function compactionLine(run: CompactionRun | null, now = Date.now(), failure = lastFailure) {
+  const ago = (at: string) => `${Math.floor((now - Date.parse(at)) / 60_000)} min ago`;
+  const failed = failure && (!run || failure.at > run.at) ? `Compaction failed ${ago(failure.at)}: ${failure.message}` : '';
+  if (!run) return failed || 'Compaction has not run since the server started';
   const kinds = Object.entries(run.removed).sort((a, b) => b[1].bytes - a[1].bytes).slice(0, 4).map(([kind, k]) => `${kind} ${k.rows} rows ${size(k.bytes)}`);
-  return `Compaction ran ${Math.floor((now - Date.parse(run.at)) / 60_000)} min ago: removed ${run.rows} rows, ${size(run.bytes)}${kinds.length ? ` (${kinds.join(', ')})` : ''}`;
+  return `Compaction ran ${ago(run.at)}: removed ${run.rows} rows, ${size(run.bytes)}${kinds.length ? ` (${kinds.join(', ')})` : ''}${failed ? `. ${failed}` : ''}`;
 }
 
 type DependentDelta = { work_id: string; base_seq: string; seq: string; payload: Record<string, unknown>; doc: Work | null };
@@ -280,14 +284,19 @@ async function moveBasesForward(db: pg.PoolClient, wholeRows: { seq: string; wor
  * Runs in short independent transactions of at most `batch` rows with a hard statement timeout
  * under 5 s, persists progress in `ledger_compaction_cursor.progress` so a restarted server
  * resumes where it stopped, and records `lastRun` after every committed batch round.
+ * GY-4326: a batch cancelled by the statement cap is retried at half the size, so on a large table
+ * rounds still finish instead of every pass failing on its first batch; a run that throws is recorded for status.
  */
-export async function compactLedger(
-  pool: pg.Pool,
-  options: { retentionMs?: number; batch?: number; batches?: number; budgetMs?: number; actor?: string; pauseMs?: number } = {},
-): Promise<LedgerCompaction> {
+export async function compactLedger(pool: pg.Pool, options: CompactionOptions = {}): Promise<LedgerCompaction> {
+  try { return await compactBatches(pool, options); }
+  catch (error) { lastFailure = { at: new Date().toISOString(), message: error instanceof Error ? error.message : String(error) }; throw error; }
+}
+
+type CompactionOptions = { retentionMs?: number; batch?: number; batches?: number; budgetMs?: number; actor?: string; pauseMs?: number };
+async function compactBatches(pool: pg.Pool, options: CompactionOptions): Promise<LedgerCompaction> {
   const retentionMs = Math.max(0, Math.floor(options.retentionMs ?? ledgerRetentionMs));
   const boundedMs = Math.min(retentionMs, expiringRetentionMs);
-  const batch = Math.max(1, Math.floor(options.batch ?? ledgerCompactionBatch));
+  let batch = Math.max(1, Math.floor(options.batch ?? ledgerCompactionBatch));
   const maxBatches = options.batches !== undefined ? Math.max(1, Math.floor(options.batches)) : Infinity;
   const budgetMs = Math.max(0, Math.floor(options.budgetMs ?? ledgerCompactionBudgetMs));
   const pauseMs = options.pauseMs ?? ledgerCompactionPauseMs;
@@ -469,7 +478,12 @@ export async function compactLedger(
       slowestBatchMs = Math.max(slowestBatchMs, performance.now() - batchStartedAt);
       if (rows.length) ran++;
       recordRun();
-    } catch (error) { await db.query('ROLLBACK').catch(() => {}); throw error; } finally { db.release(); }
+    } catch (error) {
+      await db.query('ROLLBACK').catch(() => {});
+      if ((error as { code?: string }).code !== '57014' || batch === 1) throw error;
+      batch = Math.ceil(batch / 2);
+      continue;
+    } finally { db.release(); }
 
     if (candidateCount >= batch && pauseMs > 0) await new Promise(resolve => setTimeout(resolve, pauseMs));
   }
