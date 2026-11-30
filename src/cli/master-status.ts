@@ -442,7 +442,7 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     trialTests,
     // GY-3412: test shards run on other hosts over the last 20 trials — the share run remotely, trial
     // wall time, waits while a host idled, this machine's peak CPU temperature and each host's latest probe (GY-3517).
-    remoteShards: remoteShardSummary(remoteRuns, stateHosts.length ? stateHosts : undefined, listedMachines, factoriesByMachine),
+    remoteShards: remoteShardSummary(remoteRuns, stateHosts.length ? stateHosts : undefined, listedMachines, factoriesByMachine, now),
     // GY-3750: over the last 20 item trials, the median shares of reachable and of all test files the trial selected.
     // GY-3840: with how many failing test files the last 20 release checks caught that no item trial of their batch selected.
     testSelection: ((runs) => { const summary = testSelectionSummary(runs); return { ...summary || {}, missedByNarrowing: missedByNarrowing(gateRecord?.sweeps ?? [], runs) }; })(readTestSelections(root)),
