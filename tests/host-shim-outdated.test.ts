@@ -36,7 +36,8 @@ for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(
 }
 `;
   repository = await shardRepository('host-shim-outdated-repo', [], { 'scripts/tests.mjs': runner, ...Object.fromEntries(files.map(file => [file, 'test("adds", () => equal(1 + 1, 2))\n'])) });
-  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image });
+  // GY-4333: every host read samples heat once, not 5 times over ~2 s.
+  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' });
 });
 after(() => restoreEnv?.());
 

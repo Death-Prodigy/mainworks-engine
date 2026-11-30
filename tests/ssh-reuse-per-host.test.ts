@@ -47,7 +47,8 @@ before(async () => {
   const text = execFileSync('cat', [wrapper], { encoding: 'utf8' }).replace(` -p ${sshd.port} `, ` -p ${listening.port} `);
   await writeFile(wrapper, text); await chmod(wrapper, 0o755);
   repository = await shardRepository('ssh-reuse-per-host-repo', files);
-  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image });
+  // GY-4333: every host read samples heat once, not 5 times over ~2 s.
+  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' });
 });
 after(async () => { server?.kill(); await closeProxy?.(); restoreEnv?.(); });
 
