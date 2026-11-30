@@ -283,12 +283,10 @@ test(`${proof} — empty board with free builder slots launches one planner sess
   assert.equal(afterLead.attention.some(item => item.subject === drafts[1]!.key), false, 'closed draft leaves attention');
   assert.equal(afterLead.attention.some(item => item.subject === drafts[2]!.key), true, 'remaining draft stays in attention');
 
-  // Within 2 hours of filing planner drafts: no second planner launch.
-  f.advance(60);
+  // Within the 30-minute empty-board cooldown after filing planner drafts: no second planner launch.
+  f.advance(29);
   await f.cycle();
-  f.advance(59);
-  await f.cycle();
-  assert.equal(f.prompts.length, 1, 'no second planner launch within 2 hours of a planner draft');
+  assert.equal(f.prompts.length, 1, 'no second planner launch within 30 minutes on an empty board');
 });
 
 test(`${proof} — no planner launch when three ready items exist`, async () => {
