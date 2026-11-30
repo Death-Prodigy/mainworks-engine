@@ -41,6 +41,9 @@ export class HostBusyError extends Error {
 export const shardHosts = async () => (await readHosts().catch(() => [])).map(host => host.target);
 export const realFreeCores = (reading: HostReading) => Math.max(0, reading.cores - reading.busy - reading.steal * reading.cores);
 export const underHeatLimit = (reading: HostReading) => !reading.away && (reading.celsius === null || reading.celsius < reading.limit);
+export const underLoadLimit = (reading: HostReading) => !reading.away && reading.busy <= reading.cores;
+export const isOverloadedHost = (reading: HostReading) => !reading.away && reading.cores > 0 && reading.busy > reading.cores;
+export const overloadedHostReason = (reading: HostReading) => `overloaded (load ${reading.busy} on ${reading.cores} cores)`;
 const isHotHost = (reading: HostReading) => !reading.away && reading.celsius !== null && reading.celsius >= reading.limit;
 export const heatRereadDelayMs = 10_000;
 export const remoteShardSilenceMs = 3 * 60_000;
@@ -157,7 +160,7 @@ export async function runShardsOnHosts<R>(input: { count: number; hosts: readonl
   const local = input.hosts[0], queue = Array.from({ length: input.count }, (_, index) => index), ran: string[] = [], dropped = new Set<string>(), busy = new Set<string>();
   const slots = new Map(input.hosts.map(host => [host.name, { run: 0, load: 0 }])), inFlight = new Set<Promise<void>>();
   let queuedWhileIdle = 0, failure: { error: unknown } | null = null;
-  const usable = (host: PlacedHost<R>) => host === local || !dropped.has(host.name) && !busy.has(host.name) && underHeatLimit(host.reading);
+  const usable = (host: PlacedHost<R>) => host === local || !dropped.has(host.name) && !busy.has(host.name) && underHeatLimit(host.reading) && underLoadLimit(host.reading);
   const left = (host: PlacedHost<R>) => realFreeCores(host.reading) - slots.get(host.name)!.run * input.breadth;
   const pick = (index: number) => {
     const isLoad = Boolean(input.load?.[index]);
@@ -730,7 +733,7 @@ export async function catalogHosts(input: { root: string; commit: string; baseTi
   const session = remoteShardSession({ root: input.root, sha: input.commit, image, run: input.run, deadline: input.deadline, signal: input.signal, transport, hosts: readings, warm: version => catalogImage({ root: input.root, commit: input.commit, baseTip: input.baseTip, image, run: input.run, deadline: input.deadline, version }) });
   return {
     readings,
-    hosts: readings.filter(reading => underHeatLimit(reading) && supportsNetworkedE2e(reading.verbs)),
+    hosts: readings.filter(reading => underHeatLimit(reading) && underLoadLimit(reading) && supportsNetworkedE2e(reading.verbs)),
     run: async (host: string, index: number, cases: readonly string[]): Promise<TrialE2eCase[]> => {
       const files = cases.map(proof => `e2e/cases/${proof.slice(4)}.json`), reading = readings.find(entry => entry.name === host);
       const ended = await session.run(host, index, files, (list, records) => ['sh', '-c', `exec node --import "${catalogHarness}/node_modules/tsx/dist/loader.mjs" "${catalogHarness}/scripts/e2e-shard.mjs" "$@"`, 'sh', list, records, String(remainingMs(input.deadline)), ...(input.screenshots ? ['screenshots'] : [])], Math.max(1, Math.floor(reading?.cores ?? 1)), 'run-e2e');
