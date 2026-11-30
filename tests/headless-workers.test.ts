@@ -6,26 +6,37 @@ import { join } from 'node:path';
 import { liveRun } from '../src/runner/registry.js';
 import { transcriptRun } from '../src/model/sessions.js';
 import type { Work } from '../src/model.js';
-import { contractKinds, headlessWorkerKindGroups, headlessWorkers, type HeadlessWorkers } from './helpers/headless-workers.js';
+import { contractKinds, headlessWorkerKindTest, headlessWorkers, type HeadlessWorkers } from './helpers/headless-workers.js';
 
 // GY-3259: workers run through the headless runner; this file holds the matrix's built-in contract
 // kinds and the account-handoff behaviour, and tests/headless-workers-registry-kinds.test.ts holds
 // the registry-contract kinds — one file cannot host the whole matrix inside the merge trial's
 // five-minute per-file bound (tests/helpers/bounded-tests.mjs).
-// GY-3715: two kind fixtures and the handoff fixture run at once, each its own cases in turn, so the
-// file finishes inside 30 seconds.
+// GY-4349: two fixtures run concurrently — one for both account-handoff cases (with the run-log
+// bridge) and one for the 10 built-in kind cases — keeping CREATE DATABASE setup to two databases
+// while keeping handoff fallback runs uncontended by the kind matrix, all under dist/watch.mjs.
 describe('headless-workers', { concurrency: true }, () => {
-  headlessWorkerKindGroups('headless-workers', contractKinds);
-
-  describe('headless-workers account handoff', { concurrency: 1 }, () => {
+  describe('headless-workers account handoff', { concurrency: true }, () => {
     let workers: HeadlessWorkers;
-    before(async () => { workers = await headlessWorkers('headless-workers'); });
+    before(async () => {
+      workers = await headlessWorkers('headless-workers-handoff');
+      await workers.configure([
+        { name: 'spent', kind: 'claude', failure: "You've hit your session limit · resets 11pm" },
+        { name: 'successor', kind: 'muse', wait: true },
+        { name: 'last-a', kind: 'claude', failure: "You've hit your session limit · resets 11pm" },
+        { name: 'last-b', kind: 'codex', failure: "You've hit your usage limit. Try again at 11:00 PM." },
+      ]);
+    });
     after(async () => { await workers.stop(); });
 
     test('e2e:headless-workers — a limit exit hands the item to the next account within ONE dispatch invocation; both run logs stay readable', async () => {
-      await workers.configure([{ name: 'spent', kind: 'claude', failure: "You've hit your session limit · resets 11pm" }, { name: 'successor', kind: 'muse', wait: true }]);
       const work = await workers.readyItem('GY-9650');
-      const launched = await workers.dispatch(work);
+      const successorStarted = join(workers.homes.get('successor')!, 'started.json');
+      const launched = await workers.dispatch(work, ({ account }) => account !== 'successor' ? 5000 : new Promise<void>(resolve => {
+        const deadline = Date.now() + 5000;
+        const poll = () => existsSync(successorStarted) || Date.now() >= deadline ? resolve() : setTimeout(poll, 10).unref();
+        poll();
+      }), { accounts: ['spent', 'successor'] });
       // Before dispatch returned: the first run ended, its work and hold were recorded, and the successor runs under a new epoch.
       assert.equal(await readFile(join(workers.homes.get('spent')!, 'starts'), 'utf8'), '1');
       assert.ok(await workers.started('successor'), 'the successor started before dispatch returned');
@@ -70,14 +81,24 @@ describe('headless-workers', { concurrency: true }, () => {
     });
 
     test('e2e:headless-workers — no eligible account left: the item stays queued with the cause recorded', async () => {
-      await workers.configure([{ name: 'last-a', kind: 'claude', failure: "You've hit your session limit · resets 11pm" }, { name: 'last-b', kind: 'codex', failure: "You've hit your usage limit. Try again at 11:00 PM." }]);
       const work = await workers.readyItem('GY-9660');
-      await assert.rejects(workers.dispatch(work), /no further account|could be launched/);
+      await assert.rejects(workers.dispatch(work, undefined, { agentName: 'eng-exhausted', accounts: ['last-a', 'last-b'] }), /no further account|could be launched/);
       const item = await workers.stored(work.id);
       assert.equal(item.lease, null, 'nothing holds the item');
       assert.equal(item.ready, true);
       assert.deepEqual(item.capacity?.exhaustions?.map(entry => entry.account).sort(), ['last-a', 'last-b']);
       for (const name of ['last-a', 'last-b']) assert.equal(await readFile(join(workers.homes.get(name)!, 'starts'), 'utf8'), '1', 'each account starts at most once');
     });
+  });
+
+  describe('headless-workers kinds', { concurrency: true }, () => {
+    let workers: HeadlessWorkers;
+    before(async () => {
+      workers = await headlessWorkers('headless-workers-kinds', 120, 'eng-kinds', false);
+      await workers.configure(contractKinds.map(kind => ({ name: kind, kind })));
+    });
+    after(async () => { await workers.stop(); });
+
+    for (const kind of contractKinds) headlessWorkerKindTest(() => workers, kind, { agentName: `eng-${kind}`, accounts: [kind] });
   });
 });

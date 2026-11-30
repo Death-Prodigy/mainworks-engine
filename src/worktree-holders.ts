@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { ChildProcessError, runChild } from './child-runner.js';
 import type { Work } from './model.js';
 import { stateDirectory } from './install/layout.js';
 
@@ -39,6 +40,14 @@ export function gitOrThrow(args: string[], cwd?: string) {
   const result = git(args, cwd);
   if (result.status !== 0) throw new Error(gitFailure(args, result));
   return result.stdout;
+}
+/** Async counterpart of `gitOrThrow` so concurrent worktree operations do not block the event loop. */
+export async function gitOrThrowAsync(args: string[], cwd?: string) {
+  try { return await runChild('git', args, { cwd }); }
+  catch (error) {
+    if (error instanceof ChildProcessError) throw new Error(gitFailure(args, error));
+    throw new Error(gitFailure(args, { status: null, error: error instanceof Error ? error : new Error(String(error)) }));
+  }
 }
 
 /**

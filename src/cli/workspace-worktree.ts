@@ -8,7 +8,7 @@ import { runChild } from '../child-runner.js';
 import { releaseUnderFailure, registeredReworkHead, reserveReleasingHold, workspaceFailure } from '../master/branch-release.js';
 import { failureText } from '../master/worktrees.js';
 import { assertRepository, discover } from '../onboarding.js';
-import { gitOrThrow, reclaimBranchHolders, type ReclaimedHolder } from '../worktree-holders.js';
+import { gitOrThrowAsync, reclaimBranchHolders, type ReclaimedHolder } from '../worktree-holders.js';
 import type { CliContext } from './context.js';
 import { installUnderLease } from './install-under-lease.js';
 import { workMutation } from './registry.js';
@@ -78,7 +78,7 @@ export async function createWorktree(context: CliContext, work: any) {
   // GY-860: an earlier attempt's hold is recorded with the reservation and released; the branch never moves.
   const now = Date.parse(status.now ?? '') || Date.now();
   const released = await reserveReleasingHold(root, branch, path, runChild, mutate, epoch, context.individualHostId(), work, now);
-  const exists = spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]).status === 0;
+  const exists = await runChild('git', ['-C', root, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`]).then(() => true, () => false);
   // GY-1078: a mid-bisect session worktree the release leaves is reclaimed; failures carry git's stderr.
   let reclaimed: ReclaimedHolder[] = [];
   try {
@@ -86,8 +86,8 @@ export async function createWorktree(context: CliContext, work: any) {
     await mkdir(resolve(stateDirectory(root), 'worktrees'), { recursive: true });
     if (exists) reclaimed = reclaimBranchHolders(root, branch, path, work, now, { checkouts: !!work.submission });
     for (const entry of reclaimed) console.error(`Reclaimed ${entry.path}, which held ${branch}${entry.epoch !== null ? ` for ${entry.key} epoch ${entry.epoch}` : ''}: ${entry.action}`);
-    if (!released?.reused) gitOrThrow(exists ? ['worktree', 'add', path, branch] : ['worktree', 'add', '-b', branch, path, startPoint]);
-    if (work.submission) gitOrThrow(['-C', path, 'reset', '--hard', startPoint]);
+    if (!released?.reused) await gitOrThrowAsync(exists ? ['worktree', 'add', path, branch] : ['worktree', 'add', '-b', branch, path, startPoint], root);
+    if (work.submission) await gitOrThrowAsync(['-C', path, 'reset', '--hard', startPoint]);
   }
   catch (error) { await workspaceFailure(mutate, epoch, error); } // GY-860: the host failed, not the attempt
   // A checkout whose lockfile the reachable install does not match gets its own install, under heartbeats

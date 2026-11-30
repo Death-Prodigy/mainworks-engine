@@ -34,7 +34,9 @@ for (let attempt = 0; ; attempt++) {
   // GY-3611: the built CLI while it is as new as the source, else the source through tsx.
   // The check lives in the selected artifact, so a launcher copied alone or an older artifact runs from source.
   const check = join(selected, 'bin', 'built-entry.mjs');
-  const built = existsSync(check) && (await import(pathToFileURL(check).href)).builtEntry(selected, 'cli');
+  const entryName = args[0] === 'watch' && !args.slice(1).some(word => word === '--help' || word === '-h') ? 'watch' : 'cli';
+  const builtEntryModule = existsSync(check) ? await import(pathToFileURL(check).href) : null;
+  const built = builtEntryModule && (builtEntryModule.builtEntry(selected, entryName) || (entryName !== 'cli' && builtEntryModule.builtEntry(selected, 'cli')));
   // GY-3627: when NODE_COMPILE_CACHE is already active and no release-handover pointer is in use,
   // load the built CLI directly instead of paying a second Node process start.
   // A release handover (exit code 75) then retries through the spawned path below.
