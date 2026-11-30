@@ -23,6 +23,15 @@ import { runCycle } from '../src/daemon/cycle.js';
 import { fleet, requested } from './helpers/review-fleet.js';
 import { remoteableTestFile } from '../src/merge-writer/remote-shards.js';
 import { listen } from './helpers/http-server.js';
+import { headlessStartupMs } from '../src/headless-session.js';
+import { after, before } from 'node:test';
+
+// GY-4344: trials spent ~1 s of each test here idling on the launcher's startup observation
+// (headlessStartupMs, armed per review launch; eight launches across the file) — the stub runtime
+// (pendingHeadless) never fails, so the wait proves nothing. That one timer fires at once.
+const realSetTimeout = globalThis.setTimeout;
+before(() => { globalThis.setTimeout = ((handler: () => void, ms?: number, ...rest: unknown[]) => realSetTimeout(handler, ms === headlessStartupMs ? 0 : ms, ...rest)) as typeof setTimeout; });
+after(() => { globalThis.setTimeout = realSetTimeout; });
 
 // GY-2945: a loop restart leaves the agent-registry sessions of its reviewer and producer launches
 // without an owner — the successor loop never marks them ended, because nothing it tracks names
