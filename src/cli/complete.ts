@@ -21,6 +21,25 @@ import { stateDirectory } from '../install/layout.js';
 import { foreignAuthor, type CheckInOwner } from '../check-in-author.js';
 import { extractChangedAssertions, validateAssertionRulings } from '../model/changed-assertions.js';
 
+const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+type RetryHooks = { now?: () => number; sleep?: (ms: number) => Promise<unknown>; report?: (text: string) => void };
+/** The retry loop both submission bounds share: `next` throws to stop, else names the wait and the line it reports; `answered` reports a later attempt's success. */
+async function retrySubmit<T>(submit: () => Promise<T>, hooks: RetryHooks, next: (error: unknown, attempt: number, now: number, started: number) => { wait: number; line: string }, answered?: (attempt: number) => string): Promise<T> {
+  const now = hooks.now ?? Date.now, sleep = hooks.sleep ?? delay, report = hooks.report ?? (text => console.error(text));
+  const started = now();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const submitted = await submit();
+      if (attempt > 1 && answered) report(answered(attempt));
+      return submitted;
+    } catch (error) {
+      const { wait, line } = next(error, attempt, now(), started);
+      report(line);
+      await sleep(wait);
+    }
+  }
+}
+
 /**
  * A submission is observed on GitHub before it is accepted, so while the control plane's GitHub
  * client is paused after a rate limit the control plane refuses it with "GitHub requests paused
@@ -29,30 +48,19 @@ import { extractChangedAssertions, validateAssertionRulings } from '../model/cha
  * further away than `maxWaitMs` in total, or more than `maxAttempts` refusals, fails as before with
  * the control plane's own message — and any other refusal fails at once.
  */
-export const pauseRetry = { maxWaitMs: 20 * 60_000, maxAttempts: 6, marginMs: 2_000, unnamedWaitMs: 60_000 };
-/** The reset a GitHub-pause refusal names: a time, `unnamed` when the refusal names none, or null for any other refusal. */
-export function githubPauseReset(error: unknown): Date | 'unnamed' | null {
-  const text = error instanceof Error ? error.message : String(error);
-  if (!/GitHub requests paused|requests paused until/.test(text)) return null;
-  const at = text.match(/paused until (\d{4}-\d{2}-\d{2}T[\d:.]+Z)/)?.[1];
-  const parsed = at ? new Date(at) : null;
-  return parsed && Number.isFinite(parsed.getTime()) ? parsed : 'unnamed';
-}
-export async function submitThroughPause<T>(submit: () => Promise<T>, options: Partial<typeof pauseRetry> & { now?: () => number; sleep?: (ms: number) => Promise<unknown>; report?: (text: string) => void } = {}): Promise<T> {
-  const bounds = { ...pauseRetry, ...options }, now = options.now ?? Date.now, sleep = options.sleep ?? delay, report = options.report ?? (text => console.error(text));
-  const started = now();
-  for (let attempt = 1; ; attempt++) {
-    try { return await submit(); } catch (error) {
-      const reset = githubPauseReset(error);
-      if (reset === null || attempt >= bounds.maxAttempts) throw error;
-      const wait = reset === 'unnamed' ? bounds.unnamedWaitMs : Math.max(0, reset.getTime() - now()) + bounds.marginMs;
-      if (now() + wait - started > bounds.maxWaitMs) {
-        throw Object.assign(new Error(`${error instanceof Error ? error.message : String(error)} (complete waits at most ${Math.round(bounds.maxWaitMs / 60_000)} minutes for a GitHub request pause; submit again after the reset)`), { cause: error });
-      }
-      report(`GitHub requests are paused${reset === 'unnamed' ? '' : ` until ${reset.toISOString()}`}; complete submits again in ${Math.ceil(wait / 1000)}s (attempt ${attempt + 1} of at most ${bounds.maxAttempts})`);
-      await sleep(wait);
-    }
-  }
+const pauseRetry = { maxWaitMs: 20 * 60_000, maxAttempts: 6, marginMs: 2_000, unnamedWaitMs: 60_000 };
+function submitThroughPause<T>(submit: () => Promise<T>): Promise<T> {
+  const bounds = pauseRetry;
+  return retrySubmit(submit, {}, (error, attempt, now, started) => {
+    const text = messageOf(error);
+    if (!/GitHub requests paused|requests paused until/.test(text) || attempt >= bounds.maxAttempts) throw error;
+    const at = text.match(/paused until (\d{4}-\d{2}-\d{2}T[\d:.]+Z)/)?.[1], parsed = at ? new Date(at) : null;
+    const reset = parsed && Number.isFinite(parsed.getTime()) ? parsed : null;
+    const wait = reset ? Math.max(0, reset.getTime() - now) + bounds.marginMs : bounds.unnamedWaitMs;
+    if (now + wait - started > bounds.maxWaitMs)
+      throw Object.assign(new Error(`${text} (complete waits at most ${Math.round(bounds.maxWaitMs / 60_000)} minutes for a GitHub request pause; submit again after the reset)`), { cause: error });
+    return { wait, line: `GitHub requests are paused${reset ? ` until ${reset.toISOString()}` : ''}; complete submits again in ${Math.ceil(wait / 1000)}s (attempt ${attempt + 1} of at most ${bounds.maxAttempts})` };
+  });
 }
 
 /**
@@ -63,7 +71,7 @@ export async function submitThroughPause<T>(submit: () => Promise<T>, options: P
  * same idempotency key: a request the server did apply is answered from its receipt, already
  * submitted, rather than refused or duplicated.
  */
-export const submitRetry = { totalMs: 10 * 60_000, pauseMs: 2_000 };
+const submitRetry = { totalMs: 10 * 60_000, pauseMs: 2_000 };
 /**
  * Whether a submission failure is the control plane not answering — the request's own timeout
  * (`AbortSignal.timeout` rejects as a TimeoutError), a refused or reset connection — never the
@@ -84,23 +92,15 @@ const retryBoundText = (ms: number) => ms % 60_000 === 0 ? `${Math.round(ms / 60
  * repeat safe. Any other failure, the server's own refusal and the GitHub pause `submitThroughPause`
  * bounds among them, is thrown at once.
  */
-export async function submitUntilAnswered<T>(submit: () => Promise<T>, options: Partial<typeof submitRetry> & { now?: () => number; sleep?: (ms: number) => Promise<unknown>; report?: (text: string) => void } = {}): Promise<T> {
-  const bounds = { ...submitRetry, ...options }, now = options.now ?? Date.now, sleep = options.sleep ?? delay, report = options.report ?? (text => console.error(text));
-  const started = now();
-  for (let attempt = 1; ; attempt++) {
-    try {
-      const submitted = await submit();
-      if (attempt > 1) report(`the control plane answered retry ${attempt}: the submission was already recorded — one idempotency key, so one submission`);
-      return submitted;
-    } catch (error) {
-      if (!unansweredSubmit(error)) throw error;
-      const reason = error instanceof Error ? error.message : String(error);
-      if (now() - started + bounds.pauseMs > bounds.totalMs)
-        throw Object.assign(new Error(`${reason} (complete keeps sending the same head under the same idempotency key for at most ${retryBoundText(bounds.totalMs)}; nothing was duplicated, so run complete again once the control plane answers)`), { cause: error });
-      report(`the control plane has not answered the submission (${reason}); complete sends the same head under the same idempotency key again in ${Math.round(bounds.pauseMs / 1000)}s (retry ${attempt + 1}, at most ${retryBoundText(bounds.totalMs)} in total)`);
-      await sleep(bounds.pauseMs);
-    }
-  }
+export function submitUntilAnswered<T>(submit: () => Promise<T>, options: Partial<typeof submitRetry> & RetryHooks = {}): Promise<T> {
+  const bounds = { ...submitRetry, ...options };
+  return retrySubmit(submit, options, (error, attempt, now, started) => {
+    if (!unansweredSubmit(error)) throw error;
+    const reason = messageOf(error);
+    if (now - started + bounds.pauseMs > bounds.totalMs)
+      throw Object.assign(new Error(`${reason} (complete keeps sending the same head under the same idempotency key for at most ${retryBoundText(bounds.totalMs)}; nothing was duplicated, so run complete again once the control plane answers)`), { cause: error });
+    return { wait: bounds.pauseMs, line: `the control plane has not answered the submission (${reason}); complete sends the same head under the same idempotency key again in ${Math.round(bounds.pauseMs / 1000)}s (retry ${attempt + 1}, at most ${retryBoundText(bounds.totalMs)} in total)` };
+  }, attempt => `the control plane answered retry ${attempt}: the submission was already recorded — one idempotency key, so one submission`);
 }
 
 /** The commit the worktree at `root` has checked out, for `--head` with no SHA. */
@@ -396,8 +396,9 @@ export interface CompletePreflightOptions {
 }
 
 const fullSha = /^[0-9a-f]{40}$/i;
+type Git = (args: string[]) => Promise<string>;
 
-async function fetchedBaseTip(git: (args: string[]) => Promise<string>, baseBranch?: string): Promise<string | null> {
+async function fetchedBaseTip(git: Git, baseBranch?: string): Promise<string | null> {
   const candidates = baseBranch ? [`refs/remotes/origin/${baseBranch}`] : ['refs/remotes/origin/main', 'refs/remotes/origin/HEAD'];
   for (const ref of candidates) {
     try {
@@ -406,13 +407,6 @@ async function fetchedBaseTip(git: (args: string[]) => Promise<string>, baseBran
     } catch { /* ref not present */ }
   }
   return null;
-}
-
-async function hasTsTests(git: (args: string[]) => Promise<string>, head: string): Promise<boolean> {
-  try {
-    const out = await git(['ls-tree', '--name-only', head, 'tests/']);
-    return out.split('\n').some(line => /^tests\/[^/]+\.test\.ts$/.test(line.trim()));
-  } catch { return false; }
 }
 
 /** GY-3892: the fast static rule test files the trial always adds (GY-3826). */
@@ -429,21 +423,33 @@ const staticRuleTests = [
 /** First failing detail line from a static-rule test run: an offending `path:line:...` line if present, else the first assertion/error line. */
 function firstFailingLine(output: string): string | null {
   const cleaned = output.split('\n').map(raw => raw.replace(rerunTimestamp, '').replace(rerunAnsi, '').trim());
-  const start = Math.max(0, cleaned.findIndex(line => failureMarker(line) !== null));
-  const slice = cleaned.slice(start);
+  const slice = cleaned.slice(Math.max(0, cleaned.findIndex(line => failureMarker(line) !== null)));
   for (const line of slice) {
     const match = /^[-+]?\s*['"]?([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+:\d+:[^'"]*)/.exec(line);
     if (match && !match[1]!.startsWith('node:')) return match[1]!.trim();
   }
-  for (const line of slice) {
-    if (/^(?:AssertionError\b|Error:|\+ |actual:)/.test(line)) return line;
-  }
-  return slice.find(line => line && !failureMarker(line)) ?? null;
+  return slice.find(line => /^(?:AssertionError\b|Error:|\+ |actual:)/.test(line)) ?? slice.find(line => line && !failureMarker(line)) ?? null;
+}
+
+/** Run a set of rule test files as the trial would, answering the trial's own refusal for a failing run, else null. */
+async function ruleTestFailure(root: string, files: readonly string[], run: ChildRun, detailLine: boolean): Promise<string | null> {
+  const result = await rerunTrialFiles(root, files, run);
+  if (result.ok) return null;
+  const cases = rerunFailingCases(result.output, files);
+  const failed = [...new Set(cases.map(entry => entry.file).filter((file): file is string => Boolean(file)))];
+  const failingCase = (detailLine ? firstFailingLine(result.output) : null) ?? (cases[0] ? locateRerunCase(cases[0]) : undefined);
+  return trialFailureReason({ run: { build: 'pass', tests: { passed: 0, failed: failed.length ? failed : [...files], files: files.length }, failingCase, timedOut: result.timedOut, logTail: result.output } });
 }
 
 const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Whether a commit message rules `path` with one of `words` ("PATH — out of scope: WHY"). */
+const ruledPath = (path: string, words: string, messages: string) => new RegExp(`(?:^|[^\\w./-])${escapeRegex(path)}\\s*(?:[-–—:]\\s*)?(?:${words})\\b`, 'i').test(messages);
+/** `git diff --name-status` output as [status, path] pairs. */
+const nameStatus = (out: string) => out.split('\n').filter(line => line.trim()).map(line => line.trim().split('\t') as [string, string]).filter(([, path]) => Boolean(path));
 
-const commandCallPattern = /(?:mainworks|\$?\{[^}]*(?:COMMAND_NAME|cli|cliPath)[^}]*\})\s+([a-z][a-z0-9-]{2,})(?=[:\s'"`/<]|$)/g;
+const commandCall = '(?:mainworks|\\$?\\{[^}]*(?:COMMAND_NAME|cli|cliPath)[^}]*\\})\\s+';
+const commandCallPattern = new RegExp(`${commandCall}([a-z][a-z0-9-]{2,})(?=[:\\s'"\`/<]|$)`, 'g');
+const commandFor = (name: string) => new RegExp(`${commandCall}${escapeRegex(name)}(?=[:\\s'"\`/<]|$)`);
 const siblingSweepScope = /^(?:src|web|docs)\//;
 
 /**
@@ -451,80 +457,47 @@ const siblingSweepScope = /^(?:src|web|docs)\//;
  * review and product-review rework cause in the 6 h before filing. Detects CLI command renames
  * (`mainworks OLD` -> `mainworks NEW`, `${cli} OLD` -> `${cli} NEW`, etc.) in non-test hunks.
  */
-export function detectCommandRenames(diff: string): { from: string; to: string }[] {
+function detectCommandRenames(diff: string): { from: string; to: string }[] {
   const renames = new Map<string, { from: string; to: string }>();
-  let inScope = false;
-  let removed = new Set<string>();
-  let added = new Set<string>();
+  let inScope = false, removed = new Set<string>(), added = new Set<string>();
   const flush = () => {
-    if (inScope) {
-      const removedOnly = [...removed].filter(cmd => !added.has(cmd));
-      const addedOnly = [...added].filter(cmd => !removed.has(cmd));
-      if (removedOnly.length === 1 && addedOnly.length === 1) {
-        const from = removedOnly[0]!, to = addedOnly[0]!;
-        renames.set(`${from}->${to}`, { from, to });
-      }
-    }
-    removed = new Set<string>();
-    added = new Set<string>();
+    const removedOnly = [...removed].filter(cmd => !added.has(cmd)), addedOnly = [...added].filter(cmd => !removed.has(cmd));
+    if (inScope && removedOnly.length === 1 && addedOnly.length === 1) renames.set(`${removedOnly[0]}->${addedOnly[0]}`, { from: removedOnly[0]!, to: addedOnly[0]! });
+    removed = new Set<string>(); added = new Set<string>();
   };
   for (const line of diff.split('\n')) {
     if (line.startsWith('diff --git ')) { flush(); inScope = false; continue; }
     if (line.startsWith('+++ b/')) { inScope = siblingSweepScope.test(line.slice(6)); continue; }
     if (line.startsWith('@@ ')) { flush(); continue; }
-    if (!inScope) continue;
-    const isRemoved = line.startsWith('-') && !line.startsWith('---');
-    const isAdded = line.startsWith('+') && !line.startsWith('+++');
-    if (!isRemoved && !isAdded) continue;
-    const target = isRemoved ? removed : added;
-    for (const match of line.slice(1).matchAll(commandCallPattern)) target.add(match[1]!);
+    const target = !inScope ? null : line.startsWith('-') && !line.startsWith('---') ? removed : line.startsWith('+') && !line.startsWith('+++') ? added : null;
+    if (target) for (const match of line.slice(1).matchAll(commandCallPattern)) target.add(match[1]!);
   }
   flush();
   return [...renames.values()];
 }
-
-const commandFor = (name: string) => new RegExp(`(?:mainworks|\\$?\\{[^}]*(?:COMMAND_NAME|cli|cliPath)[^}]*\\})\\s+${escapeRegex(name)}(?=[:\\s'"\`/<]|$)`);
 
 /**
  * GY-4054: when a head renames a CLI command, refuses untouched sibling callers and user-facing
  * surfaces under `src/`, `web/`, and `docs/` that still reference only the old command, unless
  * updated to include the new command or ruled out of scope (`PATH — out of scope: WHY`).
  */
-export async function validateSiblingCommandSweep(
-  git: (args: string[]) => Promise<string>,
-  head: string,
-  diff: string,
-  commitMessages: string,
-): Promise<string | null> {
-  const renames = detectCommandRenames(diff);
-  if (!renames.length) return null;
-  for (const { from, to } of renames) {
+async function validateSiblingCommandSweep(git: Git, head: string, diff: string, commitMessages: string): Promise<string | null> {
+  for (const { from, to } of detectCommandRenames(diff)) {
     let grepOut = '';
     try { grepOut = await git(['grep', '-n', '-I', '-F', from, head, '--', 'src', 'web', 'docs']); }
     catch { continue; }
     const oldPattern = commandFor(from), newPattern = commandFor(to);
     const firstByFile = new Map<string, string>();
-    const prefix = `${head}:`;
     for (const raw of grepOut.split('\n')) {
-      if (!raw.startsWith(prefix)) continue;
-      const rest = raw.slice(prefix.length);
-      const firstColon = rest.indexOf(':');
-      if (firstColon < 0) continue;
-      const path = rest.slice(0, firstColon);
-      if (firstByFile.has(path)) continue;
-      const afterPath = rest.slice(firstColon + 1);
-      const secondColon = afterPath.indexOf(':');
-      if (secondColon < 0) continue;
-      const lineNo = afterPath.slice(0, secondColon);
-      const text = afterPath.slice(secondColon + 1);
-      if (oldPattern.test(text)) firstByFile.set(path, `${path}:${lineNo}: ${text.trim()}`);
+      if (!raw.startsWith(`${head}:`)) continue;
+      const [, path, lineNo, text] = /^([^:]*):([^:]*):(.*)$/s.exec(raw.slice(head.length + 1)) ?? [];
+      if (path === undefined || firstByFile.has(path)) continue;
+      if (oldPattern.test(text!)) firstByFile.set(path, `${path}:${lineNo}: ${text!.trim()}`);
     }
     const missed: string[] = [];
     for (const [path, detail] of firstByFile) {
-      if (new RegExp(`(?:^|[^\\w./-])${escapeRegex(path)}\\s*(?:[-–—:]\\s*)?(?:out\\s+of\\s+scope|kept\\s+old\\s+command)\\b`, 'i').test(commitMessages)) continue;
-      const content = await git(['show', `${head}:${path}`]).catch(() => '');
-      if (newPattern.test(content)) continue;
-      missed.push(detail);
+      if (ruledPath(path, 'out\\s+of\\s+scope|kept\\s+old\\s+command', commitMessages)) continue;
+      if (!newPattern.test(await git(['show', `${head}:${path}`]).catch(() => ''))) missed.push(detail);
     }
     if (missed.length) {
       return `complete refused: this head renames command \`${from}\` to \`${to}\`, but untouched sibling files still reference \`${from}\`:\n`
@@ -547,48 +520,24 @@ const trialAbsentBinaryCall = /\blocalTransport\s*\(|\b(?:spawn|spawnSync|execFi
  * 2. A head that only modifies existing bound proof file(s) in place cannot fail on the base tip
  *    because the trial overlays those files onto base; move flake pins to a new `*-pinned.test.ts`.
  */
-export async function validateBoundProofFiles(
-  git: (args: string[]) => Promise<string>,
-  head: string,
-  baseFrom: string,
-  boundFiles: readonly string[],
-  commitMessages: string,
-): Promise<string | null> {
-  if (!boundFiles.length) return null;
-  const boundSet = new Set(boundFiles);
-  const diffOut = await git(['diff', '--name-status', '--no-renames', baseFrom, head]);
-  const changed = diffOut.split('\n').filter(line => line.trim())
-    .map(line => line.trim().split('\t') as [string, string])
-    .filter(([, path]) => Boolean(path));
-  if (!changed.length) return null;
-
-  const modifiedExistingBound = changed.filter(([status, path]) => status === 'M' && boundSet.has(path)).map(([, path]) => path);
-  if (modifiedExistingBound.length && changed.every(([, path]) => boundSet.has(path))) {
+async function validateBoundProofFiles(git: Git, head: string, baseFrom: string, boundFiles: ReadonlySet<string>, commitMessages: string): Promise<string | null> {
+  const changed = nameStatus(await git(['diff', '--name-status', '--no-renames', baseFrom, head]));
+  const modifiedExistingBound = changed.filter(([status, path]) => status === 'M' && boundFiles.has(path)).map(([, path]) => path);
+  if (modifiedExistingBound.length && changed.every(([, path]) => boundFiles.has(path))) {
     return `complete refused: this head only edits existing bound proof file(s) in place (${modifiedExistingBound.join(', ')}), so the merge trial's base-tip check overlays the fix onto base and the proof will pass before the change.\n`
       + 'Move the regression pin into a new <name>-pinned.test.ts file separate from the fixed test so it fails on the base tip, then complete again.';
   }
-
   const hostOnlyCalls: string[] = [];
   for (const [status, path] of changed) {
-    if ((status !== 'A' && status !== 'M') || !boundSet.has(path)) continue;
-    if (new RegExp(`(?:^|[^\\w./-])${escapeRegex(path)}\\s*(?:[-–—:]\\s*)?trial-safe\\b`, 'i').test(commitMessages)) continue;
-    const content = await git(['show', `${head}:${path}`]).catch(() => '');
-    const lines = content.split('\n');
-    for (let index = 0; index < lines.length; index++) {
-      const trimmed = lines[index]!.trim();
-      if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) continue;
-      if (trialAbsentBinaryCall.test(trimmed)) {
-        hostOnlyCalls.push(`${path}:${index + 1}: ${trimmed}`);
-        break;
-      }
-    }
+    if ((status !== 'A' && status !== 'M') || !boundFiles.has(path) || ruledPath(path, 'trial-safe', commitMessages)) continue;
+    const lines = (await git(['show', `${head}:${path}`]).catch(() => '')).split('\n').map(line => line.trim());
+    const index = lines.findIndex(line => !line.startsWith('//') && !line.startsWith('/*') && !line.startsWith('*') && trialAbsentBinaryCall.test(line));
+    if (index >= 0) hostOnlyCalls.push(`${path}:${index + 1}: ${lines[index]}`);
   }
-  if (hostOnlyCalls.length) {
-    return 'complete refused: bound proof invokes a host-only binary (`docker` or `mise`) that is absent from the private merge-trial container:\n'
-      + hostOnlyCalls.join('\n')
-      + '\nStub or inject the transport/binary so the proof runs in the trial container, or add a line "PATH — trial-safe: WHY" to a commit message if it is stubbed/gated, then complete again.';
-  }
-  return null;
+  if (!hostOnlyCalls.length) return null;
+  return 'complete refused: bound proof invokes a host-only binary (`docker` or `mise`) that is absent from the private merge-trial container:\n'
+    + hostOnlyCalls.join('\n')
+    + '\nStub or inject the transport/binary so the proof runs in the trial container, or add a line "PATH — trial-safe: WHY" to a commit message if it is stubbed/gated, then complete again.';
 }
 
 /**
@@ -598,33 +547,23 @@ export async function validateBoundProofFiles(
  * chronological order (`git log --reverse --format=%B`) so a later commit or line supersedes an
  * earlier mention.
  */
-export function validateCriteriaRulings(
-  commitMessages: string,
-  criteria: readonly { id: string; text?: string; bootstrap?: unknown }[],
-): string | null {
-  const required = criteria.filter(criterion => !criterion.bootstrap && criterion.id);
-  if (!required.length) return null;
+function validateCriteriaRulings(commitMessages: string, criteria: readonly { id: string; text?: string; bootstrap?: unknown }[]): string | null {
   const lines = commitMessages.split('\n');
-  const unmet: typeof required = [];
-  const unruled: typeof required = [];
-  for (const criterion of required) {
-    const id = escapeRegex(criterion.id);
-    const rulingPattern = new RegExp(`(?:^|[^\\w-])${id}\\s*(?:[-–—:]\\s*)?(met|unmet|not\\s+met)\\b`, 'i');
-    let latest: 'met' | 'unmet' | null = null;
-    for (const line of lines) {
-      const match = rulingPattern.exec(line);
-      if (match) latest = /^met$/i.test(match[1]!) ? 'met' : 'unmet';
-    }
-    if (latest === 'unmet') unmet.push(criterion);
-    else if (latest !== 'met') unruled.push(criterion);
+  const unmet: typeof criteria[number][] = [], unruled: typeof criteria[number][] = [];
+  for (const criterion of criteria.filter(entry => !entry.bootstrap && entry.id)) {
+    const rulingPattern = new RegExp(`(?:^|[^\\w-])${escapeRegex(criterion.id)}\\s*(?:[-–—:]\\s*)?(met|unmet|not\\s+met)\\b`, 'i');
+    let latest: string | null = null;
+    for (const line of lines) latest = rulingPattern.exec(line)?.[1] ?? latest;
+    if (latest === null) unruled.push(criterion);
+    else if (!/^met$/i.test(latest)) unmet.push(criterion);
   }
-  if (!unmet.length && !unruled.length) return null;
-  const format = (list: typeof required) => list.map(criterion => `[${criterion.id}]${criterion.text ? ` ${criterion.text}` : ''}`).join('\n');
+  const format = (list: typeof unmet) => list.map(criterion => `[${criterion.id}]${criterion.text ? ` ${criterion.text}` : ''}`).join('\n');
   if (unmet.length) {
     return `complete refused: criterion ruling marks ${unmet.map(criterion => criterion.id).join(', ')} unmet:\n`
       + format(unmet)
       + '\nFix each unmet criterion before submitting, then add a line "AC-N — met: HOW" to a commit message and complete again.';
   }
+  if (!unruled.length) return null;
   return `complete refused: review judges every acceptance criterion on this head and sends back any that is unmet:\n`
     + format(unruled)
     + '\nVerify each criterion above against your diff (code, callers, edge cases and proofs) and add a line "AC-N — met: HOW" for each to a commit message, then complete again.';
@@ -650,43 +589,39 @@ export async function completePreflight(
 ): Promise<void> {
   const run = options.run ?? defaultChildRun;
   const criteria = work.criteria ?? [];
-  const git = async (args: string[]) => String(await run('git', ['-C', root, ...args]));
+  const git: Git = async args => String(await run('git', ['-C', root, ...args]));
+  const refuse = (failure: string | null) => { if (failure) throw new Error(failure); };
 
   // 1. Merge-tree conflict check against the fetched base (never fetches over the network).
   const baseTip = await fetchedBaseTip(git, options.baseBranch);
   let mergedTree: string | null = null;
   if (baseTip) {
     try {
-      const out = await git(['merge-tree', '--write-tree', '--name-only', '-z', baseTip, head]);
-      const tree = out.split('\0')[0]?.trim() ?? '';
+      const tree = (await git(['merge-tree', '--write-tree', '--name-only', '-z', baseTip, head])).split('\0')[0]?.trim() ?? '';
       if (fullSha.test(tree)) mergedTree = tree;
     } catch (error: any) {
       if (error?.status === 1 && typeof error.stdout === 'string') {
         const [, ...rest] = String(error.stdout).split('\0');
         const end = rest.indexOf('');
         const conflict = [...new Set(rest.slice(0, end < 0 ? rest.length : end))].filter(Boolean);
-        if (conflict.length) {
-          throw new Error(`${trialFailureReason({ conflict })}; run sync ${work.key} and resolve the conflicts`);
-        }
+        if (conflict.length) throw new Error(`${trialFailureReason({ conflict })}; run sync ${work.key} and resolve the conflicts`);
       }
       throw error;
     }
   }
 
   // GY-3850: every commit the head adds is authored by the owner's 'NAME (Mainworks)'; GY-3912: or the claim-time owner's, or the install default.
-  if (baseTip && options.owner) {
-    const foreign = foreignAuthor(await git(['log', '--format=%H%x09%an%x09%ae', `${baseTip}..${head}`]), options.owner, options.baseBranch ? `origin/${options.baseBranch}` : baseTip.slice(0, 12), options.claimOwner);
-    if (foreign) throw new Error(foreign);
-  }
+  if (baseTip && options.owner)
+    refuse(foreignAuthor(await git(['log', '--format=%H%x09%an%x09%ae', `${baseTip}..${head}`]), options.owner, options.baseBranch ? `origin/${options.baseBranch}` : baseTip.slice(0, 12), options.claimOwner));
 
   // GY-3939: a weakened assertion was review's largest rework cause; the worker rules on each changed one first, as the reviewer will.
-  let baseFrom: string | null = null;
-  let baseDiff: string | null = null;
+  let baseFrom: string | null = null, baseDiff = '', commitMessages = '';
   if (baseTip) {
     baseFrom = (await git(['merge-base', baseTip, head])).trim();
     baseDiff = await git(['diff', '--no-color', '--no-ext-diff', baseFrom, head]);
+    commitMessages = await git(['log', '--reverse', '--format=%B', `${baseFrom}..${head}`]);
     const changed = extractChangedAssertions(baseDiff);
-    if (validateAssertionRulings(await git(['log', '--format=%B', `${baseFrom}..${head}`]), changed)) {
+    if (validateAssertionRulings(commitMessages, changed)) {
       throw new Error(`complete refused: this head removes or changes ${changed.length} assertion line${changed.length === 1 ? '' : 's'} in existing tests or cases, and review sends back any that is weakened:\n`
         + changed.map(item => `${item.path}:${item.line}: ${item.before}${item.after ? ` -> ${item.after}` : ' (removed)'}`).join('\n')
         + '\nKeep each check, or add a line "PATH:LINE — kept meaning: WHY" for it to a commit message, then complete again.');
@@ -696,28 +631,16 @@ export async function completePreflight(
   // 2. Required unit/integration proof ids must appear in tests/*.test.ts on the head
   // (only for repositories that carry tests/*.test.ts; Go or custom-runner fixtures have none).
   if (criteria.length) {
-    if (await hasTsTests(git, head)) {
+    const tsTests = await git(['ls-tree', '--name-only', head, 'tests/']).then(out => out.split('\n').some(line => /^tests\/[^/]+\.test\.ts$/.test(line.trim())), () => false);
+    if (tsTests) {
       const counts: Record<string, { executed: number; failed: number; skipped: number }> = {};
-      for (const criterion of criteria) {
-        if (criterion.bootstrap) continue;
-        for (const proof of criterion.proofs) {
-          if (/^e2e:/.test(proof)) counts[proof] = { executed: 1, failed: 0, skipped: 0 };
-        }
-      }
       const unitProofs = criterionProofs({ criteria: criteria.filter(entry => !entry.bootstrap) as any });
       const found = await Promise.all(unitProofs.map(async proof => [proof, await proofTestFiles(run, root, head, [proof])] as const));
-      const boundProofFiles = new Set<string>();
-      for (const [proof, files] of found) {
-        if (files.length) counts[proof] = { executed: 1, failed: 0, skipped: 0 };
-        for (const file of files) boundProofFiles.add(file);
-      }
-      const proofFailure = requiredProofFailure({ criteria: criteria as any }, { proofs: counts });
-      if (proofFailure) throw new Error(proofFailure);
-      if (baseTip && baseFrom && boundProofFiles.size) {
-        const commitMessages = await git(['log', '--reverse', '--format=%B', `${baseFrom}..${head}`]);
-        const boundProofFailure = await validateBoundProofFiles(git, head, baseFrom, [...boundProofFiles], commitMessages);
-        if (boundProofFailure) throw new Error(boundProofFailure);
-      }
+      for (const proof of criteria.filter(entry => !entry.bootstrap).flatMap(entry => entry.proofs).filter(proof => /^e2e:/.test(proof))) counts[proof] = { executed: 1, failed: 0, skipped: 0 };
+      for (const [proof, files] of found) if (files.length) counts[proof] = { executed: 1, failed: 0, skipped: 0 };
+      refuse(requiredProofFailure({ criteria: criteria as any }, { proofs: counts }));
+      const boundProofFiles = new Set(found.flatMap(([, files]) => files));
+      if (baseFrom && boundProofFiles.size) refuse(await validateBoundProofFiles(git, head, baseFrom, boundProofFiles, commitMessages));
     }
 
     // 3. Feature E2E case check via featureCaseFailure.
@@ -725,71 +648,25 @@ export async function completePreflight(
       const diffOut = baseTip && mergedTree
         ? await git(['diff', '--name-status', '--no-renames', baseTip, mergedTree])
         : await git(['diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '--root', head]);
-      const addedOrModified = diffOut.split('\n').filter(line => line.trim())
-        .map(line => line.trim().split('\t') as [string, string])
-        .filter(([status]) => status === 'A' || status === 'M')
-        .map(([, path]) => path);
-      const caseFailure = featureCaseFailure({ type: 'feature', criteria: criteria as any }, addedOrModified);
-      if (caseFailure) throw new Error(caseFailure);
+      refuse(featureCaseFailure({ type: 'feature', criteria: criteria as any }, nameStatus(diffOut).filter(([status]) => status === 'A' || status === 'M').map(([, path]) => path)));
     }
   }
 
   // 4. Fast gates, when the repository carries them.
-  if (workerFastGatesPresent(root)) {
-    const fast = await rerunTrialFiles(root, workerFastGates.tests, run);
-    if (!fast.ok) {
-      const cases = rerunFailingCases(fast.output, workerFastGates.tests);
-      const failed = [...new Set(cases.map(entry => entry.file).filter((file): file is string => Boolean(file)))];
-      const failingCase = cases[0] ? locateRerunCase(cases[0]) : undefined;
-      const reason = trialFailureReason({
-        run: {
-          build: 'pass',
-          tests: { passed: 0, failed: failed.length ? failed : [...workerFastGates.tests], files: workerFastGates.tests.length },
-          failingCase,
-          timedOut: fast.timedOut,
-          logTail: fast.output,
-        },
-      });
-      throw new Error(reason ?? `trial failed: tests ${workerFastGates.tests.join(', ')}`);
-    }
-  }
+  if (workerFastGatesPresent(root)) refuse(await ruleTestFailure(root, workerFastGates.tests, run, false));
 
   // 5. GY-3892: static rule test files the trial always adds (GY-3826).
   await checkRelativeImports(git, head, baseTip);
   const presentStaticRules = staticRuleTests.filter(file => existsSync(join(root, file)));
-  if (presentStaticRules.length) {
-    const staticRun = await rerunTrialFiles(root, presentStaticRules, run);
-    if (!staticRun.ok) {
-      const cases = rerunFailingCases(staticRun.output, presentStaticRules);
-      const failed = [...new Set(cases.map(entry => entry.file).filter((file): file is string => Boolean(file)))];
-      const failingFiles = failed.length ? failed : [...presentStaticRules];
-      const firstLine = firstFailingLine(staticRun.output);
-      const failingCase = firstLine ?? (cases[0] ? locateRerunCase(cases[0]) : undefined);
-      const reason = trialFailureReason({
-        run: {
-          build: 'pass',
-          tests: { passed: 0, failed: failingFiles, files: presentStaticRules.length },
-          failingCase,
-          timedOut: staticRun.timedOut,
-          logTail: staticRun.output,
-        },
-      });
-      throw new Error(reason ?? `trial failed: tests ${failingFiles.join(', ')}${firstLine ? `: ${firstLine}` : ''}`);
-    }
-  }
+  if (presentStaticRules.length) refuse(await ruleTestFailure(root, presentStaticRules, run, true));
 
   // 6. GY-4038: unmet acceptance criteria was code review's largest rework cause after GY-3939;
   // the worker checks and rules each criterion met in a commit message first, as the reviewer will.
   // 7. GY-4054: incomplete sweeps leaving untouched sibling callers/surfaces behind was the top
   // shared review and product-review rework cause in the 6 h before filing.
-  if (baseTip && baseFrom) {
-    const commitMessages = await git(['log', '--reverse', '--format=%B', `${baseFrom}..${head}`]);
-    if (criteria.length) {
-      const criteriaFailure = validateCriteriaRulings(commitMessages, criteria);
-      if (criteriaFailure) throw new Error(criteriaFailure);
-    }
-    const siblingFailure = await validateSiblingCommandSweep(git, head, baseDiff ?? '', commitMessages);
-    if (siblingFailure) throw new Error(siblingFailure);
+  if (baseFrom) {
+    refuse(validateCriteriaRulings(commitMessages, criteria));
+    refuse(await validateSiblingCommandSweep(git, head, baseDiff, commitMessages));
   }
 }
 

@@ -473,7 +473,7 @@ export function killTrees(matches: (pid: number, cwd: string) => boolean) {
 /**
  * A real OpenSSH server on 127.0.0.1 for this user, whose only key may run the shim with `home` as the
  * host's own folder and `hostBin` (its Docker) first on PATH (restrict,command=…, as `mainworks host prepare` writes it), and an `ssh` on `bin`
- * that reaches it as USER@127.0.0.1 with that key. `kill` drops the host mid-run.
+ * that reaches it as USER@127.0.0.1 with that key, with `env` set on the forced command (sshd passes the client's none). `kill` drops the host mid-run.
  */
 /**
  * GY-4205: an ssh ProxyCommand (with ProxyUseFdpass=yes) handing ssh a TCP connection that has already received
@@ -491,13 +491,13 @@ export const resetConnectionProxyCommand = () => `python3 -c ${JSON.stringify([
   'u.sendmsg([b"\\x00"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [s.fileno()]))])',
 ].join('; '))}`;
 
-export async function sshdHost(root: string, shim: string, home: string, hostBin: string, bin: string) {
+export async function sshdHost(root: string, shim: string, home: string, hostBin: string, bin: string, env: Record<string, string> = {}) {
   const dir = join(root, 'sshd'), port = await freePort();
   await mkdir(dir, { recursive: true }); await mkdir(home, { recursive: true });
   execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', join(dir, 'host')]);
   execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', join(dir, 'client')]);
   const key = (await readFile(join(dir, 'client.pub'), 'utf8')).trim();
-  await writeFile(join(dir, 'authorized_keys'), `restrict,command="HOME=${home} GRAPHYARD_HOST_FLOOR_GB=0 PATH=${hostBin}:/usr/bin:/bin ${shim} --home ${home}" ${key}\n`);
+  await writeFile(join(dir, 'authorized_keys'), `restrict,command="HOME=${home} GRAPHYARD_HOST_FLOOR_GB=0 ${Object.entries(env).map(([name, value]) => `${name}=${value} `).join('')}PATH=${hostBin}:/usr/bin:/bin ${shim} --home ${home}" ${key}\n`);
   await writeFile(join(dir, 'sshd_config'), [`Port ${port}`, 'ListenAddress 127.0.0.1', `HostKey ${join(dir, 'host')}`, `AuthorizedKeysFile ${join(dir, 'authorized_keys')}`,
     `PidFile ${join(dir, 'pid')}`, 'UsePAM no', 'StrictModes no', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'PermitUserEnvironment no', ''].join('\n'));
   const sshd = execFileSync('sh', ['-c', 'command -v sshd || echo /usr/sbin/sshd'], { encoding: 'utf8' }).trim();
