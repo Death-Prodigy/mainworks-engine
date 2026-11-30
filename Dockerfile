@@ -49,6 +49,13 @@ RUN curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/g
     && tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks \
     && chmod 0755 /usr/local/bin/gitleaks \
     && rm -f /tmp/gitleaks.tar.gz
+# GY-4397: pre-warmed pnpm@10.34.9 and turbo@2.11.10 cache for merge-trial workspace tests so trials do not fetch ~30 MB from the npm registry on every run.
+RUN mkdir -p /opt/graphyard-pnpm-cache /tmp/pnpm-warm \
+    && printf '{"name":"warm","private":true,"packageManager":"pnpm@10.34.9","devDependencies":{"turbo":"2.11.10"}}\n' > /tmp/pnpm-warm/package.json \
+    && npm_config_cache=/opt/graphyard-pnpm-cache npm_config_store_dir=/opt/graphyard-pnpm-cache/pnpm-store npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false \
+       npm exec --yes -- pnpm@10.34.9 install --dir /tmp/pnpm-warm --store-dir /opt/graphyard-pnpm-cache/pnpm-store --ignore-scripts \
+    && rm -rf /tmp/pnpm-warm /opt/graphyard-pnpm-cache/_cacache /opt/graphyard-pnpm-cache/_logs \
+    && chmod -R a+rX /opt/graphyard-pnpm-cache
 # Independent exact-math producer dependencies, immutable to the unprivileged trial.
 COPY benchmarks/hard-math/oracle/requirements.txt /opt/hard-math-requirements.txt
 RUN python3 -m venv /opt/graphyard-hard-math-oracle \

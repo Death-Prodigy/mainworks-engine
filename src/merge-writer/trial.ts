@@ -1,7 +1,7 @@
 import { trialCpuMonitor, trialOverloadFault, type TrialCpuReading } from './trial-cpu.js';
 // Concern: the merge writer's trial merge — the exact merge commit of a head onto main, and its build and affected tests in a credential-free checkout.
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, statfsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statfsSync } from 'node:fs';
 import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { availableParallelism, constants, homedir, hostname, tmpdir } from 'node:os';
 import { benchHost, localBenchKey } from '../hosts.js';
@@ -1553,6 +1553,22 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     }
     if (!built.ok) return failBuild([], { failingCase: buildStepFailure(`the build step ${argv.join(' ')}`, built).failingStep });
   };
+  const cachedPnpmBin = (version: string): string | null => {
+    // Only inspect input.environment.npm_config_cache when a caller supplies its own child runner;
+    // containerized trials only mount env.npm_config_cache (inside the trial's own home).
+    for (const cache of [env.npm_config_cache, ...(input.run ? [input.environment?.npm_config_cache] : [])]) {
+      if (!cache) continue;
+      const npx = join(cache, '_npx');
+      try {
+        for (const entry of readdirSync(npx)) {
+          const bin = join(npx, entry, 'node_modules', '.bin', 'pnpm');
+          const pkg = join(npx, entry, 'node_modules', 'pnpm', 'package.json');
+          if (existsSync(bin) && existsSync(pkg) && JSON.parse(readFileSync(pkg, 'utf8')).version === version) return bin;
+        }
+      } catch { /* cache missing or unreadable */ }
+    }
+    return null;
+  };
   const installLocal = async (options?: { keepStep?: boolean }): Promise<TrialRun | undefined> => {
     if (localDepsReady) return;
     if (!options?.keepStep) enterStep('install');
@@ -1583,7 +1599,11 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
           log.push(`dependency image ${dependencies!.slice(0, 12)} reused: the same trial image and lockfile installed before, so nothing is installed`);
         } else if (manager.name === 'pnpm' || await holds('package-lock.json')) {
           const argv = installArgv(manager);
-          const installed = await fetching('install', () => child('install', argv[0]!, argv.slice(1), { env: npmCiEnvironment(env) }));
+          const cached = manager.name === 'pnpm' ? cachedPnpmBin(manager.version) : null;
+          const runInstall = manager.name === 'pnpm' && cached && argv[0] === 'npm' && argv[1] === 'exec' && argv[4] === `pnpm@${manager.version}`
+            ? () => child('install', cached, argv.slice(5), { env: npmCiEnvironment({ ...env, PATH: `${dirname(cached)}${delimiter}${env.PATH}` }) })
+            : () => child('install', argv[0]!, argv.slice(1), { env: npmCiEnvironment(env) });
+          const installed = await fetching('install', runInstall);
           if (hostEnded(installed) || toolchainStartFailed(installed)) throw runnerFailure('install', installed);
           readOnly('install', installed);
           if (!installed.ok) return failBuild([], { failingCase: buildStepFailure(`the install step ${argv.join(' ')}`, installed).failingStep });
@@ -1603,7 +1623,19 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     if (nodePackage && !reused) {
       const declaredBuild = declaredBuildArgv(worktree, manager);
       const argv = declaredBuild ?? buildArgv(manager, kept ? null : affected);
-      const failed = await runBuildStep(declaredBuild, argv, () => child('build', argv![0]!, argv!.slice(1)), { keepStep: options?.keepStep, label: 'build', local: true });
+      const failed = await runBuildStep(declaredBuild, argv, () => {
+        if (manager.name === 'pnpm' && argv && argv[0] === 'npm' && argv[1] === 'exec' && argv[2] === '--yes' && argv[3] === '--' && argv[4] === `pnpm@${manager.version}`) {
+          const cached = cachedPnpmBin(manager.version);
+          if (cached) {
+            const rest = argv.slice(5);
+            const buildEnv = { ...env, PATH: `${dirname(cached)}${delimiter}${env.PATH}` };
+            const turboBin = join(worktree, 'node_modules', '.bin', 'turbo');
+            if (rest[0] === 'exec' && rest[1] === 'turbo' && existsSync(turboBin)) return child('build', turboBin, rest.slice(2), { env: buildEnv });
+            return child('build', cached, rest, { env: buildEnv });
+          }
+        }
+        return child('build', argv![0]!, argv!.slice(1));
+      }, { keepStep: options?.keepStep, label: 'build', local: true });
       if (failed) return failed;
     }
     if (kept && !reused) {
