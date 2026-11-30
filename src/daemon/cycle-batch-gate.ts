@@ -2,7 +2,7 @@ import { featureMapCaseId } from '../app-feature-check.js';
 // Concern: the loop's batch gate on main (GY-3119): one gate at a time beside the cycle, the
 // scheduled diagnostics beside it, both over the merge writer's trial container and git.
 import type { Work } from '../model.js';
-import { bootstrapGate, clearGateNote, gateFailedNamingNoTest, gateLimitMs, type CatalogShard, type DiagnosePort, gateOutcomeReason, gateRecordPath, mergeFilings, readGateRecord, runDiagnostics, runGate, writeGateRecord, type GatePorts, type GateRecord } from '../batch-gate.js';
+import { bootstrapGate, clearGateNote, gateFailedNamingNoTest, gateLimitMs, type DiagnosePort, gateOutcomeReason, gateRecordPath, mergeFilings, readGateRecord, runDiagnostics, runGate, writeGateRecord, type GatePorts, type GateRecord } from '../batch-gate.js';
 import { mainworksRepository } from '../scenarios.js';
 import { releaseNotesPath, releaseNote, appendReleaseNote } from '../release-notes.js';
 import { deployRecordPath, readDeployRecord } from '../deploy-watch.js';
@@ -10,8 +10,8 @@ import { deployLines } from '../deploy-commands.js';
 import { notCovered, servedPreviewCases } from '../merge-writer/served-previews.js';
 import { onboardingCase } from '../onboarding-time.js';
 import { baseStillFails, relandItemFor, revertMergeCommit, serveLandings, serveRangeCommits, trialAndPushRevert, type ServeRevertPorts } from '../merge-writer/serve-revert.js';
-import { gateTrialKey, trialStartOwner, trialStartWaiting } from '../merge-writer/trial-load.js';
-import { HostDroppedError, caseTestsRemoteable, localOnlyTestPattern, realFreeCores, type HostReading } from '../merge-writer/remote-shards.js';
+import { gateTrialKey as gateKey, trialStartOwner, trialStartWaiting } from '../merge-writer/trial-load.js';
+import { caseDetails, caseFailed, caseOutputs, lines, outputLines, shardedCatalog, type CatalogRun } from './catalog-shards.js';
 import { heavyTrial, oweServeRevertRecord, trialShareAllowance, type MergeWriterReads } from './cycle-merge-writer.js';
 import { criterionProofs, e2eProofsOf, openFlakyItem } from '../merge-writer/executor.js';
 import type { Cycle } from './cycle.js';
@@ -31,8 +31,6 @@ import { createHash } from 'node:crypto';
 import { readTrialRunSpec, trialRunsDirectory, type TrialRunHandle } from '../merge-writer/trial-run.js';
 import { runFiles } from '../runner/pi.js';
 
-/** The gate's own item key in the trial (a proofless pseudo-item, like a revert's). */
-const gateKey = gateTrialKey;
 /**
  * What a diagnostics trial runs, as one digest: its unit proofs, its test files and its e2e cases.
  * A run with no e2e case (the full suite) keeps the digest its earlier runs were recorded with.
@@ -44,44 +42,28 @@ const trialInput = (proofs: readonly string[], files: readonly string[], e2e: re
  * GY-3811: adopt an existing detached diagnostics run before starting another — first from
  * `diagnosticsTrials` regardless of which verified commit started it, then by scanning
  * `.graphyard/trial-runs` for an unfinished diagnostics run (no `exit` file, spec key
- * `batch-gate`, not the gate's own `inFlight` run). GY-3974: a run is the same job when it holds
+ * `batch-gate`, not the gate's own `inFlight` run), oldest first. GY-3974: a run is the same job when it holds
  * the same proofs and files, so each of the catalog's lanes on this machine adopts its own.
  */
-async function adoptDiagnosticsTrial(
-  file: string,
-  root: string,
-  job: { proofs: readonly string[]; files: readonly string[]; e2e: readonly string[] },
-  adopt: NonNullable<MergeWriterReads['adoptTrialRun']>,
-): Promise<{ handle: TrialRunHandle; commit: string; fromDisk: boolean } | null> {
-  const input = trialInput(job.proofs, job.files, job.e2e);
-  const latest = readGateRecord(file);
+async function adoptDiagnosticsTrial(file: string, root: string, job: { proofs: readonly string[]; files: readonly string[]; e2e: readonly string[] },
+  adopt: NonNullable<MergeWriterReads['adoptTrialRun']>): Promise<{ handle: TrialRunHandle; commit: string; fromDisk: boolean } | null> {
+  const latest = readGateRecord(file), input = trialInput(job.proofs, job.files, job.e2e);
   const earlier = latest?.diagnosticsTrials?.find(run => run.input === input);
-  if (earlier) {
-    const handle = await adopt({ key: gateKey, head: earlier.commit, mergeSha: earlier.commit, directory: earlier.directory });
-    if (handle) return { handle, commit: earlier.commit, fromDisk: false };
-  }
-  const runsRoot = trialRunsDirectory(root);
-  const exclude = latest?.inFlight?.run?.directory;
-  const entries = await readdir(runsRoot).catch(() => [] as string[]);
-  const candidates: { commit: string; directory: string; startedAt: string }[] = [];
-  const wanted = JSON.stringify([job.proofs, job.files, job.e2e]);
-  for (const entry of entries) {
+  const runsRoot = trialRunsDirectory(root), wanted = JSON.stringify([job.proofs, job.files, job.e2e]);
+  const onDisk: { commit: string; directory: string; startedAt: string; fromDisk: boolean }[] = [];
+  for (const entry of await readdir(runsRoot).catch(() => [] as string[])) {
     const directory = join(runsRoot, entry);
-    if (directory === exclude || directory === earlier?.directory || existsSync(runFiles(directory).exit)) continue;
+    if (directory === latest?.inFlight?.run?.directory || directory === earlier?.directory || existsSync(runFiles(directory).exit)) continue;
     const spec = await readTrialRunSpec(directory);
-    if (!spec || spec.key !== gateKey || JSON.stringify([spec.proofs, spec.changedFiles, spec.e2eProofs]) !== wanted) continue;
-    candidates.push({ commit: spec.head, directory, startedAt: spec.startedAt });
+    if (spec?.key === gateKey && JSON.stringify([spec.proofs, spec.changedFiles, spec.e2eProofs]) === wanted) onDisk.push({ commit: spec.head, directory, startedAt: spec.startedAt, fromDisk: true });
   }
-  candidates.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-  for (const candidate of candidates) {
-    const handle = await adopt({ key: gateKey, head: candidate.commit, mergeSha: candidate.commit, directory: candidate.directory });
-    if (handle) return { handle, commit: candidate.commit, fromDisk: true };
+  onDisk.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  for (const { commit, directory, fromDisk } of [...earlier ? [{ ...earlier, fromDisk: false }] : [], ...onDisk]) {
+    const handle = await adopt({ key: gateKey, head: commit, mergeSha: commit, directory });
+    if (handle) return { handle, commit, fromDisk };
   }
   return null;
 }
-/** How many lines of a failure's output its diagnostic filing carries (GY-3265). */
-const outputLines = 80;
-const lines = (out: string) => out.split('\n').map(line => line.trim()).filter(Boolean);
 
 /**
  * GY-3336: the cursor key of the standing fetch-refusal line. A remote that refuses the base
@@ -142,7 +124,7 @@ async function trialFailures(reads: MergeWriterReads, commit: string, checks: re
   };
   const run = await nest(0, {}, []);
   const failed = [...Object.keys(environments.unknown), ...(run.build === 'fail' ? ['build'] : []),
-    ...(run.e2e ?? []).filter(entry => entry.failed > 0 || entry.missing || entry.executed === 0).map(entry => entry.proof),
+    ...(run.e2e ?? []).filter(caseFailed).map(entry => entry.proof),
     ...run.tests.failed.map(file => `test:${file}`)];
   // GY-3305: a failing test check keeps its own identity in the record's detail — the browser
   // suite's failing spec, test and error from the trial's verdict — and one whose run named no
@@ -152,132 +134,13 @@ async function trialFailures(reads: MergeWriterReads, commit: string, checks: re
   const details = Object.fromEntries([
     ...Object.entries(environments.unknown),
     ...(run.build === 'fail' && run.failingCase ? [['build', run.failingCase]] : []),
-    ...(run.e2e ?? []).filter(entry => entry.failingStep).map(entry => [entry.proof, entry.failingStep!]),
+    ...Object.entries(caseDetails(run.e2e ?? [])),
     ...(testDetail ? run.tests.failed.slice(0, 1).map(file => [`test:${file}`, testDetail]) : []),
   ]);
   const logTail = (run.logTail ?? '').split('\n').filter(line => line.trim()).slice(-outputLines);
-  const outputs = Object.fromEntries([...(run.e2e ?? []).filter(entry => entry.output?.length).map(entry => [entry.proof, entry.output!.slice(-outputLines)]),
-    ...failed.filter(check => !check.startsWith('e2e:') && logTail.length).map(check => [check, logTail])]);
+  const outputs = { ...caseOutputs(run.e2e ?? []), ...Object.fromEntries(failed.filter(check => !check.startsWith('e2e:') && logTail.length).map(check => [check, logTail])) };
   return { failed: failed.filter(check => checks.includes(check) || (check.startsWith('test:') && checks.includes('affected'))), details, outputs,
     assertions: run.assertions ?? {}, flaked: run.flaked?.files ?? [] };
-}
-
-type CatalogRun = { failed: string[]; details: Record<string, string>; outputs: Record<string, string[]> };
-
-/**
- * GY-3874: the daily catalog's cases split into shards across the ready test machines and this
- * machine, as a merge trial splits its test files; the cases a remote shard cannot run (Docker,
- * nested confinement, a named environment) stay on this machine. Each remote shard goes to the
- * host with the most free CPU first and, when that host drops it, to the next. Every shard ends by
- * `deadline`, the 45-minute limit.
- * GY-3974: a shard runs its cases one after another, so a test machine takes one shard per six of
- * its free cores, and every case it may run stays off this machine, the slowest and busiest one,
- * which runs its own cases in lanes of at most `laneCases` cases, at most `lanesHere` at once. Cases are
- * dealt by weight, from the commit's own timing baseline, so the lanes are cut the same way after a
- * loop restart and each lane's run is found again.
- */
-const laneCases = 75, lanesHere = 4;
-/** GY-3974: the shards a test machine runs at once, from one to four: a heavy job takes six cores (machineSlots). */
-const hostLanes = (host: HostReading) => Math.min(4, Math.max(1, Math.round(realFreeCores(host) / 6)));
-
-/**
- * GY-3974: `cases` over `lanes` shards, heaviest first onto the shard with the least time so far, so
- * the split is the same whenever the weights are; the cases in `first` all go to the first shard.
- */
-function dealCases(cases: readonly string[], lanes: number, weighs: Record<string, number>, first: ReadonlySet<string> = new Set()): string[][] {
-  const shards: string[][] = Array.from({ length: Math.max(1, lanes) }, () => []), load = shards.map(() => 0);
-  for (const proof of [...cases].sort((a, b) => weighs[b]! - weighs[a]! || a.localeCompare(b))) {
-    const shard = first.has(proof) ? 0 : load.indexOf(Math.min(...load));
-    shards[shard]!.push(proof); load[shard]! += weighs[proof]!;
-  }
-  return shards;
-}
-
-async function shardedCatalog(reads: MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> }, commit: string, cases: readonly string[], deadline: number,
-  survive: (run: Promise<CatalogRun>) => Promise<CatalogRun>, trusted: () => string | null): Promise<CatalogRun & { shards: CatalogShard[] }> {
-  const remote = await reads.gate?.catalogHosts?.(commit, deadline).catch(() => undefined);
-  try {
-    const ready = [...remote?.hosts ?? []].sort((a, b) => realFreeCores(b) - realFreeCores(a));
-    const lanes = ready.flatMap(host => Array<typeof host>(hostLanes(host)).fill(host));
-    const here: string[] = [], roaming: string[] = [], sandboxed: string[] = [], provisioned = new Set<string>(), weighs: Record<string, number> = {};
-    // A case bound to a Compose application needs Docker, which only this machine gives it.
-    let compose = new Set<string>();
-    // GY-3542's timing baseline: a case weighs its start and the recorded time of the tests it names, as a trial's shards weigh their files.
-    let durations: Record<string, number> = {};
-    try {
-      const delivery = JSON.parse(await reads.git(['show', `${commit}:graphyard.json`])).delivery ?? {};
-      const kinds = new Map<string, string>((delivery.applications ?? []).map((application: { id: string; kind: string }) => [application.id, application.kind]));
-      compose = new Set(Object.entries<string>(delivery.cases ?? {}).filter(([, app]) => kinds.get(app) === 'compose').map(([id]) => `e2e:${id}`));
-    } catch { /* no graphyard.json binds a case */ }
-    try { durations = JSON.parse(await reads.git(['show', `${commit}:tests/helpers/timing-baseline.json`])).files ?? {}; } catch { /* no baseline: every case weighs its start */ }
-    const recorded = Object.values(durations).sort((a, b) => a - b), median = recorded[recorded.length >> 1] ?? 0;
-    for (const proof of cases) {
-      const name = proof.slice(4);
-      const base = await reads.git(['show', `${commit}:e2e/cases/${name}.json`]).catch(() => '');
-      const extraFiles = lines(await reads.git(['ls-tree', '--name-only', commit, '--', `e2e/cases/${name}.d/`]).catch(() => '')).filter(file => file.endsWith('.json')).sort();
-      const extra = await Promise.all(extraFiles.map(file => reads.git(['show', `${commit}:${file}`]).catch(() => '')));
-      const text = [base, ...extra].join('\n');
-      const named = [...new Set(text.match(/tests\/[\w./-]+\.[cm]?[jt]s/g) ?? [])];
-      weighs[proof] = 5_000 + named.reduce((sum, file) => sum + (durations[file] ?? median), 0);
-      const environment = /"environment"/.test(base);
-      if (compose.has(proof) || environment || localOnlyTestPattern.test(text) || !await caseTestsRemoteable(named, file => reads.git(['show', `${commit}:${file}`]))) here.push(proof);
-      // GY-4111: a case tagged `sandbox` needs the confined runtime sandbox, so only a host whose probe says it works there takes it.
-      else if (/"tags"\s*:\s*\[[^\]]*"sandbox"/.test(base)) sandboxed.push(proof);
-      else roaming.push(proof);
-      // GY-3296: a named environment is provisioned around one trial, so its cases share a lane.
-      if (environment) provisioned.add(proof);
-    }
-    // With no test machine every case runs here.
-    if (!lanes.length) { here.push(...roaming); roaming.length = 0; }
-    const sandboxLanes = lanes.flatMap((host, index) => host.sandbox ? [index] : []);
-    if (!sandboxLanes.length) here.push(...sandboxed);
-    const local = dealCases(here, Math.min(lanesHere, Math.max(1, Math.ceil(here.length / laneCases))), weighs, provisioned).filter(group => group.length);
-    const shards = dealCases(roaming, lanes.length, weighs);
-    if (sandboxLanes.length) dealCases(sandboxed, sandboxLanes.length, weighs).forEach((group, index) => shards[sandboxLanes[index]!]!.push(...group));
-    const failure = (detail: string): CatalogRun => ({ failed: ['e2e-catalog'], details: { 'e2e-catalog': detail }, outputs: {} });
-    const none: CatalogRun & CatalogShard & { ms: number } = { host: 'none', cases: 0, ms: 0, failed: [], details: {}, outputs: {} };
-    const dropped = new Map<string, string>(), started = reads.now();
-    const onHost = async (index: number): Promise<CatalogRun & CatalogShard & { ms: number }> => {
-      const group = shards[index]!, reasons: string[] = [];
-      const sandbox = group.some(proof => sandboxed.includes(proof));
-      for (const host of [lanes[index]!, ...ready.filter(other => other !== lanes[index] && (other.sandbox || !sandbox))]) {
-        // A host a sibling shard dropped keeps the reason it was dropped for.
-        if (dropped.has(host.name)) { reasons.push(dropped.get(host.name)!); continue; }
-        try {
-          const ran = await remote!.run(host.name, index + 1, group);
-          // A case the trial leaves out (a Compose preview or the fixture's own application) returns no
-          // result, here as on this machine; the daily served run proves it.
-          const failing = ran.filter(entry => entry.failed > 0 || entry.missing || entry.executed === 0);
-          return { host: host.name, cases: group.length, ms: reads.now() - started, failed: failing.map(entry => entry.proof),
-            details: Object.fromEntries(failing.filter(entry => entry.failingStep).map(entry => [entry.proof, entry.failingStep!])),
-            outputs: Object.fromEntries(failing.filter(entry => entry.output?.length).map(entry => [entry.proof, entry.output!.slice(-outputLines)])) };
-        } catch (error) {
-          if (!(error instanceof HostDroppedError)) return { host: host.name, cases: group.length, ms: reads.now() - started, ...failure(`shard ${index + 1} on ${host.name}: ${message(error)}`) };
-          dropped.set(host.name, error.message);
-          reasons.push(error.message);
-        }
-      }
-      // GY-4160: when every remote host dropped the shard for a missing-image / pull-denied fault, run it locally in the same gate instead of failing the gate.
-      if (reasons.length && reasons.every(reason => /\bmissing image \S/.test(reason))) {
-        const outcome = await survive(trialFailures(reads, commit, group, [], gateLimitMs, trusted, true));
-        return { host: 'local', cases: group.length, ms: reads.now() - started, ...outcome };
-      }
-      return { host: 'none', cases: group.length, ms: reads.now() - started, ...failure(`no test machine took shard ${index + 1} of ${group.length} cases: ${reasons.join('; ')}`) };
-    };
-    const ran = await Promise.all([
-      ...shards.map((group, index) => group.length ? onHost(index) : none),
-      ...local.map(async group => {
-        const outcome = await survive(trialFailures(reads, commit, group, [], gateLimitMs, trusted, true));
-        return { host: 'local', cases: group.length, ms: reads.now() - started, ...outcome };
-      }),
-    ]);
-    return { failed: [...new Set(ran.flatMap(shard => shard.failed))], outputs: Object.assign({}, ...ran.map(shard => shard.outputs)),
-      details: ran.reduce<Record<string, string>>((all, shard) => {
-        for (const [check, detail] of Object.entries(shard.details)) all[check] = all[check] ? `${all[check]}; ${detail}` : detail;
-        return all;
-      }, {}),
-      shards: ran.filter(shard => shard.cases).map(({ host, cases, ms }) => ({ host, cases, ms })) };
-  } finally { await remote?.close().catch(() => undefined); }
 }
 
 /**
@@ -316,7 +179,6 @@ async function gateEnvironments(reads: MergeWriterReads, commit: string, cases: 
   return result;
 }
 
-
 /**
  * GY-3443: while the gate's last outcome is verified, every open item owing `manual:batch-gate-repaired`
  * whose candidate head has no current evidence for it gets a trusted pass citing the verified tip.
@@ -335,6 +197,17 @@ async function recordRepaired(record: GateRecord, work: readonly Work[], attest:
       note(`batch-gate-repaired:${item.key}`, 'done', `Recorded ${repairedProof} on ${item.key} head ${head.slice(0, 12)}: the batch gate verified ${last.tip.slice(0, 12)}`);
     } catch (error) { note(`batch-gate-repaired:${item.key}`, 'failed', `Could not record ${repairedProof} on ${item.key}: ${message(error)}`); }
   }
+}
+
+/** `entries`' merges reverted one after another onto `tip`: the last revert commit, or the first revert that does not apply and where. */
+async function revertOnto<T extends { sha: string; before: string; subject: string }>(git: NonNullable<MergeWriterReads['git']>, tip: string, entries: readonly T[]): Promise<{ sha: string } | { entry: T; at: string; conflict: string[] }> {
+  let current = tip;
+  for (const entry of entries) {
+    const revert = await revertMergeCommit(git, { mergeSha: entry.sha, before: entry.before, baseTip: current, subject: entry.subject });
+    if ('conflict' in revert) return { entry, at: current, conflict: revert.conflict };
+    current = revert.revertSha;
+  }
+  return { sha: current };
 }
 
 /** The gate's ports over the merge writer's reads; `state` is the loop's, which holds its merge pushes during a revert and keeps a revert record the control plane did not take. */
@@ -364,20 +237,10 @@ export function batchGatePorts(reads: MergeWriterReads & { git: NonNullable<Merg
     try { return lines(await git(['ls-tree', '--name-only', `${commit}:e2e/cases`])).filter(name => name.endsWith('.json')).map(name => name.slice(0, -5)); }
     catch { return []; }
   };
-  const countNonBlankLines = async (commit: string, directory: string) => {
-    try {
-      const out = await git(['grep', '-I', '-c', '[^[:space:]]', commit, '--', directory]);
-      let total = 0;
-      for (const line of lines(out)) {
-        const count = Number(line.slice(line.lastIndexOf(':') + 1));
-        if (Number.isFinite(count)) total += count;
-      }
-      return total;
-    } catch (error) {
-      if ((error as { status?: unknown })?.status === 1) return 0;
-      throw error;
-    }
-  };
+  // git grep exits 1 when no file has a non-blank line.
+  const countNonBlankLines = (commit: string, directory: string) => git(['grep', '-I', '-c', '[^[:space:]]', commit, '--', directory]).then(
+    out => lines(out).reduce((total, line) => total + (Number(line.slice(line.lastIndexOf(':') + 1)) || 0), 0),
+    error => { if ((error as { status?: unknown })?.status === 1) return 0; throw error; });
   return {
     now: reads.now,
     fetch: reads.fetch,
@@ -402,25 +265,16 @@ export function batchGatePorts(reads: MergeWriterReads & { git: NonNullable<Merg
       return ran.failed;
     },
     without: async (commit, reverted) => {
-      let current = commit;
-      for (const entry of reverted) {
-        const applied = await revertMergeCommit(git, { mergeSha: entry.sha, before: entry.before, baseTip: current, subject: entry.subject });
-        if ('conflict' in applied) return null;
-        current = applied.revertSha;
-      }
-      return current;
+      const applied = await revertOnto(git, commit, reverted);
+      return 'sha' in applied ? applied.sha : null;
     },
     // GY-4020: from main as it stands to the leased push, the merge writer's pushes on `state` wait for the revert.
     revert: (landing, gated, check, prior = [], onStep) => holdingMergePushes(state, landing.item.key, reads.now, async () => {
       // Merges may have landed while the gate ran: the revert goes onto main as it stands now.
       const tip = (await reads.fetch()).toLowerCase();
-      let current = tip;
-      const all = [...prior, landing];
-      for (const entry of all) {
-        const revert = await revertMergeCommit(git, { mergeSha: entry.sha, before: entry.before, baseTip: current, subject: entry.subject });
-        if ('conflict' in revert) return { held: `the revert of ${entry.item.key}'s merge ${entry.sha.slice(0, 12)} does not apply cleanly on ${current.slice(0, 12)}: ${revert.conflict.slice(0, 20).join(', ')}` };
-        current = revert.revertSha;
-      }
+      const all = [...prior, landing], applied = await revertOnto(git, tip, all);
+      if (!('sha' in applied)) return { held: `the revert of ${applied.entry.item.key}'s merge ${applied.entry.sha.slice(0, 12)} does not apply cleanly on ${applied.at.slice(0, 12)}: ${applied.conflict.slice(0, 20).join(', ')}` };
+      const current = applied.sha;
       const files = lines(await git(['diff', '--name-only', tip, current]));
       const trial: ServeRevertPorts['trial'] = (sha, changed, item, options) => reads.trial(sha, changed, item, undefined, options?.onStep, undefined, undefined, undefined, options?.signal);
       const pushed = await trialAndPushRevert({ trial, push: reads.push }, { revertSha: current, files, baseTip: tip, culpritKey: landing.item.key, mergeSha: landing.sha, onStep, startMs: reads.revertStartMs });
@@ -456,7 +310,8 @@ export function batchGatePorts(reads: MergeWriterReads & { git: NonNullable<Merg
       const suite = await survive('full-suite', trialFailures(reads, commit, ['build', 'affected'], ['package.json'], gateLimitMs, trusted));
       const held = await catalog(commit), cases = held.map(id => `e2e:${id}`), started = reads.now();
       // GY-3874: the whole catalog, sharded across the ready test machines and this one, within the 45-minute limit.
-      const { failed, details, outputs, shards } = cases.length ? await shardedCatalog(reads, commit, cases, started + gateLimitMs, run => survive('e2e-catalog', run), trusted) : { failed: [], details: {}, outputs: {}, shards: [] }, catalogMs = reads.now() - started;
+      const { failed, details, outputs, shards } = cases.length ? await shardedCatalog(reads, commit, cases, started + gateLimitMs,
+        group => survive('e2e-catalog', trialFailures(reads, commit, group, [], gateLimitMs, trusted, true))) : { failed: [], details: {}, outputs: {}, shards: [] }, catalogMs = reads.now() - started;
       const previews = reads.gate?.previews;
       const previewCases = !servedPreviewCases.some(id => held.includes(id)) ? []
         : previews ? await previews(commit) : notCovered(commit, new Date(reads.now()).toISOString(), 'this loop runs no served preview cases');
@@ -479,15 +334,22 @@ export const gateStallKey = 'batch-gate:stalled';
 const slotHolders = async () => (await liveSlots(heavyJobsDirectory())).filter(entry => entry.slot < declarationSlot)
   .map(entry => entry.owner ? `${entry.owner.label}${entry.owner.project ? ` (${entry.owner.project})` : ''} [pid ${entry.owner.pid}]` : `slot-${entry.slot}`).join('; ') || 'nothing';
 
+/**
+ * Stores the loop's standing `key` line and journals it: the gate settles beside the cycle, so its
+ * lines reach the journal here and only here — never through the cycle's own actions, whose logging already passed (GY-3141).
+ */
+function standingLine(cycle: Pick<Cycle, 'state' | 'now' | 'log'>, key: string, kind: 'attention' | 'merge', state: 'done' | 'failed', detail: string, attempts = 1) {
+  const entry = storeAction(cycle.state, key, { kind, work: null, principal: null, state, detail, attempts, epoch: null, cycle: cycle.state.cycle, at: new Date(cycle.now()).toISOString() });
+  cycle.log(actionLine(cycle.state.cycle, entry));
+}
+
 /** GY-3450: raise the stall alarm while the gate in flight has started no check for five minutes; clear it otherwise. */
 async function gateStartAlarm(cycle: Pick<Cycle, 'state' | 'effects' | 'now' | 'log'>, file: string) {
   const watch = gateStarts.get(cycle.state), standing = cycle.state.actions[gateStallKey];
   if (watch && !watch.started && cycle.now() - watch.since >= gateStartStallMs) {
     if (standing?.state === 'failed') return;
     const tip = readGateRecord(file)?.inFlight?.tip;
-    const entry = storeAction(cycle.state, gateStallKey, { kind: 'attention', work: null, principal: null, state: 'failed', attempts: 1, epoch: null, cycle: cycle.state.cycle, at: new Date(cycle.now()).toISOString(),
-      detail: `The batch gate${tip ? ` on ${tip.slice(0, 12)}` : ''} has started no check in ${Math.round((cycle.now() - watch.since) / 60_000)} minutes; the host heavy-job slots are held by ${await slotHolders()}`.slice(0, actionDetailMax) });
-    cycle.log(actionLine(cycle.state.cycle, entry));
+    standingLine(cycle, gateStallKey, 'attention', 'failed', `The batch gate${tip ? ` on ${tip.slice(0, 12)}` : ''} has started no check in ${Math.round((cycle.now() - watch.since) / 60_000)} minutes; the host heavy-job slots are held by ${await slotHolders()}`.slice(0, actionDetailMax));
     await cycle.effects.persist?.(cycle.state);
   } else if (standing) {
     delete cycle.state.actions[gateStallKey];
@@ -550,9 +412,7 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
     } catch (error) {
       // GY-3464: a fetch the stopping loop interrupted says nothing about the remote.
       if (stopped.has(cycle.state)) throw error;
-      const entry = storeAction(cycle.state, fetchRefusalKey, { kind: 'attention', work: null, principal: null, state: 'failed',
-        detail: fetchRefusalLine(gate.repository, reads.baseBranch, error), attempts: (cycle.state.actions[fetchRefusalKey]?.attempts ?? 0) + 1, epoch: null, cycle: cycle.state.cycle, at: new Date(cycle.now()).toISOString() });
-      cycle.log(actionLine(cycle.state.cycle, entry));
+      standingLine(cycle, fetchRefusalKey, 'attention', 'failed', fetchRefusalLine(gate.repository, reads.baseBranch, error), (cycle.state.actions[fetchRefusalKey]?.attempts ?? 0) + 1);
       await cycle.effects.persist?.(cycle.state);
       throw error;
     }
@@ -565,6 +425,8 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
     await writeGateRecord(file, record);
   }
   const gated = record;
+  // Each mid-flight write keeps the diagnostics' fields and both writers' filings (GY-3147).
+  const checkpoint = () => mergeGateRecord(file, latest => ({ ...gated, ...diagnosticFields(latest, gated) }));
   // GY-3444: the gate's checks run as detached trial runs, as merge trials do (GY-3159): the run's
   // directory rides the record, so a loop restart — a CLI upgrade among them — adopts the run in
   // place of orphaning it. The diagnostics, and a check with named environments, trial in process.
@@ -575,24 +437,23 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
   let ended = new AbortController();
   const trial: MergeWriterReads['trial'] = async (sha, files, item, base, step, timing, heads, _share, signal, timeout) => {
     const share = Math.max(1, busyTrialSlots(cycle.state)), flight = gated.inFlight, proofs = criterionProofs(item), run = ended.signal;
-    const input = createHash('sha256').update(JSON.stringify([proofs, files])).digest('hex');
+    const input = createHash('sha256').update(JSON.stringify([proofs, files])).digest('hex'), e2e = e2eProofsOf(item);
+    const { launchTrialRun, adoptTrialRun } = reads, detached = !!launchTrialRun && !!adoptTrialRun && !item.environments;
+    const launch = () => launchTrialRun!({ key: gateKey, head: sha, mergeSha: sha, baseTip: base ?? null, changedFiles: [...files], proofs, e2eProofs: e2e,
+      reproduce: item.type !== 'chore', cores: null, ...trialShareAllowance(share, timeout, reads.cores) });
     // GY-3805, GY-3811: the diagnostics trial detached too, and adopt any unfinished run across deploy restarts
     // (even after verified moves to a newer commit), starting a new one only when none is running.
-    if (!signal && reads.launchTrialRun && reads.adoptTrialRun && !item.environments) {
-      const e2e = e2eProofsOf(item), lane = trialInput(proofs, files, e2e);
+    if (!signal && detached) {
+      const lane = trialInput(proofs, files, e2e);
       // GY-3974: only this job's own run is adopted, and replaced on the record; the catalog's other lanes keep theirs.
-      const others = (entry: { input: string }) => entry.input !== lane;
-      const adopted = await adoptDiagnosticsTrial(file, gate.root, { proofs, files, e2e }, reads.adoptTrialRun);
-      if (adopted) {
-        if (adopted.fromDisk) {
-          await mergeGateRecord(file, latest => ({ ...(latest ?? gated), diagnosticsTrials: [...(latest?.diagnosticsTrials ?? []).filter(others), { commit: adopted.commit, input: lane, directory: adopted.handle.directory }] }));
-        }
-        return adopted.handle.trial(step, timing);
-      }
+      const recordLane = (commit: string, directory: string) => mergeGateRecord(file, latest => ({ ...(latest ?? gated),
+        diagnosticsTrials: [...(latest?.diagnosticsTrials ?? []).filter(entry => entry.input !== lane), { commit, input: lane, directory }] }));
+      const adopted = await adoptDiagnosticsTrial(file, gate.root, { proofs, files, e2e }, adoptTrialRun!);
+      if (adopted?.fromDisk) await recordLane(adopted.commit, adopted.handle.directory);
+      if (adopted) return adopted.handle.trial(step, timing);
       await reads.ensureTrialImage?.();
-      const launched = reads.launchTrialRun({ key: gateKey, head: sha, mergeSha: sha, baseTip: base ?? null, changedFiles: [...files], proofs, e2eProofs: e2e,
-        reproduce: item.type !== 'chore', cores: null, ...trialShareAllowance(share, timeout, reads.cores) });
-      await mergeGateRecord(file, latest => ({ ...(latest ?? gated), diagnosticsTrials: [...(latest?.diagnosticsTrials ?? []).filter(others), { commit: sha, input: lane, directory: launched.directory }] }));
+      const launched = launch();
+      await recordLane(sha, launched.directory);
       return launched.trial(step, timing);
     }
     // The diagnostics (no signal) trial another commit and take an ordinary slot. The gate's own check takes the reserved
@@ -607,7 +468,7 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
       step?.(line);
       if (gated.inFlight?.tip !== sha) return;
       gated.inFlight = { ...gated.inFlight, progress: line.slice(0, 200) };
-      void mergeGateRecord(file, latest => ({ ...gated, ...diagnosticFields(latest, gated) })).catch(() => undefined);
+      void checkpoint().catch(() => undefined);
     };
     // The wait is this call's own: it ends when the check starts and, however the call ends, with it.
     const heavy = <T>(job: () => Promise<T>) => heavyTrial(gateKey, line => { heavyWait = true; progress(line); }, signal, () => {
@@ -617,19 +478,17 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
       progress('starting its check');
       return job();
     }, run, true).finally(() => { heavyWait = false; });
-    if (!reads.launchTrialRun || !reads.adoptTrialRun || item.environments) return heavy(() => reads.trial(sha, files, item, base, progress, timing, heads, share, signal, timeout));
-    const launch = reads.launchTrialRun, adopt = reads.adoptTrialRun;
+    if (!detached) return heavy(() => reads.trial(sha, files, item, base, progress, timing, heads, share, signal, timeout));
     const earlier = flight.run?.commit === sha && flight.run.input === input ? flight.run : null;
     return heavy(async () => {
-      const adopted = earlier ? await adopt({ key: gateKey, head: sha, mergeSha: sha, directory: earlier.directory }) : null;
+      const adopted = earlier ? await adoptTrialRun!({ key: gateKey, head: sha, mergeSha: sha, directory: earlier.directory }) : null;
       if (adopted) return adopted.trial(progress, timing, signal);
       await reads.ensureTrialImage?.();
       // A run that settled while the image built launches nothing.
       signal?.throwIfAborted(); run.throwIfAborted();
-      const launched = launch({ key: gateKey, head: sha, mergeSha: sha, baseTip: base ?? null, changedFiles: [...files], proofs, e2eProofs: e2eProofsOf(item),
-        reproduce: item.type !== 'chore', cores: null, ...trialShareAllowance(share, timeout, reads.cores) });
+      const launched = launch();
       gated.inFlight = { ...gated.inFlight!, run: { commit: sha, input, directory: launched.directory } };
-      await mergeGateRecord(file, latest => ({ ...gated, ...diagnosticFields(latest, gated) })).catch(() => undefined);
+      await checkpoint().catch(() => undefined);
       return launched.trial(progress, timing, signal);
     });
   };
@@ -639,33 +498,19 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
   // disk floor. The loop's CPU hold on other launches and another install's gate are not its waits,
   // so a stalled check still meets its bound on a hot or busy host.
   ports.waiting = () => heavyWait || (!!gated.inFlight && trialStartWaiting('gate', gate.slots, trialStartOwner(gate.root, gated.inFlight.tip)));
-  const note = (key: string, state: 'done' | 'failed', detail: string) => {
-    const entry = storeAction(cycle.state, key,
-      { kind: 'merge', work: null, principal: null, state, detail: detail.slice(0, 1900), attempts: 1, epoch: null, cycle: cycle.state.cycle, at: new Date(cycle.now()).toISOString() });
-    // The gate settles beside the cycle, so its outcome line reaches the journal here and only here —
-    // never through the cycle's own actions, whose logging already passed (GY-3141).
-    cycle.log(actionLine(cycle.state.cycle, entry));
-  };
+  const note = (key: string, state: 'done' | 'failed', detail: string) => standingLine(cycle, key, 'merge', state, detail.slice(0, 1900));
   // GY-3199: a verified commit the record never published — a gate whose publish failed, or a
   // record adopted from before the ref existed — is caught up here, before the gate flight adopts
   // the record. A no-op push is one round trip; a failure is one journal line and runs again.
+  let published = false, clear = !!record.verified && record.published === record.verified && !!record.notes?.some(line => line.startsWith('verified-ref: '));
   if (ports.publish && record.verified && record.published !== record.verified) {
-    try {
-      await ports.publish(record.verified);
-      record.published = record.verified;
-      clearGateNote(record, 'verified-ref');
-      await mergeGateRecord(file, latest => {
-        const next = { ...(latest ?? record!), published: record!.published };
-        clearGateNote(next, 'verified-ref');
-        return next;
-      });
-    } catch (error) {
-      note('batch-gate:verified-ref', 'failed', `Could not publish the verified commit ${record!.verified!.slice(0, 12)} at refs/graphyard/verified: ${message(error)}`);
-    }
-  } else if (record.verified && record.published === record.verified && record.notes?.some(line => line.startsWith('verified-ref: '))) {
+    try { await ports.publish(record.verified); record.published = record.verified; published = clear = true; }
+    catch (error) { note('batch-gate:verified-ref', 'failed', `Could not publish the verified commit ${record!.verified!.slice(0, 12)} at refs/graphyard/verified: ${message(error)}`); }
+  }
+  if (clear) {
     clearGateNote(record, 'verified-ref');
     await mergeGateRecord(file, latest => {
-      const next = { ...(latest ?? record!) };
+      const next = { ...(latest ?? record!), ...(published ? { published: record!.published } : {}) };
       clearGateNote(next, 'verified-ref');
       return next;
     });
@@ -707,28 +552,24 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
   // GY-3444: the gate has first claim on trial slots — it starts without waiting for a free merge
   // slot, and its trial containers start before queued merge trials (trialStartOrder).
   if (!live.gate) {
-    const current = record;
     gateStarts.set(cycle.state, { since: cycle.now(), started: false });
     live.gate = (async () => {
       try {
         // A timed-out run starts again at once: runGate cleared its batch, so the retry is cut from
         // main's newest tip; a second timeout holds (GY-3383), which ends the loop.
         for (;;) {
-          // Each mid-flight write keeps the diagnostics' fields and both writers' filings (GY-3147),
-          // as the settled gate's own write does: the batch it carries — tip, files, checks, finished
-          // steps — is what the next loop adopts after a restart (GY-3135).
-          const before = current.verified;
-          const write = () => mergeGateRecord(file, latest => ({ ...current, ...diagnosticFields(latest, current) }));
+          // The batch each checkpoint carries — tip, files, checks, finished steps — is what the next loop adopts after a restart (GY-3135).
+          const before = gated.verified;
           ended = new AbortController();
           gateRuns.set(cycle.state, ended);
-          const outcome = await runGate({ ...ports, checkpoint: write, log: line => cycle.log(`[mainworks-master] ${line}`) }, current).finally(() => ended.abort());
+          const outcome = await runGate({ ...ports, checkpoint, log: line => cycle.log(`[mainworks-master] ${line}`) }, gated).finally(() => ended.abort());
           // The diagnostics' fields and filings are theirs: a gate's write keeps what they recorded meanwhile.
-          await write();
+          await checkpoint();
           if (outcome.outcome === 'verified') {
             if (before) {
               const landings = await ports.landings(before, outcome.tip);
-              const reverted = new Set(current.merges.filter(merge => merge.reverted).map(merge => merge.sha));
-              await appendReleaseNote(releaseNotesPath(gate.root), releaseNote(outcome.tip, current.verifiedAt ?? new Date(cycle.now()).toISOString(), landings, reverted));
+              const reverted = new Set(gated.merges.filter(merge => merge.reverted).map(merge => merge.sha));
+              await appendReleaseNote(releaseNotesPath(gate.root), releaseNote(outcome.tip, gated.verifiedAt ?? new Date(cycle.now()).toISOString(), landings, reverted));
             }
             if (gate.warmImage) {
               try { await gate.warmImage(outcome.tip); }
@@ -745,10 +586,10 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
         // The stop killed the gate's children, so the failure is no outcome: nothing is written or logged.
         if (stopped.has(cycle.state)) return;
         // The failed run's outcome is the record's last (GY-3141); its batch is settled, so the next cycle runs afresh (GY-3567).
-        await mergeGateRecord(file, latest => ({ ...current, ...diagnosticFields(latest, current) })).catch(() => undefined);
-        const paused = current.lastOutcome?.tip && gateFailedNamingNoTest(current, current.lastOutcome.tip);
+        await checkpoint().catch(() => undefined);
+        const paused = gated.lastOutcome?.tip && gateFailedNamingNoTest(gated, gated.lastOutcome.tip);
         note('batch-gate', 'failed', paused
-          ? `The batch gate failed naming no failing test; pausing retries on ${current.lastOutcome!.tip!.slice(0, 12)} so hotfixes and gate repairs can trial: ${message(error)}`
+          ? `The batch gate failed naming no failing test; pausing retries on ${gated.lastOutcome!.tip!.slice(0, 12)} so hotfixes and gate repairs can trial: ${message(error)}`
           : `The batch gate failed and runs again next cycle: ${message(error)}`);
       }
       finally { live.gate = null; ended.abort(); gateRuns.delete(cycle.state); gateStarts.delete(cycle.state); }
