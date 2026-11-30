@@ -11,7 +11,7 @@ import { loopWhere, loopWhereHeader, loopWhereRegistry } from '../../model/where
 import { releaseInfo, schemaVersion } from '../../release.js';
 import { databaseBoundWarning, readDatabaseCapacity } from '../plane-health.js';
 import { compactionLine, lastCompaction } from '../../store/compaction.js';
-import { openHumanOnly } from '../../model/human-request.js';
+import { humanOnlyRows } from '../../model/human-request.js';
 import { humanOnlySubjects } from '../waits.js';
 import { defineRoutes } from '../routes.js';
 import { coordinationSnapshot, coordinationViewHeader } from '../work-view.js';
@@ -86,7 +86,8 @@ export const statusRoutes = defineRoutes('status', [
       // The production environment this process is configured with (GRAPHYARD_PRODUCTION_ENVIRONMENT,
       // else `production`), so the dashboard reads a release under the name production watches.
       const productionEnvironment = productionEnvironmentFromEnv();
-      const humanOnly = openHumanOnly(await humanOnlySubjects(services, visibleWork), observedAt.getTime());
+      // GY-4345: and each build machine whose helper cannot self-update, with the exact host add command, so the Lead and the page read it here.
+      const humanOnly = humanOnlyRows(await humanOnlySubjects(services, visibleWork), loopRegistry(engine).live(observedAt)?.hosts, observedAt.getTime());
       const loop = await reportedLoopMerger(loopRegistry(engine), (text, values) => engine.store.pool.query(text, values), observedAt);
       // The managed repository's own serving (GY-2964), for every install managing a repository other
       // than Mainworks's own: what the deploy record naming it serves and how far the base branch the
@@ -187,7 +188,7 @@ export const statusRoutes = defineRoutes('status', [
       const { engine, production } = services;
       const now = ((await engine.store.pool.query('SELECT clock_timestamp() AS now')).rows[0].now as Date).getTime();
       const work = operatorVisible(await engine.store.fleet());
-      return boardFromStatus(work, now, { humanOnly: openHumanOnly(await humanOnlySubjects(services, work), now), productionEnvironment: productionEnvironmentFromEnv(),
+      return boardFromStatus(work, now, { humanOnly: humanOnlyRows(await humanOnlySubjects(services, work), loopRegistry(engine).live(new Date(now))?.hosts, now), productionEnvironment: productionEnvironmentFromEnv(),
         production: actor.role === 'operator-agent' ? null : production?.status() ?? null });
     },
   },

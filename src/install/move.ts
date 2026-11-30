@@ -234,6 +234,14 @@ function composeServerImage(composeFile: string): string | null {
   } catch { return null; }
 }
 
+function composeServerPort(composeFile: string): number | null {
+  try {
+    const match = /^\s*server:\s*\n(?:[ \t]+[^\n]*\n)*?[ \t]+ports:\s*(?:\[\s*)?["']?(?:[^:"'\s]+:)?(\d+):\d+["']?/m.exec(readFileSync(composeFile, 'utf8'));
+    const port = match ? Number(match[1]) : NaN;
+    return Number.isInteger(port) && port > 0 ? port : null;
+  } catch { return null; }
+}
+
 const healthCommit = (body: unknown): string | null => {
   if (!body || typeof body !== 'object') return null;
   const record = body as Record<string, unknown>;
@@ -263,7 +271,15 @@ function declaredNodeRequirement(cliPath: string): { raw: string; min: Semver } 
   return null;
 }
 
-async function probeTargetPrerequisites(to: string, targetDirectory: string, requiredNode: { raw: string; min: Semver } | null, requireCompose: boolean, remoteExec: RemoteExec): Promise<string[]> {
+async function probeTargetPrerequisites(
+  to: string,
+  targetDirectory: string,
+  requiredNode: { raw: string; min: Semver } | null,
+  requireCompose: boolean,
+  volume: string | null,
+  port: number | null,
+  remoteExec: RemoteExec,
+): Promise<string[]> {
   const writableCheck = `p=${shellQuote(targetDirectory)}; while [ ! -e "$p" ] && [ ! -L "$p" ]; do parent=$(dirname "$p"); [ "$parent" = "$p" ] && break; p=$parent; done; [ -d "$p" ] && [ -w "$p" ] && [ -x "$p" ]`;
   const checks: [string, string[], (detail: string) => string][] = [
     ['sh', ['-c', 'command -v rsync >/dev/null 2>&1'], () => `${to} is missing rsync; install rsync on ${to} (e.g. apt install rsync) and rerun`],
@@ -289,6 +305,22 @@ async function probeTargetPrerequisites(to: string, targetDirectory: string, req
       refusals.push(`${to} has an unreadable node version (needs ${requiredNode.raw}); install Node ${requiredNode.raw} on ${to} and rerun`);
     } else if (!semverAtLeast(found, requiredNode.min)) {
       refusals.push(`${to} has node ${foundText} (needs ${requiredNode.raw}); upgrade Node to ${requiredNode.raw} on ${to} and rerun`);
+    }
+  }
+  if (volume) {
+    const volumeResult = await remoteExec('docker', ['volume', 'inspect', volume]);
+    if (volumeResult.code === 0) {
+      refusals.push(`${to} already has Docker volume ${volume}; remove or rename it on ${to} (e.g. \`docker volume rm ${volume}\`) before moving, then rerun`);
+    }
+  }
+  if (port !== null) {
+    const portProbe = await remoteExec('node', [
+      '-e',
+      "const net=require('node:net'),s=net.createServer();s.once('error',e=>{if(e&&e.code==='EADDRINUSE'){process.stdout.write('occupied\\n');process.exit(0);}process.exit(1);});s.listen(Number(process.argv[1]),'127.0.0.1',()=>s.close(()=>process.exit(1)));",
+      String(port),
+    ]);
+    if (portProbe.code === 0 && portProbe.stdout.trim() === 'occupied') {
+      refusals.push(`${to} already has a process listening on 127.0.0.1:${port}; stop whatever uses port ${port} on ${to} or change this install's port before moving, then rerun`);
     }
   }
   return refusals;
@@ -389,7 +421,14 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   }
   const postgres = join(directory, 'postgres'), local = existsSync(postgres);
   const targetDirectory = join(targetConfigHome, installId);
-  if (!options.into && sshOk) targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, remoteExec));
+  const existingRecord = await readInstallRecord(directory).catch(() => null);
+  const composeFile = join(directory, 'compose', 'compose.yaml');
+  const urlPort = (() => { try { return Number(new URL(config.url).port) || null; } catch { return null; } })();
+  const serverPort = (local ? null : composeServerPort(composeFile)) ?? existingRecord?.deployment?.port ?? urlPort;
+  const volume = `graphyard-${installId}_graphyard-data`, volumeArchive = join(directory, 'graphyard-data.tar');
+  if (!options.into && sshOk) {
+    targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, local ? null : volume, serverPort, remoteExec));
+  }
 
   const otherDirectory = pair ? join(targetConfigHome === pair.mainworks ? pair.legacy : pair.mainworks, installId) : null;
   const sourceMachineDir = ownerMachineDirectory(dependencies.configHome), hasMachineDir = existsSync(sourceMachineDir);
@@ -401,12 +440,10 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   }
 
   const mapPath = (path: string) => path === directory ? targetDirectory : path.startsWith(`${directory}/`) ? join(targetDirectory, relative(directory, path)) : path;
-  const existingRecord = await readInstallRecord(directory).catch(() => null);
-  const serverImage = local ? null : (composeServerImage(join(directory, 'compose', 'compose.yaml')) ?? existingRecord?.deployment?.image ?? `mainworks-local:${installId}`);
+  const serverImage = local ? null : (composeServerImage(composeFile) ?? existingRecord?.deployment?.image ?? `mainworks-local:${installId}`);
   const serverImageSource = [join(directory, 'deploy', 'build', '.graphyard', 'cli-published'), join(directory, 'deploy', 'build'), root, dirname(dirname(config.cliPath))]
     .find(candidate => existsSync(join(candidate, 'Dockerfile')));
   const mappedServerImageSource = serverImageSource ? mapPath(serverImageSource) : root;
-  const volume = `graphyard-${installId}_graphyard-data`, volumeArchive = join(directory, 'graphyard-data.tar');
   const database = local ? { kind: 'directory' as const, path: postgres } : { kind: 'volume' as const, volume, archive: volumeArchive };
 
   const credentialDirectory = dirname(config.credentialFile);

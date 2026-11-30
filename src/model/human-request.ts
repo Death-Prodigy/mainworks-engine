@@ -4,6 +4,7 @@ import { hostDoableAsk, hostDoableRefusal, HostDoableAsk, parkRefusal as classif
 import type { HumanAnswer } from './human-answer.js';
 import { type Work } from './work.js';
 import { humanProofRows } from './human-proof.js';
+import { hostsNeedingOwnerAdd, type HostOwnerAddEntry } from './loop-presence.js';
 // ------------------------------------------------------------
 // Decisions only a human may make, as typed state (GY-89).
 //
@@ -261,6 +262,30 @@ export const unservedAttentionRule: HumanOnlyRule = {
  */
 const humanOnlyRules: HumanOnlyRule[] = [parkRule, humanProofRule, unservedAttentionRule];
 const humanOnlyRule = (kind: string, rules: readonly HumanOnlyRule[] = humanOnlyRules) => rules.find(rule => rule.kind === kind) ?? null;
+
+/** GY-4278, GY-4345: the row a build machine raises when its old helper cannot update itself: not an item's, so the table above does not hold it. */
+export const hostOwnerAddKind = 'host-owner-add';
+const hostOwnerAddRefusal = 'Only the owner runs it: it takes the machine\'s sudo password once';
+/** GY-4345: one Needs-you row per build machine whose helper cannot self-update, naming the machine and the exact host add command. */
+export function hostOwnerAddRows(entries: readonly HostOwnerAddEntry[], now: number): HumanRequestRow[] {
+  return entries.map(entry => {
+    const at = entry.since ?? new Date(now).toISOString();
+    return {
+      rule: hostOwnerAddKind, work: entry.machine, id: `${hostOwnerAddKind}:${entry.machine}`, title: `Update ${entry.machine}'s host helper`,
+      request: { id: `${hostOwnerAddKind}:${entry.machine}`, kind: hostOwnerAddKind, at, requestedBy: 'the master loop', epoch: 0, needed: entry.command,
+        ask: `${entry.machine} runs an old host helper that cannot update itself.`, reason: `${entry.host} cannot take the helper update the loop sends it, and the loop cannot run sudo there.`,
+        why: 'It takes the machine\'s sudo password once.', recommendation: entry.command },
+      waitedMs: Math.max(0, now - Date.parse(at)), decision: 'sudo password once', refusal: hostOwnerAddRefusal, choices: [],
+      answer: { cli: entry.command, decline: '', dashboard: 'Needs you', api: '', post: { command: 'host', body: {}, field: 'reason', submit: entry.command, decline: null } },
+    };
+  });
+}
+/** Every open human-only request and every machine waiting on its owner, longest wait first: what `/api/status` carries as `humanOnly`. */
+export function humanOnlyRows(subjects: readonly HumanOnlySubject[], hosts: Parameters<typeof hostsNeedingOwnerAdd>[0], now: number, rules: readonly HumanOnlyRule[] = humanOnlyRules): HumanRequestRow[] {
+  return [...openHumanOnly(subjects, now, rules), ...hostOwnerAddRows(hostsNeedingOwnerAdd(hosts), now)].sort((a, b) => b.waitedMs - a.waitedMs);
+}
+/** GY-4345: the rows bound to an item, for the surfaces that answer a request (a machine's row is run in a terminal, not answered). */
+export const itemHumanOnlyRows = (rows: readonly HumanRequestRow[]): HumanRequestRow[] => rows.filter(row => row.rule !== hostOwnerAddKind);
 /**
  * Why this session may not answer a row of that rule, or null when it may. A rule this reader
  * does not know refuses: a client older than the server that raised the row must not offer a

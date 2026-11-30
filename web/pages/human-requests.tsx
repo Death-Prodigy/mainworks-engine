@@ -1,10 +1,9 @@
 import { useRef, useState } from 'react';
-import { humanDecisionLabel, humanOnlyRefusal, humanProofRule, openHumanOnly, recommendedFirst, type HumanOnlyChoice, type HumanOnlyPost, type HumanRequestRow } from '../../src/model/human-request';
+import { hostOwnerAddKind, humanDecisionLabel, humanOnlyRefusal, humanProofRule, itemHumanOnlyRows, openHumanOnly, recommendedFirst, type HumanOnlyChoice, type HumanOnlyPost, type HumanRequestRow } from '../../src/model/human-request';
 import { formatDuration } from '../../src/model/duration';
 import { shortShas } from '../../src/model/format';
 import { answerableHumanProof } from '../../src/model/human-proof';
 import { humanAsk } from '../../src/model/human-ask';
-import { hostsNeedingOwnerAdd } from '../../src/model/loop-presence';
 import type { Dashboard } from './dashboard';
 import { EmptyState, PageHeader } from '../components/page-layout';
 import { hostsNeedingUpdate, hostUpdateCommand } from '../components/top-bar';
@@ -28,8 +27,10 @@ export default function HumanRequestsPage({ work, status, observedAt, action, bu
   // The rows the server derived from the rule table. A client whose status read has not landed
   // yet still sees every rule whose instances live on the work documents it already holds,
   // derived here from that same table.
-  const requests: HumanRequestRow[] = [...(status?.humanOnly ?? openHumanOnly(work.map(item => ({ work: item })), now))]
-    .sort((a, b) => b.waitedMs - a.waitedMs);
+  const rows: HumanRequestRow[] = [...(status?.humanOnly ?? openHumanOnly(work.map(item => ({ work: item })), now))].sort((a, b) => b.waitedMs - a.waitedMs);
+  // GY-4345: a machine whose helper cannot self-update is run in a terminal, never answered here; the server raises its row from the loop's hosts.
+  const ownerAdds = rows.filter(row => row.rule === hostOwnerAddKind);
+  const requests = itemHumanOnlyRows(rows);
   const answered = work.flatMap(item => (item.humanRequests ?? []).filter(request => request.answer).map(request => ({ item, request })))
     .sort((a, b) => b.request.answer!.at.localeCompare(a.request.answer!.at)).slice(0, 10);
   // Only the operator's own session may answer: the server refuses anything else with the very
@@ -40,8 +41,6 @@ export default function HumanRequestsPage({ work, status, observedAt, action, bu
   const growth: string | null = typeof status?.setup?.workerGrowth === 'string' ? status.setup.workerGrowth : null;
   // GY-3517: compute machines whose host helper is too old for this release take no trial work until their owner updates them.
   const outdated = hostsNeedingUpdate(status);
-  // GY-4278: build machines whose old helper cannot self-update (missing MAINWORKS_SIGNERS) need one host add with sudo.
-  const ownerAdds = hostsNeedingOwnerAdd(status?.hosts);
   const open = requests.length + (growth ? 1 : 0) + (outdated.length ? 1 : 0) + ownerAdds.length;
   return <>
     <PageHeader title="Needs you" fact={open ? `${open} ${open === 1 ? 'action waits' : 'actions wait'} on you.` : 'Nothing is waiting on you.'}>
@@ -50,8 +49,8 @@ export default function HumanRequestsPage({ work, status, observedAt, action, bu
     {growth && <div className="card human-request" data-worker-growth><div className="card-top"><strong>Worker pool cannot grow</strong></div><p>{growth}</p></div>}
     {outdated.length > 0 && <div className="card human-request" data-host-update-request><div className="card-top"><strong>Compute machines need an update</strong></div>
       <p>{outdated.join(', ')} {outdated.length === 1 ? 'takes' : 'take'} no trial work until updated. In a terminal here, run {outdated.map(host => hostUpdateCommand(host)).join(', ')}.</p></div>}
-    {ownerAdds.map(entry => <div key={entry.machine} className="card human-request" data-host-owner-add={entry.machine}><div className="card-top"><strong>Update {entry.machine}&rsquo;s host helper</strong></div>
-      <p>{entry.machine} runs an old helper that cannot self-update. Run <span className="mono">{entry.command}</span> once (sudo asked once).</p></div>)}
+    {ownerAdds.map(row => <div key={row.work} className="card human-request" data-host-owner-add={row.work}><div className="card-top"><strong>Update {row.work}&rsquo;s host helper</strong><span title={`Asked ${row.request.at}`}>Waiting {formatDuration(row.waitedMs / 60000)}</span></div>
+      <p>{row.work} runs an old helper that cannot self-update. Run <span className="mono">{row.request.needed}</span> once (sudo asked once).</p></div>)}
     {requests.length === 0 ? !growth && !outdated.length && !ownerAdds.length && <EmptyState title="All clear.">Goals, money, accounts and credentials for people come here when an item needs one of them.</EmptyState>
       : <div className="cards">{requests.map(row => <RequestCard key={row.request.id} row={row} refusal={refusalFor(row)} busy={busy} open={() => setSelected(row.id)} signIn={signOut}
         answer={(text, post) => action(row.id, row.answer.post.command, { ...post, [row.answer.post.field]: text })} send={body => action(row.id, row.answer.post.command, body)}/>)}</div>}
