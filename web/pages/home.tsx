@@ -1,6 +1,6 @@
 import type { Dashboard } from './dashboard';
 import { PageHeader, PageSection } from '../components/page-layout';
-import { openHumanOnly } from '../../src/model/human-request';
+import { hostOwnerAddKind, itemHumanOnlyRows, openHumanOnly } from '../../src/model/human-request';
 import { humanAsk } from '../../src/model/human-ask';
 import { formatDuration } from '../../src/model/duration';
 import { classify, summarySentence } from '../groups';
@@ -10,7 +10,6 @@ import { hasMergedWork } from '../../src/model/first-run';
 import FirstRunPage from './first-run';
 import { hostsNeedingUpdate, hostUpdateCommand } from '../components/top-bar';
 import { machineName } from '../../src/model/machine-load';
-import { hostsNeedingOwnerAdd } from '../../src/model/loop-presence';
 import FirstTimeChecklist from '../components/home-checklist';
 
 /**
@@ -24,8 +23,10 @@ export default function HomePage(dashboard: Dashboard) {
   if (!hasMergedWork(dashboard.work)) return <FirstRunPage {...dashboard}/>;
   const { work, board, status, observedAt, api, setView, setSelected, setCreating } = dashboard;
   const now = Number.isNaN(observedAt) ? Date.now() : observedAt;
-  const requests = [...(status?.humanOnly ?? openHumanOnly(work.map(item => ({ work: item })), now))]
-    .sort((a, b) => b.waitedMs - a.waitedMs);
+  const rows = [...(status?.humanOnly ?? openHumanOnly(work.map(item => ({ work: item })), now))].sort((a, b) => b.waitedMs - a.waitedMs);
+  // GY-4345: a machine whose helper cannot self-update is run in a terminal, never answered here; the server raises its row from the loop's hosts.
+  const ownerAdds = rows.filter(row => row.rule === hostOwnerAddKind);
+  const requests = itemHumanOnlyRows(rows);
   const { byGroup } = classify(work, now);
   const counts = board
     ? {
@@ -46,8 +47,6 @@ export default function HomePage(dashboard: Dashboard) {
   const admin = status?.actor?.role === 'admin';
   // GY-3827: each test machine whose helper is older than this release waits on its owner's one-time prepare.
   const outdated = hostsNeedingUpdate(status);
-  // GY-4278: each build machine whose old helper cannot self-update (missing MAINWORKS_SIGNERS) needs one host add with sudo.
-  const ownerAdds = hostsNeedingOwnerAdd(status?.hosts);
   const local = Array.isArray(status?.hosts) ? status.hosts.find((host: { local?: unknown; host?: unknown }) => host?.local === true && typeof host.host === 'string')?.host : undefined;
   const coordinator = local ? machineName(local) : 'the main machine';
   const needs = requests.length + outdated.length + ownerAdds.length;
@@ -62,10 +61,10 @@ export default function HomePage(dashboard: Dashboard) {
         <strong>{machineName(host)}</strong>
         <span>Takes no test work until a one-time update; updating it moves test work off {coordinator}.</span>
         <span>In a terminal here, run <span className="mono">{hostUpdateCommand(host)}</span>.</span>
-      </li>)}{ownerAdds.map(entry => <li key={`owner-add:${entry.machine}`} data-host-owner-add={entry.machine}>
-        <strong>{entry.machine}</strong>
+      </li>)}{ownerAdds.map(row => <li key={`owner-add:${row.work}`} data-host-owner-add={row.work}>
+        <strong>{row.work}</strong>
         <span>Old helper cannot self-update.</span>
-        <span>Run <span className="mono">{entry.command}</span> once (sudo asked once).</span>
+        <span>Run <span className="mono">{row.request.needed}</span> once (sudo asked once).</span>
       </li>)}{requests.slice(0, 5).map(row => <li key={row.request.id}>
         <strong>{row.title}</strong>
         <span>{humanAsk(row.request)}</span>

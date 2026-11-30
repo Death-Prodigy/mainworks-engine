@@ -7,7 +7,8 @@ import { z } from 'zod';
 import { activeLease, demand, operatorScopeIncludes, type Principal, type Work } from '../model.js';
 import { capacityEventSchema } from '../model-boundary/capacity.js';
 import { capacityRetryAt, capacitySignature, retainedExhaustions, type CapacityState, type ExhaustionRecord } from '../model/capacity.js';
-import { describeHumanRequest, humanDecisionLabel, humanOnlyRefusal, humanProofRule, humanRequestBlocker, openHumanOnly, parkRefusal, parkRule, recommendationIssues, retainedHumanRequests, type HumanOnlySubject, type HumanRequest } from '../model/human-request.js';
+import { describeHumanRequest, humanDecisionLabel, humanOnlyRefusal, humanOnlyRows, humanProofRule, humanRequestBlocker, parkRefusal, parkRule, recommendationIssues, retainedHumanRequests, type HumanOnlySubject, type HumanRequest } from '../model/human-request.js';
+import { loopRegistry } from '../model/loop-presence.js';
 import { humanRequestSchema } from '../model-boundary/human-request.js';
 import { humanAnswerSchema } from '../model-boundary/human-answer.js';
 import { resolveHumanAnswer } from '../model/human-answer.js';
@@ -200,7 +201,7 @@ export async function listHumanRequests(services: Services, actor: Principal) {
   const work = await services.engine.store.observationWork();
   const visible = work.filter(item => operatorScopeIncludes(actor, item));
   const now = new Date();
-  return { now: now.toISOString(), requests: openHumanOnly(await humanOnlySubjects(services, visible), now.getTime()) };
+  return { now: now.toISOString(), requests: humanOnlyRows(await humanOnlySubjects(services, visible), loopRegistry(services.engine).live(now)?.hosts, now.getTime()) };
 }
 
 // A document recorded before GY-2874 named its spent roles `escalations`: they are dropped, and the loop records them spent again.
