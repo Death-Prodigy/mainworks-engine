@@ -411,9 +411,12 @@ export async function reconcileWrite(engine: Engine, plan: ReconcilePlan, stale:
 export async function coordinationLockWithin(db: PoolClient, ms: number) {
   const { blocking, deadlock_ms: deadlockMs } = (await db.query(reconcileCommitBlockingSql, [advisoryLocks.coordination])).rows[0];
   if (blocking) return false;
-  await db.query(`SET LOCAL lock_timeout = '${commitLockWaitMs(ms, Number(deadlockMs))}ms'`);
-  try { await db.query('SELECT pg_advisory_xact_lock($1)', [advisoryLocks.coordination]); }
-  catch (error) { if (['55P03', '40P01'].includes((error as { code?: string }).code ?? '')) return false; throw error; }
+  try {
+    await Promise.all([
+      db.query(`SET LOCAL lock_timeout = '${commitLockWaitMs(ms, Number(deadlockMs))}ms'`),
+      db.query('SELECT pg_advisory_xact_lock($1)', [advisoryLocks.coordination]),
+    ]);
+  } catch (error) { if (['55P03', '40P01'].includes((error as { code?: string }).code ?? '')) return false; throw error; }
   await db.query('SET LOCAL lock_timeout TO DEFAULT');
   return true;
 }

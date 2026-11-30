@@ -191,16 +191,60 @@ async function measure(round: string) {
 
 const execFileAsync = promisify(execFile);
 const isCoreChild = process.env.GRAPHYARD_LOCKED_READ_CORE_CHILD === '1';
+const hasTestNamePattern = [...process.execArgv, ...process.argv].some(arg => arg.startsWith('--test-name-pattern'));
 const thisFile = fileURLToPath(import.meta.url);
 const coreMarker = '__LOCKED_READ_CORE__:';
 type CoreResult = { id: string; ok: boolean; error?: string; logs: string[] };
+type CoreRun = { results: Map<string, CoreResult>; output: string; abnormalExit: string | null };
 
-// GY-4306: run `unit:locked-read-relative-bound` in the main process and `locked-read:core` in an
-// isolated child process on its own warm Postgres cluster. Unlike GY-4260's in-process concurrency
-// (reverted in GY-4289), the two lanes share neither a V8 event loop nor a Postgres cluster, so
-// `unit:locked-read-relative-bound`'s 250 ms lock-hold budget never contends with core seeding or
-// bulk inserts, while `--test-name-pattern=^unit:locked-read-relative-bound` skips the child.
-describe('locked-read', { concurrency: !isCoreChild }, () => {
+async function runCoreChild(): Promise<CoreRun> {
+  const { NODE_TEST_CONTEXT: _ctx, GRAPHYARD_TEST_DATABASE_URL: _db, ...childEnv } = process.env;
+  type ChildError = Error & { code?: number | string | null; signal?: NodeJS.Signals | null; stdout?: string; stderr?: string };
+  let stdout = '', stderr = '';
+  let childError: ChildError | null = null;
+  try {
+    ({ stdout, stderr } = await execFileAsync(
+      process.execPath,
+      ['--import', 'tsx', '--test', thisFile],
+      { env: { ...childEnv, GRAPHYARD_LOCKED_READ_CORE_CHILD: '1' }, maxBuffer: 10 * 1024 * 1024 },
+    ));
+  } catch (error) {
+    childError = error as ChildError;
+    stdout = childError.stdout ?? '';
+    stderr = childError.stderr ?? '';
+  }
+  const output = [stdout, stderr, childError?.message].filter(Boolean).join('\n');
+  const results = new Map<string, CoreResult>();
+  for (const line of `${stdout}\n${stderr}`.split('\n')) {
+    const idx = line.indexOf(coreMarker);
+    if (idx === -1) continue;
+    try {
+      const entry = JSON.parse(line.slice(idx + coreMarker.length)) as CoreResult;
+      results.set(entry.id, entry);
+    } catch {
+      // Ignore a truncated marker line; abnormalExit or the missing-result assertion fails with output.
+    }
+  }
+  const hasFailedMarker = [...results.values()].some(entry => !entry.ok);
+  const abnormalExit = childError && !hasFailedMarker
+    ? (childError.signal ? `signal ${childError.signal}` : `exit ${childError.code ?? 'error'}`)
+    : null;
+  return { results, output, abnormalExit };
+}
+
+// GY-4289 / GY-4306 / GY-4309: keep `describe('locked-read', { concurrency: false })` so no
+// sibling test ever runs concurrently in-process while lock holds are measured. For full-file
+// runs (no `--test-name-pattern`), `locked-read:core` runs in an isolated child process on its
+// own Postgres cluster, sharing neither a V8 event loop nor a Postgres cluster with
+// `unit:locked-read-relative-bound`.
+describe('locked-read', { concurrency: false }, () => {
+let coreRunPromise: Promise<CoreRun> | undefined;
+const startCoreChild = () => (coreRunPromise ??= runCoreChild());
+if (!isCoreChild) {
+  before(() => {
+    if (!hasTestNamePattern) startCoreChild();
+  });
+}
 if (!isCoreChild) {
 test('unit:locked-read-relative-bound — a full reconciliation pass over 1000 items (600 delivered) holds the coordination lock within a fixed multiple of the trivial-lock baseline the host measures plus the batch budget, the opening read and every locked batch beyond a single transient outlier within the batch budget', async () => {
   const bench = await createBench('locked-read-relative');
@@ -281,37 +325,11 @@ let coreResults: Map<string, CoreResult> | undefined;
 let coreOutput = '';
 if (!isCoreChild) {
   before(async () => {
-    const { NODE_TEST_CONTEXT: _ctx, GRAPHYARD_TEST_DATABASE_URL: _db, ...childEnv } = process.env;
-    type ChildError = Error & { code?: number | string | null; signal?: NodeJS.Signals | null; stdout?: string; stderr?: string };
-    let stdout = '', stderr = '';
-    let childError: ChildError | null = null;
-    try {
-      ({ stdout, stderr } = await execFileAsync(
-        process.execPath,
-        ['--import', 'tsx', '--test', thisFile],
-        { env: { ...childEnv, GRAPHYARD_LOCKED_READ_CORE_CHILD: '1' }, maxBuffer: 10 * 1024 * 1024 },
-      ));
-    } catch (error) {
-      childError = error as ChildError;
-      stdout = childError.stdout ?? '';
-      stderr = childError.stderr ?? '';
-    }
-    coreOutput = [stdout, stderr, childError?.message].filter(Boolean).join('\n');
-    coreResults = new Map();
-    for (const line of `${stdout}\n${stderr}`.split('\n')) {
-      const idx = line.indexOf(coreMarker);
-      if (idx === -1) continue;
-      try {
-        const entry = JSON.parse(line.slice(idx + coreMarker.length)) as CoreResult;
-        coreResults.set(entry.id, entry);
-      } catch {
-        // Ignore a truncated marker line; childError or the missing-result assertion fails with coreOutput.
-      }
-    }
-    const hasFailedMarker = [...coreResults.values()].some(entry => !entry.ok);
-    if (childError && !hasFailedMarker) {
-      const exit = childError.signal ? `signal ${childError.signal}` : `exit ${childError.code ?? 'error'}`;
-      assert.fail(`locked-read:core child exited abnormally (${exit}):\n${coreOutput}`);
+    const run = await startCoreChild();
+    coreResults = run.results;
+    coreOutput = run.output;
+    if (run.abnormalExit) {
+      assert.fail(`locked-read:core child exited abnormally (${run.abnormalExit}):\n${coreOutput}`);
     }
   });
 } else {
