@@ -141,8 +141,20 @@ export function recordIntervention(work: Work, kind: keyof PipelineTimeline['int
 const deliverySpeedStages = ['ready', 'build', 'review', 'test', 'acceptance', 'merge'] as const;
 const deliverySpeedWindow = 50;
 export interface SpeedEvent { kind: string; created_at: string; stage?: string | null }
-/** `events` is the item's whole ledger, or null when it could not be read. */
-export interface MergedItem { key: string; mergedAt: string; attempts: number; events: SpeedEvent[] | null }
+/** `events` is the item's whole ledger, or null when it could not be read; `reviews` its recorded review sessions. */
+export interface MergedItem { key: string; mergedAt: string; attempts: number; events: SpeedEvent[] | null; reviews?: ReviewTime[] }
+/** GY-4353: a finished review session with the time its dispatch request was made (null when none is recorded). */
+export interface ReviewTime { requestedAt: string | null; startedAt: string; endedAt: string; runtime: string }
+/**
+ * The item's finished review sessions, each with its request's time: the session handle's id is its
+ * dispatch request's. A settled item's summary carries them already as `reviewTimes` (summary-sql.ts).
+ */
+export function reviewTimes(work: Pick<Work, 'sessions' | 'autoDispatch'> & { reviewTimes?: ReviewTime[] }): ReviewTime[] {
+  if (work.reviewTimes) return work.reviewTimes;
+  const requests = [...work.autoDispatch?.history ?? [], work.autoDispatch?.review, work.autoDispatch?.product];
+  return (work.sessions ?? []).flatMap(session => session.kind === 'review' && session.endedAt
+    ? [{ requestedAt: requests.find(request => request?.id === session.id)?.requestedAt ?? null, startedAt: session.startedAt, endedAt: session.endedAt, runtime: session.runtime }] : []);
+}
 export interface Spread { median: number; p90: number; samples: number }
 
 const nearestRank = (sorted: number[], fraction: number) => sorted[Math.max(0, Math.ceil(sorted.length * fraction) - 1)];
@@ -178,11 +190,17 @@ export function deliverySpeed(merged: MergedItem[], open: Pick<Work, 'key' | 'st
   const measured = speeds.flatMap(entry => entry.speed ? [entry.speed] : []);
   // Items whose ledger could not be read, or holds no release, are left out of the spreads and named.
   const unmeasured = speeds.filter(entry => !entry.speed).map(entry => entry.item.key);
+  // GY-4353: review time split into waiting for a reviewer (request to session start) and the reviewer running (start to verdict).
+  const reviews = items.flatMap(item => (item.reviews ?? []).filter(review => Date.parse(review.startedAt) <= Date.parse(item.mergedAt))
+    .map(review => ({ key: item.key, runtime: review.runtime, waiting: review.requestedAt ? Date.parse(review.startedAt) - Date.parse(review.requestedAt) : NaN, running: Date.parse(review.endedAt) - Date.parse(review.startedAt) })));
+  const stages: Record<string, Spread | null> = Object.fromEntries(deliverySpeedStages.map(stage => [stage, spread(measured.flatMap(speed => stage in speed.stages ? [speed.stages[stage]] : []))]));
+  const review = { ...stages.review, waiting: spread(reviews.flatMap(entry => entry.waiting >= 0 ? [entry.waiting] : [])), running: spread(reviews.flatMap(entry => entry.running >= 0 ? [entry.running] : [])),
+    slowest: [...reviews].sort((a, b) => b.running - a.running).slice(0, 3).map(entry => ({ key: entry.key, runtime: entry.runtime, minutes: minutes(entry.running) })) };
   const longest = open.filter(item => Number.isFinite(Date.parse(item.stageEnteredAt))).sort((a, b) => Date.parse(a.stageEnteredAt) - Date.parse(b.stageEnteredAt))[0];
   return {
     items: items.length,
     readyToMerge: spread(measured.map(speed => speed.releaseToMerge)),
-    stages: Object.fromEntries(deliverySpeedStages.map(stage => [stage, spread(measured.flatMap(speed => stage in speed.stages ? [speed.stages[stage]] : []))])),
+    stages: { ...stages, review } as Record<string, Spread | null> & { review: typeof review },
     unmeasured,
     attempts: Object.fromEntries(items.map(item => [item.key, item.attempts])),
     longestWait: longest ? { key: longest.key, stage: longest.stage, minutes: minutes(now - Date.parse(longest.stageEnteredAt)) } : null,

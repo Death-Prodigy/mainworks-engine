@@ -43,7 +43,7 @@ import { formatHeldLines, formatNotMovingLines, isHeldWithReason, stallAlarmKey,
 import { plannerDraftAttention } from '../daemon/planner.js';
 import { starvedShare } from '../daemon/supply-history.js';
 import { stoppedRoles, type StoppedRole } from '../master/stopped-roles.js';
-import { deliverySpeed, type MergedItem, type SpeedEvent } from '../pipeline-speed.js';
+import { deliverySpeed, reviewTimes, type MergedItem, type SpeedEvent } from '../pipeline-speed.js';
 import type { FlowReport } from '../server/flow.js';
 import { unspecifiedModel, type FleetView } from '../model/registry.js';
 import { observeApplications } from '../production-watch.js';
@@ -231,7 +231,7 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
   const merged: MergedItem[] = unreachable ? [] : await Promise.all(snapshot.work.filter(item => item.stage === 'done' && (item.delivery?.mergedAt ?? item.observation?.mergedAt))
     .sort((a, b) => Date.parse(b.delivery?.mergedAt ?? b.observation!.mergedAt!) - Date.parse(a.delivery?.mergedAt ?? a.observation!.mergedAt!)).slice(0, 50)
     .map(async item => ({ key: item.key, mergedAt: (item.delivery?.mergedAt ?? item.observation!.mergedAt)!, attempts: item.pipeline?.attempts?.length ?? 0,
-      events: await itemLedger(masterApi, item.id) })));
+      events: await itemLedger(masterApi, item.id), reviews: reviewTimes(item) })));
   const stopped = stoppedRoles(fleet, now, master.run.intervalSeconds * 1000, session?.session ?? null);
   // GY-3235: a profile skipped after failing its launch probe twice, with the cause, while its backoff stands.
   const cursor = await readDispatchCursor(root, master).catch(() => null);
