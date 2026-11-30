@@ -118,7 +118,7 @@ export const controlPlaneRetryMs = 60 * 60_000;
 const deployRetryBackoffMs = [5 * 60_000, 15 * 60_000, 30 * 60_000, controlPlaneRetryMs];
 const controlPlaneStaleAfterMs = 24 * 60 * 60_000;
 export const deployWatchStaleAfterMs = 10 * 60_000;
-export const deployRestartTimeoutMs = 5 * 60_000;
+export const deployRestartTimeoutMs = 10 * 60_000;
 
 const formatBound = (ms: number) =>
   ms >= 60_000 && ms % 60_000 === 0 ? `${ms / 60_000}m`
@@ -205,6 +205,7 @@ export interface DeployWatchPorts {
   head(): Promise<string>;
   checkout(commit: string): Promise<void>;
   build(commit: string): Promise<void>;
+  image?(commit: string, options?: { noCache?: boolean; signal?: AbortSignal; onOutput?: (chunk: string) => void }): Promise<void>;
   restart(commit: string, options?: { noCache?: boolean; signal?: AbortSignal; onOutput?: (chunk: string) => void }): Promise<void>;
   health(commit: string): Promise<void>;
   serves?(commit: string): Promise<boolean>;
@@ -322,9 +323,9 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
   };
 
   let retried: string | null = null;
-  const restartInTurn = (commit: string, noCache = false) => withHostLock(imageLock, async () => {
-    await noteControl({ waiting: null });
+  const restartStep = async (commit: string) => {
     const timeoutMs = ports.restartTimeoutMs ?? deployRestartTimeoutMs;
+    const deadline = Date.now() + timeoutMs;
     const controller = new AbortController();
     let lastOutput = '';
     const onOutput = (chunk: string) => {
@@ -333,41 +334,55 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
         if (trimmed) lastOutput = trimmed.slice(0, 200);
       }
     };
-    const work = Promise.resolve().then(() => ports.restart(commit, { noCache, signal: controller.signal, onOutput }));
-    // Prevent an unhandled rejection if the timeout wins and the aborted restart rejects later.
-    work.catch(() => {});
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        work,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            controller.abort();
-            reject(Object.assign(new Error(`timed out after ${formatBound(timeoutMs)}${lastOutput ? `; last output: ${lastOutput}` : '; no output'}`), { timedOut: true }));
-          }, timeoutMs);
-          timer.unref?.();
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }, {
-    holder: `${ports.install ?? owner ?? 'another install'}'s image build`,
-    onWait: holder => {
-      log(`[mainworks-deploy] waits for ${holder} to finish`);
-      return noteControl({ waiting: { tip: commit, reason: `Waits for ${holder} to finish`, since: new Date().toISOString() } });
-    },
-  }).finally(() => noteControl({ waiting: null }));
+    const bounded = async (fn: (options: { signal: AbortSignal; onOutput: (chunk: string) => void }) => Promise<void>) => {
+      const remaining = Math.max(1, deadline - Date.now());
+      const work = Promise.resolve().then(() => fn({ signal: controller.signal, onOutput }));
+      // Prevent an unhandled rejection if the timeout wins and the aborted work rejects later.
+      work.catch(() => {});
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          work,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              controller.abort();
+              reject(Object.assign(new Error(`timed out after ${formatBound(timeoutMs)}${lastOutput ? `; last output: ${lastOutput}` : '; no output'}`), { timedOut: true }));
+            }, remaining);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const withImageLock = (fn: (options: { signal: AbortSignal; onOutput: (chunk: string) => void }) => Promise<void>) => withHostLock(imageLock, async () => {
+      await noteControl({ waiting: null });
+      return bounded(fn);
+    }, {
+      holder: `${ports.install ?? owner ?? 'another install'}'s image build`,
+      onWait: holder => {
+        log(`[mainworks-deploy] waits for ${holder} to finish`);
+        return noteControl({ waiting: { tip: commit, reason: `Waits for ${holder} to finish`, since: new Date().toISOString() } });
+      },
+    }).finally(() => noteControl({ waiting: null }));
 
-  const restartStep = async (commit: string) => {
-    try { await restartInTurn(commit); } catch (error) {
-      if ((error as { timedOut?: boolean }).timedOut || !/lease does not exist|failed to ingest/i.test(message(error))) throw error;
-      const failure = /lease does not exist/i.test(message(error)) ? 'lease' : 'ingest';
-      const blob = message(error).match(/sha256:[a-f0-9]{64}/i)?.[0];
-      retried = `The image build of ${short(commit)} was retried once without build cache after a BuildKit ${failure} error${blob ? ` on blob ${blob}` : ''}`;
-      log(`[mainworks-deploy] ${retried}; retrying: ${message(error)}`);
-      await noteControl({ retried });
-      await restartInTurn(commit, true);
+    const runWithCacheRetry = async (target: (noCache: boolean) => Promise<void>) => {
+      try { await target(false); } catch (error) {
+        if ((error as { timedOut?: boolean }).timedOut || !/lease does not exist|failed to ingest/i.test(message(error))) throw error;
+        const failure = /lease does not exist/i.test(message(error)) ? 'lease' : 'ingest';
+        const blob = message(error).match(/sha256:[a-f0-9]{64}/i)?.[0];
+        retried = `The image build of ${short(commit)} was retried once without build cache after a BuildKit ${failure} error${blob ? ` on blob ${blob}` : ''}`;
+        log(`[mainworks-deploy] ${retried}; retrying: ${message(error)}`);
+        await noteControl({ retried });
+        await target(true);
+      }
+    };
+
+    if (ports.image) {
+      await runWithCacheRetry(noCache => withImageLock(opts => ports.image!(commit, { noCache, ...opts })));
+      await bounded(opts => ports.restart(commit, opts));
+    } else {
+      await runWithCacheRetry(noCache => withImageLock(opts => ports.restart(commit, { noCache, ...opts })));
     }
   };
 

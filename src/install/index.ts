@@ -262,6 +262,7 @@ export async function prepareInstall(cwd: string, rawInputs: InstallRequest & Ob
     local: provider === 'local' ? await localSettings(directory, installId, dependencies.localSupervisor) : null,
     observeOnly: !!inputs.observeOnly,
     wait, transport, fetch: dependencies.fetch ?? fetch, vault,
+    log: line => (dependencies.log ?? (() => {}))(vault.scrub(line)),
   };
   return {
     root, inputs, installId, directory, adapter: dependencies.adapter ?? adapterFor(provider), context, principals, tokens, vault, record,
@@ -744,9 +745,11 @@ async function performInstall(session: InstallSession, plan: InstallPlan): Promi
   const observation = await adapter.observe(context);
   log(`Provisioning ${context.provider} for ${session.inputs.repository}`);
   await adapter.provision(context, observation);
+  log(`Writing environment and starting ${context.provider} for ${session.inputs.repository}`);
   await writeDeploymentEnv(session, coreEnv(session), 'replace');
   const url = await adapter.url(context);
   log(`Service URL: ${url}`);
+  log(`Waiting for health at ${url}`);
   const health = await waitForHealth(session, url);
   if (!health) throw new Error(`The service at ${url} did not become healthy. Inspect the ${context.provider} provider logs.`);
 

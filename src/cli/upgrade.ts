@@ -17,6 +17,8 @@ import { installIdFor } from '../install/types.js';
 import { loopUnitDirectory, loopUnitOf, repointDeployUnit, testSuiteHomeGuard, type LoopSupervisorHost } from '../install/loop-unit.js';
 import { localDatabaseUrl, localPaths, readLocalEnvironment } from '../install/local-runtime.js';
 import { redeployArguments } from '../install/index.js';
+import { provisionComposeImage } from '../install/adapters.js';
+import { commandFailure, type Transport } from '../install/transport.js';
 import { defaultChildRun, type ChildRun } from '../child-runner.js';
 import { deployRecordPath, deployRestartTimeoutMs, releaseHandover, watchMain, type DeployWatchPorts, type StoppedPlanePorts } from '../deploy-watch.js';
 import { checkServedApp } from '../app-feature-check.js';
@@ -456,6 +458,33 @@ export async function watchPorts(input: { cliRoot: string; repoRoot: string; rep
     busy: () => installInFlight(repoRoot, input.repository),
     hotfix: async (from, to) => /\bhotfix:/i.test(await gitIn('log', '--first-parent', '--format=%s', `${from}..${to}`)),
     build: async commit => { await withHeavyJob(`deploy build ${commit.slice(0, 12)}`, () => prepareCliRelease(directory, cliRoot, commit, input.run), { reserved: true }); },
+    ...(install.provider === 'compose' ? {
+      image: (commit: string, options?: { noCache?: boolean; signal?: AbortSignal; onOutput?: (chunk: string) => void }) =>
+        withHeavyJob(`deploy image ${commit.slice(0, 12)}`, async () => {
+          const build = buildFor(commit), image = `mainworks-local:${commit.slice(0, 12)}`;
+          const transport: Transport = {
+            description: 'this machine',
+            async exec(program, args, opts = {}) {
+              try {
+                const stdout = String(await input.run(program, args, {
+                  cwd: opts.cwd, env: opts.env, input: opts.input,
+                  timeoutMs: opts.timeout ?? deployRestartTimeoutMs,
+                  signal: options?.signal, group: true,
+                  onStdout: options?.onOutput, onStderr: options?.onOutput,
+                }));
+                return { stdout, stderr: '', code: 0 };
+              } catch (error) {
+                const err = error as { stdout?: string; stderr?: string; status?: number | null; message?: string };
+                const result = { stdout: String(err.stdout ?? ''), stderr: String(err.stderr ?? err.message ?? ''), code: typeof err.status === 'number' ? err.status : 1 };
+                if (opts.allowFailure) return result;
+                throw commandFailure(program, result);
+              }
+            },
+            async putFile(path, content, mode) { await mkdir(dirname(path), { recursive: true, mode: 0o700 }); await writeFile(path, content, { mode }); },
+          };
+          await provisionComposeImage({ image, sourceRoot: build, transport, log: line => options?.onOutput?.(`${line}\n`) }, { noCache: options?.noCache, timeoutMs: deployRestartTimeoutMs });
+        }, { reserved: true }),
+    } : {}),
     restart: (commit, options) => withHeavyJob(`deploy restart ${commit.slice(0, 12)}`, async () => {
       const backupFile = join(directory, 'backups', `before-${commit.slice(0, 12)}-${Date.now()}.json`);
       if (process.env.DATABASE_URL) await withStore(process.env.DATABASE_URL, async store => { await mkdir(resolve(backupFile, '..'), { recursive: true }); await writeBackupFile(store.pool, backupFile); });
@@ -468,7 +497,13 @@ export async function watchPorts(input: { cliRoot: string; repoRoot: string; rep
         process.execPath,
         ['--import', loader, join(build, 'src', 'cli.ts'), 'install', ...flags],
         repoRoot,
-        { ...process.env, GRAPHYARD_VERSION: stamp.version, GRAPHYARD_BUILD_REVISION: stamp.revision, [heldLocksVariable]: imageLock, MAINWORKS_BUILD_NO_CACHE: options?.noCache ? '1' : '' },
+        {
+          ...process.env,
+          GRAPHYARD_VERSION: stamp.version,
+          GRAPHYARD_BUILD_REVISION: stamp.revision,
+          ...(install.provider === 'compose' ? {} : { [heldLocksVariable]: imageLock }),
+          MAINWORKS_BUILD_NO_CACHE: options?.noCache ? '1' : '',
+        },
         { timeoutMs: deployRestartTimeoutMs, signal: options?.signal, group: true, onOutput: options?.onOutput },
       );
       await invoke([...args.slice(0, -1), '--plan']);
