@@ -6,6 +6,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { builtEntry } from '../bin/built-entry.mjs';
 import { runRemoteSession } from '../src/remote-session.js';
 import { supervise } from '../src/session-watch.js';
 import { patchEnv } from './helpers/env.js';
@@ -30,7 +31,7 @@ token=$(python3 -c 'import json, os; print(json.load(open(os.environ["CODEX_HOME
 printf '%s' "$token" | sha256sum | cut -d' ' -f1 > work.txt
 date +%s%N > progress.txt
 : > .waiting
-while [ ! -e .go ]; do sleep 0.1; done
+while [ ! -e .go ]; do sleep 0.02; done
 git add work.txt && git commit -qm "work done on the host"
 printf '{"token":"refreshed-by-the-provider"}' > "$CODEX_HOME/auth.json"
 printf 'half a line, no newline yet' >&2
@@ -60,7 +61,8 @@ appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ argv: process.argv.sli
 console.log('GY-1 epoch 1 submitted');
 `);
   // The fixture's ssh and Docker first; the runtime and node for the session, which is given this PATH.
-  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${worktree}/bin:${join(process.execPath, '..')}:${process.env.PATH}` });
+  // Live work mirroring defaults to 5 s in production; 0.1 s removes ~10 s of idle sleep across the two tests here.
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${worktree}/bin:${join(process.execPath, '..')}:${process.env.PATH}`, MAINWORKS_SESSION_SYNC_SECONDS: '0.1' });
 });
 after(() => restoreEnv?.());
 
@@ -78,13 +80,13 @@ function filesHolding(text: string, directory = join(hosts.root, 'hosts')): stri
 /** Wait until this machine's worktree holds `file` as the host's checkout has it, uncommitted: the session's state mirrored here while it runs. */
 async function mirrored(checkout: string, file: string) {
   const expected = readFileSync(join(checkout, file), 'utf8');
-  await until(() => existsSync(join(worktree, file)) && readFileSync(join(worktree, file), 'utf8') === expected, `${file} reaches this machine's worktree`, 30_000, 100);
+  await until(() => existsSync(join(worktree, file)) && readFileSync(join(worktree, file), 'utf8') === expected, `${file} reaches this machine's worktree`, 30_000, 25);
   return git(worktree, 'status', '--porcelain', '--', file);
 }
 /** The checkout of the session running on the host now: the one whose runtime has started. */
 async function runningCheckout(said: () => string = () => '') {
   const runs = join(hosts.home('sessionhost'), '.graphyard', 'runs');
-  return until(() => existsSync(runs) ? readdirSync(runs).map(name => join(runs, name, 'repo')).find(repo => existsSync(join(repo, '.waiting')) && !existsSync(join(repo, '.go'))) : undefined, `the session starts on the host: ${said()}`, 60_000, 100);
+  return until(() => existsSync(runs) ? readdirSync(runs).map(name => join(runs, name, 'repo')).find(repo => existsSync(join(repo, '.waiting')) && !existsSync(join(repo, '.go'))) : undefined, `the session starts on the host: ${said()}`, 60_000, 25);
 }
 
 test(`${proof} — a session on an added host uses its account, no login file is on the host's disk during or after it, and its work and complete come back here`, { timeout: 300_000 }, async () => {
@@ -127,7 +129,9 @@ test(`${proof} — a host that drops ends the session, and its supervisor releas
   process.chdir(worktree);
   try {
     const root = fileURLToPath(new URL('..', import.meta.url));
-    const supervised = supervise(process.execPath, ['--import', createRequire(join(root, 'package.json')).resolve('tsx'), join(root, 'src', 'cli.ts'), 'host', 'session', target, ...words], 1, renew as any,
+    const built = builtEntry(root, 'cli');
+    const entry = built ? [built] : ['--import', createRequire(join(root, 'package.json')).resolve('tsx'), join(root, 'src', 'cli.ts')];
+    const supervised = supervise(process.execPath, [...entry, 'host', 'session', target, ...words], 1, renew as any,
       { session: { surrender: async cause => { released.push(cause); } } });
     const checkout = await runningCheckout();
     assert.deepEqual(filesHolding(token), [], 'no file on the host holds the login');
@@ -139,7 +143,7 @@ test(`${proof} — a host that drops ends the session, and its supervisor releas
     assert.deepEqual(filesHolding(token), [], 'the dropped host holds no login');
     assert.match(git(worktree, 'status', '--porcelain'), /progress\.txt/, 'the session\'s uncommitted work is in this worktree, kept for the successor');
     const containers = () => Object.keys(JSON.parse(readFileSync(join(hosts.state('sessionhost'), 'state.json'), 'utf8')).containers).filter(name => name.startsWith('mainworks-session-'));
-    await until(() => !containers().length, 'the session container is removed', 10_000, 100);
+    await until(() => !containers().length, 'the session container is removed', 10_000, 25);
     assert.deepEqual(containers(), [], 'the session container is removed though its launch was killed');
   } finally { process.chdir(cwd); }
 });
