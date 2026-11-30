@@ -279,6 +279,7 @@ async function probeTargetPrerequisites(
   requireCompose: boolean,
   volume: string | null,
   port: number | null,
+  units: string[],
   remoteExec: RemoteExec,
 ): Promise<string[]> {
   const writableCheck = `p=${shellQuote(targetDirectory)}; while [ ! -e "$p" ] && [ ! -L "$p" ]; do parent=$(dirname "$p"); [ "$parent" = "$p" ] && break; p=$parent; done; [ -d "$p" ] && [ -w "$p" ] && [ -x "$p" ]`;
@@ -303,6 +304,13 @@ async function probeTargetPrerequisites(
     if (lingerResult.code !== 0 || lingerLine !== 'Linger=yes') {
       const detail = lingerResult.code !== 0 ? detailOf(lingerResult) : lingerLine ? ` (${lingerLine})` : '';
       refusals.push(`${to} has user systemd linger off${detail}; enable linger on ${to} with \`loginctl enable-linger $USER\` (or \`sudo loginctl enable-linger $USER\`) and rerun`);
+    }
+    for (const unit of units) {
+      const activeResult = await remoteExec('systemctl', ['--user', 'is-active', unit]);
+      const state = firstLine(activeResult.stdout);
+      if (state === 'active' || state === 'activating' || state === 'reloading') {
+        refusals.push(`${to} already has ${unit} ${state}; stop it on ${to} with \`systemctl --user stop ${unit}\` before moving, then rerun`);
+      }
     }
   }
   const nodeResult = await remoteExec('node', ['-v']);
@@ -451,8 +459,12 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const urlPort = (() => { try { return Number(new URL(config.url).port) || null; } catch { return null; } })();
   const serverPort = (local ? null : composeServerPort(composeFile)) ?? existingRecord?.deployment?.port ?? urlPort;
   const volume = `graphyard-${installId}_graphyard-data`, volumeArchive = join(directory, 'graphyard-data.tar');
+  let units: { master: string; deploy: string } | null = null;
+  try { const recorded = readInstallUnits(root, dependencies.unitDirectory); units = { master: recorded.master, deploy: deployUnitOf(recorded) }; } catch { /* no units recorded */ }
+  const unitDirectory = dependencies.unitDirectory ?? userUnitDirectory();
+  const unitNames = [...(units ? [units.master, units.deploy] : []), ...(local ? [localUnit(installId, dirname(directory))] : [])];
   if (!options.into && sshOk) {
-    targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, local ? null : volume, serverPort, remoteExec));
+    targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, local ? null : volume, serverPort, unitNames, remoteExec));
   }
 
   const otherDirectory = pair ? join(targetConfigHome === pair.mainworks ? pair.legacy : pair.mainworks, installId) : null;
@@ -475,10 +487,6 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const carried = [root, directory, ...(credentialDirectory === directory || credentialDirectory.startsWith(`${directory}/`) ? [] : [credentialDirectory])];
   const worktrees = worktreeRepositories(root, carried);
   const directories = [...carried, ...worktrees];
-  let units: { master: string; deploy: string } | null = null;
-  try { const recorded = readInstallUnits(root, dependencies.unitDirectory); units = { master: recorded.master, deploy: deployUnitOf(recorded) }; } catch { /* no units recorded */ }
-  const unitDirectory = dependencies.unitDirectory ?? userUnitDirectory();
-  const unitNames = [...(units ? [units.master, units.deploy] : []), ...(local ? [localUnit(installId, dirname(directory))] : [])];
   const unitFiles = unitNames.map(name => join(unitDirectory, name)).filter(existsSync);
   const files = [...directories, ...(hasMachineDir && !directories.includes(sourceMachineDir) ? [sourceMachineDir] : []), ...unitFiles];
   const credentials = [...credentialFiles(stored)].sort();

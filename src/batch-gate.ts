@@ -250,7 +250,7 @@ async function fileWithHostCauses(
 
 const sharedBuildStep = (detail: string | null | undefined): string | null => {
   if (!detail) return null;
-  const match = /^(the build step .+?) failed(?:\s*\([^)]*\))?:/i.exec(detail.trim())
+  const match = /^(the (?:build|install) step .+?) failed(?:\s*\([^)]*\))?:/i.exec(detail.trim())
     ?? /^(the node application's `[^`]+`) failed(?:\s*\([^)]*\))?:/i.exec(detail.trim());
   return match ? match[1]!.trim() : null;
 };
