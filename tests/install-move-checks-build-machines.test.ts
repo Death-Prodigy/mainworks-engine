@@ -84,6 +84,7 @@ exit 0
   for (const [name, body] of Object.entries({
     rsync: 'exit 0', git: 'echo "git version 2.43.0"', bwrap: 'exit 0', herdr: 'exit 0',
     node: '[ "$1" = "-v" ] && { echo "v24.0.0"; exit 0; }; exit 1',
+    claude: '[ "$1" = "--version" ] && { echo "claude 1.0.0"; exit 0; }; exit 1',
     loginctl: 'echo "Linger=yes"',
     docker: '[ "$1" = "volume" ] && [ "$2" = "inspect" ] && exit 1; exit 0',
     systemctl: '[ "$2" = "show-environment" ] && exit 0; [ "$2" = "is-active" ] && { echo inactive; exit 3; }; exit 0',
