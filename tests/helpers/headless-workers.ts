@@ -8,7 +8,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withDatabase } from './postgres.js';
 import { listen } from './http-server.js';
-import { api as apiCall } from './api.js';
+import { api as apiCall, apiOk } from './api.js';
+import type { CliContext } from '../../src/cli/context.js';
+import { createWorktree } from '../../src/cli/workspace-worktree.js';
 import { temporaryDirectory } from './temp-dirs.js';
 import { gitRepo } from './git-repo.js';
 import { workFixture } from './work-fixture.js';
@@ -65,6 +67,20 @@ export interface HeadlessWorkers {
 }
 
 let sharedHerdrCalls: string | undefined;
+let worktreeLock: Promise<unknown> = Promise.resolve();
+
+/** Serialize in-process calls that rely on process.cwd() across concurrent tests. */
+export function withCwd<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  const run = async () => {
+    const previous = process.cwd();
+    process.chdir(dir);
+    try { return await fn(); }
+    finally { process.chdir(previous); }
+  };
+  const next = worktreeLock.then(run, run);
+  worktreeLock = next.catch(() => {});
+  return next;
+}
 
 /** The running fixture behind `started`/`submitted`: one per matrix file, from its `before` hook. */
 export type HeadlessWorkersHandle = () => HeadlessWorkers;
@@ -153,7 +169,7 @@ if (${JSON.stringify(entry.result ?? '')}) { console.log(JSON.stringify({ type: 
 if (${JSON.stringify(entry.printed ?? '')}) { console.log(${JSON.stringify(entry.printed ?? '')}); process.exit(${entry.exit ?? 1}); }
 if (${JSON.stringify(entry.failure ?? '')}) { console.error(${JSON.stringify(entry.failure ?? '')}); process.exit(1); }
 (async () => {
-  while (${!!entry.wait} && !fs.existsSync(home + '/release')) await new Promise(resolve => setTimeout(resolve, 20));
+  while (${!!entry.wait} && !fs.existsSync(home + '/release')) await new Promise(resolve => setTimeout(resolve, 10));
   ${entry.afterWait ?? ''}
   fs.writeFileSync('change.txt', 'done by ${entry.kind}\\n');
   execFileSync('git', ['add', '-A']);
@@ -175,17 +191,46 @@ if (${JSON.stringify(entry.failure ?? '')}) { console.error(${JSON.stringify(ent
     const config = await loadMasterConfig(root);
     // GY-3715: a short startup observation. Every fixture run that ends at once (a limit exit) has
     // ended well inside it, and a live successor no longer holds each dispatch for the full ten seconds.
-    return dispatchWork(root, work, config.workers[0]!, { allWork: [work], observedAt: now(), headless: spawnHeadless, startupMs,
-      prepare: (at, key, profile, _run, claimBy, keep, cycle) => prepareWorkerLaunch(at, key, profile, (command, args, options) => command === 'git' && args[0] === 'fetch' ? '' : workerCommand(command, args, options), claimBy, keep, cycle),
+    return dispatchWork(root, work, config.workers[0]!, { allWork: [work], observedAt: now(), headless: spawnHeadless, startupMs, remoteHost: async () => null,
+      prepare: (at, key, profile, _run, claimBy, keep, cycle) => prepareWorkerLaunch(at, key, profile, async (command, args, options) => {
+        if (command === 'git' && args[0] === 'fetch') return '';
+        // Claim, unclaim and worktree talk to the real control plane with the worker's own token
+        // and run the real createWorktree() implementation in-process, avoiding two extra Node+CLI
+        // startups per dispatch while keeping the real `watch` supervisor process end-to-end.
+        if (command === process.execPath && args[0] === launcher && (args[1] === 'claim' || args[1] === 'unclaim')) {
+          const workerToken = (await readFile(options!.env!.GRAPHYARD_TOKEN_FILE!, 'utf8')).trim();
+          const target = await apiOk(url, workerToken, `work/${encodeURIComponent(args[2]!)}`) as { id: string };
+          const body = args[1] === 'claim' ? {} : { epoch: Number(args[3]) };
+          return JSON.stringify(await apiOk(url, workerToken, `work/${target.id}/${args[1]}`, { method: 'POST', body }));
+        }
+        if (command === process.execPath && args[0] === launcher && args[1] === 'worktree') {
+          const workerToken = (await readFile(options!.env!.GRAPHYARD_TOKEN_FILE!, 'utf8')).trim();
+          const workerHostId = options!.env!.GRAPHYARD_HOST_ID!;
+          const workerApi: CliContext['api'] = (path, data) => apiOk(url, workerToken, path, { method: data === undefined ? 'GET' : 'POST', body: data });
+          const target = await workerApi(`work/${encodeURIComponent(args[2]!)}`);
+          let printed = '';
+          const context: CliContext = {
+            command: 'worktree', id: args[2], args: args.slice(3), rest: args.slice(2), base: url, connection: null,
+            api: workerApi, print: value => { printed = JSON.stringify(value); },
+            individualToken: async () => workerToken, individualHostId: () => workerHostId,
+            activeCliPath: async () => launcher, repositoryRoot: () => options?.cwd ?? root,
+          };
+          return withCwd(options?.cwd ?? root, async () => {
+            await createWorktree(context, target);
+            return printed;
+          });
+        }
+        return workerCommand(command, args, options);
+      }, claimBy, keep, cycle),
       capacity: async event => { const result = await api(coordinator, 'POST', `work/${work.id}/capacity`, event); assert.equal(result.status, 200, JSON.stringify(result.body)); },
       // The loop records each run on the item as it starts (daemon/cycle.ts), as the coordinator.
       onRun: async run => { const result = await api(coordinator, 'POST', `work/${work.id}/session`, workerRunHandle(work, config.workers[0]!, hostId, run)); assert.equal(result.status, 200, JSON.stringify(result.body)); } });
   }
   async function submitted(id: string, epoch: number) {
-    for (let tries = 0; tries < 600; tries++) {
+    for (let tries = 0; tries < 2000; tries++) {
       const item = await stored(id);
       if (item.submission?.epoch === epoch && !liveRun(agentName)) return item;
-      await new Promise(resolve => setTimeout(resolve, 50));
+      await new Promise(resolve => setTimeout(resolve, 15));
     }
     assert.fail(`${id} epoch ${epoch} was never submitted by its worker: ${JSON.stringify((await stored(id)).lease)}`);
   }

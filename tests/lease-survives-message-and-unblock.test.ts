@@ -1,15 +1,18 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
-import { headlessWorkers } from './helpers/headless-workers.js';
+import { headlessWorkers, withCwd } from './helpers/headless-workers.js';
 import { liveRun } from '../src/runner/registry.js';
 import { loadMasterConfig } from '../src/master/config.js';
 import { runAutonomyCommand } from '../src/master/autonomy.js';
+import type { CliContext } from '../src/cli/context.js';
+import { createWorktree } from '../src/cli/workspace-worktree.js';
+import { apiOk } from './helpers/api.js';
 import type { Principal, Work } from '../src/model.js';
 import { emptyDaemonState, daemonStateSchema, writeDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -25,12 +28,27 @@ const exec = promisify(execFile);
 // GY-3715: the cases run at once, each on its own fixture and agent name, so the file finishes inside 30 seconds.
 describe('lease-survives-message-and-unblock', { concurrency: true }, () => {
   test('e2e:lease-survives-message-and-unblock — a headless rework holder syncs messages with its own epoch and completes after a full lease period', async () => {
-    const f = await headlessWorkers('lease-survives-message', 9, 'eng-a', false);
+    const f = await headlessWorkers('lease-survives-message', 2, 'eng-a', false);
     try {
-      await f.configure([{ name: 'first', kind: 'codex' }]);
       const work = await f.readyItem('GY-9700');
-      await f.dispatch(work);
-      await f.submitted(work.id, 1);
+      // Seed epoch 1's submitted branch through the real claim, createWorktree and submit paths
+      // without paying an extra headless `watch` + stub startup before the rework holder runs.
+      const workerToken = token(worker.id);
+      const workerApi: CliContext['api'] = (path, data) => apiOk(f.url, workerToken, path, { method: data === undefined ? 'GET' : 'POST', body: data });
+      const claimed = await workerApi(`work/${work.id}/claim`, {});
+      let printed = '';
+      await withCwd(f.root, () => createWorktree({
+        command: 'worktree', id: work.key, args: [String(claimed.epoch), 'origin/main'], rest: [work.key, String(claimed.epoch), 'origin/main'],
+        base: f.url, connection: null, api: workerApi, print: value => { printed = JSON.stringify(value); },
+        individualToken: async () => workerToken, individualHostId: () => f.hostId,
+        activeCliPath: async () => cli, repositoryRoot: () => f.root,
+      }, claimed));
+      const wtPath = JSON.parse(printed).path as string;
+      await writeFile(join(wtPath, 'change.txt'), 'done by codex\n');
+      execFileSync('git', ['add', '-A'], { cwd: wtPath });
+      execFileSync('git', ['-c', 'user.name=w', '-c', 'user.email=w@example.invalid', 'commit', '-qm', 'work'], { cwd: wtPath });
+      const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: wtPath, encoding: 'utf8' }).trim();
+      await workerApi(`work/${work.id}/submit`, { epoch: claimed.epoch, head });
       const config = await loadMasterConfig(f.root);
       const credentialFile = join(await temporaryDirectory('lease-survives-credentials'), 'operator.token');
       await writeFile(credentialFile, token(admin.id), { mode: 0o600 });
@@ -42,14 +60,15 @@ describe('lease-survives-message-and-unblock', { concurrency: true }, () => {
       await master('rework', work.key, 'Exercise a successor on the same branch');
       await f.configure([{ name: 'second', kind: 'codex', wait: true }]);
       // The successor waits, so there is no limit exit for a long startup observation to catch.
-    const launched = await f.dispatch(await f.stored(work.id), 1000);
+      const launched = await f.dispatch(await f.stored(work.id), 50);
       assert.equal(launched.epoch, 2);
       const before = await f.stored(work.id);
       assert.equal(before.workspaces[0].branch, before.workspaces[1].branch, 'rework reuses the submitted branch');
       await master('message', work.key, 'Keep this change small');
       await master('unblock', work.key, 'The dependency is available');
-      // No command from the agent during this interval: watch alone renews the lease (every third of it).
-      await new Promise(resolve => setTimeout(resolve, 10_000));
+      // No command from the agent during this interval: watch alone renews the lease (every third of it) past a full lease period.
+      const waitMs = Math.max(0, Date.parse(before.lease!.expiresAt) - Date.now()) + 200;
+      await new Promise(resolve => setTimeout(resolve, waitMs));
       const live = await f.stored(work.id);
       assert.equal(live.lease?.epoch, 2);
       assert.ok(Date.parse(live.lease!.expiresAt) > Date.now());
@@ -93,7 +112,7 @@ describe('lease-survives-message-and-unblock', { concurrency: true }, () => {
       const config = await loadMasterConfig(f.root);
       let launches = 0;
       let lastRun = '';
-      const launch = async (item: Work) => { const run = await f.dispatch(item); launches++; lastRun = run.run; return run; };
+      const launch = async (item: Work) => { const run = await f.dispatch(item, 50); launches++; lastRun = run.run; return run; };
       const effects: DaemonEffects = {
         agents: () => [], credentials: async () => ({ launch: { available: true, reason: null } }),
         snapshot: async () => ({ work: [await f.stored(work.id)], now: new Date().toISOString() }),
@@ -105,7 +124,7 @@ describe('lease-survives-message-and-unblock', { concurrency: true }, () => {
       await launch(work);
       const end = async () => {
         await writeFile(join(f.homes.get('lost')!, 'release'), '');
-        await until(async () => (await f.runLog(work, lastRun)).body.ended && !liveRun(f.agentName), 'headless run ends', 15_000, 50);
+        await until(async () => (await f.runLog(work, lastRun)).body.ended && !liveRun(f.agentName), 'headless run ends', 15_000, 15);
       };
       await end();
       // A fresh home keeps the retry mid-work until this test releases it.
