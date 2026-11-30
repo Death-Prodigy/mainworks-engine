@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { availableParallelism } from 'node:os';
 import type { TerminalStream, terminalStream } from '../../src/master/terminal-session.js';
 import { cgroupBrowserWorkers } from './run-tests.js';
@@ -94,6 +95,27 @@ export function boundedMasterUxWorkers(options: {
 }
 
 /**
+ * Delays `/api/*` HTTP responses on `http` by a fixed `delayMs` (idle timer, no CPU load)
+ * so browser tests can exercise slow API responses deterministically (GY-4420).
+ */
+export function delayApiResponses(http: Server, delayMs: number): void {
+  if (delayMs <= 0) return;
+  const listeners = http.listeners('request') as Array<(req: IncomingMessage, res: ServerResponse) => void>;
+  http.removeAllListeners('request');
+  http.on('request', (req, res) => {
+    if (!req.url?.startsWith('/api/')) {
+      for (const listener of listeners) listener(req, res);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (res.destroyed) return;
+      for (const listener of listeners) listener(req, res);
+    }, delayMs);
+    res.on('close', () => clearTimeout(timer));
+  });
+}
+
+/**
  * In-process equivalent of fixtures/herdr-terminal-stub/herdr.cjs (GY-3856): produces the exact
  * same scrollback, session headers, live frames, resize and input echo/logging without spawning
  * ~240 Node.js subprocesses across 40 test runs under trial CPU contention, and tracks active
@@ -102,7 +124,11 @@ export function boundedMasterUxWorkers(options: {
 export function createInProcessHerdrStream(
   stateFile: string,
   getLogFile: () => string,
-  options: { skipScrollbackPanes?: ReadonlySet<string>; delayFirstFrameMs?: (pane: string, attachCount: number) => number } = {},
+  options: {
+    skipScrollbackPanes?: ReadonlySet<string>;
+    delayFirstFrameMs?: (pane: string, attachCount: number) => number;
+    delayEmitMs?: number;
+  } = {},
 ): {
   open: typeof terminalStream;
   endAll: () => Promise<void>;
@@ -116,8 +142,26 @@ export function createInProcessHerdrStream(
     const pendingInput: unknown[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
     let frameTimer: ReturnType<typeof setTimeout> | undefined;
+    const emitTimers = new Set<ReturnType<typeof setTimeout>>();
+    const clearEmitTimers = () => {
+      for (const emitTimer of emitTimers) clearTimeout(emitTimer);
+      emitTimers.clear();
+    };
     const log = (entry: unknown) => { const file = getLogFile(); if (file) appendFileSync(file, `${JSON.stringify(entry)}\n`); };
-    const emit = (value: unknown) => { if (!stopped) handlers.line(JSON.stringify(value)); };
+    const emit = (value: unknown) => {
+      if (stopped) return;
+      const line = JSON.stringify(value);
+      const delayMs = options.delayEmitMs ?? 0;
+      if (delayMs > 0) {
+        const emitTimer = setTimeout(() => {
+          emitTimers.delete(emitTimer);
+          if (!stopped) handlers.line(line);
+        }, delayMs);
+        emitTimers.add(emitTimer);
+        return;
+      }
+      handlers.line(line);
+    };
     const frame = (text: string) => emit({ type: 'terminal.frame', seq: 0, encoding: 'ansi', width: cols, height: rows, full: false, bytes: Buffer.from(text).toString('base64') });
     const readState = async () => { try { return JSON.parse(await readFile(stateFile, 'utf8')); } catch { return {}; } };
     const handleCommand = (command: any) => {
@@ -125,7 +169,7 @@ export function createInProcessHerdrStream(
       log({ mode, pane: activePane, command });
       if (command.type === 'terminal.input') frame(String(command.text).replace(/\r/g, '\r\n'));
       if (command.type === 'terminal.resize' && mode !== 'observe') { cols = Number(command.cols); rows = Number(command.rows); log({ pane: activePane, size: { cols, rows } }); }
-      if (command.type === 'terminal.release') { stopped = true; clearTimeout(timer); }
+      if (command.type === 'terminal.release') { stopped = true; clearTimeout(timer); clearTimeout(frameTimer); clearEmitTimers(); }
     };
     const refresh = async () => {
       try {
@@ -174,6 +218,7 @@ export function createInProcessHerdrStream(
         stopped = true;
         clearTimeout(timer);
         clearTimeout(frameTimer);
+        clearEmitTimers();
         if (activePane) { log({ mode, pane: activePane, detached: true }); activePane = null; }
         return Promise.resolve();
       },
