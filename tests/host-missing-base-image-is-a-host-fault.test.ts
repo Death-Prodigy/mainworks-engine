@@ -24,9 +24,11 @@ const proof = 'integration:host-missing-base-image-is-a-host-fault';
 test(`${proof} — two host fixtures, one without the base image: trial passes via the other host, missing-image host is benched, status names host and image in one line, and no attempt is charged`, { timeout: 120_000 }, async t => {
   const baseImage = 'mainworks-trial:gy-4160';
   const baseDigest = `sha256:${'4160'.repeat(16)}`;
-  const hosts = await shardHosts('gy-4160-hosts', ['broken', 'healthy'], { [baseImage]: baseDigest });
+  const warmTag = 'graphyard-warm:416041604160-none';
+  const warmDigest = `sha256:${'4161'.repeat(16)}`;
+  const hosts = await shardHosts('gy-4160-hosts', ['broken', 'healthy'], { [baseImage]: baseDigest, [warmTag]: warmDigest });
   const configHome = await temporaryDirectory('gy-4160-config');
-  patchEnv({ GRAPHYARD_CONFIG_HOME: configHome }, t);
+  patchEnv({ GRAPHYARD_CONFIG_HOME: configHome, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' }, t);
   const hostsFile = join(configHome, 'machine', 'hosts.json');
   await mkdir(join(configHome, 'machine'), { recursive: true });
   await writeFile(hostsFile, JSON.stringify([
@@ -54,12 +56,12 @@ test(`${proof} — two host fixtures, one without the base image: trial passes v
   const readings = await readShardHosts(['gy-compute@broken', 'gy-compute@healthy'], run, 2, transport);
   assert.equal(readings[1]!.away, false, `broken probe failed: ${readings[1]!.reason}`);
   assert.equal(readings[2]!.away, false, `healthy probe failed: ${readings[2]!.reason}`);
-  const session = remoteShardSession({ root, sha, image: baseImage, run, deadline: Date.now() + 60_000, transport, hosts: readings.slice(1), hostsFile });
+  const session = remoteShardSession({ root, sha, image: baseImage, run, deadline: Date.now() + 60_000, transport, hosts: readings.slice(1), hostsFile, warm: async () => warmTag });
   try {
     const placed: PlacedHost<string>[] = [
       { name: readings[0]!.name, room: 1, reading: readings[0]! },
-      // Give broken more free cores so placement picks it first.
-      { name: 'gy-compute@broken', remote: 'gy-compute@broken', room: 2, reading: { ...readings[1]!, cores: 16, busy: 0 } },
+      // Give broken more free cores so placement picks it first; room 1 lets healthy prepare the other shard in parallel.
+      { name: 'gy-compute@broken', remote: 'gy-compute@broken', room: 1, reading: { ...readings[1]!, cores: 16, busy: 0 } },
       { name: 'gy-compute@healthy', remote: 'gy-compute@healthy', room: 2, reading: { ...readings[2]!, cores: 4, busy: 0 } },
     ];
     const placement = await runShardsOnHosts({
@@ -86,67 +88,74 @@ test(`${proof} — two host fixtures, one without the base image: trial passes v
   assert.match(bench.reason, new RegExp(baseImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.doesNotMatch(bench.reason, /\n/, 'bench reason is one line');
 
-  // 3. Subsequent placement reads the benched host as away so no step starts there.
-  const nextReadings = await readShardHosts(['gy-compute@broken', 'gy-compute@healthy'], run, 2);
-  const brokenNext = nextReadings.find(entry => entry.name === 'gy-compute@broken')!;
-  assert.equal(brokenNext.away, true, 'benched host is skipped by subsequent placement');
-  assert.match(brokenNext.reason ?? '', new RegExp(baseImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-
-  // 4. Status names the host and the missing image in one line.
-  const hostReadings = await readHostReadings([], { file: hostsFile, run, local: 'coordinator' });
-  const attention = benchedHostAttention(hostReadings);
-  assert.equal(attention.length, 1, 'one attention line for the benched host');
-  assert.match(attention[0]!.text, /gy-compute@broken/);
-  assert.match(attention[0]!.text, new RegExp(baseImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  assert.doesNotMatch(attention[0]!.text, /\n/, 'status attention text is one line');
-
-  // 5. Missing-image error on a local build/test step is classified as a TrialHostFaultError, never a build/merge failure.
+  // 3–7. Run the independent healthy-host receive-image flow in parallel with the benched-host status checks and the local missing-image fault.
   const missingOut = `Unable to find image '${baseImage}' locally\ndocker: Error response from daemon: pull access denied for mainworks-trial, repository does not exist or may require 'docker login'\n${trialFaultLine}missing image ${baseImage} (pull access denied)\n`;
   const fault = trialContainerFault(missingOut);
   assert.ok(fault, 'trialContainerFault recognizes missing-image / pull-denied');
   assert.match(fault, new RegExp(baseImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 
-  // 6. A host without the trial base image can be checked and sent the base image via receive-image before a step starts.
-  const checkBefore = String(await run('ssh', ['gy-compute@healthy', `receive-image ${baseImage} ${baseDigest} check`], { timeoutMs: 30_000 })).trim();
-  assert.equal(checkBefore, 'need-image', 'healthy host reports need-image before base image is sent');
-  await run('sh', ['-c', `set -o pipefail 2>/dev/null; docker save '${baseImage}' | ssh gy-compute@healthy 'receive-image ${baseImage} ${baseDigest}'`], { timeoutMs: 30_000 });
-  const checkAfter = String(await run('ssh', ['gy-compute@healthy', `receive-image ${baseImage} ${baseDigest} check`], { timeoutMs: 30_000 })).trim();
-  assert.equal(checkAfter, 'have', 'healthy host reports have after base image is sent');
-  // A registry-qualified base image name (as published) is recorded on the host like a local one.
-  const published = `ghcr.io/cryptob1/${baseImage}`;
-  const checkPublished = String(await run('ssh', ['gy-compute@healthy', `receive-image ${published} ${baseDigest} check`], { timeoutMs: 30_000 })).trim();
-  assert.equal(checkPublished, 'have', 'a registry-qualified base image is tagged and named on the host');
+  await Promise.all([
+    (async () => {
+      // 6. A host without the trial base image can be checked and sent the base image via receive-image before a step starts.
+      const checkBefore = String(await run('ssh', ['gy-compute@healthy', `receive-image ${baseImage} ${baseDigest} check`], { timeoutMs: 30_000 })).trim();
+      assert.equal(checkBefore, 'need-image', 'healthy host reports need-image before base image is sent');
+      await run('sh', ['-c', `set -o pipefail 2>/dev/null; docker save '${baseImage}' | ssh gy-compute@healthy 'receive-image ${baseImage} ${baseDigest}'`], { timeoutMs: 30_000 });
+      // A registry-qualified base image name (as published) is recorded on the host like a local one.
+      const published = `ghcr.io/cryptob1/${baseImage}`;
+      const [checkAfter, checkPublished] = await Promise.all([
+        run('ssh', ['gy-compute@healthy', `receive-image ${baseImage} ${baseDigest} check`], { timeoutMs: 30_000 }),
+        run('ssh', ['gy-compute@healthy', `receive-image ${published} ${baseDigest} check`], { timeoutMs: 30_000 }),
+      ]);
+      assert.equal(String(checkAfter).trim(), 'have', 'healthy host reports have after base image is sent');
+      assert.equal(String(checkPublished).trim(), 'have', 'a registry-qualified base image is tagged and named on the host');
+    })(),
+    (async () => {
+      // 3 & 4. Subsequent placement reads the benched host as away so no step starts there, and status names host and image in one line.
+      const [nextReadings, hostReadings] = await Promise.all([
+        readShardHosts(['gy-compute@broken', 'gy-compute@healthy'], run, 2),
+        readHostReadings([], { file: hostsFile, run, local: 'coordinator' }),
+      ]);
+      const brokenNext = nextReadings.find(entry => entry.name === 'gy-compute@broken')!;
+      assert.equal(brokenNext.away, true, 'benched host is skipped by subsequent placement');
+      assert.match(brokenNext.reason ?? '', new RegExp(baseImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+      const attention = benchedHostAttention(hostReadings);
+      assert.equal(attention.length, 1, 'one attention line for the benched host');
+      assert.match(attention[0]!.text, /gy-compute@broken/);
+      assert.match(attention[0]!.text, new RegExp(baseImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+      assert.doesNotMatch(attention[0]!.text, /\n/, 'status attention text is one line');
 
-  const trialWork = await temporaryDirectory('gy-4160-local-fault');
-  const failingRun: ChildRun = async (command, args, options) => {
-    if (command === 'npm' && (args.includes('ci') || args.includes('build'))) {
-      const error = Object.assign(new Error(missingOut), { status: 125, stdout: '', stderr: missingOut });
-      throw error;
-    }
-    return defaultChildRun(command, args, options);
-  };
-  let provisioned = 0;
-  await assert.rejects(
-    () => runTrial({
-      root,
-      base: trialWork,
-      mergeSha: sha,
-      changedFiles: ['tests/a.test.ts'],
-      files: ['tests/a.test.ts'],
-      run: failingRun,
-      secretScan: false,
-      timeoutMs: 60_000,
-      ensureTrialImage: async () => { provisioned++; },
-    }),
-    (error: unknown) => error instanceof TrialHostFaultError && error.message.includes(baseImage),
-    'local build step failing with missing-image throws TrialHostFaultError instead of failing the build/charging an attempt',
-  );
-  assert.equal(provisioned, 1, 'the missing image is provisioned once and the step rerun in the same trial before it is called a host fault');
-  // 7. The Lead machine is benched in status with one line naming it and the image.
-  const leadAttention = benchedHostAttention(await readHostReadings([], { file: hostsFile, run, local: 'coordinator' })).filter(line => line.subject === 'host coordinator');
-  assert.equal(leadAttention.length, 1, 'one attention line for the Lead machine');
-  assert.match(leadAttention[0]!.text, new RegExp(`missing image ${baseImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
-  assert.doesNotMatch(leadAttention[0]!.text, /\n/);
+      // 5 & 7. Local build step failing with missing-image throws TrialHostFaultError and benches the Lead machine.
+      const trialWork = await temporaryDirectory('gy-4160-local-fault');
+      const failingRun: ChildRun = async (command, args, options) => {
+        if (command === 'npm' && (args.includes('ci') || args.includes('build'))) {
+          const error = Object.assign(new Error(missingOut), { status: 125, stdout: '', stderr: missingOut });
+          throw error;
+        }
+        return defaultChildRun(command, args, options);
+      };
+      let provisioned = 0;
+      await assert.rejects(
+        () => runTrial({
+          root,
+          base: trialWork,
+          mergeSha: sha,
+          changedFiles: ['tests/a.test.ts'],
+          files: ['tests/a.test.ts'],
+          run: failingRun,
+          secretScan: false,
+          timeoutMs: 60_000,
+          ensureTrialImage: async () => { provisioned++; },
+        }),
+        (error: unknown) => error instanceof TrialHostFaultError && error.message.includes(baseImage),
+        'local build step failing with missing-image throws TrialHostFaultError instead of failing the build/charging an attempt',
+      );
+      assert.equal(provisioned, 1, 'the missing image is provisioned once and the step rerun in the same trial before it is called a host fault');
+      const leadAttention = benchedHostAttention(await readHostReadings([], { file: hostsFile, run, local: 'coordinator' })).filter(line => line.subject === 'host coordinator');
+      assert.equal(leadAttention.length, 1, 'one attention line for the Lead machine');
+      assert.match(leadAttention[0]!.text, new RegExp(`missing image ${baseImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+      assert.doesNotMatch(leadAttention[0]!.text, /\n/);
+    })(),
+  ]);
 });
 
 test(`${proof} — image and build-cache reclaim never removes the current trial base image or warm images named by running or queued trials`, async t => {
