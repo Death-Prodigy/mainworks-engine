@@ -566,7 +566,9 @@ export async function runMergeTrial(input: MergeTrialInput): Promise<MergeTrialR
   const rerunInput = { ...input, e2eProofs: [] as const };
   // Only the run on the base tip reads counts: attribution reads failing files, so it spends no runner's time.
   const retest = async (sha: string, failing: string[], e2eProofs: readonly string[] = [], counting?: 'count', e2eFrom?: string, candidateProofFiles?: readonly string[]) => {
-    try { const rerun = await runTrial({ ...rerunInput, rerun: true, ...(counting ? { boundOnly: input.proofs.length ? 'tests' as const : true } : {}), files: failing, selectFiles, e2eProofs, ...(e2eFrom ? { e2eFrom, candidateProofFiles } : {}), mergeSha: sha, changedFiles: failing, run, reporter, onAttempt: rerunAttempt, ...(counting ? { countProofs } : {}) }); return { run: rerun, tap, proofs: counted() }; }
+    // GY-4417: a failing browser check stops the trial before the test check, so its rerun keeps the head's changed files and selects that check's tests.
+    const changedFiles = failing.some(file => file.startsWith('browser-tests/')) ? [...new Set([...input.changedFiles, ...failing])] : failing;
+    try { const rerun = await runTrial({ ...rerunInput, rerun: true, ...(counting ? { boundOnly: input.proofs.length ? 'tests' as const : true } : {}), files: failing, selectFiles, e2eProofs, ...(e2eFrom ? { e2eFrom, candidateProofFiles } : {}), mergeSha: sha, changedFiles, run, reporter, onAttempt: rerunAttempt, ...(counting ? { countProofs } : {}) }); return { run: rerun, tap, proofs: counted() }; }
     catch (error) { return error instanceof TrialCleanupError && error.verdict ? { run: error.verdict, tap, proofs: counted() } : null; }
   };
   const ownProofFiles = discovered ?? input.proofFiles;
@@ -617,7 +619,9 @@ function rememberBaseTipCheck(tip: string, key: string, entry: BaseTipCheckEntry
   baseTipCheckCache.set(key, entry);
   while (baseTipCheckCache.size > baseTipCheckCacheLimit) baseTipCheckCache.delete(baseTipCheckCache.keys().next().value!);
 }
-const testFile = /^tests\/[\w./-]+\.test\.[cm]?[jt]s$/;
+// GY-4417: browser specs are rerun too: a Chromium crash ("Target crashed" / "Page crashed") fails every spec
+// of the suite at once, and without a rerun it sent unrelated heads back.
+const testFile = /^(?:tests\/[\w./-]+\.test|browser-tests\/[\w./-]+\.spec)\.[cm]?[jt]s$/;
 
 /** Attribute failing test files via rerun (flakes) and base-tip check (base failures), keeping item proof failures held (GY-1834, GY-2960). */
 export async function attributeFailures(first: MergeTrialRun, firstTap: string, input: MergeTrialInput, git: ChildRun,
@@ -656,7 +660,8 @@ export async function attributeFailures(first: MergeTrialRun, firstTap: string, 
     result.flaked = { files: flakedFiles, tests: flakedTests };
     if (!still.length && !held.length) result = { ...result, runnerExit: rerun.run.runnerExit ?? 0 };
   }
-  if (!still.length || held.length || ownAgain) return result;
+  // A base failure is matched by failing case; a rerun naming none (a browser suite's) has nothing to match on the base.
+  if (!still.length || held.length || ownAgain || !again.size) return result;
   let tip: string;
   try { tip = await resolveBaseTip(input, git); }
   catch { return result; }
