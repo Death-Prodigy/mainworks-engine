@@ -5,11 +5,11 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statfsSync } from 
 import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { availableParallelism, constants, homedir, hostname, tmpdir } from 'node:os';
 import { benchHost, localBenchKey } from '../hosts.js';
-import { basename, delimiter, dirname, join, relative, isAbsolute, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, matchesGlob, relative, isAbsolute, resolve } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../child-runner.js';
 import { allocateSessionCheckout, defaultWorktreeRootMinFreeGb, removeSessionCheckout, removeTree, verifyWorktreeRoot, volatileFilesystem, type FilesystemProbe } from '../install/worktree-root.js';
 import { isolatedTestEnvironment, npmCiEnvironment } from '../cli/test-isolation.js';
-import { affectedPackages, buildArgv, buildStepFailure, declaredBuildArgv, declaredBuildArgvFromText, installArgv, packageManager, pnpm, testArgv, type PackageManager } from '../package-manager.js';
+import { affectedPackages, affectedPackagesFrom, buildArgv, buildStepFailure, declaredBuildArgvFromText, installArgv, packageManager, packageManagerFrom, pnpm, testArgv, type PackageManager } from '../package-manager.js';
 import { pinnedNodePath } from '../node-pin.js';
 import { readTempOwner, tempOwnerGone, tempOwnerMarker, writeTempOwner } from '../tmp-reclaim.js';
 import { gitleaksIgnorePath, runSecretScan, secretScanArgv, secretScanCacheDirectory, type SecretScanInput, type SecretScanResult } from './secret-scan.js';
@@ -215,47 +215,18 @@ export function trialConfinement(hidden: readonly string[], reexposed: readonly 
     ...socketConfinementWords(binds)];
 }
 
-/** What an upward lookup from a fixture resolves first: a directory holding one of these shadows the fixture's own. */
 export const trialLookupEntries = ['node_modules', '.git', 'package.json'] as const;
-/**
- * The suite's own durable temporary root (shared with its durableTestTmpdir): short and on disk. It is the trial's fallback so the suite never runs under the
- * session directory: a tmpdir three levels deep in the managed root is what pushed unix sockets
- * past the kernel's 108-byte `sun_path` (listen EINVAL) and typed launch lines past
- * `launchCommandLimit`, and that failed main's own fifteen registry and confinement files on every
- * base run once two empty stray .git directories had poisoned /tmp and the coordinator's tmpdir
- * alike (GY-2954).
- */
 export const durableTemporaryRoot = (home = homedir()) => join(home, '.gy', 'tmp');
-/**
- * Where a trial's temporary directory and short checkout may go, in order: the platform's own, then
- * the coordinator's, then the suite's short durable root (GY-2954), and only when every one of
- * them is lookup-poisoned does the trial fall back to its session directory.
- */
 export const trialTemporaryRoots = (own = tmpdir(), home = homedir()): string[] => [...new Set(['/tmp', own, durableTemporaryRoot(home)])];
-/** Whether `directory` or a folder above it, the filesystem root included, holds an entry an upward lookup would resolve. */
 export function lookupPoisoned(directory: string, exists: (path: string) => boolean = existsSync): boolean {
   for (let at = directory; ; at = dirname(at)) {
     if (trialLookupEntries.some(entry => exists(join(at, entry)))) return true;
     if (dirname(at) === at) return false;
   }
 }
-/**
- * The folder the trial's own temporary directory is made in (GY-1565): the first root no stray
- * node_modules, .git or package.json sits in or above, else the trial's session directory. The
- * host's shared /tmp is not CI's empty one: vishrog's /tmp/node_modules is what
- * the worktree reclaim test's upward install lookup found first, so its dependency mirror
- * shared nothing. The directory stays short, as CI's is: a socket path or a typed launch line the
- * suite builds under it has a length bound. A root clean when chosen is checked again once the
- * trial ends (`TrialEnvironmentError`): no point-in-time check keeps a shared folder clean.
- */
 export const trialTemporaryRoot = (sessionDirectory: string, roots: readonly string[] = trialTemporaryRoots(), exists: (path: string) => boolean = existsSync,
   volatile: (path: string) => string | null = volatileFilesystem) =>
   roots.find(root => exists(root) && !volatile(root) && !lookupPoisoned(root, exists)) ?? sessionDirectory;
-/**
- * GY-3332: the temporary root trials use on this host, for doctor: a memory-backed root is passed over
- * (a trial's scratch would compete with workers for RAM, and a tmpfs smaller than the disk floor
- * would hold every start forever), and the chosen one fails when its volume is too small ever to keep the floor free.
- */
 export function trialTemporaryRootReport(root: string, { roots = trialTemporaryRoots(), exists = existsSync, volatile = volatileFilesystem,
   size = path => { try { const info = statfsSync(path); return Number(info.blocks) * Number(info.bsize); } catch { return null; } } }: {
   roots?: readonly string[]; exists?: (path: string) => boolean; volatile?: (path: string) => string | null; size?: (path: string) => number | null } = {}) {
@@ -267,37 +238,14 @@ export function trialTemporaryRootReport(root: string, { roots = trialTemporaryR
   return { path: chosen, skipped, status: fits ? 'pass' as const : 'fail' as const,
     ...(fits ? {} : { fix: `${chosen} holds ${(bytes! / 1e9).toFixed(1)} GB in all, under the ${(floor / 1e9).toFixed(1)} GB disk floor, so trials there would wait forever: move ${durableTemporaryRoot()} to a larger durable volume, or lower run.diskFloorGb in .graphyard/master.json` }) };
 }
-/**
- * Where a trial's short checkout may go (GY-2020): a short folder on disk in the coordinator's home,
- * made on demand. Never /tmp, /var/tmp or the tmpdir: the suite treats a checkout under any of them
- * as a test fixture (seven self-upgrade tests failed every trial on a host whose /tmp is a tmpfs and
- * whose loop unit's TMPDIR is /var/tmp), and no service override is needed to keep it out.
- */
 export const trialCheckoutRoots = (home = homedir()): string[] => [join(home, '.gy', 'trials')];
-/** The folders a trial's checkout never goes under (GY-2020): /tmp, /var/tmp, the process tmpdir and the suite's durable root (GY-2954) — every temporary root, since the suite treats a checkout under any of them as a test fixture. */
 export const trialExcludedRoots = (own = tmpdir(), home = homedir()): string[] => [...new Set(['/tmp', '/var/tmp', own, durableTemporaryRoot(home)])];
 const within = (path: string, root: string) => { const to = relative(root, path); return to === '' || !to.startsWith('..') && !isAbsolute(to); };
-/**
- * The folder a trial's short checkout is made in (GY-1565, GY-2020): the first of `roots` under none
- * of `excluded` that passes the managed worktree root's own guard (`verifyWorktreeRoot`: durable
- * storage, not a tmpfs, with `minFreeBytes` free), so a checkout and its `npm ci` tree never fill a
- * memory-backed volume, is made if missing, and that no stray node_modules, .git or package.json sits
- * in or above (`lookupPoisoned`), so a module the checkout's own install lacks never resolves upward
- * into a stray tree; null when none does, and the checkout stays in the managed session directory.
- * Each root's leftovers are taken back (`reclaimTrialCheckouts`) beside the choice — awaited only
- * when the space check fails, so they are re-measured once gone — so a crashed checkout that left
- * the volume short never keeps its own space from being reclaimed, and never delays the checkout (GY-2963).
- */
 export async function trialCheckoutRoot(roots: readonly string[], minFreeBytes: number, probe?: FilesystemProbe, excluded: readonly string[] = trialExcludedRoots(),
   reclaim: (root: string) => Promise<string[]> = reclaimTrialCheckouts): Promise<string | null> {
   for (const root of roots) {
     if (excluded.some(temporary => within(root, temporary))) continue;
     try {
-      // GY-2963: a crashed trial's leftover is taken back beside this choice, never before it — the
-      // taking-back starts here and is awaited only when the space check fails, so removing a prior
-      // trial's whole installed tree (the eleven minutes of GY-101's queue wait) never delays this
-      // trial's checkout, and a checkout that left the volume short still never keeps its space from
-      // being measured (GY-2020).
       const taking = reclaim(root);
       const choose = async (): Promise<string | null> => {
         await verifyWorktreeRoot(root, { minFreeBytes, ...(probe ? { probe } : {}) });
@@ -313,15 +261,7 @@ export async function trialCheckoutRoot(roots: readonly string[], minFreeBytes: 
   }
   return null;
 }
-/** This process's trial checkouts whose removal failed (GY-2020): kept marked as its own, and taken back by the next trial though it lives. */
 const abandonedTrialCheckouts = new Set<string>();
-/**
- * Takes back the short checkouts a crashed trial left in `root` (GY-2020): a `gy-c` directory here
- * whose owner marker names a process that is gone, or
- * one this process failed to remove (`clearTrialCheckout`), is removed, with its marker, before the
- * next trial makes its own. Best effort: nothing here fails a trial. The disk headroom step
- * (GY-3122) takes back a crashed trial's temporary and home directories the same way, by `prefixes`.
- */
 export async function reclaimTrialCheckouts(root: string, prefixes: readonly string[] = [trialCheckoutPrefix]): Promise<string[]> {
   const removed: string[] = [];
   const names = await readdir(root).catch(() => [] as string[]);
@@ -333,53 +273,38 @@ export async function reclaimTrialCheckouts(root: string, prefixes: readonly str
   }
   return removed;
 }
-/**
- * Removes a trial's short checkout directory (GY-2020). Its owner marker goes only once the directory
- * has: a removal that fails keeps the marker and is remembered as abandoned, and the next trial
- * (or any trial once this process is gone) takes it back. The failure is rethrown.
- */
 export async function clearTrialCheckout(directory: string, remove: (path: string) => Promise<void> = removeTree): Promise<void> {
   try { await remove(directory); } catch (error) { abandonedTrialCheckouts.add(directory); throw error; }
   await rm(tempOwnerMarker(directory), { force: true }).catch(() => {});
 }
-/**
- * The name prefix of a trial's temporary directory. It stays this short, as CI's /tmp is
- * (`mainworks-trial-` lengthened master-agent-envs' and master-loop-resilience's launch lines past
- * their bound).
- */
 export const trialTemporaryPrefix = 'gy-t';
-/**
- * The name prefix of the short directory a trial's checkout is made in, beside its temporary one
- * (GY-1565). The managed session directory's path (~/.local/share/graphyard/worktrees/<repo>/
- * mainworks-trial-<key>-<sha>-<id>/checkout, 116 bytes on vishrog) put the launch lines
- * master-agent-envs and master-loop-resilience type past `launchCommandLimit`, which CI's
- * 37-byte checkout never reaches: two of GY-1535's ten shadow-only-fails. The session directory
- * still holds the trial's lists and records, and is removed and reclaimed as before.
- */
 export const trialCheckoutPrefix = 'gy-c';
-/**
- * GY-3589, GY-3640: a commit's kept built tree — one entry per commit under the trial's worktree
- * root, named by the commit's full sha. The first caching pass on a commit checks it out, installs
- * and builds it once; every later pass on that commit — a rerun of failing tests, a base pass, the
- * release check — runs in that tree without installing or building again, and a
- * pass that arrives while the first still builds waits for it. The entry is a link to a short
- * directory beside the trial checkouts (`keptBuildPlacePrefix`; the entry itself when no short root
- * is free). `<entry>.built` marks a tree whose install and build both passed, `<entry>.lock` is held
- * by the pass building it, and each pass using it holds `<entry>.use-<id>`. The `keptBuildLimit`
- * most recently used idle trees stay; older ones are taken back.
- */
+/** GY-3589/GY-3640: commit-keyed kept built tree under the trial worktree root, reused across passes. */
 const keptBaseBuildPrefix = 'mainworks-base-build-';
 const keptBuildPlacePrefix = 'gy-b';
 export const keptBuildLimit = 4;
-/** The kept built tree's entry for commit `sha` under the trial worktree root `base`. */
 export const keptBaseBuild = (base: string, sha: string) => join(base, `${keptBaseBuildPrefix}${sha.toLowerCase()}`);
-/** Sibling marker: the kept tree's install and build both passed, so a later pass may run in it. */
 export const keptBaseBuildMarker = (directory: string) => `${directory}.built`;
-/** The commit a kept-tree entry under the trial worktree root names: its entry, built marker, lock, use or an owner marker of one. */
 export const keptBaseBuildSha = (name: string): string | null =>
   new RegExp(`^${keptBaseBuildPrefix}([0-9a-f]{40})(?:\\.built|(?:\\.lock|\\.use-[0-9a-f-]+)(?:\\.owner)?)?$`).exec(name)?.[1] ?? null;
 const ownerLive = async (directory: string) => { const owner = await readTempOwner(directory).catch(() => null); return !owner || !tempOwnerGone(owner); };
-/** The live uses of the kept tree `entry` other than `own`; a use whose pass is gone is removed. */
+const lockLive = async (entry: string) => existsSync(`${entry}.lock`) && await ownerLive(`${entry}.lock`);
+const claimKeptUse = async (entry: string) => {
+  const use = `${entry}.use-${randomUUID()}`;
+  try { await mkdir(use, { recursive: true }); await writeTempOwner(use); } catch (error) { await dropOwned(use); throw error; }
+  return { use, release: () => dropOwned(use) };
+};
+const takeKeptLock = async (entry: string): Promise<string | null> => {
+  const lock = `${entry}.lock`;
+  try { await mkdir(lock); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || await ownerLive(lock)) return null;
+    await dropOwned(lock);
+    try { await mkdir(lock); } catch { return null; }
+  }
+  await writeTempOwner(lock).catch(() => {});
+  return lock;
+};
 async function keptBuildUses(entry: string, own: string | null = null): Promise<string[]> {
   const live: string[] = [];
   for (const name of await readdir(dirname(entry)).catch(() => [] as string[])) {
@@ -390,110 +315,105 @@ async function keptBuildUses(entry: string, own: string | null = null): Promise<
   }
   return live;
 }
-/**
- * GY-3679: commit `sha`'s kept built tree, held for a preview that serves it, or null when no trial
- * left one built and idle. Held by a `.use-<id>` marker owned by this process until `release`, so no
- * pass takes the tree back or mutates it while the preview serves it.
- */
+/** GY-3679: hold commit `sha`'s kept built tree for a preview, or null if not built and idle. */
 export async function useKeptBaseBuild(base: string, sha: string): Promise<{ tree: string; release(): Promise<void> } | null> {
-  const entry = keptBaseBuild(base, sha), lock = `${entry}.lock`;
+  const entry = keptBaseBuild(base, sha);
   if (!existsSync(keptBaseBuildMarker(entry))) return null;
-  const use = `${entry}.use-${randomUUID()}`;
-  await mkdir(use); await writeTempOwner(use);
-  const release = async () => { await rm(use, { recursive: true, force: true }); await rm(tempOwnerMarker(use), { force: true }); };
-  // A pass that took the tree back, or holds it to rebuild or overlay it, leaves nothing to serve.
-  if (!existsSync(keptBaseBuildMarker(entry)) || existsSync(lock) && await ownerLive(lock)) { await release(); return null; }
-  return { tree: await realpath(entry), release };
+  const held = await claimKeptUse(entry);
+  if (!existsSync(keptBaseBuildMarker(entry)) || await lockLive(entry)) { await held.release(); return null; }
+  return { tree: await realpath(entry), release: held.release };
 }
-/**
- * The mode of a trial's own temporary directory (GY-1639): sticky, as CI's /tmp is, so a suite that
- * holds `tmpdir()` to the sticky-shared-parent rule (the runner executor’s attested cases)
- * sees the parent CI gives it, yet private to this account, so nothing else can plant a lookup entry
- * in it. mkdtemp's own 0700 is not sticky: every merged head failed runner-executor on it.
- */
+async function acquireKeptBaseBuild(options: {
+  base: string; sha: string; entry: string; needsExclusive: boolean; deadline: number; now: () => number; signal?: AbortSignal;
+  nearRoot: () => Promise<string | null>; gitAt: (cwd: string, args: string[], signal?: AbortSignal) => Promise<string>; gitRoot: (args: string[], signal?: AbortSignal) => Promise<string>;
+  onTimeout: (detail: string) => Error;
+}): Promise<{ tree: string; reused: boolean; releaseLock(): Promise<void>; releaseUse(): Promise<void> } | null> {
+  const { base, sha, entry, needsExclusive, deadline, now, signal, nearRoot, gitAt, gitRoot, onTimeout } = options;
+  const takeBack = async (target: string) => {
+    await rm(keptBaseBuildMarker(target), { force: true }).catch(() => {});
+    const tree = await readlink(target).catch(() => target);
+    try { await gitRoot(['worktree', 'remove', '--force', tree]); } catch { /* not registered or gone */ }
+    await removeTree(tree === target ? tree : dirname(tree)).catch(() => {});
+    await rm(target, { recursive: true, force: true }).catch(() => {});
+  };
+  const shas = new Set((await readdir(base).catch(() => [] as string[])).flatMap(name => { const found = keptBaseBuildSha(name); return found && found !== sha ? [found] : []; }));
+  const idle: { entry: string; usedAt: number }[] = [];
+  for (const other of shas) {
+    const target = keptBaseBuild(base, other);
+    if (await lockLive(target) || (await keptBuildUses(target)).length) continue;
+    idle.push({ entry: target, usedAt: await stat(keptBaseBuildMarker(target)).then(found => found.mtimeMs, () => 0) });
+  }
+  for (const { entry: target } of [...idle.filter(tree => tree.usedAt).sort((a, b) => b.usedAt - a.usedAt).slice(keptBuildLimit), ...idle.filter(tree => !tree.usedAt)]) {
+    await takeBack(target);
+    await dropOwned(`${target}.lock`);
+  }
+  let lock: string | null = null, heldUse: { use: string; release: () => Promise<void> } | null = null, reused = false;
+  const releaseLock = async () => { if (lock) await dropOwned(lock); lock = null; };
+  const releaseUse = async () => { if (heldUse) await heldUse.release(); heldUse = null; };
+  const ready = async () => {
+    if (!existsSync(keptBaseBuildMarker(entry)) || (lock === null && await lockLive(entry))) return false;
+    try { return (await gitAt(entry, ['rev-parse', 'HEAD'])).trim().toLowerCase() === sha && (await gitAt(entry, ['status', '--porcelain'])).trim() === ''; }
+    catch { return false; }
+  };
+  try {
+    for (;;) {
+      if (!needsExclusive && existsSync(keptBaseBuildMarker(entry)) && !await lockLive(entry)) {
+        heldUse = await claimKeptUse(entry);
+        if (await ready()) { reused = true; break; }
+        await releaseUse();
+      }
+      if ((lock = await takeKeptLock(entry))) {
+        if (!needsExclusive && await ready()) { heldUse = await claimKeptUse(entry); await releaseLock(); reused = true; break; }
+        if ((await keptBuildUses(entry)).length) { await releaseLock(); return null; }
+        heldUse = await claimKeptUse(entry);
+        if (await ready()) { if (!needsExclusive) await releaseLock(); reused = true; break; }
+        await takeBack(entry);
+        const near = await nearRoot();
+        if (near) await symlink(join(await mkdtemp(join(near, keptBuildPlacePrefix)), 'checkout'), entry);
+        await gitRoot(['worktree', 'add', '--detach', near ? await readlink(entry) : entry, sha], signal);
+        break;
+      }
+      if (now() >= deadline) throw onTimeout(`waited for another pass to build ${sha.slice(0, 12)}`);
+      signal?.throwIfAborted();
+      await new Promise(next => setTimeout(next, 500));
+    }
+    const tree = await realpath(entry);
+    if (reused) { const at = new Date(); await utimes(keptBaseBuildMarker(entry), at, at).catch(() => {}); }
+    return { tree, reused, releaseLock, releaseUse };
+  } catch (error) { await releaseLock(); await releaseUse(); throw error; }
+}
 export const trialTemporaryMode = 0o1700;
-/**
- * The variables that point the trial child's temporary files at `directory`, turbo's cache among them
- * (GY-3229): in a linked worktree turbo otherwise writes the main checkout's `.turbo/cache`, which
- * the trial and worker verification mount read-only.
- */
 export const trialTemporaryVariables = (directory: string) => ({ TMPDIR: directory, TMP: directory, TEMP: directory, TURBO_CACHE_DIR: join(directory, 'turbo') });
 
-/**
- * A trial's verdict. `runnerExit` is how the test runner process ended: its exit status, 128 plus the
- * signal number when a signal ended it, -1 when it could not be started or outgrew the capture, and
- * null (or absent, from a trial stub) when no runner ran: a failed install or build, a failed
- * selection, or an empty one.
- */
 export interface TrialRun {
   build: 'pass' | 'fail'; tests: { passed: number; failed: string[]; files: number }; durationMs: number; logTail: string; runnerExit?: number | null; groups?: TrialGroup[];
-  /** GY-3599: the test file that ran longest, from the runner's records, for the Task page; absent when no record named one. */
   slowest?: { file: string; durationMs: number };
-  /** How long each phase took (GY-1832), so the slow one is named; absent only from a trial stub. */
   phases?: TrialPhaseDurations;
-  /** The attempts before this one that reached no verdict (GY-1832): a verdict on the retry carries the first attempt's outcome. */
   retried?: TrialNoVerdict[];
-  /**
-   * GY-2960: the first failing case a repository check's output named (node:test / TAP), so the
-   * refusal reason can name it beside the failing files; absent when the check named none.
-   */
   failingCase?: string;
-  /**
-   * GY-2960: the check's named failures are only test time-outs (browser tests under load): the
-   * refusal still fails the head but says `timed out` so the operator can tell load from regression.
-   */
   timedOut?: boolean;
-  /** GY-2965: how every bound E2E case ran against the served head; present when the item names e2e: proofs. */
   e2e?: TrialE2eCase[];
-  /** GY-3837: each declared preMerge check that ran in this trial and whether it passed or failed. */
   checks?: Record<string, 'pass' | 'fail'>;
-  /** GY-3639: of the selected test files, how many an earlier trial's pass served and how many ran; present when any was selected under the cache. */
   testCache?: { cached: number; ran: number };
 }
-/** A trial's phases, in order (GY-1832): the checkout and its install, the build, the test selection, the test run. */
 export const trialPhases = ['install', 'build', 'selection', 'tests'] as const;
 export type TrialPhase = typeof trialPhases[number];
 export type TrialPhaseDurations = Record<TrialPhase, number>;
-/**
- * How a trial that reached no verdict ended (GY-1832): it outran its deadline, a runner child was
- * cancelled from outside (`trialCancelSignals`), or the host failed it (a runner exit naming no
- * test, a child the host could not start, a poisoned temporary root, a checkout that could not be
- * made or removed). Each names the phase it was in and why, and none is pending.
- */
 export type TrialNoVerdictOutcome = 'timeout' | 'cancelled' | 'host-failure';
 export interface TrialNoVerdict { outcome: TrialNoVerdictOutcome; phase: TrialPhase; reason: string; phases: TrialPhaseDurations }
-/** The signals that end a runner child as cancelled rather than failed: a stop, an interrupt or a hangup sent from outside the trial. */
 const trialCancelSignals: readonly string[] = ['SIGTERM', 'SIGINT', 'SIGHUP'];
-/** GY-3099: a trial the merge writer stopped because a head it carries was refused or replaced; it is never retried and its heads stay queued. */
 export class TrialCancelledError extends Error {
   constructor(readonly reason: string) { super(`The trial was cancelled: ${reason}`); this.name = 'TrialCancelledError'; }
 }
-/** How many times a trial that reached no verdict is tried again before its outcome is final (GY-1832). */
 const trialRetries = 1;
-/** One runner process of a trial (GY-1548): the files it ran, how it ended, and the failing files its records or log named. */
 interface TrialGroup { files: string[]; status: number | null; signal: string | null; failed: string[] }
-/**
- * How many test files one runner process of a trial runs at most (GY-1548). A full selection of
- * 486 files in one `node --test` process outgrew the child runner's 16 MiB output capture, so the
- * runner was killed with every file passing and the verdict named only the declared test runner.
- */
 export const trialTestGroupSize = 40;
-/** The groups a selection runs in when a caller fixes the group size: its own order, cut every `size` files, so every file runs once and a failing group is a short list. */
 export function groupTestFiles(files: readonly string[], size = trialTestGroupSize): string[][] {
   const bound = Math.max(1, Math.floor(size)), groups: string[][] = [];
   for (let at = 0; at < files.length; at += bound) groups.push(files.slice(at, at + bound));
   return groups;
 }
 export { trialShardLanes };
-/**
- * The lanes a trial's shards run in and each runner's test concurrency (GY-1832): `trialShardLanes`
- * lanes, never more than the shards, each at its share of the cores. A shard's own
- * `--test-concurrency` overrides the declared test runner's memory-derived breadth, so where the
- * host's memory is read the files in flight across every lane stay within `affordableFiles` (what
- * that memory affords beyond its floor and recovery margin, `bytesPerSuiteFile` a file): fewer
- * files per runner first, then fewer lanes, never below one of each. An unread host is sized by
- * its cores alone.
- */
 export function trialShardBreadth(cores: number, shards: number, affordableFiles: number | null = null): { lanes: number; breadth: number } {
   let lanes = Math.max(1, Math.min(trialShardLanes(cores), shards));
   let breadth = Math.max(1, Math.floor(cores / lanes));
@@ -504,37 +424,21 @@ export function trialShardBreadth(cores: number, shards: number, affordableFiles
   }
   return { lanes, breadth };
 }
-/**
- * The files the host's memory affords a trial's shards at once (GY-1832), or null when it cannot be
- * read: available memory less the floor and the recovery margin, `bytesPerSuiteFile` a file. Files
- * other runs declared on the host's verification slots are not deducted (GY-3184): available memory
- * already shows what running suites hold, and a worker's declaration taken again cut a trial to one lane.
- */
 export async function trialAffordableFiles(read?: () => Promise<HostMemoryReading | null>): Promise<number | null> {
   const resources = await import('../master/host-memory.js'), { bytesPerSuiteFile } = await import('../master/verification-slots.js');
   const reading = await (read ?? resources.readHostMemory)();
   if (!reading) return null;
   return Math.floor((reading.availableBytes - resources.hostMemoryFloor(reading.totalBytes) - resources.memoryRecoveryMarginBytes) / bytesPerSuiteFile);
 }
-/** Declare trial breadth through the same kernel-owned reservation as ordinary suites. */
 export async function declareTrialFiles(directory: string | undefined, key: string, files: number): Promise<() => Promise<void>> {
   if (!(files >= 1) || !directory || !existsSync(directory)) return async () => {};
   try {
     const { acquireVerificationSlot, declarationSlot } = await import('../master/verification-slots.js');
-    const held = await acquireVerificationSlot({ directory, slots: 1000, firstSlot: declarationSlot,
-      label: `merge trial ${key}`, files: Math.floor(files) });
+    const held = await acquireVerificationSlot({ directory, slots: 1000, firstSlot: declarationSlot, label: `merge trial ${key}`, files: Math.floor(files) });
     return async () => held.release();
-  } catch { /* the trial runs as it would have; only the budget sharing is lost */ }
+  } catch { /* budget sharing only */ }
   return async () => {};
 }
-/**
- * The shards a selection runs in (GY-1832): as many as the lanes, never more than the files, and
- * never fewer than keep every shard within `size` files (one runner process per shard, so none
- * outgrows the capture, GY-1548). Files go longest first, by the merge's own timing baseline
- * (`durations`, the declared timing baseline; a file it lacks counts as its median file),
- * each onto the shard with the least time so far that has room, as CI's `--shard` does, and each
- * shard keeps its files longest first. Every file runs once; the split is deterministic.
- */
 export function shardTestFiles(files: readonly string[], lanes: number, durations: Readonly<Record<string, number>> = {}, size = trialTestGroupSize): string[][] {
   const unique = [...new Set(files)], bound = Math.max(1, Math.floor(size));
   if (!unique.length) return [];
@@ -548,10 +452,8 @@ export function shardTestFiles(files: readonly string[], lanes: number, duration
   }
   return shards.map(shard => shard.files).filter(shard => shard.length);
 }
-/** Where a passing trial saves its per-file durations (GY-3542): beside the install's other local state, never in a checkout. */
 export const refreshedDurationsPath = (root: string, path: string) => join(stateDirectory(root), basename(path));
 const durationsIn = (text: string): Record<string, number> => { try { const files = (JSON.parse(text) as { files?: unknown } | null)?.files; return files && typeof files === 'object' ? files as Record<string, number> : {}; } catch { return {}; } };
-/** Per-file duration entries parsed from a runner's JSONL records. */
 function durationRecords(records: string): { file: string; durationMs: number }[] {
   const entries: { file: string; durationMs: number }[] = [];
   for (const line of records.split('\n')) {
@@ -559,7 +461,6 @@ function durationRecords(records: string): { file: string; durationMs: number }[
   }
   return entries;
 }
-/** The timings a trial plans its shards from: base baseline when selectorApproved is false (GY-3635) or the merge's baseline when approved, under refreshed timings; `{}` when neither exists. */
 const checkoutDurations = async (worktree: string | null, root: string, path?: string, options?: { baseTip?: string; mergeSha?: string; selectorApproved?: boolean; run?: ChildRun }): Promise<Record<string, number>> => {
   if (!path) return {};
   const gitRev = options?.baseTip && !options.selectorApproved ? options.baseTip : !worktree ? options?.mergeSha : undefined;
@@ -569,7 +470,6 @@ const checkoutDurations = async (worktree: string | null, root: string, path?: s
   const refreshedPromise = readFile(refreshedDurationsPath(root, path), 'utf8').then(durationsIn, () => ({}));
   return Object.assign({}, ...await Promise.all([baselinePromise, refreshedPromise]));
 };
-/** A passing trial's durations for the files it ran (`ran`), from its runner records, laid over those saved before. */
 async function refreshDurations(root: string, path: string, records: string, ran: readonly string[]): Promise<void> {
   const file = refreshedDurationsPath(root, path), files = durationsIn(await readFile(file, 'utf8').catch(() => ''));
   for (const record of durationRecords(records)) if (ran.includes(record.file)) files[record.file] = record.durationMs;
@@ -578,7 +478,6 @@ async function refreshDurations(root: string, path: string, records: string, ran
   await writeFile(temporary, `${JSON.stringify({ files }, null, 2)}\n`);
   await rename(temporary, file);
 }
-/** The file that ran longest among the runner's per-file records (GY-3599); null when they name none. */
 export function slowestFile(records: string): { file: string; durationMs: number } | null {
   let slowest: { file: string; durationMs: number } | null = null;
   for (const record of durationRecords(records)) {
@@ -586,107 +485,50 @@ export function slowestFile(records: string): { file: string; durationMs: number
   }
   return slowest;
 }
-/**
- * GY-3599: a trial's test counts so far, as each test shard's end reports them while the trial runs:
- * of every file the trial runs, those that have passed and those that have failed so far, and the
- * file that has run longest so far.
- */
 interface TrialCounts { passed: number; failed: number; files: number; slowest?: { file: string; durationMs: number } }
-/** GY-3599: what a trial sends beside its step as each test shard ends: its counts so far, and what it printed so far. */
 export interface TrialStepReport { output?: string; tests?: TrialCounts }
-/** How much of a failing runner child's output its diagnostic record keeps: enough to read the exit, little enough for one daemon action. */
 export const runnerDiagnosticTailLength = 1200;
-/**
- * A trial that outran `timeoutMs` measures the host, not the merge: it is no verdict, so runTrial
- * rejects with this (the phase it was in and the log so far) instead of answering a fail.
- */
 export class TrialTimeoutError extends Error {
   constructor(readonly phase: 'install' | 'build' | 'selection' | 'tests', readonly durationMs: number, readonly logTail: string) {
-    super(`The trial timed out during its ${phase} after ${Math.round(durationMs / 1000)}s`);
-    this.name = 'TrialTimeoutError';
+    super(`The trial timed out during its ${phase} after ${Math.round(durationMs / 1000)}s`); this.name = 'TrialTimeoutError';
   }
 }
-/**
- * A runner child that ended without naming a failing test (GY-1548): a test group whose process
- * exited non-zero or on a signal while its records and log name no failing file, or an install or
- * build child a signal ended or the host could not start. That measures the host or the runner,
- * not the merge, so it is no verdict: runTrial rejects with this, carrying the exit status or
- * signal, the phase, the files of the failing group (how many of them finished, by the runner's
- * records), the last `runnerDiagnosticTailLength` characters of that child's output, and the
- * trial merge sha. The child ran under `trialEnvironment`, so the tail holds no credential.
- */
 export class TrialRunnerError extends Error {
   constructor(readonly phase: 'install' | 'build' | 'selection' | 'tests', readonly status: number | null, readonly signal: string | null, readonly files: string[], readonly finished: number, readonly outputTail: string, readonly mergeSha: string, readonly durationMs: number) {
-    super(`The trial's ${phase} runner exited (${signal ? `signal ${signal}` : `status ${status ?? 'unknown'}`}) naming no failing test${files.length ? `; ${finished} of its ${files.length} file(s) finished` : ''}`);
-    this.name = 'TrialRunnerError';
+    super(`The trial's ${phase} runner exited (${signal ? `signal ${signal}` : `status ${status ?? 'unknown'}`}) naming no failing test${files.length ? `; ${finished} of its ${files.length} file(s) finished` : ''}`); this.name = 'TrialRunnerError';
   }
 }
-/**
- * GY-3229: a trial step failed writing a read-only file system — a host or checkout-layout fault,
- * not the head's. It reaches no verdict and is not retried; the control plane records it as the
- * item's one blocker (server/merge-record.ts) and the queue holds the head until it is unblocked.
- */
 export class TrialReadOnlyError extends Error {
   constructor(phase: string, readonly path: string) {
-    super(`${readOnlyTrialBlocker}: the trial's ${phase} could not write ${path}. This is a host or checkout-layout fault, not the head's: make it writable, then unblock the item`);
-    this.name = 'TrialReadOnlyError';
+    super(`${readOnlyTrialBlocker}: the trial's ${phase} could not write ${path}. This is a host or checkout-layout fault, not the head's: make it writable, then unblock the item`); this.name = 'TrialReadOnlyError';
   }
 }
-/**
- * GY-3249: a trial step that could not fetch from an external host, on its rerun too — the trial
- * host's network, not the head's. It reaches no verdict and is not retried: the head is neither
- * refused nor reworked, and the loop reports the fault upstream (daemon/control-plane.ts).
- */
 export const trialHostFaultPrefix = 'Trial-host fault';
 export class TrialHostFaultError extends Error {
-  /** `host` the fetch failed from; null for a launcher that gave up waiting on the host's load (GY-3332), whose `reading` names why. */
   constructor(readonly phase: string, readonly host: string | null, reading?: string) {
     super(host ? `${trialHostFaultPrefix}: the trial's ${phase} step could not fetch from ${host}, rerun included; this is the trial host's network, not the head's`
-      : `${trialHostFaultPrefix}: the trial's ${phase} step could not start its container: ${reading}; this is the trial host's load, not the head's`);
-    this.name = 'TrialHostFaultError';
+      : `${trialHostFaultPrefix}: the trial's ${phase} step could not start its container: ${reading}; this is the trial host's load, not the head's`); this.name = 'TrialHostFaultError';
   }
 }
-/**
- * GY-3339: a trial step whose nested sandbox AppArmor denied — the trial host's AppArmor, not the
- * head's. Like a fetch fault it reaches no verdict, is not retried, and the loop reports it upstream.
- */
 const trialSandboxFaultLead = `${trialHostFaultPrefix}: a nested sandbox could not start in the trial container`;
 export class TrialSandboxFaultError extends Error {
   constructor(readonly phase: string, readonly line: string) {
-    super(`${trialSandboxFaultLead} during the ${phase} step (${line}); this is the trial host's AppArmor, not the head's: ${trialAppArmorFix}`);
-    this.name = 'TrialSandboxFaultError';
+    super(`${trialSandboxFaultLead} during the ${phase} step (${line}); this is the trial host's AppArmor, not the head's: ${trialAppArmorFix}`); this.name = 'TrialSandboxFaultError';
   }
 }
-/** Whether an error, or the message it crossed a process boundary as, is a nested-sandbox trial-host fault. */
 export const trialSandboxFault = (error: unknown) => error instanceof Error && error.message.startsWith(trialSandboxFaultLead);
-/** The host a trial-host fault names, from the error or the message it crossed a process boundary as; null for any other error. */
 export const trialHostFaultHost = (error: unknown): string | null =>
   new RegExp(`^${trialHostFaultPrefix}: .* could not fetch from (\\S+), rerun included`).exec(error instanceof Error ? error.message : '')?.[1] ?? null;
-/**
- * GY-3316: Docker refused the trial's network because leaked networks spent its address pools — the
- * trial host, not the head. Like a fetch fault it reaches no verdict and is not retried: the head
- * stays queued and the loop reports the fault, naming how many preview networks the host holds.
- */
 export class TrialNetworkPoolError extends Error {
   constructor(readonly networks: number | null) {
-    super(`${trialHostFaultPrefix}: Docker could not create the trial's network (${addressPoolsSpent}); ${networks ?? 'an unknown number of'} Mainworks preview networks are on the trial host`);
-    this.name = 'TrialNetworkPoolError';
+    super(`${trialHostFaultPrefix}: Docker could not create the trial's network (${addressPoolsSpent}); ${networks ?? 'an unknown number of'} Mainworks preview networks are on the trial host`); this.name = 'TrialNetworkPoolError';
   }
 }
-/** The preview-network count a network-pool fault names, from the error or the message it crossed a process boundary as; null for any other error. */
 export const trialNetworkPoolFault = (error: unknown): string | null =>
   new RegExp(`^${trialHostFaultPrefix}: Docker could not create the trial's network .*; (.+) Mainworks preview networks`).exec(error instanceof Error ? error.message : '')?.[1] ?? null;
-/** `error` as a network-pool fault when Docker refused a network for spent address pools, else null. */
 const networkPoolFault = async (error: unknown, env: Record<string, string>) => (error instanceof Error ? error.message : String(error)).includes(addressPoolsSpent)
   ? new TrialNetworkPoolError((error as { previewNetworks?: number | null }).previewNetworks ?? await previewNetworkCount(dockerEnvironment(env, { DOCKER_HOST: 'unix:///var/run/docker.sock' }))) : null;
 const localHost = /^(?:localhost|127\.[\d.]+|0\.0\.0\.0|::1|\[::1\])$/i;
-/**
- * The external host a failed step's output shows a network fetch failure to, or null: a resolver or
- * socket error (ENOTFOUND, EAI_AGAIN, ETIMEDOUT, ECONNRESET, ECONNREFUSED), a 'Failed to fetch', or
- * next/font crashing on what Google Fonts answered (the Huck trials of 11-10; its
- * validation errors stay the head's). The host is the one
- * the error names, else the URL nearest it; a loopback host is the build's own, never the trial host's.
- */
 export function networkFaultHost(out: string): string | null {
   const flat = out.replace(ansiEscape, '');
   const marker = /\b(?:ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED)\b|Failed to fetch|An error occurred in `next\/font`\.[^]{0,120}?\bTypeError:/.exec(flat);
@@ -696,7 +538,6 @@ export function networkFaultHost(out: string): string | null {
   const host = named?.[1] ?? named?.[2] ?? (/Google Fonts|next\/font/.test(flat) ? 'fonts.googleapis.com' : nearest);
   return host && !localHost.test(host) ? host : null;
 }
-/** The path a 'Read-only file system' failure names in `out` — the quoted absolute path nearest the failure, for Node's EROFS names it after the phrase and turbo's wrapped report before it — or null when it names none. */
 export function readOnlyPath(out: string): string | null {
   const flat = out.replace(ansiEscape, '').replace(/\n[ \t]*[|`]?(?:->)?[ \t]*/g, '');
   const at = flat.search(/read-only file system/i);
@@ -706,47 +547,25 @@ export function readOnlyPath(out: string): string | null {
     .map(match => ({ path: match[1]!, distance: match.index! + match[0].length <= phraseFrom ? phraseFrom - (match.index! + match[0].length) : match.index! - phraseTo }))
     .sort((a, b) => a.distance - b.distance)[0]?.path ?? null;
 }
-/**
- * A trial directory could not be removed afterwards, so it is left behind: the session directory
- * under the managed root (the orphan reclaim removes it later), or the temporary or short checkout
- * directory, its owner marker dropped (GY-1565).
- * `directory` is the one that failed. The verdict the trial reached, if it reached one, rides
- * along so the failure is recorded beside it rather than in place of it.
- */
 export class TrialCleanupError extends Error {
   constructor(readonly directory: string, readonly verdict: TrialRun | null, readonly cause: unknown, outcome: string) {
-    super(`The trial checkout ${directory} was not removed (${cause instanceof Error ? cause.message : String(cause)}); ${outcome}`);
-    this.name = 'TrialCleanupError';
+    super(`The trial checkout ${directory} was not removed (${cause instanceof Error ? cause.message : String(cause)}); ${outcome}`); this.name = 'TrialCleanupError';
   }
 }
-/**
- * The folder the trial's temporary directory was made in was clean when chosen but holds a stray
- * node_modules, .git or package.json in or above it once the trial ends (GY-1565): an upward lookup
- * from the trial may have resolved it, so whatever the trial answered measures the host, and it is
- * no verdict. The next trial chooses its root afresh.
- */
 export class TrialEnvironmentError extends Error {
   constructor(readonly root: string) {
-    super(`The trial's temporary root ${root} gained a node_modules, .git or package.json in or above it during the trial, so the trial's answer is no verdict`);
-    this.name = 'TrialEnvironmentError';
+    super(`The trial's temporary root ${root} gained a node_modules, .git or package.json in or above it during the trial, so the trial's answer is no verdict`); this.name = 'TrialEnvironmentError';
   }
 }
-/** A repository without a declared or conventional test check never silently passes. */
 export const noTestCheckConfigured = 'no test check configured';
 export type TrialCheckDeclaration = Pick<GateCheck, 'check' | 'command' | 'paths' | 'selection' | 'services'>;
 export type RepositoryTrialCheck = { check: string; argv: string[]; paths?: string[]; selection?: GateCheck['selection']; services?: GateCheck['services'] };
 const touchesPaths = (files: readonly string[], paths: readonly string[]) =>
   files.some(file => paths.some(path => file === path || (path.endsWith('/') && file.startsWith(path))));
-/** `npm run test` → `['npm','run','test']`; empty or whitespace-only commands yield null. */
 const checkCommandArgv = (command: string): string[] | null => {
   const parts = command.trim().split(/\s+/).filter(Boolean);
   return parts.length ? parts : null;
 };
-/**
- * The pre-merge checks a head's graphyard.json declares, or why the head's declaration is unusable:
- * malformed JSON, a check the delivery schema refuses, an empty selection command or a pattern that
- * is no regular expression. The trial refuses such a head naming the policy, never retries it.
- */
 export function declaredPreMerge(text: string): { preMerge: TrialCheckDeclaration[] | null } | { refusal: string } {
   let config: { delivery?: { mergeGate?: { preMerge?: unknown } } };
   try { config = JSON.parse(text); } catch (error) { return { refusal: `graphyard.json is not valid JSON: ${error instanceof Error ? error.message : String(error)}` }; }
@@ -761,13 +580,7 @@ export function declaredPreMerge(text: string): { preMerge: TrialCheckDeclaratio
   }
   return { preMerge: parsed.data };
 }
-/** Declared checks, with the package manager's conventional scripts as the fallback. Build runs in its own phase. */
-export function repositoryTrialChecks(input: {
-  preMerge?: readonly TrialCheckDeclaration[] | null;
-  scripts?: Record<string, unknown> | null;
-  /** GY-3200: the package manager's test check and script runner; npm's unless named. */
-  manager?: { test: string[]; run: string[] };
-}): RepositoryTrialCheck[] {
+export function repositoryTrialChecks(input: { preMerge?: readonly TrialCheckDeclaration[] | null; scripts?: Record<string, unknown> | null; manager?: { test: string[]; run: string[] } }): RepositoryTrialCheck[] {
   const fromPolicy = (input.preMerge ?? [])
     .filter(entry => entry.command && !/^(?:build|compile)$/i.test(entry.check))
     .flatMap(entry => {
@@ -782,19 +595,12 @@ export function repositoryTrialChecks(input: {
   if (typeof scripts['test:browser'] === 'string') fallback.push({ check: 'test:browser', argv: [...run, 'test:browser'] });
   return fallback;
 }
-export function trialTestGateStatus(root: string):
-  | { configured: true; via: 'checks'; checks: string[] }
-  | { configured: false; detail: typeof noTestCheckConfigured } {
+export function trialTestGateStatus(root: string): { configured: true; via: 'checks'; checks: string[] } | { configured: false; detail: typeof noTestCheckConfigured } {
   let preMerge: TrialCheckDeclaration[] | null = null, scripts: Record<string, unknown> | null = null;
-  try {
-    const delivery = (JSON.parse(readFileSync(join(root, 'graphyard.json'), 'utf8')) as { delivery?: { mergeGate?: { preMerge?: TrialCheckDeclaration[] } } }).delivery;
-    preMerge = delivery?.mergeGate?.preMerge ?? null;
-  } catch { /* absent or unreadable: fall through to package.json */ }
-  try { scripts = (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts?: Record<string, unknown> }).scripts ?? null; }
-  catch { /* absent */ }
+  try { preMerge = (JSON.parse(readFileSync(join(root, 'graphyard.json'), 'utf8')) as { delivery?: { mergeGate?: { preMerge?: TrialCheckDeclaration[] } } }).delivery?.mergeGate?.preMerge ?? null; } catch { /* absent */ }
+  try { scripts = (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts?: Record<string, unknown> }).scripts ?? null; } catch { /* absent */ }
   const checks = repositoryTrialChecks({ preMerge, scripts });
-  if (checks.length) return { configured: true, via: 'checks', checks: checks.map(entry => entry.check) };
-  return { configured: false, detail: noTestCheckConfigured };
+  return checks.length ? { configured: true, via: 'checks', checks: checks.map(entry => entry.check) } : { configured: false, detail: noTestCheckConfigured };
 }
 export interface TrialRunMetrics {
   shardsPerHost: Record<string, number>;
@@ -802,106 +608,55 @@ export interface TrialRunMetrics {
   fileDurations: { file: string; durationMs: number }[];
 }
 export interface RunTrialInput {
-  /** GY-4160: provisions the trial image on this host when a step finds it missing (install/trial-image.ts `ensureTrialImage`); absent, the step only reruns. */
   ensureTrialImage?: () => Promise<void>;
-  /** The coordinator checkout whose object store holds the merge commit. */
   root: string;
-  /** The managed worktree root the trial checkout is made under. */
   base: string;
   mergeSha: string;
-  /** The tip the merge was made on, where the base run of GY-1834 runs and after which the secret scan reads commits: a fast-forwarded head's first parent is its own earlier commit, never the tip. Absent, the merge commit's first parent. */
   baseTip?: string;
   changedFiles: readonly string[];
   timeoutMs: number;
-  /** GY-3635: whether the candidate's changes to the test selector and timing baseline were approved in review; false/absent uses the base commit's copy. */
   selectorApproved?: boolean;
-  /** GY-3418: keep the dependency image and test-result caches in the repository's git directory (the detached merge trial and batch gate do); absent, a trial caches nothing. */
   caches?: boolean;
   key?: string;
-  /** GY-3750: a rerun of failing files or of proofs on the base tip, which neither narrows its selection nor counts as a trial's. */
   rerun?: boolean;
-  /**
-   * GY-3921: the reproduce-on-base rerun starts only the `check:` proofs' checks and those that run its
-   * bound test files; `'tests'` says the item has unit proofs, whose files a check with no selection may run.
-   */
   boundOnly?: boolean | 'tests';
   run?: ChildRun;
-  /** GY-3787: the files a rerun runs, in place of a selection of its own. */
   files?: readonly string[];
-  /** GY-3787: each check's selection, made by the first attempt that reached one and reused by every retry. */
   selections?: Map<string, { selected: string[]; cached: Set<string> }>;
-  /** Add criterion files to a declared selector's output before sharding. */
   selectFiles?: (files: string[], timeoutMs: number) => Promise<string[]>;
   environment?: NodeJS.ProcessEnv;
   now?: () => number;
-  /** GY-3343: the detached trial run's directory, where a serve command's whole output is kept. */
   runDirectory?: string;
-  /** Removes the trial checkout afterwards; the managed-root removal unless a test injects one. */
   remove?: typeof removeSessionCheckout;
-  /** The most files one runner process runs; `trialTestGroupSize` unless a test narrows it. A caller's own size cuts the selection in its order instead of sharding it by the timing baseline. */
   groupSize?: number;
-  /** The host's CPUs the shards are sized to (GY-1832); `availableParallelism()` unless a test names a count. */
   cores?: number;
-  /** Host counters around each step; tests can supply /proc/stat readings. */
   cpu?: () => TrialCpuReading | null;
-  /** The host's memory the shards' files in flight are bounded by (GY-1832); `readHostMemory` unless a test names a reading. */
   memory?: () => Promise<HostMemoryReading | null>;
-  /** How many times a trial that reached no verdict is tried again; `trialRetries` unless a test names another. */
   retries?: number;
-  /** Called as each attempt starts, before it runs anything (GY-1832): a caller keeping attempt-scoped evidence starts it afresh. */
   onAttempt?: (attempt: number) => void;
-  /** GY-2963: called at each step's start — checkout, install, build, selection, the tests, each repository check by name — so the merge writer records where the trial is. GY-3599: called again under the same step as each test shard ends, with the trial's counts so far and what it printed so far. */
   onStep?: (step: string, report?: TrialStepReport) => void;
   onTiming?: (step: string, durationMs: number) => void;
-  /** GY-4198: one loop line when a remote shard is dropped for silence. */
   onLog?: (line: string) => void;
-  /** GY-3099: aborting it kills the trial's install, build and test children and starts no more, rejecting with its reason (`TrialCancelledError`), never retried. */
   signal?: AbortSignal;
-  /** Where the trial's temporary directory may go; `trialTemporaryRoots()` unless a test names others. */
   temporaryRoots?: readonly string[];
-  /** Where the trial's short checkout may go; `trialCheckoutRoots()`, kept out of `trialExcludedRoots()`, unless a test names others, taken as named. */
   checkoutRoots?: readonly string[];
-  /** The free space a short checkout's root must have, and how it is measured: the managed worktree root's default and probe unless given. */
   minFreeBytes?: number;
   probe?: FilesystemProbe;
-  /**
-   * GY-2009: the pinned gitleaks secret scan. Production runs `runSecretScan`; the test runner
-   * skips it unless a test injects a scan (or `false` to force a skip outside the suite).
-   */
   secretScan?: ((input: SecretScanInput) => Promise<SecretScanResult>) | false;
-  /** GY-2965: the item's `e2e:` proofs; each binds e2e/cases/NAME.json, which the trial runs against the served head. */
   e2eProofs?: readonly string[];
-  /** GY-3837: the item's `check:` proofs; each names a declared preMerge check that must run and pass in this trial. */
   checkProofs?: readonly string[];
-  /**
-   * GY-3267: the candidate whose bound cases run here (the base-tip run's): the files it adds — its new
-   * cases and their specs — are laid over this checkout before the cases run, so a case new on the
-   * candidate is run against the base tip and keeps its before screenshot.
-   */
   e2eFrom?: string;
-  /** GY-3982: the proof files the base-tip run takes from `e2eFrom` where the candidate edited them, so a case it adds to an existing file runs there. */
   candidateProofFiles?: readonly string[];
-  /** GY-3296: case id → URL of the named app environment the batch gate provisioned for it; such a case runs against that URL. */
   e2eOrigins?: Record<string, string>;
-  /** GY-3170: called once the repository's checks have answered, whatever they said, with the checkout still in place, so a caller can count proofs with the repository's own runner. */
   countProofs?: (checkout: { root: string; rev?: string; scratch: string; runner: (command: string, args: string[]) => Promise<unknown>; readReport?: (report: string) => Promise<string | null>; git: ChildRun }) => Promise<void>;
-  /** GY-2997: paths every child that runs the merge's code — install, build, tests, the E2E serve — must not read (`trialHiddenPaths`); they run under `trialConfinement`. */
   hidden?: readonly string[];
-  /** GY-3209: starts a check's declared Compose services; `startCheckServices` unless a test injects a fake. */
   services?: typeof startCheckServices;
-  /** GY-3577: the merge trial's proof count: every test shard, on this machine or a host, runs with `args` before its file list, and its output goes to `output`. */
   reporter?: { args: readonly string[]; output: (out: string) => void };
-  /** GY-3283: run only the declared check of this name, whatever paths it is limited to (a worker's `mainworks check NAME`). */
   only?: string;
-  /** GY-3412: the hosts a selection's shards fan out to — those `mainworks host add` recorded unless a test names others — and how they are read. */
-  remote?: { hosts: readonly string[]; read?: (hosts: readonly string[], transport: ShardSshSession) => Promise<HostReading[]>; transport?: ShardSshSession; heatRereadMs?: number; /** GY-3953: the heat reread's wait, a fake clock in tests. */ heatSleep?: (ms: number) => Promise<void>; /** GY-4198: silence bound before a quiet idle remote shard is dropped. */ silenceMs?: number; /** GY-4198: host CPU poll interval for quiet remote shards. */ silencePollMs?: number; /** GY-4198: hosts file whose directory holds shard cooldown markers. */ hostsFile?: string };
-  /** GY-4176: the ready build machine this trial is placed whole on (checkout, install, build, scan, selection and shards), holding that machine's heavy-job slot; absent, runs on this machine. */
+  remote?: { hosts: readonly string[]; read?: (hosts: readonly string[], transport: ShardSshSession) => Promise<HostReading[]>; transport?: ShardSshSession; heatRereadMs?: number; heatSleep?: (ms: number) => Promise<void>; silenceMs?: number; silencePollMs?: number; hostsFile?: string };
   trialHost?: string;
-  /** GY-3704: a check with services ran on `host`, or fell back from it to this machine for `fallback` (at most 500 characters). */
   onHostCheck?: (entry: { check: string; host: string; fallback?: string }) => void;
-  /** GY-3526: a worker verification's label: it holds a host heavy-job slot under it only while a test shard or check runs on this machine, never while its shards run on other hosts. */
   localSlot?: string;
-  /** GY-3634: optional benchmark metrics callback receiving shards per host, host temperatures at start, and per-file durations. */
   onMetrics?: (metrics: TrialRunMetrics) => void;
 }
 const tailLength = 4000;
@@ -1178,86 +933,21 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
   // GY-3640: a caching trial runs in its commit's kept built tree (keptBaseBuild), reused by later passes.
   const keptSha = input.caches ? input.mergeSha.toLowerCase() : null;
   const keptEntry = keptSha ? keptBaseBuild(input.base, keptSha) : null;
-  let kept: string | null = null, keptLock: string | null = null, keptUse: string | null = null, reused = false;
+  let kept: string | null = null, reused = false, releaseKeptLock = async () => {}, releaseKeptUse = async () => {};
   let e2eOverlay: string[] = [], proofOverlay: string[] = [], needsExclusive = false;
-  const editedProofFiles = async (cwd: string) => input.e2eFrom && input.candidateProofFiles?.length
-    ? (await gitAt(cwd, ['diff', '--name-only', '-z', '--diff-filter=M', input.mergeSha, input.e2eFrom, '--', ...input.candidateProofFiles])).split('\0').filter(Boolean)
+  const diffFromE2e = async (cwd: string, paths: readonly string[], filter?: string) => input.e2eFrom && paths.length
+    ? (await gitAt(cwd, ['diff', '--name-only', '-z', ...(filter ? [`--diff-filter=${filter}`] : []), input.mergeSha, input.e2eFrom, '--', ...paths])).split('\0').filter(Boolean)
     : [];
-  const claimKeptUse = async () => { keptUse = `${keptEntry}.use-${randomUUID()}`; await mkdir(keptUse, { recursive: true }); await writeTempOwner(keptUse); };
-  const releaseKeptUse = async () => { if (keptUse) await dropOwned(keptUse); keptUse = null; };
-  const takeKeptLock = async (): Promise<boolean> => {
-    const lock = `${keptEntry}.lock`;
-    try { await mkdir(lock); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || await ownerLive(lock)) return false;
-      await dropOwned(lock);
-      try { await mkdir(lock); } catch { return false; }
-    }
-    keptLock = lock;
-    await writeTempOwner(lock).catch(() => {});
-    return true;
-  };
-  const releaseKeptLock = async () => { if (keptLock) await dropOwned(keptLock); keptLock = null; };
-  const takeBackKeptTree = async (entry: string): Promise<void> => {
-    await rm(keptBaseBuildMarker(entry), { force: true }).catch(() => {});
-    const tree = await readlink(entry).catch(() => entry);
-    try { await gitRoot(['worktree', 'remove', '--force', tree]); } catch { /* never registered, or already gone */ }
-    await removeTree(tree === entry ? tree : dirname(tree)).catch(() => {});
-    await rm(entry, { recursive: true, force: true }).catch(() => {});
-  };
-  const keptTreeReady = async (): Promise<boolean> => {
-    if (!existsSync(keptBaseBuildMarker(keptEntry!))) return false;
-    const lock = `${keptEntry!}.lock`;
-    if (keptLock !== lock && existsSync(lock) && await ownerLive(lock)) return false;
-    try {
-      if ((await gitAt(keptEntry!, ['rev-parse', 'HEAD'])).trim().toLowerCase() !== keptSha) return false;
-      return (await gitAt(keptEntry!, ['status', '--porcelain'])).trim() === '';
-    } catch { return false; }
-  };
-  const reclaimKeptTrees = async (): Promise<void> => {
-    const shas = new Set((await readdir(input.base).catch(() => [] as string[])).flatMap(name => { const sha = keptBaseBuildSha(name); return sha && sha !== keptSha ? [sha] : []; }));
-    const idle: { entry: string; usedAt: number }[] = [];
-    for (const sha of shas) {
-      const entry = keptBaseBuild(input.base, sha), lock = `${entry}.lock`;
-      if (existsSync(lock) && await ownerLive(lock) || (await keptBuildUses(entry)).length) continue;
-      idle.push({ entry, usedAt: await stat(keptBaseBuildMarker(entry)).then(found => found.mtimeMs, () => 0) });
-    }
-    for (const { entry } of [...idle.filter(tree => tree.usedAt).sort((a, b) => b.usedAt - a.usedAt).slice(keptBuildLimit), ...idle.filter(tree => !tree.usedAt)]) {
-      await takeBackKeptTree(entry);
-      await dropOwned(`${entry}.lock`);
-    }
-  };
+  const editedProofFiles = (cwd: string) => diffFromE2e(cwd, input.candidateProofFiles ?? [], 'M');
+  const nearCheckoutRoot = () => trialCheckoutRoot(input.checkoutRoots ?? trialCheckoutRoots(), input.minFreeBytes ?? defaultWorktreeRootMinFreeGb * 1e9, input.probe, input.checkoutRoots ? [] : undefined);
   const enterKeptTree = async (): Promise<boolean> => {
-    e2eOverlay = input.e2eProofs?.length && input.e2eFrom
-      ? (await gitRoot(['diff', '--name-only', '-z', input.mergeSha, input.e2eFrom, '--', 'e2e/', 'tests/'])).split('\0').filter(Boolean)
-      : [];
+    e2eOverlay = input.e2eProofs?.length ? await diffFromE2e(input.root, ['e2e/', 'tests/']) : [];
     proofOverlay = await editedProofFiles(input.root);
     needsExclusive = e2eOverlay.length > 0 || proofOverlay.length > 0;
-    await reclaimKeptTrees();
-    const lock = `${keptEntry!}.lock`;
-    for (;;) {
-      if (!needsExclusive && existsSync(keptBaseBuildMarker(keptEntry!)) && !(existsSync(lock) && await ownerLive(lock))) {
-        await claimKeptUse();
-        if (await keptTreeReady()) { reused = true; break; }
-        await releaseKeptUse();
-      }
-      if (await takeKeptLock()) {
-        if (!needsExclusive && await keptTreeReady()) { await claimKeptUse(); await releaseKeptLock(); reused = true; break; }
-        if ((await keptBuildUses(keptEntry!)).length) { await releaseKeptLock(); needsExclusive = false; e2eOverlay = []; proofOverlay = []; return false; }
-        await claimKeptUse();
-        if (await keptTreeReady()) { if (!needsExclusive) await releaseKeptLock(); reused = true; break; }
-        await takeBackKeptTree(keptEntry!);
-        const near = await trialCheckoutRoot(input.checkoutRoots ?? trialCheckoutRoots(), input.minFreeBytes ?? defaultWorktreeRootMinFreeGb * 1e9, input.probe, input.checkoutRoots ? [] : undefined);
-        if (near) await symlink(join(await mkdtemp(join(near, keptBuildPlacePrefix)), 'checkout'), keptEntry!);
-        await gitRoot(['worktree', 'add', '--detach', near ? await readlink(keptEntry!) : keptEntry!, input.mergeSha], input.signal);
-        break;
-      }
-      if (now() >= deadline) throw timeoutError('install', `waited for another pass to build ${keptSha!.slice(0, 12)}`);
-      input.signal?.throwIfAborted();
-      await new Promise(next => setTimeout(next, 500));
-    }
-    worktree = kept = await realpath(keptEntry!);
-    if (reused) { const at = new Date(); await utimes(keptBaseBuildMarker(keptEntry!), at, at).catch(() => {}); }
+    const held = await acquireKeptBaseBuild({ base: input.base, sha: keptSha!, entry: keptEntry!, needsExclusive, deadline, now, signal: input.signal, nearRoot: nearCheckoutRoot, gitAt, gitRoot, onTimeout: detail => timeoutError('install', detail) });
+    if (!held) { needsExclusive = false; e2eOverlay = []; proofOverlay = []; return false; }
+    ({ tree: worktree, reused, releaseLock: releaseKeptLock, releaseUse: releaseKeptUse } = held);
+    kept = worktree;
     return true;
   };
   const clear = async (directory: string) => {
@@ -1302,7 +992,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     env = { ...hostEnv, ...trialTemporaryVariables(temporary!), ...trialHomeVariables(home, input.environment, true) };
     assertIsolatableHostControlEndpoints({ ...process.env, ...input.environment });
     if (!keptEntry || !await enterKeptTree()) {
-      const near = await trialCheckoutRoot(input.checkoutRoots ?? trialCheckoutRoots(), input.minFreeBytes ?? defaultWorktreeRootMinFreeGb * 1e9, input.probe, input.checkoutRoots ? [] : undefined);
+      const near = await nearCheckoutRoot();
       if (near) { place = await mkdtemp(join(near, trialCheckoutPrefix)); await writeTempOwner(place); worktree = join(place, 'checkout'); }
       await gitRoot(['worktree', 'add', '--detach', worktree, input.mergeSha], input.signal);
     }
@@ -1539,23 +1229,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
   let nodePackage = false;
   let manager: PackageManager = { name: 'npm' };
   let affected: string[] | null = null;
-  const parseScripts = (manifest: string | undefined) => {
-    try { packageScripts = manifest === undefined ? undefined : JSON.parse(manifest)?.scripts; return true; }
-    catch { enter('build'); return false; }
-  };
-  const runBuildStep = async (declaredBuild: string[] | null, argv: string[] | null, exec: () => Promise<Ended>, options: { keepStep?: boolean; label: string; local?: boolean }): Promise<TrialRun | undefined> => {
-    if (!argv || !(declaredBuild || packageScripts === undefined || packageScripts?.build || (manager.name === 'pnpm' && manager.workspace))) return;
-    if (!options.keepStep) { enter('build'); enterStep(options.label); }
-    const built = await fetching('build', exec);
-    if (options.local) {
-      if (hostEnded(built) || toolchainStartFailed(built)) throw runnerFailure('build', built);
-      readOnly('build', built);
-    }
-    if (!built.ok) return failBuild([], { failingCase: buildStepFailure(`the build step ${argv.join(' ')}`, built).failingStep });
-  };
   const cachedPnpmBin = (version: string): string | null => {
-    // Only inspect input.environment.npm_config_cache when a caller supplies its own child runner;
-    // containerized trials only mount env.npm_config_cache (inside the trial's own home).
     for (const cache of [env.npm_config_cache, ...(input.run ? [input.environment?.npm_config_cache] : [])]) {
       if (!cache) continue;
       const npx = join(cache, '_npx');
@@ -1569,104 +1243,118 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     }
     return null;
   };
-  const installLocal = async (options?: { keepStep?: boolean }): Promise<TrialRun | undefined> => {
-    if (localDepsReady) return;
-    if (!options?.keepStep) enterStep('install');
-    nodePackage = await holds('package.json');
-    if (nodePackage) {
-      manager = packageManager(worktree);
-      if (manager.name === 'pnpm' && manager.workspace) {
-        const selected = affectedPackages(worktree, input.changedFiles);
-        log.push(`affected packages: ${selected.summary}`);
-        affected = selected.packages;
+  const resolvePnpmArgv = (argv: readonly string[], baseEnv: NodeJS.ProcessEnv = env, allowTurbo = false) => {
+    if (manager.name === 'pnpm' && argv[0] === 'npm' && argv[1] === 'exec' && argv[2] === '--yes' && argv[3] === '--' && argv[4] === `pnpm@${manager.version}`) {
+      const cached = cachedPnpmBin(manager.version);
+      if (cached) {
+        const rest = argv.slice(5), nextEnv = { ...baseEnv, PATH: `${dirname(cached)}${delimiter}${baseEnv.PATH}` };
+        const turboBin = allowTurbo && rest[0] === 'exec' && rest[1] === 'turbo' ? join(worktree, 'node_modules', '.bin', 'turbo') : null;
+        return turboBin && existsSync(turboBin) ? { command: turboBin, args: rest.slice(2), env: nextEnv } : { command: cached, args: rest, env: nextEnv };
       }
-      env = { ...env, PATH: (await pinnedNodePath(worktree, env.PATH, async (command, args) => {
-        const ran = await child('install', command, args, { env: npmCiEnvironment(env) });
-        if (!ran.ok) throw runnerFailure('install', ran);
-        return ran.out;
-      }))! };
-      if (reused) {
-        log.push(`build of ${input.mergeSha.slice(0, 12)} reused: an earlier pass already built this commit`);
-        if (!options?.keepStep) { enter('build'); enterStep('build: reused'); }
-        localBuilt = true;
-      } else {
-        const lockfile = (dir: string) => readFile(join(dir, 'package-lock.json'), 'utf8').catch(() => null);
-        const [own, merged] = await Promise.all([lockfile(input.root), lockfile(worktree)]);
-        if (manager.name === 'npm' && !kept && existsSync(join(input.root, 'node_modules')) && own !== null && own === merged) await symlink(join(input.root, 'node_modules'), join(worktree, 'node_modules'));
-        else if (manager.name === 'npm' && warm) {
-          if (kept) await cp(warm, join(worktree, 'node_modules'), { recursive: true, verbatimSymlinks: true });
-          else await symlink(warm, join(worktree, 'node_modules'));
-          log.push(`dependency image ${dependencies!.slice(0, 12)} reused: the same trial image and lockfile installed before, so nothing is installed`);
-        } else if (manager.name === 'pnpm' || await holds('package-lock.json')) {
-          const argv = installArgv(manager);
-          const cached = manager.name === 'pnpm' ? cachedPnpmBin(manager.version) : null;
-          const runInstall = manager.name === 'pnpm' && cached && argv[0] === 'npm' && argv[1] === 'exec' && argv[4] === `pnpm@${manager.version}`
-            ? () => child('install', cached, argv.slice(5), { env: npmCiEnvironment({ ...env, PATH: `${dirname(cached)}${delimiter}${env.PATH}` }) })
-            : () => child('install', argv[0]!, argv.slice(1), { env: npmCiEnvironment(env) });
-          const installed = await fetching('install', runInstall);
-          if (hostEnded(installed) || toolchainStartFailed(installed)) throw runnerFailure('install', installed);
-          readOnly('install', installed);
-          if (!installed.ok) return failBuild([], { failingCase: buildStepFailure(`the install step ${argv.join(' ')}`, installed).failingStep });
-          if (manager.name === 'npm' && dependencies) {
-            await commitDependencies(caches, dependencies, join(worktree, 'node_modules'))
-              .then(() => log.push(`dependency image ${dependencies!.slice(0, 12)} committed for later trials with the same trial image and lockfile`),
-                error => log.push(`the dependency image was not committed (the next trial installs again): ${errorMessage(error)}`));
+    }
+    return { command: argv[0]!, args: argv.slice(1), env: baseEnv };
+  };
+  const affectedFromGit = async () => {
+    const yaml = await gitShow('pnpm-workspace.yaml').catch(() => '');
+    const tree = (await gitRoot(['ls-tree', '-r', '--name-only', input.mergeSha]).catch(() => '')).split('\n').filter(f => f === 'package.json' || f.endsWith('/package.json'));
+    let pkgDirs: string[] = [];
+    const manifests = new Map<string, Record<string, unknown>>();
+    const initial = affectedPackagesFrom(input.changedFiles, yaml, patterns => {
+      const pos = patterns.filter(p => !p.startsWith('!')).map(p => `${p.replace(/\/+$/, '')}/package.json`);
+      const neg = ['**/node_modules/**', ...patterns.filter(p => p.startsWith('!')).map(p => `${p.slice(1).replace(/\/+$/, '')}/package.json`)];
+      return (pkgDirs = tree.filter(f => pos.some(p => matchesGlob(f, p)) && !neg.some(n => matchesGlob(f, n))).map(dirname));
+    }, dir => manifests.get(dir) ?? {});
+    if (!pkgDirs.length) return initial;
+    await Promise.all(pkgDirs.map(async dir => { try { manifests.set(dir, JSON.parse(await gitShow(`${dir}/package.json`)) ?? {}); } catch { manifests.set(dir, {}); } }));
+    return affectedPackagesFrom(input.changedFiles, yaml, () => pkgDirs, dir => manifests.get(dir) ?? {});
+  };
+  const installAndBuild = async (options: { remote?: boolean; build?: boolean; keepStep?: boolean } = {}): Promise<TrialRun | undefined> => {
+    const remote = !!options.remote, wantBuild = options.build !== false, keepStep = !!options.keepStep;
+    const runChecked = async (stepPhase: 'install' | 'build', displayArgv: readonly string[], runStep: () => Promise<Ended>) => {
+      const ran = await fetching(stepPhase, runStep);
+      if (!remote) {
+        if (hostEnded(ran) || toolchainStartFailed(ran)) throw runnerFailure(stepPhase, ran);
+        readOnly(stepPhase, ran);
+      }
+      if (!ran.ok) return failBuild([], { failingCase: buildStepFailure(`the ${stepPhase} step ${displayArgv.join(' ')}`, ran).failingStep });
+    };
+    if (remote || !localDepsReady) {
+      if (!keepStep) enterStep(stepLabelFor('install', !remote));
+      nodePackage = await holds('package.json');
+      if (nodePackage) {
+        const manifest = remote ? await gitShow('package.json').catch(() => undefined) : await readFile(join(worktree, 'package.json'), 'utf8').catch(() => undefined);
+        manager = remote
+          ? packageManagerFrom({ pnpmLock: await holds('pnpm-lock.yaml'), workspace: await holds('pnpm-workspace.yaml'), turboJson: await holds('turbo.json'), manifest })
+          : packageManager(worktree);
+        if (manager.name === 'pnpm' && manager.workspace) {
+          const selected = remote ? await affectedFromGit() : affectedPackages(worktree, input.changedFiles);
+          log.push(`affected packages: ${selected.summary}`);
+          affected = selected.packages;
+        }
+        const scriptsParsed = () => { try { packageScripts = manifest === undefined ? undefined : JSON.parse(manifest)?.scripts; return true; } catch { enter('build'); return false; } };
+        if (remote && !scriptsParsed()) return failBuild();
+        if (!remote) {
+          env = { ...env, PATH: (await pinnedNodePath(worktree, env.PATH, async (command, args) => {
+            const ran = await child('install', command, args, { env: npmCiEnvironment(env) });
+            if (!ran.ok) throw runnerFailure('install', ran);
+            return ran.out;
+          }))! };
+        }
+        if (!remote && reused) {
+          log.push(`build of ${input.mergeSha.slice(0, 12)} reused: an earlier pass already built this commit`);
+          if (!keepStep) { enter('build'); enterStep('build: reused'); }
+          localBuilt = true;
+        } else {
+          const hasNpmLock = manager.name === 'npm' && await holds('package-lock.json');
+          let skippedLocal = false;
+          if (!remote && manager.name === 'npm') {
+            const lockfile = (dir: string) => readFile(join(dir, 'package-lock.json'), 'utf8').catch(() => null);
+            const [own, merged] = await Promise.all([lockfile(input.root), lockfile(worktree)]);
+            if (!kept && existsSync(join(input.root, 'node_modules')) && own !== null && own === merged) { await symlink(join(input.root, 'node_modules'), join(worktree, 'node_modules')); skippedLocal = true; }
+            else if (warm) {
+              if (kept) await cp(warm, join(worktree, 'node_modules'), { recursive: true, verbatimSymlinks: true });
+              else await symlink(warm, join(worktree, 'node_modules'));
+              log.push(`dependency image ${dependencies!.slice(0, 12)} reused: the same trial image and lockfile installed before, so nothing is installed`);
+              skippedLocal = true;
+            }
+          }
+          if (!skippedLocal && (manager.name === 'pnpm' || hasNpmLock)) {
+            const argv = installArgv(manager);
+            const execInstall = remote
+              ? () => remoteStep('install', hasNpmLock ? ['/bin/sh', '-c', 'if [ -e node_modules ] || [ -L node_modules ]; then echo "dependency image reused in warm image"; else exec "$@"; fi', 'sh', ...argv] : argv, undefined, { network: true })
+              : () => { const resolved = resolvePnpmArgv(argv, npmCiEnvironment(env)); return child('install', resolved.command, resolved.args, { env: resolved.env }); };
+            const failed = await runChecked('install', argv, execInstall);
+            if (failed) return failed;
+            if (!remote && manager.name === 'npm' && dependencies) {
+              await commitDependencies(caches, dependencies, join(worktree, 'node_modules'))
+                .then(() => log.push(`dependency image ${dependencies!.slice(0, 12)} committed for later trials with the same trial image and lockfile`),
+                  error => log.push(`the dependency image was not committed (the next trial installs again): ${errorMessage(error)}`));
+            }
           }
         }
+        if (!remote && !scriptsParsed()) return failBuild();
       }
-      if (!parseScripts(await readFile(join(worktree, 'package.json'), 'utf8').catch(() => undefined))) return failBuild();
+      if (!remote) localDepsReady = true;
     }
-    localDepsReady = true;
-  };
-  const buildLocal = async (options?: { keepStep?: boolean }): Promise<TrialRun | undefined> => {
-    if (localBuilt) return;
-    if (nodePackage && !reused) {
-      const declaredBuild = declaredBuildArgv(worktree, manager);
-      const argv = declaredBuild ?? buildArgv(manager, kept ? null : affected);
-      const failed = await runBuildStep(declaredBuild, argv, () => {
-        if (manager.name === 'pnpm' && argv && argv[0] === 'npm' && argv[1] === 'exec' && argv[2] === '--yes' && argv[3] === '--' && argv[4] === `pnpm@${manager.version}`) {
-          const cached = cachedPnpmBin(manager.version);
-          if (cached) {
-            const rest = argv.slice(5);
-            const buildEnv = { ...env, PATH: `${dirname(cached)}${delimiter}${env.PATH}` };
-            const turboBin = join(worktree, 'node_modules', '.bin', 'turbo');
-            if (rest[0] === 'exec' && rest[1] === 'turbo' && existsSync(turboBin)) return child('build', turboBin, rest.slice(2), { env: buildEnv });
-            return child('build', cached, rest, { env: buildEnv });
-          }
-        }
-        return child('build', argv![0]!, argv!.slice(1));
-      }, { keepStep: options?.keepStep, label: 'build', local: true });
-      if (failed) return failed;
+    if (!wantBuild || (!remote && localBuilt)) return;
+    if (nodePackage && (remote || !reused)) {
+      const declaredBuild = declaredBuildArgvFromText(remote ? await gitShow('graphyard.json').catch(() => null) : await readFile(join(worktree, 'graphyard.json'), 'utf8').catch(() => null), manager);
+      const argv = declaredBuild ?? buildArgv(manager, !remote && kept ? null : affected);
+      if (argv && (declaredBuild || packageScripts === undefined || packageScripts?.build || (manager.name === 'pnpm' && manager.workspace))) {
+        if (!keepStep) { enter('build'); enterStep(stepLabelFor('build', !remote)); }
+        const failed = await runChecked('build', argv, remote
+          ? () => remoteStep('build', argv, undefined, { network: true })
+          : () => { const resolved = resolvePnpmArgv(argv, env, true); return child('build', resolved.command, resolved.args, { env: resolved.env }); });
+        if (failed) return failed;
+      }
     }
-    if (kept && !reused) {
-      await writeFile(keptBaseBuildMarker(keptEntry!), `${new Date().toISOString()}\n`).catch(() => {});
-      if (!needsExclusive) await releaseKeptLock();
+    if (!remote) {
+      if (kept && !reused) {
+        await writeFile(keptBaseBuildMarker(keptEntry!), `${new Date().toISOString()}\n`).catch(() => {});
+        if (!needsExclusive) await releaseKeptLock();
+      }
+      localBuilt = true;
     }
-    localBuilt = true;
-  };
-  const build = async (): Promise<TrialRun | undefined> => {
-    if (!remoteTrial) return await installLocal() ?? await buildLocal();
-    enterStep(`install on ${remoteTrial.shortHost}`);
-    nodePackage = await holds('package.json');
-    if (!nodePackage) return;
-    const manifest = await gitShow('package.json').catch(() => undefined);
-    if (!parseScripts(manifest)) return failBuild();
-    const hasPnpmLock = await holds('pnpm-lock.yaml');
-    if (hasPnpmLock) {
-      let version = '10';
-      try { const pm = typeof (manifest ? JSON.parse(manifest)?.packageManager : undefined) === 'string' ? JSON.parse(manifest!).packageManager as string : ''; version = /^pnpm@(.+)$/.exec(pm)?.[1] ?? '10'; } catch { /* ignore */ }
-      manager = { name: 'pnpm', version, workspace: await holds('pnpm-workspace.yaml'), turbo: await holds('turbo.json') };
-    } else manager = { name: 'npm' };
-    const installRemoteArgv = manager.name === 'npm' && await holds('package-lock.json')
-      ? ['/bin/sh', '-c', 'if [ -e node_modules ] || [ -L node_modules ]; then echo "dependency image reused in warm image"; else exec "$@"; fi', 'sh', ...installArgv(manager)]
-      : manager.name === 'pnpm' ? installArgv(manager) : null;
-    if (installRemoteArgv) {
-      const installed = await fetching('install', () => remoteStep('install', installRemoteArgv, undefined, { network: true }));
-      if (!installed.ok) return failBuild([], { failingCase: buildStepFailure(`the install step ${installArgv(manager).join(' ')}`, installed).failingStep });
-    }
-    const declaredBuild = declaredBuildArgvFromText(await gitShow('graphyard.json').catch(() => null), manager);
-    const argv = declaredBuild ?? buildArgv(manager, affected);
-    return runBuildStep(declaredBuild, argv, () => remoteStep('build', argv!, undefined, { network: true }), { label: `build on ${remoteTrial.shortHost}` });
   };
   let localReadyWait: Promise<void> | null = null;
   const ensureLocalReady = async (options?: { build?: boolean }) => {
@@ -1680,8 +1368,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       const keepStep = remoteTrial !== null;
       await prepare();
       if (!boundary) await image({ keepStep });
-      await installLocal({ keepStep });
-      if (wantBuild) await buildLocal({ keepStep });
+      await installAndBuild({ remote: false, build: wantBuild, keepStep });
     } finally { localReadyWait = null; done(); }
   };
   const finishTests = async (...verdict: Parameters<typeof finish>) => {
@@ -1807,7 +1494,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     if (input.e2eProofs?.length) {
       enter('tests');
       enterStep(stepLabelFor('tests: e2e'));
-      const overlay = kept ? e2eOverlay : (input.e2eFrom ? (await gitAt(localPrepared ? worktree : input.root, ['diff', '--name-only', '-z', input.mergeSha, input.e2eFrom, '--', 'e2e/', 'tests/'])).split('\0').filter(Boolean) : []);
+      const overlay = kept ? e2eOverlay : await diffFromE2e(localPrepared ? worktree : input.root, ['e2e/', 'tests/']);
       const cpuBefore = cpu.sample();
       const here = async (proofs: readonly string[]) => {
         if (!proofs.length) return [];
@@ -2169,7 +1856,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       failingOutput.length && log.join('\n').length > tailLength ? failureTail(failingOutput) : tail()), ...(slowest ? { slowest } : {}) };
   };
   const runBody = async (): Promise<TrialRun> => {
-    const early = await scan() ?? await build();
+    const early = await scan() ?? await installAndBuild({ remote: remoteTrial !== null });
     if (early) return early;
     let preMerge: TrialCheckDeclaration[] | null = null;
     if (await holds('graphyard.json')) {
