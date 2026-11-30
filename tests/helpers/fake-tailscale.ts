@@ -38,7 +38,20 @@ if (args[0] === 'funnel') {
   fs.writeFileSync(https, JSON.stringify(mappings)); fs.writeFileSync(funnel, JSON.stringify(open)); process.exit(0);
 }
 if (args[0] === 'serve' && args[1] === 'reset') { fs.writeFileSync(file, '{}'); process.exit(0); }
-if (args[0] === 'serve') { const port = /--http=(\\d+)/.exec(args.join(' '))[1]; config[port] = args[args.length - 1]; fs.writeFileSync(file, JSON.stringify(config)); process.exit(0); }
+if (args[0] === 'serve') {
+  const joined = args.join(' '), httpsMatch = /--https=(\\d+)/.exec(joined), httpMatch = /--http=(\\d+)/.exec(joined);
+  if (httpsMatch) {
+    const mappings = read(https), open = read(funnel);
+    if (args[args.length - 1] === 'off') { delete mappings[httpsMatch[1]]; delete open[httpsMatch[1]]; fs.writeFileSync(funnel, JSON.stringify(open)); }
+    else mappings[httpsMatch[1]] = args[args.length - 1];
+    fs.writeFileSync(https, JSON.stringify(mappings)); process.exit(0);
+  }
+  if (httpMatch) {
+    if (args[args.length - 1] === 'off') delete config[httpMatch[1]];
+    else config[httpMatch[1]] = args[args.length - 1];
+    fs.writeFileSync(file, JSON.stringify(config)); process.exit(0);
+  }
+}
 process.exit(1);
 `;
   await writeFile(join(dir, 'bin', 'tailscale'), script);

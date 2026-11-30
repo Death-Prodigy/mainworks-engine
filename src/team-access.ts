@@ -55,12 +55,15 @@ export async function readTailnet(): Promise<{ dnsName: string | null; ip: strin
     return typeof self?.DNSName === 'string' || ip ? { dnsName: typeof self?.DNSName === 'string' && self.DNSName ? self.DNSName : null, ip, deviceId } : null;
   } catch { return null; }
 }
-type ServeStatus = { TCP?: Record<string, { HTTPS?: boolean }>; Web?: Record<string, { Handlers?: Record<string, { Proxy?: string }> }>; AllowFunnel?: Record<string, boolean> };
+export type ServeStatus = { TCP?: Record<string, { HTTPS?: boolean }>; Web?: Record<string, { Handlers?: Record<string, { Proxy?: string }> }>; AllowFunnel?: Record<string, boolean> };
 /** The public ports Tailscale Funnel accepts. */
 const funnelPorts = ['443', '8443', '10000'];
 /** Whether a handler at ADDRESS proxies to this install's loopback PORT, or its serve socket on that port (GY-3486). */
-const servesInstall = (address: string, proxy: string | undefined, port: string) => {
-  try { if (new URL(proxy!).port === port) return true; } catch { /* not a URL */ }
+export const servesInstall = (address: string, proxy: string | undefined, port: string) => {
+  try {
+    const parsed = new URL(proxy!);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && (parsed.port || (parsed.protocol === 'https:' ? '443' : '80')) === port) return true;
+  } catch { /* not a URL */ }
   return !!proxy?.startsWith('unix:') && address.slice(address.lastIndexOf(':') + 1) === port;
 };
 /**
