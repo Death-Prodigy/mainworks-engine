@@ -14,6 +14,7 @@ import { registryCommand } from '../cli/master-registry.js';
 import { readDaemonState } from '../daemon/state.js';
 import { dockerBytes } from '../daemon/leftovers.js';
 import { masterConfigSchema } from '../master/profiles.js';
+import { runtimeAdapter } from '../master/runtimes.js';
 import type { AgentRegistry } from '../model/registry.js';
 import { publishedSourceImages } from './adapters.js';
 import { installDirectory, installRecordSchema, readInstallRecord } from './secrets.js';
@@ -231,9 +232,20 @@ function declaredNodeRequirement(cliPath: string): { raw: string; min: Semver } 
   return null;
 }
 
+function accountRuntimeClis(registry: AgentRegistry, from: string): string[] {
+  const kinds = new Map(registry.runtimes.map(runtime => [runtime.name, runtime.launch.kind]));
+  return [...new Set(registry.accounts
+    .filter(account => account.enabled !== false && account.credential.host === from)
+    .map(account => {
+      const kind = kinds.get(account.runtime) ?? account.runtime;
+      const adapter = runtimeAdapter(kind);
+      return adapter?.headless?.program ?? adapter?.recipe?.program ?? kind;
+    }))];
+}
+
 async function probeTargetPrerequisites(
   to: string, targetDirectory: string, requiredNode: { raw: string; min: Semver } | null,
-  requireCompose: boolean, requireHerdr: boolean, volume: string | null, port: number | null, units: string[], remoteExec: RemoteExec,
+  requireCompose: boolean, requireHerdr: boolean, runtimeClis: string[], volume: string | null, port: number | null, units: string[], remoteExec: RemoteExec,
 ): Promise<string[]> {
   const missingTool = (tool: string): TargetCheck => ['sh', ['-c', `command -v ${tool} >/dev/null 2>&1`], r => r.code ? [`is missing ${tool}`, `install ${tool} on ${to} (e.g. apt install ${tool}) and rerun`] : null];
   const portScript = "const net=require('node:net'),s=net.createServer();s.once('error',e=>{if(e&&e.code==='EADDRINUSE'){process.stdout.write('occupied\\n');process.exit(0);}process.exit(1);});s.listen(Number(process.argv[1]),'127.0.0.1',()=>s.close(()=>process.exit(1)));";
@@ -261,6 +273,7 @@ async function probeTargetPrerequisites(
     }],
     ['bwrap', ['--unshare-pid', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--', '/bin/true'], r => r.code ? [`cannot run bubblewrap (bwrap)${detailOf(r)}`, `install bubblewrap (e.g. apt install bubblewrap) and allow unprivileged user namespaces on ${to}, then rerun`] : null],
     ...(requireHerdr ? [['herdr', ['--version'], r => r.code ? [`is missing herdr${detailOf(r)}`, `install herdr on ${to} (or ensure it is on PATH) and rerun`] : null] as TargetCheck] : []),
+    ...runtimeClis.map((cli): TargetCheck => [cli, ['--version'], r => r.code ? [`is missing ${cli}${detailOf(r)}`, `install ${cli} on ${to} (or ensure it is on PATH) and rerun`] : null]),
     ...(volume ? [['docker', ['volume', 'inspect', volume], r => r.code === 0 ? [`already has Docker volume ${volume}`, `remove or rename it on ${to} (e.g. \`docker volume rm ${volume}\`) before moving, then rerun`] : null] as TargetCheck] : []),
     ...(port !== null ? [['node', ['-e', portScript, String(port)], r => r.code === 0 && r.stdout.trim() === 'occupied' ? [`already has a process listening on 127.0.0.1:${port}`, `stop whatever uses port ${port} on ${to} or change this install's port before moving, then rerun`] : null] as TargetCheck] : []),
   ];
@@ -403,9 +416,11 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   try { const r = readInstallUnits(root, dependencies.unitDirectory); units = { master: r.master, deploy: deployUnitOf(r) }; } catch { /* no units recorded */ }
   const unitDirectory = dependencies.unitDirectory ?? userUnitDirectory();
   const unitNames = [...(units ? [units.master, units.deploy] : []), ...(local ? [localUnit(installId, dirname(directory))] : [])];
+  const api = dependencies.api ?? masterApi(config.url, await readCredentialFile(config.credentialFile));
+  const registry = await api.read('agent-registry/document') as AgentRegistry;
   if (!options.into && sshOk) {
     const requireHerdr = Boolean(config.herdrWorkspace || config.herdrInstance || existingRecord?.herdrInstance);
-    targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, requireHerdr, local ? null : volume, serverPort, unitNames, remoteExec));
+    targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, requireHerdr, accountRuntimeClis(registry, from), local ? null : volume, serverPort, unitNames, remoteExec));
   }
 
   const otherDirectory = pair ? join(targetConfigHome === pair.mainworks ? pair.legacy : pair.mainworks, installId) : null;
@@ -439,7 +454,6 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const targetKeyExists = sourceKeyText !== null && (targetKeyText !== null || target.exists(targetKey));
   const signingKeyConflict = targetKeyExists && (targetKeyText === null || targetKeyText.trim() !== sourceKeyText!.trim());
 
-  const api = dependencies.api ?? masterApi(config.url, await readCredentialFile(config.credentialFile));
   const { work } = await api.read('work-snapshot') as { work: { key: string; lease?: { owner: string } | null }[] };
   const state = await readDaemonState(root, config).catch(() => null);
   const workRefusals = [
@@ -459,7 +473,6 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   }
 
   const refusals = [...targetRefusals, ...workRefusals, ...(signingKeyConflict ? [`${targetKey} on ${to} differs from ${sourceKey}; refusing to overwrite the target's helper signing key`] : [])];
-  const registry = await api.read('agent-registry/document') as AgentRegistry;
   const accounts = registry.accounts.filter(account => account.credential.host === from).map(account => account.name);
   const loopUnitNames = (units ? [units.master, units.deploy] : []).filter(name => existsSync(join(unitDirectory, name)));
   const loopStop = loopUnitNames.map(name => ['systemctl', '--user', 'stop', name]), localPlaneUnit = local ? localUnit(installId, dirname(directory)) : null;
