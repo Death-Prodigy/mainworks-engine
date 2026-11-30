@@ -231,6 +231,7 @@ test(`${proof} — install move carries hosts.json, known_hosts and helper-signi
     responses: [
       { match: `test -d ${join(sourceHome, '.config', 'mainworks')}`, result: { code: 0, stdout: '', stderr: '' } },
       { match: 'node -v', result: { code: 0, stdout: 'v24.0.0\n', stderr: '' } },
+      { match: 'loginctl show-user', result: { code: 0, stdout: 'Linger=yes\n', stderr: '' } },
       { match: 'sh -c test -f', result: { code: 1, stdout: '', stderr: '' } },
       {
         match: 'cat ',
@@ -307,6 +308,7 @@ test(`${proof} — install move carries hosts.json, known_hosts and helper-signi
     responses: [
       { match: `test -d ${join(sourceHome, '.config', 'mainworks')}`, result: { code: 0, stdout: '', stderr: '' } },
       { match: 'node -v', result: { code: 0, stdout: 'v24.0.0\n', stderr: '' } },
+      { match: 'loginctl show-user', result: { code: 0, stdout: 'Linger=yes\n', stderr: '' } },
       { match: 'sh -c test -f', result: { code: 1, stdout: '', stderr: '' } },
       {
         match: 'cat ',
