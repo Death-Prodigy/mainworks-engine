@@ -867,7 +867,7 @@ export async function readHostReadings(previous: HostReading[], options: { file?
     if (options.update && target && updateForm) {
       if (skipHostHelperUpdate(was, Date.now())) ({ updateError, updateFailedAt, updateDigest } = was!);
       else {
-        updateError = await updateHostShim(target, options.run ?? defaultChildRun, knownHosts, updateForm, login) ?? undefined;
+        updateError = await updateHostShimWithFallback(target, probe.verbs, options.run ?? defaultChildRun, knownHosts, login) ?? undefined;
         if (!updateError) {
           const updated = await probeHost(target, options.run, knownHosts, login);
           if (lacksHelperVerbs(updated)) updateError = 'it took the update but still runs the older helper';
