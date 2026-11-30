@@ -14,12 +14,15 @@ const readManifest = (dir: string): Manifest => {
 };
 
 /** pnpm-lock.yaml means pnpm, at package.json packageManager's version (else 10); anything else is npm, as before. */
-export function packageManager(root: string): PackageManager {
-  if (!existsSync(join(root, 'pnpm-lock.yaml'))) return { name: 'npm' };
-  const manifest = readManifest(root);
+export function packageManagerFrom(files: { pnpmLock: boolean; workspace: boolean; turboJson: boolean; manifest?: Manifest | string | null }): PackageManager {
+  if (!files.pnpmLock) return { name: 'npm' };
+  const manifest: Manifest = typeof files.manifest === 'string' ? (() => { try { return JSON.parse(files.manifest) ?? {}; } catch { return {}; } })() : (files.manifest ?? {});
   const declared = typeof manifest.packageManager === 'string' ? /^pnpm@([^+\s]+)/.exec(manifest.packageManager)?.[1] : undefined;
-  const turbo = existsSync(join(root, 'turbo.json')) && !!(manifest.devDependencies?.turbo ?? manifest.dependencies?.turbo);
-  return { name: 'pnpm', version: declared ?? '10', workspace: existsSync(join(root, 'pnpm-workspace.yaml')), turbo };
+  const turbo = files.turboJson && !!(manifest.devDependencies?.turbo ?? manifest.dependencies?.turbo);
+  return { name: 'pnpm', version: declared ?? '10', workspace: files.workspace, turbo };
+}
+export function packageManager(root: string): PackageManager {
+  return packageManagerFrom({ pnpmLock: existsSync(join(root, 'pnpm-lock.yaml')), workspace: existsSync(join(root, 'pnpm-workspace.yaml')), turboJson: existsSync(join(root, 'turbo.json')), manifest: readManifest(root) });
 }
 
 /** pnpm through npm's own registry access and cache: no corepack or host install. */
@@ -43,15 +46,19 @@ export interface AffectedPackages { packages: string[] | null; summary: string }
  * error, so an unreadable one reads as empty; a packages list that yields no patterns (flow style,
  * comments) selects all, never silently none. `summary` names each and why, for the trial log.
  */
-export function affectedPackages(root: string, changedFiles: readonly string[]): AffectedPackages {
+export function affectedPackagesFrom(
+  changedFiles: readonly string[],
+  workspaceYaml: string,
+  listPackageDirs: (patterns: string[]) => string[],
+  readPkg: (dir: string) => Manifest,
+): AffectedPackages {
   const trigger = changedFiles.find(rootTrigger);
   if (trigger) return { packages: null, summary: `all (root trigger ${trigger})` };
-  const listed = /^packages:\s*\n((?:[ \t]+.*\n?|\s*\n)*)/m.exec(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8'))?.[1] ?? '';
+  const listed = /^packages:\s*\n((?:[ \t]+.*\n?|\s*\n)*)/m.exec(workspaceYaml)?.[1] ?? '';
   const patterns = [...listed.matchAll(/^\s*-\s*['"]?([^'"#\n]+?)['"]?\s*$/gm)].map(match => match[1]!);
   if (!patterns.length) return { packages: null, summary: 'all (packages list not parsed)' };
-  const dirs = globSync(patterns.filter(pattern => !pattern.startsWith('!')).map(pattern => `${pattern}/package.json`), { cwd: root, exclude: ['**/node_modules/**', ...patterns.filter(pattern => pattern.startsWith('!')).map(pattern => `${pattern.slice(1)}/package.json`)] }).map(file => dirname(file));
-  const packages = dirs.map(dir => {
-    const manifest = readManifest(join(root, dir));
+  const packages = listPackageDirs(patterns).map(dir => {
+    const manifest = readPkg(dir);
     return { dir, name: String(manifest.name ?? dir), uses: Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies }) };
   }).sort((a, b) => b.dir.length - a.dir.length || a.dir.localeCompare(b.dir));
   const reasons = new Map<string, string>();
@@ -67,6 +74,14 @@ export function affectedPackages(root: string, changedFiles: readonly string[]):
     }
   }
   return { packages: [...reasons.keys()], summary: reasons.size ? [...reasons].map(([name, why]) => `${name} (${why})`).join(', ') : 'none (no workspace package changed)' };
+}
+export function affectedPackages(root: string, changedFiles: readonly string[]): AffectedPackages {
+  return affectedPackagesFrom(
+    changedFiles,
+    readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8'),
+    patterns => globSync(patterns.filter(p => !p.startsWith('!')).map(p => `${p}/package.json`), { cwd: root, exclude: ['**/node_modules/**', ...patterns.filter(p => p.startsWith('!')).map(p => `${p.slice(1)}/package.json`)] }).map(dirname),
+    dir => readManifest(join(root, dir)),
+  );
 }
 
 const turboFilters = (packages: readonly string[] | null) => packages === null ? [] : packages.length ? packages.map(name => `--filter=${name}`) : ['--filter=//'];

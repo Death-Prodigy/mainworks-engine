@@ -13,6 +13,7 @@ import { configuredGeneratedFiles } from '../generated-files.js';
 import { generatedFilesVariable } from '../install/generated-files.js';
 import { pruneReceipts, receiptPruneIntervalMs } from '../store/receipts.js';
 import { compactLedger, configuredLedgerRetentionMs, ledgerCompactionIntervalMs } from '../store/compaction.js';
+import { largestEventKindsIntervalMs, measureLargestEventKinds } from '../store/event-kind-sizes.js';
 import { processControlPlaneJob } from './control-plane-observation.js';
 import { setting } from '../setting.js';
 
@@ -111,7 +112,7 @@ export async function main(options: MainOptions = {}) {
     }
     handle(req, res);
   });
-  let receiptsPrunedAt = 0, ledgerCompactedAt = 0;
+  let receiptsPrunedAt = 0, ledgerCompactedAt = 0, eventKindsMeasuredAt = 0;
   const stopPlaneBeat = await engine.startPlaneBeat(); // the gap since the previous process ticked is on the record before the first heartbeat is answered (GY-1791)
   const reconciliation = startReconciliation(async step => {
     if (!ready) { await step('startup', () => runStartup()); if (!ready) return; }
@@ -120,6 +121,8 @@ export async function main(options: MainOptions = {}) {
     await step('engine.reconcile', () => engine.reconcile()); await step('delivery.sweep', () => delivery.sweep());
     // Bounded, on the pool, never under the coordination lock: receipts past the replay window go.
     if (Date.now() - receiptsPrunedAt >= receiptPruneIntervalMs) { receiptsPrunedAt = Date.now(); await step('pruneReceipts', () => pruneReceipts(store.pool).catch(error => { console.error('receipt pruning failed', error instanceof Error ? error.message : 'unknown'); return 0; })); }
+    // GY-4408: record the five largest event kinds by bytes, rows and oldest row age, at most hourly.
+    if (Date.now() - eventKindsMeasuredAt >= largestEventKindsIntervalMs) { eventKindsMeasuredAt = Date.now(); await step('measureLargestEventKinds', () => measureLargestEventKinds(store.pool).catch(error => { console.error('event-kind measurement failed', error instanceof Error ? error.message : 'unknown'); return null; })); }
     // Routine ledger rows past the retention window go in bounded, audited batches (store/compaction.ts); the run
     // also expires the week-old registry kinds (GY-4005) and records what it removed for /healthz (GY-4080).
     if (Date.now() - ledgerCompactedAt >= ledgerCompactionIntervalMs) { ledgerCompactedAt = Date.now(); await step('compactLedger', () => compactLedger(store.pool, { retentionMs: configuredLedgerRetentionMs() }).catch(error => { console.error('ledger compaction failed', error instanceof Error ? error.message : 'unknown'); return null; })); }
