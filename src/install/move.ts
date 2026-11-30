@@ -44,6 +44,8 @@ export interface MoveDependencies {
   stop?: (commands: string[][]) => Promise<void>;
   /** Starts what the move stopped, when a later step fails; default runs the commands with stop replaced by start. */
   start?: (commands: string[][]) => Promise<void>;
+  /** Disables the source's systemd units after `--start` confirms the target healthy; default runs `systemctl --user disable`. */
+  disable?: (commands: string[][]) => Promise<void>;
   /** Runs one program; default spawns it and fails on a nonzero exit. */
   run?: (program: string, args: string[]) => Promise<void>;
   /** Docker for the trial image; default runs it on the target — over SSH, deferred to first start for a stand-in directory. */
@@ -357,9 +359,13 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const registry = await api.read('agent-registry/document') as AgentRegistry;
   const accounts = registry.accounts.filter(account => account.credential.host === from).map(account => account.name);
   // A loop unit with no unit file is not installed here, so there is nothing of it to stop.
-  const loopStop = (units ? [units.master, units.deploy] : []).filter(name => existsSync(join(unitDirectory, name))).map(name => ['systemctl', '--user', 'stop', name]);
-  const planeStop = local ? [['systemctl', '--user', 'stop', localUnit(installId, dirname(directory))]] : [['docker', 'compose', '--project-directory', join(directory, 'compose'), 'stop']];
+  const loopUnitNames = (units ? [units.master, units.deploy] : []).filter(name => existsSync(join(unitDirectory, name)));
+  const loopStop = loopUnitNames.map(name => ['systemctl', '--user', 'stop', name]);
+  const localPlaneUnit = local ? localUnit(installId, dirname(directory)) : null;
+  const planeStop = localPlaneUnit ? [['systemctl', '--user', 'stop', localPlaneUnit]] : [['docker', 'compose', '--project-directory', join(directory, 'compose'), 'stop']];
   const stop = [...loopStop, ...planeStop];
+  const sourceSystemdUnits = [...loopUnitNames, ...(localPlaneUnit ? [localPlaneUnit] : [])];
+  const sourceDisable = sourceSystemdUnits.map(name => ['systemctl', '--user', 'disable', name]);
   // GY-4043: the sandbox mask file (mode 000) is recreated on first launch, so it stays behind; every other file must be readable before anything changes.
   const stateName = basename(stateDirectory(root)), rootSkipped = [join(stateName, 'worktrees'), join(stateName, 'masked')], databaseFiles = [basename(postgres), basename(volumeArchive)];
   const { unreadable, skipped: specials } = scanFiles([...directories, ...(hasMachineDir ? [sourceMachineDir] : []), ...unitFiles, ...credentials], rootSkipped.map(entry => join(root, entry)));
@@ -399,7 +405,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const reason = `Install moved from ${from} to ${to}`;
   const exec = dependencies.run ?? run;
   const each = (commands: string[][]) => (async () => { for (const [program, ...args] of commands) await exec(program!, args).catch(() => {}); })();
-  const stopping = dependencies.stop ?? each, starting = dependencies.start ?? each;
+  const stopping = dependencies.stop ?? each, starting = dependencies.start ?? each, disabling = dependencies.disable ?? each;
   /** Copies one path to the target: rsync over SSH for a real move, in process for a stand-in directory — no rsync to spawn, so the move runs anywhere (the trial image ships none). */
   const copy = (path: string, extra: { dest?: string; exclude?: string[]; mode?: number; contents?: boolean } = {}) => {
     const exclude = extra.exclude ?? [], dest = extra.dest ?? path;
@@ -631,7 +637,23 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     throw new Error(`The move to ${to} failed: ${(error as Error).message}. Undone: ${undone.length ? undone.join('; ') : 'nothing had changed'}; the install still runs on ${from}`);
   }
   if (options.start) {
-    return { ...plan, applied: true, started: true, ...(expectedCommit ? { commit: expectedCommit } : {}), next: `The install is running on ${to}` };
+    // GY-4299: target is confirmed healthy and enabled; disable source units so a reboot stays off.
+    const disabled: string[] = [];
+    if (sourceDisable.length) {
+      await disabling(sourceDisable);
+      disabled.push(...sourceSystemdUnits);
+    }
+    if (!local) {
+      const composeFile = join(directory, 'compose', 'compose.yaml');
+      if (existsSync(composeFile)) {
+        const current = await readFile(composeFile, 'utf8');
+        const updated = current.replace(/^([ \t]*restart:[ \t]*).+$/gm, '$1no');
+        if (updated !== current) await writeFile(composeFile, updated, 'utf8');
+        disabled.push(`graphyard-${installId} (compose)`);
+      }
+    }
+    const disabledSummary = disabled.length ? `; disabled on ${from}: ${disabled.join(', ')}` : '';
+    return { ...plan, applied: true, started: true, disabled, ...(expectedCommit ? { commit: expectedCommit } : {}), next: `The install is running on ${to}${disabledSummary}` };
   }
   return { ...plan, applied: true, started: false, next: `On ${to}, run: ${start.join(' && ')}` };
 }
