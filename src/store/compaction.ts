@@ -22,7 +22,7 @@ export const expiringKinds = ['agent-registry.observed', 'agent-registry.session
 export const expiringRetentionMs = 7 * 24 * 60 * 60 * 1000;
 export const boundedKinds = ['github.observed', 'github.queue', 'heartbeat', 'merge-writer.trial-step'] as const;
 
-const compactionStatementTimeoutMs = 4_500;
+export const compactionStatementTimeoutMs = 4_500;
 const maxDependents = 500;
 const ledgerCompactionBudgetMs = 60_000;
 const ledgerCompactionBatches = 20;

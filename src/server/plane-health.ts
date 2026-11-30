@@ -67,6 +67,12 @@ export async function readDatabaseCapacity(pool: { query(sql: string): Promise<{
 }
 
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
+/** GY-4408: one line with database used, bound and largest table, or null when unreadable. */
+export function databaseSizeLine(reading: PlaneReading | null): string | null {
+  if (!reading || reading.used === null || !reading.bound) return null;
+  const largest = reading.tables?.[0];
+  return `${gb(reading.used)} of ${gb(reading.bound)} (${Math.floor(100 * reading.used / reading.bound)}%)${largest ? `, largest table ${largest.table} ${gb(largest.bytes)}` : ''}`;
+}
 /**
  * GY-4005: one line once the database passes 80% of its bound: used, bound, the largest table and
  * the action. Null below it, or when the size could not be read.
