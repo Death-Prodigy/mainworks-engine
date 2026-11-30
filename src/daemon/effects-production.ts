@@ -64,7 +64,7 @@ import { cpuCelsius } from './cpu-pressure.js';
 import { cliReleasePath, repairCliStamp, servedCliRelease, sweepCliReleases } from '../install/cli-release.js';
 import { declarationSlot, heavyJobLimit, heavyJobsDirectory, liveSlots, readHeavyDrain, writeMachines } from '../master/verification-slots.js';
 import { collectUsage } from '../usage-capture.js';
-import { fileFlakyCheck, upstreamFiler } from './control-plane.js';
+import { fileFlakeBurst, fileFlakyCheck, upstreamFiler } from './control-plane.js';
 import { trialRunsDirectory } from '../merge-writer/trial-run.js';
 import { deployRecordPath, readDeployRecord } from '../deploy-watch.js';
 import { mainworksVolumes, measureDiskUseByKind, reclaimMainworksLeftovers, reclaimJobLeftovers, stopOrphanTrialContainers, trialContainerMaxAgeMs } from './disk-headroom.js';
@@ -389,6 +389,9 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
         note,
         // GY-3735: a merge trial's flake files the batch gate's flaky-check item.
         fileFlaky: async (check: string, text: string) => fileFlakyCheck({ ...reads, createWork, note }, config.repository, (await deps.snapshot()).work, check, text),
+        // GY-4436: three or more cleared checks on one trial's rerun file one burst item.
+        fileFlakeBurst: async (trial: string, checks: readonly string[], machines?: Parameters<typeof fileFlakeBurst>[3]['machines']) =>
+          fileFlakeBurst({ ...reads, createWork, note }, config.repository, (await deps.snapshot()).work, { trial, checks, machines: machines?.length ? machines : (hostsLatest ?? []) }),
         serveRecord: async () => { const record = readServeRecord(serveRecordPath(root)); return record?.commit ? { commit: record.commit, check: record.check ?? null } : null; },
         ...(createWork ? { createWork,
           attest: (work: Work, proof: string, reason: string, idempotencyKey: string) => asOperatorAgent(`work/${work.id}/evidence`, intentInput('attest', work, { proof, reason }), idempotencyKey) } : {}),
