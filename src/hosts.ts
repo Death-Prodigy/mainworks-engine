@@ -3,7 +3,8 @@
 // `host share` binds another install's key through the shim without root. Each loop cycle probes every host.
 import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, rm, writeFile, mkdir } from 'node:fs/promises';
+import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { homedir, hostname, userInfo } from 'node:os';
@@ -427,6 +428,57 @@ async function sshPipe(target: string, verb: string, input: string, run: ChildRu
   await ensureKnownHostsDirectory(knownHosts);
   const words = ['ssh', ...sshBaseArgs(knownHosts), ...extraArgs, ...sshTarget(target), verb];
   return run('sh', ['-c', `printf %s ${shellQuote(input)} | ${words.map(shellQuote).join(' ')}`], { timeoutMs: 15_000 });
+}
+
+/** GY-4343: environment for a remote SSH session container (worktree Git identity, in-memory HOME, relay CLI and safe.directory). */
+export const sshSessionEnv = (env: Record<string, string>, options: { cli: string; gitName?: string; gitEmail?: string }): Record<string, string> => ({
+  ...(options.gitName ? { GIT_AUTHOR_NAME: options.gitName, GIT_COMMITTER_NAME: options.gitName } : {}),
+  ...(options.gitEmail ? { GIT_AUTHOR_EMAIL: options.gitEmail, GIT_COMMITTER_EMAIL: options.gitEmail } : {}),
+  ...env,
+  HOME: '/tmp/mainworks-home',
+  GRAPHYARD_CLI: options.cli,
+  GIT_CONFIG_COUNT: '1',
+  GIT_CONFIG_KEY_0: 'safe.directory',
+  GIT_CONFIG_VALUE_0: '*',
+});
+
+/** GY-4343: spawn one SSH session over multiplexed `words`, forwarding SIGTERM/SIGINT and cleaning up listeners on exit or error. */
+export function spawnSshSession(
+  words: readonly string[],
+  command: string,
+  handlers: {
+    stdin?: string;
+    onStdout?: (chunk: Buffer) => void;
+    onStderrLine?: (line: string, write: (text: string) => void) => void;
+    onError?: (error: Error) => void;
+    beforeClose?: () => Promise<void>;
+  } = {},
+): Promise<number> {
+  return new Promise<number>(resolve => {
+    const child = spawn('ssh', [...words, command], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const forward = (signal: NodeJS.Signals) => { try { child.kill(signal); } catch {} };
+    const cleanup = () => { process.off('SIGTERM', forward); process.off('SIGINT', forward); };
+    const write = (text: string) => { child.stdin.write(text); };
+    process.on('SIGTERM', forward);
+    process.on('SIGINT', forward);
+    child.stdin.on('error', () => {});
+    if (handlers.stdin) write(handlers.stdin);
+    if (handlers.onStdout) child.stdout.on('data', handlers.onStdout);
+    if (handlers.onStderrLine) createInterface({ input: child.stderr }).on('line', line => handlers.onStderrLine!(line, write));
+    child.on('error', error => { cleanup(); handlers.onError?.(error); resolve(255); });
+    child.on('close', status => { cleanup(); void (handlers.beforeClose?.() ?? Promise.resolve()).then(() => resolve(status ?? 255)); });
+  });
+}
+
+/** GY-4343: tear down an SSH session's timer, cleanup tasks (lease release, remote run/transport close) and scratch directory. */
+export async function cleanupSshSession(options: {
+  timer?: ReturnType<typeof setInterval> | null;
+  tasks?: readonly (() => unknown | Promise<unknown>)[];
+  scratch?: string;
+}): Promise<void> {
+  if (options.timer) clearInterval(options.timer);
+  for (const task of options.tasks ?? []) await Promise.resolve().then(task).catch(() => {});
+  if (options.scratch) await rm(options.scratch, { recursive: true, force: true }).catch(() => {});
 }
 const isSshTransportError = (error: any) => error?.status === 255 || Boolean(error?.timedOut);
 const hostKeyChanged = (error: any) => /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key for .* has changed/i.test(`${error?.stderr ?? ''}\n${error?.message ?? ''}`);
