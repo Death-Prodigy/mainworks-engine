@@ -1242,6 +1242,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         await releaseKeptUse();
       }
       if (await takeKeptLock()) {
+        if (!needsExclusive && await keptTreeReady()) { await claimKeptUse(); await releaseKeptLock(); reused = true; break; }
         if ((await keptBuildUses(keptEntry!)).length) { await releaseKeptLock(); needsExclusive = false; e2eOverlay = []; proofOverlay = []; return false; }
         await claimKeptUse();
         if (await keptTreeReady()) { if (!needsExclusive) await releaseKeptLock(); reused = true; break; }
