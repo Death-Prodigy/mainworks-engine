@@ -301,6 +301,7 @@ export function batchGatePorts(reads: MergeWriterReads & { git: NonNullable<Merg
     // GY-3973: an item the cycle's work lists is open until it is done; a closed one is not listed at all.
     open: item => filed.has(item) || work.some(entry => entry.key === item && entry.stage !== 'done'),
     flaky: check => openFlakyItem(work, check)?.key ?? null,
+    machines: () => reads.machines?.() ?? state?.hosts ?? [],
     // The full suite (a package.json change selects every test) and the whole catalog, each its own trial so the catalog's time is its own; then the preview cases, in a repository that holds them.
     diagnose: async commit => {
       // GY-3779: a trial that crashes or times out is that check's failure, not the run's end: the

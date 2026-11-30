@@ -8,6 +8,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { cpus, hostname, loadavg } from 'node:os';
+import { flakeBurstFiling, flakeBurstThreshold, type FlakeBurstMachine } from './model/flake-burst.js';
 import { trialAssertionBound } from './model/merge-ledger.js';
 import { basename, dirname, join } from 'node:path';
 import { EnvironmentFault } from './app-environments.js';
@@ -178,6 +180,8 @@ export interface GatePorts {
   faultDedup?(key: string): boolean;
   open?(item: string): boolean;
   flaky?(check: string): string | null;
+  /** GY-4436: current machine load and reachability readings for flake-burst reporting. */
+  machines?(): readonly FlakeBurstMachine[];
   publish?(commit: string): Promise<void>;
   codeSize?(commit: string): Promise<{ source: number; tests: number } | null>;
   checkpoint?(): Promise<void>;
@@ -439,6 +443,15 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
       flakes = rerun.filter(check => !again.includes(check));
       for (const check of flakes) if (check.startsWith('test:')) noteFlake(check.slice(5));
       await fileWithHostCauses(ports, record, at, flakes, seenAssertion, `The batch gate on ${short(tip)}`, async rest => {
+        if (rest.length >= flakeBurstThreshold) {
+          const machines = ports.machines?.();
+          await fileFailure(ports, record, at(), flakeBurstFiling({
+            trial: `batch gate on ${short(tip)}`,
+            checks: rest,
+            machines: machines?.length ? machines : [{ host: hostname(), local: true, away: false, cores: cpus().length, busy: loadavg()[0] ?? null, celsius: null }],
+          }));
+          return;
+        }
         for (const check of rest) await fileFailure(ports, record, at(), { key: `flake:${check}`, title: `Flaky check on main: ${check}`, description: `The batch gate's check ${check} failed on ${short(tip)} and passed on its re-run. Make it deterministic.` });
       });
       let outright: Set<string> | null = null;

@@ -12,7 +12,7 @@ import { apiOk } from './api.js';
 import { deployPorts } from './deploy-ports.js';
 import { until } from './until.js';
 import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord, type GateRecord } from '../../src/batch-gate.js';
-import { fileFlakyCheck } from '../../src/daemon/control-plane.js';
+import { fileFlakeBurst, fileFlakyCheck } from '../../src/daemon/control-plane.js';
 import { defaultChildRun, type ChildRun } from '../../src/child-runner.js';
 import { runCycle } from '../../src/daemon/cycle.js';
 import { mergeWriterReads, type MergeWriterReads } from '../../src/daemon/cycle-merge-writer.js';
@@ -211,6 +211,7 @@ export function loopReads(where: Where, options: { gate: boolean; attribute?: bo
     flaky: async check => openFlakyItem(await where.snapshot(), check),
     note, createWork,
     fileFlaky: async (check, text) => fileFlakyCheck({ ...reads, createWork, note }, where.config.repository, await where.snapshot(), check, text),
+    fileFlakeBurst: async (trial, checks, machines) => fileFlakeBurst({ ...reads, createWork, note }, where.config.repository, await where.snapshot(), { trial, checks, machines }),
     // The gate record this loop keeps is its own managed repository's (GY-3199: a world may gate Mainworks itself).
     ...(options.gate ? { gate: { root: where.checkout, repository: where.config.repository } } : {}) };
 }
