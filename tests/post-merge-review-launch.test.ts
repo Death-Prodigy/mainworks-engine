@@ -1,5 +1,5 @@
 import { launchReview, pendingHeadless } from './helpers/pending-review.js';
-import { test } from './helpers/loop-state.js';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { symlink } from 'node:fs/promises';
@@ -59,7 +59,7 @@ const tokenOf = (principal: Principal) => credentials.find(credential => credent
 let store: Store, url: string;
 let root: string, credentialDirectory: string, config: Awaited<ReturnType<typeof loadMasterConfig>>, fleet: ReturnType<typeof registryFixture>['probe'];
 const herdrCalls: string[][] = [];
-useTestStore('post-merge-review-launch', { repository, credentials }, async ctx => {
+useTestStore('post-merge-review-launch', { repository, credentials, storeOptions: { migrated: true } }, async ctx => {
   ({ store, url } = ctx);
   // The loop's own checkout, with one reviewer profile.
   const repo = await gitRepo({ label: 'post-merge-launch-master' }); root = repo.root;
@@ -83,7 +83,7 @@ const herdr = (_command: string, args: string[]) => { herdrCalls.push(args); ret
 const mergeBaseTip = (work: Work) => { const tip = work.mergeLedger?.baseTip; return tip && tip !== unknownParent ? { baseTip: tip } : {}; };
 /** The real post-merge wiring: the launch through `launchReview`, registration through the real route, keyed like `dispatchEffects` keys it. */
 const realLaunch = (work: Work, requestId: string) => launchReview(root, work, 'reviewer-claude', [], at(), {
-  run: herdr, probe: fleet, requestId, postMerge: { mergeSha: work.delivery!.mergeSha, ...mergeBaseTip(work) },
+  run: herdr, probe: fleet, requestId, headlessStartupMs: 0, postMerge: { mergeSha: work.delivery!.mergeSha, ...mergeBaseTip(work) },
 });
 const items: Work[] = [];
 const effects: DispatchEffects = {
@@ -220,7 +220,7 @@ test('integration:review-brief-proof-bindings — real ordinary and post-merge l
     }
     await insert(work);
     const prompts: string[] = [];
-    await launchReview(root, work, 'reviewer-claude', [], at(), { run: herdr, headless: (command, args, options) => { prompts.push(args.at(-1)!); return pendingHeadless(command, args, options); }, probe: fleet, ...(postMerge ? { postMerge: { mergeSha: M, baseTip: B } } : {}) });
+    await launchReview(root, work, 'reviewer-claude', [], at(), { run: herdr, headless: (command, args, options) => { prompts.push(args.at(-1)!); return pendingHeadless(command, args, options); }, headlessStartupMs: 0, probe: fleet, ...(postMerge ? { postMerge: { mergeSha: M, baseTip: B } } : {}) });
     const record = (await readReviewLedger(root)).reviews.find(entry => entry.key === work.key)!;
     assert.deepEqual(record.reviewInputs, { criteria: work.criteria, scenarioRequirements: work.scenarioRequirements });
     // A changed later snapshot must not replace the launch facts when its session is reminded.
