@@ -7,14 +7,17 @@ import { compactLedger } from '../src/store/compaction.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 /**
- * GY-4424: tests/compaction-statements-bounded-large-table.test.ts flaked when
- * `batchLooseSql` / `batchWholeSql` timed out under the 250 ms cap. Inside `batchItems`,
- * the correlated `newest` subquery filtered `n.work_id = w.work_id ORDER BY n.seq DESC LIMIT 1`.
- * When `events` has few distinct `work_id`s with many rows each, PostgreSQL's planner dropped
- * `work_id` from the sort order and chose `Index Scan Backward using events_pkey`, scanning
- * tens of thousands of rows per item instead of seeking `events_work(work_id, seq)`.
+ * GY-4424: tests/compaction-statements-bounded-large-table.test.ts flaked under the 250 ms
+ * statement cap for two reasons:
+ * 1. Inside `batchItems`, the correlated `newest` subquery filtered `n.work_id = w.work_id ORDER BY n.seq DESC LIMIT 1`.
+ *    When `events` has few distinct `work_id`s with many rows each, PostgreSQL's planner dropped
+ *    `work_id` from the sort order and chose `Index Scan Backward using events_pkey`, scanning
+ *    tens of thousands of rows per item instead of seeking `events_work(work_id, seq)`.
+ * 2. `deleteEvents` deleted the entire `ledgerCompactionBatch` (2,000 rows) in a single `DELETE`
+ *    statement, firing the row-level immutability trigger 2,000 times and dirtying thousands of
+ *    buffers in one statement that exceeded 250 ms under parallel test I/O.
  */
-test('unit:compaction-statements-bounded-large-table-pinned — compaction batch queries seek events_work for newest seq instead of scanning events_pkey backward', async t => {
+test('unit:compaction-statements-bounded-large-table-pinned — compaction batch queries seek events_work and chunk DELETE statements', async t => {
   const store = await withDatabase('compaction-bounded-pinned');
   t.after(() => store.close());
   await store.init();
@@ -39,6 +42,7 @@ test('unit:compaction-statements-bounded-large-table-pinned — compaction batch
   await store.pool.query('ANALYZE events');
 
   const captured: { sql: string; values: unknown[] }[] = [];
+  const deleteChunkSizes: number[] = [];
   store.pool.on('acquire', (client: any) => {
     if (client.pinnedCapture) return;
     client.pinnedCapture = true;
@@ -48,6 +52,9 @@ test('unit:compaction-statements-bounded-large-table-pinned — compaction batch
       const values = Array.isArray(args[1]) ? args[1] : (args[0]?.values ?? []);
       if (/^WITH items AS MATERIALIZED/.test(sql.trim()) && !captured.some(c => c.sql === sql)) {
         captured.push({ sql, values });
+      }
+      if (/^DELETE FROM events WHERE seq = ANY\(\$1::bigint\[\]\)/.test(sql.trim()) && Array.isArray(values[0])) {
+        deleteChunkSizes.push(values[0].length);
       }
       return query(...args);
     };
@@ -67,4 +74,13 @@ test('unit:compaction-statements-bounded-large-table-pinned — compaction batch
       `expected events rows scanned to stay bounded by batch (${batch}), got ${plan.summary}`,
     );
   }
+
+  deleteChunkSizes.length = 0;
+  const fullBatch = await compactLedger(store.pool, { batches: 1, pauseMs: 0 });
+  assert.ok(fullBatch.total >= 1_000, `expected default-batch compaction to remove a large batch, removed ${fullBatch.total}`);
+  assert.ok(deleteChunkSizes.length > 1, `expected DELETE FROM events to be chunked across multiple statements, got sizes [${deleteChunkSizes.join(', ')}]`);
+  assert.ok(
+    Math.max(...deleteChunkSizes) <= 200,
+    `expected every DELETE FROM events statement to delete at most 200 rows, got max ${Math.max(...deleteChunkSizes)}`,
+  );
 });

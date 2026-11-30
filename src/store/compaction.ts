@@ -29,6 +29,7 @@ const moveBasesDepRows = 100;
 const moveBasesBaseChunk = 10;
 const moveBasesPromoteChunk = 10;
 const moveBasesRebaseChunk = 50;
+const deleteEventsChunk = 200;
 const ledgerCompactionBudgetMs = 60_000;
 const ledgerCompactionBatches = 20;
 const ledgerCompactionPauseMs = 100;
@@ -153,11 +154,15 @@ async function withTx<T>(pool: pg.Pool, fn: (db: pg.PoolClient) => Promise<T>): 
     throw error;
   } finally { db.release(); }
 }
-const deleteEvents = async (db: pg.PoolClient, seqs: string[], unowned = false) =>
-  seqs.length ? (await db.query(
-    `DELETE FROM events WHERE seq = ANY($1::bigint[])${unowned ? ' AND work_id IS NULL' : ''} RETURNING seq, kind, pg_column_size(payload) AS bytes`,
-    [seqs],
-  )).rows as DeletedRow[] : [];
+async function deleteEvents(db: pg.PoolClient, seqs: string[], unowned = false): Promise<DeletedRow[]> {
+  if (!seqs.length) return [];
+  const rows: DeletedRow[] = [];
+  const sql = `DELETE FROM events WHERE seq = ANY($1::bigint[])${unowned ? ' AND work_id IS NULL' : ''} RETURNING seq, kind, pg_column_size(payload) AS bytes`;
+  for (let i = 0; i < seqs.length; i += deleteEventsChunk) {
+    rows.push(...(await db.query(sql, [seqs.slice(i, i + deleteEventsChunk)])).rows as DeletedRow[]);
+  }
+  return rows;
+}
 const writeAudit = (db: pg.PoolClient, actor: string, details: Record<string, unknown>) =>
   db.query('INSERT INTO events(work_id,actor,kind,payload) VALUES(NULL,$1,$2,$3)', [actor, ledgerCompactedKind, JSON.stringify({ details })]);
 
