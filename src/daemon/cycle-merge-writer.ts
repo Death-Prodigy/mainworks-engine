@@ -824,7 +824,7 @@ async function startMergeFlight(cycle: Pick<Cycle, 'state' | 'effects' | 'now'> 
     void recorder(reporting, { kind: 'trial-step', head: position.head, step, at: startedAt, ...(report?.output ? { output: report.output.slice(-4000) } : {}), ...(report?.tests ? { tests: report.tests } : {}) }).catch(() => {});
   };
   // Trials running at once divide the host's cores among every slot, not only this flight's heads (GY-3182).
-  void mergeHeads(timedMergePorts({ ...cancellableTrials(mergeFlightTrials(reads, state, () => effects.persist(state), options.adopted, cycle.log), entry.trials!), record: recorder }, writer, () => effects.persist(state)), heads, onStep)
+  void mergeHeads(timedMergePorts({ ...cancellableTrials(mergeFlightTrials(reads, state, () => effects.persist(state), options.adopted, cycle.log), entry.trials!), machines: reads.machines ?? (() => state.hosts), record: recorder }, writer, () => effects.persist(state)), heads, onStep)
     .then(results => { entry.settled = { results }; }, error => { entry.settled = { error }; });
 }
 
