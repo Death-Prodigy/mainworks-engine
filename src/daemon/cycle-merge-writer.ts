@@ -47,11 +47,7 @@ import { formatAge } from '../model/duration.js';
 
 /** The merge writer's ports (merge-writer/executor.ts). */
 export interface MergeWriterReads extends MergePorts {
-  /**
-   * GY-1854: whether a new merge may start now, asked only when one is due. A stalled merge call
-   * is admitted once per five-minute window; settling, replays and owed reworks never ask. Absent,
-   * every due merge starts.
-   */
+  /** GY-1854: whether a due merge may start now (a stalled merge call once per five minutes; settling, replays and owed reworks never ask); absent, every due merge starts. */
   admit?(): boolean;
   /** GY-3328: provisions the image trials run when this host lacks it, before a detached trial launches (install/trial-image.ts `ensureTrialImage`); absent, nothing is provisioned. */
   ensureTrialImage?(): Promise<void>;
@@ -68,38 +64,21 @@ export interface MergeWriterReads extends MergePorts {
   itemPreviews?: ItemPreviewPorts;
   /** One git call in the coordinator checkout (`git -C <root>` and the child's stdout, with `env` for the author like the trial's own); absent, the serve-revert step reads nothing. */
   git?: (args: string[], env?: Record<string, string>) => Promise<string>;
-  /**
-   * GY-2990: the served commit and its required cases' verdict, as the serve pass recorded it
-   * (serve-app.ts `readServeRecord`); absent, a failing serve reverts nothing. Null when nothing
-   * serves or the verdict has not run against the served commit.
-   */
+  /** GY-2990: the served commit and its required cases' verdict (serve-app.ts `readServeRecord`), null when nothing serves or no verdict ran on it; absent, a failing serve reverts nothing. */
   serveRecord?(): Promise<{ commit: string; check: { verified: boolean; case: string | null; step: string | null; reason: string | null } | null } | null>;
-  /**
-   * GY-2990: files the re-land item (`POST /api/work` as the master's operator-agent identity)
-   * under `idempotencyKey`, the same on every retry, so a filing whose reply was lost is never
-   * filed twice; answers what the control plane filed. Absent, the pushed revert stands without
-   * its re-land until a loop that can file adopts it.
-   */
+  /** GY-2990: files the re-land item (`POST /api/work` as the master's operator-agent identity) under `idempotencyKey`, the same on every retry so a lost reply never files twice; absent, the pushed revert waits for a loop that can file. */
   createWork?(input: RelandInput, idempotencyKey: string): Promise<{ key?: string } | null>;
   /** GY-3443: records `proof` as passing on `work`'s candidate head (`POST work/ID/evidence` as the master's operator-agent identity, as `master attest` does); absent, nothing is attested. */
   attest?(work: Work, proof: string, reason: string, idempotencyKey: string): Promise<unknown>;
   /** GY-3119: the checkout whose .graphyard/main-gate.json the batch gate keeps, and the repository it gates; absent, no batch gate runs. */
   gate?: { root: string; repository: string; /** GY-3296: the app environment lifecycle; absent, the loop's own over the root's state file. */ environments?: ReturnType<typeof import('../app-environments.js').environmentLifecycle>; /** GY-3193: runs the preview cases on the host against the commit; absent, each is reported not covered. */ previews?(commit: string): Promise<PreviewCaseRun[]>; /** GY-3747: times a fresh repository from connect to first merge in a scratch install of the commit. */ onboarding?(commit: string): Promise<import('../onboarding-time.js').OnboardingRun>; /** GY-3444: the machine's trial slot directory the gate reads its waits from; absent, the launcher's own. */ slots?: string; /** GY-3627: build the warm test image once for a verified commit and push it to each ready compute host. */ warmImage?(commit: string): Promise<unknown>; /** GY-4116: runs the project's declared deploy commands for a verified commit. */ deploy?(commit: string): Promise<import('../deploy-commands.js').DeployAttempt>; /** GY-3874: the ready test machines the daily catalog's shards go to, read once, and how to run a shard of cases on one; absent, this machine runs the whole catalog. */ catalogHosts?(commit: string, deadline: number): Promise<{ hosts: import('../merge-writer/remote-shards.js').HostReading[]; run(host: string, index: number, cases: readonly string[]): Promise<import('../merge-writer/e2e-trial.js').TrialE2eCase[]>; close(): Promise<void> }> };
-  /**
-   * GY-3199: publishes `commit` at `refs/graphyard/verified` on this checkout's origin with the
-   * merge writer's deploy key alone, like every other push — the ref every install's deploy watch
-   * reads. Absent (a test's reads without the push), the gate verifies without publishing.
-   */
+  /** GY-3199: publishes `commit` at `refs/graphyard/verified` (every install's deploy watch reads it) with the deploy key alone, like every push; absent, the gate verifies without publishing. */
   pushVerified?(commit: string): Promise<void>;
   /** Pushes the release tag with the merge writer's deploy key after successful deployment. */
   pushReleaseTag?(commit: string): Promise<string>;
   /** GY-4070: GitHub's rate limit as the response headers of `GET /rate_limit` report it, read with the token these reads' git calls carry; null when GitHub did not answer. Absent, the remaining limit is never read. */
   githubRateLimit?(): Promise<GithubRateLimit | null>;
-  /**
-   * GY-3159: launches one merge flight's trial as a detached run that survives this loop's restart
-   * onto a new release. Absent (a test's substituted trial, or a reads set that never detached),
-   * the flight's trials run in this process and a restart discards them.
-   */
+  /** GY-3159: launches a merge flight's trial as a detached run that survives the loop's restart; absent (a substituted trial), trials run in this process and a restart discards them. */
   launchTrialRun?(request: TrialRunRequest): TrialRunHandle;
   /** GY-3159: the trial run a restart left for `key`'s `head` — alive, or its verdict recorded — watched again; null when its directory holds no such run. */
   adoptTrialRun?(ref: { key: string; head: string; mergeSha: string; directory: string }): Promise<TrialRunHandle | null>;
@@ -130,11 +109,7 @@ const trialItemInputs = (item: Parameters<MergePorts['trial']>[2], trialHost: st
   return { proofs: criterionProofs(item), e2eProofs: e2eProofsOf(item), checkProofs: checkProofsOf(item), reproduce: item.type !== 'chore', ...(selectorApproved ? { selectorApproved: true as const } : {}), ...(trialHost ? { trialHost } : {}) };
 };
 
-/**
- * GY-3290: a trial — a merge's, the batch gate's, a diagnostic's, a revert's; in this process or
- * detached — is one heavy job of the host: it waits here for a slot of the budget every Mainworks
- * project on the host shares, naming the holders as its step, before anything of it starts.
- */
+/** GY-3290: every trial (merge, batch gate, diagnostic, revert; in process or detached) is one heavy job: it waits for a slot of the host budget every project shares, naming the holders as its step. */
 export const heavyTrial = <T>(key: string, onStep: ((step: string) => void) | undefined, signal: AbortSignal | undefined, trial: (host?: string) => Promise<T>, until?: AbortSignal, gate?: boolean) =>
   gate
     ? withHeavyJob(testMergeLabel(key), () => trial(undefined), { onWait: () => onStep?.(waitStep(setting(slotsDirectoryVariable)!)), signal, until, reserved: true })
@@ -144,12 +119,9 @@ export const heavyTrial = <T>(key: string, onStep: ((step: string) => void) | un
 export interface GithubCallsOptions { state: Pick<DaemonState, 'github'>; sleep?: (ms: number) => Promise<void> }
 
 /**
- * The reads over the coordinator checkout `root` (its object store holds every submitted head,
- * GY-1523, and the trial commits). Git writes are the trial ref and the one leased push to
- * `origin`; a trial checkout under `base` is the only worktree made. The push child's environment
- * is `pushEnvironment`: the deploy key as GIT_SSH_COMMAND and no other credential. The loop wires
- * them in effects.ts; a test hands its own through `effects.mergeWriter`. With `github` the reads
- * count their GitHub API calls on that cursor (GY-4070), and `githubApi` is the API the limit is read from.
+ * The reads over the coordinator checkout `root` (its object store holds every submitted head, GY-1523). Git writes are the
+ * trial ref and the one leased push to `origin`, whose environment is `pushEnvironment` (the deploy key alone); a trial
+ * checkout under `base` is the only worktree. Wired in effects.ts; with `github` they count GitHub API calls (GY-4070).
  */
 export function mergeWriterReads(config: Pick<MasterConfig, 'baseBranch' | 'run' | 'repository'>, root: string, run: ChildRun,
   options: { base: string; record: MergePorts['record']; hold?: MergePorts['hold']; holdOpening?: MergePorts['holdOpening']; trial?: typeof runMergeTrial; environment?: NodeJS.ProcessEnv; now?: () => number;
@@ -167,14 +139,17 @@ export function mergeWriterReads(config: Pick<MasterConfig, 'baseBranch' | 'run'
     if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`The coordinator checkout holds no ${ref} to merge onto`);
     return sha;
   };
-  // GY-4070: a git call spends the host's GitHub API limit when it carries the GitHub token. With a
-  // token or the gh login every call to the remote does; with the deploy key alone a push never does
-  // (it is SSH, the key alone) and a fetch does only when origin fetches GitHub over https, where the
-  // host's credential helper supplies the token.
+  // GY-4070: a git call spends the GitHub API limit when it carries the token: with a token or the gh login every remote call
+  // does; with the deploy key alone a push never does, and a fetch only when origin is GitHub over https (the credential helper's token).
   const tokenRemote = !!(settings.tokenFile || settings.pushAuth);
   let githubHttpsOrigin: Promise<boolean> | undefined;
   const counted = async (source: GithubCallSource, carriesToken: boolean | Promise<boolean>) => {
     if (options.github && await carriesToken) await githubCall(options.github.state.github, source, { sharePercent: config.run.githubCallSharePercent, now: options.now, sleep: options.github.sleep });
+  };
+  // A release publication (the verified ref, a release tag) pushed with the deploy key alone, like every other push.
+  const publish = async (refspec: string) => {
+    await counted('releasePublish', tokenRemote);
+    await run('git', ['-C', root, 'push', remote, refspec], { env: pushEnvironment(settings, options.environment) });
   };
   // The token git sends GitHub: the merge writer's token file, else the gh login's.
   const githubToken = async () => settings.tokenFile
@@ -186,7 +161,7 @@ export function mergeWriterReads(config: Pick<MasterConfig, 'baseBranch' | 'run'
     fetch: async () => {
       // `git remote get-url` names the URL a fetch of origin uses (its insteadOf rewrites applied) and reaches no remote.
       await counted('observation', tokenRemote || (githubHttpsOrigin ??= git('remote', 'get-url', 'origin').then(url => isGithubHttps(url.trim()), () => false)));
-      if (settings.tokenFile || settings.pushAuth) await gitAs(['fetch', '--no-tags', remote, `+refs/heads/${base}:${ref}`], pushEnvironment(settings, options.environment));
+      if (tokenRemote) await gitAs(['fetch', '--no-tags', remote, `+refs/heads/${base}:${ref}`], pushEnvironment(settings, options.environment));
       else await git('fetch', '--no-tags', 'origin', base);
       return tip();
     },
@@ -211,27 +186,18 @@ export function mergeWriterReads(config: Pick<MasterConfig, 'baseBranch' | 'run'
       try { await run('git', ['-C', root, ...pushArgs(base, baseTip, mergeSha, remote)], { env: pushEnvironment(settings, options.environment) }); return 'pushed'; }
       catch (error) { if (staleLeaseRejection(output(error))) return 'rejected'; throw pushFailureWithStderr(error); }
     },
-    // GY-3199: the batch gate's own publication — the verified commit at refs/graphyard/verified, pushed with the deploy key alone like every other push.
-    pushVerified: async commit => {
-      await counted('releasePublish', tokenRemote);
-      await run('git', ['-C', root, 'push', remote, `${commit}:${mainworksVerifiedRef}`], { env: pushEnvironment(settings, options.environment) });
-    },
+    // GY-3199: the batch gate's own publication, the verified commit at refs/graphyard/verified.
+    pushVerified: commit => publish(`${commit}:${mainworksVerifiedRef}`),
     pushReleaseTag: async commit => {
-      await counted('releasePublish', tokenRemote);
-      const date = new Date(Number((await git('show', '-s', '--format=%ct', commit)).trim()) * 1000);
-      const tag = `v${publishedVersion(commit, date)}`;
-      await run('git', ['-C', root, 'push', remote, `${commit}:refs/tags/${tag}`], { env: pushEnvironment(settings, options.environment) });
+      const tag = `v${publishedVersion(commit, new Date(Number((await git('show', '-s', '--format=%ct', commit)).trim()) * 1000))}`;
+      await publish(`${commit}:refs/tags/${tag}`);
       return tag;
     },
-    // GY-4070: GitHub's remaining limit, read from its response headers with the token git sends it. Only reads that
-    // count their calls read it, and a GitHub login that answers nothing reads as no reading, never as a limit.
+    // GY-4070: GitHub's remaining limit from its response headers, read with git's token by reads that count their calls; no answer is no reading, never a limit.
     ...(options.github ? { githubRateLimit: async () => { const token = await githubToken(); return token ? readGithubRateLimit(options.githubApi ?? githubApiUrl, token, options.now?.()) : null; } } : {}),
     // The whole first-parent history, not a window of it: an intent older than any bound is still a push (AC-5).
     holds: sha => firstParentHolds(args => git(...args), ref, sha),
-    // GY-3159: the merge flights' trials run detached from this process (cycle-merge-writer
-    // `mergeFlightTrials`), so the restart onto a newly served release leaves them running for the
-    // next loop to adopt instead of killing them mid-verdict. A caller that substituted its own
-    // trial keeps the in-process one and no detached machinery.
+    // GY-3159: merge flights' trials run detached (`mergeFlightTrials`), so a restart onto a new release leaves them for the next loop to adopt; a substituted trial runs in process.
     ...(options.trial ? {} : {
       launchTrialRun: (request: TrialRunRequest) => launchTrialRun({ runsRoot: trialRunsDirectory(root), spec: { version: 1, ...request, root, base: options.base, hidden, startedAt: new Date((options.now ?? Date.now)()).toISOString() } }),
       adoptTrialRun: (ref: { key: string; head: string; mergeSha: string; directory: string }) => adoptTrialRun(ref),
@@ -241,11 +207,9 @@ export function mergeWriterReads(config: Pick<MasterConfig, 'baseBranch' | 'run'
 }
 
 /**
- * GY-3140, GY-3451, GY-3563: the due heads a recorded base failure holds out of trial, and that
- * failure's reason. While the failure stands (`standingBaseFailure`: until main changes the failing
- * tests or the files they select) only hotfixes and base repairs are trialled, so the trial slots go
- * to what turns main green; every other head waits. Nothing is held when no base failure is
- * recorded, the checkout cannot be read, or the reads carry no git.
+ * GY-3140, GY-3451, GY-3563: the due heads a standing base failure holds out of trial, and its reason: until main changes the
+ * failing tests or the files they select (`standingBaseFailure`) only hotfixes and base repairs trial. Nothing is held when no
+ * base failure is recorded, the checkout cannot be read, or the reads carry no git.
  */
 async function baseFailureHolds(reads: MergeWriterReads, ledger: Readonly<Record<string, MergeLedgerState>>, due: readonly Work[]): Promise<{ held: Set<string>; reason: string }> {
   const none = { held: new Set<string>(), reason: '' };
@@ -257,11 +221,7 @@ async function baseFailureHolds(reads: MergeWriterReads, ledger: Readonly<Record
   } catch { return none; }
 }
 
-/**
- * GY-4159: while the batch gate on main's current tip failed naming no failing test, only hotfixes,
- * items whose criteria name `batch-gate-repaired`, and base repairs are trialled; ordinary items
- * wait for the gate without recording a ledger refusal.
- */
+/** GY-4159: while the batch gate on main's tip failed naming no failing test, only hotfixes, `batch-gate-repaired` items and base repairs trial; the rest wait unrefused. */
 async function gateFailureHolds(reads: MergeWriterReads, due: readonly Work[]): Promise<{ red: boolean; held: Set<string>; reason: string }> {
   const none = { red: false, held: new Set<string>(), reason: '' };
   const record = due.length ? gateRedRecord(reads) : null;
@@ -325,10 +285,8 @@ function nameFlight(state: DaemonState) {
 }
 
 /**
- * GY-3099: the trial ports of a flight whose running trials the cycle can cancel. Each trial is
- * registered with the heads it carries; a cancelled one rejects at once with its
- * `TrialCancelledError`, without waiting for its children to die or its test step to finish, so
- * every head it carried is settled as failed before it was recorded and stays queued.
+ * GY-3099: a flight's trial ports, each trial registered with the heads it carries so the cycle can cancel it: a cancelled
+ * one rejects at once with its `TrialCancelledError`, so every head it carried settles unrecorded and stays queued.
  */
 function cancellableTrials(ports: MergeWriterReads, trials: Set<RunningTrial>): MergeWriterReads {
   const wrap = <T>(heads: { key: string; head: string }[] | undefined, call: (signal: AbortSignal) => Promise<T>): Promise<T> => {
@@ -381,20 +339,14 @@ export const trialFailureRework = (work: Work, head: string, reason: string, cau
 
 /** The test files a timed-out trial's log names: the slow files the runner was reporting when the time budget ran out. */
 const timeoutFiles = (error: TrialTimeoutError) => [...new Set(error.logTail.match(/tests\/[\w./-]+\.test\.ts/g) ?? [])];
-/**
- * The refusal of a head whose trial timed out `count` times while other heads passed or waited behind it (GY-2079):
- * recorded with cause `trial-failed`, so the queue drops the head and the refusal grounds the
- * rework, naming the slow test files where the runner reported them.
- */
+/** GY-2079: the refusal (cause `trial-failed`, so it grounds a rework) of a head whose trial timed out `count` times while other heads passed or waited, naming the slow test files. */
 export const trialTimeoutReason = (count: number, files: readonly string[]) =>
   `trial failed: the trial timed out ${count} times while other heads passed or waited${files.length ? `: ${files.slice(0, 10).join(', ')}` : ''}`.slice(0, 2000);
 /** One timeout record of `state.mergeWriter.timeouts`. */
 type TrialTimeout = NonNullable<MergeWriterState['timeouts']>[number];
 /**
- * A trial timeout of `flight` counts on its head's record: one where another head passed since the
- * head's previous timeout, or other heads wait behind it, counts toward the refusal bound, and at the
- * bound names its ground. A timeout with no other head passing or waiting is host noise: its count stands. The head keeps its queue place
- * either way (GY-3353: a head moved behind every newer arrival never came round again).
+ * A trial timeout of `flight` counts toward the refusal bound, naming its ground at the bound, when another head passed since
+ * its previous timeout or others wait behind it; otherwise it is host noise. The head keeps its queue place either way (GY-3353).
  */
 function countTrialTimeout(writer: MergeWriterState, flight: { key: string; id: string; head: string }, at: string, files: readonly string[], othersWaiting: boolean): TrialTimeout {
   const timeouts = writer.timeouts ??= [];
@@ -416,10 +368,8 @@ const errorText = (error: unknown) => error instanceof Error ? error.message : S
 const replyUnknown = (error: unknown) => { const status = mergeRecordStatus(error); return status === null || status >= 500 || status === 408 || status === 429; };
 
 /**
- * Trials running at once divide the host's cores, so their shards never oversubscribe it; a trial
- * given 1/`share` of the cores gets `share` times the deadline (GY-3183), so the suite that passes
- * alone within the limit is not timed out for running beside others. GY-3509: an explicit deadline
- * (the batch gate's) is already a bound and is kept as given; only the default trial deadline scales.
+ * Trials at once divide the host's cores; one given 1/`share` of them gets `share` times the default deadline (GY-3183),
+ * so running beside others never times it out. GY-3509: an explicit deadline (the batch gate's) is kept as given.
  */
 export function trialShareAllowance(share: number | undefined, timeoutMs?: number, cores = availableParallelism()): { timeoutMs: number; cores?: number } {
   const deadline = timeoutMs ?? trialTimeoutMinutes * 60_000;
@@ -428,17 +378,13 @@ export function trialShareAllowance(share: number | undefined, timeoutMs?: numbe
 }
 
 /**
- * GY-2053: the writer's worst case for one flight — one trial timeout (scaled by the most trials that share the host, GY-3183), then a landing that re-merges onto each
- * tip move another head's landing makes (GY-3120), one cycle's allowance per head that can trial at once
- * (`run.mergeWriter.parallel`, plus the diagnostic flight) — the bound a held head's motion is judged inside (owed-report.ts `mergeWriterMotionBound`).
+ * GY-2053: the writer's worst case for one flight, a trial timeout plus a cycle per head that can trial at once
+ * (`run.mergeWriter.parallel` plus the diagnostic flight): the bound a held head's motion is judged inside (owed-report.ts).
  */
 const mergeWriterFlightBoundMs = (run: { intervalSeconds?: number; mergeWriter?: { parallel?: number } }) =>
   ((run.mergeWriter?.parallel ?? defaultMergeWriterParallel) + 1) * (trialTimeoutMinutes * 60_000 + (run.intervalSeconds ?? 20) * 1000);
 
-/**
- * GY-2053: what one recorded write says, as the reader reads it — the attempt step the writer's summary reports as its newest movement.
- * Every ledger write a flight or a reconcile makes is attempt progress: an intent, a trial verdict, a push, a reconcile.
- */
+/** GY-2053: what one recorded write says, the attempt progress the writer's summary reports as its newest movement. */
 const attemptProgressLine = (item: { key: string }, event: MergeRecordEvent): string => {
   const sha = (value: unknown) => typeof value === 'string' && value ? value.slice(0, 12) : null;
   switch (event.kind) {
@@ -455,11 +401,8 @@ const attemptProgressLine = (item: { key: string }, event: MergeRecordEvent): st
 const unconfirmedWaiters = new WeakMap<MergeWriterState, Map<string, Set<() => void>>>();
 const hasUnconfirmed = (writer: MergeWriterState, id: string) => (writer.unconfirmed ?? []).some(entry => entry.id === id);
 const waitForConfirmed = (writer: MergeWriterState, id: string) => new Promise<void>(resolve => {
-  let byItem = unconfirmedWaiters.get(writer);
-  if (!byItem) unconfirmedWaiters.set(writer, byItem = new Map());
-  let set = byItem.get(id);
-  if (!set) byItem.set(id, set = new Set());
-  set.add(resolve);
+  const byItem = unconfirmedWaiters.get(writer) ?? new Map<string, Set<() => void>>();
+  unconfirmedWaiters.set(writer, byItem.set(id, (byItem.get(id) ?? new Set()).add(resolve)));
 });
 const notifyConfirmed = (writer: MergeWriterState) => {
   const byItem = unconfirmedWaiters.get(writer);
@@ -472,12 +415,9 @@ const notifyConfirmed = (writer: MergeWriterState) => {
 };
 
 /**
- * The record port of one attempt (GY-1852, GY-3981): every write carries the attempt id and its
- * place in the attempt, so its key (`mergeRecordKey`) is never sent with any other input. Writes
- * for one item run in write-number order and wait while an earlier write for that item is
- * unconfirmed; other items never wait. A write whose reply is unknown is kept on
- * `state.mergeWriter.unconfirmed` with its exact input, for `replayUnconfirmed`. Each write is
- * also the attempt progress the summary reports (GY-2053), recorded before it is sent.
+ * The record port of one attempt (GY-1852, GY-3981): each write carries the attempt id and its place, so its key
+ * (`mergeRecordKey`) never meets other input. One item's writes run in order and wait while an earlier one is unconfirmed;
+ * a write whose reply is unknown is kept with its exact input for `replayUnconfirmed`. Each is attempt progress (GY-2053).
  */
 function attemptRecorder(writer: MergeWriterState, record: MergePorts['record'], attempt: string, at: () => string): MergePorts['record'] {
   const nextByItem = new Map<string, number>();
@@ -504,13 +444,10 @@ function attemptRecorder(writer: MergeWriterState, record: MergePorts['record'],
 }
 
 /**
- * Every write whose reply was lost, replayed at the start of every merge step whether or not
- * trials are running (GY-1852, GY-3981): the identical input under the identical key, so a write
- * the server holds answers its stored receipt without recording anything twice. A key the server
- * refuses as reused with different input, any other answer the server gave, or a write still
- * unanswered after `mergeWriterUnconfirmedReplays` cycles is never sent again: the item's merge
- * ledger, as the snapshot read it, is adopted, and the next merge runs under a new attempt id.
- * Answers whether any write was handled; only the items whose writes were unconfirmed wait.
+ * Every write whose reply was lost, replayed with identical input and key at the start of every merge step (GY-1852,
+ * GY-3981), so a held write answers its receipt. A key refused as reused, any other answer, or a write unanswered after
+ * `mergeWriterUnconfirmedReplays` cycles is never sent again: the snapshot's ledger is adopted under a new attempt id.
+ * Answers whether any write was handled.
  */
 export async function replayUnconfirmed(cycle: Pick<Cycle, 'state' | 'now' | 'snapshot' | 'performed'>, record: MergePorts['record']): Promise<boolean> {
   const { state, now, snapshot, performed } = cycle;
@@ -528,7 +465,7 @@ export async function replayUnconfirmed(cycle: Pick<Cycle, 'state' | 'now' | 'sn
     const ledger = item?.mergeLedger ? `${item.mergeLedger.state}${item.mergeLedger.mergeSha ? ` ${item.mergeLedger.mergeSha.slice(0, 12)}` : ''}` : 'empty';
     const adopt = (why: string) => action('done', `The ${kind} record of ${pending.key} (attempt ${pending.attempt}, write ${pending.write}) ${why}; it is never sent again: the item's merge ledger (${ledger}) is adopted and the next merge runs under a new attempt id`);
     if (!item) { adopt('names an item the snapshot no longer holds'); continue; }
-    // A failed trial's refusal grounds a rework the lost reply never handed the settled flight: it is owed once the server holds the refusal (the replay stored or answered it, or the adopted ledger records it), and asked for by requestPendingReworks.
+    // A refusal's rework the lost reply never handed the flight is owed once the server holds the refusal (replayed, or in the adopted ledger).
     const head = String(pending.event.head ?? '').toLowerCase(), reason = String(pending.event.reason ?? '');
     const cause = typeof pending.event.cause === 'string' ? pending.event.cause as MergeRefusalCause : undefined;
     const owe = () => { if (kind === 'refused' && isReworkCause(cause)) oweRework(writer, { key: pending.key, id: pending.id, head, reason: reason.slice(0, 2000), ...(cause ? { cause } : {}), refusedAt: at() }); };
@@ -558,24 +495,16 @@ export async function replayUnconfirmed(cycle: Pick<Cycle, 'state' | 'now' | 'sn
 /** The action key a pending rework of `key`'s `head` is recorded under. */
 export const mergeWriterReworkKey = (key: string, head: string) => `${mergeWriterActionKey(key, head)}:rework`;
 /**
- * Every rework the writer still owes (AC-3), asked for again this cycle. One the snapshot shows
- * applied — the item reworked, on a new head, or done — is settled without a request: the server
- * applied it, whatever became of the answer. Otherwise the decision is requested; a request that
- * fails (the plane down, a refusal) keeps the record for the next cycle and is counted, so a
- * transient failure never loses the rework. Without the decision effects the record waits, named
- * for the operator. Answers whether the state changed.
+ * Every rework the writer still owes (AC-3), asked for again this cycle unless the snapshot shows it applied (reworked, a new
+ * head, or done). A failed request keeps the record, counted, for the next cycle; without the decision effects it waits,
+ * named for the operator. Answers whether the state changed.
  */
 async function requestPendingReworks(cycle: Pick<Cycle, 'state' | 'effects' | 'now' | 'snapshot' | 'performed'>, reads: MergeWriterReads): Promise<boolean> {
   const { state, effects, now, snapshot, performed } = cycle;
   const writer = state.mergeWriter;
   const at = () => new Date(now()).toISOString();
-  // GY-2166: the settlement that first owed a trial failure's rework lives only in memory, so the
-  // restart an upgrade delivered mid-settlement kept the refusal and lost the request: the head
-  // stayed out of the queue (mergeQueue drops a trial-refused head) with its rework unasked, and
-  // the item's test gate then refuses `merge writer has not trialled …` to no answerer — three
-  // owed-decision faults on 19 October 2026. The record re-derives the debt: every head the ledger
-  // still refuses with `trial failed` on its exact candidate is owed its rework here, whatever
-  // became of the flight, until the snapshot shows it applied.
+  // GY-2166: a restart mid-settlement lost the in-memory rework of a refused head, which then sat out of the queue unasked;
+  // so every head the ledger still refuses with `trial failed` on its exact candidate is owed its rework until applied.
   for (const item of snapshot.work) {
     const refused = trialRefusalHeld(item.candidate, item.mergeLedger);
     if (!refused || item.reworkRequested) continue;
@@ -627,20 +556,27 @@ const serveRevertState = (state: DaemonState) => state.mergeWriter.serveRevert ?
 /** One revert the loop keeps: a pushed revert and the serve it answered (merge-writer-state.ts `serveRevert.reverts`). */
 type RevertReceipt = NonNullable<MergeWriterState['serveRevert']>['reverts'][number];
 
-/**
- * GY-4068: a revert the batch gate pushed whose `merge.serve-revert` record the control plane did
- * not take. It rides as an unrecorded receipt, which mergeWriterStep records again, each cycle,
- * until the item's ledger holds it. Without a loop state nothing keeps it.
- */
+/** GY-4068: a revert the batch gate pushed whose `merge.serve-revert` record the control plane did not take, kept unrecorded for mergeWriterStep to record each cycle until the ledger holds it. */
 export function oweServeRevertRecord(state: DaemonState | undefined, owed: Omit<RevertReceipt, 'recorded'>): void {
   if (state) serveRevertState(state).reverts.push({ recorded: false, ...owed });
 }
 
+/** Records a pushed revert's receipt on its culprit's ledger. */
+const recordReverted = (reads: MergeWriterReads, culprit: Work, done: Omit<RevertReceipt, 'recorded' | 'culprit'>) => reads.record(culprit, { kind: 'serve-revert', serve: done.serve, mergeSha: done.mergeSha,
+  outcome: 'reverted', revertSha: done.revertSha, reason: null, reland: done.reland, failingCase: done.failingCase, failingStep: done.failingStep, failingReason: done.failingReason, at: done.at });
+/** Records a held serve revert (its own trial or the culprit guard refused it) on the culprit's ledger, kept with its reason for master status to name. */
+async function holdServeRevert(cycle: ServeRevertCycle, reads: MergeWriterReads, culprit: Work, revert: Pick<RevertFlight, 'serve' | 'mergeSha' | 'failingCase' | 'failingStep' | 'failingReason'>, reason: string, actionKey: string, attempts?: number) {
+  const revertState = serveRevertState(cycle.state), at = new Date(cycle.now()).toISOString();
+  await reads.record(culprit, { kind: 'serve-revert', serve: revert.serve, mergeSha: revert.mergeSha, outcome: 'refused', revertSha: null, reason: reason.slice(0, 2000), reland: null,
+    failingCase: revert.failingCase, failingStep: revert.failingStep, failingReason: revert.failingReason, at });
+  if (revertState.retry?.serve === revert.serve) revertState.retry = null;
+  revertState.held = { recorded: true, serve: revert.serve, culprit: culprit.key, reason: reason.slice(0, 2000), at };
+  cycle.performed.push(writerAction(cycle.state, actionKey, culprit.key, 'failed', `Held: ${reason}`.slice(0, 1900), at, attempts));
+}
+
 /**
- * Settles a serve-revert flight: the pushed revert is recorded owing its re-land
- * (`fileOwedRelands` files it this same cycle), a held revert is kept with its reason for master
- * status to name, and anything else — a trial that never settled or a push the base move
- * rejected — is tried again.
+ * Settles a serve-revert flight: a pushed revert is recorded owing its re-land (`fileOwedRelands` files it this cycle), a
+ * held one is kept with its reason, and anything else (a trial that never settled, a push the base move rejected) is retried.
  */
 async function settleServeRevertFlight(cycle: ServeRevertCycle, reads: MergeWriterReads, flight: { key: string; head: string; revert: RevertFlight }, settled: RevertSettled) {
   const { state, performed } = cycle;
@@ -649,39 +585,26 @@ async function settleServeRevertFlight(cycle: ServeRevertCycle, reads: MergeWrit
   const action = (actionState: 'done' | 'failed', detail: string) => performed.push(writerAction(state, mergeWriterActionKey(flight.key, flight.head), flight.key, actionState, detail.slice(0, 1900), at()));
   const short = (sha: string) => sha.slice(0, 12);
   if (!settled.ok && settled.retry) {
-    // The attempt is owed, not due: the next one waits the base-failure hold unless the tip
-    // moves (serveRevertAttempt), so back-to-back trials never starve the merge queue — and
-    // with no flight in flight the queue's repair takes its turn next cycle.
+    // Owed, not due: the next attempt waits the base-failure hold unless the tip moves, so retrials never starve the merge queue.
     revertState.retry = { serve: revert.serve, culprit: flight.key, mergeSha: revert.mergeSha, baseTip: revert.baseTip, reason: settled.reason.slice(0, 2000), at: at() };
     action('failed', `The revert of ${flight.key}'s merge ${short(revert.mergeSha)} was not pushed: ${settled.reason}; it is tried again once the base tip moves or the hold elapses`);
     return;
   }
   const culprit = cycle.snapshot.work.find(item => item.key === flight.key);
   if (!culprit) throw new Error(`Missing revert culprit ${flight.key}`);
-  await reads.record(culprit, { kind: 'serve-revert', serve: revert.serve, mergeSha: revert.mergeSha,
-    outcome: settled.ok ? 'reverted' : 'refused', revertSha: settled.ok ? revert.revertSha : null,
-    reason: settled.ok ? null : settled.reason.slice(0, 2000), reland: null,
-    failingCase: revert.failingCase, failingStep: revert.failingStep, failingReason: revert.failingReason, at: at() });
+  if (!settled.ok) return holdServeRevert(cycle, reads, culprit, revert, settled.reason, mergeWriterActionKey(flight.key, flight.head));
+  const receipt = { recorded: true, serve: revert.serve, culprit: flight.key, mergeSha: revert.mergeSha, revertSha: revert.revertSha, reland: null, failingCase: revert.failingCase, failingStep: revert.failingStep, failingReason: revert.failingReason, at: at() };
+  await recordReverted(reads, culprit, receipt);
   if (revertState.retry?.serve === revert.serve) revertState.retry = null;
-  if (!settled.ok) {
-    revertState.held = { recorded: true, serve: revert.serve, culprit: flight.key, reason: settled.reason.slice(0, 2000), at: at() };
-    action('failed', `Held: ${settled.reason}`);
-    return;
-  }
-  const reverts = [...revertState.reverts.filter(entry => entry.mergeSha !== revert.mergeSha), { recorded: true, serve: revert.serve, culprit: flight.key, mergeSha: revert.mergeSha, revertSha: revert.revertSha, reland: null,
-    failingCase: revert.failingCase, failingStep: revert.failingStep, failingReason: revert.failingReason, at: at() }];
-  revertState.reverts = reverts;
+  revertState.reverts = [...revertState.reverts.filter(entry => entry.mergeSha !== revert.mergeSha), receipt];
   if (revertState.held?.serve === revert.serve) revertState.held = null;
   writer.lastMergeAt = at();
   action('done', `Reverted ${flight.key}'s merge ${short(revert.mergeSha)} from ${reads.baseBranch} as ${short(revert.revertSha)} after served ${short(revert.serve)} failed the required case ${revert.failingCase}`);
 }
 
 /**
- * A serve revert the persisted in-flight entry names but no flight in this process runs: the loop
- * restarted beside it. The base holding the revert commit settles it as pushed, so its re-land is
- * still owed and it never reverts again; otherwise nothing landed and the attempt starts afresh. An
- * unreachable base keeps the entry, and nothing new starts until it reads. Answers whether the
- * state changed.
+ * A serve revert the persisted in-flight entry names but no flight here runs (the loop restarted): a base holding the revert
+ * settles it as pushed, its re-land still owed; otherwise the attempt starts afresh. An unreachable base keeps the entry.
  */
 async function reconcileServeRevert(cycle: ServeRevertCycle, reads: MergeWriterReads): Promise<boolean> {
   const writer = cycle.state.mergeWriter, inFlight = writer.inFlight;
@@ -694,10 +617,8 @@ async function reconcileServeRevert(cycle: ServeRevertCycle, reads: MergeWriterR
 }
 
 /**
- * Files every re-land a pushed revert still owes, from the failing case its record carries — so
- * a filing that failed is retried whatever is served afterwards. An item already titled `Re-land
- * GY-N` is adopted, and the filing's idempotency key names the reverted merge, so a reply lost
- * before the snapshot shows the item still files one. Answers whether the state changed.
+ * Files every re-land a pushed revert still owes, from its record's failing case, retried whatever is served later. An item
+ * titled `Re-land GY-N` is adopted, and the idempotency key names the reverted merge, so a lost reply never files twice.
  */
 async function fileOwedRelands(cycle: ServeRevertCycle, reads: MergeWriterReads): Promise<boolean> {
   const { state, snapshot, performed } = cycle;
@@ -712,9 +633,7 @@ async function fileOwedRelands(cycle: ServeRevertCycle, reads: MergeWriterReads)
       const adopted = snapshot.work.find(entry => entry.title === expected || entry.title.startsWith(`${expected}:`));
       const reland = adopted?.key ?? (await reads.createWork?.(relandItemFor(culprit, { ...done, baseBranch: reads.baseBranch }), `serve-reland:${done.mergeSha}`))?.key;
       if (!reland) continue;
-      await reads.record(culprit, { kind: 'serve-revert', serve: done.serve, mergeSha: done.mergeSha,
-        outcome: 'reverted', revertSha: done.revertSha, reason: null, reland,
-        failingCase: done.failingCase, failingStep: done.failingStep, failingReason: done.failingReason, at: done.at });
+      await recordReverted(reads, culprit, { ...done, reland });
       done.reland = reland;
       performed.push(writerAction(state, key, done.culprit, 'done', `Filed ${reland} for the revert of ${done.culprit}'s merge ${done.mergeSha.slice(0, 12)}`.slice(0, 1900), at, attempts));
     } catch (error) {
@@ -726,15 +645,12 @@ async function fileOwedRelands(cycle: ServeRevertCycle, reads: MergeWriterReads)
 }
 
 /**
- * One serve-revert attempt (GY-2990): the serve record's verdict moves the baseline forward
- * while it passes, and when the served commit fails a required case past that baseline, the
- * landings between them (merge commits and fast-forwarded heads) name the culprit — the item whose own `e2e:` proof names the failing
- * case, else the newest when every landing names its item — whose revert commit is trialled and pushed beside the cycle. One
- * serve reverts once; a held revert waits; without the git or serve-record ports nothing reads.
- * Answers whether the state changed.
+ * One serve-revert attempt (GY-2990): a passing serve moves the baseline; a serve failing a required case past it names the
+ * culprit among the landings between (the item whose `e2e:` proof names the case, else the newest), whose revert is trialled
+ * and pushed beside the cycle. One serve reverts once; a held revert waits; without git or serve-record ports nothing reads.
  */
 async function serveRevertAttempt(cycle: ServeRevertCycle, reads: MergeWriterReads): Promise<boolean> {
-  const { state, snapshot, performed } = cycle;
+  const { state, snapshot } = cycle;
   if (!reads.git || !reads.serveRecord || state.mergeWriter.inFlight?.revert) return false;
   const git = reads.git, writer = state.mergeWriter, revertState = serveRevertState(state);
   const at = () => new Date(cycle.now()).toISOString();
@@ -743,8 +659,7 @@ async function serveRevertAttempt(cycle: ServeRevertCycle, reads: MergeWriterRea
   if (!record?.commit || !fullServeSha(record.commit)) return false;
   const serve = record.commit.toLowerCase(), check = record.check;
   if (check?.verified) {
-    // The served commit passed its required cases: the new baseline a later failure measures from.
-    // A healthy main leaves no held revert standing.
+    // A passing serve is the new baseline, and leaves no held revert standing.
     if (revertState.lastVerified === serve && !revertState.held) return false;
     revertState.lastVerified = serve;
     revertState.held = null;
@@ -757,15 +672,11 @@ async function serveRevertAttempt(cycle: ServeRevertCycle, reads: MergeWriterRea
   if (snapshot.work.some(item => item.mergeLedger?.serveReverts?.some(entry => entry.serve === serve && entry.outcome === 'refused'))) return false;
   if (revertState.held?.serve === serve) return false;
   if (flying(state)) { revertWaiting.add(state); return false; }
-  // GY-3122: below the disk floor no new trial starts — the revert flight's trial is the loop's
-  // most disk-heavy one — and an owed retrial keeps its place until room returns. GY-3348: a
-  // saturated CPU holds it just the same.
+  // GY-3122, GY-3348: below the disk floor, or on a saturated CPU, no revert trial (the most disk-heavy) starts; an owed retrial keeps its place.
   if (state.diskHeadroom || cpuPressureHeld(state) || reads.drain?.()) return false;
   // A serve the guard already answered reads nothing until the serve or the baseline moves.
   if (revertState.answered?.serve === serve && revertState.answered.lastVerified === revertState.lastVerified) return false;
-  // An owed retrial waits the base-failure hold like a base-held head (executor.ts GY-1834)
-  // unless the tip moved: while it waits no flight is in flight, so the merge queue — whose
-  // base-failure repair would let the revert pass — takes its turn.
+  // An owed retrial waits the base-failure hold (executor.ts GY-1834) unless the tip moved, so the merge queue's repair takes its turn.
   let fetched: string | null = null;
   const owed = revertState.retry?.serve === serve ? revertState.retry : null;
   if (owed) {
@@ -791,8 +702,7 @@ async function serveRevertAttempt(cycle: ServeRevertCycle, reads: MergeWriterRea
         const key = culprit.key, id = culprit.id, startedAt = at();
         const context: RevertFlight = { ...failing, mergeSha, revertSha, baseTip };
         const entry: Flight = { key, id, head: revertSha, startedAt, settled: null, revert: context };
-        // Publish the flight only after persisting its revert, so restart recovery can
-        // recognize a push even when the process dies before it records the result.
+        // Published only once its revert persists, so restart recovery recognizes a push the process died before recording.
         writer.inFlight = { key, id, head: revertSha, startedAt, attempt: randomUUID(), step: 'revert trial', stepStartedAt: startedAt, revert: context };
         try { await cycle.effects.persist(state); } catch (error) { writer.inFlight = null; throw error; }
         flightsOf(state).add(entry);
@@ -814,10 +724,7 @@ async function serveRevertAttempt(cycle: ServeRevertCycle, reads: MergeWriterRea
       return true;
     }
     if (result.outcome === 'held') {
-      await reads.record(result.culprit, { kind: 'serve-revert', ...failing, mergeSha: result.mergeSha,
-        outcome: 'refused', revertSha: null, reason: result.reason.slice(0, 2000), reland: null, at: at() });
-      revertState.held = { recorded: true, serve, culprit: result.culprit.key, reason: result.reason.slice(0, 2000), at: at() };
-      performed.push(writerAction(state, mergeWriterActionKey(result.culprit.key, result.mergeSha), result.culprit.key, 'failed', `Held: ${result.reason}`.slice(0, 1900), at(), 1));
+      await holdServeRevert(cycle, reads, result.culprit, { ...failing, mergeSha: result.mergeSha }, result.reason, mergeWriterActionKey(result.culprit.key, result.mergeSha), 1);
       return true;
     }
     return result.outcome === 'scheduled';
@@ -1017,11 +924,7 @@ export async function mergeWriterStep(cycle: Cycle) {
     const culprit = snapshot.work.find(item => item.key === done.culprit);
     if (!culprit) continue;
     const recorded = culprit.mergeLedger?.serveReverts?.find(entry => entry.serve === done.serve && entry.mergeSha === done.mergeSha && entry.outcome === 'reverted');
-    if (!recorded || (done.reland && !recorded.reland)) {
-      await reads.record(culprit, { kind: 'serve-revert', serve: done.serve, mergeSha: done.mergeSha,
-        revertSha: done.revertSha, reland: done.reland, at: done.at, outcome: 'reverted', reason: null,
-        failingCase: done.failingCase, failingStep: done.failingStep, failingReason: done.failingReason });
-    }
+    if (!recorded || (done.reland && !recorded.reland)) await recordReverted(reads, culprit, done);
     done.recorded = true;
   }
   const held = revertCache.held;
