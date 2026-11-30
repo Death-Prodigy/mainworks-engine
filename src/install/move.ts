@@ -8,6 +8,7 @@ import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync
 import { chmod, cp, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readCredentialFile } from '../private-file.js';
 import { registryCommand } from '../cli/master-registry.js';
 import { readDaemonState } from '../daemon/state.js';
@@ -203,18 +204,51 @@ const healthCommit = (body: unknown): string | null => {
   return null;
 };
 
-async function probeTargetPrerequisites(to: string, targetDirectory: string, remoteExec: RemoteExec): Promise<string[]> {
+type Semver = readonly [number, number, number];
+const parseSemver = (text: string): Semver | null => {
+  const match = /^\s*(?:>=|\^|~)?\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(text);
+  return match ? [Number(match[1]), Number(match[2] ?? 0), Number(match[3] ?? 0)] : null;
+};
+const semverAtLeast = (found: Semver, required: Semver) =>
+  found[0] !== required[0] ? found[0] > required[0] : found[1] !== required[1] ? found[1] > required[1] : found[2] >= required[2];
+
+function declaredNodeRequirement(cliPath: string): { raw: string; min: Semver } | null {
+  for (const dir of [dirname(dirname(cliPath)), fileURLToPath(new URL('../..', import.meta.url))]) {
+    try {
+      const raw = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))?.engines?.node;
+      const min = typeof raw === 'string' ? parseSemver(raw) : null;
+      if (min) return { raw: raw.trim(), min };
+    } catch { /* try next */ }
+  }
+  return null;
+}
+
+async function probeTargetPrerequisites(to: string, targetDirectory: string, requiredNode: { raw: string; min: Semver } | null, remoteExec: RemoteExec): Promise<string[]> {
   const writableCheck = `p=${shellQuote(targetDirectory)}; while [ ! -e "$p" ] && [ ! -L "$p" ]; do parent=$(dirname "$p"); [ "$parent" = "$p" ] && break; p=$parent; done; [ -d "$p" ] && [ -w "$p" ] && [ -x "$p" ]`;
   const checks: [string, string[], (detail: string) => string][] = [
     ['sh', ['-c', 'command -v rsync >/dev/null 2>&1'], () => `${to} is missing rsync; install rsync on ${to} (e.g. apt install rsync) and rerun`],
     ['docker', ['info'], d => `${to} cannot run Docker${d}; install Docker and ensure this user can run \`docker info\` on ${to}, then rerun`],
     ['systemctl', ['--user', 'show-environment'], d => `${to} has no reachable user systemd${d}; enable user systemd on ${to} (e.g. \`sudo loginctl enable-linger $USER\` and verify \`systemctl --user show-environment\`) and rerun`],
     ['sh', ['-c', writableCheck], () => `${to} cannot write the install directory ${targetDirectory}; create or grant write permission on ${targetDirectory} (or its parent) on ${to}, then rerun`],
+    ['sh', ['-c', 'command -v git >/dev/null 2>&1'], () => `${to} is missing git; install git on ${to} (e.g. apt install git) and rerun`],
   ];
   const refusals: string[] = [];
   for (const [program, args, message] of checks) {
     const result = await remoteExec(program, args);
     if (result.code !== 0) refusals.push(message(detailOf(result)));
+  }
+  const nodeResult = await remoteExec('node', ['-v']);
+  if (nodeResult.code !== 0) {
+    const need = requiredNode ? ` (needs ${requiredNode.raw})` : '';
+    refusals.push(`${to} is missing node${need}; install Node${requiredNode ? ` ${requiredNode.raw}` : ''} on ${to} and rerun`);
+  } else if (requiredNode) {
+    const foundText = firstLine(nodeResult.stdout);
+    const found = parseSemver(foundText);
+    if (!found) {
+      refusals.push(`${to} has an unreadable node version (needs ${requiredNode.raw}); install Node ${requiredNode.raw} on ${to} and rerun`);
+    } else if (!semverAtLeast(found, requiredNode.min)) {
+      refusals.push(`${to} has node ${foundText} (needs ${requiredNode.raw}); upgrade Node to ${requiredNode.raw} on ${to} and rerun`);
+    }
   }
   return refusals;
 }
@@ -313,7 +347,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     else if (!options.into ? sshOk : await target.hasDir(pair.legacy)) targetConfigHome = pair.legacy;
   }
   const targetDirectory = join(targetConfigHome, installId);
-  if (!options.into && sshOk) targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, remoteExec));
+  if (!options.into && sshOk) targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, declaredNodeRequirement(config.cliPath), remoteExec));
 
   const otherDirectory = pair ? join(targetConfigHome === pair.mainworks ? pair.legacy : pair.mainworks, installId) : null;
   const sourceMachineDir = ownerMachineDirectory(dependencies.configHome), hasMachineDir = existsSync(sourceMachineDir);

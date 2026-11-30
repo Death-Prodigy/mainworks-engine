@@ -230,6 +230,7 @@ test(`${proof} — install move carries hosts.json, known_hosts and helper-signi
   const sshTransport = fakeTransport({
     responses: [
       { match: `test -d ${join(sourceHome, '.config', 'mainworks')}`, result: { code: 0, stdout: '', stderr: '' } },
+      { match: 'node -v', result: { code: 0, stdout: 'v24.0.0\n', stderr: '' } },
       { match: 'sh -c test -f', result: { code: 1, stdout: '', stderr: '' } },
       {
         match: 'cat ',
@@ -305,6 +306,7 @@ test(`${proof} — install move carries hosts.json, known_hosts and helper-signi
   const sshConflictTransport = fakeTransport({
     responses: [
       { match: `test -d ${join(sourceHome, '.config', 'mainworks')}`, result: { code: 0, stdout: '', stderr: '' } },
+      { match: 'node -v', result: { code: 0, stdout: 'v24.0.0\n', stderr: '' } },
       { match: 'sh -c test -f', result: { code: 1, stdout: '', stderr: '' } },
       {
         match: 'cat ',
