@@ -139,10 +139,15 @@ async function updateRemovedHosts(file: string, mutate: (removed: Set<string>) =
 export const helperSigningKeyFile = (home?: string) => join(ownerMachineDirectory(home), 'helper-signing-key');
 /** GY-4302: cached tailnet hostname -> IP map written by the unconfined loop and bind-mounted read-only into confined Lead sessions where /run/tailscale is hidden. */
 export const tailnetPeersFile = (home?: string) => join(ownerMachineDirectory(home), 'tailnet-peers.json');
-/** GY-4302: offer the helper signing key alongside default/agent SSH identities whenever it exists, so confined Lead sessions (where ~/.ssh is masked) and the unconfined loop both authenticate with the key authorized by localPublicKey(). */
-export const sshIdentityArgs = (config?: string): string[] => {
+/** GY-4302, GY-4321: offer the helper signing key in addition to (not instead of) this machine's default SSH identities whenever it exists. Passing `-i <signingKey>` alone makes OpenSSH drop its default `~/.ssh/id_*` keys, breaking hosts authorized before GY-4302. */
+const defaultSshIdentityNames = ['id_ed25519', 'id_ecdsa', 'id_rsa', 'id_ed25519_sk', 'id_ecdsa_sk'] as const;
+export const sshIdentityArgs = (config?: string, home = homedir()): string[] => {
   const signingKey = helperSigningKeyFile(config);
-  return existsSync(signingKey) ? ['-i', signingKey] : [];
+  if (!existsSync(signingKey)) return [];
+  const defaults = defaultSshIdentityNames
+    .map(name => join(home, '.ssh', name))
+    .filter(file => existsSync(file));
+  return [...new Set([...defaults, signingKey])].flatMap(file => ['-i', file]);
 };
 /** The signing key's public half (TYPE BODY), read from the key, which is created on first use. */
 export function helperSigner(home?: string) {

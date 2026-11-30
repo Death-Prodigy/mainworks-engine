@@ -359,7 +359,7 @@ export async function fakeHosts(label: string, hosts: FakeHost[]): Promise<FakeH
       await writeFile(join(home, '.ssh', 'authorized_keys'), `${host.authorizedKey ?? fixturePublicKey}\n`);
       continue;
     }
-    outputs.set(host.name, await runPrepareScript(host, dir));
+    outputs.set(host.name, await runPrepareScript(host, dir, host.authorizedKey ? { publicKey: host.authorizedKey } : {}));
     if (host.root) {
       const home = join(dir, 'home', 'root');
       await mkdir(join(home, 'bin'), { recursive: true }); await mkdir(join(home, '.ssh'), { recursive: true });
@@ -371,12 +371,13 @@ export async function fakeHosts(label: string, hosts: FakeHost[]): Promise<FakeH
     if (host.docker === false) await writeFile(join(dir, 'home', hostUser, 'bin', 'docker'), '#!/bin/sh\nexit 1\n');
   }
   await executable(join(bin, 'ssh'), `#!/bin/sh
-G= port= target= last= identity=
+G= port= target= last= identities=
 while [ $# -gt 0 ]; do
   case "$1" in
     -G) G=1 ;;
     -p) port="$2"; shift ;;
-    -i) identity="$2"; shift ;;
+    -i) identities="\${identities}\${identities:+
+}$2"; shift ;;
     -o|-F) shift ;;
     -t) ;;
     *) if [ -z "$target" ]; then target="$1"; else last="$1"; fi ;;
@@ -405,14 +406,26 @@ if [ "$port" != 22 ]; then
   /usr/bin/grep -qx "AllowUsers $user" "$conf" || { echo "$user@$host: Permission denied (publickey)." >&2; exit 255; }
   force=$(sed -n 's/^ForceCommand //p' "$conf")
 fi
-# The caller's key (GY-3688: FAKE_SSH_KEY names another install's; GY-4302: FAKE_CHECK_KEY=1 verifies the offered -i identity) picks its own line, as sshd does.
+# The caller's key (GY-3688: FAKE_SSH_KEY names another install's; GY-4302/GY-4321: FAKE_CHECK_KEY=1 verifies offered -i identities in order, falling back to default ~/.ssh/id_* only when no -i was passed, as OpenSSH does) picks its own line, as sshd does.
 if [ -n "$FAKE_CHECK_KEY" ]; then
-  if [ -z "$identity" ] || [ ! -r "$identity" ]; then
-    echo "$user@$host: Permission denied (publickey)." >&2; exit 255
+  line=
+  if [ -z "$identities" ]; then
+    for name in id_ed25519 id_ecdsa id_rsa id_ed25519_sk id_ecdsa_sk; do
+      [ -r "$HOME/.ssh/$name" ] && identities="\${identities}\${identities:+
+}$HOME/.ssh/$name"
+    done
   fi
-  offered=$(ssh-keygen -y -f "$identity" 2>/dev/null | awk '{print $1 " " $2}')
-  [ -n "$offered" ] || { echo "$user@$host: Permission denied (publickey)." >&2; exit 255; }
-  line=$(/usr/bin/grep -F "$offered" "$keys" 2>/dev/null | head -n 1)
+  OLD_IFS="$IFS"
+  IFS='
+'
+  for identity in $identities; do
+    [ -r "$identity" ] || continue
+    offered=$(ssh-keygen -y -f "$identity" 2>/dev/null | awk '{print $1 " " $2}')
+    [ -n "$offered" ] || continue
+    line=$(/usr/bin/grep -F "$offered" "$keys" 2>/dev/null | head -n 1)
+    [ -n "$line" ] && break
+  done
+  IFS="$OLD_IFS"
 else
   line=$(/usr/bin/grep -F "\${FAKE_SSH_KEY:-${fixturePublicKey}}" "$keys" 2>/dev/null | head -n 1)
 fi
