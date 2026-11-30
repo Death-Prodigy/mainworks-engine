@@ -162,6 +162,8 @@ function composeServerImage(composeFile: string): string | null {
   } catch { return null; }
 }
 
+const firstLine = (text: string) => text.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? '';
+
 /** The move of the install whose checkout is ROOT to host TO; `into` writes the target's files under that directory instead of `TO:` over SSH. */
 export async function moveInstall(root: string, options: { to: string; into?: string; plan?: boolean }, dependencies: MoveDependencies = {}) {
   root = resolve(root);
@@ -172,6 +174,21 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   if (!to) throw new Error('Use install move --to HOST [--into DIR] [--plan]');
   if (to === from) throw new Error(`This install is already on ${to}`);
   const installId = installIdFor(config.repository), directory = installDirectory(installId, dependencies.configHome);
+  const remoteExec = (program: string, args: string[], runOptions: RunOptions = {}): Promise<CommandResult> =>
+    dependencies.transport
+      ? dependencies.transport.exec(program, args, { ...runOptions, allowFailure: true })
+      : capture('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', to, [program, ...args].map(shellQuote).join(' ')], { timeout: 15_000, ...runOptions });
+  // GY-4293: check SSH and target prerequisites before anything is stopped (and in --plan).
+  const targetRefusals: string[] = [];
+  let sshOk = true;
+  if (!options.into) {
+    const sshProbe = await remoteExec('true', []);
+    if (sshProbe.code !== 0) {
+      sshOk = false;
+      const detail = firstLine(sshProbe.stderr || sshProbe.stdout);
+      targetRefusals.push(`SSH to ${to} failed${detail ? ` (${detail})` : ''}; verify SSH access with \`ssh ${to} true\` and rerun`);
+    }
+  }
   // GY-4135: write the install under whichever config home (~/.config/mainworks or ~/.config/graphyard)
   // the target's CLI looks in, and leave a symlink under the other name.
   const pair = standardConfigPair(dirname(directory));
@@ -180,14 +197,33 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     if (options.into) {
       if (existsSync(join(resolve(options.into), pair.mainworks))) targetConfigHome = pair.mainworks;
       else if (existsSync(join(resolve(options.into), pair.legacy))) targetConfigHome = pair.legacy;
-    } else {
-      const probe = dependencies.transport
-        ? await dependencies.transport.exec('test', ['-d', pair.mainworks], { allowFailure: true })
-        : await capture('ssh', [to, `test -d ${shellQuote(pair.mainworks)}`]);
+    } else if (sshOk) {
+      const probe = await remoteExec('test', ['-d', pair.mainworks]);
       targetConfigHome = probe.code === 0 ? pair.mainworks : pair.legacy;
     }
   }
   const targetDirectory = join(targetConfigHome, installId);
+  if (!options.into && sshOk) {
+    const rsyncProbe = await remoteExec('sh', ['-c', 'command -v rsync >/dev/null 2>&1']);
+    if (rsyncProbe.code !== 0) {
+      targetRefusals.push(`${to} is missing rsync; install rsync on ${to} (e.g. apt install rsync) and rerun`);
+    }
+    const dockerProbe = await remoteExec('docker', ['info']);
+    if (dockerProbe.code !== 0) {
+      const detail = firstLine(dockerProbe.stderr || dockerProbe.stdout);
+      targetRefusals.push(`${to} cannot run Docker${detail ? ` (${detail})` : ''}; install Docker and ensure this user can run \`docker info\` on ${to}, then rerun`);
+    }
+    const systemdProbe = await remoteExec('systemctl', ['--user', 'show-environment']);
+    if (systemdProbe.code !== 0) {
+      const detail = firstLine(systemdProbe.stderr || systemdProbe.stdout);
+      targetRefusals.push(`${to} has no reachable user systemd${detail ? ` (${detail})` : ''}; enable user systemd on ${to} (e.g. \`sudo loginctl enable-linger $USER\` and verify \`systemctl --user show-environment\`) and rerun`);
+    }
+    const writableCheck = `p=${shellQuote(targetDirectory)}; while [ ! -e "$p" ] && [ ! -L "$p" ]; do parent=$(dirname "$p"); [ "$parent" = "$p" ] && break; p=$parent; done; [ -d "$p" ] && [ -w "$p" ] && [ -x "$p" ]`;
+    const writableProbe = await remoteExec('sh', ['-c', writableCheck]);
+    if (writableProbe.code !== 0) {
+      targetRefusals.push(`${to} cannot write the install directory ${targetDirectory}; create or grant write permission on ${targetDirectory} (or its parent) on ${to}, then rerun`);
+    }
+  }
   const otherConfigHome = pair ? (targetConfigHome === pair.mainworks ? pair.legacy : pair.mainworks) : null;
   const otherDirectory = otherConfigHome ? join(otherConfigHome, installId) : null;
   const sourceMachineDir = ownerMachineDirectory(dependencies.configHome);
@@ -199,12 +235,10 @@ export async function moveInstall(root: string, options: { to: string; into?: st
       targetMachineDir = existsSync(join(legacyTargetMachine, 'hosts.json')) || existsSync(join(legacyTargetMachine, 'helper-signing-key'))
         ? join(pair.legacy, 'machine')
         : join(targetConfigHome, 'machine');
-    } else if (targetConfigHome === pair.mainworks) {
+    } else if (sshOk && targetConfigHome === pair.mainworks) {
       const legacyHosts = join(pair.legacy, 'machine', 'hosts.json');
       const legacyKey = join(pair.legacy, 'machine', 'helper-signing-key');
-      const legacyMachineProbe = dependencies.transport
-        ? await dependencies.transport.exec('sh', ['-c', `test -f ${shellQuote(legacyHosts)} || test -f ${shellQuote(legacyKey)}`], { allowFailure: true })
-        : await capture('ssh', [to, `test -f ${shellQuote(legacyHosts)} || test -f ${shellQuote(legacyKey)}`]);
+      const legacyMachineProbe = await remoteExec('sh', ['-c', `test -f ${shellQuote(legacyHosts)} || test -f ${shellQuote(legacyKey)}`]);
       targetMachineDir = legacyMachineProbe.code === 0 ? join(pair.legacy, 'machine') : join(targetConfigHome, 'machine');
     } else {
       targetMachineDir = join(targetConfigHome, 'machine');
@@ -249,9 +283,8 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const destination = (path: string) => options.into ? join(resolve(options.into), path) : `${to}:${path}`;
   const readTargetText = async (destPath: string): Promise<string | null> => {
     if (options.into) return readFile(destination(destPath), 'utf8').catch(() => null);
-    const result = dependencies.transport
-      ? await dependencies.transport.exec('cat', [destPath], { allowFailure: true })
-      : await capture('ssh', [to, `cat ${shellQuote(destPath)}`]);
+    if (!sshOk) return null;
+    const result = await remoteExec('cat', [destPath]);
     return result.code === 0 ? result.stdout : null;
   };
   const sourceKey = join(sourceMachineDir, 'helper-signing-key');
@@ -270,6 +303,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     ...(state?.mergeWriter.queue ?? []).map(entry => `${entry.key} is queued to merge`),
   ];
   const refusals = [
+    ...targetRefusals,
     ...workRefusals,
     ...(signingKeyConflict ? [`${targetKey} on ${to} differs from ${sourceKey}; refusing to overwrite the target's helper signing key`] : []),
   ];
@@ -299,15 +333,18 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   if (options.plan) {
     const next = !refusals.length
       ? 'Rerun without --plan to move the install'
-      : workRefusals.length && !signingKeyConflict
+      : workRefusals.length && !signingKeyConflict && !targetRefusals.length
         ? 'Wait until nothing is leased, trialled or queued, then rerun without --plan'
         : `Resolve the refusals above on ${to}, then rerun without --plan`;
     return { ...plan, applied: false, next };
   }
   if (refusals.length) {
-    throw new Error(workRefusals.length && !signingKeyConflict
-      ? `The install cannot move while work is in flight: ${refusals.join('; ')}`
-      : `The install cannot move: ${refusals.join('; ')}`);
+    if (workRefusals.length && !signingKeyConflict && !targetRefusals.length) {
+      throw new Error(`The install cannot move while work is in flight: ${refusals.join('; ')}`);
+    }
+    throw new Error(refusals.length === 1
+      ? `The install cannot move: ${refusals[0]}`
+      : `The install cannot move:\n${refusals.join('\n')}`);
   }
   if (unreadable.length) throw new Error(`Nothing was moved: the move cannot read ${unreadable.join(', ')}; make each readable or remove it, then rerun`);
 
