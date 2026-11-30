@@ -1,11 +1,11 @@
-import { after, before, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
-import { readShardHosts } from '../src/merge-writer/remote-shards.js';
+import { readShardHosts, warmImageTag, warmLockHash, type HostReading } from '../src/merge-writer/remote-shards.js';
 import { runTrial } from '../src/merge-writer/trial.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
@@ -16,17 +16,11 @@ import { shardHosts, shardRepository, type ShardHostsFixture } from './helpers/s
 // busy or printing is never dropped however long it runs.
 
 const image = 'mainworks-trial:silent-shard';
-let hosts: ShardHostsFixture, answers: string, files: string[] = [], restoreEnv: (() => void) | undefined;
+const imageDigest = `sha256:${'4198'.repeat(16)}`;
+const fixtureWarmImage = warmImageTag(imageDigest, warmLockHash(JSON.stringify({ name: 'fixture', lockfileVersion: 3, packages: {} })), '0'.repeat(40));
+let hosts: ShardHostsFixture, probed: Map<string, HostReading>, localReading: HostReading, restoreEnv: (() => void) | undefined;
 
-before(async () => {
-  hosts = await shardHosts('silent-remote-shard', ['host-a', 'host-b'], { [image]: `sha256:${'4198'.repeat(16)}` });
-  answers = join(hosts.root, 'answers.jsonl');
-  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image });
-});
-
-after(() => restoreEnv?.());
-
-const run: ChildRun = async (command, args, options) => {
+const runnerFor = (files: readonly string[]): ChildRun => async (command, args, options) => {
   if (command === 'npm') return '';
   if (command === 'node' && args[0] === 'scripts/select.mjs') return files.join('\n');
   const env = { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}` };
@@ -34,8 +28,29 @@ const run: ChildRun = async (command, args, options) => {
   return defaultChildRun(command, args, { ...options, env });
 };
 
+const readingsWith = (hostABusy: number) => async (named: readonly string[]): Promise<HostReading[]> => [
+  { ...localReading, cores: 2, busy: 2, steal: 0, celsius: null, away: false },
+  ...named.map(name => {
+    const base = probed.get(name)!;
+    if (name === 'gy-compute@host-a') return { ...base, cores: 16, busy: hostABusy, steal: 0, celsius: null, away: false };
+    return { ...base, cores: 8, busy: 0, steal: 0, celsius: null, away: false };
+  }),
+];
+
+before(async () => {
+  hosts = await shardHosts('silent-remote-shard', ['host-a', 'host-b'], { [image]: imageDigest, [fixtureWarmImage]: imageDigest });
+  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0', MAINWORKS_LOCK_ROOT: join(hosts.root, 'locks') });
+  const initial = await readShardHosts(['gy-compute@host-a', 'gy-compute@host-b'], runnerFor([]), 2);
+  localReading = initial[0]!;
+  probed = new Map(initial.slice(1).map(reading => [reading.name, reading]));
+});
+
+after(() => restoreEnv?.());
+
+describe('integration:silent-remote-shard-reruns-elsewhere', { concurrency: true }, () => {
 test('integration:silent-remote-shard-reruns-elsewhere — a silent idle remote shard is dropped, re-run on another ready host within the silence bound, benches its host, and logs one loop line', { timeout: 60_000 }, async () => {
-  files = ['tests/only.test.ts'];
+  const run = runnerFor(['tests/only.test.ts']);
+  const answers = join(hosts.root, 'answers-drop.jsonl');
   await rm(answers, { force: true });
   const hostsFile = join(hosts.root, 'hosts.json');
   const silenceMs = 1_500;
@@ -77,11 +92,7 @@ for (const file of listed) {
       silenceMs,
       silencePollMs: 250,
       hostsFile,
-      read: async (named: readonly string[]) => (await readShardHosts(named, run, 2)).map(reading => {
-        if (reading.name === 'gy-compute@host-a') return { ...reading, cores: 16, busy: 0, steal: 0, celsius: null, away: false };
-        if (reading.name === 'gy-compute@host-b') return { ...reading, cores: 8, busy: 0, steal: 0, celsius: null, away: false };
-        return { ...reading, cores: 2, busy: 2, steal: 0, celsius: null, away: false };
-      }),
+      read: readingsWith(0),
     },
   };
   const result = await runTrial(trialOptions as Parameters<typeof runTrial>[0]);
@@ -116,14 +127,17 @@ for (const file of listed) {
 });
 
 test('integration:silent-remote-shard-reruns-elsewhere — a shard that is busy or printing is never dropped however long it runs', { timeout: 60_000 }, async () => {
-  files = ['tests/healthy.test.ts'];
+  const run = runnerFor(['tests/healthy.test.ts']);
   const hostsFile = join(hosts.root, 'healthy-state', 'hosts.json');
   const silenceMs = 800;
 
-  // Case 1: busy host (CPU active), shard prints nothing for > 2x silenceMs.
-  {
-    await rm(answers, { force: true });
-    const runner = `import { readFileSync, appendFileSync } from 'node:fs';
+  // Run both healthy-shard cases concurrently (each has its own repo, answers file and trial run).
+  await Promise.all([
+    // Case 1: busy host (CPU active), shard prints nothing for > 2x silenceMs.
+    (async () => {
+      const answers = join(hosts.root, 'answers-busy.jsonl');
+      await rm(answers, { force: true });
+      const runner = `import { readFileSync, appendFileSync } from 'node:fs';
 const at = name => process.argv[process.argv.indexOf(name) + 1];
 const where = process.cwd().match(/\\/hosts\\/([^/]+)\\/home\\//)?.[1] ?? 'here';
 const listed = readFileSync(at('--files-from'), 'utf8').split('\\n').filter(Boolean);
@@ -133,45 +147,42 @@ for (const file of listed) {
   appendFileSync(at('--durations'), JSON.stringify({ file, passed: true, durationMs: 1800 }) + '\\n');
 }
 `;
-    const repository = await shardRepository('silent-shard-busy', [], {
-      'scripts/tests.mjs': runner,
-      'tests/healthy.test.ts': 'test("busy", () => {})\n',
-    });
-    const loopLines: string[] = [];
-    const result = await runTrial({
-      root: repository.root,
-      base: await temporaryDirectory('silent-shard-busy-base'),
-      mergeSha: repository.sha,
-      changedFiles: ['tests/healthy.test.ts'],
-      proofs: [],
-      proofFiles: [],
-      run,
-      cores: 2,
-      timeoutMs: 30_000,
-      onLog: (line: string) => loopLines.push(line),
-      remote: {
-        hosts: ['gy-compute@host-a', 'gy-compute@host-b'],
-        silenceMs,
-        silencePollMs: 200,
-        hostsFile,
-        read: async (named: readonly string[]) => (await readShardHosts(named, run, 2)).map(reading => {
-          if (reading.name === 'gy-compute@host-a') return { ...reading, cores: 16, busy: 2, steal: 0, celsius: null, away: false };
-          if (reading.name === 'gy-compute@host-b') return { ...reading, cores: 8, busy: 0, steal: 0, celsius: null, away: false };
-          return { ...reading, cores: 2, busy: 2, steal: 0, celsius: null, away: false };
-        }),
-      },
-    } as Parameters<typeof runTrial>[0]);
-    assert.equal(result.build, 'pass', result.logTail);
-  assert.deepEqual(result.tests.failed, [], result.logTail);
-    const ran = (await readFile(answers, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { file: string; where: string });
-    assert.deepEqual(ran, [{ file: 'tests/healthy.test.ts', where: 'host-a' }], 'busy shard must finish on host-a without being dropped');
-    assert.deepEqual(loopLines, [], 'no drop line for a busy shard');
-  }
+      const repository = await shardRepository('silent-shard-busy', [], {
+        'scripts/tests.mjs': runner,
+        'tests/healthy.test.ts': 'test("busy", () => {})\n',
+      });
+      const loopLines: string[] = [];
+      const result = await runTrial({
+        root: repository.root,
+        base: await temporaryDirectory('silent-shard-busy-base'),
+        mergeSha: repository.sha,
+        changedFiles: ['tests/healthy.test.ts'],
+        proofs: [],
+        proofFiles: [],
+        run,
+        cores: 2,
+        timeoutMs: 30_000,
+        onLog: (line: string) => loopLines.push(line),
+        remote: {
+          hosts: ['gy-compute@host-a', 'gy-compute@host-b'],
+          silenceMs,
+          silencePollMs: 200,
+          hostsFile,
+          read: readingsWith(2),
+        },
+      } as Parameters<typeof runTrial>[0]);
+      assert.equal(result.build, 'pass', result.logTail);
+      assert.deepEqual(result.tests.failed, [], result.logTail);
+      const ran = (await readFile(answers, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { file: string; where: string });
+      assert.deepEqual(ran, [{ file: 'tests/healthy.test.ts', where: 'host-a' }], 'busy shard must finish on host-a without being dropped');
+      assert.deepEqual(loopLines, [], 'no drop line for a busy shard');
+    })(),
 
-  // Case 2: 0 CPU reported, but shard prints output periodically for > 2x silenceMs.
-  {
-    await rm(answers, { force: true });
-    const runner = `import { readFileSync, appendFileSync } from 'node:fs';
+    // Case 2: 0 CPU reported, but shard prints output periodically for > 2x silenceMs.
+    (async () => {
+      const answers = join(hosts.root, 'answers-printing.jsonl');
+      await rm(answers, { force: true });
+      const runner = `import { readFileSync, appendFileSync } from 'node:fs';
 const at = name => process.argv[process.argv.indexOf(name) + 1];
 const where = process.cwd().match(/\\/hosts\\/([^/]+)\\/home\\//)?.[1] ?? 'here';
 const listed = readFileSync(at('--files-from'), 'utf8').split('\\n').filter(Boolean);
@@ -184,38 +195,36 @@ for (const file of listed) {
   appendFileSync(at('--durations'), JSON.stringify({ file, passed: true, durationMs: 1800 }) + '\\n');
 }
 `;
-    const repository = await shardRepository('silent-shard-printing', [], {
-      'scripts/tests.mjs': runner,
-      'tests/healthy.test.ts': 'test("printing", () => {})\n',
-    });
-    const loopLines: string[] = [];
-    const result = await runTrial({
-      root: repository.root,
-      base: await temporaryDirectory('silent-shard-printing-base'),
-      mergeSha: repository.sha,
-      changedFiles: ['tests/healthy.test.ts'],
-      proofs: [],
-      proofFiles: [],
-      run,
-      cores: 2,
-      timeoutMs: 30_000,
-      onLog: (line: string) => loopLines.push(line),
-      remote: {
-        hosts: ['gy-compute@host-a', 'gy-compute@host-b'],
-        silenceMs,
-        silencePollMs: 200,
-        hostsFile,
-        read: async (named: readonly string[]) => (await readShardHosts(named, run, 2)).map(reading => {
-          if (reading.name === 'gy-compute@host-a') return { ...reading, cores: 16, busy: 0, steal: 0, celsius: null, away: false };
-          if (reading.name === 'gy-compute@host-b') return { ...reading, cores: 8, busy: 0, steal: 0, celsius: null, away: false };
-          return { ...reading, cores: 2, busy: 2, steal: 0, celsius: null, away: false };
-        }),
-      },
-    } as Parameters<typeof runTrial>[0]);
-    assert.equal(result.build, 'pass', result.logTail);
-  assert.deepEqual(result.tests.failed, [], result.logTail);
-    const ran = (await readFile(answers, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { file: string; where: string });
-    assert.deepEqual(ran, [{ file: 'tests/healthy.test.ts', where: 'host-a' }], 'printing shard must finish on host-a without being dropped');
-    assert.deepEqual(loopLines, [], 'no drop line for a printing shard');
-  }
+      const repository = await shardRepository('silent-shard-printing', [], {
+        'scripts/tests.mjs': runner,
+        'tests/healthy.test.ts': 'test("printing", () => {})\n',
+      });
+      const loopLines: string[] = [];
+      const result = await runTrial({
+        root: repository.root,
+        base: await temporaryDirectory('silent-shard-printing-base'),
+        mergeSha: repository.sha,
+        changedFiles: ['tests/healthy.test.ts'],
+        proofs: [],
+        proofFiles: [],
+        run,
+        cores: 2,
+        timeoutMs: 30_000,
+        onLog: (line: string) => loopLines.push(line),
+        remote: {
+          hosts: ['gy-compute@host-a', 'gy-compute@host-b'],
+          silenceMs,
+          silencePollMs: 200,
+          hostsFile,
+          read: readingsWith(0),
+        },
+      } as Parameters<typeof runTrial>[0]);
+      assert.equal(result.build, 'pass', result.logTail);
+      assert.deepEqual(result.tests.failed, [], result.logTail);
+      const ran = (await readFile(answers, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { file: string; where: string });
+      assert.deepEqual(ran, [{ file: 'tests/healthy.test.ts', where: 'host-a' }], 'printing shard must finish on host-a without being dropped');
+      assert.deepEqual(loopLines, [], 'no drop line for a printing shard');
+    })(),
+  ]);
+});
 });
