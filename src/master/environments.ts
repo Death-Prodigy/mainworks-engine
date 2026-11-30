@@ -400,6 +400,11 @@ export function accountLaunch(profile: { kind?: string; approvals: 'auto' | 'pro
 
 /** The Git directory every worktree of the repository commits into. */
 export async function sharedGitDirectory(root: string) {
+  if (!process.env.GIT_DIR && !process.env.GIT_COMMON_DIR) {
+    const dotGit = resolve(root, '.git');
+    if (await stat(dotGit).then(entry => entry.isDirectory(), () => false)
+      && await stat(resolve(dotGit, 'HEAD')).then(entry => entry.isFile(), () => false)) return dotGit;
+  }
   try { return (await defaultChildRun('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: root })).trim() || null; }
   catch { return null; }
 }

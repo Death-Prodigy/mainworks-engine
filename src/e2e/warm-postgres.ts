@@ -48,7 +48,7 @@ function run(program: string, args: string[]) {
  * the first rename wins.
  */
 export async function templateCluster(port: number, options: { code?: SchemaCode; root?: string } = {}): Promise<string> {
-  const code = options.code ?? currentSchemaCode(), root = options.root ?? tmpdir();
+  const code = options.code ?? currentSchemaCode(), root = options.root ?? (process.env.MAINWORKS_POSTGRES_TEMPLATE_ROOT || process.env.GRAPHYARD_POSTGRES_TEMPLATE_ROOT || tmpdir());
   const binaries = await postgresBinaries();
   const version = execFileSync(binaries.postgres, ['--version'], { encoding: 'utf8' }).trim();
   const directory = join(root, `${prefix}${createHash('sha256').update(`${version}\n${code.generation}\n${schemaGenerationDigest(code)}\n${throwawayClusterConf}`).digest('hex').slice(0, 16)}`);

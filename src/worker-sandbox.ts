@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { attachContainedStep, type ContainedStepKind } from './model/contained-step.js';
 
@@ -31,6 +31,21 @@ type Git = (cwd: string, args: string[]) => string;
 const git: Git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
 export function workerPaths(worktree: string, run: Git = git): WorkerPaths {
+  if (run === git && !process.env.GIT_DIR && !process.env.GIT_COMMON_DIR) {
+    const dotGit = resolve(worktree, '.git');
+    try {
+      const info = lstatSync(dotGit);
+      if (info.isDirectory() && existsSync(join(dotGit, 'HEAD'))) return { worktree, gitDir: dotGit, commonDir: dotGit };
+      if (info.isFile()) {
+        const match = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'));
+        if (match) {
+          const target = resolve(worktree, match[1]);
+          if (isDirectory(target) && existsSync(join(target, 'HEAD')) && !existsSync(join(target, 'commondir')))
+            return { worktree, gitDir: target, commonDir: target };
+        }
+      }
+    } catch { /* fall through to git rev-parse */ }
+  }
   const ask = (...args: string[]) => { try { return run(worktree, args) || null; } catch { return null; } };
   return { worktree, gitDir: ask('rev-parse', '--absolute-git-dir'), commonDir: ask('rev-parse', '--path-format=absolute', '--git-common-dir') };
 }
