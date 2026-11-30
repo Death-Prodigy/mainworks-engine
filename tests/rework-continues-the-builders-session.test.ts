@@ -18,10 +18,10 @@ const proof = 'unit:rework-continues-the-builders-session';
 const reason = 'trial failed: tests/widget.test.ts expected 2 widgets, got 1';
 
 test(`${proof} — the Claude, Codex and OpenCode adapters produce their continue arguments, and each run's session id is read from what it printed`, () => {
-  assert.deepEqual(headlessArgs('claude', ['--permission-mode', 'bypassPermissions'], 'fix it', null, [], 's-1'), ['--permission-mode', 'bypassPermissions', '-p', '--output-format', 'json', '--resume', 's-1', 'fix it']);
+  assert.deepEqual(headlessArgs('claude', ['--permission-mode', 'bypassPermissions'], 'fix it', null, [], 's-1'), ['--permission-mode', 'bypassPermissions', '-p', '--verbose', '--output-format', 'stream-json', '--resume', 's-1', 'fix it']);
   assert.deepEqual(headlessArgs('codex', ['--sandbox', 'workspace-write'], 'fix it', null, [], 't-1'), ['exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '--json', 'resume', 't-1', 'fix it']);
   assert.deepEqual(headlessArgs('opencode', [], 'fix it', null, ['--standalone'], 'ses_1'), ['run', '--format', 'json', '--standalone', '--session', 'ses_1', 'fix it']);
-  assert.deepEqual(headlessArgs('claude', [], 'go'), ['-p', '--output-format', 'json', 'go'], 'a fresh launch is unchanged');
+  assert.deepEqual(headlessArgs('claude', [], 'go'), ['-p', '--verbose', '--output-format', 'stream-json', 'go'], 'a fresh launch is unchanged');
   assert.throws(() => headlessArgs('pi', [], 'go', null, [], 'x'), /no continue form/);
   assert.equal(runtimeSessionId('{"type":"result","session_id":"9f1c-aa","result":"ok"}'), '9f1c-aa');
   assert.equal(runtimeSessionId('{"type":"thread.started","thread_id":"0199-abc"}\n{"type":"turn.completed"}'), '0199-abc');

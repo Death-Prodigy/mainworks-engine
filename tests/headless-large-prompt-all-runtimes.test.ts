@@ -59,7 +59,7 @@ useTestStore('headless-large-prompt-all-runtimes', { credentials: [{ ...coordina
   await mkdir(join(home, 'opencode'), { recursive: true });
   await writeFile(join(home, 'opencode', 'auth.json'), JSON.stringify({ anthropic: { type: 'api', key: 'test-key' } }));
   // claude -p and opencode run read a piped prompt when none is given; codex exec reads it on `-`.
-  await writeFile(join(bin, 'claude'), stub(`last === '-p' || last === 'json' || last === undefined`), { mode: 0o755 });
+  await writeFile(join(bin, 'claude'), stub(`last === '-p' || last === 'json' || last === 'stream-json' || last === undefined`), { mode: 0o755 });
   await writeFile(join(bin, 'opencode'), stub(`!last || last.startsWith('-') || last === 'json' || last === 'run'`), { mode: 0o755 });
   await writeFile(join(bin, 'codex'), stub(`last === '-'`), { mode: 0o755 });
   const { git } = await gitRepo({ root });
