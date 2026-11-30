@@ -11,7 +11,7 @@ import { formatAge } from '../model/duration.js';
 import { briefSection } from '../model/project-memory.js';
 import { percent, reworkCauses, type FlowNumbers } from '../flow-numbers.js';
 import { readTestSelections, testSelectionSummary } from '../merge-writer/test-selection.js';
-import { readTrialTimings, slowestTrialFiles } from '../merge-writer/trial-timings.js';
+import { readTrialTimings, trialCriticalPath, type TrialCriticalPath } from '../merge-writer/trial-timings.js';
 
 const plannerHoldMs = 30 * 60_000;
 const plannerCooldownMs = 2 * 60 * 60_000;
@@ -63,9 +63,9 @@ export function plannerDraftAttention(open: readonly Work[]) {
     }));
 }
 
-/** GY-3838: the five slowest trial test files over the last 20 stored merge trials and release checks, by median seconds. */
-export const slowestTrialTestFiles = (root: string): { file: string; seconds: number }[] =>
-  slowestTrialFiles(readTrialTimings(root)).map(entry => ({ file: entry.file, seconds: entry.medianSeconds }));
+/** GY-4297: test files most often on the trial's last shard over the last 20 stored trials. */
+export const plannerTrialCriticalPath = (root: string): TrialCriticalPath | null =>
+  trialCriticalPath(readTrialTimings(root));
 
 export type PlannerTestSelection = ReturnType<typeof testSelectionSummary>;
 
@@ -171,13 +171,15 @@ function diagnosticFailureLines(main: GateRecord | null | undefined, now: number
   return [];
 }
 
-/** Builds the headless planner prompt from the product brief (including its current bets and open questions), 6-hour and 24-hour flow numbers, rework causes, testSelection shares, top growing source files, latest daily-diagnostics failures, five slowest trial test files, open items, recently delivered items and recently closed planner drafts. */
+/** Builds the headless planner prompt from the product brief (including its current bets and open questions), 6-hour and 24-hour flow numbers, rework causes, testSelection shares, top growing source files, latest daily-diagnostics failures, trial critical-path test files, open items, recently delivered items and recently closed planner drafts. */
 export function plannerPrompt(context: {
   brief: string | null;
   flow6h: FlowNumbers | null;
   /** GY-4069: the day's numbers, printed beside the 6-hour ones. */
   flow24h?: FlowNumbers | null;
-  slowestTrialFiles: readonly { file: string; seconds: number }[];
+  /** GY-4297: test files most often on the trial's last shard (from the critical-path view). */
+  trialCriticalPath?: TrialCriticalPath | null;
+  slowestTrialFiles?: readonly { file: string; seconds: number }[];
   /** GY-4288: the five source files that grew most in the last 7 days. */
   growingSourceFiles?: readonly GrowingSourceFile[];
   testSelection?: PlannerTestSelection;
@@ -213,9 +215,25 @@ export function plannerPrompt(context: {
     ? ['', 'Latest daily-diagnostics failures:', ...diagLines]
     : [];
 
-  const slowLines = context.slowestTrialFiles.length
-    ? context.slowestTrialFiles.slice(0, 5).map((entry, index) => `${index + 1}. ${entry.file} (${entry.seconds}s)`)
-    : ['(no trial timing data available)'];
+  const criticalPathSection = context.trialCriticalPath?.files.length
+    ? [
+        '',
+        `Trial critical-path test files (most often on the last shard over the last ${context.trialCriticalPath.trials} trials):`,
+        ...context.trialCriticalPath.files.slice(0, 5).map(
+          (entry, index) => `${index + 1}. ${entry.file} (${entry.trials}/${context.trialCriticalPath!.trials} trials, median ${entry.medianSeconds}s)`,
+        ),
+      ]
+    : context.slowestTrialFiles?.length
+      ? [
+          '',
+          'Five slowest trial test files:',
+          ...context.slowestTrialFiles.slice(0, 5).map((entry, index) => `${index + 1}. ${entry.file} (${entry.seconds}s)`),
+        ]
+      : [
+          '',
+          'Trial critical-path test files:',
+          '(no trial critical-path data available)',
+        ];
 
   const openSection = context.openTitles.length
     ? ['', 'Currently open items (do not duplicate):', ...context.openTitles.slice(0, 20).map(title => `- ${title}`)]
@@ -231,7 +249,7 @@ export function plannerPrompt(context: {
 
   return [
     'You are a headless planner session. Ready work is low or empty while builder slots are free.',
-    'Draft at most 3 small, high-leverage work items from the product brief\'s current bets and open questions, growing source files, latest daily-diagnostics failures, 6-hour and 24-hour flow numbers, rework causes and slowest trial test files for the Lead to sharpen and release.',
+    'Draft at most 3 small, high-leverage work items from the product brief\'s current bets and open questions, growing source files, latest daily-diagnostics failures, 6-hour and 24-hour flow numbers, rework causes and trial critical-path test files for the Lead to sharpen and release.',
     'Draft at most one test-speed or flake item per pass; tie every other draft by name to a current bet, an open question or a growing source file.',
     'Respond with ONLY a JSON array of 1 to 3 objects. Each object must have:',
     '- "title": short imperative title (max 200 chars)',
@@ -250,9 +268,7 @@ export function plannerPrompt(context: {
     selectionLine,
     ...growingSection,
     ...diagnosticsSection,
-    '',
-    'Five slowest trial test files:',
-    ...slowLines,
+    ...criticalPathSection,
     ...openSection,
     ...deliveredSection,
     ...closedSection,

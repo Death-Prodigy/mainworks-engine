@@ -112,10 +112,11 @@ async function fixture(options: {
   createWork?: (payload: Record<string, unknown>) => Promise<{ key?: string } | null>;
 } = {}) {
   const directory = await temporaryDirectory('planner-drafts-empty-board');
-  // GY-3838: the planner reads the slowest files from stored trial timings.
+  // GY-3838, GY-4297: the planner reads the critical-path files from stored trial timings.
   await mkdir(join(directory, '.graphyard'));
+  const files = Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((name, index) => [`tests/${name}.test.ts`, (index + 1) * 1000]));
   await recordTrialTimings(directory, { at: new Date().toISOString(), run: 'merge trial', commit: 'a'.repeat(40),
-    files: Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((name, index) => [`tests/${name}.test.ts`, (index + 1) * 1000])) });
+    files, lastShard: { shard: 1, machine: 'local', durationMs: 21_000, files } });
   const workers = workerProfiles(options.workers ?? 4);
   const config: MasterConfig = masterConfigSchema.parse({
     version: 1,

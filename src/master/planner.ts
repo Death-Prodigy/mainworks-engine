@@ -1,17 +1,17 @@
 import { gateRecordPath, readGateRecord } from '../batch-gate.js';
 import { defaultChildRun } from '../child-runner.js';
-// Concern: GY-3835 — one headless planner run on an empty board: gathers the brief, 6-hour and
-// 24-hour flow numbers, rework causes, 7-day growing source files, daily diagnostics and five slowest
-// trial test files, runs a headless session, and files at most three unreleased draft items with why
-// and simplest only (no criteria).
+// Concern: GY-3835, GY-4297 — one headless planner run on an empty board: gathers the brief, 6-hour and
+// 24-hour flow numbers, rework causes, 7-day growing source files (from origin/main), daily diagnostics
+// and trial critical-path test files, runs a headless session, and files at most three unreleased draft
+// items with why and simplest only (no criteria).
 import {
   parseGrowingSourceFiles,
   parsePlannerDrafts,
   plannerPrompt,
   plannerTestSelection,
+  plannerTrialCriticalPath,
   recentlyClosedDrafts,
   recentlyDeliveredTitles,
-  slowestTrialTestFiles,
   type GrowingSourceFile,
   type PlannerInput,
   type PlannerOutcome,
@@ -27,9 +27,14 @@ import { runtimeLoginHomes, type MasterConfig } from './profiles.js';
 
 const failureText = (error: unknown) => (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 400);
 
-async function growingSourceFilesInRepo(root: string): Promise<GrowingSourceFile[]> {
-  const out = await defaultChildRun('git', ['-C', root, 'log', '--since=7.days', '--no-renames', '--numstat', '--format=', '--', 'src'], { timeoutMs: 10_000 }).catch(() => '');
-  return out ? parseGrowingSourceFiles(out) : [];
+async function growingSourceFilesInRepo(root: string, baseBranch = 'main'): Promise<GrowingSourceFile[]> {
+  for (const ref of [`origin/${baseBranch}`, 'HEAD']) {
+    try {
+      const out = await defaultChildRun('git', ['-C', root, 'log', ref, '--since=7.days', '--no-renames', '--numstat', '--format=', '--', 'src'], { timeoutMs: 10_000 });
+      return out ? parseGrowingSourceFiles(out) : [];
+    } catch { /* try fallback ref */ }
+  }
+  return [];
 }
 
 export async function runPlanner(
@@ -69,10 +74,10 @@ export async function runPlanner(
     const closedDrafts = input.closedDrafts?.length
       ? input.closedDrafts
       : Array.isArray(snap?.work) ? recentlyClosedDrafts(snap.work, snapNow) : [];
-    const slowestTrialFiles = slowestTrialTestFiles(root);
-    const growingSourceFiles = deps.growingSourceFiles ? await deps.growingSourceFiles() : await growingSourceFilesInRepo(root);
+    const trialCriticalPath = plannerTrialCriticalPath(root);
+    const growingSourceFiles = deps.growingSourceFiles ? await deps.growingSourceFiles() : await growingSourceFilesInRepo(root, config.baseBranch ?? 'main');
     const testSelection = plannerTestSelection(root);
-    const prompt = plannerPrompt({ main: readGateRecord(gateRecordPath(root)), brief, flow6h: flowReport?.['6h'] ?? null, flow24h: flowReport?.['24h'] ?? null, slowestTrialFiles, growingSourceFiles, testSelection, openTitles: input.openTitles, deliveredTitles, closedDrafts });
+    const prompt = plannerPrompt({ main: readGateRecord(gateRecordPath(root)), brief, flow6h: flowReport?.['6h'] ?? null, flow24h: flowReport?.['24h'] ?? null, trialCriticalPath, growingSourceFiles, testSelection, openTitles: input.openTitles, deliveredTitles, closedDrafts });
 
     let captured = '';
     const baseExec = deps.headless ?? defaultHeadlessExec();

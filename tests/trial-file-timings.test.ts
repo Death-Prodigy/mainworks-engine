@@ -9,7 +9,7 @@ import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { runTrial } from '../src/merge-writer/trial.js';
 import { gateTrialKey } from '../src/merge-writer/trial-load.js';
 import { readTrialTimings } from '../src/merge-writer/trial-timings.js';
-import { slowestTrialTestFiles, plannerPrompt } from '../src/daemon/planner.js';
+import { plannerTrialCriticalPath, plannerPrompt } from '../src/daemon/planner.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
@@ -98,11 +98,13 @@ test('integration:trial-file-timings — a merge trial and a release check store
   const report = await statusOf(repo.root);
   assert.deepEqual(report.slowestTrialFiles, { trials: 2, files: expected });
 
-  // The planner reads the stored timings, not the checked-in baseline.
-  const slowest = slowestTrialTestFiles(repo.root);
-  assert.deepEqual(slowest, expected.map(entry => ({ file: entry.file, seconds: entry.medianSeconds })));
-  const prompt = plannerPrompt({ brief: null, flow6h: null, slowestTrialFiles: slowest, openTitles: [] });
-  assert.match(prompt, /1\. tests\/delta\.test\.ts \(8s\)/);
+  // The planner reads the stored trial critical-path timings, not the checked-in baseline.
+  const criticalPath = plannerTrialCriticalPath(repo.root);
+  assert.ok(criticalPath, 'critical path is populated from stored trials');
+  assert.deepEqual(criticalPath, report.trialCriticalPath);
+  const top = criticalPath.files[0]!;
+  const prompt = plannerPrompt({ brief: null, flow6h: null, trialCriticalPath: criticalPath, openTitles: [] });
+  assert.ok(prompt.includes(`1. ${top.file} (${top.trials}/${criticalPath.trials} trials, median ${top.medianSeconds}s)`));
 });
 
 test('e2e:trial-file-timings — on a test install master status shows the slowest trial files after one trial', { timeout: 120_000 }, async () => {
