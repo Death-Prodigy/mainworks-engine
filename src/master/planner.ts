@@ -145,7 +145,7 @@ export async function runPlanner(
       filed,
       result: filed.length
         ? `Filed ${filed.length} draft(s): ${filed.join(', ')}`
-        : ended.ok ? 'Filed 0 drafts' : `Ended without drafts: ${ended.output.trim().split('\n').at(-1) ?? 'the run failed'}`,
+        : ended.ok ? 'No buildable work; filed 0 drafts' : `Ended without drafts: ${ended.output.trim().split('\n').at(-1) ?? 'the run failed'}`,
     };
   } finally {
     await selected.release?.('the planner run ended').catch(() => false);
