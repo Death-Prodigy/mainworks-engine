@@ -1,4 +1,4 @@
-// Concern: GY-3835, GY-3865, GY-4292 — when ready or released-and-unclaimed work drops to two or fewer items
+// Concern: GY-3835, GY-3865, GY-4292, GY-4314 — when fewer than four items are ready or released-and-unclaimed
 // with free builder slots (or the empty-board alarm holds for 30 minutes) and no planner draft was
 // filed within the cooldown (30 minutes while no item is ready or releasable and slots are free, 2 hours
 // otherwise), launch one headless planner session to draft up to three unreleased
@@ -20,7 +20,7 @@ const plannerMaxBackoffMs = 24 * 60 * 60_000;
 const deliveredWindowMs = 7 * 24 * 60 * 60 * 1000;
 const plannerKey = 'planner';
 const maxPlannerDrafts = 3;
-const plannerLowWater = 2;
+const plannerLowWater = 4;
 
 export interface PlannerDraft {
   title: string;
@@ -322,7 +322,7 @@ export function parsePlannerDrafts(output: string): PlannerDraft[] {
 }
 
 /**
- * Starts one headless planner session beside the cycle when two or fewer items are ready or
+ * Starts one headless planner session beside the cycle when fewer than four items are ready or
  * released-and-unclaimed while builder slots are free (or the empty-board alarm has held for
  * 30 minutes) and no planner draft has been filed within the active cooldown (30 minutes while
  * no item is ready or releasable and builder slots are free, 2 hours otherwise).
@@ -342,7 +342,7 @@ export function plannerStep(
   const releasableCount = options?.releasableCount ?? snapshot.work.filter(item =>
     item.criteria.length > 0 && item.stage !== 'done' && !item.ready && !item.hold && !item.blocker && (item.owner ?? null) === null
     && item.dependencies.every(dep => snapshot.work.find(entry => entry.id === dep)?.stage === 'done')).length;
-  const lowWaterDue = freeSlots > 0 && readyCount <= plannerLowWater;
+  const lowWaterDue = freeSlots > 0 && readyCount < plannerLowWater;
   if (!emptyBoardDue && !lowWaterDue) return;
 
   // GY-4292: on an empty board (nothing ready or releasable) with idle builders, shorten the cooldown
