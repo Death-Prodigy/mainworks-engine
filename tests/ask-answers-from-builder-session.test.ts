@@ -13,7 +13,6 @@ import { api, apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { onSearchPath } from '../src/runtime-binary.js';
-import { investigatorAskPump } from '../src/daemon/investigator-ask.js';
 
 const cli = fileURLToPath(new URL('../bin/mainworks.mjs', import.meta.url));
 const HOST = 'builder-test-host';
@@ -211,6 +210,7 @@ test('integration:ask-answers-from-builder-session — ask from a confined Build
     const forbidden = await call('investigator-asks/take', { host: HOST }, tokens.worker);
     assert.equal(forbidden.status, 403);
 
+    const { investigatorAskPump } = await import('../src/daemon/investigator-ask.js');
     const pump = investigatorAskPump(repo, () => HOST, (path, body) => ok(path, body, tokens.coordinator));
     await pump(); // register coordinator as live on HOST
     poller = setInterval(() => { void pump().catch(() => {}); }, 50);
