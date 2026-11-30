@@ -28,6 +28,7 @@ import { standardConfigPair, stateDirectory } from './layout.js';
 import { recordedCommit } from '../release.js';
 import { cliCommit } from '../protocol-version.js';
 import { tailnetShare } from '../up.js';
+import { servesInstall, type ServeStatus } from '../team-access.js';
 
 export interface MoveApi { read(path: string): Promise<any>; write(path: string, data: unknown): Promise<any> }
 export interface MoveDependencies {
@@ -404,6 +405,43 @@ async function verifyTargetUnitsActive(remoteExec: RemoteExec, units: string[], 
 }
 
 /** The move of the install whose checkout is ROOT to host TO; `into` writes the target's files under that directory instead of `TO:` over SSH. */
+/** GY-4382: after a successful --start move, turn off the source host's tailscale serve (and funnel) mapping for this install's port alone. */
+async function clearSourceTailnetServe(port: number | null, from: string): Promise<{ disabled: string[]; note: string | null }> {
+  if (port === null) return { disabled: [], note: null };
+  const statusResult = await capture('tailscale', ['serve', 'status', '--json'], { timeout: 15_000 });
+  if (statusResult.code !== 0) return { disabled: [], note: null };
+  let status: ServeStatus | null = null;
+  try { status = JSON.parse(statusResult.stdout) as ServeStatus; } catch { return { disabled: [], note: null }; }
+  if (!status || typeof status !== 'object') return { disabled: [], note: null };
+  const targetPort = String(port);
+  const disabled: string[] = [];
+  const failed: string[] = [];
+  for (const [address, web] of Object.entries(status.Web ?? {})) {
+    const handlers = Object.values(web?.Handlers ?? {});
+    if (!handlers.length || !handlers.every(handler => servesInstall(address, handler?.Proxy, targetPort))) continue;
+    const servedPort = address.slice(address.lastIndexOf(':') + 1);
+    if (!/^\d+$/.test(servedPort)) continue;
+    const https = !!status.TCP?.[servedPort]?.HTTPS;
+    const funnel = https && !!status.AllowFunnel?.[address];
+    if (funnel) {
+      const funnelOff = await capture('tailscale', ['funnel', `--https=${servedPort}`, 'off'], { timeout: 15_000 });
+      if (funnelOff.code !== 0) {
+        failed.push(`port ${servedPort}${detailOf(funnelOff)}`);
+        continue;
+      }
+      await capture('tailscale', ['serve', `--https=${servedPort}`, 'off'], { timeout: 15_000 });
+      disabled.push(`tailscale funnel/serve :${servedPort}`);
+      continue;
+    }
+    const flag = https ? `--https=${servedPort}` : `--http=${servedPort}`;
+    const off = await capture('tailscale', ['serve', flag, 'off'], { timeout: 15_000 });
+    if (off.code === 0) disabled.push(`tailscale serve :${servedPort}`);
+    else failed.push(`port ${servedPort}${detailOf(off)}`);
+  }
+  const note = failed.length ? `Could not turn off tailscale serve on ${from} for ${failed.join(', ')}.` : null;
+  return { disabled, note };
+}
+
 /** GY-4317: serve the moved install on the target's tailnet with the same tailnet-only `tailscale serve` its setup runs (never a funnel); one line either way. */
 async function serveOnTargetTailnet(remoteExec: RemoteExec, to: string, url: string, socket: string): Promise<string> {
   const status = await remoteExec('tailscale', ['status', '--json'], { timeout: 15_000 });
@@ -701,9 +739,12 @@ export async function moveInstall(root: string, options: { to: string; into?: st
         disabled.push(`graphyard-${installId} (compose)`);
       }
     }
+    const sourceServe = await clearSourceTailnetServe(serverPort, from);
+    disabled.push(...sourceServe.disabled);
     const disabledSummary = disabled.length ? `; disabled on ${from}: ${disabled.join(', ')}` : '';
     const tailnet = await serveOnTargetTailnet(remoteExec, to, config.url, join(targetDirectory, 'compose', 'serve', 'serve.sock'));
-    return { ...plan, applied: true, started: true, disabled, ...(expectedCommit ? { commit: expectedCommit } : {}), next: `The install is running on ${to}${disabledSummary}. ${tailnet}` };
+    const sourceNote = sourceServe.note ? ` ${sourceServe.note}` : '';
+    return { ...plan, applied: true, started: true, disabled, ...(expectedCommit ? { commit: expectedCommit } : {}), next: `The install is running on ${to}${disabledSummary}. ${tailnet}${sourceNote}` };
   }
   return { ...plan, applied: true, started: false, next: `On ${to}, run: ${start.join(' && ')}` };
 }
