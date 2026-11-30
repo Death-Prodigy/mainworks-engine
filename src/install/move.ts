@@ -233,7 +233,7 @@ function declaredNodeRequirement(cliPath: string): { raw: string; min: Semver } 
 
 async function probeTargetPrerequisites(
   to: string, targetDirectory: string, requiredNode: { raw: string; min: Semver } | null,
-  requireCompose: boolean, volume: string | null, port: number | null, units: string[], remoteExec: RemoteExec,
+  requireCompose: boolean, requireHerdr: boolean, volume: string | null, port: number | null, units: string[], remoteExec: RemoteExec,
 ): Promise<string[]> {
   const missingTool = (tool: string): TargetCheck => ['sh', ['-c', `command -v ${tool} >/dev/null 2>&1`], r => r.code ? [`is missing ${tool}`, `install ${tool} on ${to} (e.g. apt install ${tool}) and rerun`] : null];
   const portScript = "const net=require('node:net'),s=net.createServer();s.once('error',e=>{if(e&&e.code==='EADDRINUSE'){process.stdout.write('occupied\\n');process.exit(0);}process.exit(1);});s.listen(Number(process.argv[1]),'127.0.0.1',()=>s.close(()=>process.exit(1)));";
@@ -259,6 +259,8 @@ async function probeTargetPrerequisites(
       if (!found) return [`has an unreadable node version (needs ${requiredNode.raw})`, `install Node ${requiredNode.raw} on ${to} and rerun`];
       return semverAtLeast(found, requiredNode.min) ? null : [`has node ${text} (needs ${requiredNode.raw})`, `upgrade Node to ${requiredNode.raw} on ${to} and rerun`];
     }],
+    ['bwrap', ['--unshare-pid', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--', '/bin/true'], r => r.code ? [`cannot run bubblewrap (bwrap)${detailOf(r)}`, `install bubblewrap (e.g. apt install bubblewrap) and allow unprivileged user namespaces on ${to}, then rerun`] : null],
+    ...(requireHerdr ? [['herdr', ['--version'], r => r.code ? [`is missing herdr${detailOf(r)}`, `install herdr on ${to} (or ensure it is on PATH) and rerun`] : null] as TargetCheck] : []),
     ...(volume ? [['docker', ['volume', 'inspect', volume], r => r.code === 0 ? [`already has Docker volume ${volume}`, `remove or rename it on ${to} (e.g. \`docker volume rm ${volume}\`) before moving, then rerun`] : null] as TargetCheck] : []),
     ...(port !== null ? [['node', ['-e', portScript, String(port)], r => r.code === 0 && r.stdout.trim() === 'occupied' ? [`already has a process listening on 127.0.0.1:${port}`, `stop whatever uses port ${port} on ${to} or change this install's port before moving, then rerun`] : null] as TargetCheck] : []),
   ];
@@ -386,7 +388,8 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const unitDirectory = dependencies.unitDirectory ?? userUnitDirectory();
   const unitNames = [...(units ? [units.master, units.deploy] : []), ...(local ? [localUnit(installId, dirname(directory))] : [])];
   if (!options.into && sshOk) {
-    targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, local ? null : volume, serverPort, unitNames, remoteExec));
+    const requireHerdr = Boolean(config.herdrWorkspace || config.herdrInstance || existingRecord?.herdrInstance);
+    targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, requireHerdr, local ? null : volume, serverPort, unitNames, remoteExec));
   }
 
   const otherDirectory = pair ? join(targetConfigHome === pair.mainworks ? pair.legacy : pair.mainworks, installId) : null;

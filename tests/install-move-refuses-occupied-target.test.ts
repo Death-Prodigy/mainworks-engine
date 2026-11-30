@@ -66,6 +66,7 @@ async function createTargetBin(dir: string, options: { existingVolume?: string }
   await writeFile(join(dir, 'systemctl'), '#!/bin/sh\n[ "$1" = "--user" ] && [ "$2" = "show-environment" ] && exit 0\nexit 1\n', { mode: 0o755 });
   await writeFile(join(dir, 'loginctl'), '#!/bin/sh\n[ "$1" = "show-user" ] && { echo "Linger=yes"; exit 0; }\nexit 1\n', { mode: 0o755 });
   await writeFile(join(dir, 'git'), '#!/bin/sh\necho "git version 2.43.0"\nexit 0\n', { mode: 0o755 });
+  await writeFile(join(dir, 'bwrap'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const volumeCheck = options.existingVolume
     ? `if [ "$1" = "volume" ] && [ "$2" = "inspect" ] && [ "$3" = "${options.existingVolume}" ]; then echo '[{"Name":"${options.existingVolume}"}]'; exit 0; fi\n`
     : 'if [ "$1" = "volume" ] && [ "$2" = "inspect" ]; then echo "Error: no such volume: $3" >&2; exit 1; fi\n';
