@@ -205,8 +205,9 @@ export interface DeployWatchPorts {
   head(): Promise<string>;
   checkout(commit: string): Promise<void>;
   build(commit: string): Promise<void>;
-  image?(commit: string, options?: { noCache?: boolean; signal?: AbortSignal; onOutput?: (chunk: string) => void }): Promise<void>;
   restart(commit: string, options?: { noCache?: boolean; signal?: AbortSignal; onOutput?: (chunk: string) => void }): Promise<void>;
+  /** GY-4388: true when `restart` acquires and releases `imageLock` around image work itself. */
+  managesImageLock?: boolean;
   health(commit: string): Promise<void>;
   serves?(commit: string): Promise<boolean>;
   contains?(ancestor: string, commit: string): Promise<boolean>;
@@ -328,10 +329,22 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
     const deadline = Date.now() + timeoutMs;
     const controller = new AbortController();
     let lastOutput = '';
+    let waitingForLock = false;
     const onOutput = (chunk: string) => {
       for (const line of chunk.split(/\r?\n/)) {
         const trimmed = line.trim();
-        if (trimmed) lastOutput = trimmed.slice(0, 200);
+        if (!trimmed) continue;
+        lastOutput = trimmed.slice(0, 200);
+        if (ports.managesImageLock) {
+          if (/^Waits for .+ to finish$/.test(trimmed)) {
+            waitingForLock = true;
+            log(`[mainworks-deploy] ${trimmed[0]!.toLowerCase()}${trimmed.slice(1)}`);
+            void noteControl({ waiting: { tip: commit, reason: trimmed, since: new Date().toISOString() } });
+          } else if (waitingForLock) {
+            waitingForLock = false;
+            void noteControl({ waiting: null });
+          }
+        }
       }
     };
     const bounded = async (fn: (options: { signal: AbortSignal; onOutput: (chunk: string) => void }) => Promise<void>) => {
@@ -378,9 +391,12 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
       }
     };
 
-    if (ports.image) {
-      await runWithCacheRetry(noCache => withImageLock(opts => ports.image!(commit, { noCache, ...opts })));
-      await bounded(opts => ports.restart(commit, opts));
+    if (ports.managesImageLock) {
+      try {
+        await runWithCacheRetry(noCache => bounded(opts => ports.restart(commit, { noCache, ...opts })));
+      } finally {
+        if (waitingForLock) await noteControl({ waiting: null });
+      }
     } else {
       await runWithCacheRetry(noCache => withImageLock(opts => ports.restart(commit, { noCache, ...opts })));
     }

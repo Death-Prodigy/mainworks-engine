@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ChildRun } from '../src/child-runner.js';
 import { controlPlaneRecordPath, deployRecordPath, readControlPlaneRecord, readDeployRecord, watchMain } from '../src/deploy-watch.js';
-import { composeAdapter, type AdapterContext } from '../src/install/adapters.js';
+import { composeAdapter, type AdapterContext, type AdapterObservation } from '../src/install/adapters.js';
 import { Vault } from '../src/install/secrets.js';
 import { remoteShardSession, type ShardSshSession } from '../src/merge-writer/remote-shards.js';
 import { deployPorts } from './helpers/deploy-ports.js';
@@ -16,13 +16,18 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
 
 const a = 'a'.repeat(40), b = 'b'.repeat(40), sha = 'c'.repeat(40);
+const observation: AdapterObservation = {
+  installed: true, database: true, app: true, compute: false,
+  url: 'http://127.0.0.1:4311', variables: {}, variablesObserved: true, detail: [],
+};
 
 test('integration:deploy-restart-bounded-frees-trials — after the image build finishes, a waiting trial gets the image lock at once even when compose provisioning hangs, and the restart fails within its bound keeping the old build', { timeout: 25_000 }, async () => {
   await withEnv({ MAINWORKS_LOCK_ROOT: await temporaryDirectory('restart-bound-locks') }, async () => {
     const root = await temporaryDirectory('restart-bound-deploy');
+    const sourceRoot = await temporaryDirectory('restart-bound-source');
     const file = deployRecordPath(root), controlFile = controlPlaneRecordPath(root);
     let running = a;
-    let imageCalls = 0, restartCalls = 0;
+    let restartCalls = 0;
     let hungSignal: AbortSignal | undefined;
     let imageStartedResolve!: () => void;
     let releaseImageBuild!: () => void;
@@ -31,23 +36,39 @@ test('integration:deploy-restart-bounded-frees-trials — after the image build 
     const imageGate = new Promise<void>(resolve => { releaseImageBuild = resolve; });
     const hungProvisionStarted = new Promise<void>(resolve => { enteredHungProvision = resolve; });
     const logs: string[] = [];
+    const substeps: string[] = [];
 
     const ports = deployPorts(b, a, {
-      image: async (_commit, options) => {
-        imageCalls++;
-        options?.onOutput?.('Building image mainworks-local:bbbbbbbbbbbb\n');
-        if (imageCalls === 1) {
-          imageStartedResolve();
-          await imageGate;
-        }
-      },
+      managesImageLock: true,
       restart: async (commit, options) => {
         restartCalls++;
         if (restartCalls === 1) {
           hungSignal = options?.signal;
-          options?.onOutput?.('Provisioning compose for cryptob1/graphyard\nWaiting for health at http://127.0.0.1:4311\n');
+          const ctx: AdapterContext = {
+            provider: 'compose', repository: 'cryptob1/graphyard', installId: 'test', service: 'svc',
+            domain: null, image: `mainworks-local:${commit.slice(0, 12)}`, workdir: sourceRoot, sourceRoot,
+            databasePassword: 'pw', port: 4311, wait: async () => {}, fetch, vault: new Vault(),
+            log: line => { substeps.push(line); options?.onOutput?.(`${line}\n`); },
+            transport: {
+              description: 'fake',
+              async exec(program, args) {
+                if (program === 'docker' && args[0] === 'image' && args[1] === 'inspect') return { stdout: '', stderr: '', code: 1 };
+                if (program === 'mktemp') return { stdout: `${sourceRoot}/tmp-img\n`, stderr: '', code: 0 };
+                if (program === 'docker' && args[0] === 'build') {
+                  imageStartedResolve();
+                  await imageGate;
+                  return { stdout: '', stderr: '', code: 0 };
+                }
+                return { stdout: '', stderr: '', code: 0 };
+              },
+              async putFile() {},
+            },
+          };
+          // Real composeAdapter.provision acquires imageLock around provisionComposeImage and releases it on return.
+          await composeAdapter.provision(ctx, observation);
+          options?.onOutput?.('Writing environment and starting compose for cryptob1/graphyard\nWaiting for health at http://127.0.0.1:4311\n');
           enteredHungProvision();
-          // Stand-in compose provisioning that never returns after the image build.
+          // Stand-in compose provisioning / health wait that never returns after the image build.
           return new Promise<void>(() => {});
         }
         running = commit;
@@ -98,6 +119,12 @@ test('integration:deploy-restart-bounded-frees-trials — after the image build 
       assert.deepEqual(waits, ["Sending the warm image to gy-compute@vish-msi-compute waits for cryptob1/graphyard's image build to finish", 'null']);
       assert.equal(readControlPlaneRecord(controlFile)?.failedStep ?? null, null, 'the trial proceeded while compose provisioning was still running, before the restart timeout fired');
 
+      // Verify composeAdapter.provision logged each sub-step as it started.
+      assert.ok(substeps.some(line => /AppArmor/i.test(line)), 'logs AppArmor provisioning sub-step');
+      assert.ok(substeps.some(line => line.includes(`Checking image mainworks-local:${b.slice(0, 12)}`)), 'logs image check sub-step');
+      assert.ok(substeps.some(line => /Provisioning trial image/i.test(line)), 'logs trial image sub-step');
+      assert.ok(substeps.some(line => line.includes(`Building image mainworks-local:${b.slice(0, 12)}`)), 'logs image build sub-step');
+
       // The hung compose provisioning must then fail within its bound with its last output and keep the old build.
       const failedAt = await until(() => readControlPlaneRecord(controlFile)?.failedStep === 'restart' ? readControlPlaneRecord(controlFile) : null, 'the watch fails the hung restart within its bound', 4_000, 25);
       assert.equal(hungSignal?.aborted, true, 'the restart signal is aborted when the bound expires');
@@ -124,26 +151,5 @@ test('integration:deploy-restart-bounded-frees-trials — after the image build 
       controller.abort();
       await Promise.race([watch, delay(1_000)]);
     }
-
-    // Also verify composeAdapter.provision logs each sub-step as it starts.
-    const substeps: string[] = [];
-    const sourceRoot = await temporaryDirectory('provision-substeps');
-    const ctx: AdapterContext = {
-      provider: 'compose', repository: 'cryptob1/graphyard', installId: 'test', service: 'svc',
-      domain: null, image: `mainworks-local:${b.slice(0, 12)}`, workdir: sourceRoot, sourceRoot,
-      databasePassword: 'pw', port: 4311, wait: async () => {}, fetch, vault: new Vault(),
-      log: line => substeps.push(line),
-      transport: {
-        description: 'fake',
-        async exec(program, args) {
-          if (program === 'docker' && args[0] === 'image' && args[1] === 'inspect') return { stdout: '', stderr: '', code: 0 };
-          return { stdout: '', stderr: '', code: 0 };
-        },
-        async putFile() {},
-      },
-    };
-    await composeAdapter.provision(ctx, { installed: true, database: true, app: true, compute: false, url: 'http://127.0.0.1:4311', variables: {}, variablesObserved: true, detail: [] });
-    assert.ok(substeps.some(line => /AppArmor/i.test(line)), 'logs AppArmor provisioning sub-step');
-    assert.ok(substeps.some(line => line.includes(`mainworks-local:${b.slice(0, 12)}`)), 'logs image check/reuse sub-step');
   });
 });

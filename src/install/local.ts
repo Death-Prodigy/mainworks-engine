@@ -237,7 +237,10 @@ export const localAdapter: ProviderAdapter = {
     ];
   },
   async provision(ctx) {
+    const log = ctx.log ?? (() => {});
+    log('Provisioning trial image');
     await provisionTrialImage(ctx, publishedSourceImages(ctx.sourceRoot)?.trial ?? null);
+    log('Provisioning trial AppArmor profile');
     await provisionTrialAppArmor(ctx);
     const { paths } = settings(ctx);
     await mkdir(paths.postgres, { recursive: true, mode: 0o700 });

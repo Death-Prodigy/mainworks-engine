@@ -380,7 +380,10 @@ export const composeAdapter: ProviderAdapter = {
       log(`Image ${ctx.image} already present`);
       return;
     }
-    await withHostLock(imageLock, () => provisionComposeImage(ctx));
+    await withHostLock(imageLock, () => provisionComposeImage(ctx), {
+      holder: `${ctx.repository}'s image build`,
+      onWait: holder => log(`Waits for ${holder} to finish`),
+    });
   },
   async setEnv(ctx, values) {
     for (const file of composeBundle(ctx, values)) await ctx.transport.putFile(file.path, file.content, file.mode, file.owner);
