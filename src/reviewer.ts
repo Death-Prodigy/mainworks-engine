@@ -927,7 +927,7 @@ export async function launchReview(root: string, work: Work, profileName: string
       const cliRefusal = cliUnreachableRefusal(config, credentialMaskFor(config, {}));
       if (cliRefusal) throw new LauncherUnavailableError(cliRefusal);
       const checkout = await allocateManagedCheckout(root, config, 'review', binding.key, binding.sha, id, dependencies.filesystem);
-      await anchorSessionCheckout(root, checkout.directory);
+      await anchorSessionCheckout(root, checkout.directory, dependencies.run);
       const discard = () => removeSessionCheckout(root, dirname(checkout.directory), checkout.directory).catch(() => {});
       const cleanupSession = async () => { await rm(sessionDirectory, { recursive: true, force: true }); await discard(); };
       const recordCouldNotRun = dependencies.recordCouldNotRun ?? recordCouldNotRunReview;
