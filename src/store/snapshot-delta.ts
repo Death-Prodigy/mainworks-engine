@@ -84,6 +84,37 @@ export function workDiff(base: Work, next: Work): DeltaOp[] {
   diff(base, next, [], ops);
   return ops;
 }
+/** Apply a delta row's payload onto its base full snapshot in memory, mirroring `graphyard_event_work`. */
+export function applyWorkDelta(base: Work, payload: Record<string, unknown>): Work | null {
+  const d = payload.delta as Record<string, unknown> | undefined;
+  if (!isObject(d)) return null;
+  const result = structuredClone(base) as unknown as Record<string, unknown>;
+  if (Array.isArray(d.ops)) {
+    for (const op of d.ops as DeltaOp[]) {
+      const path = op[0];
+      if (!path.length) {
+        if (op.length === 2 && isObject(op[1])) return structuredClone(op[1]) as unknown as Work;
+        continue;
+      }
+      let cur: any = result;
+      for (let i = 0; i < path.length - 1 && cur != null; i++) cur = cur[path[i]];
+      if (cur == null || typeof cur !== 'object') continue;
+      const last = path[path.length - 1];
+      if (op.length === 1) { if (!Array.isArray(cur)) delete cur[last]; }
+      else cur[last] = structuredClone(op[1]);
+    }
+    return result as unknown as Work;
+  }
+  result.revision = d.revision;
+  result.updatedAt = d.updatedAt;
+  if (isObject(result.observation) && isObject(d.observation)) {
+    result.observation.at = d.observation.at;
+    if (isObject(d.observation.clockOffset)) result.observation.clockOffset = structuredClone(d.observation.clockOffset);
+    else delete result.observation.clockOffset;
+  }
+  if (isObject(result.lease) && isObject(d.lease)) result.lease.expiresAt = d.lease.expiresAt;
+  return result as unknown as Work;
+}
 function workDelta(baseSeq: number, base: Work, work: Work): WorkDelta {
   return { base: baseSeq, revision: work.revision, updatedAt: work.updatedAt, lease: work.lease ?? null, submission: work.submission ?? null, ops: workDiff(base, work) };
 }
