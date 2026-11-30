@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { Launcher, runCycle } from '../src/daemon/cycle.js';
@@ -12,7 +12,8 @@ import { masterConfigSchema } from '../src/master/profiles.js';
 import { encodeLoopHosts, loopHosts, loopHostsHeader, loopPresenceHeader, loopSupervisionHeader } from '../src/model/loop-presence.js';
 import { apiOk } from './helpers/api.js';
 import { patchEnv } from './helpers/env.js';
-import { fakeHosts, ownerLogin } from './helpers/fake-hosts.js';
+import { fakeHosts, type FakeHosts } from './helpers/fake-hosts.js';
+import { authorizedKeys, installVishMsiHelper, vishMsiHelperDigest, vishMsiHelperName } from './helpers/old-helper.js';
 import { shardHosts } from './helpers/shard-hosts.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { useTestStore } from './helpers/test-store.js';
@@ -140,51 +141,28 @@ test('unit:older-host-helper-refreshed — a host reading with older:true reques
   assert.equal(failedState.hosts.find(h => h.host === target)!.updateError, commandMessage);
 });
 
-/**
- * Stand-in for the stale pre-MAINWORKS_SIGNERS helper on vish-msi-compute:
- * the root helper omits MAINWORKS_SIGNERS from env, and update-shim indexes
- * os.environ['MAINWORKS_SIGNERS'] directly, raising KeyError: 'MAINWORKS_SIGNERS'
- * whenever sshd does not forward SetEnv.
- */
-function staleHelperPredatingSigners(olderDigest: string): string {
-  const exportLine = 'export MAINWORKS_SHIM="${2:-$HOME}/.graphyard/shims/${0##*/}-${SSH_CLIENT%% *}" MAINWORKS_SIGNERS=/etc/ssh/graphyard_helper_signers';
-  const lookupLine = "    for candidate in (os.environ.get('MAINWORKS_SIGNERS'),";
-  assert.ok(hostShimScript.includes(exportLine), 'hostShimScript exports MAINWORKS_SIGNERS');
-  assert.ok(hostShimScript.includes(lookupLine), 'hostShimScript update-shim signers lookup matches expected form');
-  return hostShimScript
-    .replace(hostShimDigest, olderDigest)
-    .replace(exportLine, 'export MAINWORKS_SHIM="${2:-$HOME}/.graphyard/shims/${0##*/}-${SSH_CLIENT%% *}"')
-    .replace(lookupLine, "    for candidate in (os.environ['MAINWORKS_SIGNERS'],");
-}
-
-async function setupStaleHostFixture(label: string, olderDigest: string, t: TestContext) {
-  const localHome = await temporaryDirectory(`${label}-home`);
-  const configHome = await temporaryDirectory(`${label}-config`);
-  patchEnv({ HOME: localHome, GRAPHYARD_CONFIG_HOME: configHome }, t);
-  const hosts = await fakeHosts(label, [{ name: 'vish-msi-compute' }]);
-  await mkdir(join(localHome, '.ssh'), { recursive: true });
-  await writeFile(join(localHome, '.ssh', 'id_ed25519.pub'), `${hosts.publicKey}\n`);
-  // Install the stale helper on the host (root helper omits MAINWORKS_SIGNERS, update-shim raises KeyError 'MAINWORKS_SIGNERS').
-  await hosts.prepare('vish-msi-compute', { shim: { script: staleHelperPredatingSigners(olderDigest), digest: olderDigest } });
-  // Authorize the owner login SSH door on the host (the existing SSH door).
-  const ownerHome = hosts.home('vish-msi-compute', ownerLogin);
-  await mkdir(join(ownerHome, '.ssh'), { recursive: true });
-  await writeFile(join(ownerHome, '.ssh', 'authorized_keys'), `${hosts.publicKey}\n`);
-  const run: ChildRun = (command, args, options) =>
-    defaultChildRun(command, args, { ...options, env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}` } });
-  return { hosts, run, target: 'gy-compute@vish-msi-compute', login: `${ownerLogin}@vish-msi-compute`, knownHosts: join(hosts.root, 'known_hosts') };
+/** GY-4345: this machine's home and SSH public key for a fake-hosts fixture, so `host add` and the refresh reach its hosts as the Lead does. */
+async function leadHome(label: string, hosts: FakeHosts, t: TestContext): Promise<ChildRun> {
+  patchEnv({ HOME: await temporaryDirectory(`${label}-home`), GRAPHYARD_CONFIG_HOME: await temporaryDirectory(`${label}-config`) }, t);
+  await mkdir(join(process.env.HOME!, '.ssh'), { recursive: true });
+  await writeFile(join(process.env.HOME!, '.ssh', 'id_ed25519.pub'), `${hosts.publicKey}\n`);
+  return (command, args, options) => defaultChildRun(command, args, { ...options, env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}` } });
 }
 
 test('unit:stale-helper-without-signers-is-replaced — refreshing a host whose installed helper predates MAINWORKS_SIGNERS replaces it with the current helper and records no updateError', async t => {
-  const olderDigest = 'b'.repeat(64);
-  const { hosts, run, target, login, knownHosts } = await setupStaleHostFixture('stale-no-signers-unit', olderDigest, t);
+  const label = 'stale-no-signers-unit';
+  const hosts = await fakeHosts(label, [{ name: 'vish-msi-compute' }]);
+  const run = await leadHome(label, hosts, t), knownHosts = join(hosts.root, 'known_hosts');
+  // vish-msi-compute as it stands: the GY-3879 helper as gy-compute's copy under a pre-GY-3879 launcher, its owner's sudo open.
+  const { target, login } = await installVishMsiHelper(hosts, 'vish-msi-compute', 'open');
 
-  // Confirm the host starts on the stale helper.
+  // Confirm the host starts on the helper vish-msi-compute runs.
   const before = await hostsModule.probeHost(target, run, knownHosts, login);
   assert.equal(before.ok, true);
-  assert.equal(before.shim, olderDigest, 'host starts on the stale pre-MAINWORKS_SIGNERS helper');
+  assert.equal(before.shim, vishMsiHelperDigest, 'host starts on the GY-3879 helper vish-msi-compute runs');
+  assert.deepEqual(before.verbs, ['probe:1', 'receive-pack:1', 'receive-image:3', 'prepare-run:2', 'run-shard:2', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1'], 'the verbs vish-msi-compute printed on 2026-11-27');
 
-  // Refresh replaces the stale helper over the existing SSH door with no updateError.
+  // Refresh replaces it over the owner's SSH door with no updateError.
   const error = await hostsModule.refreshHostHelper(target, { run, knownHosts, login });
   assert.equal(error, null, `refreshHostHelper should succeed without KeyError MAINWORKS_SIGNERS, got: ${error}`);
 
@@ -193,19 +171,78 @@ test('unit:stale-helper-without-signers-is-replaced — refreshing a host whose 
   assert.equal(after.shim, hostShimDigest, 'host now runs the current helper');
   const signersFile = await readFile(join(hosts.host('vish-msi-compute'), 'etc', 'ssh', 'graphyard_helper_signers'), 'utf8');
   assert.ok(signersFile.includes(hostsModule.helperSigner()), 'helper signers file carries this coordinator signing key');
+  assert.ok(!(await authorizedKeys(hosts, 'vish-msi-compute')).includes(vishMsiHelperName), 'no key names the old helper any more');
 
-  // Failure path: when the login SSH door is unavailable, refreshHostHelper preserves the KeyError MAINWORKS_SIGNERS reason.
-  await hosts.prepare('vish-msi-compute', { shim: { script: staleHelperPredatingSigners(olderDigest), digest: olderDigest } });
-  await rm(join(hosts.home('vish-msi-compute', ownerLogin), '.ssh', 'authorized_keys'));
+  // Failure path: when sudo on that door asks for a password, refreshHostHelper preserves the KeyError MAINWORKS_SIGNERS reason.
+  await installVishMsiHelper(hosts, 'vish-msi-compute', 'password');
   const failed = await hostsModule.refreshHostHelper(target, { run, knownHosts, login });
-  assert.match(failed ?? '', /KeyError.*MAINWORKS_SIGNERS/, 'preserves the missing-signers error when login fallback is unavailable');
+  assert.equal(failed, "KeyError: 'MAINWORKS_SIGNERS'", 'preserves the missing-signers error when the owner door cannot sudo');
 });
 
-test('e2e:older-host-helper-refreshed — registers a build machine with an older helper (including a stale pre-MAINWORKS_SIGNERS helper), refreshes it on the loop pass, and status clears its older mark and updateError', async t => {
-  // Part 1: stale pre-MAINWORKS_SIGNERS helper (the version vish-msi-compute runs) with a standing KeyError from the prior release.
-  const staleDigest = 'c'.repeat(64);
-  const stale = await setupStaleHostFixture('older-helper-stale-e2e', staleDigest, t);
-  const staleFile = join(stale.hosts.root, 'hosts.json');
+test('unit:real-old-helper-refresh-or-asks-owner — the helper vish-msi-compute runs cannot take the update, so the loop either replaces it or raises exactly one Needs-you entry with the host add command', async t => {
+  const label = 'real-old-helper-asks-owner';
+  const hosts = await fakeHosts(label, [{ name: 'vish-msi-compute' }]);
+  const run = await leadHome(label, hosts, t);
+  // vish-msi-compute as it stands on 2026-11-30: the GY-3879 helper answers, and sudo on the owner's door asks for a password.
+  const { target, login } = await installVishMsiHelper(hosts, 'vish-msi-compute', 'password');
+  const file = join(hosts.root, 'hosts.json'), knownHosts = join(hosts.root, 'known_hosts');
+  await writeFile(file, JSON.stringify([{ target, login, addedAt: '2026-11-20T00:00:00Z' }]));
+
+  let clock = Date.parse('2026-11-30T07:34:00.000Z');
+  const now = () => clock;
+  const state = emptyDaemonState(config);
+  const launcher = new Launcher();
+  const effects: DaemonEffects = {
+    ...baseEffects(now),
+    hostReadings: previous => hostsModule.readHostReadings(previous, { file, knownHosts, run, local: 'here', update: true }),
+    refreshHostHelper: (host, hostLogin) => hostsModule.refreshHostHelper(host, { run, knownHosts, login: hostLogin }),
+  };
+  const status = async () => {
+    await apiOk(serverUrl, loopToken, 'work-snapshot', {
+      headers: { [loopPresenceHeader]: '15', [loopSupervisionHeader]: 'autonomous', [loopHostsHeader]: encodeLoopHosts(state.hosts) },
+    });
+    return apiOk(serverUrl, loopToken, 'status') as Promise<{ humanOnly: Array<{ rule: string; work: string; request: { needed: string } }>; hosts: Array<{ host: string; away: boolean; older?: boolean; updateError?: string }> }>;
+  };
+
+  // Two loop passes: the refresh can neither update the helper nor sudo on the owner's door.
+  await runCycle(config, state, effects, now, launcher, () => {});
+  await launcher.idle();
+  clock += 15_000;
+  await runCycle(config, state, effects, now, launcher, () => {});
+  await launcher.idle();
+  const host = state.hosts.find(h => h.host === target)!;
+  assert.equal(host.away, false, 'the machine keeps answering');
+  const after = await hostsModule.probeHost(target, run, knownHosts, login);
+  assert.equal(after.ok && after.shim, vishMsiHelperDigest, 'the refresh did not replace the helper: it cannot take an update');
+
+  // So exactly one Needs-you entry names the machine and the exact host add command, in the status the Lead and the page read.
+  const failedStatus = await status();
+  assert.equal(failedStatus.hosts.find(h => h.host === target)?.updateError, "KeyError: 'MAINWORKS_SIGNERS'", 'status carries the error the live machine reports');
+  assert.equal(failedStatus.hosts.find(h => h.host === target)?.older, true);
+  assert.deepEqual(failedStatus.humanOnly.map(row => [row.rule, row.work, row.request.needed]), [['host-owner-add', 'vish-msi-compute', `mainworks host add ${login}`]], 'exactly one Needs-you entry, naming the machine and the exact host add command');
+  const failedRequests = await apiOk(serverUrl, loopToken, 'human-requests') as { requests: Array<{ rule: string; work: string; request: { needed: string } }> };
+  assert.deepEqual(failedRequests.requests.map(row => [row.rule, row.work, row.request.needed]), [['host-owner-add', 'vish-msi-compute', `mainworks host add ${login}`]], '/api/human-requests carries the same single Needs-you entry');
+
+  // Inverse: the owner runs that host add, the machine reports this release's helper, and the entry clears.
+  await hosts.prepare('vish-msi-compute');
+  clock += 15_000;
+  await runCycle(config, state, effects, now, launcher, () => {});
+  await launcher.idle();
+  assert.equal(state.hosts.find(h => h.host === target)?.older, undefined, 'older clears once the owner updated the helper');
+  assert.equal(state.hosts.find(h => h.host === target)?.updateError, undefined);
+  const cleared = await status();
+  assert.deepEqual(cleared.humanOnly, [], 'the Needs-you entry clears');
+  const clearedRequests = await apiOk(serverUrl, loopToken, 'human-requests') as { requests: unknown[] };
+  assert.deepEqual(clearedRequests.requests, [], '/api/human-requests clears the Needs-you entry');
+});
+
+test('e2e:older-host-helper-refreshed — registers a build machine with an older helper (including the GY-3879 helper vish-msi-compute runs), refreshes it on the loop pass, and status clears its older mark and updateError', async t => {
+  // Part 1: the helper vish-msi-compute runs (the GY-3879 release's, whose update-shim raises KeyError 'MAINWORKS_SIGNERS'), with a standing KeyError from the prior release, and its owner's sudo open.
+  const label = 'older-helper-stale-e2e';
+  const staleHosts = await fakeHosts(label, [{ name: 'vish-msi-compute' }]);
+  const staleRun = await leadHome(label, staleHosts, t);
+  const stale = await installVishMsiHelper(staleHosts, 'vish-msi-compute', 'open');
+  const staleFile = join(staleHosts.root, 'hosts.json'), staleKnownHosts = join(staleHosts.root, 'known_hosts');
   await writeFile(staleFile, JSON.stringify([{ target: stale.target, login: stale.login, addedAt: '2026-11-28T00:00:00Z' }]));
 
   let staleClock = Date.parse('2026-11-30T03:32:00.000Z');
@@ -229,21 +266,25 @@ test('e2e:older-host-helper-refreshed — registers a build machine with an olde
   }];
   const staleEffects: DaemonEffects = {
     ...baseEffects(staleNow),
-    hostReadings: previous => hostsModule.readHostReadings(previous, { file: staleFile, knownHosts: stale.knownHosts, run: stale.run, local: 'here', update: true }),
-    refreshHostHelper: (host, login) => hostsModule.refreshHostHelper(host, { run: stale.run, knownHosts: stale.knownHosts, login }),
+    hostReadings: previous => hostsModule.readHostReadings(previous, { file: staleFile, knownHosts: staleKnownHosts, run: staleRun, local: 'here', update: true }),
+    refreshHostHelper: (host, login) => hostsModule.refreshHostHelper(host, { run: staleRun, knownHosts: staleKnownHosts, login }),
   };
 
-  await runCycle(config, staleState, staleEffects, staleNow, undefined, () => {});
+  const staleLauncher = new Launcher();
+  await runCycle(config, staleState, staleEffects, staleNow, staleLauncher, () => {});
+  await staleLauncher.idle();
   staleClock += 15_000;
-  await runCycle(config, staleState, staleEffects, staleNow, undefined, () => {});
+  await runCycle(config, staleState, staleEffects, staleNow, staleLauncher, () => {});
+  await staleLauncher.idle();
   await apiOk(serverUrl, loopToken, 'work-snapshot', {
     headers: { [loopPresenceHeader]: '15', [loopSupervisionHeader]: 'autonomous', [loopHostsHeader]: encodeLoopHosts(staleState.hosts) },
   });
-  const staleStatus = await apiOk(serverUrl, loopToken, 'status') as { hosts: Array<{ host: string; away: boolean; older?: boolean; updateError?: string }> };
+  const staleStatus = await apiOk(serverUrl, loopToken, 'status') as { hosts: Array<{ host: string; away: boolean; older?: boolean; updateError?: string }>; humanOnly: unknown[] };
   const refreshedStale = staleStatus.hosts.find(h => h.host === stale.target)!;
   assert.equal(refreshedStale.away, false);
-  assert.equal(refreshedStale.older, undefined, 'status clears older:true after replacing stale pre-MAINWORKS_SIGNERS helper');
-  assert.equal(refreshedStale.updateError, undefined, 'status clears updateError after replacing stale pre-MAINWORKS_SIGNERS helper');
+  assert.equal(refreshedStale.older, undefined, 'status clears older:true after replacing the GY-3879 helper vish-msi-compute runs');
+  assert.equal(refreshedStale.updateError, undefined, 'status clears updateError after replacing the helper');
+  assert.deepEqual(staleStatus.humanOnly, [], 'a replaced helper raises no Needs-you entry');
 
   // Part 2: standard older helper (post-MAINWORKS_SIGNERS) updates without sudo, and a refused update records updateError.
   patchEnv({ GRAPHYARD_CONFIG_HOME: await temporaryDirectory('older-helper-e2e-config') }, t);
