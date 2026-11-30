@@ -285,7 +285,7 @@ async function unreachableBuildMachines(to: string, sourceMachineDir: string, ta
     const ssh = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '"$@"', '-o', `UserKnownHostsFile=${join(targetMachineDir, 'known_hosts')}`, '-o', 'StrictHostKeyChecking=accept-new', ...sshTarget(host.target), 'true'];
     const script = `set --; for f in ${keys.join(' ')}; do [ -f "$f" ] && set -- "$@" -i "$f"; done; ssh ${ssh.map(word => word === '"$@"' ? word : shellQuote(word)).join(' ')}`;
     const result = await remoteExec('sh', ['-c', script], { timeout: 20_000 });
-    if (result.code !== 255) continue;
+    if (result.code !== 255 && result.code !== 127) continue;
     const detail = (result.stderr || result.stdout).trim().split(/\r?\n/).filter(Boolean).at(-1);
     warnings.push(`${to} cannot reach build machine ${host.target} over SSH${detail ? ` (${detail})` : ''}, so its trials would run on ${to} alone; run \`${hostAddCommand(host.target, host.login)}\` on ${to}`);
   }
