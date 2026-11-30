@@ -30,7 +30,7 @@ export interface HostShareProbe {
 /** `sessions` (GY-3405): how many agent sessions the host takes at once; absent or 0, it takes test shards only. `login` (GY-3836): the owner's USER@HOST login the host was added with. `factories` (GY-4245): factories using this build machine. `hotCelsius` (GY-4255): optional per-host heat limit override in °C. */
 export interface HostRecord { target: string; addedAt: string; sessions?: number; login?: string; factory?: string; factories?: string[]; hotCelsius?: number }
 /** GY-3517: `at` is when this probe read the host; `update` marks one away only because its shim lacks a trial verb. */
-export interface HostReading { sessionCooldown?: SessionCooldown; /** GY-4160: benched after a missing-image or pull-denied fault. */ bench?: HostBench; /** GY-4062: why a host opened to sessions takes none while its helper lacks run-session; it keeps taking test shards. */ takesNone?: string; host: string; local?: boolean; at?: string; away: boolean; /** GY-3601: when an away host stopped answering. */ since?: string; update?: boolean; /** GY-3780: why it did not take this release's helper; GY-3896: when, so the loop retries at most hourly. */ updateError?: string; updateFailedAt?: string; /** GY-3744: its helper's digest is not this release's. */ older?: boolean; /** GY-4150: its helper still counts trial slots per install instead of in gy-compute's shared pool. */ perInstallPool?: boolean; /** GY-4140: its helper has no run-e2e, so e2e cases run on this machine; it keeps taking test shards. */ e2eLocal?: boolean; /** GY-3891: updated through update-shim:1 without sudo; the root-installed helper is still the previous one. */ migrated?: boolean; /** GY-3836: the owner's login target (`USER@HOST`) for hints. */ login?: string; /** GY-4245: factories using this build machine. */ factories?: string[]; reason?: string; cores: number | null; celsius: number | null; /** GY-4255: this machine's heat limit in °C (from its CPU sensor or host-list override). */ limit?: number; /** GY-4255: the CPU sensor name and label the probe read. */ sensor?: string; steal: number | null; runs: number | null; /** GY-3528: cores busy (the 1-minute load). */ busy?: number | null; /** GY-4008: turbo or boost is off; absent on a CPU with neither. */ turboOff?: boolean; stat?: { total: number; steal: number } | null; /** GY-4010: this install's share on the host when shares.json is present. */ share?: HostShareProbe | null }
+export interface HostReading { sessionCooldown?: SessionCooldown; /** GY-4160: benched after a missing-image or pull-denied fault. */ bench?: HostBench; /** GY-4062: why a host opened to sessions takes none while its helper lacks run-session; it keeps taking test shards. */ takesNone?: string; host: string; local?: boolean; at?: string; away: boolean; /** GY-3601: when an away host stopped answering. */ since?: string; update?: boolean; /** GY-3780: why it did not take this release's helper; GY-3896: when, so the loop retries at most hourly; GY-4313: which release recorded the failure. */ updateError?: string; updateFailedAt?: string; updateDigest?: string; /** GY-3744: its helper's digest is not this release's. */ older?: boolean; /** GY-4150: its helper still counts trial slots per install instead of in gy-compute's shared pool. */ perInstallPool?: boolean; /** GY-4140: its helper has no run-e2e, so e2e cases run on this machine; it keeps taking test shards. */ e2eLocal?: boolean; /** GY-3891: updated through update-shim:1 without sudo; the root-installed helper is still the previous one. */ migrated?: boolean; /** GY-3836: the owner's login target (`USER@HOST`) for hints. */ login?: string; /** GY-4245: factories using this build machine. */ factories?: string[]; reason?: string; cores: number | null; celsius: number | null; /** GY-4255: this machine's heat limit in °C (from its CPU sensor or host-list override). */ limit?: number; /** GY-4255: the CPU sensor name and label the probe read. */ sensor?: string; steal: number | null; runs: number | null; /** GY-3528: cores busy (the 1-minute load). */ busy?: number | null; /** GY-4008: turbo or boost is off; absent on a CPU with neither. */ turboOff?: boolean; stat?: { total: number; steal: number } | null; /** GY-4010: this install's share on the host when shares.json is present. */ share?: HostShareProbe | null }
 
 /** GY-4243: one machine directory per owner, shared by every factory on this machine (or MAINWORKS_CLUSTER_HOME). */
 export function ownerMachineDirectory(home?: string): string {
@@ -193,31 +193,11 @@ done
 echo "$dir/dockerd-rootless-setuptool.sh"
 `;
 
-/**
- * The one-time script `host prepare` prints, for the host's owner to run with sudo. GY-3688: one host
- * serves several installs, so the helper is named by its digest, this machine's key is appended beside
- * the others bound to that helper, and helpers no key names are removed.
- */
-export function hostPrepareScript(publicKey: string, shim = { script: hostShimScript, digest: hostShimDigest }, signer = helperSigner()) {
+/** Shared helper-installation lines used by both `host prepare` and GY-4313's stale-helper replacement over SSH. */
+function hostHelperInstallLines(publicKey: string, shim = { script: hostShimScript, digest: hostShimDigest }, signer = helperSigner()) {
   const helper = `graphyard-host-shim-${shim.digest}`;
   const [type, body] = publicKey.trim().split(/\s+/);
-  return `#!/bin/sh
-# Run once on the host with: sudo sh prepare.sh
-# Creates ${hostUser}: no sudo, not in the docker group, its own rootless Docker. This machine's key
-# may only run graphyard-host-shim as ${hostUser}: no shell, pty, port or agent forwarding.
-set -eu
-user=${hostUser}
-target="$user@$(hostname)"
-command -v python3 >/dev/null && command -v git >/dev/null || { echo "Install python3 and git, then run this again." >&2; exit 1; }
-id "$user" >/dev/null 2>&1 || useradd --create-home --shell /bin/sh "$user"
-gpasswd -d "$user" docker >/dev/null 2>&1 || true
-grep -q "^$user:" /etc/subuid || usermod --add-subuids 300000-365535 --add-subgids 300000-365535 "$user"
-loginctl enable-linger "$user"
-# Shards start nested sandboxes; where the host enforces AppArmor, Docker runs them under this profile (GY-3549).
-if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ]; then
-  printf %s ${shellQuote(trialAppArmorProfileText)} > ${trialAppArmorProfilePath} && apparmor_parser -r -W ${trialAppArmorProfilePath}
-fi
-cat > /usr/local/bin/${helper} <<'GRAPHYARD_SHIM'
+  return `cat > /usr/local/bin/${helper} <<'GRAPHYARD_SHIM'
 ${shim.script}GRAPHYARD_SHIM
 chmod 755 /usr/local/bin/${helper}
 # Helper updates this machine signs are the only ones the helper takes (GY-3879).
@@ -240,7 +220,36 @@ for helper in /usr/local/bin/graphyard-host-shim*; do
   printf '%s\n' "$named" | grep -qF -e "command=\\"\${helper##*/}\\"" -e "command=\\"\${helper##*/} " || rm -f "$helper"
 done
 # The helper just installed runs, not an update it took earlier.
-as_home sh -c 'mkdir -p "$1/.graphyard"; rm -f "$1/.graphyard/shims/$2-"*' sh "$home" ${helper}
+as_home sh -c 'mkdir -p "$1/.graphyard"; rm -f "$1/.graphyard/shims/$2-"*' sh "$home" ${helper}`;
+}
+
+function hostHelperReplaceScript(publicKey: string, shim = { script: hostShimScript, digest: hostShimDigest }, signer = helperSigner()) {
+  return `set -eu\nuser=${hostUser}\n${hostHelperInstallLines(publicKey, shim, signer)}\n`;
+}
+
+/**
+ * The one-time script `host prepare` prints, for the host's owner to run with sudo. GY-3688: one host
+ * serves several installs, so the helper is named by its digest, this machine's key is appended beside
+ * the others bound to that helper, and helpers no key names are removed.
+ */
+export function hostPrepareScript(publicKey: string, shim = { script: hostShimScript, digest: hostShimDigest }, signer = helperSigner()) {
+  return `#!/bin/sh
+# Run once on the host with: sudo sh prepare.sh
+# Creates ${hostUser}: no sudo, not in the docker group, its own rootless Docker. This machine's key
+# may only run graphyard-host-shim as ${hostUser}: no shell, pty, port or agent forwarding.
+set -eu
+user=${hostUser}
+target="$user@$(hostname)"
+command -v python3 >/dev/null && command -v git >/dev/null || { echo "Install python3 and git, then run this again." >&2; exit 1; }
+id "$user" >/dev/null 2>&1 || useradd --create-home --shell /bin/sh "$user"
+gpasswd -d "$user" docker >/dev/null 2>&1 || true
+grep -q "^$user:" /etc/subuid || usermod --add-subuids 300000-365535 --add-subgids 300000-365535 "$user"
+loginctl enable-linger "$user"
+# Shards start nested sandboxes; where the host enforces AppArmor, Docker runs them under this profile (GY-3549).
+if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ]; then
+  printf %s ${shellQuote(trialAppArmorProfileText)} > ${trialAppArmorProfilePath} && apparmor_parser -r -W ${trialAppArmorProfilePath}
+fi
+${hostHelperInstallLines(publicKey, shim, signer)}
 uid=$(id -u "$user")
 # Rootless Docker for $user (GY-3419): the host's own extras when both tools are installed, else the
 # static rootless extras for the host's reported Docker version plus a static slirp4netns fetched
@@ -458,6 +467,26 @@ export async function probeHost(target: string | null, run: ChildRun = defaultCh
   return { ok: true as const, ...reading };
 }
 
+/** GY-3896, GY-4278, GY-4313: skip retrying a missing-signers error only when this release already tried it; other errors retry hourly. */
+export const skipHostHelperUpdate = (host: { updateError?: string; updateFailedAt?: string; updateDigest?: string } | undefined, now: number): boolean =>
+  Boolean(host?.updateError && (
+    isMissingSignersUpdateError(host.updateError)
+      ? host.updateDigest === hostShimDigest
+      : Boolean(host.updateFailedAt && now - Date.parse(host.updateFailedAt) < 3_600_000)
+  ));
+
+async function replaceHelperOverLogin(target: string, run: ChildRun, knownHosts: string, login?: string): Promise<boolean> {
+  try {
+    const loginTarget = login ?? await resolveLoginTarget(target, { run });
+    const script = hostHelperReplaceScript(await localPublicKey());
+    await ensureKnownHostsDirectory(knownHosts);
+    await run('ssh', [...sshBaseArgs(knownHosts), ...sshTarget(loginTarget), `sudo -n sh -c ${shellQuote(script)}`], { timeoutMs: 30_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** GY-3780, GY-3879, GY-3891, GY-4302: send this release's shim to a host on another one, signed for update-shim:2 (supplying MAINWORKS_SIGNERS when sshd accepts it) or unsigned once to migrate from update-shim:1: null once the host took it, else why not. */
 async function updateHostShim(target: string, run: ChildRun, knownHosts: string, form: 'v1' | 'v2' = 'v2'): Promise<string | null> {
   let payload: string, body: string;
@@ -468,22 +497,29 @@ async function updateHostShim(target: string, run: ChildRun, knownHosts: string,
   catch (error: any) { return lastLine(String(error?.stderr ?? '')) || (error?.timedOut ? 'no answer within 15 seconds' : error?.status !== undefined ? `exit ${error.status}` : lastLine(String(error?.message ?? '')) || 'exit signal'); }
 }
 
-/** GY-4262, GY-4302: install this Lead's host helper on a build machine whose reading marked it older; null once current, else the command's error. */
+/** GY-4302, GY-4313: try advertised update-shim forms (v2 then v1); if a stale pre-MAINWORKS_SIGNERS helper still raises KeyError, replace it over the existing login SSH door. */
+async function updateHostShimWithFallback(target: string, verbs: readonly string[] | null | undefined, run: ChildRun, knownHosts: string, login?: string): Promise<string | null> {
+  const forms: ('v2' | 'v1')[] = [
+    ...(verbs?.includes('update-shim:2') ? ['v2' as const] : []),
+    ...(verbs?.includes('update-shim:1') ? ['v1' as const] : []),
+  ];
+  let updateError: string | null = 'no update form';
+  for (const form of forms) {
+    updateError = await updateHostShim(target, run, knownHosts, form);
+    if (!updateError) return null;
+  }
+  if (updateError && isMissingSignersUpdateError(updateError) && await replaceHelperOverLogin(target, run, knownHosts, login)) return null;
+  return updateError;
+}
+
+/** GY-4262, GY-4302, GY-4313: install this Lead's host helper on a build machine whose reading marked it older; null once current, else the command's error. */
 export async function refreshHostHelper(target: string, options: { run?: ChildRun; knownHosts?: string; login?: string } = {}): Promise<string | null> {
   const run = options.run ?? defaultChildRun, knownHosts = options.knownHosts ?? hostKnownHostsFile();
   const probe = await probeHost(target, run, knownHosts, options.login);
   if (!probe.ok && !('update' in probe)) return probe.reason;
   if (probe.shim === hostShimDigest) return null;
-  const forms: ('v2' | 'v1')[] = [
-    ...(probe.verbs?.includes('update-shim:2') ? ['v2' as const] : []),
-    ...(probe.verbs?.includes('update-shim:1') ? ['v1' as const] : []),
-  ];
-  if (!forms.length) return `${target}'s helper cannot self-update: ${hostAddCommand(target, options.login)}`;
-  let updateError: string | null = null;
-  for (const form of forms) {
-    updateError = await updateHostShim(target, run, knownHosts, form);
-    if (!updateError) break;
-  }
+  if (!shimUpdateForm(probe.verbs)) return `${target}'s helper cannot self-update: ${hostAddCommand(target, options.login)}`;
+  const updateError = await updateHostShimWithFallback(target, probe.verbs, run, knownHosts, options.login);
   if (updateError) return updateError;
   const updated = await probeHost(target, run, knownHosts, options.login);
   return !updated.ok ? updated.reason : updated.shim === hostShimDigest ? null : 'it took the update but still runs the older helper';
@@ -648,15 +684,7 @@ export async function addHost(target: string, options: { file?: string; knownHos
   const updatableIndex = candidates.findIndex((_, i) => { const p = probes[i]!; return 'shim' in p && p.shim !== hostShimDigest && Boolean(shimUpdateForm(p.verbs)); });
   if (updatableIndex >= 0) {
     const updatable = candidates[updatableIndex]!, probed = probes[updatableIndex]!;
-    const forms: ('v2' | 'v1')[] = [
-      ...('verbs' in probed && probed.verbs?.includes('update-shim:2') ? ['v2' as const] : []),
-      ...('verbs' in probed && probed.verbs?.includes('update-shim:1') ? ['v1' as const] : []),
-    ];
-    let updateError: string | null = 'no update form';
-    for (const form of forms) {
-      updateError = await updateHostShim(updatable, run, knownHosts, form);
-      if (!updateError) break;
-    }
+    const updateError = await updateHostShimWithFallback(updatable, 'verbs' in probed ? probed.verbs : null, run, knownHosts, loginTarget);
     if (!updateError) {
       const updated = await probeHost(updatable, run, knownHosts, loginTarget);
       if (updated.ok && updated.shim === hostShimDigest) return { ...(await recordHost(updatable, file, run, knownHosts, false, loginTarget, factory)), target: updatable, prepared: false };
@@ -838,23 +866,23 @@ export async function readHostReadings(previous: HostReading[], options: { file?
   if (factory && listed.length) listed = await updateHosts(options.file ?? hostsFile(), listed, () => ({ factory })).catch(() => listed);
   return Promise.all(([null, ...listed] as (HostRecord | null)[]).map(async record => {
     const target = record?.target ?? null, host = target ?? options.local ?? hostname();
-    let login = record?.login, probe = await probeHost(target, options.run, knownHosts, login), updateError: string | undefined, updateFailedAt: string | undefined;
+    let login = record?.login, probe = await probeHost(target, options.run, knownHosts, login), updateError: string | undefined, updateFailedAt: string | undefined, updateDigest: string | undefined;
     const was = previous.find(reading => reading.host === host);
     const updateForm = target && lacksHelperVerbs(probe) ? shimUpdateForm(probe.verbs) : null;
     if (options.update && target && updateForm) {
-      if (was?.updateError && (isMissingSignersUpdateError(was.updateError) || (was.updateFailedAt && Date.now() - Date.parse(was.updateFailedAt) < 3_600_000))) ({ updateError, updateFailedAt } = was);
+      if (skipHostHelperUpdate(was, Date.now())) ({ updateError, updateFailedAt, updateDigest } = was!);
       else {
-        updateError = await updateHostShim(target, options.run ?? defaultChildRun, knownHosts, updateForm) ?? undefined;
+        updateError = await updateHostShimWithFallback(target, probe.verbs, options.run ?? defaultChildRun, knownHosts, login) ?? undefined;
         if (!updateError) {
           const updated = await probeHost(target, options.run, knownHosts, login);
           if (lacksHelperVerbs(updated)) updateError = 'it took the update but still runs the older helper';
           else probe = updated;
         }
-        if (updateError) updateFailedAt = new Date().toISOString();
+        if (updateError) { updateFailedAt = new Date().toISOString(); updateDigest = hostShimDigest; }
       }
     }
     const [cooldown, bench] = await Promise.all([target ? sessionCooldown(target, options.file) : null, hostBench(target ?? localBenchKey, options.file)]);
-    const failure = { ...(updateError ? { updateError, updateFailedAt } : {}), ...(cooldown ? { sessionCooldown: cooldown } : {}), ...(bench ? { bench } : {}) };
+    const failure = { ...(updateError ? { updateError, updateFailedAt, ...(updateDigest ? { updateDigest } : {}) } : {}), ...(cooldown ? { sessionCooldown: cooldown } : {}), ...(bench ? { bench } : {}) };
     const at = new Date().toISOString(), factories = record?.factories?.length ? { factories: record.factories } : {};
     if (!probe.ok) {
       if (target && !login) login = await resolveLoginTarget(target, { run: options.run });

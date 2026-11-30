@@ -37,7 +37,8 @@ import { dueHumanProofs } from '../model/human-proof.js';
 import { hotspots } from './hotspots.js';
 import { settledPurpose } from '../model/session-state.js';
 import { hostCauseRefusal, loopOwnedRefusal, ownerHoldRefusal } from '../model/loop-owned.js';
-import { isMissingSignersUpdateError } from '../model/loop-presence.js';
+import { hostShimDigest } from '../host-shim.js';
+import { skipHostHelperUpdate } from '../hosts.js';
 import { attemptClaimedAt, attemptProgressFresh, attemptProgressWindowMs } from '../model/attempt-bound.js';
 import { attemptBoundMs, attemptCeilingMs, boundMinutes } from '../master/attempt-bound.js';
 import { backedOffAccounts, canaryOffer, canaryVerdict, profileHealth, recordLaunchFailure } from './sessions.js';
@@ -607,8 +608,8 @@ async function closeStep(cycle: Cycle) {
     cycle.state.hosts = nextHosts.map(entry => {
       if (!entry.older || entry.away || entry.updateError) return entry;
       const prev = previousHosts.find(host => host.host === entry.host);
-      return prev?.updateError && (isMissingSignersUpdateError(prev.updateError) || (prev.updateFailedAt && cycle.now() - Date.parse(prev.updateFailedAt) < 3_600_000))
-        ? { ...entry, updateError: prev.updateError, updateFailedAt: prev.updateFailedAt }
+      return skipHostHelperUpdate(prev, cycle.now())
+        ? { ...entry, updateError: prev!.updateError, updateFailedAt: prev!.updateFailedAt, ...(prev!.updateDigest ? { updateDigest: prev!.updateDigest } : {}) }
         : entry;
     });
   }
@@ -616,14 +617,14 @@ async function closeStep(cycle: Cycle) {
   if (cycle.effects.refreshHostHelper) {
     for (const entry of cycle.state.hosts) {
       if (entry.local || entry.away || !entry.older) continue;
-      if (entry.updateError && (isMissingSignersUpdateError(entry.updateError) || (entry.updateFailedAt && cycle.now() - Date.parse(entry.updateFailedAt) < 3_600_000))) continue;
+      if (skipHostHelperUpdate(entry, cycle.now())) continue;
       cycle.launcher.submit(`host-helper-refresh:${entry.host}`, [], async () => {
         let error: string | null = null;
         try { error = (await cycle.effects.refreshHostHelper!(entry.host, entry.login)) ?? null; }
         catch (thrown) { error = message(thrown); }
         if (error) {
           const failedAt = new Date(cycle.now()).toISOString();
-          cycle.state.hosts = cycle.state.hosts.map(host => host.host === entry.host ? { ...host, updateError: error!, updateFailedAt: failedAt } : host);
+          cycle.state.hosts = cycle.state.hosts.map(host => host.host === entry.host ? { ...host, updateError: error!, updateFailedAt: failedAt, updateDigest: hostShimDigest } : host);
           cycle.log(`[mainworks-master] host helper refresh failed for ${entry.host}: ${error}`);
           await cycle.effects.persist(cycle.state).catch(() => {});
         }
