@@ -346,6 +346,7 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
   });
   // GY-4070: the GitHub API calls the loop made in the last hour by source, the limit remaining from GitHub's response headers, and the slowdown of its observation polling while the hour holds the share.
   const github = state ? githubCallsSummary(state.github, master.run.githubCallSharePercent, now) : null;
+  const plannerDrafts = plannerDraftAttention(open);
   return {
     // GY-3778: the empty-board alarm, when standing.
     stallAlarm: state?.actions[stallAlarmKey]?.detail ?? null,
@@ -359,10 +360,13 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     caretaker: state?.caretaker ? `Last ran ${formatAge(Date.parse(state.caretaker.at), now)} ago: ${state.caretaker.result}` : 'Not run yet',
     // GY-4332: when the deploy watch's last pass ran, what it saw, and whether it is stale (>10m).
     deployWatch: deployWatchStatus(controlRecord, now),
-    // GY-3890: whether the empty-board/low-water planner is on, or off with who turned it off.
-    planner: master.run.planner?.enabled === false
-      ? { on: false, by: master.run.planner.by, at: master.run.planner.at }
-      : { on: true },
+    // GY-3890, GY-4396: whether the empty-board/low-water planner is on (or off with who turned it off), and how many open planner drafts await criteria.
+    planner: {
+      ...(master.run.planner?.enabled === false
+        ? { on: false, by: master.run.planner.by, at: master.run.planner.at }
+        : { on: true }),
+      draftsAwaitingCriteria: plannerDrafts.length,
+    },
     // GY-4302: every remaining owner ask in one line with the reason it needs a person.
     ownerAsks: ownerAskLines({
       openHumanRequests: openHumanRequests(open, now),
@@ -374,7 +378,7 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     }),
     // GY-3095: the pipeline has stopped where a role cannot launch; each line names the role, the refusal, how long it has lasted and the next command.
     // GY-3204: and each application whose versionUrl lags main or fails to answer.
-    attention: [...signoffAttention(open, now), ...plannerDraftAttention(open), ...humanAttention, ...reworkCaps, ...leaseLosses, ...blockerAttention, ...drained, ...fixedLimitAttention, ...imbalanceAttention, ...growth, ...trialImageFault, ...leadRepairAttention(state), ...unconfirmedWriteAttention(state?.mergeWriter, now), ...trialFloorAttention(), ...trialMemoryAttention(), ...stopped, ...launchFailures, ...reworked, ...couldNotRunReviews, ...containedFailureAttention, ...(cursor ? reviewLaunchAttention(open, cursor, now, reviews) : []), ...(cursor ? hostCauseAttention(cursor) : []), ...backedOff, ...unlaunchableWorkerAttention(fleet), ...unspecifiedModelAttention(fleet), ...loggedOutAttention(fleet), ...wrongModelAttention(fleet), ...checkFaultAttention(fleet), ...allowanceAttention(fleet, now), ...applicationAttention(observed), ...(declarationError ? [{ subject: 'delivery.applications', text: `Applications not observed: ${declarationError}`, next: `Fix graphyard.json delivery on ${master.baseBranch}` }] : []), ...stepFailureAttention, ...messageAttention, ...fetchRefused, ...launchBackoff, ...heldGateAttention, ...outdatedShimAttention(stateHosts, listedMachines), ...benchedHostAttention(stateHosts), ...connectionResetAttention(remoteRuns), ...zeroRemoteShareAttention(remoteRuns, stateHosts), ...gateStalled, ...deployReleaseAttention(state, now), ...controlPlaneUpdateAttention(controlRecord), ...overloadAttention, ...flowAttention, ...databaseAttention, ...slowQueryAttention(slowest, now), ...lockHoldAttention(slowRead.lockHold ?? null, now), ...linkAttention, ...ownerAttention, ...(bench?.attention ? [bench.attention] : []), ...slowPullAttention(readImagePulls()), ...repeatedFailureAttention(snapshot.work, now),
+    attention: [...signoffAttention(open, now), ...plannerDrafts, ...humanAttention, ...reworkCaps, ...leaseLosses, ...blockerAttention, ...drained, ...fixedLimitAttention, ...imbalanceAttention, ...growth, ...trialImageFault, ...leadRepairAttention(state), ...unconfirmedWriteAttention(state?.mergeWriter, now), ...trialFloorAttention(), ...trialMemoryAttention(), ...stopped, ...launchFailures, ...reworked, ...couldNotRunReviews, ...containedFailureAttention, ...(cursor ? reviewLaunchAttention(open, cursor, now, reviews) : []), ...(cursor ? hostCauseAttention(cursor) : []), ...backedOff, ...unlaunchableWorkerAttention(fleet), ...unspecifiedModelAttention(fleet), ...loggedOutAttention(fleet), ...wrongModelAttention(fleet), ...checkFaultAttention(fleet), ...allowanceAttention(fleet, now), ...applicationAttention(observed), ...(declarationError ? [{ subject: 'delivery.applications', text: `Applications not observed: ${declarationError}`, next: `Fix graphyard.json delivery on ${master.baseBranch}` }] : []), ...stepFailureAttention, ...messageAttention, ...fetchRefused, ...launchBackoff, ...heldGateAttention, ...outdatedShimAttention(stateHosts, listedMachines), ...benchedHostAttention(stateHosts), ...connectionResetAttention(remoteRuns), ...zeroRemoteShareAttention(remoteRuns, stateHosts), ...gateStalled, ...deployReleaseAttention(state, now), ...controlPlaneUpdateAttention(controlRecord), ...overloadAttention, ...flowAttention, ...databaseAttention, ...slowQueryAttention(slowest, now), ...lockHoldAttention(slowRead.lockHold ?? null, now), ...linkAttention, ...ownerAttention, ...(bench?.attention ? [bench.attention] : []), ...slowPullAttention(readImagePulls()), ...repeatedFailureAttention(snapshot.work, now),
       // GY-4070: observation polling slowed at the share of the hourly GitHub limit.
       ...(github?.slowed ? [{ subject: 'GitHub API', text: github.detail!, next: 'Nothing is owed: polling speeds up as the hour drains. To give this install more of the token, mainworks lead config githubCallSharePercent=N; the rest stays for whoever shares it' }] : []), ...(report.onboarding.fault ? [{ subject: 'e2e.serve', text: `${report.onboarding.fault} Master fault: ${master.repository} is not onboarded.`, next: 'The Master must declare the real application serve and feature map on main.' }] : [])] as (Partial<StoppedRole> & Pick<StoppedRole, 'subject' | 'text' | 'next'>)[],
     // GY-3199: the control plane's own update record — the Mainworks commit this install runs, its
