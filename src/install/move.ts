@@ -232,13 +232,15 @@ function declaredNodeRequirement(cliPath: string): { raw: string; min: Semver } 
   return null;
 }
 
-function accountRuntimeClis(registry: AgentRegistry): string[] {
+function accountRuntimeClis(registry: AgentRegistry, from: string): string[] {
   const kinds = new Map(registry.runtimes.map(runtime => [runtime.name, runtime.launch.kind]));
-  return [...new Set(registry.accounts.map(account => {
-    const kind = kinds.get(account.runtime) ?? account.runtime;
-    const adapter = runtimeAdapter(kind);
-    return adapter?.headless?.program ?? adapter?.recipe?.program ?? kind;
-  }))];
+  return [...new Set(registry.accounts
+    .filter(account => account.enabled !== false && account.credential.host === from)
+    .map(account => {
+      const kind = kinds.get(account.runtime) ?? account.runtime;
+      const adapter = runtimeAdapter(kind);
+      return adapter?.headless?.program ?? adapter?.recipe?.program ?? kind;
+    }))];
 }
 
 async function probeTargetPrerequisites(
@@ -402,7 +404,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const registry = await api.read('agent-registry/document') as AgentRegistry;
   if (!options.into && sshOk) {
     const requireHerdr = Boolean(config.herdrWorkspace || config.herdrInstance || existingRecord?.herdrInstance);
-    targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, requireHerdr, accountRuntimeClis(registry), local ? null : volume, serverPort, unitNames, remoteExec));
+    targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, requireHerdr, accountRuntimeClis(registry, from), local ? null : volume, serverPort, unitNames, remoteExec));
   }
 
   const otherDirectory = pair ? join(targetConfigHome === pair.mainworks ? pair.legacy : pair.mainworks, installId) : null;
