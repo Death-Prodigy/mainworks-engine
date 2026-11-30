@@ -912,7 +912,7 @@ const lacksHelperVerbs = (probe: Awaited<ReturnType<typeof probeHost>>) =>
 export async function readHostReadings(previous: HostReading[], options: { file?: string; knownHosts?: string; run?: ChildRun; local?: string; update?: boolean; factory?: string; log?: (line: string) => void } = {}): Promise<HostReading[]> {
   const knownHosts = knownHostsFor(options), factory = options.factory?.trim();
   // GY-4302: keep tailnet-peers.json fresh from the unconfined loop so confined Lead sessions can resolve tailnet addresses without /run/tailscale.
-  if (options.update && !process.env.GRAPHYARD_CONFINEMENT) {
+  if (options.update && !setting('CONFINEMENT')) {
     await refreshTailnetPeers({ run: options.run }).catch(() => {});
   }
   let listed = await readHosts(options.file).catch(() => []);
