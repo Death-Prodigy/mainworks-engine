@@ -46,6 +46,7 @@ async function createTargetBin(
       await symlink(which(tool), join(dir, tool));
     } catch { /* shell builtin or absent */ }
   }
+  await writeFile(join(dir, 'bwrap'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   if (options.rsync) {
     await writeFile(join(dir, 'rsync'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   }
