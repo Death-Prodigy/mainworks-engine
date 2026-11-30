@@ -260,7 +260,7 @@ const flightSlots = (state: DaemonState) => [...flights.get(state) ?? []].reduce
 const revertWaiting = new WeakSet<DaemonState>();
 /** GY-3182: the base reads and writes (fetch, merge, push) of every flight take one turn, so two flights never write the checkout's refs at once. */
 const turns = new WeakMap<DaemonState, { turn: Promise<unknown> }>();
-export function sharedTurns(state: DaemonState, reads: MergeWriterReads): MergeWriterReads {
+export function sharedTurns(state: DaemonState, reads: MergeWriterReads, options: { holdForGate?: boolean } = {}): MergeWriterReads {
   let holder = turns.get(state);
   if (!holder) turns.set(state, holder = { turn: Promise.resolve() });
   const held = holder;
@@ -271,7 +271,7 @@ export function sharedTurns(state: DaemonState, reads: MergeWriterReads): MergeW
   };
   // GY-4020: a push waits outside the turn while the batch gate lands a revert, so fetches and merges for trials go on.
   const push = serial(reads.push);
-  const waiting: MergeWriterReads['push'] = async (sha, baseTip) => {
+  const waiting: MergeWriterReads['push'] = options.holdForGate === false ? push : async (sha, baseTip) => {
     if (gatePushHold(state)) await afterGateRevert(state, (await reads.git?.(['log', '-1', '--format=%s', sha]).catch(() => ''))?.trim() || sha.slice(0, 12));
     return push(sha, baseTip);
   };
