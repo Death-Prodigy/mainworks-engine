@@ -21,6 +21,7 @@ import { itemDocument } from '../../store/bounded-snapshot.js';
 import { applyPreviewRecord, previewRecordBodySchema, previewSiteByteLimit, previewSiteFileLimit } from '../../project-previews.js';
 import type { Services } from '../routes.js';
 import { recordInvestigatorNote } from '../investigator-note.js';
+import { dispatchInvestigatorAsk, finishInvestigatorAsk, restartInvestigatorAsks, takeInvestigatorAsks } from '../investigator-ask-queue.js';
 import { clearContainedFailureRecord, recordContainedFailure } from '../contained-failure.js';
 
 /** GY-3415: the address the owner opens this install at — the address Tailscale serves it at once the host reported one (routes/team-access.ts), else the address this request reached. */
@@ -60,6 +61,15 @@ export const workRoutes = defineRoutes('work', [
   } },
   { method: 'POST', path: '/api/worker-verifications/progress', async handle(context) {
     return progressWorkerVerification(context.services, context.actor, await parseJson(context));
+  } },
+  { method: 'POST', path: '/api/investigator-asks/restart', async handle(context) {
+    return restartInvestigatorAsks(context.services, context.actor, await parseJson(context));
+  } },
+  { method: 'POST', path: '/api/investigator-asks/take', async handle(context) {
+    return takeInvestigatorAsks(context.services, context.actor, await parseJson(context));
+  } },
+  { method: 'POST', path: '/api/investigator-asks/finish', async handle(context) {
+    return finishInvestigatorAsk(context.services, context.actor, await parseJson(context));
   } },
   // GY-3332: what the host's launcher has said so far about this item's verification, for `complete` to print while it waits.
   { method: 'GET', path: /^\/api\/work\/([^/]+)\/worker-verification$/, handle: async ({ actor, services }, [id]) => ({ lines: workerVerificationLines(services, actor, decodeURIComponent(id!)) }) },
@@ -176,6 +186,16 @@ export const workRoutes = defineRoutes('work', [
   { method: 'GET', path: /^\/api\/work\/([^/]+)\/timings$/, handle: ({ services }, [id]) => readTaskTimings(services, decodeURIComponent(id!)) },
   { method: 'GET', path: /^\/api\/work\/([^/]+)\/diff$/, handle: ({ services, url }, [id]) => readTaskDiff(services, decodeURIComponent(id!), url.searchParams.get('path')) },
   // GY-3530: a read-only investigator's answer (`ask GY-N QUESTION`), noted on the item's history; it moves no state.
+  {
+    method: 'POST', path: /^\/api\/work\/([^/]+)\/ask$/,
+    async handle(context, [id]) {
+      await refuseLead(context, id, 'ask');
+      const input = await parseJson(context) as { boundSeconds?: number };
+      const boundSeconds = typeof input?.boundSeconds === 'number' && Number.isFinite(input.boundSeconds) ? input.boundSeconds : 600;
+      context.res.setTimeout((Math.min(1800, Math.max(1, boundSeconds)) + 60) * 1000);
+      return dispatchInvestigatorAsk(context.services, context.actor, decodeURIComponent(id!), input);
+    },
+  },
   {
     method: 'POST', path: /^\/api\/work\/([^/]+)\/note$/,
     async handle(context, [id]) {
