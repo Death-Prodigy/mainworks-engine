@@ -218,6 +218,8 @@ test('unit:real-old-helper-refresh-or-asks-owner — the helper vish-msi-compute
   assert.equal(failedStatus.hosts.find(h => h.host === target)?.updateError, "KeyError: 'MAINWORKS_SIGNERS'", 'status carries the error the live machine reports');
   assert.equal(failedStatus.hosts.find(h => h.host === target)?.older, true);
   assert.deepEqual(failedStatus.humanOnly.map(row => [row.rule, row.work, row.request.needed]), [['host-owner-add', 'vish-msi-compute', `mainworks host add ${login}`]], 'exactly one Needs-you entry, naming the machine and the exact host add command');
+  const failedRequests = await apiOk(serverUrl, loopToken, 'human-requests') as { requests: Array<{ rule: string; work: string; request: { needed: string } }> };
+  assert.deepEqual(failedRequests.requests.map(row => [row.rule, row.work, row.request.needed]), [['host-owner-add', 'vish-msi-compute', `mainworks host add ${login}`]], '/api/human-requests carries the same single Needs-you entry');
 
   // Inverse: the owner runs that host add, the machine reports this release's helper, and the entry clears.
   await hosts.prepare('vish-msi-compute');
@@ -228,6 +230,8 @@ test('unit:real-old-helper-refresh-or-asks-owner — the helper vish-msi-compute
   assert.equal(state.hosts.find(h => h.host === target)?.updateError, undefined);
   const cleared = await status();
   assert.deepEqual(cleared.humanOnly, [], 'the Needs-you entry clears');
+  const clearedRequests = await apiOk(serverUrl, loopToken, 'human-requests') as { requests: unknown[] };
+  assert.deepEqual(clearedRequests.requests, [], '/api/human-requests clears the Needs-you entry');
 });
 
 test('e2e:older-host-helper-refreshed — registers a build machine with an older helper (including the GY-3879 helper vish-msi-compute runs), refreshes it on the loop pass, and status clears its older mark and updateError', async t => {
