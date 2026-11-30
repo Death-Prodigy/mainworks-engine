@@ -41,6 +41,22 @@ test(`${proof} — confined Lead session with no TTY adds a stand-in machine via
   const token = join(installDir, 'masters', 'master.token');
   await writeFile(token, 't'.repeat(40), { mode: 0o600 });
 
+  // Unconfined loop refreshes tailnet-peers.json where /run/tailscale is reachable.
+  const unconfinedBin = join(root, 'unconfined-bin');
+  await mkdir(unconfinedBin, { recursive: true });
+  const liveTailscale = join(unconfinedBin, 'tailscale');
+  await writeFile(liveTailscale, `#!/bin/sh
+if [ "$1" = "status" ] && [ "$2" = "--json" ]; then
+  cat <<'JSON'
+{"Self":{"HostName":"leadbox","DNSName":"leadbox.tailnet.ts.net.","TailscaleIPs":["100.64.0.1"]},"Peer":{"node1":{"HostName":"localbox","DNSName":"localbox.tailnet.ts.net.","TailscaleIPs":["${tailnetIp}"]}}}
+JSON
+  exit 0
+fi
+exit 1
+`);
+  await chmod(liveTailscale, 0o755);
+  patchEnv({ PATH: `${unconfinedBin}:${process.env.PATH}` }, t);
+
   // Verify masterSessionConfinement exposes helper-signing-key and tailnet-peers.json read-only while keeping machine/ masked.
   const mask = masterCredentialMask({ credentialFile: token }, [], config);
   const confinement = await masterSessionConfinement(
@@ -64,20 +80,6 @@ test(`${proof} — confined Lead session with no TTY adds a stand-in machine via
     'confined Lead session bind-mounts tailnet-peers.json read-only',
   );
 
-  // Unconfined loop refreshes tailnet-peers.json where /run/tailscale is reachable.
-  const unconfinedBin = join(root, 'unconfined-bin');
-  await mkdir(unconfinedBin, { recursive: true });
-  const liveTailscale = join(unconfinedBin, 'tailscale');
-  await writeFile(liveTailscale, `#!/bin/sh
-if [ "$1" = "status" ] && [ "$2" = "--json" ]; then
-  cat <<'JSON'
-{"Self":{"HostName":"leadbox","DNSName":"leadbox.tailnet.ts.net.","TailscaleIPs":["100.64.0.1"]},"Peer":{"node1":{"HostName":"localbox","DNSName":"localbox.tailnet.ts.net.","TailscaleIPs":["${tailnetIp}"]}}}
-JSON
-  exit 0
-fi
-exit 1
-`);
-  await chmod(liveTailscale, 0o755);
   const refreshed = await refreshTailnetPeers({
     configHome: config,
     run: (cmd, args, opts) => defaultChildRun(cmd, args, { ...opts, env: { ...process.env, PATH: `${unconfinedBin}:${process.env.PATH}` } }),
@@ -97,8 +99,8 @@ exit 1
   const leadPubKey = helperSigner(config);
   // Stand-in host answers only at its tailnet IP and checks the REAL offered -i key (FAKE_CHECK_KEY=1).
   const hosts = await fakeHosts('lead-adds-tailnet', [
-    { name: tailnetIp, owner: true, authorizedKey: leadPubKey },
-    { name: 'unauth', owner: true }, // authorizes fixturePublicKey, NOT leadPubKey
+    { name: tailnetIp, owner: true, authorizedKey: leadPubKey, hwmon: false },
+    { name: 'unauth', owner: true, hwmon: false }, // authorizes fixturePublicKey, NOT leadPubKey
   ]);
 
   const scratchHome = join(root, 'scratch-home');
@@ -108,6 +110,7 @@ exit 1
     PATH: `${confinedBin}:${hosts.bin}:${process.env.PATH}`,
     GRAPHYARD_CONFIG_HOME: config,
     GRAPHYARD_CONFINEMENT: 'master',
+    GRAPHYARD_PROBE_SAMPLE_SECONDS: '0',
     HOME: scratchHome,
     FAKE_CHECK_KEY: '1',
   };
@@ -160,7 +163,7 @@ exit 1
   );
 
   // Failure path 2: a never-prepared host whose sudo requires a password fails naming the sudo password reason, never 'Run this in a terminal'.
-  const pwHosts = await fakeHosts('lead-adds-sudo-pw', [{ name: 'locked', owner: true, authorizedKey: leadPubKey }]);
+  const pwHosts = await fakeHosts('lead-adds-sudo-pw', [{ name: 'locked', owner: true, authorizedKey: leadPubKey, hwmon: false }]);
   await writeFile(join(pwHosts.host('locked'), 'standins', 'sudo'), `#!/bin/sh
 echo "sudo: a password is required" >&2
 exit 1
@@ -181,7 +184,7 @@ exit 1
 
 test(`${proof} — stand-in hosts on pre-GY-3879 launcher and GY-3891+ helper update with no sudo, while GY-3879..GY-3890 without AcceptEnv raises one host add ask`, { timeout: 120_000 }, async t => {
   const config = await temporaryDirectory('pre-3891-config');
-  patchEnv({ GRAPHYARD_CONFIG_HOME: config }, t);
+  patchEnv({ GRAPHYARD_CONFIG_HOME: config, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' }, t);
 
   const hosts = await shardHosts('pre-3891-forced', ['oldbox', 'gy3891box', 'brokenbox'], {});
   const oldTarget = 'gy-compute@oldbox';
@@ -228,7 +231,7 @@ if hashlib.sha256(content).hexdigest() != digest:
 own = os.environ['MAINWORKS_SHIM']
 os.makedirs(os.path.dirname(own), exist_ok=True)
 with tempfile.NamedTemporaryFile(dir=os.path.dirname(own), delete=False) as f:
-    f.write(content)
+    f.write(content.replace(b'/sys/class/hwmon', (own + '.hwmon').encode()))
 os.replace(f.name, own)
 PY
 )" ;;
@@ -273,7 +276,7 @@ with tempfile.NamedTemporaryFile() as sig_file:
 if v.returncode != 0 or b'Good "mainworks-helper" signature' not in v.stdout:
     sys.exit('graphyard-host-shim refuses the update: bad signature')
 with tempfile.NamedTemporaryFile(dir=os.path.dirname(own), delete=False) as f:
-    f.write(content)
+    f.write(content.replace(b'/sys/class/hwmon', (own + '.hwmon').encode()))
 os.replace(f.name, own)
 PY
 )" ;;
@@ -318,7 +321,7 @@ if v.returncode != 0 or b'Good "mainworks-helper" signature' not in v.stdout:
     sys.exit('graphyard-host-shim refuses the update: bad signature')
 own = os.environ['MAINWORKS_SHIM']
 with tempfile.NamedTemporaryFile(dir=os.path.dirname(own), delete=False) as f:
-    f.write(content)
+    f.write(content.replace(b'/sys/class/hwmon', (own + '.hwmon').encode()))
 os.replace(f.name, own)
 PY
 )" ;;
@@ -334,7 +337,11 @@ esac
   let sudoInvoked = 0;
   const run: ChildRun = (command, args, options) => {
     if (command === 'sudo' || (command === 'ssh' && args.some(arg => /\bsudo\b/.test(arg)))) sudoInvoked++;
-    return defaultChildRun(command, args, { ...options, env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}` } });
+    if (command === 'tailscale') return Promise.reject(Object.assign(new Error('tailscale unavailable in fixture'), { status: 1, stderr: '' }));
+    const nextArgs = command === 'sh' && args[0] === '-c' && !args[1]?.startsWith('printf ') && args[1]?.includes('/sys/class/hwmon')
+      ? ['-c', args[1].replaceAll('/sys/class/hwmon', join(hosts.root, 'hwmon')), ...args.slice(2)]
+      : args;
+    return defaultChildRun(command, nextArgs, { ...options, env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}` } });
   };
 
   // Part A: oldbox (pre-GY-3891 forced launcher, no AcceptEnv MAINWORKS_SIGNERS) updates to current helper with NO sudo.

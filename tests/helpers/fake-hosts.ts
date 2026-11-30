@@ -349,6 +349,7 @@ export async function fakeHosts(label: string, hosts: FakeHost[]): Promise<FakeH
       const home = join(dir, 'home', ownerLogin);
       await mkdir(join(home, '.ssh'), { recursive: true });
       await writeFile(join(home, '.ssh', 'authorized_keys'), `${host.authorizedKey ?? fixturePublicKey}\n`);
+      if (host.hwmon === false) await writeFile(join(dir, 'no-hwmon'), '');
       continue;
     }
     if (host.unrestricted) {
@@ -445,6 +446,7 @@ PATH="$home/bin:/usr/bin:/bin"
 if [ "$user" = ${ownerLogin} ] && [ -d "$dir/standins" ]; then
   PATH="$dir/standins:$PATH"
   last=$(printf '%s' "$last" | sed "s#/usr/local/bin/graphyard-host-shim#$dir/usr-local-bin/graphyard-host-shim#g; s#/etc/ssh/#$dir/etc/ssh/#g; s#/etc/systemd/system/#$dir/etc/systemd/system/#g")
+  [ -f "$dir/no-hwmon" ] && last=$(printf '%s' "$last" | sed "s#/sys/class/hwmon#$dir/hwmon#g")
 fi
 exec sh -c "$last"
 `);
