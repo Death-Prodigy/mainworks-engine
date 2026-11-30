@@ -27,7 +27,7 @@ import { standingLimit } from '../master/profiles.js';
 import { attemptBoundSummary } from '../master/attempt-bound.js';
 import { mergeWriterSummary, trialImageKey, unconfirmedWriteAttention } from '../daemon/cycle-merge-writer.js';
 import { leadRepairAttention } from '../daemon/lead-repair.js';
-import { servingReport, controlPlaneRecordPath, controlPlaneSummary, controlPlaneUpdateAttention, readControlPlaneRecord } from '../deploy-watch.js';
+import { servingReport, controlPlaneRecordPath, controlPlaneSummary, controlPlaneUpdateAttention, deployWatchStatus, readControlPlaneRecord } from '../deploy-watch.js';
 import { deployLines } from '../deploy-commands.js';
 import { codeSizeSummary, diagnosticsAttention, gateRecordPath, gateHoldAttention, gateSummary, readGateRecord } from '../batch-gate.js';
 import { thisWeekReport } from '../project-memory.js';
@@ -356,6 +356,8 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     // GY-4080: the last compaction run, with the rows and bytes it removed by kind.
     ...(databaseRead?.compaction ? { compaction: databaseRead.compaction } : {}),
     caretaker: state?.caretaker ? `Last ran ${formatAge(Date.parse(state.caretaker.at), now)} ago: ${state.caretaker.result}` : 'Not run yet',
+    // GY-4332: when the deploy watch's last pass ran, what it saw, and whether it is stale (>10m).
+    deployWatch: deployWatchStatus(controlRecord, now),
     // GY-3890: whether the empty-board/low-water planner is on, or off with who turned it off.
     planner: master.run.planner?.enabled === false
       ? { on: false, by: master.run.planner.by, at: master.run.planner.at }

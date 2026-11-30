@@ -15,6 +15,7 @@ import { servedVerified } from './batch-gate.js';
 import { mainworksRepository } from './scenarios.js';
 import { servedCommit } from './production-watch.js';
 import type { Work } from './model/work.js';
+import { formatAge } from './model/duration.js';
 import { stateDirectory } from './install/layout.js';
 
 /**
@@ -114,6 +115,9 @@ export interface ControlPlaneRecord {
   waiting?: { tip: string; reason: string; since: string } | null;
   /** GY-4030: the retry the last successful update needed, named; null when it needed none. */
   retried?: string | null;
+  /** GY-4332: when the deploy watch's last pass finished, and what it saw/did. */
+  lastPassAt?: string | null;
+  lastPassOutcome?: string | null;
   at: string;
 }
 export const controlPlaneRecordPath = (root: string) => join(stateDirectory(root), 'control-plane.json');
@@ -133,6 +137,19 @@ export const controlPlaneRetryMs = 60 * 60_000;
 const deployRetryBackoffMs = [5 * 60_000, 15 * 60_000, 30 * 60_000, controlPlaneRetryMs];
 /** How old a check, or a first sighting of an unrun verified commit, may be before the daily diagnostics reports it (GY-3199). */
 const controlPlaneStaleAfterMs = 24 * 60 * 60_000;
+/** GY-4332: how long without a deploy-watch pass before lead status calls the watch stale. */
+export const deployWatchStaleAfterMs = 10 * 60_000;
+
+/** GY-4332: one plain status line for the deploy watch's last pass time and outcome, calling it stale after 10 minutes with no pass. */
+export function deployWatchStatus(record: ControlPlaneRecord | null, now: number): string {
+  const passAt = record?.lastPassAt ?? record?.checkedAt ?? null;
+  if (!passAt) return 'No pass recorded yet';
+  const passMs = Date.parse(passAt);
+  const stale = Number.isFinite(passMs) && now - passMs >= deployWatchStaleAfterMs;
+  const age = Number.isFinite(passMs) ? formatAge(passMs, now) : 'unknown';
+  const outcome = record?.lastPassOutcome ?? (record?.commit ? `serving ${record.commit.slice(0, 12)}` : 'checked');
+  return stale ? `Stale: last pass ${age} ago (${passAt}): ${outcome}` : `Last pass ${age} ago (${passAt}): ${outcome}`;
+}
 
 /** The control plane's staleness, as the daily diagnostics reports it: a check over a day old, or a verified commit first seen over a day ago that the install still does not run. */
 export function controlPlaneStaleLines(record: ControlPlaneRecord | null, now: number): string[] {
@@ -378,6 +395,7 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
     const current = readControlPlaneRecord(controlFile) ?? { commit: previous, checkedAt: null, updatedAt: null, verified: null, verifiedSeenAt: null, failedStep: null, failedReason: null, failedAt: null };
     await writeControlPlaneRecord(controlFile, { ...current, commit: current.commit ?? previous, ...entry });
   };
+  const notePass = (outcome: string) => noteControl({ lastPassAt: new Date().toISOString(), lastPassOutcome: outcome.slice(0, 500) });
   // GY-4030: installs on one machine take turns building and exporting their image under the host's image lock.
   let retried: string | null = null;
   const restartInTurn = (commit: string, noCache = false) => withHostLock(imageLock, async () => {
@@ -418,9 +436,13 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
     try { await run(previous); } catch (error) {
       log(`[mainworks-deploy] the rollback to ${previous.slice(0, 12)} failed (attempt ${attempts}): ${message(error)}`);
       await write({ tip: null, failed, restore: previous, attempts, reason: `${reason}; the rollback to ${previous.slice(0, 12)} failed (attempt ${attempts} of ${rollbackAttempts}): ${message(error)}` });
+      await notePass(`rollback to ${previous.slice(0, 12)} failed (attempt ${attempts})`);
       return 'restoring' as const;
     }
+    const outcome = `rolled back to ${previous.slice(0, 12)}`;
     await write({ tip: previous, failed, reason });
+    log(`[mainworks-deploy] ${outcome}`);
+    await notePass(outcome);
     return 'rolled-back' as const;
   };
   // The check itself is a fact of the record: when it ran and which verified commit it saw (the
@@ -431,15 +453,30 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
     await noteControl({ checkedAt: new Date().toISOString(), verified: gated, verifiedSeenAt: firstSeen });
   }
   // Nothing verified to adopt upstream: never fall back to a main tip the gate has not verified.
-  if (tip === null) return 'unchanged';
+  if (tip === null) {
+    const outcome = previous ? `nothing newer than ${previous.slice(0, 12)} is verified` : 'no verified commit yet';
+    log(`[mainworks-deploy] ${outcome}`);
+    await notePass(outcome);
+    return 'unchanged';
+  }
   if (record.restore && tip === record.failed) {
     const attempts = (record.attempts ?? 0) + 1;
-    if (attempts > rollbackAttempts) return 'unchanged';
+    if (attempts > rollbackAttempts) {
+      const outcome = `rollback to ${record.restore.slice(0, 12)} exhausted; waiting for a commit newer than ${tip.slice(0, 12)}`;
+      log(`[mainworks-deploy] ${outcome}`);
+      await notePass(outcome);
+      return 'unchanged';
+    }
     return restore(record.restore, tip, record.reason ?? '', attempts);
   }
   // GY-3137: serving only moves forward: a verified commit the served one already contains (or that diverges from it) never deploys.
   const behind = gated && previous && tip !== previous && ports.contains ? !(await ports.contains(previous, tip).catch(() => false)) : false;
-  if (behind) return 'unchanged';
+  if (behind) {
+    const outcome = `nothing newer than ${previous!.slice(0, 12)} is verified`;
+    log(`[mainworks-deploy] ${outcome} (verified ${tip.slice(0, 12)} is not ahead)`);
+    await notePass(outcome);
+    return 'unchanged';
+  }
   if (tip === previous || tip === record.failed) {
     // The base tip is what the checkout already serves: nothing to deploy, but a record an older
     // watcher left without the repository it serves gains the name on this first pass, so master
@@ -449,6 +486,9 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
     // nothing and no rollback is mid-flight (that is a deploy at work), so the watch brings the
     // stack up at the commit it already recorded as serving.
     if (ports.stoppedPlane && record.tip && !record.restore) await recoverStoppedPlane(record, ports.stoppedPlane, write, log);
+    const outcome = tip === previous ? `nothing newer than ${previous.slice(0, 12)} is verified` : `waiting to retry failed ${tip.slice(0, 12)}`;
+    log(`[mainworks-deploy] ${outcome}`);
+    await notePass(outcome);
     return 'unchanged';
   }
   // GY-3746: an install following Mainworks updates at a quiet moment, so a restart never cuts a review or trial short.
@@ -456,8 +496,8 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
     const control = readControlPlaneRecord(controlFile);
     const waiting = await updateWait(tip, previous, ports, control, updateNowPath(dirname(dirname(file))));
     if (waiting) {
-      if (waiting.reason !== control?.waiting?.reason) log(`[mainworks-deploy] ${waiting.reason}`);
-      await noteControl({ waiting });
+      log(`[mainworks-deploy] ${waiting.reason}`);
+      await noteControl({ waiting, lastPassAt: new Date().toISOString(), lastPassOutcome: waiting.reason.slice(0, 500) });
       return 'unchanged';
     }
     if (control?.waiting) await noteControl({ waiting: null });
@@ -467,7 +507,7 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
   if (await ports.serves?.(tip).catch(() => false)) {
     await ports.checkout(tip);
     await ports.pin(tip);
-    await noteControl({ commit: tip, failedStep: null, failedReason: null, failedAt: null });
+    await noteControl({ commit: tip, failedStep: null, failedReason: null, failedAt: null, lastPassAt: new Date().toISOString(), lastPassOutcome: `already serving ${tip.slice(0, 12)}` });
     await write({ tip, failed: null, reason: null, verified: gated === tip });
     log(`[mainworks-deploy] ${tip.slice(0, 12)} already serves healthy; recorded as serving`);
     return 'unchanged';
@@ -476,17 +516,26 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
   try {
     await run(tip);
     // GY-4049: update control-plane.json before deploy.json so readers waking on deploy.json.tip never see stale commit/failedStep.
-    await noteControl({ commit: tip, updatedAt: new Date().toISOString(), failedStep: null, failedReason: null, failedAt: null, retried });
+    const nowIso = new Date().toISOString();
+    await noteControl({ commit: tip, updatedAt: nowIso, failedStep: null, failedReason: null, failedAt: null, retried, lastPassAt: nowIso, lastPassOutcome: `deployed ${tip.slice(0, 12)}` });
     await write({ tip, failed: null, reason: null, verified: gated === tip });
     log(`[mainworks-deploy] serving ${tip.slice(0, 12)}`);
   } catch (error) {
     const reason = message(error), step = (error as { step?: string }).step;
-    const failedControl = () => noteControl({ failedStep: step ?? null, failedReason: reason.slice(0, 2000), failedAt: new Date().toISOString() });
-    if (!previous) { await write({ tip: null, failed: tip, reason }); await failedControl(); return 'rolled-back'; }
+    const failedControl = (outcome?: string) => noteControl({ failedStep: step ?? null, failedReason: reason.slice(0, 2000), failedAt: new Date().toISOString(), ...(outcome ? { lastPassAt: new Date().toISOString(), lastPassOutcome: outcome.slice(0, 500) } : {}) });
+    if (!previous) {
+      const outcome = `deploy of ${tip.slice(0, 12)} failed: ${reason.slice(0, 200)}`;
+      log(`[mainworks-deploy] ${outcome}`);
+      await write({ tip: null, failed: tip, reason });
+      await failedControl(outcome);
+      return 'rolled-back';
+    }
     if (step === 'build') {
       // No server or published CLI changed: leave the healthy pairing running.
+      const outcome = `build of ${tip.slice(0, 12)} failed; keeping ${previous.slice(0, 12)}`;
+      log(`[mainworks-deploy] ${outcome}: ${reason}`);
       await write({ tip: previous, failed: tip, reason });
-      await failedControl();
+      await failedControl(outcome);
       return 'rolled-back';
     }
     // From the restart on — health and, since GY-2978, the checkout move too — the server has started on the tip's
@@ -500,7 +549,8 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
         await ports.pin(tip).catch(failed => log(`[mainworks-deploy] the pin of ${tip.slice(0, 12)} failed: ${message(failed)}`));
         // The server serves the kept tip, so the CLI checkout follows it too, best-effort like the pin.
         await ports.checkout(tip).catch(failed => log(`[mainworks-deploy] the checkout of ${tip.slice(0, 12)} failed: ${message(failed)}`));
-        await noteControl({ commit: tip, updatedAt: new Date().toISOString(), failedStep: step ?? null, failedReason: `${reason}; kept because ${why}`.slice(0, 2000), failedAt: new Date().toISOString() });
+        const nowIso = new Date().toISOString();
+        await noteControl({ commit: tip, updatedAt: nowIso, failedStep: step ?? null, failedReason: `${reason}; kept because ${why}`.slice(0, 2000), failedAt: nowIso, lastPassAt: nowIso, lastPassOutcome: `kept ${tip.slice(0, 12)} after ${step ?? 'deploy'} failed` });
         await write({ tip, failed: null, reason: `${reason}; kept because ${why}` });
         return 'kept';
       }
@@ -521,11 +571,18 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
  * served a new tip; it may stop the watch by throwing, so the process that restarts it loads the
  * code the checkout published — the watch runs the code it deploys (GY-3123).
  */
-export async function watchMain(file: string, ports: DeployWatchPorts, options: { intervalMs: number; once?: boolean; signal?: AbortSignal; log?: (line: string) => void; repository?: string | null; handover?: (tip: string) => Promise<void> }) {
+export async function watchMain(file: string, ports: DeployWatchPorts, options: { intervalMs: number; once?: boolean; signal?: AbortSignal; log?: (line: string) => void; repository?: string | null; handover?: (tip: string) => Promise<void>; release?: string | null }) {
   const log = options.log ?? (line => console.error(line));
+  log(`[mainworks-deploy] deploy watch started (release ${options.release ? options.release.slice(0, 12) : 'unknown'})`);
+  const controlFile = controlPlaneRecordPath(dirname(dirname(file)));
   for (;;) {
     let served: Awaited<ReturnType<typeof deployOnce>> | undefined;
-    try { served = await deployOnce(file, ports, log, options.repository ?? null); } catch (error) { log(`[mainworks-deploy] the pass failed and runs again: ${error instanceof Error ? error.message : String(error)}`); }
+    try { served = await deployOnce(file, ports, log, options.repository ?? null); } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      log(`[mainworks-deploy] the pass failed and runs again: ${reason}`);
+      const current = readControlPlaneRecord(controlFile) ?? { commit: readDeployRecord(file)?.tip ?? null, checkedAt: null, updatedAt: null, verified: null, verifiedSeenAt: null, failedStep: null, failedReason: null, failedAt: null };
+      await writeControlPlaneRecord(controlFile, { ...current, lastPassAt: new Date().toISOString(), lastPassOutcome: `pass failed: ${reason.slice(0, 200)}` }).catch(() => {});
+    }
     if ((served === 'deployed' || served === 'kept') && options.handover) await options.handover(readDeployRecord(file)?.tip ?? '');
     if (options.once || options.signal?.aborted) return;
     try { await delay(options.intervalMs, undefined, { signal: options.signal }); } catch { return; }
