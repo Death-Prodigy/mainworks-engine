@@ -1,11 +1,15 @@
-import { test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { useTestStore } from './helpers/test-store.js';
+import pg from 'pg';
+import { databaseUrl } from './helpers/postgres.js';
+import { listen } from './helpers/http-server.js';
+import { server } from '../src/server.js';
 import { daemonStateSchema, emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { daemonSummary } from '../src/daemon/run.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -23,11 +27,11 @@ import { mergeLedgerRefusals, pushRefusal, trialRefusal, type Principal, type Wo
 import { Store, save } from '../src/store.js';
 import { lockedWork } from '../src/store/locked-read.js';
 import { Engine } from '../src/engine.js';
-import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
+import { gitRunnerFor, type GitRunner } from '../src/merge-writer/local-observation.js';
 import { completionBody } from '../src/cli/complete.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { git, gitRepo } from './helpers/git-repo.js';
+import { git } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { isolatedTestEnvironment } from '../src/cli/test-isolation.js';
 import { trialPhases, type TrialPhaseDurations } from '../src/merge-writer/trial.js';
@@ -500,29 +504,170 @@ const token = (principal: Principal) => credentials.find(credential => credentia
 let store: Store, engine: Engine, url: string;
 let fixtureRoot: string, origin: string, checkout: string, worktreeBase: string, baseTip: string;
 const heads: Record<number, string> = {};
-async function commit(cwd: string, path: string, text: string, message: string) {
-  await mkdir(join(cwd, path, '..'), { recursive: true });
-  await writeFile(join(cwd, path), text); git(cwd, 'add', '--', path); git(cwd, 'commit', '-q', '-m', message);
-  return git(cwd, 'rev-parse', 'HEAD');
-}
-useTestStore('merge-executor', { repository, credentials }, async ctx => {
-  ({ store, engine, url } = ctx);
-  fixtureRoot = await realpath(await temporaryDirectory('merge-executor'));
-  checkout = join(fixtureRoot, 'checkout'); worktreeBase = join(fixtureRoot, 'managed');
-  ({ origin } = await gitRepo({ root: checkout, origin: true, files: { 'README.md': '# Fixture\n' } }));
-  await commit(checkout, 'src/app.ts', 'export const app = 1;\n', 'app');
-  await commit(checkout, 'tests/app.test.ts', "import { test } from 'node:test';\ntest('unit:app-works — the app answers', () => {});\n", 'test');
-  git(checkout, 'push', '-q', 'origin', 'main');
-  baseTip = git(checkout, 'rev-parse', 'refs/remotes/origin/main');
-  // Each worker's branch is a linked worktree of the checkout: its commit lands in the shared object store, nothing is pushed (GY-1523).
-  for (const [n, file] of [[1, 'src/app.ts'], [2, 'src/other.ts'], [3, 'src/third.ts'], [4, 'src/fourth.ts'], [5, 'src/fifth.ts'], [6, 'src/sixth.ts'], [7, 'src/seventh.ts']] as const) {
-    const worktree = join(checkout, '.graphyard', 'worktrees', `GY-${n}-1`);
-    git(checkout, 'worktree', 'add', '-q', '-b', `graphyard/gy-${n}-1`, worktree, baseTip);
-    heads[n] = await commit(worktree, file, `export const value = ${n};\n`, `change ${n}`);
-  }
-  engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
+const gitIdentity = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+const gitAsync = (cwd: string, ...args: string[]) => new Promise<string>((resolve, reject) => {
+  execFile('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { ...process.env, ...gitIdentity } }, (err, stdout, stderr) =>
+    err ? reject(Object.assign(err, { stderr })) : resolve(stdout.trim()));
 });
-
+const fastImportStream = (commits: { ref: string; from?: string; mark?: number; message: string; files: Record<string, string> }[]) => {
+  const parts: string[] = [];
+  let ts = 1900000000;
+  for (const spec of commits) {
+    const msg = Buffer.from(`${spec.message}\n`);
+    parts.push(`commit ${spec.ref}\n`);
+    if (spec.mark !== undefined) parts.push(`mark :${spec.mark}\n`);
+    parts.push(`author t <t@t> ${ts} +0000\ncommitter t <t@t> ${ts++} +0000\ndata ${msg.length}\n${spec.message}\n`);
+    if (spec.from) parts.push(`from ${spec.from}\n`);
+    for (const [path, text] of Object.entries(spec.files)) {
+      const buf = Buffer.from(text);
+      parts.push(`M 100644 inline ${path}\ndata ${buf.length}\n${text}\n`);
+    }
+  }
+  return parts.join('');
+};
+function gitStdin(cwd: string, args: string[], input: string) {
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn('git', ['-C', cwd, ...args], { stdio: ['pipe', 'ignore', 'pipe'], env: { ...process.env, ...gitIdentity } });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', code => code === 0 ? resolve() : reject(new Error(`git ${args[0]} exited ${code}: ${stderr}`)));
+    child.stdin.end(input);
+  });
+}
+const fastImport = (cwd: string, commits: Parameters<typeof fastImportStream>[0]) =>
+  gitStdin(cwd, ['fast-import', '--quiet'], fastImportStream(commits));
+async function commitOn(cwd: string, ref: string, parent: string, files: Record<string, string>, message: string) {
+  await fastImport(cwd, [{ ref, from: parent, files, message }]);
+  return gitAsync(cwd, 'rev-parse', ref);
+}
+async function seedFixtureRepo(root: string, branches: readonly (readonly [number, string])[] = []) {
+  const checkoutDir = join(root, 'checkout'), originDir = join(root, 'origin.git'), managedDir = join(root, 'managed');
+  await Promise.all([mkdir(checkoutDir, { recursive: true }), mkdir(originDir, { recursive: true })]);
+  await Promise.all([gitAsync(checkoutDir, 'init', '-q', '-b', 'main'), gitAsync(originDir, 'init', '-q', '--bare', '-b', 'main')]);
+  const configPath = join(checkoutDir, '.git', 'config');
+  await writeFile(configPath, `${await readFile(configPath, 'utf8')}[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n[remote "origin"]\n\turl = ${originDir}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
+  await fastImport(checkoutDir, [
+    { ref: 'refs/heads/main', mark: 1, message: 'base', files: { 'README.md': '# Fixture\n' } },
+    { ref: 'refs/heads/main', mark: 2, from: ':1', message: 'app', files: { 'src/app.ts': 'export const app = 1;\n' } },
+    { ref: 'refs/heads/main', mark: 3, from: ':2', message: 'test', files: { 'tests/app.test.ts': "import { test } from 'node:test';\ntest('unit:app-works — the app answers', () => {});\n" } },
+    ...branches.map(([n, file]) => ({ ref: `refs/heads/graphyard/gy-${n}-1`, from: ':3', message: `change ${n}`, files: { [file]: `export const value = ${n};\n` } })),
+  ]);
+  await gitAsync(checkoutDir, 'push', '-q', '-u', 'origin', 'main');
+  const refs = ['refs/remotes/origin/main', ...branches.map(([n]) => `refs/heads/graphyard/gy-${n}-1`)];
+  const shas = (await gitAsync(checkoutDir, 'rev-parse', ...refs)).split('\n');
+  const branchHeads: Record<number, string> = {};
+  branches.forEach(([n], i) => { branchHeads[n] = shas[i + 1]!; });
+  return { checkout: checkoutDir, origin: originDir, worktreeBase: managedDir, baseTip: shas[0]!, heads: branchHeads };
+}
+let templateDbName = '', templateAdminUrl = '', templateRepoRoot = '', templateBaseTip = '';
+let templateAdminClient: pg.Client | undefined;
+let templateReady: Promise<void> | undefined;
+let cloneChain: Promise<unknown> = Promise.resolve();
+function ensureTemplate() {
+  return templateReady ??= (async () => {
+    const [tplUrl, tplRoot] = await Promise.all([
+      databaseUrl('merge_exec_tpl'),
+      temporaryDirectory('merge-exec-tpl-repo').then(dir => realpath(dir)),
+    ]);
+    templateRepoRoot = tplRoot;
+    const tplStore = new Store(tplUrl);
+    const [, seeded] = await Promise.all([tplStore.init(), seedFixtureRepo(tplRoot)]);
+    templateBaseTip = seeded.baseTip;
+    await tplStore.close();
+    const parsed = new URL(tplUrl);
+    templateDbName = parsed.pathname.slice(1);
+    parsed.pathname = '/postgres';
+    templateAdminUrl = parsed.href;
+    templateAdminClient = new pg.Client({ connectionString: templateAdminUrl });
+    await templateAdminClient.connect();
+  })();
+}
+async function cloneDatabase(label: string): Promise<Store> {
+  await ensureTemplate();
+  const name = `${label.replace(/[^a-z0-9_]/gi, '_').slice(0, 24)}_${randomUUID().replaceAll('-', '')}`;
+  const job = cloneChain.then(() => templateAdminClient!.query(`CREATE DATABASE "${name}" TEMPLATE "${templateDbName}"`));
+  cloneChain = job.catch(() => {});
+  await job;
+  const dbUrl = new URL(templateAdminUrl);
+  dbUrl.pathname = `/${name}`;
+  return new Store(dbUrl.href);
+}
+async function cloneFixtureRepo(root: string) {
+  await ensureTemplate();
+  const checkoutDir = join(root, 'checkout'), originDir = join(root, 'origin.git'), managedDir = join(root, 'managed');
+  await cp(templateRepoRoot, root, { recursive: true });
+  const configPath = join(checkoutDir, '.git', 'config');
+  const text = await readFile(configPath, 'utf8');
+  await writeFile(configPath, text.replace(join(templateRepoRoot, 'origin.git'), originDir));
+  return { checkout: checkoutDir, origin: originDir, worktreeBase: managedDir, baseTip: templateBaseTip };
+}
+async function dbEndpoint(label: string, runner: GitRunner) {
+  const localStore = await cloneDatabase(label);
+  const localEngine = new Engine(localStore, 120, repository);
+  localEngine.gitRunner = runner;
+  localEngine.baseBranch = 'main';
+  const bound = await listen(server(localEngine, credentials));
+  const localRequest = (credential: string, path: string, body?: unknown, key?: string, method = 'POST') => api(bound.url, credential, path, { method, body, key });
+  const localRecord: MergePorts['record'] = async (work, event) => {
+    const answer = await localRequest(token(coordinator), `work/${work.id}/merge-record`, event, mergeRecordKey(work, event));
+    if (answer.status !== 200) throw Object.assign(new Error(`merge-record ${event.kind} refused (${answer.status}): ${JSON.stringify(answer.body)}`), { status: answer.status });
+    return answer.body;
+  };
+  return {
+    store: localStore, engine: localEngine, request: localRequest, record: localRecord,
+    document: async (id: string) => (await localStore.workDocument(id))!,
+    ledgerKinds: async (id: string) => (await localStore.pool.query("SELECT kind FROM events WHERE work_id=$1 AND kind LIKE 'merge%' ORDER BY seq", [id])).rows.map(row => row.kind as string),
+    close: async () => { await bound.close(); await localStore.close(); },
+  };
+}
+async function isolatedFixture(label: string) {
+  const root = await realpath(await temporaryDirectory(label));
+  let baseGit!: GitRunner;
+  const gitCache = new Map<string, ReturnType<GitRunner>>();
+  const invalidateGitCache = () => gitCache.clear();
+  const cachedRunner: GitRunner = (args, options) => {
+    const key = args.join('\0');
+    let hit = gitCache.get(key);
+    if (!hit) { hit = baseGit(args, options); gitCache.set(key, hit); }
+    return hit;
+  };
+  const [repo, ep] = await Promise.all([cloneFixtureRepo(root), dbEndpoint(label, cachedRunner)]);
+  baseGit = gitRunnerFor(repo.checkout);
+  const localReads = (options: { record?: MergePorts['record']; trial?: (input: Parameters<typeof runMergeTrial>[0]) => Promise<MergeTrialRun> } = {}) => {
+    const pushes: { args: string[]; env?: NodeJS.ProcessEnv }[] = [], trials: Parameters<typeof runMergeTrial>[0][] = [];
+    const run: ChildRun = async (command, args, runOptions) => {
+      if (command === 'git' && args.includes('push')) pushes.push({ args, env: runOptions?.env });
+      const result = await defaultChildRun(command, args, runOptions);
+      if (command === 'git' && (args.includes('fetch') || args.includes('push') || args.includes('commit-tree') || args.includes('update-ref'))) invalidateGitCache();
+      return result;
+    };
+    const trial = options.trial ?? (async (given: Parameters<typeof runMergeTrial>[0]): Promise<MergeTrialRun> => { const input = { ...given, proofFiles: [...given.proofFiles, ...(await given.discoverProofFiles?.({}) ?? [])] }; trials.push(input); return { build: 'pass', tests: { passed: input.proofFiles.length, failed: [], files: input.proofFiles.length }, durationMs: 5, logTail: 'ok', files: [...input.proofFiles], proofs: Object.fromEntries([...input.proofs, ...(input.e2eProofs ?? [])].map(proof => [proof, { executed: 1, failed: 0 }])) }; });
+    const fixtureConfig = masterConfigSchema.parse({ ...config, run: { mergeWriter: { deployKeyFile: join(root, 'deploy-key') } } });
+    const reads = mergeWriterReads(fixtureConfig, repo.checkout, run, { base: repo.worktreeBase, record: options.record ?? ep.record, trial });
+    return { reads, pushes, trials };
+  };
+  const localSubmittedItem = async (n: number, head: string, proofs = ['unit:app-works', 'e2e:fixture'], workspace = n, actor: Principal = worker) => {
+    let w = await ep.engine.execute(admin, 'create', null, { type: 'chore', title: `Executor fixture ${n}-${randomUUID().slice(0, 8)}`, criteria: [{ id: 'AC-1', text: 'Behaves', proofs }] }, randomUUID());
+    w = await ep.engine.execute(admin, 'ready', w.id, {}, randomUUID());
+    const pulled = await ep.engine.pullAssignment(actor, { work: w.id }, randomUUID());
+    assert.equal(pulled.assigned?.id, w.id, JSON.stringify(pulled.refused)); w = pulled.assigned!;
+    await ep.engine.execute(actor, 'workspace', w.id, { epoch: 1, host: 'test', path: `/tmp/exec-${label}-${workspace}`, branch: `graphyard/gy-${workspace}-1` }, randomUUID());
+    const body = completionBody(['1', '--head', head], () => head);
+    assert.deepEqual(body, { epoch: 1, head });
+    return ep.engine.execute(actor, 'submit', w.id, body, randomUUID());
+  };
+  const localCommitOn = async (ref: string, parent: string, files: Record<string, string>, message: string) => {
+    const sha = await commitOn(repo.checkout, ref, parent, files, message);
+    invalidateGitCache();
+    return sha;
+  };
+  const localFastImport = async (commits: Parameters<typeof fastImportStream>[0]) => {
+    await fastImport(repo.checkout, commits);
+    invalidateGitCache();
+  };
+  return { ...repo, ...ep, cachedRunner, fixtureReads: localReads, firstParents: async () => (await gitAsync(repo.origin, 'rev-list', '--first-parent', 'main')).split('\n'), submittedItem: localSubmittedItem, commitOn: localCommitOn, fastImport: localFastImport, invalidateGitCache };
+}
 const request = (credential: string, path: string, body?: unknown, key?: string, method = 'POST') => api(url, credential, path, { method, body, key });
 /** An item the worker claimed, registered on its branch and submitted with `complete --head`, as GY-1523 submits it. */
 async function submittedItem(n: number, proofs = ['unit:app-works', 'e2e:fixture'], workspace = n) {
@@ -554,6 +699,62 @@ function fixtureReads(options: { record?: MergePorts['record']; trial?: (input: 
 }
 const firstParents = () => git(origin, 'rev-list', '--first-parent', 'main').split('\n');
 
+test('unit:hotfix-merges-first — a head titled "Hotfix: …" is merged before older queued heads; among hotfixes and among the rest the oldest submission goes first', () => {
+  const old = submitted(1, 50), fix = submitted(2, 1, ['src/app.ts'], { title: 'Hotfix: unblock the queue' }), olderFix = submitted(3, 5, ['src/app.ts'], { title: 'hotfix: earlier one' }), plain = submitted(4, 20);
+  assert.deepEqual(mergeQueue([old, fix, olderFix, plain], {}, start).queue.map(entry => entry.key), ['GY-3', 'GY-2', 'GY-1', 'GY-4']);
+  assert.equal(nextToMerge([old, fix], {}, start)?.key, 'GY-2');
+});
+
+test('unit:oldest-item-first — among non-hotfix heads at the same effective priority, the head waiting longest since submission merges first, breaking equal waits by item creation time (GY-4186)', () => {
+  const fresh = submitted(1, 50, ['src/app.ts'], { createdAt: iso(start - 60 * minute) }), redone = submitted(2, 1, ['src/app.ts'], { createdAt: iso(start - 300 * minute) });
+  assert.deepEqual(mergeQueue([fresh, redone], {}, start).queue.map(entry => entry.key), ['GY-1', 'GY-2']);
+  const fix = submitted(3, 1, ['src/app.ts'], { title: 'Hotfix: x', createdAt: iso(start - minute) });
+  assert.equal(nextToMerge([fresh, redone, fix], {}, start)?.key, 'GY-3', 'a hotfix still goes first');
+});
+
+test('unit:merge-queue-priority-order — the writer trials heads in priority order (0 first), the oldest submission first among equal priorities, and a running trial is never interrupted', () => {
+  const p3old = submitted(1, 55, ['src/a.ts'], { priority: 3 }), p3new = submitted(2, 50, ['src/b.ts'], { priority: 3 }), p2 = submitted(3, 40, ['src/c.ts'], { priority: 2 });
+  const p0new = submitted(4, 10, ['src/d.ts'], { priority: 0 }), p0old = submitted(5, 20, ['src/e.ts'], { priority: 0 }), p1 = submitted(6, 30, ['src/f.ts'], { priority: 1 });
+  const all = [p3old, p3new, p2, p0new, p0old, p1];
+  const queue = mergeQueue(all, {}, start);
+  assert.deepEqual(queue.queue.map(entry => entry.key), ['GY-5', 'GY-4', 'GY-6', 'GY-3', 'GY-1', 'GY-2']);
+  assert.deepEqual(queue.due.map(work => work.key), ['GY-5', 'GY-4', 'GY-6', 'GY-3', 'GY-1', 'GY-2'], 'batches and parallel positions take from this order');
+  assert.equal(nextToMerge(all, {}, start)?.key, 'GY-5');
+  // A p3 trial already in flight (its open intent) holds the queue: a p0 head arriving waits for it, it does not displace it.
+  const running = mergeQueue(all, { 'GY-1': ledgerState('GY-1', 1, 'intent') }, start);
+  assert.equal(running.next, null);
+  assert.equal(running.blockedBy, 'GY-1');
+  assert.equal(running.queue[0]!.key, 'GY-5', 'the p0 head is next once the running trial settles');
+});
+
+describe('integration:merge-executor', { concurrency: true }, () => {
+// Kick off template DB + template repo creation while the synchronous unit tests above run.
+ensureTemplate();
+before(() => ensureTemplate());
+after(async () => { await templateAdminClient?.end(); });
+
+describe('shared-origin', { concurrency: false }, () => {
+let closeShared: (() => Promise<void>) | undefined;
+before(async () => {
+  const [root, localStore] = await Promise.all([
+    temporaryDirectory('merge-executor').then(dir => realpath(dir)),
+    cloneDatabase('merge-executor'),
+  ]);
+  fixtureRoot = root; store = localStore;
+  const cloned = await cloneFixtureRepo(fixtureRoot);
+  ({ checkout, origin, worktreeBase, baseTip } = cloned);
+  // Each worker's branch commit lands in the shared object store, nothing is pushed (GY-1523).
+  const branches = [[1, 'src/app.ts'], [2, 'src/other.ts'], [3, 'src/third.ts'], [4, 'src/fourth.ts'], [5, 'src/fifth.ts'], [6, 'src/sixth.ts'], [7, 'src/seventh.ts']] as const;
+  await fastImport(checkout, branches.map(([n, file]) => ({ ref: `refs/heads/graphyard/gy-${n}-1`, from: baseTip, message: `change ${n}`, files: { [file]: `export const value = ${n};\n` } })));
+  const shas = (await gitAsync(checkout, 'rev-parse', ...branches.map(([n]) => `refs/heads/graphyard/gy-${n}-1`))).split('\n');
+  branches.forEach(([n], i) => { heads[n] = shas[i]!; });
+  engine = new Engine(store, 120, repository);
+  engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
+  const bound = await listen(server(engine, credentials));
+  url = bound.url;
+  closeShared = async () => { await bound.close(); await store.close(); };
+});
+after(async () => { await closeShared?.(); });
 test('integration:control-plane-merge-end-to-end — a worker commit under a lease, complete --head, the executor merges in a cycle: main\'s first parent is the exact tested commit (the head itself, fast-forwarded), the item is done with that mergeSha, the ledger holds intent, pushed and reconciled in order, and the trial ran the file carrying the item\'s proof', async () => {
   const w = await submittedItem(1);
   assert.equal(w.observation?.source, 'control-plane');
@@ -645,107 +846,6 @@ test('integration:executor-reconcile-after-crash — killed between the push and
   assert.equal(nextToMerge([w4doc], snapshotLedger([w4doc]), start)?.key, w4.key, 're-queued');
   assert.equal(trialFailedGround(w4doc), null, 'and not reworked');
   assert.deepEqual(w4doc.gates.find(gate => gate.name === 'test')!.reasons, [trialRefusal(heads[4]!, third.delivery!.mergeSha)], 'the refusal reopens the test gate');
-});
-
-test('unit:superseded-intent-settles — an item resubmitted with a new head while its intent on the old head is open settles through the real merge-record route: the next cycle records the old intent refused, the queue unblocks, another head merges, and the new head is trialled; a superseded intent the base holds settles refused without delivering; a 409 is adopted at once, not replayed', async () => {
-  // Fresh branches (8, 9, 10): the fixture's own 1-7 are reserved by the earlier tests.
-  const branchHead = async (n: number, file: string) => {
-    const worktree = join(checkout, '.graphyard', 'worktrees', `GY-${n}-1`);
-    git(checkout, 'worktree', 'add', '-q', '-b', `graphyard/gy-${n}-1`, worktree, baseTip);
-    return commit(worktree, file, `export const value${n} = ${n};\n`, `change ${n}`);
-  };
-  /** A submission on a fresh branch, mirroring submittedItem. */
-  const submitBranchHead = async (n: number, head: string) => {
-    let item = await engine.execute(admin, 'create', null, { type: 'chore', title: `Superseded fixture ${n}`, criteria: [{ id: 'AC-1', text: 'Behaves', proofs: ['unit:app-works', 'e2e:fixture'] }] }, randomUUID());
-    item = await engine.execute(admin, 'ready', item.id, {}, randomUUID());
-    const pulled = await engine.pullAssignment(worker, { work: item.id }, randomUUID());
-    assert.ok(pulled.assigned, JSON.stringify(pulled.refused)); item = pulled.assigned!;
-    await engine.execute(worker, 'workspace', item.id, { epoch: 1, host: 'test', path: `/tmp/exec-${n}`, branch: `graphyard/gy-${n}-1` }, randomUUID());
-    return engine.execute(worker, 'submit', item.id, { epoch: 1, head }, randomUUID());
-  };
-  /** A genuine resubmission: rework, a new claim, a fresh commit on the branch, submit. */
-  const resubmit = async (item: Work, n: number) => {
-    await engine.execute(admin, 'rework', item.id, { reason: `${item.key} tries a new head`, previousWorkerStopped: true }, randomUUID());
-    const pulled = await engine.pullAssignment(worker, { work: item.id }, randomUUID());
-    assert.ok(pulled.assigned, `rework of ${item.key} is claimable again: ${JSON.stringify(pulled.refused)}`);
-    const epoch = pulled.assigned!.lease!.epoch;
-    await engine.execute(worker, 'workspace', item.id, { epoch, host: 'test', path: `/tmp/exec-resub-${n}`, branch: `graphyard/gy-${n}-1` }, randomUUID());
-    const head = await commit(join(checkout, '.graphyard', 'worktrees', `GY-${n}-1`), `src/resub-${n}.ts`, `export const resub${n} = ${epoch};\n`, `resubmission of GY-${n}`);
-    return engine.execute(worker, 'submit', item.id, { epoch, head }, randomUUID());
-  };
-  // The other item is filed first, so it leads the queue once the block lifts.
-  const head8 = await branchHead(8, 'src/eight.ts');
-  const other = await submitBranchHead(8, head8);
-  const head9 = await branchHead(9, 'src/nine.ts');
-  const w = await submitBranchHead(9, head9);
-  const { reads, trials } = fixtureReads();
-  // AC-1: an open intent on the old head while the item already has a new one.
-  const tipA = await reads.fetch();
-  const mergedA = await reads.merge(head9, tipA);
-  assert.ok('mergeSha' in mergedA);
-  const mergeA = (mergedA as { mergeSha: string }).mergeSha;
-  await record(w, { kind: 'intent', head: head9, baseTip: tipA, mergeSha: mergeA, risk: 'normal', at: iso(start) });
-  const resubmitted = await resubmit(w, 9);
-  const newHead = resubmitted.candidate!.sha;
-  assert.notEqual(newHead, head9);
-  let docA = await document(w.id);
-  assert.equal(docA.mergeLedger?.state, 'intent', 'the old intent is still open');
-  assert.deepEqual(mergeQueue([docA, await document(other.id)], snapshotLedger([docA, await document(other.id)]), start).blockedBy, docA.key, 'the open intent blocks the queue');
-  // The next cycle records the old intent refused through the real route.
-  const settled = await reconcileIntents(reads, [docA, await document(other.id)], snapshotLedger([docA, await document(other.id)]));
-  assert.deepEqual(settled, [{ key: w.key, mergeSha: mergeA, outcome: 'requeued' }]);
-  docA = await document(w.id);
-  assert.deepEqual([docA.mergeLedger?.state, docA.mergeLedger?.head], ['refused', head9]);
-  assert.equal(docA.mergeLedger?.refusal?.reason, supersededIntentReason(w.key, head9, newHead));
-  assert.equal(docA.stage === 'done', false, 'refusing the old head delivers nothing');
-  // The queue is no longer blocked: the older head merges, then the new head is trialled.
-  const after = mergeQueue([docA, await document(other.id)], snapshotLedger([docA, await document(other.id)]), start);
-  assert.deepEqual([after.blockedBy, after.next?.key], [null, other.key]);
-  const mergedOther = await mergeOne(reads, await document(other.id));
-  assert.equal(mergedOther.outcome, 'merged', "another item's head merges once the block lifts");
-  const mergedNew = await mergeOne(reads, await document(w.id));
-  assert.equal(mergedNew.outcome, 'merged');
-  assert.ok(trials.some(input => input.mergeSha === (mergedNew as { mergeSha: string }).mergeSha && input.mergeSha !== mergeA), 'the new head was trialled on its own merge commit');
-  const doneA = await document(w.id);
-  assert.deepEqual([doneA.stage, doneA.delivery?.mergeSha], ['done', (mergedNew as { mergeSha: string }).mergeSha]);
-  // AC-2: a superseded intent whose merge commit the base holds settles refused, never delivered.
-  const head10 = await branchHead(10, 'src/ten.ts');
-  const wC = await submitBranchHead(10, head10);
-  const tipC = await reads.fetch();
-  const mergedC = await reads.merge(head10, tipC);
-  assert.ok('mergeSha' in mergedC);
-  const mergeC = (mergedC as { mergeSha: string }).mergeSha;
-  await record(wC, { kind: 'intent', head: head10, baseTip: tipC, mergeSha: mergeC, risk: 'normal', at: iso(start) });
-  await record(wC, { kind: 'trial', head: head10, baseTip: tipC, mergeSha: mergeC, outcome: 'verdict', build: 'pass', tests: { passed: 2, failed: [], files: 1 }, files: ['tests/app.test.ts'], proofs: { 'unit:app-works': { executed: 1, failed: 0 }, 'e2e:fixture': { executed: 1, failed: 0 } }, durationMs: 5, attempts: [] });
-  assert.equal(await reads.push(mergeC, tipC), 'pushed');
-  await record(wC, { kind: 'pushed', mergeSha: mergeC, pushedAt: iso(start) });
-  const resubmittedC = await resubmit(wC, 10);
-  assert.ok(firstParents().includes(mergeC), 'the base holds the superseded merge commit');
-  const settledC = await reconcileIntents(reads, [await document(wC.id)], snapshotLedger([await document(wC.id)]));
-  assert.deepEqual(settledC, [{ key: wC.key, mergeSha: mergeC, outcome: 'requeued' }]);
-  const docC = await document(wC.id);
-  assert.deepEqual([docC.mergeLedger?.state, docC.delivery ?? null], ['refused', null], 'settled without marking the newer head delivered');
-  assert.notEqual(docC.stage, 'done');
-  assert.equal(docC.mergeLedger?.refusal?.reason, supersededIntentReason(wC.key, head10, resubmittedC.candidate!.sha));
-  assert.equal(mergeQueue([docC], snapshotLedger([docC]), start).blockedBy, null, 'the queue is unblocked');
-  // A 409 on a merge record is adopted at once, not replayed: the loop's mutation path reports it
-  // as a bare Error with only confirmedRefusal, no numeric status (cli/master/session.ts).
-  const state = emptyDaemonState(config);
-  state.mergeWriter.unconfirmed = [{ key: docC.key, id: wC.id, attempt: 'a9', write: 0,
-    event: { kind: 'refused', head: head10, reason: 'a stale write of the superseded head' }, sentAt: iso(start), replays: 0, lastError: 'socket hang up' }];
-  let sends = 0;
-  const productionShapedRecord: MergePorts['record'] = async (item, event) => {
-    sends++;
-    const answer = await request(token(coordinator), `work/${item.id}/merge-record`, event, mergeRecordKey(item, event));
-    if (answer.status !== 200) throw Object.assign(new Error(JSON.stringify(answer.body)), { confirmedRefusal: true });
-    return answer.body;
-  };
-  const performed: { detail: string }[] = [];
-  const replayed = await replayUnconfirmed({ state, now: () => start, snapshot: { work: [await document(wC.id)] }, performed } as unknown as Parameters<typeof replayUnconfirmed>[0], productionShapedRecord);
-  assert.equal(replayed, true);
-  assert.equal(sends, 1, 'the refused write is sent once, never replayed');
-  assert.equal(state.mergeWriter.unconfirmed, undefined, 'a 409 answer leaves nothing owed');
-  assert.ok(performed.some(action => /was refused/.test(action.detail) && /never sent again/.test(action.detail)), JSON.stringify(performed.map(action => action.detail)));
 });
 
 test('integration:merge-record-delivers-in-one-transaction — POST /api/work/:id/merge-record is the coordinator\'s alone; intent and pushed re-fold the ledger onto the item and move its gates, and reconciled sets stage done and the delivery, settles the delivered item, deletes its jobs row and saves as merge-writer.delivered, in one transaction, replaying under its key', async () => {
@@ -879,256 +979,378 @@ test('integration:executor-reconcile-after-crash — holds reads the whole first
   // Over the real reads: the merge commits delivered so far are on main's first-parent chain, the worker heads they merged are not, and nothing is bounded.
   const { reads } = fixtureReads();
   await reads.fetch();
-  const chainOnMain = firstParents();
+  const parentLines = (await gitAsync(origin, 'rev-list', '--first-parent', '--parents', 'main')).split('\n').map(line => line.split(/\s+/));
+  const chainOnMain = parentLines.map(parts => parts[0]!);
   assert.ok(chainOnMain.length > 3, 'merges have landed by now');
-  for (const first of chainOnMain) assert.equal(await reads.holds(first), true, `${first.slice(0, 12)} is on main's first-parent chain`);
-  const secondParents = chainOnMain.flatMap(first => git(origin, 'rev-list', '--parents', '-n', '1', first).split(/\s+/).slice(2));
+  const secondParents = parentLines.flatMap(parts => parts.slice(2));
   assert.ok(secondParents.length >= 2, 'the merged heads are second parents');
-  for (const head of secondParents) assert.equal(await reads.holds(head), false, `${head.slice(0, 12)} is only a second parent`);
-  assert.equal(await reads.holds('b'.repeat(40)), false);
+  await Promise.all([
+    ...chainOnMain.map(async first => assert.equal(await reads.holds(first), true, `${first.slice(0, 12)} is on main's first-parent chain`)),
+    ...secondParents.map(async head => assert.equal(await reads.holds(head), false, `${head.slice(0, 12)} is only a second parent`)),
+    reads.holds('b'.repeat(40)).then(held => assert.equal(held, false)),
+  ]);
+});
 });
 
-test('unit:hotfix-merges-first — a head titled "Hotfix: …" is merged before older queued heads; among hotfixes and among the rest the oldest submission goes first', () => {
-  const old = submitted(1, 50), fix = submitted(2, 1, ['src/app.ts'], { title: 'Hotfix: unblock the queue' }), olderFix = submitted(3, 5, ['src/app.ts'], { title: 'hotfix: earlier one' }), plain = submitted(4, 20);
-  assert.deepEqual(mergeQueue([old, fix, olderFix, plain], {}, start).queue.map(entry => entry.key), ['GY-3', 'GY-2', 'GY-1', 'GY-4']);
-  assert.equal(nextToMerge([old, fix], {}, start)?.key, 'GY-2');
-});
-
-test('unit:oldest-item-first — among non-hotfix heads at the same effective priority, the head waiting longest since submission merges first, breaking equal waits by item creation time (GY-4186)', () => {
-  const fresh = submitted(1, 50, ['src/app.ts'], { createdAt: iso(start - 60 * minute) }), redone = submitted(2, 1, ['src/app.ts'], { createdAt: iso(start - 300 * minute) });
-  assert.deepEqual(mergeQueue([fresh, redone], {}, start).queue.map(entry => entry.key), ['GY-1', 'GY-2']);
-  const fix = submitted(3, 1, ['src/app.ts'], { title: 'Hotfix: x', createdAt: iso(start - minute) });
-  assert.equal(nextToMerge([fresh, redone, fix], {}, start)?.key, 'GY-3', 'a hotfix still goes first');
-});
-
-
-test('unit:merge-queue-priority-order — the writer trials heads in priority order (0 first), the oldest submission first among equal priorities, and a running trial is never interrupted', () => {
-  const p3old = submitted(1, 55, ['src/a.ts'], { priority: 3 }), p3new = submitted(2, 50, ['src/b.ts'], { priority: 3 }), p2 = submitted(3, 40, ['src/c.ts'], { priority: 2 });
-  const p0new = submitted(4, 10, ['src/d.ts'], { priority: 0 }), p0old = submitted(5, 20, ['src/e.ts'], { priority: 0 }), p1 = submitted(6, 30, ['src/f.ts'], { priority: 1 });
-  const all = [p3old, p3new, p2, p0new, p0old, p1];
-  const queue = mergeQueue(all, {}, start);
-  assert.deepEqual(queue.queue.map(entry => entry.key), ['GY-5', 'GY-4', 'GY-6', 'GY-3', 'GY-1', 'GY-2']);
-  assert.deepEqual(queue.due.map(work => work.key), ['GY-5', 'GY-4', 'GY-6', 'GY-3', 'GY-1', 'GY-2'], 'batches and parallel positions take from this order');
-  assert.equal(nextToMerge(all, {}, start)?.key, 'GY-5');
-  // A p3 trial already in flight (its open intent) holds the queue: a p0 head arriving waits for it, it does not displace it.
-  const running = mergeQueue(all, { 'GY-1': ledgerState('GY-1', 1, 'intent') }, start);
-  assert.equal(running.next, null);
-  assert.equal(running.blockedBy, 'GY-1');
-  assert.equal(running.queue[0]!.key, 'GY-5', 'the p0 head is next once the running trial settles');
+test('unit:superseded-intent-settles — an item resubmitted with a new head while its intent on the old head is open settles through the real merge-record route: the next cycle records the old intent refused, the queue unblocks, another head merges, and the new head is trialled; a superseded intent the base holds settles refused without delivering; a 409 is adopted at once, not replayed', async () => {
+  const fx = await isolatedFixture('superseded-intent');
+  const document = fx.document;
+  try {
+    const branchHead = (n: number, file: string) =>
+      fx.commitOn(`refs/heads/graphyard/gy-${n}-1`, fx.baseTip, { [file]: `export const value${n} = ${n};\n` }, `change ${n}`);
+    /** A submission on a fresh branch, mirroring submittedItem. */
+    const submitBranchHead = async (n: number, head: string) => {
+      const actor: Principal = { id: `implementer-superseded-${n}`, role: 'worker' };
+      let item = await fx.engine.execute(admin, 'create', null, { type: 'chore', title: `Superseded fixture ${n}`, criteria: [{ id: 'AC-1', text: 'Behaves', proofs: ['unit:app-works', 'e2e:fixture'] }] }, randomUUID());
+      item = await fx.engine.execute(admin, 'ready', item.id, {}, randomUUID());
+      const pulled = await fx.engine.pullAssignment(actor, { work: item.id }, randomUUID());
+      assert.ok(pulled.assigned, JSON.stringify(pulled.refused)); item = pulled.assigned!;
+      await fx.engine.execute(actor, 'workspace', item.id, { epoch: 1, host: 'test', path: `/tmp/exec-sup-${n}`, branch: `graphyard/gy-${n}-1` }, randomUUID());
+      return fx.engine.execute(actor, 'submit', item.id, { epoch: 1, head }, randomUUID());
+    };
+    /** A genuine resubmission: rework, a new claim, a fresh commit on the branch, submit. */
+    const resubmit = async (item: Work, n: number) => {
+      const actor: Principal = { id: `implementer-superseded-${n}`, role: 'worker' };
+      await fx.engine.execute(admin, 'rework', item.id, { reason: `${item.key} tries a new head`, previousWorkerStopped: true }, randomUUID());
+      const pulled = await fx.engine.pullAssignment(actor, { work: item.id }, randomUUID());
+      assert.ok(pulled.assigned, `rework of ${item.key} is claimable again: ${JSON.stringify(pulled.refused)}`);
+      const epoch = pulled.assigned!.lease!.epoch;
+      await fx.engine.execute(actor, 'workspace', item.id, { epoch, host: 'test', path: `/tmp/exec-resub-${n}`, branch: `graphyard/gy-${n}-1` }, randomUUID());
+      const head = await fx.commitOn(`refs/heads/graphyard/gy-${n}-1`, item.candidate!.sha, { [`src/resub-${n}.ts`]: `export const resub${n} = ${epoch};\n` }, `resubmission of GY-${n}`);
+      return fx.engine.execute(actor, 'submit', item.id, { epoch, head }, randomUUID());
+    };
+    // The other item is filed first, so it leads the queue once the block lifts.
+    const head8 = await branchHead(8, 'src/eight.ts');
+    const other = await submitBranchHead(8, head8);
+    const head9 = await branchHead(9, 'src/nine.ts');
+    const w = await submitBranchHead(9, head9);
+    const { reads, trials } = fx.fixtureReads();
+    // AC-1: an open intent on the old head while the item already has a new one.
+    const tipA = await reads.fetch();
+    const mergedA = await reads.merge(head9, tipA);
+    assert.ok('mergeSha' in mergedA);
+    const mergeA = (mergedA as { mergeSha: string }).mergeSha;
+    await fx.record(w, { kind: 'intent', head: head9, baseTip: tipA, mergeSha: mergeA, risk: 'normal', at: iso(start) });
+    const resubmitted = await resubmit(w, 9);
+    const newHead = resubmitted.candidate!.sha;
+    assert.notEqual(newHead, head9);
+    let docA = await document(w.id);
+    assert.equal(docA.mergeLedger?.state, 'intent', 'the old intent is still open');
+    assert.deepEqual(mergeQueue([docA, await document(other.id)], snapshotLedger([docA, await document(other.id)]), start).blockedBy, docA.key, 'the open intent blocks the queue');
+    // The next cycle records the old intent refused through the real route.
+    const settled = await reconcileIntents(reads, [docA, await document(other.id)], snapshotLedger([docA, await document(other.id)]));
+    assert.deepEqual(settled, [{ key: w.key, mergeSha: mergeA, outcome: 'requeued' }]);
+    docA = await document(w.id);
+    assert.deepEqual([docA.mergeLedger?.state, docA.mergeLedger?.head], ['refused', head9]);
+    assert.equal(docA.mergeLedger?.refusal?.reason, supersededIntentReason(w.key, head9, newHead));
+    assert.equal(docA.stage === 'done', false, 'refusing the old head delivers nothing');
+    // The queue is no longer blocked: the older head merges, then the new head is trialled.
+    const after = mergeQueue([docA, await document(other.id)], snapshotLedger([docA, await document(other.id)]), start);
+    assert.deepEqual([after.blockedBy, after.next?.key], [null, other.key]);
+    const mergedOther = await mergeOne(reads, await document(other.id));
+    assert.equal(mergedOther.outcome, 'merged', "another item's head merges once the block lifts");
+    const mergedNew = await mergeOne(reads, await document(w.id));
+    assert.equal(mergedNew.outcome, 'merged');
+    assert.ok(trials.some(input => input.mergeSha === (mergedNew as { mergeSha: string }).mergeSha && input.mergeSha !== mergeA), 'the new head was trialled on its own merge commit');
+    const doneA = await document(w.id);
+    assert.deepEqual([doneA.stage, doneA.delivery?.mergeSha], ['done', (mergedNew as { mergeSha: string }).mergeSha]);
+    // AC-2: a superseded intent whose merge commit the base holds settles refused, never delivered.
+    const head10 = await branchHead(10, 'src/ten.ts');
+    const wC = await submitBranchHead(10, head10);
+    const tipC = await reads.fetch();
+    const mergedC = await reads.merge(head10, tipC);
+    assert.ok('mergeSha' in mergedC);
+    const mergeC = (mergedC as { mergeSha: string }).mergeSha;
+    await fx.record(wC, { kind: 'intent', head: head10, baseTip: tipC, mergeSha: mergeC, risk: 'normal', at: iso(start) });
+    await fx.record(wC, { kind: 'trial', head: head10, baseTip: tipC, mergeSha: mergeC, outcome: 'verdict', build: 'pass', tests: { passed: 2, failed: [], files: 1 }, files: ['tests/app.test.ts'], proofs: { 'unit:app-works': { executed: 1, failed: 0 }, 'e2e:fixture': { executed: 1, failed: 0 } }, durationMs: 5, attempts: [] });
+    assert.equal(await reads.push(mergeC, tipC), 'pushed');
+    await fx.record(wC, { kind: 'pushed', mergeSha: mergeC, pushedAt: iso(start) });
+    const resubmittedC = await resubmit(wC, 10);
+    assert.ok((await fx.firstParents()).includes(mergeC), 'the base holds the superseded merge commit');
+    const settledC = await reconcileIntents(reads, [await document(wC.id)], snapshotLedger([await document(wC.id)]));
+    assert.deepEqual(settledC, [{ key: wC.key, mergeSha: mergeC, outcome: 'requeued' }]);
+    const docC = await document(wC.id);
+    assert.deepEqual([docC.mergeLedger?.state, docC.delivery ?? null], ['refused', null], 'settled without marking the newer head delivered');
+    assert.notEqual(docC.stage, 'done');
+    assert.equal(docC.mergeLedger?.refusal?.reason, supersededIntentReason(wC.key, head10, resubmittedC.candidate!.sha));
+    assert.equal(mergeQueue([docC], snapshotLedger([docC]), start).blockedBy, null, 'the queue is unblocked');
+    // A 409 on a merge record is adopted at once, not replayed: the loop's mutation path reports it
+    // as a bare Error with only confirmedRefusal, no numeric status (cli/master/session.ts).
+    const state = emptyDaemonState(config);
+    state.mergeWriter.unconfirmed = [{ key: docC.key, id: wC.id, attempt: 'a9', write: 0,
+      event: { kind: 'refused', head: head10, reason: 'a stale write of the superseded head' }, sentAt: iso(start), replays: 0, lastError: 'socket hang up' }];
+    let sends = 0;
+    const productionShapedRecord: MergePorts['record'] = async (item, event) => {
+      sends++;
+      const answer = await fx.request(token(coordinator), `work/${item.id}/merge-record`, event, mergeRecordKey(item, event));
+      if (answer.status !== 200) throw Object.assign(new Error(JSON.stringify(answer.body)), { confirmedRefusal: true });
+      return answer.body;
+    };
+    const performed: { detail: string }[] = [];
+    const replayed = await replayUnconfirmed({ state, now: () => start, snapshot: { work: [await document(wC.id)] }, performed } as unknown as Parameters<typeof replayUnconfirmed>[0], productionShapedRecord);
+    assert.equal(replayed, true);
+    assert.equal(sends, 1, 'the refused write is sent once, never replayed');
+    assert.equal(state.mergeWriter.unconfirmed, undefined, 'a 409 answer leaves nothing owed');
+    assert.ok(performed.some(action => /was refused/.test(action.detail) && /never sent again/.test(action.detail)), JSON.stringify(performed.map(action => action.detail)));
+  } finally { await fx.close(); }
 });
 
 for (const advanceBase of [false, true])
 test(`${advanceBase ? 'integration:refused-intent-base-advance' : 'integration:refused-intent-push-recovery'} — restart delivers the original proven push${advanceBase ? ' after later main and its observation advance' : ''}`, async () => {
   const n = advanceBase ? 41 : 11;
-  const refresh = async (id: string) => {
-    const current = await document(id);
-    const observation = await engine.observeControlPlaneCandidate(current);
-    assert.ok(observation);
-    return engine.observe(id, current.revision, observation);
-  };
-  const approve = async (id: string) => {
-    const current = await document(id);
-    return engine.observe(id, current.revision, { ...current.observation!, reviews: [
-      { id: 101, reviewer: 'independent-reviewer', sha: current.candidate!.sha, state: 'APPROVED', source: 'control-plane' },
-    ] });
-  };
-  const branch = join(checkout, '.graphyard', 'worktrees', `GY-${n}-1`);
-  git(checkout, 'worktree', 'add', '-q', '-b', `graphyard/gy-${n}-1`, branch, baseTip);
-  await commit(branch, 'tests/recovery.test.ts', "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('integration:recovery-fixture', () => assert.equal(2 + 2, 4));\n", 'recovery proof');
-  if (advanceBase) await commit(branch, 'src/store/recovery.ts', 'export const repaired = true;\n', 'sensitive repair');
-  const boundCase = { kind: 'command' as const, name: 'bound recovery fixture', run: 'node --test tests/recovery.test.ts', timeoutSeconds: 30 };
-  heads[n] = await commit(branch, 'e2e/cases/fixture.json', JSON.stringify({ id: 'fixture', title: 'Fixture', target: 'any', required: false, steps: [boundCase] }), 'bound case');
-  const filed = await submittedItem(n, ['integration:recovery-fixture', 'e2e:fixture']);
-  if (advanceBase) await approve(filed.id);
-  let begin!: () => void, release!: () => void;
-  const began = new Promise<void>(resolve => { begin = resolve; });
-  const waiting = new Promise<void>(resolve => { release = resolve; });
-  const measured = fixtureReads({
-    record: async (w, event) => { if (event.kind === 'pushed') throw new Error('interrupted final record'); return record(w, event); },
-    trial: async input => {
-      begin(); await waiting;
-      const trialStarted = Date.now();
-      const scratch = await temporaryDirectory('refused-recovery-trial');
-      const tree = join(scratch, 'tree');
-      git(checkout, 'worktree', 'add', '--detach', '-q', tree, input.mergeSha);
-      try {
-        const tap = String(await defaultChildRun('node', ['--test', '--test-reporter=tap', 'tests/app.test.ts', 'tests/recovery.test.ts'], { cwd: tree, env: isolatedTestEnvironment() }));
-        await defaultChildRun('node', ['--check', 'src/app.ts'], { cwd: tree });
-        const bound = JSON.parse(await readFile(join(tree, 'e2e/cases/fixture.json'), 'utf8'));
-        const result = await runCommandStep(bound.steps[0], { url: 'http://127.0.0.1:9', root: tree, env: { PATH: `${dirname(process.execPath)}:${process.env.PATH!}` }, secrets: {}, run: runProcess, artifacts: scratch, session: 'recovery' });
-        assert.equal(result.record.outcome, 'pass', JSON.stringify(result));
-        const { executed, failed } = countProofCases(tap, 'integration:recovery-fixture');
-        assert.ok(executed > 0 && failed === 0);
-        return { build: 'pass', tests: { passed: 2, failed: [], files: 2 }, files: ['tests/app.test.ts', 'tests/recovery.test.ts'], durationMs: Date.now() - trialStarted, logTail: tap,
-          proofs: { 'integration:recovery-fixture': { executed, failed }, 'e2e:fixture': { executed: 1, failed: 0 } },
-          e2e: [{ proof: 'e2e:fixture', case: 'fixture', executed: 1, failed: 0 }] };
-      } finally { git(checkout, 'worktree', 'remove', '--force', tree); }
-    },
-  });
-  const running = mergeOne(measured.reads, await document(filed.id));
-  const stopped = assert.rejects(running, /interrupted final record/);
-  await began;
-  const original = await document(filed.id);
-  const originalBase = original.mergeLedger!.baseTip!;
-  const mergeSha = original.mergeLedger!.mergeSha!;
-  const stale = fixtureReads();
-  await reconcileIntents(stale.reads, [original], snapshotLedger([original]));
-  assert.equal((await document(filed.id)).mergeLedger?.state, 'refused', 'old loop falsely refuses while the real trial runs');
-  release(); await stopped;
-  const refused = await document(filed.id);
-  assert.ok(firstParents().includes(mergeSha), 'the actual push succeeded');
-  assert.equal(refused.mergeLedger?.state, 'refused');
-  const trialsBefore = (await store.pool.query("SELECT payload FROM events WHERE work_id=$1 AND kind='merge.trial' ORDER BY seq", [filed.id])).rows;
-  const evidenceBefore = refused.evidence;
-  const healthy = fixtureReads();
-  let observedBase = refused.candidate!.baseSha;
-  if (advanceBase) {
-    // Minimal sanitized facts from the actual flight: only the observed base moves.
-    git(checkout, 'checkout', '-q', '--detach', mergeSha);
-    const later = await commit(checkout, 'src/later-main.ts', 'export const later = true;\n', 'unrelated later main');
-    assert.equal(await healthy.reads.push(later, mergeSha), 'pushed');
-    await healthy.reads.fetch();
-    healthy.pushes.length = 0;
-    const refreshed = await refresh(filed.id);
-    observedBase = later;
-    assert.equal(refreshed.candidate!.baseSha, later);
-    assert.notEqual(refreshed.candidate!.baseSha, original.candidate!.baseSha);
-    assert.deepEqual(refreshed.observation!.reviews, original.observation!.reviews);
-    assert.deepEqual(refreshed.mergeLedger, refused.mergeLedger);
-    assert.deepEqual(refreshed.evidence, evidenceBefore);
-  }
-  const state = emptyDaemonState(config), now = () => start;
-  const effects = effectsFor({ work: async () => [await document(filed.id)], now, mergeWriter: healthy.reads });
-  await runCycle(config, state, effects, now);
-  const done = await document(filed.id);
-  assert.deepEqual([done.stage, done.delivery?.mergeSha, done.mergeLedger?.baseTip], ['done', mergeSha, originalBase]);
-  assert.equal(done.candidate!.baseSha, observedBase, 'recovery preserves the current observation binding');
-  assert.deepEqual(done.mergeLedger?.trial, refused.mergeLedger?.trial);
-  assert.deepEqual(done.evidence, evidenceBefore);
-  assert.deepEqual((await store.pool.query("SELECT payload FROM events WHERE work_id=$1 AND kind='merge.trial' ORDER BY seq", [filed.id])).rows, trialsBefore);
-  await runCycle(config, state, effects, now);
-  assert.equal((await ledgerKinds(filed.id)).filter(kind => kind === 'merge-writer.delivered').length, 1);
-  assert.deepEqual([healthy.trials.length, healthy.pushes.length, measured.pushes.length], [0, 0, 1]);
-  // The same real, measured flight supplies adversarial records; none may deliver a held
-  // commit just because it is on main. Every mutation still goes through the typed route.
-  const actualTrial = trialsBefore[0]!.payload;
-  // A real second-parent ancestor satisfies ordinary reconciliation, but cannot
-  // establish that a refused flight landed on main's first-parent chain.
-  const sideNumber = n + 20, sideBranch = join(checkout, '.graphyard', 'worktrees', `GY-${sideNumber}-1`);
-  git(checkout, 'worktree', 'add', '-q', '-b', `graphyard/gy-${sideNumber}-1`, sideBranch, originalBase);
-  const sideSha = heads[sideNumber] = await commit(sideBranch, `src/side-parent-${n}.ts`, 'export const side = true;\n', 'side parent');
-  const mainTip = git(checkout, 'rev-parse', 'refs/remotes/origin/main');
-  const tree = git(checkout, 'merge-tree', '--write-tree', mainTip, sideSha).split('\n')[0]!;
-  const containing = git(checkout, 'commit-tree', tree, '-p', mainTip, '-p', sideSha, '-m', 'include side parent');
-  assert.equal(await healthy.reads.push(containing, mainTip), 'pushed');
-  await healthy.reads.fetch();
-  assert.equal(await healthy.reads.holds(sideSha), false);
-  assert.equal(git(checkout, 'merge-base', '--is-ancestor', sideSha, containing), '');
-  const ordinary = await submittedItem(sideNumber);
-  const ordinaryRecord = (event: MergeRecordEvent) => record({ ...ordinary, mergeAttempt: { id: randomUUID(), write: 0 } }, event);
-  await ordinaryRecord({ kind: 'intent', head: sideSha, baseTip: originalBase, mergeSha: sideSha, risk: 'normal', at: iso(start) });
-  await approve(ordinary.id);
-  await ordinaryRecord({ kind: 'trial', head: sideSha, baseTip: originalBase, mergeSha: sideSha, outcome: 'verdict', build: 'pass', tests: { passed: 2, failed: [], files: 1 }, files: ['tests/app.test.ts'], proofs: { 'unit:app-works': { executed: 1, failed: 0 }, 'e2e:fixture': { executed: 1, failed: 0 } }, durationMs: 5, attempts: [] });
-  await ordinaryRecord({ kind: 'pushed', mergeSha: sideSha, pushedAt: iso(start) });
-  await ordinaryRecord({ kind: 'reconciled', mergeSha: sideSha, observedTip: containing });
-  assert.equal((await document(ordinary.id)).stage, 'done');
-  for (const [index, variant] of (['failed-build', 'failed-tests', 'latest-failed', 'latest-timeout', 'trial-refusal', 'unheld', 'second-parent', 'wrong-merge', 'wrong-base', 'wrong-head', 'missing-proof', 'policy', 'review', 'superseded', ...(advanceBase ? ['original-binding-base', 'approval-superseded', 'changes-requested', 'rework'] as const : [])] as const).entries()) {
-    // Independent items retain the measured head but reserve distinct workspaces.
-    const workspace = n + index + 1;
-    git(checkout, 'branch', `graphyard/gy-${workspace}-1`, heads[n]!);
-    const w = await submittedItem(n, ['integration:recovery-fixture', 'e2e:fixture'], workspace);
-    if (advanceBase) await approve(w.id);
-    const send = (event: MergeRecordEvent) => record({ ...w, mergeAttempt: { id: randomUUID(), write: 0 } }, event);
-    const intended = variant === 'unheld' ? sha('unheld-recovery') : variant === 'second-parent' ? sideSha : mergeSha;
-    await send({ kind: 'intent', head: heads[n]!, baseTip: originalBase, mergeSha: intended, risk: 'normal', at: iso(start) });
-    await send({ kind: 'refused', head: heads[n]!, reason: unpushedIntentReason(intended, 'main'), cause: 'stale' });
-    if (variant === 'original-binding-base') {
-      const current = await document(w.id);
-      await engine.observe(w.id, current.revision, { ...current.observation!,
-        candidate: { ...current.candidate!, baseSha: originalBase } });
-    }
-    const trial = structuredClone(actualTrial);
-    if (variant === 'failed-build') trial.build = 'fail';
-    if (variant === 'failed-tests') trial.tests.failed = ['tests/unrelated.test.ts'];
-    if (variant === 'wrong-base') trial.baseTip = sha('wrong-base');
-    if (variant === 'wrong-merge') trial.mergeSha = sha('wrong-merge');
-    if (variant === 'missing-proof') delete trial.proofs['integration:recovery-fixture'];
-    if (variant === 'unheld' || variant === 'second-parent') trial.mergeSha = intended;
-    if (variant === 'wrong-head') {
-      trial.head = sha('wrong-head');
-      assert.equal((await request(token(coordinator), `work/${w.id}/merge-record`, { kind: 'trial', ...trial })).status, 409);
-    } else await send({ kind: 'trial', ...trial });
-    if (variant === 'latest-failed') await send({ kind: 'trial', ...actualTrial, tests: { ...actualTrial.tests, failed: ['tests/unrelated.test.ts'] } });
-    if (variant === 'latest-timeout') {
-      // Use the production phase names, so a final no-verdict supersedes the older pass.
-      const durations = Object.fromEntries(trialPhases.map(phase => [phase, 0])) as TrialPhaseDurations;
-      await send({ kind: 'trial', head: heads[n]!, baseTip: originalBase, mergeSha, outcome: 'timeout', phase: 'tests', reason: 'timed out', durationMs: 0,
-        phases: durations, attempts: [{ outcome: 'timeout', phase: 'tests', reason: 'timed out', phases: durations }] });
-    }
-    if (variant === 'trial-refusal') await send({ kind: 'refused', head: heads[n]!, reason: 'trial failed: tests tests/recovery.test.ts', cause: 'trial-failed' });
-    if (variant === 'policy') {
-      const current = await document(w.id);
-      await engine.execute(admin, 'requirements', w.id, {
-        expectedPolicyRevision: current.policyRevision, reason: 'revised requirements', owner: current.owner,
-        criteria: current.criteria, dependencies: current.dependencies, exclusiveResources: current.exclusiveResources ?? [], producerProofs: current.producerProofs,
-      }, randomUUID());
-    }
-    if (advanceBase) await refresh(w.id);
-    if (variant === 'approval-superseded' || variant === 'changes-requested') {
-      const current = await document(w.id);
-      await engine.observe(w.id, current.revision, { ...current.observation!, reviews: [
-        ...(variant === 'changes-requested' ? current.observation!.reviews : []),
-        { id: 102, reviewer: 'replacement-reviewer', sha: current.candidate!.sha,
-          state: variant === 'changes-requested' ? 'CHANGES_REQUESTED' : 'APPROVED', source: 'control-plane' },
+  const fx = await isolatedFixture(advanceBase ? 'recovery-advance' : 'recovery-push');
+  const extraShardsPromise = Promise.all([
+    dbEndpoint(advanceBase ? 'recovery-advance-b' : 'recovery-push-b', fx.cachedRunner),
+    ...(advanceBase ? [dbEndpoint('recovery-advance-c', fx.cachedRunner)] : []),
+  ]);
+  const { document, ledgerKinds, store } = fx;
+  try {
+    const refreshOn = async (ep: Awaited<ReturnType<typeof dbEndpoint>>, id: string) => {
+      const current = await ep.document(id);
+      const observation = await ep.engine.observeControlPlaneCandidate(current);
+      assert.ok(observation);
+      return ep.engine.observe(id, current.revision, observation);
+    };
+    const approveOn = async (ep: Awaited<ReturnType<typeof dbEndpoint>>, work: Work | string) => {
+      const current = typeof work === 'string' ? await ep.document(work) : work;
+      return ep.engine.observe(current.id, current.revision, { ...current.observation!, reviews: [
+        { id: 101, reviewer: 'independent-reviewer', sha: current.candidate!.sha, state: 'APPROVED', source: 'control-plane' },
       ] });
+    };
+    const boundCase = { kind: 'command' as const, name: 'bound recovery fixture', run: 'node --test tests/recovery.test.ts', timeoutSeconds: 30 };
+    const ref = `refs/heads/graphyard/gy-${n}-1`;
+    const sideNumber = n + 20, sideRef = `refs/heads/graphyard/gy-${sideNumber}-1`;
+    await fx.fastImport([
+      { ref, mark: 1, from: fx.baseTip, message: 'recovery proof', files: { 'tests/recovery.test.ts': "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('integration:recovery-fixture', () => assert.equal(2 + 2, 4));\n" } },
+      ...(advanceBase ? [{ ref, mark: 2, from: ':1', message: 'sensitive repair', files: { 'src/store/recovery.ts': 'export const repaired = true;\n' } }] : []),
+      { ref, from: advanceBase ? ':2' : ':1', message: 'bound case', files: { 'e2e/cases/fixture.json': JSON.stringify({ id: 'fixture', title: 'Fixture', target: 'any', required: false, steps: [boundCase] }) } },
+      { ref: sideRef, from: fx.baseTip, message: 'side parent', files: { [`src/side-parent-${n}.ts`]: 'export const side = true;\n' } },
+    ]);
+    const [headN, sideSha] = (await gitAsync(fx.checkout, 'rev-parse', ref, sideRef)).split('\n') as [string, string];
+    const variants = ['failed-build', 'failed-tests', 'latest-failed', 'latest-timeout', 'trial-refusal', 'unheld', 'second-parent', 'wrong-merge', 'wrong-base', 'wrong-head', 'missing-proof', 'policy', 'review', 'superseded', ...(advanceBase ? ['original-binding-base', 'approval-superseded', 'changes-requested', 'rework'] as const : [])] as const;
+    const [filed] = await Promise.all([
+      fx.submittedItem(n, headN, ['integration:recovery-fixture', 'e2e:fixture'], n, { id: `implementer-rec-${n}`, role: 'worker' }),
+      gitStdin(fx.checkout, ['update-ref', '--stdin'], variants.map((_, index) => `create refs/heads/graphyard/gy-${n + index + 1}-1 ${headN}\n`).join('')),
+    ]);
+    if (advanceBase) await approveOn(fx, filed.id);
+    let begin!: () => void, release!: () => void;
+    const began = new Promise<void>(resolve => { begin = resolve; });
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const measured = fx.fixtureReads({
+      record: async (w, event) => { if (event.kind === 'pushed') throw new Error('interrupted final record'); return fx.record(w, event); },
+      trial: async input => {
+        begin();
+        const trialStarted = Date.now();
+        const scratch = await temporaryDirectory('refused-recovery-trial');
+        const tree = join(scratch, 'tree');
+        await gitAsync(fx.checkout, 'worktree', 'add', '--detach', '-q', tree, input.mergeSha);
+        try {
+          const [tap, , result] = await Promise.all([
+            defaultChildRun('node', ['--test', '--test-reporter=tap', 'tests/app.test.ts', 'tests/recovery.test.ts'], { cwd: tree, env: isolatedTestEnvironment() }).then(String),
+            defaultChildRun('node', ['--check', 'src/app.ts'], { cwd: tree }),
+            readFile(join(tree, 'e2e/cases/fixture.json'), 'utf8').then(text =>
+              runCommandStep(JSON.parse(text).steps[0], { url: 'http://127.0.0.1:9', root: tree, env: { PATH: `${dirname(process.execPath)}:${process.env.PATH!}` }, secrets: {}, run: runProcess, artifacts: scratch, session: 'recovery' })),
+          ]);
+          assert.equal(result.record.outcome, 'pass', JSON.stringify(result));
+          const { executed, failed } = countProofCases(tap, 'integration:recovery-fixture');
+          assert.ok(executed > 0 && failed === 0);
+          await waiting;
+          return { build: 'pass', tests: { passed: 2, failed: [], files: 2 }, files: ['tests/app.test.ts', 'tests/recovery.test.ts'], durationMs: Date.now() - trialStarted, logTail: tap,
+            proofs: { 'integration:recovery-fixture': { executed, failed }, 'e2e:fixture': { executed: 1, failed: 0 } },
+            e2e: [{ proof: 'e2e:fixture', case: 'fixture', executed: 1, failed: 0 }] };
+        } finally { await gitAsync(fx.checkout, 'worktree', 'remove', '--force', tree); }
+      },
+    });
+    const running = mergeOne(measured.reads, await document(filed.id));
+    const stopped = assert.rejects(running, /interrupted final record/);
+    await began;
+    const original = await document(filed.id);
+    const originalBase = original.mergeLedger!.baseTip!;
+    const mergeSha = original.mergeLedger!.mergeSha!;
+    const stale = fx.fixtureReads();
+    await reconcileIntents(stale.reads, [original], snapshotLedger([original]));
+    assert.equal((await document(filed.id)).mergeLedger?.state, 'refused', 'old loop falsely refuses while the real trial runs');
+    release(); await stopped;
+    const refused = await document(filed.id);
+    assert.ok((await fx.firstParents()).includes(mergeSha), 'the actual push succeeded');
+    assert.equal(refused.mergeLedger?.state, 'refused');
+    const trialsBefore = (await store.pool.query("SELECT payload FROM events WHERE work_id=$1 AND kind='merge.trial' ORDER BY seq", [filed.id])).rows;
+    const evidenceBefore = refused.evidence;
+    const healthy = fx.fixtureReads();
+    let observedBase = refused.candidate!.baseSha;
+    if (advanceBase) {
+      // Minimal sanitized facts from the actual flight: only the observed base moves.
+      const later = await fx.commitOn('refs/heads/later-main', mergeSha, { 'src/later-main.ts': 'export const later = true;\n' }, 'unrelated later main');
+      assert.equal(await healthy.reads.push(later, mergeSha), 'pushed');
+      await healthy.reads.fetch();
+      healthy.pushes.length = 0;
+      const refreshed = await refreshOn(fx, filed.id);
+      observedBase = later;
+      assert.equal(refreshed.candidate!.baseSha, later);
+      assert.notEqual(refreshed.candidate!.baseSha, original.candidate!.baseSha);
+      assert.deepEqual(refreshed.observation!.reviews, original.observation!.reviews);
+      assert.deepEqual(refreshed.mergeLedger, refused.mergeLedger);
+      assert.deepEqual(refreshed.evidence, evidenceBefore);
     }
-    if (variant === 'review' || variant === 'superseded' || variant === 'rework') {
-      // Model changed review/candidate facts under the same locking and save path. An HTTP
-      // caller has no arbitrary state endpoint; this fixture only changes the rejection input.
-      await store.transaction(async (db, now) => {
-        const changed = (await lockedWork(db, [w.id])).find(entry => entry.id === w.id)!;
-        if (variant === 'superseded') changed.candidate = { ...changed.candidate!, sha: sha('superseded') };
-        else if (variant === 'rework') changed.reworkRequested = true;
-        else changed.observation = { ...changed.observation!, scopeFiles: undefined, landing: undefined, files: ['src/store/schema.ts'], reviews: [] };
-        engine.evaluate(changed, [changed], now);
-        await save(db, changed, admin.id, 'fixture.binding-changed', now);
-      });
-    }
-    for (const event of [{ kind: 'pushed', mergeSha: intended, pushedAt: iso(start) }, { kind: 'reconciled', mergeSha: intended, observedTip: mergeSha }] as const) {
-      const rejected = await request(token(coordinator), `work/${w.id}/merge-record`, event);
-      assert.equal(rejected.status, 409, `${variant}: ${JSON.stringify(rejected.body)}`);
-    }
-    const held = await document(w.id);
-    assert.notEqual(held.stage, 'done', variant);
-    assert.equal(held.delivery ?? null, null, variant);
-    assert.equal(held.mergeLedger?.state, 'refused', variant);
-    if (variant === 'policy') {
-      // Canonical restart: an actual route 409 for the on-main recovery must leave
-      // its original flight held while a second, eligible head still lands.
-      const nextNumber = n + 19, nextBranch = join(checkout, '.graphyard', 'worktrees', `GY-${nextNumber}-1`);
-      git(checkout, 'worktree', 'add', '-q', '-b', `graphyard/gy-${nextNumber}-1`, nextBranch, containing);
-      heads[nextNumber] = await commit(nextBranch, `src/after-recovery-${n}.ts`, 'export const next = true;\n', 'unrelated queued change');
-      const next = await submittedItem(nextNumber);
-      const eventsBefore = await ledgerKinds(w.id);
-      const healthy = fixtureReads(), cycleState = emptyDaemonState(config);
-      const effects = effectsFor({ work: async () => [await document(w.id), await document(next.id)], now: () => start, mergeWriter: healthy.reads });
-      const restarted = await runCycle(config, cycleState, effects, () => start);
-      assert.ok(restarted.actions.some(action => action.work === w.key && action.state === 'failed' && /remains held/.test(action.detail)));
-      assert.equal(inFlightKey(cycleState), next.key);
-      await mergeWriterIdle(cycleState);
-      await runCycle(config, cycleState, effects, () => start);
-      assert.equal((await document(next.id)).stage, 'done');
-      assert.equal(firstParents()[0], (await document(next.id)).delivery?.mergeSha);
-      // Restart again to show the held source cannot be retrialled against itself.
-      await runCycle(config, emptyDaemonState(config), effects, () => start);
-      assert.deepEqual([healthy.trials.length, healthy.pushes.length], [1, 1]);
-      assert.equal(healthy.trials[0]!.mergeSha, (await document(next.id)).delivery?.mergeSha);
-      assert.deepEqual(await ledgerKinds(w.id), eventsBefore);
-      const stillHeld = await document(w.id);
-      assert.deepEqual(stillHeld.mergeLedger, held.mergeLedger);
-      assert.deepEqual(stillHeld.evidence, held.evidence);
-      assert.equal(stillHeld.delivery ?? null, null);
-    }
+    const state = emptyDaemonState(config), now = () => start;
+    const effects = effectsFor({ work: async () => [await document(filed.id)], now, mergeWriter: healthy.reads });
+    await runCycle(config, state, effects, now);
+    const done = await document(filed.id);
+    assert.deepEqual([done.stage, done.delivery?.mergeSha, done.mergeLedger?.baseTip], ['done', mergeSha, originalBase]);
+    assert.equal(done.candidate!.baseSha, observedBase, 'recovery preserves the current observation binding');
+    assert.deepEqual(done.mergeLedger?.trial, refused.mergeLedger?.trial);
+    assert.deepEqual(done.evidence, evidenceBefore);
+    assert.deepEqual((await store.pool.query("SELECT payload FROM events WHERE work_id=$1 AND kind='merge.trial' ORDER BY seq", [filed.id])).rows, trialsBefore);
+    await runCycle(config, state, effects, now);
+    assert.equal((await ledgerKinds(filed.id)).filter(kind => kind === 'merge-writer.delivered').length, 1);
+    assert.deepEqual([healthy.trials.length, healthy.pushes.length, measured.pushes.length], [0, 0, 1]);
+    // The same real, measured flight supplies adversarial records; none may deliver a held
+    // commit just because it is on main. Every mutation still goes through the typed route.
+    const actualTrial = trialsBefore[0]!.payload;
+    // A real second-parent ancestor satisfies ordinary reconciliation, but cannot
+    // establish that a refused flight landed on main's first-parent chain.
+    const mainTip = await gitAsync(fx.checkout, 'rev-parse', 'refs/remotes/origin/main');
+    const tree = (await gitAsync(fx.checkout, 'merge-tree', '--write-tree', mainTip, sideSha)).split('\n')[0]!;
+    const containing = await gitAsync(fx.checkout, 'commit-tree', tree, '-p', mainTip, '-p', sideSha, '-m', 'include side parent');
+    assert.equal(await healthy.reads.push(containing, mainTip), 'pushed');
+    await healthy.reads.fetch();
+    const [holdsSide, isAncestor] = await Promise.all([
+      healthy.reads.holds(sideSha),
+      gitAsync(fx.checkout, 'merge-base', '--is-ancestor', sideSha, containing),
+    ]);
+    assert.equal(holdsSide, false);
+    assert.equal(isAncestor, '');
+    const nextNumber = n + 19;
+    const nextHead = await fx.commitOn(`refs/heads/graphyard/gy-${nextNumber}-1`, containing, { [`src/after-recovery-${n}.ts`]: 'export const next = true;\n' }, 'unrelated queued change');
+    const runOrdinary = async (ep: Awaited<ReturnType<typeof dbEndpoint>>) => {
+      const actor: Principal = { id: `implementer-side-${n}`, role: 'worker' };
+      let ordinary = await ep.engine.execute(admin, 'create', null, { type: 'chore', title: `Executor fixture ${sideNumber}-${randomUUID().slice(0, 8)}`, criteria: [{ id: 'AC-1', text: 'Behaves', proofs: ['unit:app-works', 'e2e:fixture'] }] }, randomUUID());
+      ordinary = await ep.engine.execute(admin, 'ready', ordinary.id, {}, randomUUID());
+      const pulled = await ep.engine.pullAssignment(actor, { work: ordinary.id }, randomUUID());
+      assert.equal(pulled.assigned?.id, ordinary.id, JSON.stringify(pulled.refused)); ordinary = pulled.assigned!;
+      await ep.engine.execute(actor, 'workspace', ordinary.id, { epoch: 1, host: 'test', path: `/tmp/exec-side-${n}`, branch: `graphyard/gy-${sideNumber}-1` }, randomUUID());
+      ordinary = await ep.engine.execute(actor, 'submit', ordinary.id, { epoch: 1, head: sideSha }, randomUUID());
+      const ordinaryRecord = (event: MergeRecordEvent) => ep.record({ ...ordinary, mergeAttempt: { id: randomUUID(), write: 0 } }, event);
+      await ordinaryRecord({ kind: 'intent', head: sideSha, baseTip: originalBase, mergeSha: sideSha, risk: 'normal', at: iso(start) });
+      await approveOn(ep, ordinary.id);
+      await ordinaryRecord({ kind: 'trial', head: sideSha, baseTip: originalBase, mergeSha: sideSha, outcome: 'verdict', build: 'pass', tests: { passed: 2, failed: [], files: 1 }, files: ['tests/app.test.ts'], proofs: { 'unit:app-works': { executed: 1, failed: 0 }, 'e2e:fixture': { executed: 1, failed: 0 } }, durationMs: 5, attempts: [] });
+      await ordinaryRecord({ kind: 'pushed', mergeSha: sideSha, pushedAt: iso(start) });
+      await ordinaryRecord({ kind: 'reconciled', mergeSha: sideSha, observedTip: containing });
+      assert.equal((await ep.document(ordinary.id)).stage, 'done');
+    };
+    let policyHeld: { w: Work; held: Work } | undefined;
+    let next!: Work;
+    const runVariant = async (ep: Awaited<ReturnType<typeof dbEndpoint>>, index: number, variant: (typeof variants)[number]) => {
+      // Independent items retain the measured head but reserve distinct workspaces.
+      const workspace = n + index + 1;
+      const actor: Principal = { id: `implementer-var-${n}-${workspace}`, role: 'worker' };
+      let w = await ep.engine.execute(admin, 'create', null, { type: 'chore', title: `Executor fixture ${n}-${randomUUID().slice(0, 8)}`, criteria: [{ id: 'AC-1', text: 'Behaves', proofs: ['integration:recovery-fixture', 'e2e:fixture'] }] }, randomUUID());
+      w = await ep.engine.execute(admin, 'ready', w.id, {}, randomUUID());
+      w = await ep.engine.execute(actor, 'claim', w.id, {}, randomUUID());
+      await ep.engine.execute(actor, 'workspace', w.id, { epoch: 1, host: 'test', path: `/tmp/exec-var-${n}-${workspace}`, branch: `graphyard/gy-${workspace}-1` }, randomUUID());
+      w = await ep.engine.execute(actor, 'submit', w.id, { epoch: 1, head: headN }, randomUUID());
+      if (advanceBase) await approveOn(ep, w);
+      const send = (event: MergeRecordEvent) => ep.record({ ...w, mergeAttempt: { id: randomUUID(), write: 0 } }, event);
+      const intended = variant === 'unheld' ? sha('unheld-recovery') : variant === 'second-parent' ? sideSha : mergeSha;
+      await send({ kind: 'intent', head: headN, baseTip: originalBase, mergeSha: intended, risk: 'normal', at: iso(start) });
+      await send({ kind: 'refused', head: headN, reason: unpushedIntentReason(intended, 'main'), cause: 'stale' });
+      if (variant === 'original-binding-base') {
+        const current = await ep.document(w.id);
+        await ep.engine.observe(w.id, current.revision, { ...current.observation!,
+          candidate: { ...current.candidate!, baseSha: originalBase } });
+      }
+      const trial = structuredClone(actualTrial);
+      if (variant === 'failed-build') trial.build = 'fail';
+      if (variant === 'failed-tests') trial.tests.failed = ['tests/unrelated.test.ts'];
+      if (variant === 'wrong-base') trial.baseTip = sha('wrong-base');
+      if (variant === 'wrong-merge') trial.mergeSha = sha('wrong-merge');
+      if (variant === 'missing-proof') delete trial.proofs['integration:recovery-fixture'];
+      if (variant === 'unheld' || variant === 'second-parent') trial.mergeSha = intended;
+      if (variant === 'wrong-head') {
+        trial.head = sha('wrong-head');
+        assert.equal((await ep.request(token(coordinator), `work/${w.id}/merge-record`, { kind: 'trial', ...trial })).status, 409);
+      } else await send({ kind: 'trial', ...trial });
+      if (variant === 'latest-failed') await send({ kind: 'trial', ...actualTrial, tests: { ...actualTrial.tests, failed: ['tests/unrelated.test.ts'] } });
+      if (variant === 'latest-timeout') {
+        // Use the production phase names, so a final no-verdict supersedes the older pass.
+        const durations = Object.fromEntries(trialPhases.map(phase => [phase, 0])) as TrialPhaseDurations;
+        await send({ kind: 'trial', head: headN, baseTip: originalBase, mergeSha, outcome: 'timeout', phase: 'tests', reason: 'timed out', durationMs: 0,
+          phases: durations, attempts: [{ outcome: 'timeout', phase: 'tests', reason: 'timed out', phases: durations }] });
+      }
+      if (variant === 'trial-refusal') await send({ kind: 'refused', head: headN, reason: 'trial failed: tests tests/recovery.test.ts', cause: 'trial-failed' });
+      if (variant === 'policy') {
+        const current = await ep.document(w.id);
+        await ep.engine.execute(admin, 'requirements', w.id, {
+          expectedPolicyRevision: current.policyRevision, reason: 'revised requirements', owner: current.owner,
+          criteria: current.criteria, dependencies: current.dependencies, exclusiveResources: current.exclusiveResources ?? [], producerProofs: current.producerProofs,
+        }, randomUUID());
+      }
+      if (advanceBase) await refreshOn(ep, w.id);
+      if (variant === 'approval-superseded' || variant === 'changes-requested') {
+        const current = await ep.document(w.id);
+        await ep.engine.observe(w.id, current.revision, { ...current.observation!, reviews: [
+          ...(variant === 'changes-requested' ? current.observation!.reviews : []),
+          { id: 102, reviewer: 'replacement-reviewer', sha: current.candidate!.sha,
+            state: variant === 'changes-requested' ? 'CHANGES_REQUESTED' : 'APPROVED', source: 'control-plane' },
+        ] });
+      }
+      if (variant === 'review' || variant === 'superseded' || variant === 'rework') {
+        // Model changed review/candidate facts under the same locking and save path. An HTTP
+        // caller has no arbitrary state endpoint; this fixture only changes the rejection input.
+        await ep.store.transaction(async (db, now) => {
+          const changed = (await lockedWork(db, [w.id])).find(entry => entry.id === w.id)!;
+          if (variant === 'superseded') changed.candidate = { ...changed.candidate!, sha: sha('superseded') };
+          else if (variant === 'rework') changed.reworkRequested = true;
+          else changed.observation = { ...changed.observation!, scopeFiles: undefined, landing: undefined, files: ['src/store/schema.ts'], reviews: [] };
+          ep.engine.evaluate(changed, [changed], now);
+          await save(db, changed, admin.id, 'fixture.binding-changed', now);
+        });
+      }
+      await Promise.all(([{ kind: 'pushed', mergeSha: intended, pushedAt: iso(start) }, { kind: 'reconciled', mergeSha: intended, observedTip: mergeSha }] as const).map(async event => {
+        const rejected = await ep.request(token(coordinator), `work/${w.id}/merge-record`, event);
+        assert.equal(rejected.status, 409, `${variant}: ${JSON.stringify(rejected.body)}`);
+      }));
+      const held = await ep.document(w.id);
+      assert.notEqual(held.stage, 'done', variant);
+      assert.equal(held.delivery ?? null, null, variant);
+      assert.equal(held.mergeLedger?.state, 'refused', variant);
+      if (variant === 'policy') policyHeld = { w, held };
+    };
+    const shards = [fx, ...(await extraShardsPromise)];
+    const policyIndex = variants.indexOf('policy');
+    const otherVariants = variants.map((variant, index) => [index, variant] as const).filter(([, variant]) => variant !== 'policy');
+    const buckets: (readonly [number, (typeof variants)[number]])[][] = shards.map(() => []);
+    buckets[0]!.push([policyIndex, 'policy']);
+    otherVariants.forEach((entry, i) => buckets[(i + 1) % shards.length]!.push(entry));
+    await Promise.all(shards.map(async (ep, shardIndex) => {
+      if (shardIndex === 0) next = await fx.submittedItem(nextNumber, nextHead, ['unit:app-works', 'e2e:fixture'], nextNumber, { id: `implementer-next-${n}`, role: 'worker' });
+      if (shardIndex === shards.length - 1) await runOrdinary(ep);
+      for (const [index, variant] of buckets[shardIndex]!) await runVariant(ep, index, variant);
+    }));
+    // Canonical restart: an actual route 409 for the on-main recovery must leave
+    // its original flight held while a second, eligible head still lands.
+    const { w, held } = policyHeld!;
+    const eventsBefore = await fx.ledgerKinds(w.id);
+    const restartHealthy = fx.fixtureReads(), cycleState = emptyDaemonState(config);
+    const restartEffects = effectsFor({ work: async () => [await fx.document(w.id), await fx.document(next.id)], now: () => start, mergeWriter: restartHealthy.reads });
+    const restarted = await runCycle(config, cycleState, restartEffects, () => start);
+    assert.ok(restarted.actions.some(action => action.work === w.key && action.state === 'failed' && /remains held/.test(action.detail)));
+    assert.equal(inFlightKey(cycleState), next.key);
+    await mergeWriterIdle(cycleState);
+    await runCycle(config, cycleState, restartEffects, () => start);
+    assert.equal((await fx.document(next.id)).stage, 'done');
+    assert.equal((await fx.firstParents())[0], (await fx.document(next.id)).delivery?.mergeSha);
+    // Restart again to show the held source cannot be retrialled against itself.
+    await runCycle(config, emptyDaemonState(config), restartEffects, () => start);
+    assert.deepEqual([restartHealthy.trials.length, restartHealthy.pushes.length], [1, 1]);
+    assert.equal(restartHealthy.trials[0]!.mergeSha, (await fx.document(next.id)).delivery?.mergeSha);
+    assert.deepEqual(await fx.ledgerKinds(w.id), eventsBefore);
+    const stillHeld = await fx.document(w.id);
+    assert.deepEqual(stillHeld.mergeLedger, held.mergeLedger);
+    assert.deepEqual(stillHeld.evidence, held.evidence);
+    assert.equal(stillHeld.delivery ?? null, null);
+  } finally {
+    await Promise.all([fx.close(), extraShardsPromise.then(list => Promise.all(list.map(ep => ep.close())), () => {})]);
   }
-
+});
 });
