@@ -721,7 +721,7 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
           const write = () => mergeGateRecord(file, latest => ({ ...current, ...diagnosticFields(latest, current) }));
           ended = new AbortController();
           gateRuns.set(cycle.state, ended);
-          const outcome = await runGate({ ...ports, checkpoint: write }, current).finally(() => ended.abort());
+          const outcome = await runGate({ ...ports, checkpoint: write, log: line => cycle.log(`[mainworks-master] ${line}`) }, current).finally(() => ended.abort());
           // The diagnostics' fields and filings are theirs: a gate's write keeps what they recorded meanwhile.
           await write();
           if (outcome.outcome === 'verified') {

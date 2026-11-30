@@ -297,6 +297,8 @@ export interface GatePorts {
    * loop restart adopts the batch as it stood, its finished steps with it.
    */
   checkpoint?(): Promise<void>;
+  /** GY-4337: logs one line for mid-gate decisions such as re-checking main's newest tip before bisecting. */
+  log?(line: string): void;
 }
 
 /** How many filing notes the record keeps. */
@@ -491,13 +493,14 @@ export function runGate(ports: GatePorts, record: GateRecord): Promise<GateOutco
     });
 }
 
-async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: () => void): Promise<GateOutcome> {
+async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: () => void, overrideTip?: string, visitedTips = new Set<string>()): Promise<GateOutcome> {
   const verified = record.verified;
   if (!verified) return { outcome: 'idle' };
   // An adopted batch keeps its candidate tip: the main tip is not fetched, so merges that landed
   // since the cut stay outside the batch and wait for the next one.
-  const adopted = record.inFlight && record.inFlight.tip !== verified ? record.inFlight : null;
-  const tip = adopted?.tip ?? (await ports.fetch()).toLowerCase();
+  const adopted = !overrideTip && record.inFlight && record.inFlight.tip !== verified ? record.inFlight : null;
+  const tip = overrideTip ?? adopted?.tip ?? (await ports.fetch()).toLowerCase();
+  visitedTips.add(tip);
   if (tip === verified) return { outcome: 'idle' };
   // GY-3383: a hold for a failing case waits for main to move. GY-3444: a timeout hold an older loop
   // wrote clears at once, and the gate runs on main's newest tip.
@@ -689,6 +692,28 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
     record.sweeps = [...(record.sweeps ?? []).filter(sweep => sweep.tip !== tip), { at: at(), tip, items: landings.flatMap(landing => landing.item ? [landing.item.key] : []),
       failed: confirmed.filter(check => check.startsWith('test:')).map(check => check.slice(5)) }].slice(-20);
     if (!confirmed.length) return verify();
+    // GY-4337: before bisecting and between bisect steps, run the failing checks once on main's
+    // newest tip; if they pass there, drop the bisect, revert nothing, and verify that tip instead.
+    const checkedNewest = new Set<string>();
+    const checkNewestTip = async (): Promise<string | null> => {
+      const latest = (await ports.fetch()).toLowerCase();
+      if (latest === tip || latest === verified || visitedTips.has(latest) || checkedNewest.has(latest)) return null;
+      checkedNewest.add(latest);
+      await step(`re-checking ${confirmed.join(', ')} on newest main ${latest.slice(0, 12)}`);
+      const stillFailing = await run(latest, confirmed, files);
+      if (!stillFailing.length) {
+        ports.log?.(`Batch gate on ${tip.slice(0, 12)}: ${confirmed.join(', ')} passed on newest main ${latest.slice(0, 12)}; stopping bisect to verify ${latest.slice(0, 12)}`);
+        return latest;
+      }
+      ports.log?.(`Batch gate on ${tip.slice(0, 12)}: ${stillFailing.join(', ')} still failed on newest main ${latest.slice(0, 12)}; continuing bisect`);
+      return null;
+    };
+    const switchToNewest = (latest: string): Promise<GateOutcome> => {
+      record.inFlight = null;
+      return gateFlight(ports, record, keepInFlight, latest, visitedTips);
+    };
+    const fixedBeforeBisect = await checkNewestTip();
+    if (fixedBeforeBisect) return switchToNewest(fixedBeforeBisect);
     // A recut that still fails asks the verified commit about every confirmed check at once.
     if (record.attempt.recuts >= 1) await probe(confirmed);
     const pending = [...confirmed];
@@ -718,8 +743,8 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
       if (id && !(await ports.catalog(verified)).includes(id))
         for (const landing of owned) if ((await ports.catalog(landing.sha)).includes(id)) { introduced = landing; break; }
       const searched = introduced ? owned.slice(owned.indexOf(introduced)) : owned;
-      const bisect = async (candidates: readonly (ServeLanding & { item: Work })[], priorReverts: readonly (ServeLanding & { item: Work })[], tipCommit: string, testLast: boolean) => {
-        if (!candidates.length) return null;
+      const bisect = async (candidates: readonly (ServeLanding & { item: Work })[], priorReverts: readonly (ServeLanding & { item: Work })[], tipCommit: string, testLast: boolean): Promise<{ culprit: (ServeLanding & { item: Work }) | null; fixedTip?: string }> => {
+        if (!candidates.length) return { culprit: null };
         await step(`bisecting ${check} over the batch's prefixes`);
         // GY-3667: the prefixes are halved, so the smallest failing one is found in at most ceil(log2 N)+1
         // runs. `hi` is the smallest prefix known to fail: the whole batch, unless `testLast` asks to run it too.
@@ -730,12 +755,16 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
             : priorReverts.length && ports.without ? (await ports.without(landing.sha, priorReverts)) ?? landing.sha
             : landing.sha;
           if ((await run(commit, [check], files)).includes(check)) hi = middle; else lo = middle + 1;
+          const fixedTip = await checkNewestTip();
+          if (fixedTip) return { culprit: null, fixedTip };
         }
-        return candidates[lo] ?? null;
+        return { culprit: candidates[lo] ?? null };
       };
       const pendingReverts: (ServeLanding & { item: Work })[] = [];
       let remaining = searched;
-      let culprit = await bisect(remaining, alreadyReverted, tip, false);
+      const found = await bisect(remaining, alreadyReverted, tip, false);
+      if (found.fixedTip) return switchToNewest(found.fixedTip);
+      let culprit = found.culprit;
       let settledFlaky = false;
       while (culprit) {
         await step(`reverting ${culprit.item.key} for ${check}`);
@@ -753,10 +782,14 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
           // GY-3629: the tip without this culprit still fails; if the check passes on the verified
           // commit, bisect the reverted tip again for the next culprit, and file flaky only if no
           // prefix of the reverted tip fails. Never end this run with outcome retry.
+          const fixedBeforeRebisect = await checkNewestTip();
+          if (fixedBeforeRebisect) return switchToNewest(fixedBeforeRebisect);
           if (!(await verifiedPasses(check))) return hold(`${tip.slice(0, 12)} fails ${check} on the verified commit too and its revert proved nothing`);
           pendingReverts.push(culprit);
           remaining = remaining.filter(landing => landing.sha !== culprit!.sha);
-          culprit = await bisect(remaining, [...alreadyReverted, ...pendingReverts], reverted.revertSha ?? tip, true);
+          const next = await bisect(remaining, [...alreadyReverted, ...pendingReverts], reverted.revertSha ?? tip, true);
+          if (next.fixedTip) return switchToNewest(next.fixedTip);
+          culprit = next.culprit;
           if (!culprit) {
             await exemptFlaky(check, `The batch gate's check ${check} failed on ${tip.slice(0, 12)} and still failed with its culprit reverted, while no prefix of the reverted tip failed. The batch gate exempts it; make it deterministic.`);
             settledFlaky = true;
