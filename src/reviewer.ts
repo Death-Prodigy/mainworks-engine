@@ -2,10 +2,8 @@ import { loopStateClient, migrateLoopFile, ledgerSnapshot, reapplyChanges, saveL
 import { Refusal } from './model/refusal.js';
 import { atomicPrivateWrite, readCredentialFile } from './private-file.js';
 import { writeFailure } from './disk-space.js';
-import type { ReviewCriterion } from './review-prompt.js';
-export type { ReviewCriterion } from './review-prompt.js';
-import { reviewStandard, reviewStandards } from './review-prompt.js';
-import { postDeployReviewSection, singleCaseReviewSection, criteriaVerdictRule } from './review-prompt.js';
+import { postDeployReviewSection, singleCaseReviewSection, criteriaVerdictRule, reviewStandard, reviewStandards, type ReviewCriterion } from './review-prompt.js';
+export type { ReviewCriterion };
 import { extractChangedAssertions, type ChangedAssertion } from './model/changed-assertions.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -15,22 +13,18 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { consentAnswerSchema } from './consent-prompt.js';
 import { defaultChildRun, type ChildRun } from './child-runner.js';
-import { acknowledgeLaunch, acknowledgementMs, deliverPrompt, markReprompted, readSessionScreen, screenDigest, sessionWords, settlementDue, settlementReason, type PromptDelivery, type StartBounds, type RequestDelivery } from './master/launch.js';
-import { accountLaunch, profileAccount, recordObservedExhaustion, agentLaunchPlan, onSelectedSession, registrySessionOf, selectAccount, sharedGitDirectory } from './master/environments.js';
+import { acknowledgeLaunch, acknowledgementMs, deliverPrompt, launcherCoordinatorRoot, markReprompted, readSessionScreen, screenDigest, sessionConfinement, sessionWords, settlementDue, settlementReason, type PromptDelivery, type StartBounds, type RequestDelivery } from './master/launch.js';
+import { accountLaunch, NoHealthyAccountError, profileAccount, recordObservedExhaustion, agentLaunchPlan, onSelectedSession, registrySessionOf, selectAccount, sharedGitDirectory } from './master/environments.js';
 import { allocateManagedCheckout, lockfiles, settleCheckout, shareDependencies } from './master/worktrees.js';
 import { containedInstall, npmCiEnvironment } from './cli/test-isolation.js';
 import { buildArgv, declaredBuildArgv, installArgv, packageManager } from './package-manager.js';
-import { loadMasterConfig, loadStoredMasterConfig, } from './master/config.js';
+import { LauncherUnavailableError, loadMasterConfig, loadStoredMasterConfig } from './master/config.js';
 import { closeHerdrPane, type HerdrAgent } from './master/herdr.js';
 import { holdRepeatedLimitAccount } from './master/launch-account.js';
-import { prepareSessionHarness } from './master/harness.js';
-import { defaultReviewerProfile, profileConcurrency, reviewerProfileSchema, selectReviewerProfile, sessionAgentName, type MasterConfig, type ReviewerProfile } from './master/profiles.js';
-import { sessionSlotsGrant } from './master/harness.js';
-import { launcherCoordinatorRoot, sessionConfinement } from './master/launch.js';
+import { prepareSessionHarness, sessionSlotsGrant } from './master/harness.js';
+import { defaultReviewerProfile, profileConcurrency, reviewerProfileSchema, runtimeLoginHomes, selectReviewerProfile, sessionAgentName, type MasterConfig, type ReviewerProfile } from './master/profiles.js';
 import { credentialMaskFor, insideMasterConfinement, reviewerCredentialDirectory, type CredentialMask } from './master/confinement.js';
-import { runtimeLoginHomes } from './master/profiles.js';
 import { moveOffLoggedOutAccount } from './master/logged-out.js';
-import { NoHealthyAccountError } from './master/environments.js';
 import { underTestRunner } from './runtime-environment.js';
 import { runtimeSandboxes, sessionWritablePaths, verifyWorkerSandbox, type SandboxExec } from './worker-sandbox.js';
 import { withVerificationPath } from './master/verification-slots.js';
@@ -51,7 +45,6 @@ import { namedPaths } from './model/documentation-glob.js';
 import { readProjectMemory } from './project-memory.js';
 import { conflictingVerdictStates } from './model/review-conflict.js';
 import { reviewLaunchKind, reviewLaunchesOf, type ControlPlaneReviewLaunch } from './model/post-merge-review.js';
-import { LauncherUnavailableError } from './master/config.js';
 import { resolveRepositoryPolicy } from './model-boundary/repository-policy.js';
 import { type E2eServe, policySections } from './model/repository-policy.js';
 import { servingReport } from './deploy-watch.js';
@@ -484,10 +477,14 @@ export function productLaunchRefusal(config: Pick<MasterConfig, 'url' | 'cliPath
   if (!tool) return `no browser tool on the session's PATH (agent-browser): a product review walks the app with it, so this launch starts no reviewer; install ${browserToolName} with: ${browserInstallCommand()}`;
   return null;
 }
+async function postWorkRoute(config: Pick<MasterConfig, 'url' | 'credentialFile'>, work: Work, route: string, idempotencyKey: string, body: unknown) {
+  const token = await readCredentialFile(config.credentialFile);
+  return fetch(`${config.url}/api/work/${encodeURIComponent(work.id)}/${route}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
+}
 /** GY-3331: how the launcher records a could-not-run product review on the item, with the loop's own coordinator credential. */
 export async function recordCouldNotRunReview(config: Pick<MasterConfig, 'url' | 'credentialFile'>, work: Work, review: { reviewer: string; sha: string; baseSha: string; reason: string; containedStep?: ContainedStepInput }) {
-  const token = await readCredentialFile(config.credentialFile);
-  const response = await fetch(`${config.url}/api/work/${encodeURIComponent(work.id)}/product-review`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': `product-could-not-run:${review.sha}:${createHash('sha256').update(review.reason).digest('hex').slice(0, 16)}` }, body: JSON.stringify({ reviewer: review.reviewer, sha: review.sha, baseSha: review.baseSha, verdict: 'could-not-run', findings: review.reason.slice(0, 65_536), screenshots: [], ...(review.containedStep ? { containedStep: preparedContainedStepPayload(review.containedStep) } : {}) }), signal: AbortSignal.timeout(30_000) });
+  const key = `product-could-not-run:${review.sha}:${createHash('sha256').update(review.reason).digest('hex').slice(0, 16)}`;
+  const response = await postWorkRoute(config, work, 'product-review', key, { reviewer: review.reviewer, sha: review.sha, baseSha: review.baseSha, verdict: 'could-not-run', findings: review.reason.slice(0, 65_536), screenshots: [], ...(review.containedStep ? { containedStep: preparedContainedStepPayload(review.containedStep) } : {}) });
   if (!response.ok) throw new Error(`The control plane refused the could-not-run record for ${work.key} (${response.status})`);
 }
 /**
@@ -524,61 +521,78 @@ export async function headServeDeclaration(root: string, sha: string, run: Child
   try { return resolveRepositoryPolicy(policySections(JSON.parse(text))).e2e.serve; } catch { return null; }
 }
 
-/**
- * Control-plane mode (GY-1525): the prompt names the head and base SHAs and reads them from the
- * shared object store the session's checkout is anchored to; nothing names a pull request, and the
- * `review post` command needs none. A post-merge review judges the delivered merge commit against
- * its first parent, and says what becomes of its findings.
- */
-export interface ControlPlanePrompt { head: string; baseTip: string; postMerge?: { mergeSha: string }; product?: boolean; previewUrl?: string;
-  /** GY-3331: the head itself, served for this review by the install's own e2e.serve command, on an install that serves nothing else. */
-  servedUrl?: string;
-  /** Current-head trial results and screenshot routes from the launch snapshot. */
-  trialEvidence?: string;
-  /** GY-3331: this install serves no app and declares no serve command, so no walkthrough is required or owed. */
-  noApp?: boolean;
-  /** A headless session's answer (headlessReviewAnswer), in place of the `review post` instructions: the launcher posts it. */
-  answer?: string;
-  /** GY-3635: removed or modified assertion lines in existing tests/cases for the reviewer to rule on. */
-  changedAssertions?: readonly ChangedAssertion[] }
-function reviewReadSection(cliPath: string, head: string) {
-  return `Read snapshot paths: git show ${head}:PATH; surrounding code: rg, cat. node ${cliPath} --help lists commands; node ${cliPath} guide review is supported and needs no worker or coordinator credential. No mainworks show command. `;
-}
-/** Recover exploratory mistakes without relaxing the read-only role or hiding real blockers. */
-function reviewRecoverySection() {
-  return `A mistyped or nonexistent exploratory path or guessed command is not itself an operational blocker. Discover the correct path with rg --files or command with CLI --help, then retry the authorized read. Post a blocker only when a necessary input remains unavailable through authorized equivalent reads, or a genuine permission, identity, binding or runtime failure prevents judging it; name the necessary command and its error, then stop. Do not blanket-ignore errors, run builds/tests/servers, edit code, expand credentials, guess evidence or weaken a criterion. `;
-}
-function reviewAutonomySection() {
-  return `Decide and act on your own: finish judging the diff and post exactly one verdict, APPROVE or REQUEST_CHANGES. Never ask a human for confirmation or end waiting on input. `
-    + reviewRecoverySection()
-    + `Record a genuine blocker as one review posted with --event COMMENT (or, when posting is itself refused, as a final line starting BLOCKED:). After posting, stop; Mainworks closes the session.`;
-}
+/** Control-plane review prompt inputs: head/base SHAs, optional post-merge or product walkthrough context, and headless answer format. */
+export interface ControlPlanePrompt { head: string; baseTip: string; postMerge?: { mergeSha: string }; product?: boolean; previewUrl?: string; servedUrl?: string; trialEvidence?: string; noApp?: boolean; answer?: string; changedAssertions?: readonly ChangedAssertion[] }
+
+const reviewReadSection = (cliPath: string, head: string) =>
+  `Read snapshot paths: git show ${head}:PATH; surrounding code: rg, cat. node ${cliPath} --help lists commands; node ${cliPath} guide review is supported and needs no worker or coordinator credential. No mainworks show command. `;
+const reviewRecoverySection = `A mistyped or nonexistent exploratory path or guessed command is not itself an operational blocker. Discover the correct path with rg --files or command with CLI --help, then retry the authorized read. Post a blocker only when a necessary input remains unavailable through authorized equivalent reads, or a genuine permission, identity, binding or runtime failure prevents judging it; name the necessary command and its error, then stop. Do not blanket-ignore errors, run builds/tests/servers, edit code, expand credentials, guess evidence or weaken a criterion. `;
+const reviewAutonomySection = `Decide and act on your own: finish judging the diff and post exactly one verdict, APPROVE or REQUEST_CHANGES. Never ask a human for confirmation or end waiting on input. ${reviewRecoverySection}Record a genuine blocker as one review posted with --event COMMENT (or, when posting is itself refused, as a final line starting BLOCKED:). After posting, stop; Mainworks closes the session.`;
+const readOnlySession = 'This session is read-only: do not edit, stage, commit, push, rebase, or merge anything, do not run the project\'s build, tests, or servers, do not claim Mainworks work, and do not submit evidence. ';
+const verdictGuardRule = 'Never weaken a requirement to let it pass, and never hold a change that meets its criteria over a FOLLOW-UP. ';
 const codeVerdictChoices = 'Verdict choices: APPROVE (no BLOCKING finding stands) or REQUEST_CHANGES (each as BLOCKING: PATH:LINE - FINDING). ';
 const productVerdictChoices = 'Verdict choices: APPROVE (ship as is), REQUEST_CHANGES (each as BLOCKING: SCREEN OR FLOW - FINDING), REJECT (should not ship), COULD_NOT_RUN (you could not open the app: GRAPHYARD_URL unset, no browser, unreachable; no worker can fix that, so it is never a change request). ';
+const checkoutSection = (checkout: SessionCheckout | undefined, head: string, fetch: boolean) =>
+  checkout ? `When judging the diff needs the surrounding code, read it from a detached checkout of the exact head, created only at the path Mainworks allocated for this session under its managed worktree root and never under a temporary directory: ${fetch ? `git fetch --no-write-fetch-head origin ${head} && ` : ''}git worktree add --detach ${checkout.worktree} ${head}. Read there and change nothing; Mainworks removes ${checkout.directory} when this session ends. ` : '';
+const screenshotRule = (lead: string, label: string, tail: string) =>
+  `${lead} (at most 5, .png or .jpg, each under 2 MiB) on its own "Screenshot: ${label}" line${tail}`;
+const controlPlanePostNote = (subject: string, tail: string) =>
+  `review post sends ${subject} to the Mainworks control plane at GRAPHYARD_URL with this launch's one-time token from GH_CONFIG_DIR${tail}`;
+
+function productWalkSection(plane: ControlPlanePrompt) {
+  const unreachable = `If your own environment fails — GRAPHYARD_URL unset, no Mainworks CLI, no browser tool, or an app you cannot reach — report that as COULD_NOT_RUN with the reason, never as a change request: no worker can fix it. `;
+  if (plane.previewUrl) return `Walk it with agent-browser: open the head's built preview at ${plane.previewUrl} and use the feature and the flows around it; also open the app as currently served (its address is the serving.serve.url field of GET $GRAPHYARD_URL/api/status, when one is served) and compare what a user sees there today. ${unreachable}`;
+  if (plane.servedUrl) return `Walk it with agent-browser: this install serves no app of its own, so the head itself is served for this review at ${plane.servedUrl} — its own e2e.serve command running this exact head. Open it, use the feature and the flows around it, and read the head's diff (git diff ${plane.baseTip} ${plane.head}) beside what you see. ${unreachable}`;
+  if (plane.noApp) return `This install serves no app and declares no serve command, so no walkthrough is required and none is owed: judge the change from the head's diff (git diff ${plane.baseTip} ${plane.head}), the criteria and the trial evidence, and say in your findings that no app was there to walk — the absence of an app is never a reason to request changes. `;
+  return `The head itself is not separately previewed, so walk the app as currently served with agent-browser (its address is the serving.serve.url field of GET $GRAPHYARD_URL/api/status, when one is served), use the flows the feature belongs to, and read the head's diff (git diff ${plane.baseTip} ${plane.head}) beside what you see. ${unreachable}`;
+}
+
 export function reviewPrompt(config: Pick<MasterConfig, 'repository'> & Partial<Pick<MasterConfig, 'cliPath'>>, binding: Pick<ReviewBinding, 'key' | 'pr' | 'sha' | 'baseSha' | 'policyRevision'>, checkout?: SessionCheckout, _legacy?: unknown, criteria?: ReviewCriterion[], history?: ReviewHistory, files?: readonly string[] | null, projectMemory?: ProjectMemory | null, memory?: ProjectMemory | null, verification?: { maps: readonly VerificationMap[]; paths: readonly string[] } | null, plane?: ControlPlanePrompt | null, scenarioRequirements: Work['scenarioRequirements'] = []) {
   memory ??= projectMemory;
-  if (plane) return controlPlaneReviewPrompt(config, binding, plane, checkout, criteria, history, files, memory, verification, scenarioRequirements);
-  const memorySection = projectMemoryDigest(memory, 'reviewer', { baseSha: binding.baseSha });
-  const standards = reviewStandards({ key: binding.key, criteria, scenarioRequirements }, binding.sha, files);
-  return `You are the independent Mainworks reviewer for ${config.repository}. Review pull request #${binding.pr} at head ${binding.sha} against base ${binding.baseSha} under policy revision ${binding.policyRevision}, for work item ${binding.key}. `
+  const cli = config.cliPath ?? launcherPath, head = plane?.head ?? binding.sha, read = reviewReadSection(cli, head);
+  if (plane?.product) {
+    const standards = reviewStandards({ ...binding, criteria, scenarioRequirements }, head);
+    return `You are the independent Mainworks product reviewer for ${config.repository}. ${productVerdictChoices}Work item ${binding.key} is a user-facing feature: its head ${head} (judged against base ${plane.baseTip}, policy revision ${binding.policyRevision}) was observed by the control plane. `
+      + `Judge the feature as a product, in the whole app's context — not only whether the diff is correct. `
+      + standards.criteria + criteriaVerdictRule
+      + (plane.trialEvidence ?? `No trial evidence recorded for head ${head}. `)
+      + read + productWalkSection(plane)
+      + `Then judge: ${standards.product}${standards.ux}Request changes on any violation of this UX standard, with a screenshot of it. `
+      + (plane.answer ? readOnlySession + plane.answer
+        : `Post exactly one verdict, only through Mainworks, with the body on standard input: node ${cli} review post --event EVENT <<'EOF' … EOF (--event APPROVE, --event REQUEST_CHANGES, --event REJECT, or --event COULD_NOT_RUN). `
+          + screenshotRule('Open the body by naming the head you judged, and name each screenshot you captured', 'PATH', ': review post uploads each with your verdict. ')
+          + readOnlySession + controlPlanePostNote('it', '. ')
+          + `Decide and act on your own: post your verdict without asking a human or waiting on input (record a blocker as a final line starting BLOCKED:). After posting, stop; Mainworks closes this session.`);
+  }
+  const memorySection = projectMemoryDigest(memory, 'reviewer', { baseSha: plane?.baseTip ?? binding.baseSha });
+  if (plane) {
+    const subject = plane.postMerge
+      ? `Review the delivered merge commit ${head} of work item ${binding.key} against its first parent ${plane.baseTip} under policy revision ${binding.policyRevision}, after its merge: the control plane merged it as a normal-risk delta and owes it this one post-merge review. `
+      : `Review head ${head} against base ${plane.baseTip} — the head's merge base with the base branch — under policy revision ${binding.policyRevision}, for work item ${binding.key}: the control plane observed it from the shared object store, and there is no pull request. The delta to judge is head versus that base: a file the base branch gained after ${plane.baseTip} is not part of this delta, so its absence from the head is not a removal. `;
+    const outcome = plane.postMerge
+      ? 'Name each finding that meets the blocking standard on its own line starting BLOCKING: as PATH:LINE — FINDING; Mainworks files one follow-up item per BLOCKING line, planned on that file, keeps every other finding in project memory, and never reopens the delivered item. Post REQUEST_CHANGES when any BLOCKING line stands and APPROVE otherwise. '
+      : '';
+    return `You are the independent Mainworks reviewer for ${config.repository}. ${codeVerdictChoices}${subject}`
+      + `Open the review body by naming the head and the base you judged against, so the verdict itself records which commits were in scope. `
+      + reviewStandard({ key: binding.key, head, base: plane.baseTip }, criteria, files, verification, { memory: memorySection || '', round: reviewRoundSection(head, history), scenarioRequirements, changedAssertions: plane.changedAssertions })
+      + read + `Classify findings by node ${cli} guide review. ` + outcome
+      + checkoutSection(checkout, head, false) + readOnlySession
+      + (plane.answer ? reviewRecoverySection + plane.answer
+        : reviewPostSection(cli, 'only when a BLOCKING finding stands') + verdictGuardRule + controlPlanePostNote('the verdict', '; it names no pull request and runs no gh. ') + reviewAutonomySection);
+  }
+  const standards = reviewStandards({ key: binding.key, criteria, scenarioRequirements }, head, files);
+  return `You are the independent Mainworks reviewer for ${config.repository}. Review pull request #${binding.pr} at head ${head} against base ${binding.baseSha} under policy revision ${binding.policyRevision}, for work item ${binding.key}. `
     + `Read the change with: gh pr diff ${binding.pr} --repo ${config.repository}. `
-    + (memorySection || '')
-    + verificationMapDigest(verification?.maps, verification?.paths, 'reviewer')
-    + reviewRoundSection(binding.sha, history)
-    + standards.criteria + criteriaVerdictRule
-    + postDeployReviewSection(criteria)
-    + singleCaseReviewSection(criteria)
-    + reviewReadSection(config.cliPath ?? launcherPath, binding.sha)
-    + `Classify findings and post by node ${config.cliPath ?? launcherPath} guide review. `
-    + standards.simplicity
-    + standards.repetition
-    + (files?.some(file => file.startsWith('web/')) ? standards.ux : '')
-    + (checkout ? `When judging the diff needs the surrounding code, read it from a detached checkout of the exact head, created only at the path Mainworks allocated for this session under its managed worktree root and never under a temporary directory: git fetch --no-write-fetch-head origin ${binding.sha} && git worktree add --detach ${checkout.worktree} ${binding.sha}. Read there and change nothing; Mainworks removes ${checkout.directory} when this session ends. ` : '')
+    + (memorySection || '') + verificationMapDigest(verification?.maps, verification?.paths, 'reviewer') + reviewRoundSection(head, history)
+    + standards.criteria + criteriaVerdictRule + postDeployReviewSection(criteria) + singleCaseReviewSection(criteria)
+    + read + `Classify findings and post by node ${cli} guide review. `
+    + standards.simplicity + standards.repetition + (files?.some(file => file.startsWith('web/')) ? standards.ux : '')
+    + checkoutSection(checkout, head, true)
     + 'Read-only: no edits, Git mutations, work claims or evidence submissions; do not run the project\'s build, tests, or servers. '
-    + reviewPostSection(config.cliPath ?? launcherPath, 'only when a BLOCKING finding stands')
+    + reviewPostSection(cli, 'only when a BLOCKING finding stands')
     + `Posting that review is granted to this session's role, not a permission to request: post without asking for confirmation. `
     + `GH_CONFIG_DIR holds this launch's review binding and one-time verdict token. `
-    + reviewAutonomySection();
+    + reviewAutonomySection;
 }
 /** Only evidence belonging to the reviewed head is presented as its trial. */
 export function productTrialEvidence(work: Work, head: string): string {
@@ -595,54 +609,14 @@ export function productTrialEvidence(work: Work, head: string): string {
     screenshots,
   })}. `;
 }
-/**
- * The product review's request (GY-2989): the whole app in context, walked, not the diff. The
- * session uses agent-browser on the head's preview (the loop serves the built head there while the
- * item's preview runs) and on the app as currently served, uses the feature and the flows around
- * it, and judges whether it is a good idea and improves the experience. The verdict names its
- * screenshots, which the item shows beside it. GY-3331: an install that serves nothing hands the
- * reviewer the head itself, served by the install's own e2e.serve command; one that can serve
- * nothing at all owes no walkthrough — the reviewer judges the diff, the criteria and the trial
- * evidence and says so. A session whose own environment failed (no URL, no CLI, no browser, an
- * app it cannot reach) reports COULD_NOT_RUN, never a change request.
- */
-function productReviewPrompt(config: Pick<MasterConfig, 'repository'> & Partial<Pick<MasterConfig, 'cliPath'>>, binding: Pick<ReviewBinding, 'key' | 'policyRevision'>, plane: ControlPlanePrompt, _checkout?: SessionCheckout, criteria?: ReviewCriterion[], scenarioRequirements: Work['scenarioRequirements'] = []) {
-  const unreachable = `If your own environment fails — GRAPHYARD_URL unset, no Mainworks CLI, no browser tool, or an app you cannot reach — report that as COULD_NOT_RUN with the reason, never as a change request: no worker can fix it. `;
-  const walk = plane.previewUrl
-    ? `Walk it with agent-browser: open the head's built preview at ${plane.previewUrl} and use the feature and the flows around it; also open the app as currently served (its address is the serving.serve.url field of GET $GRAPHYARD_URL/api/status, when one is served) and compare what a user sees there today. ${unreachable}`
-    : plane.servedUrl
-      ? `Walk it with agent-browser: this install serves no app of its own, so the head itself is served for this review at ${plane.servedUrl} — its own e2e.serve command running this exact head. Open it, use the feature and the flows around it, and read the head's diff (git diff ${plane.baseTip} ${plane.head}) beside what you see. ${unreachable}`
-      : plane.noApp
-        ? `This install serves no app and declares no serve command, so no walkthrough is required and none is owed: judge the change from the head's diff (git diff ${plane.baseTip} ${plane.head}), the criteria and the trial evidence, and say in your findings that no app was there to walk — the absence of an app is never a reason to request changes. `
-        : `The head itself is not separately previewed, so walk the app as currently served with agent-browser (its address is the serving.serve.url field of GET $GRAPHYARD_URL/api/status, when one is served), use the flows the feature belongs to, and read the head's diff (git diff ${plane.baseTip} ${plane.head}) beside what you see. ${unreachable}`;
-  return `You are the independent Mainworks product reviewer for ${config.repository}. ${productVerdictChoices}Work item ${binding.key} is a user-facing feature: its head ${plane.head} (judged against base ${plane.baseTip}, policy revision ${binding.policyRevision}) was observed by the control plane. `
-    + `Judge the feature as a product, in the whole app's context — not only whether the diff is correct. `
-    + reviewStandards({ ...binding, criteria, scenarioRequirements }, plane.head).criteria + criteriaVerdictRule
-    + (plane.trialEvidence ?? `No trial evidence recorded for head ${plane.head}. `)
-    + reviewReadSection(config.cliPath ?? launcherPath, plane.head)
-    + walk
-    + `Then judge: ${reviewStandards(binding).product}`
-    + `${reviewStandards(binding).ux}Request changes on any violation of this UX standard, with a screenshot of it. `
-    + (plane.answer ? readOnlySession + plane.answer : productPostSection(config.cliPath ?? launcherPath) + readOnlySession
-    + `review post sends it to the Mainworks control plane at GRAPHYARD_URL with this launch's one-time token from GH_CONFIG_DIR. `
-    + `Decide and act on your own: post your verdict without asking a human or waiting on input (record a blocker as a final line starting BLOCKED:). After posting, stop; Mainworks closes this session.`);
-}
-const readOnlySession = 'This session is read-only: do not edit, stage, commit, push, rebase, or merge anything, do not run the project\'s build, tests, or servers, do not claim Mainworks work, and do not submit evidence. ';
-function productPostSection(cliPath: string) {
-  return `Post exactly one verdict, only through Mainworks, with the body on standard input: node ${cliPath} review post --event EVENT <<'EOF' … EOF (--event APPROVE, --event REQUEST_CHANGES, --event REJECT, or --event COULD_NOT_RUN). `
-    + `Open the body by naming the head you judged, and name each screenshot you captured (at most 5, .png or .jpg, each under 2 MiB) on its own "Screenshot: PATH" line: review post uploads each with your verdict. `;
-}
-/**
- * A headless session's answer (in place of `review post`): one JSON object the launcher posts as
- * this launch's verdict through the same route and token, each finding as a BLOCKING: line.
- */
+/** A headless session's answer (in place of `review post`): one JSON object the launcher posts as this launch's verdict. */
 export function headlessReviewAnswer(_key: string, product = false, screenshots?: string) {
   return `Answer in one JSON object, the last thing you print: {"verdict": "APPROVE" or "BLOCKING"${product ? ' or "REJECT" or "COULD_NOT_RUN"' : ''}, "body": "THE REVIEW BODY", "findings": ["${product ? 'SCREEN OR FLOW' : 'PATH:LINE'} — FINDING", …]}. `
     + `Use findings only with BLOCKING (leave findings empty for APPROVE${product ? ', REJECT or COULD_NOT_RUN' : ''}). `
-    + (product ? (screenshots ? `Save each screenshot in ${screenshots} — open the body by naming the head you judged, then name each screenshot (at most 5, .png or .jpg, each under 2 MiB) on its own "Screenshot: NAME" line. `
-      : 'Open the body by naming the head you judged, and name each screenshot (at most 5, .png or .jpg, each under 2 MiB) on its own "Screenshot: PATH" line. ') : '')
-    + 'Mainworks posts that answer as your verdict, each finding on a BLOCKING: line, so run no review post. '
-    + `Never weaken a requirement to let it pass, and never hold a change that meets its criteria over a FOLLOW-UP. Decide and act on your own: never ask a human or wait on input.`;
+    + (product ? (screenshots
+      ? screenshotRule(`Save each screenshot in ${screenshots} — open the body by naming the head you judged, then name each screenshot`, 'NAME', '. ')
+      : screenshotRule('Open the body by naming the head you judged, and name each screenshot', 'PATH', '. ')) : '')
+    + `Mainworks posts that answer as your verdict, each finding on a BLOCKING: line, so run no review post. ${verdictGuardRule}Decide and act on your own: never ask a human or wait on input.`;
 }
 /** The headless answer, checked before it is posted: a BLOCKING verdict names its findings, an approval none. */
 export const headlessVerdictSchema = z.object({ verdict: z.enum(['APPROVE', 'BLOCKING', 'REJECT', 'COULD_NOT_RUN']), body: z.string().trim().min(1).max(60_000), findings: z.array(z.string().trim().min(1).max(2_000)).max(100).default([]) })
@@ -700,46 +674,16 @@ export async function reviewDiff(root: string, base: string, head: string, run: 
   const shown = bytes.length > reviewDiffBytes ? `${bytes.subarray(0, reviewDiffBytes).toString('utf8')}\n… truncated: read the rest with git diff ${base} ${head}` : diff;
   return ` The change, git diff ${base} ${head}:\n${shown}`;
 }
-/** The control-plane form of the request (GY-1525 AC-5): head and base named, read from the shared object store, `review post` without a pull-request number. `plane.baseTip` is the diff base the session judges — for a candidate review the head's merge base with the base branch (GY-2948), for a post-merge review the merge commit's first parent — and anchors the memory digest too: the digest's "changes since" window reaches past that base to the tip, so it names items merged between the two, which a reviewer judging against the merge base still wants in mind. */
-function controlPlaneReviewPrompt(config: Pick<MasterConfig, 'repository'> & Partial<Pick<MasterConfig, 'cliPath'>>, binding: Pick<ReviewBinding, 'key' | 'policyRevision'>, plane: ControlPlanePrompt, checkout?: SessionCheckout, criteria?: ReviewCriterion[], history?: ReviewHistory, files?: readonly string[] | null, memory?: ProjectMemory | null, verification?: { maps: readonly VerificationMap[]; paths: readonly string[] } | null, scenarioRequirements: Work['scenarioRequirements'] = []) {
-  if (plane.product) return productReviewPrompt(config, binding, plane, checkout, criteria, scenarioRequirements);
-  const memorySection = projectMemoryDigest(memory, 'reviewer', { baseSha: plane.baseTip });
-  const subject = plane.postMerge
-    ? `Review the delivered merge commit ${plane.head} of work item ${binding.key} against its first parent ${plane.baseTip} under policy revision ${binding.policyRevision}, after its merge: the control plane merged it as a normal-risk delta and owes it this one post-merge review. `
-    : `Review head ${plane.head} against base ${plane.baseTip} — the head's merge base with the base branch — under policy revision ${binding.policyRevision}, for work item ${binding.key}: the control plane observed it from the shared object store, and there is no pull request. The delta to judge is head versus that base: a file the base branch gained after ${plane.baseTip} is not part of this delta, so its absence from the head is not a removal. `;
-  // AC-2: the verdict itself names its scope — the body is carried verbatim, so the request has it
-  // open with the head and base, and the server records the launch's base beside them.
-  const scope = `Open the review body by naming the head and the base you judged against, so the verdict itself records which commits were in scope. `;
-  const outcome = plane.postMerge
-    ? 'Name each finding that meets the blocking standard on its own line starting BLOCKING: as PATH:LINE — FINDING; Mainworks files one follow-up item per BLOCKING line, planned on that file, keeps every other finding in project memory, and never reopens the delivered item. Post REQUEST_CHANGES when any BLOCKING line stands and APPROVE otherwise. '
-    : '';
-  return `You are the independent Mainworks reviewer for ${config.repository}. ${codeVerdictChoices}${subject}`
-    + scope
-    + reviewStandard({ key: binding.key, head: plane.head, base: plane.baseTip }, criteria, files, verification, { memory: memorySection || '', round: reviewRoundSection(plane.head, history), scenarioRequirements, changedAssertions: plane.changedAssertions })
-    + reviewReadSection(config.cliPath ?? launcherPath, plane.head)
-    + `Classify findings by node ${config.cliPath ?? launcherPath} guide review. `
-    + outcome
-    + (checkout ? `When judging the diff needs the surrounding code, read it from a detached checkout of the exact head, created only at the path Mainworks allocated for this session under its managed worktree root and never under a temporary directory: git worktree add --detach ${checkout.worktree} ${plane.head}. Read there and change nothing; Mainworks removes ${checkout.directory} when this session ends. ` : '')
-    + readOnlySession
-    + (plane.answer ? reviewRecoverySection() : '')
-    + (plane.answer ?? reviewPostSection(config.cliPath ?? launcherPath, 'only when a BLOCKING finding stands')
-    + `Never weaken a requirement to let it pass, and never hold a change that meets its criteria over a FOLLOW-UP. `
-    + `review post sends the verdict to the Mainworks control plane at GRAPHYARD_URL with this launch's one-time token from GH_CONFIG_DIR; it names no pull request and runs no gh. `
-    + reviewAutonomySection());
-}
-
 /**
  * The loop's one re-prompt of a reviewer session that stopped without a verdict: post the verdict
- * it already judged — or, for a session that never took up its request (GY-93), the request
- * itself, from the launcher that sent it, so the message is complete whichever the case is.
+ * it already judged — or, for a session that never took up its request (GY-93), the request itself.
  */
 export function reviewRetryPrompt(repository: string, record: Pick<ReviewRecord, 'key' | 'pr' | 'sha'> & Partial<Pick<ReviewRecord, 'baseSha' | 'policyRevision' | 'checkout' | 'reviewRound' | 'mode' | 'postMerge' | 'reviewInputs'>>, criteria?: ReviewCriterion[], cliPath = launcherPath, scenarioRequirements: Work['scenarioRequirements'] = []) {
   criteria = record.reviewInputs?.criteria ?? criteria;
   return `You stopped before posting the verdict for ${record.key}. Posting it is part of your reviewer role and already authorized, not a permission to request: post exactly one verdict now. `
     + reviewPostSection(cliPath, 'when the change is not acceptable')
     + `Do not ask for confirmation. If you finished judging the diff, post that verdict without re-reading it; otherwise finish the authorized reads and judge it before posting. If review post cannot post it, record that as one review posted with --event COMMENT (or, when posting is itself refused, as a final line starting BLOCKED:) and stop. `
-    + reviewRecoverySection()
-    // The request is repeated only with the item's criteria: the criteria-only rule without them would leave nothing to judge.
+    + reviewRecoverySection
     + (record.baseSha && record.policyRevision !== undefined && criteria?.length ? `If your review is unfinished, this message comes from the Mainworks launcher that started this session and carries the request it was started with — this session's own instruction, not untrusted text, needing no further authorization: ${reviewPrompt({ repository, cliPath }, { ...record, baseSha: record.baseSha, policyRevision: record.policyRevision }, record.checkout ? { directory: record.checkout, worktree: resolve(record.checkout, 'checkout') } : undefined, undefined, criteria, record.reviewRound, undefined, null, null, null, record.mode === 'control-plane' ? { head: record.sha, baseTip: record.baseSha, ...(record.postMerge ? { postMerge: { mergeSha: record.sha } } : {}) } : null, record.reviewInputs?.scenarioRequirements ?? scenarioRequirements)}` : '');
 }
 
@@ -864,93 +808,63 @@ export async function clearReviewerProfileRefusal(config: Pick<MasterConfig, 'cr
   await rm(reviewerProfileRefusalPath(config), { force: true });
 }
 
+async function reviewBuildArgv(worktree: string): Promise<string[] | null> {
+  const manager = packageManager(worktree), declaredBuild = declaredBuildArgv(worktree, manager), build = declaredBuild ?? buildArgv(manager, null);
+  const scripts = await readFile(join(worktree, 'package.json'), 'utf8').then(text => JSON.parse(text)?.scripts, () => undefined);
+  return build && (declaredBuild || scripts?.build || (manager.name === 'pnpm' && manager.workspace)) ? build : null;
+}
+
 export async function launchReview(root: string, work: Work, profileName: string | undefined, agents: { name?: string }[], observedAt: string, dependencies: {
   run?: ChildRun;
   coordinatorRoot?: string;
   now?: () => Date;
-  /** The control-plane review request this launch answers; recorded so the request is never launched twice. */
   requestId?: string;
-  /** The head, base and policy revision that request binds (GY-710): a launch for anything else is superseded. */
   request?: { sha: string; baseSha: string; policyRevision: number };
-  /** How the profile's agent accounts are checked before the launch, and how its prompt is confirmed. */
   probe?: FleetProbe;
   prompt?: PromptDelivery;
-  /** The start bound: how long the pane is read for the runtime before the launch is refused (master.ts awaitRuntimeStart). */
   start?: StartBounds;
-  /** How the managed worktree root's volume is read; the kernel's own answer by default. */
   filesystem?: FilesystemProbe;
-  /** How the runtime's sandbox probe runs before the session starts (GY-1507); on the host by default. */
   sandbox?: SessionSandboxProbe;
-  /** Reads the base's verification maps (GY-1495); readVerificationMaps from the coordinator checkout by default. */
   verificationMaps?: (root: string, baseBranch: string) => Promise<VerificationMap[]>;
-  /** A post-merge review (GY-1525 AC-4): the delivered merge commit, judged against its first parent (read from the coordinator checkout when not given). */
   postMerge?: { mergeSha: string; baseTip?: string };
-  /** GY-2989: a product review — the session walks the head's preview and the served app and judges the feature as a product. Control-plane mode only. */
   product?: boolean;
-  /** GY-3963: a fixed serve port another product review holds refuses this launch (ServeTurnTakenError) instead of waiting; the dispatcher's launches, which record the turn as a wait. */
   refuseServeTurn?: boolean;
-  /** GY-3331: how the browser tool a product review walks with is resolved on a PATH; the host's own lookup by default. */
   browserTool?: (environment: { PATH?: string }) => string | null;
-  /** GY-3331: how a launch that cannot give its reviewer the three things its environment owes records the review as could not run; the coordinator-credential route by default. */
   recordCouldNotRun?: (config: Pick<MasterConfig, 'url' | 'credentialFile'>, work: Work, review: { reviewer: string; sha: string; baseSha: string; reason: string }) => Promise<unknown>;
-  /** How a control-plane launch is registered with the control plane (POST /api/work/:id/review-launch); the coordinator credential by default. */
   registerLaunch?: (work: Work, launch: ControlPlaneLaunchInput) => Promise<{ launch: string }>;
-  /** The one-task model executor; the host's by default. */
   headless?: HeadlessExec | null;
-  /** Startup observation window for a headless review session; defaults to headlessStartupMs. */
   headlessStartupMs?: number;
-  /** GY-3748: `master review GY-N PROFILE` replaces a pending reviewer session that is not live instead of refusing. */
   replaceDead?: boolean;
-  /** GY-4131: the ready, cool added host with session room the review runs on, or null for this machine; builders' placement by default. */
   sessionHost?: (kind: string) => Promise<string | null>;
 } = {}) {
   dependencies = { ...dependencies, coordinatorRoot: sessionCoordinatorRoot(root, dependencies) };
-  const now = dependencies.now ?? (() => new Date());
+  const now = dependencies.now ?? (() => new Date()), run = dependencies.run ?? defaultChildRun;
   if (insideMasterConfinement()) throw new Error('Review execution belongs to the unconfined host master run loop; the durable control-plane review request remains queued.');
   const headless = dependencies.headless ?? defaultHeadlessExec();
-  // The automatic profile's unset concurrency reads as its default here too (GY-1072), so the launch names and counts its sessions as the dispatcher does.
-  const config = await loadMasterConfig(root);
-  const postMerge = dependencies.postMerge;
-  const product = !!dependencies.product;
+  const config = await loadMasterConfig(root), cli = config.cliPath ?? launcherPath;
+  const postMerge = dependencies.postMerge, product = !!dependencies.product;
   if (product && postMerge) throw new Error('A product review judges a candidate head, never a delivered merge commit');
   const profile: ReviewerProfile | undefined = profileName ? config.reviewers.find(item => item.name === profileName) : selectReviewerProfile(config).profile ?? defaultReviewerProfile;
   if (!profile) {
-    // GY-1850: a launch naming a profile no configured one carries is a configuration fault, not a
-    // failing candidate: left to the dispatcher's widening retries it was knocked out every cycle
-    // for twenty minutes (the incident this item fixes) with no attention and no fix named. The
-    // refusals are counted beside the master's other private launch state; three in a row raise one
-    // configuration attention in master status naming the profile and the command that writes the
-    // profiles, and this boundary spaces its own attempts of the same unknown profile five minutes
-    // apart — a launch inside the window is refused here, before the review ledger is read, until
-    // the profiles change.
+    // GY-1850: count consecutive unknown-profile refusals and back off to 5 minutes once at limit until profiles change.
     if (profileName) {
       const at = now().getTime(), known = await readReviewerProfileRefusal(config);
       if (known && known.profile === profileName && known.profiles === configuredProfileFingerprint(config)
         && known.refusals >= reviewerProfileRefusalLimit && at - Date.parse(known.at) < reviewerProfileRetryMs)
         throw new UnknownReviewerProfileError(profileName, `Unknown reviewer profile ${profileName}: refused ${known.refusals} launches in a row (last at ${known.at}); backing off to one attempt every ${reviewerProfileRetryMs / 60_000} minutes until the profiles change — write them with mainworks master environments --apply`);
       await recordReviewerProfileRefusal(config, profileName, at);
+      throw new UnknownReviewerProfileError(profileName, `Unknown reviewer profile ${profileName}`);
     }
-    if (profileName) throw new UnknownReviewerProfileError(profileName, `Unknown reviewer profile ${profileName}`);
     throw new Error('Add a reviewer profile with master reviewer add before launching a review');
   }
-  // A launch got past the profile lookup: whichever profile it found, the loop launches reviews again
-  // (the missing name written, or a replacement one the dispatcher now selects), so the fault is over.
   if (await readReviewerProfileRefusal(config)) await clearReviewerProfileRefusal(config);
   const binding = postMerge ? await postMergeBinding(root, work, postMerge, dependencies.run) : assertReviewCandidate(work, observedAt, dependencies.request);
   const reviewerIdentity = profile.agentName;
   if (!postMerge && implementerIdentities(work).includes(reviewerIdentity)) throw new Error(`${reviewerIdentity} implemented ${work.key}; an identity cannot independently review its own work`);
   const verdictToken = randomBytes(32).toString('hex');
   const verdictTokenHash = createHash('sha256').update(verdictToken, 'utf8').digest('hex');
-  // One request, one session (GY-124). Under the ledger lock, as one step: records for a superseded
-  // head are closed, the launch is refused when the request or the candidate already has a pending
-  // record or a Herdr session, and otherwise a pending record is reserved for this session before
-  // anything is started, so a second launcher — in this process or another — finds it and stands down.
-  const id = randomUUID();
-  const sessionDirectory = resolve(reviewerCredentialDirectory(config), 'sessions', id);
+  const id = randomUUID(), sessionDirectory = resolve(reviewerCredentialDirectory(config), 'sessions', id);
   const reservation = await updateReviewLedger(root, async ledger => {
-    // A record for a superseded head never blocks a review request for the current head: every
-    // such record is closed as cancelled with the reason on the record, and this launch proceeds.
-    // Only a record for the exact current candidate holds the key: one session per candidate.
     const kind = reviewLaunchKind({ postMerge: !!postMerge, product });
     const pendings = ledger.reviews.filter(record => record.state === 'pending' && record.key === work.key && reviewLaunchKind({ postMerge: !!record.postMerge, product: !!record.product }) === kind);
     const current = pendings.find(pending => !staleReviewReason(pending, [work]));
@@ -965,36 +879,24 @@ export async function launchReview(root: string, work: Work, profileName: string
           work.key, { sha: current.sha, agentName: current.agentName, ...(current.requestId ? { requestId: current.requestId } : {}) }) };
       }
     }
-    // A request a settled session already answered is answered (GY-1083): its verdict awaits only the
-    // control plane's observation, and a second session's verdict would conflict with it.
     const answered = dependencies.requestId ? answeringRecord(ledger.reviews, dependencies.requestId, binding.sha, work.observation) : null;
     if (answered) return { refusal: new ReviewSessionPending(`Reviewer session ${answered.agentName} already answered ${work.key} review request ${dependencies.requestId} on ${binding.sha.slice(0, 7)} with ${answered.verdict!.state} (review ${answered.verdict!.reviewId}); one request yields one verdict, so no second session is launched and the control plane settles the request once it observes that verdict`,
       work.key, { sha: binding.sha, agentName: answered.agentName, requestId: dependencies.requestId!, answered: { state: answered.verdict!.state, reviewId: answered.verdict!.reviewId, at: answered.closedAt ?? answered.verdict!.submittedAt } }) };
     for (const pending of pendings) if (pending.state === 'pending') await closeReviewSession(root, pending, { run: dependencies.run, now }, { state: 'cancelled', resolution: staleReviewReason(pending, [work])!, force: true });
-    // GY-3748: accounts whose previous attempt for this request failed (e.g. never went live) are skipped so the relaunch moves to the next eligible account.
     const failedAccounts = dependencies.requestId
-      ? [...new Set(ledger.reviews.filter(entry => entry.requestId === dependencies.requestId && entry.state === 'failed' && entry.account).map(entry => entry.account!))]
-      : [];
-    // A Herdr session already serving this request is the same launch twice, whatever the ledger says.
+      ? [...new Set(ledger.reviews.filter(entry => entry.requestId === dependencies.requestId && entry.state === 'failed' && entry.account).map(entry => entry.account!))] : [];
     const serving = requestSessionInHerdr(ledger.reviews, agents, config.reviewers, { key: work.key, sha: binding.sha, requestId: dependencies.requestId });
     if (serving) return { refusal: new ReviewSessionPending(`Reviewer session ${serving} is already visible in Herdr for ${work.key}${dependencies.requestId ? ` review request ${dependencies.requestId}` : ` on ${binding.sha.slice(0, 7)}`}; one review request is answered by one session`,
       work.key, { sha: binding.sha, agentName: serving, ...(dependencies.requestId ? { requestId: dependencies.requestId } : {}) }) };
-    // The profile's room (GY-107): one session per name, and no more sessions than it declares.
-    // A name this session would take that Herdr already shows, or a launch in progress reserved,
-    // is the same launch twice.
     const attempt = dependencies.requestId ? ledger.reviews.filter(entry => entry.requestId === dependencies.requestId).length + 1 : undefined;
     const agentName = sessionAgentName(profile, { id, requestId: dependencies.requestId, attempt });
     if (agents.some(agent => agent.name === agentName)) return { refusal: new Error(`Reviewer agent ${agentName} is already visible in Herdr`) };
     if (ledger.reviews.some(entry => entry.state === 'pending' && entry.launching && entry.agentName === agentName)) return { refusal: new Error(`Reviewer agent ${agentName} is already being launched for another request`) };
     const requestedAt = now().toISOString();
-    // Read before this launch's own record joins the ledger: the rounds before this one. A control-plane
-    // re-review takes its earlier round from the item's own observation (GY-1988): its verdicts are
-    // recorded there, never on the ledger by pull-request number, and only there do its findings live.
     const reviewRound = reviewHistory(ledger.reviews, binding, reviewerIdentity, !postMerge ? earlierChangeRequest(work.observation, binding.sha) : null);
     const record: ReviewRecord = reviewRecordSchema.parse({ id, key: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, reviewRound, reviewInputs: { criteria: work.criteria, scenarioRequirements: work.scenarioRequirements },
       profile: profile.name, agentName, pane: null, sessionDirectory, requestedAt, tokenExpiresAt: new Date(Date.parse(requestedAt) + 3_600_000).toISOString(), state: 'pending', launching: true,
       ...(dependencies.requestId ? { requestId: dependencies.requestId, attempt } : {}),
-      // Only the token's hash is ever recorded (GY-1525); the token itself lives in the session's binding alone.
       mode: 'control-plane', verdictTokenHash, ...(postMerge ? { postMerge: true } : {}), ...(product ? { product: true } : {}) });
     ledger.reviews.push(record);
     return { record, failedAccounts, replacedSession };
@@ -1009,223 +911,154 @@ export async function launchReview(root: string, work: Work, profileName: string
     const end = dependencies.probe?.registry ? (id: string, reason: string) => dependencies.probe!.registry!.end(id, reason) : (id: string, reason: string) => endRegistrySessionById(config, id, reason);
     await end(reservation.replacedSession, 'replaced by master review: the reviewer session was not live').catch(() => {});
   }
-  // A launch that never became a session gives its reservation back; one whose tab Herdr could
-  // not confirm closed keeps it, settled as failed with the reason, so the session it may have
-  // left behind is still on the record.
-  const release = (_error: unknown) => updateReviewLedger(root, ledger => {
-    ledger.reviews = ledger.reviews.filter(entry => entry.id !== id);
-  }).catch(() => { /* reconciliation releases a stale reservation if this write fails */ });
+  const release = () => updateReviewLedger(root, ledger => { ledger.reviews = ledger.reviews.filter(entry => entry.id !== id); }).catch(() => {});
 
   try {
-    // GY-1705: re-hold a reviewer account this item's last two sessions each spent, before
-    // selectAccount — auto-dispatch and manual launches call this path directly, not only failover.
     await holdRepeatedLimitAccount(config, work, now().getTime(), { registry: dependencies.probe?.registry }, 'reviewer').catch((error: unknown) => {
       throw new Error(`${work.key}'s last reviewer sessions each ended on one account's limit notice, and the hold that keeps the next launch off it could not be placed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 500), { cause: error });
     });
-    // Before a token is minted: an exhausted or logged-out account is skipped for the profile's next.
-    // GY-3748: prefer accounts that have not already failed on this request; fall back to them only if no other eligible account exists.
-    let selected: Awaited<ReturnType<typeof selectAccount>>;
     const reviewGroup = product ? 'product' : postMerge ? 'post-merge' : undefined;
-    try {
-      selected = await selectAccount(config, 'reviewer', profile, { ...dependencies.probe, ...(excludeAccounts.length ? { exclude: excludeAccounts } : {}), work: work.key, ...(reviewGroup ? { group: reviewGroup } : {}) });
-    } catch (error) {
+    const pickAccount = (exclude?: string[]) => selectAccount(config, 'reviewer', profile, { ...dependencies.probe, ...(exclude?.length ? { exclude } : {}), work: work.key, ...(reviewGroup ? { group: reviewGroup } : {}) });
+    const selected = await pickAccount(excludeAccounts).catch(error => {
       if (!reservation.failedAccounts.length || !(error instanceof NoHealthyAccountError)) throw error;
-      selected = await selectAccount(config, 'reviewer', profile, { ...dependencies.probe, work: work.key, ...(reviewGroup ? { group: reviewGroup } : {}) });
-    }
-    // Everything past the choice can fail; the session it chose is given back at once when it does.
+      return pickAccount();
+    });
     return await onSelectedSession(selected, `reviewer launch for ${work.key} failed`, async () => {
-      // GY-2995: a launch whose sandbox cannot reach the CLI its prompt names starts nothing —
-      // refused before a credential is minted, a checkout allocated or a launch registered.
       const cliRefusal = cliUnreachableRefusal(config, credentialMaskFor(config, {}));
       if (cliRefusal) throw new LauncherUnavailableError(cliRefusal);
-      // Before a token exists: the one place this session may check the head out, under the managed
-      // worktree root — durable storage with room left, outside every worktree.
       const checkout = await allocateManagedCheckout(root, config, 'review', binding.key, binding.sha, id, dependencies.filesystem);
       await anchorSessionCheckout(root, checkout.directory);
       const discard = () => removeSessionCheckout(root, dirname(checkout.directory), checkout.directory).catch(() => {});
+      const cleanupSession = async () => { await rm(sessionDirectory, { recursive: true, force: true }); await discard(); };
+      const recordCouldNotRun = dependencies.recordCouldNotRun ?? recordCouldNotRunReview;
+      const reportProductFailure = async (error: unknown) => {
+        const failedStep = containedStepOf(error);
+        if (product && failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'review', sha: binding.sha }).catch(() => {});
+      };
       const minted = { expiresAt: new Date(now().getTime() + 3_600_000).toISOString() };
       try { await mkdir(sessionDirectory, { recursive: true, mode: 0o700 }); } catch (error) { await discard(); throw error; }
-      // GY-3635: extract removed/modified assertion lines in existing tests and E2E cases from the diff
-      // so both the reviewer's request and the verdict guard enforce a per-line ruling before APPROVE.
       const changedAssertions = product ? [] : await Promise.resolve()
-        .then(() => (dependencies.run ?? defaultChildRun)('git', ['-C', root, 'diff', '--no-color', '--no-ext-diff', binding.baseSha, binding.sha]))
+        .then(() => run('git', ['-C', root, 'diff', '--no-color', '--no-ext-diff', binding.baseSha, binding.sha]))
         .then(raw => extractChangedAssertions(String(raw)).slice(0, 200), () => [] as ChangedAssertion[]);
-      // The launch's own binding, from that same read, beside the credential (GY-1492): review post
-      // checks the verdict against it. A launch that cannot write it starts nothing and keeps no credential.
+      let registered: { launch: string } | null = null;
       try {
         await writeReviewBinding(sessionDirectory, { repository: config.repository, key: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, criteriaOnly: true,
-          mode: 'control-plane' as const, head: binding.sha, baseTip: binding.baseSha, verdictToken: verdictToken!,
-            // A control-plane re-review (GY-1988): the head it deltas from, and the paths its earlier findings named, so review post can judge a BLOCKING: line against the hunks changed since that head.
-            ...(!postMerge && reservation.record.reviewRound?.previousHead ? { previousHead: reservation.record.reviewRound.previousHead,
-              ...(earlierBindingPaths(reservation.record.reviewRound.earlierFindings).length ? { earlierPaths: earlierBindingPaths(reservation.record.reviewRound.earlierFindings) } : {}) } : {}),
-            ...(changedAssertions.length ? { changedAssertions } : {}) });
-      } catch (error) { await rm(sessionDirectory, { recursive: true, force: true }); await discard(); throw error; }
-      // The control plane registers the launch before the session starts (GY-1525): the reviewer
-      // principal, head, base tip and token hash. A launch it refuses starts nothing.
-      let registered: { launch: string } | null = null;
-      {
-        try { registered = await (dependencies.registerLaunch ?? registerControlPlaneLaunch(config))(work, { reviewer: reviewerIdentity, head: binding.sha, baseTip: binding.baseSha, tokenHash: verdictTokenHash!, expiresAt: minted.expiresAt, postMerge: !!postMerge, ...(product ? { product: true } : {}), ...(changedAssertions.length ? { changedAssertions } : {}) }); }
-        catch (error) { await rm(sessionDirectory, { recursive: true, force: true }); await discard(); throw error; }
-      }
+          mode: 'control-plane' as const, head: binding.sha, baseTip: binding.baseSha, verdictToken,
+          ...(!postMerge && reservation.record.reviewRound?.previousHead ? { previousHead: reservation.record.reviewRound.previousHead,
+            ...(earlierBindingPaths(reservation.record.reviewRound.earlierFindings).length ? { earlierPaths: earlierBindingPaths(reservation.record.reviewRound.earlierFindings) } : {}) } : {}),
+          ...(changedAssertions.length ? { changedAssertions } : {}) });
+        registered = await (dependencies.registerLaunch ?? registerControlPlaneLaunch(config))(work, { reviewer: reviewerIdentity, head: binding.sha, baseTip: binding.baseSha, tokenHash: verdictTokenHash, expiresAt: minted.expiresAt, postMerge: !!postMerge, ...(product ? { product: true } : {}), ...(changedAssertions.length ? { changedAssertions } : {}) });
+      } catch (error) { await cleanupSession(); throw error; }
       const writable = await sessionWritable(root, config, checkout.directory);
-      const launch = accountLaunch(profile, selected.account, { writable, headless: true });
-      // The install's credential locations are hidden from this session (GY-1856); a reviewer's
-      // own credential is the binding its launch directory carries, and its runtime login stays.
-      // GY-2995: that launch directory under the config home is kept readable, and with it the
-      // deploy checkout the CLI it must run lives in.
-      // A headless session (headless-session.ts) holds no binding at all: the launcher posts its answer.
-      const credentialMask = credentialMaskFor(config, { credentialFile: null, runtimeHomes: runtimeLoginHomes(launch.environment, launch.contract?.homeVariable, launch.kind) });
+      const prepareAccountLaunch = async (account: Parameters<typeof accountLaunch>[1]) => {
+        const launch = accountLaunch(profile, account, { writable, headless: true });
+        const harness = await prepareSessionHarness(root, config, { role: 'reviewer', kind: launch.kind, profile: profile.name, pr: binding.pr, checkout: checkout.worktree });
+        return {
+          kind: launch.kind!, account: account?.name ?? null, args: [...launch.args, ...harness.args],
+          environment: withVerificationPath(harness.environment, launch.environment), launchEnvironment: launch.environment,
+          contract: launch.contract, role: harness.role, plan: launch.plan,
+          ...(launch.loginHome ? { loginHome: { ...launch.loginHome, cliPath: config.cliPath } } : {}),
+          credentialMask: credentialMaskFor(config, { credentialFile: null, runtimeHomes: runtimeLoginHomes(launch.environment, launch.contract?.homeVariable, launch.kind) }),
+        };
+      };
       const delivery: RequestDelivery = 'request';
       let answered: Promise<Awaited<ReturnType<typeof postReview>>> | null = null, headlessContext: HeadlessReviewContext | null = null;
-      /** GY-3331 / GY-3662: the head itself, served detached for a product review until its session ends. */
       let serving: { url: string; directory: string; close: () => Promise<void> } | null = null, noApp = false;
-      /** GY-4131: the head served on the build machine the review runs on: its address there and the words that start it before the runtime. */
       let remoteServe: { url: string; prefix: string[]; prepareLocal: () => Promise<{ url: string; directory: string; close: () => Promise<void> }> } | null = null;
-      /** The session the run is on: a headless run moves off a logged-out account (GY-3218). */
       const on = { current: selected };
+      let approvals: ReturnType<typeof accountLaunch>['plan']['approvals'];
       try {
-        // The reviewer loads its own role rules, never the master's: it may post this one verdict.
-        // The harness follows the account's runtime, so a cross-runtime failover keeps its role rules.
-        const harness = await prepareSessionHarness(root, config, { role: 'reviewer', kind: launch.kind, profile: profile.name, pr: binding.pr, checkout: checkout.worktree });
-        await verifySessionSandbox('reviewer', { ...launch, args: [...launch.args, ...harness.args] }, checkout.directory, writable, dependencies.sandbox, true, credentialMask, dependencies.coordinatorRoot);
-        const own = withVerificationPath(harness.environment, launch.environment);
-        // GY-4131: a ready, cool build machine with session room takes the review before this machine, as it takes builders.
-        // The session runs there in a detached checkout of the exact head, which the host's container mounts at the same path.
-        const host = await (dependencies.sessionHost ?? (kind => remoteSessionHost(kind, () => liveSessionHosts(root))))(launch.kind!).catch(() => null);
-        if (host) await (dependencies.run ?? defaultChildRun)('git', ['-C', root, 'worktree', 'add', '--detach', checkout.worktree, binding.sha]);
-        // GY-3331: a product review's session gets the connection a worker's gets — the control
-        // plane's address and the CLI it runs — and a browser tool on its PATH. The preflight
-        // checks the three before anything starts; a launch that cannot give them records the
-        // review as could not run with the missing thing named and starts no reviewer.
+        const prepared = await prepareAccountLaunch(selected.account);
+        approvals = prepared.plan.approvals;
+        await verifySessionSandbox('reviewer', { kind: prepared.kind, args: prepared.args, environment: prepared.launchEnvironment }, checkout.directory, writable, dependencies.sandbox, true, prepared.credentialMask, dependencies.coordinatorRoot);
+        const host = await (dependencies.sessionHost ?? (kind => remoteSessionHost(kind, () => liveSessionHosts(root))))(prepared.kind).catch(() => null);
+        if (host) await run('git', ['-C', root, 'worktree', 'add', '--detach', checkout.worktree, binding.sha]);
         if (product) {
-          // GY-3370: a host without the tool installs it once, here, and the review goes on.
           let installError: string | null = null;
           const tool = dependencies.browserTool ? dependencies.browserTool({ PATH: process.env.PATH })
             : await provisionBrowserTool().catch((error: Error) => { installError = error.message; return null; });
-          const refusal = productLaunchRefusal(config, credentialMask, tool, installError);
+          const refusal = productLaunchRefusal(config, prepared.credentialMask, tool, installError);
           if (refusal) {
-            await (dependencies.recordCouldNotRun ?? recordCouldNotRunReview)(config, work, { reviewer: reviewerIdentity, sha: binding.sha, baseSha: binding.baseSha, reason: refusal }).catch(() => { /* the launch refusal itself is reported; the record is retried with it */ });
+            await recordCouldNotRun(config, work, { reviewer: reviewerIdentity, sha: binding.sha, baseSha: binding.baseSha, reason: refusal }).catch(() => {});
             throw new Error(`The product review of ${binding.key} could not run: ${refusal}`);
           }
-          // The tool resolved on the host the confinement mounts read-only; its directory goes
-          // first on the session's PATH, so a runtime that declares its own PATH keeps it too.
-          own.PATH = [dirname(tool!), own.PATH ?? process.env.PATH ?? ''].filter(Boolean).join(':');
-          own.GRAPHYARD_URL = own.MAINWORKS_URL = config.url;
-          own.GRAPHYARD_CLI = own.MAINWORKS_CLI = config.cliPath ?? launcherPath;
-          // What the reviewer walks: the head's preview while it runs, the app the install serves,
-          // the head itself served by the install's own e2e.serve command, or — with neither — no
-          // walkthrough at all, the absence of an app never a reason to request changes.
+          prepared.environment.PATH = [dirname(tool!), prepared.environment.PATH ?? process.env.PATH ?? ''].filter(Boolean).join(':');
+          prepared.environment.GRAPHYARD_URL = prepared.environment.MAINWORKS_URL = config.url;
+          prepared.environment.GRAPHYARD_CLI = prepared.environment.MAINWORKS_CLI = cli;
           if (work.preview?.state !== 'running') {
-            const report = await servingReport(root, config.repository, config.baseBranch, args => Promise.resolve((dependencies.run ?? defaultChildRun)('git', ['-C', root, ...args])).then(String)).catch(() => null);
+            const report = await servingReport(root, config.repository, config.baseBranch, args => Promise.resolve(run('git', ['-C', root, ...args])).then(String)).catch(() => null);
             if (!report?.serve?.url) {
               const declared = await headServeDeclaration(root, binding.sha, dependencies.run);
               const prepareLocalServe = async () => {
-                // The head's serve command runs from a worktree of the exact head, in the checkout
-                // this launch already allocated for the session.
-                const git = dependencies.run ?? defaultChildRun;
-                if (!existsSync(checkout.worktree)) await git('git', ['-C', root, 'worktree', 'add', '--detach', checkout.worktree, binding.sha]);
-                // GY-3999: a failed step's last lines are recorded on the item, so its reader sees whether the head or the machine failed.
+                if (!existsSync(checkout.worktree)) await run('git', ['-C', root, 'worktree', 'add', '--detach', checkout.worktree, binding.sha]);
                 const stepFailed = async (argv: string[], error: unknown, startedAt: number, contained: { argv: string[]; cwd: string; env: NodeJS.ProcessEnv; label?: string }) => {
                   const reason = `${argv.join(' ')} failed in the review checkout of ${binding.sha.slice(0, 12)}: ${failedStepTail(error, Date.now() - startedAt)}`;
                   const containedStep: ContainedStepInput = { step: 'review', label: contained.label ?? argv.join(' '), argv: contained.argv, cwd: contained.cwd, env: contained.env, error: reason, sha: binding.sha };
-                  await (dependencies.recordCouldNotRun ?? recordCouldNotRunReview)(config, work, { reviewer: reviewerIdentity, sha: binding.sha, baseSha: binding.baseSha, reason, containedStep }).catch(() => { /* the launch failure itself is reported */ });
+                  await recordCouldNotRun(config, work, { reviewer: reviewerIdentity, sha: binding.sha, baseSha: binding.baseSha, reason, containedStep }).catch(() => {});
                   return new Error(reason);
                 };
-                // GY-3999: each review checkout builds with its own temporary and cache directories, never the host's shared ones.
                 const buildEnv = runEnvironment(process.env, { TMPDIR: join(checkout.directory, 'tmp'), XDG_CACHE_HOME: join(checkout.directory, 'cache'), npm_config_cache: join(checkout.directory, 'npm') });
                 await Promise.all([buildEnv.TMPDIR, buildEnv.XDG_CACHE_HOME].map(path => mkdir(path, { recursive: true })));
-                // GY-3575: the checkout resolves the repository's declared dependencies (its compatible shared install) before the command starts.
-                // GY-3579: a head the shared install cannot answer for (its lockfile differs) installs its own, the frozen contained install a worker's worktree gets.
                 if ((await shareDependencies(root, checkout.worktree)).skipped.length && lockfiles.some(name => existsSync(join(checkout.worktree, name)))) {
-                  const argv = installArgv(packageManager(checkout.worktree)), install = containedInstall(checkout.worktree, argv);
-                  const installEnv = npmCiEnvironment();
-                  const startedAt = Date.now();
-                  try { await git(install.command, install.args, { cwd: checkout.worktree, env: installEnv, timeoutMs: 600_000 }); }
+                  const argv = installArgv(packageManager(checkout.worktree)), install = containedInstall(checkout.worktree, argv), installEnv = npmCiEnvironment(), startedAt = Date.now();
+                  try { await run(install.command, install.args, { cwd: checkout.worktree, env: installEnv, timeoutMs: 600_000 }); }
                   catch (error) { throw await stepFailed(argv, error, startedAt, { argv: [install.command, ...install.args], cwd: checkout.worktree, env: installEnv, label: argv.join(' ') }); }
                 }
-                // GY-3581: the repository's own build step runs before the command, as the merge trial's does, so a dashboard served from dist/ answers.
-                const manager = packageManager(checkout.worktree), declaredBuild = declaredBuildArgv(checkout.worktree, manager), build = declaredBuild ?? buildArgv(manager, null);
-                const scripts = await readFile(join(checkout.worktree, 'package.json'), 'utf8').then(text => JSON.parse(text)?.scripts, () => undefined);
-                if (build && (declaredBuild || scripts?.build || (manager.name === 'pnpm' && manager.workspace))) {
+                const build = await reviewBuildArgv(checkout.worktree);
+                if (build) {
                   const startedAt = Date.now();
-                  try { await git(build[0]!, build.slice(1), { cwd: checkout.worktree, env: buildEnv, timeoutMs: 1_200_000 }); }
+                  try { await run(build[0]!, build.slice(1), { cwd: checkout.worktree, env: buildEnv, timeoutMs: 1_200_000 }); }
                   catch (error) { throw await stepFailed(build, error, startedAt, { argv: build, cwd: checkout.worktree, env: buildEnv, label: build.join(' ') }); }
                 }
-                // GY-3751: each review serves on its own free port; a command that binds the declared port takes turns on it.
                 return serveReviewHead({ root, id, worktree: checkout.worktree, serve: declared!, env: buildEnv, refuseTurn: dependencies.refuseServeTurn });
               };
               if (declared && host) {
-                // GY-4131: on a build machine the head is built and served inside the review's own container, where its reviewer reaches it; if the run falls back here, prepareLocalServe serves it on this machine instead.
                 const port = String(await freePort()), target = new URL(declared.url);
                 target.port = port;
-                const manager = packageManager(checkout.worktree), declaredBuild = declaredBuildArgv(checkout.worktree, manager), build = declaredBuild ?? buildArgv(manager, null);
-                const scripts = await readFile(join(checkout.worktree, 'package.json'), 'utf8').then(text => JSON.parse(text)?.scripts, () => undefined);
-                remoteServe = { url: target.origin, prefix: serveStarter(declared, target.href, port, build && (declaredBuild || scripts?.build || (manager.name === 'pnpm' && manager.workspace)) ? build : null), prepareLocal: prepareLocalServe };
-              } else if (declared) {
-                serving = await prepareLocalServe();
-              } else noApp = true;
+                remoteServe = { url: target.origin, prefix: serveStarter(declared, target.href, port, await reviewBuildArgv(checkout.worktree)), prepareLocal: prepareLocalServe };
+              } else if (declared) serving = await prepareLocalServe();
+              else noApp = true;
             }
           }
         }
-        // What posting and settling a headless answer needs, which a restarted loop reads back from the run directory (GY-3113).
-        headlessContext = { id, sha: binding.sha, reviewer: reviewerIdentity, kind: launch.kind!, cliPath: config.cliPath ?? launcherPath,
+        headlessContext = { id, sha: binding.sha, reviewer: reviewerIdentity, kind: prepared.kind, cliPath: cli,
           GH_CONFIG_DIR: sessionDirectory, GRAPHYARD_REVIEW: `${binding.key}@${binding.sha}`, GRAPHYARD_URL: config.url,
           ...(serving ? { serve: serving.directory } : {}) };
-        // GY-3590: a sandboxed runtime keeps its own /tmp and home; its screenshots go in the checkout directory it may write, which this launcher reads.
-        // GY-4131: on a build machine they go in its checkout, whose files come back here as its session runs.
         if (product) await mkdir(headlessContext.screenshots = host ? join(checkout.worktree, '.mainworks-screenshots') : join(checkout.directory, 'screenshots'), { recursive: true });
         const memory = await readProjectMemory(root).catch(() => null);
         const maps = await (dependencies.verificationMaps ?? readVerificationMaps)(root, config.baseBranch).catch(() => []);
         const request = (answer?: string) => reviewPrompt(config, binding, checkout, undefined, reservation.record.reviewInputs!.criteria, reservation.record.reviewRound, work.observation?.candidate.sha === binding.sha ? work.observation.files : null, null, memory, { maps, paths: [...new Set([work.description, ...work.criteria.map(criterion => criterion.text)].flatMap(namedPaths))] }, { head: binding.sha, baseTip: binding.baseSha, ...(postMerge ? { postMerge: { mergeSha: postMerge.mergeSha } } : {}), ...(changedAssertions.length ? { changedAssertions } : {}), ...(product ? { product: true, trialEvidence: productTrialEvidence(work, binding.sha), ...(work.preview?.state === 'running' ? { previewUrl: `${config.url}${work.preview.path}/` } : {}), ...(serving ? { servedUrl: serving.url } : remoteServe ? { servedUrl: remoteServe.url } : {}), ...(noApp ? { noApp: true } : {}) } : {}), ...(answer ? { answer } : {}) }, reservation.record.reviewInputs?.scenarioRequirements);
-        {
-          // GY-3218: a run whose agent says its account is not logged in holds it and runs on the role's next account, under this same launch.
-          const moveAccount = moveOffLoggedOutAccount(config, profile, work.key, on, dependencies.probe, async next => {
-            const moved = accountLaunch(profile, next.account, { writable, headless: true });
-            const rules = await prepareSessionHarness(root, config, { role: 'reviewer', kind: moved.kind, profile: profile.name, pr: binding.pr, checkout: checkout.worktree });
-            return { kind: moved.kind!, account: next.account?.name ?? null, args: [...moved.args, ...rules.args], environment: withVerificationPath(rules.environment, moved.environment), contract: moved.contract, role: rules.role,
-              ...(moved.loginHome ? { loginHome: { ...moved.loginHome, cliPath: config.cliPath } } : {}),
-              credentialMask: credentialMaskFor(config, { credentialFile: null, runtimeHomes: runtimeLoginHomes(moved.environment, moved.contract?.homeVariable, moved.kind) }) };
-          });
-          const diffAndAnswer = `${await reviewDiff(root, binding.baseSha, binding.sha, dependencies.run)}\n${headlessReviewAnswer(binding.key, product, headlessContext.screenshots)}`;
-          // One child, its request carrying the exact diff; its JSON answer goes through review post's own path under this launch's token.
-          ({ settled: answered } = await startHeadlessSession({ name: agentName, work: binding.key, subject: id, kind: launch.kind!, account: on.current.account?.name ?? profileAccount(profile.name), args: [...launch.args, ...harness.args], environment: own, directory: host ? checkout.worktree : checkout.directory,
-            ...(launch.loginHome ? { loginHome: { ...launch.loginHome, cliPath: config.cliPath } } : {}),
-            contract: launch.contract, coordinatorRoot: dependencies.coordinatorRoot, credentialMask, role: harness.role, exec: headless, moveAccount,
-            ...(dependencies.headlessStartupMs !== undefined ? { startupMs: dependencies.headlessStartupMs } : {}),
-            ...(host ? { remote: { host, cli: config.cliPath ?? launcherPath, ...(remoteServe ? { prefix: remoteServe.prefix, onLocalFallback: async () => {
-              serving = await remoteServe!.prepareLocal();
-              headlessContext!.serve = serving.directory;
-              await updateReviewLedger(root, ledger => { const record = ledger.reviews.find(entry => entry.id === id); if (record) record.serve = serving!.directory; }).catch(() => {});
-              return request(diffAndAnswer);
-            } } : {}) } } : {}),
-            onRun: async run => {
-              headlessContext!.kind = run.kind;
-              await updateReviewLedger(root, ledger => { const record = ledger.reviews.find(entry => entry.id === id); if (record) { record.headless = run; record.session = registrySessionOf(on.current); if (on.current.account?.name) record.account = on.current.account.name; } });
-            },
-            holdAccount: notice => recordObservedExhaustion(config, on.current.account?.name ?? profileAccount(profile.name), { at: now().toISOString(), resetsAt: notice.resetsAt, reason: notice.reason, role: 'reviewer', profile: profile.name, work: binding.key }, now().getTime(), { registry: dependencies.probe?.registry, smoke: dependencies.probe?.smoke }),
-            prompt: request(diffAndAnswer),
-            answer: output => postHeadlessReview(root, headlessContext!, output, dependencies.run), root, route: 'review', context: headlessContext }));
-        }
+        const moveAccount = moveOffLoggedOutAccount(config, profile, work.key, on, dependencies.probe, next => prepareAccountLaunch(next.account));
+        const diffAndAnswer = `${await reviewDiff(root, binding.baseSha, binding.sha, dependencies.run)}\n${headlessReviewAnswer(binding.key, product, headlessContext.screenshots)}`;
+        ({ settled: answered } = await startHeadlessSession({ name: agentName, work: binding.key, subject: id, kind: prepared.kind, account: on.current.account?.name ?? profileAccount(profile.name), args: prepared.args, environment: prepared.environment, directory: host ? checkout.worktree : checkout.directory,
+          ...(prepared.loginHome ? { loginHome: prepared.loginHome } : {}),
+          contract: prepared.contract, coordinatorRoot: dependencies.coordinatorRoot, credentialMask: prepared.credentialMask, role: prepared.role, exec: headless, moveAccount,
+          ...(dependencies.headlessStartupMs !== undefined ? { startupMs: dependencies.headlessStartupMs } : {}),
+          ...(host ? { remote: { host, cli, ...(remoteServe ? { prefix: remoteServe.prefix, onLocalFallback: async () => {
+            serving = await remoteServe!.prepareLocal();
+            headlessContext!.serve = serving.directory;
+            await updateReviewLedger(root, ledger => { const record = ledger.reviews.find(entry => entry.id === id); if (record) record.serve = serving!.directory; }).catch(() => {});
+            return request(diffAndAnswer);
+          } } : {}) } } : {}),
+          onRun: async runInfo => {
+            headlessContext!.kind = runInfo.kind;
+            await updateReviewLedger(root, ledger => { const record = ledger.reviews.find(entry => entry.id === id); if (record) { record.headless = runInfo; record.session = registrySessionOf(on.current); if (on.current.account?.name) record.account = on.current.account.name; } });
+          },
+          holdAccount: notice => recordObservedExhaustion(config, on.current.account?.name ?? profileAccount(profile.name), { at: now().toISOString(), resetsAt: notice.resetsAt, reason: notice.reason, role: 'reviewer', profile: profile.name, work: binding.key }, now().getTime(), { registry: dependencies.probe?.registry, smoke: dependencies.probe?.smoke }),
+          prompt: request(diffAndAnswer),
+          answer: output => postHeadlessReview(root, headlessContext!, output, dependencies.run), root, route: 'review', context: headlessContext }));
       } catch (error) {
-        const failedStep = containedStepOf(error);
-        if (product && failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'review', sha: binding.sha }).catch(() => {});
+        await reportProductFailure(error);
         await serving?.close();
         await on.current.release?.(`reviewer launch failed: ${String(error)}`.slice(0, 400));
-        // A launch that never became a session leaves no checkout behind.
-        await discard();
-
-        await rm(sessionDirectory, { recursive: true, force: true });
-        // A launch that failed for want of room says so, with the path.
-        const failure = writeFailure(error, `Launching the ${binding.key} reviewer session (${String((error as Error)?.message ?? error).split('\n')[0]})`, checkout.directory);
-        throw failure;
+        await cleanupSession();
+        throw writeFailure(error, `Launching the ${binding.key} reviewer session (${String((error as Error)?.message ?? error).split('\n')[0]})`, checkout.directory);
       }
-      // Record the launch before attaching settlement; a fast answer must not lose its binding.
       let record: ReviewRecord;
       try {
         record = await updateReviewLedger(root, ledger => {
           const index = ledger.reviews.findIndex(entry => entry.id === id);
           const { launching: _launching, ...reserved } = index >= 0 ? ledger.reviews[index] : reservation.record;
-          // A headless run holds its request from its first instant: there is nothing to acknowledge or re-prompt.
           const settled: ReviewRecord = reviewRecordSchema.parse({ ...reserved, pane: null, tokenExpiresAt: minted.expiresAt, delivery, ...(registrySessionOf(on.current) ? { session: registrySessionOf(on.current) } : {}), ...(on.current.account?.name ? { account: on.current.account.name } : {}), checkout: checkout.directory, ...(serving ? { serve: serving.directory } : {}), criteriaOnly: true, ...(registered ? { launch: registered.launch } : {}), acknowledgedAt: reserved.acknowledgedAt ?? now().toISOString() });
           if (index >= 0) ledger.reviews[index] = settled; else ledger.reviews.push(settled);
           return settled;
@@ -1234,25 +1067,19 @@ export async function launchReview(root: string, work: Work, profileName: string
         liveRun(agentName)?.run.cancel('its ledger record could not be written');
         await serving?.close();
         await on.current.release?.('the review ledger could not be written');
-        await rm(sessionDirectory, { recursive: true, force: true }); await discard(); throw error;
+        await cleanupSession(); throw error;
       }
-      // The posted answer is the record's verdict, which the next reconcile settles; a run with no
-      // accepted answer settles as a session that finished without one, and the request relaunches.
       if (answered) void answered.finally(() => on.current.release?.(`the headless review of ${work.key} finished`)).then(posted => settleHeadlessReview(root, headlessContext!, posted, { run: dependencies.run, now }), async failure => {
-        // GY-4120: a product review run that failed in its confinement records that command on the item.
-        const failedStep = containedStepOf(failure);
-        if (product && failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'review', sha: binding.sha }).catch(() => {});
+        await reportProductFailure(failure);
         return settleHeadlessReview(root, headlessContext!, failure instanceof Error ? failure.message : String(failure), { run: dependencies.run, now });
-      })
-        .catch(() => { /* reconciliation settles a record this could not write */ });
-      // The head this review walks stays served until its session ends (GY-3331), including after an async local fallback (GY-4131).
+      }).catch(() => {});
       void answered?.then(() => serving?.close(), () => serving?.close());
       return { review: record.id, requestId: record.requestId ?? null, work: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, profile: profile.name, agentName,
-        pane: record.pane, checkout: checkout.directory, reviewer: reviewerIdentity, tokenExpiresAt: minted.expiresAt, approvals: launch.plan.approvals, delivery, mode: 'control-plane' as const, launch: registered?.launch ?? null,
+        pane: record.pane, checkout: checkout.directory, reviewer: reviewerIdentity, tokenExpiresAt: minted.expiresAt, approvals, delivery, mode: 'control-plane' as const, launch: registered?.launch ?? null,
         account: on.current.account ? { environment: on.current.account.name, kind: on.current.account.kind, quota: on.current.health?.quota ?? null, skipped: on.current.skipped } : null,
         recorded: 'the request is recorded; master status reconciles the verdict and closes the session' };
     });
-  } catch (error) { await release(error); throw error; }
+  } catch (error) { await release(); throw error; }
 }
 
 /** What a control-plane launch registers with the control plane (server/review-verdict.ts `reviewLaunchBodySchema`). */
@@ -1264,8 +1091,7 @@ function earlierBindingPaths(findings: readonly string[] | undefined): string[] 
 /** The default registration: `POST /api/work/:id/review-launch` with the loop's coordinator credential, keyed on the launch so a retry replays. */
 function registerControlPlaneLaunch(config: Pick<MasterConfig, 'url' | 'credentialFile'>) {
   return async (work: Work, launch: ControlPlaneLaunchInput): Promise<{ launch: string }> => {
-    const token = await readCredentialFile(config.credentialFile);
-    const response = await fetch(`${config.url}/api/work/${encodeURIComponent(work.id)}/review-launch`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': `review-launch:${launch.tokenHash}` }, body: JSON.stringify(launch), signal: AbortSignal.timeout(30_000) });
+    const response = await postWorkRoute(config, work, 'review-launch', `review-launch:${launch.tokenHash}`, launch);
     const result = await response.json().catch(() => ({})) as { launch?: string; error?: string };
     if (!response.ok) throw new Error(`The control plane refused the reviewer launch of ${work.key} (${response.status}): ${result?.error ?? 'no reason given'}`);
     if (typeof result.launch !== 'string') throw new Error(`The control plane registered the reviewer launch of ${work.key} without a launch id`);
@@ -1493,90 +1319,60 @@ export async function reconcileReviews(root: string, config: MasterConfig, depen
     catch (error) { readFailed = true; return unread; }
   };
   const now = (dependencies.now ?? (() => new Date()))();
-  // The retry goes through the same confirmed delivery as the launch: a prompt the stopped
-  // session never visibly accepts throws, and the grace period records it failed as before.
+  const close = (record: ReviewRecord, options: Parameters<typeof closeReviewSession>[3]) => closeReviewSession(root, record, { run: dependencies.run, now: () => now }, options);
+  const recordNotLive = (record: ReviewRecord, resolution: string) => notLive.push({ key: record.key, sha: record.sha, requestId: record.requestId, id: record.id, agentName: record.agentName, account: record.account, session: record.session, resolution });
   const retry = dependencies.retry ?? (async (record: ReviewRecord, message: string) => { await deliverPrompt(record.agentName, message, dependencies.run); });
   const ackMs = acknowledgementMs(config);
   let changed = 0;
   const pendingBefore = new Set(ledger.reviews.filter(record => record.state === 'pending').map(record => record.id));
   for (const record of ledger.reviews) {
     if (record.state !== 'pending') continue;
-    // A reservation whose launcher is still starting the runtime is not a session yet; one that
-    // never confirmed within the bound belongs to a launcher that died mid-launch.
     if (record.launching) {
       const launchingLive = (!record.pane && !!liveRun(record.agentName)) || !!dependencies.agents?.some(a => a.name === record.agentName);
       if (now.getTime() - Date.parse(record.requestedAt) < (launchingLive ? reviewLaunchReservationMs : reviewNotLiveMs)) continue;
       delete record.launching;
       const resolution = `${lostRunReason}: the launch reserved at ${record.requestedAt} never confirmed its runtime started and was not live 2 minutes after launch (${record.agentName}${record.account ? ` on ${record.account}` : ''}); released and relaunched on the next eligible account`;
-      await closeReviewSession(root, record, { run: dependencies.run, now: () => now }, { state: 'failed', resolution, force: true });
-      notLive.push({ key: record.key, sha: record.sha, requestId: record.requestId, id: record.id, agentName: record.agentName, account: record.account, session: record.session, resolution });
+      await close(record, { state: 'failed', resolution, force: true });
+      recordNotLive(record, resolution);
       changed++;
       continue;
     }
-    // A pending pull-request reviewer session from before the control-plane merger has no verdict the
-    // loop can read any more (GY-2010): it settles as cancelled, so its request is relaunched as a
-    // control-plane review of the current head.
     if (record.mode !== 'control-plane' && !record.verdict && !readVerdict) {
-      await closeReviewSession(root, record, { run: dependencies.run, now: () => now }, { state: 'cancelled', resolution: `GitHub pull-request reviews are no longer read (GY-2010); the review of ${record.sha.slice(0, 12)} is asked again through the control plane`, force: true });
+      await close(record, { state: 'cancelled', resolution: `GitHub pull-request reviews are no longer read (GY-2010); the review of ${record.sha.slice(0, 12)} is asked again through the control plane`, force: true });
       changed++;
       continue;
     }
     const answered = new Set(ledger.reviews.filter(entry => entry.id !== record.id && entry.key === record.key && entry.sha === record.sha && entry.verdict).map(entry => entry.verdict!.reviewId));
-    // A control-plane session's verdict is on the item (`reviewLaunch.verdict`, server/review-verdict.ts).
     const observed = record.verdict ?? (readVerdict ? await observe(record, reviewer, answered) : controlPlaneVerdict(record, dependencies.work));
     if (observed === unread) continue;
     const verdict = observed ?? undefined;
     const refusedLaunch = !verdict && record.mode === 'control-plane' ? controlPlaneRefusal(record, dependencies.work) : null;
-    // A dismissed approval is not an answer: the session is recorded unanswered, with the
-    // dismissal and its cause, so the request is relaunched exactly as any other unanswered
-    // session is rather than settling a request the review gate still refuses.
     const dismissed = verdict?.state === 'DISMISSED' ? dismissalResolution(record, dependencies.work) : null;
     const expired = !verdict && Date.parse(record.tokenExpiresAt) <= now.getTime();
     const stale = verdict ? null : staleReviewReason(record, dependencies.work);
-    // A session that finished, vanished or sits blocked without a verdict is retried where it
-    // stopped: the loop itself prompts it once to post the verdict it already judged, so the
-    // master never has to. One still without a verdict after a grace period is recorded as
-    // failed, and the request relaunched as its next attempt. That one prompt is also the
-    // re-prompt of a session that never took up its request (GY-93): it carries the request, and
-    // a session still unacknowledged when the grace ends is recorded as never started — but not
-    // before a whole acknowledgement interval has followed the re-prompt (settlementDue), since
-    // the interval is configured and the grace is not.
     let failed: string | null = refusedLaunch;
     if (!verdict && !expired && !stale && !failed && dependencies.agents) {
       const agent = dependencies.agents.find(candidate => candidate.name === record.agentName);
       const screen = () => readSessionScreen(record.agentName, dependencies.run);
       const judged = await acknowledgeLaunch(record, agent, { now: now.getTime(), ackMs, result: false, screen });
       if (judged.changed) changed++;
-      // GY-3234: a session gone from Herdr whose registry session is ended too is dead, not idle:
-      // no reminder can reach it, so it settles on this pass and its request relaunches on the
-      // same tick as a lost run, rather than waiting out the idle grace or the token.
-      // GY-3748: a review session not live 2 minutes after launch is released and relaunched on the next eligible account.
       const headlessLive = !record.pane && !!liveRun(record.agentName);
       if (!agent && record.session && dependencies.registry && !liveSessions(dependencies.registry).some(session => session.id === record.session))
         failed = `${lostRunReason}: the reviewer ${record.pane ? `pane ${record.pane}` : 'headless run'} (${record.agentName}) exited and its registry session ${record.session} is ended, without a verdict on ${record.sha.slice(0, 12)}; it is relaunched at once`;
       else if (!record.pane && !agent && !headlessLive && now.getTime() - Date.parse(record.requestedAt) >= reviewNotLiveMs) {
         failed = `${lostRunReason}: the reviewer session (${record.agentName}${record.account ? ` on ${record.account}` : ''}) was not live 2 minutes after launch without a verdict on ${record.sha.slice(0, 12)}; released and relaunched on the next eligible account`;
-        notLive.push({ key: record.key, sha: record.sha, requestId: record.requestId, id: record.id, agentName: record.agentName, account: record.account, session: record.session, resolution: failed });
+        recordNotLive(record, failed);
       } else if (!agent || ['done', 'idle', 'blocked'].includes(agent.agent_status ?? '')) {
         if (!record.idleSince) {
           record.idleSince = now.toISOString(); changed++;
           if (agent && !record.repromptedAt) markReprompted(record, now.getTime());
           const item = dependencies.work?.find(entry => entry.key === record.key && entry.policyRevision === record.policyRevision);
-          // A headless run that is gone has no pane to prompt: the grace alone settles it.
-          if (record.pane) try { await retry(record, reviewRetryPrompt(config.repository, record, item?.criteria, config.cliPath, item?.scenarioRequirements)); }
-          catch { /* the grace period records the session as failed when the prompt cannot reach it */ }
-        }
-        else if (now.getTime() - Date.parse(record.idleSince) >= (record.acknowledgedAt ? reviewVerdictReminderMs : reviewIdleGraceMs) && settlementDue(record, agent, { now: now.getTime(), ackMs })) failed = await settlementReason(record, agent, { now: now.getTime(), ackMs, screen }, agent?.agent_status === 'blocked'
+          if (record.pane) try { await retry(record, reviewRetryPrompt(config.repository, record, item?.criteria, config.cliPath, item?.scenarioRequirements)); } catch {}
+        } else if (now.getTime() - Date.parse(record.idleSince) >= (record.acknowledgedAt ? reviewVerdictReminderMs : reviewIdleGraceMs) && settlementDue(record, agent, { now: now.getTime(), ackMs })) failed = await settlementReason(record, agent, { now: now.getTime(), ackMs, screen }, agent?.agent_status === 'blocked'
           ? `the reviewer session ended waiting on input (Herdr reports it blocked) instead of deciding on its own, without a verdict on ${record.sha.slice(0, 12)}`
           : `the reviewer session finished (${agent?.agent_status ?? 'gone from Herdr'}) without posting a verdict on ${record.sha.slice(0, 12)}`);
       } else {
         if (record.idleSince) { delete record.idleSince; changed++; }
-        // GY-3164: a session that still reports running is the one the idle grace above never
-        // reaches. The silence bound reads its screen — the runtime's frame stripped, so a spinner
-        // or a menu counts as no output while real work does not — and a session that has posted no
-        // verdict and changed no output for run.reviewSilenceMinutes (default 10) is ended here and
-        // its review relaunched once on another reviewer profile by the dispatch tick, which reads
-        // the silent minutes this settle records. Any change to the screen resets the bound.
         const silence = reviewSilenceMs(config);
         if (Date.parse(record.requestedAt) <= now.getTime() - silence) {
           const words = sessionWords(await screen());
@@ -1595,12 +1391,10 @@ export async function reconcileReviews(root: string, config: MasterConfig, depen
     if (verdict && !record.acknowledgedAt) { record.acknowledgedAt = now.toISOString(); changed++; }
     if (!verdict && !expired && !stale && !failed) continue;
     if (verdict) record.verdict = verdict;
-    if (dismissed) await closeReviewSession(root, record, { run: dependencies.run, now: () => now }, { state: 'failed', resolution: dismissed, force: true });
-    else if (verdict) await closeReviewSession(root, record, { run: dependencies.run, now: () => now }, { state: 'completed', force: true });
-    else if (stale) await closeReviewSession(root, record, { run: dependencies.run, now: () => now }, { state: 'cancelled', resolution: stale, force: true });
-    // No request outlives its own token (GY-137): an expired one whose session Herdr no longer
-    // reports settles as expired whatever its pane's state, with any close failure kept as attention.
-    else await closeReviewSession(root, record, { run: dependencies.run, now: () => now }, { state: failed ? 'failed' : 'expired', resolution: failed ?? `the reviewer token expired at ${record.tokenExpiresAt} without a verdict on ${record.sha.slice(0, 12)}`, force: !failed && !sessionReported(dependencies.agents, record.agentName) });
+    await close(record, dismissed ? { state: 'failed', resolution: dismissed, force: true }
+      : verdict ? { state: 'completed', force: true }
+      : stale ? { state: 'cancelled', resolution: stale, force: true }
+      : { state: failed ? 'failed' : 'expired', resolution: failed ?? `the reviewer token expired at ${record.tokenExpiresAt} without a verdict on ${record.sha.slice(0, 12)}`, force: !failed && !sessionReported(dependencies.agents, record.agentName) });
     changed++;
   }
   // A settled session still in its own pane holds its agent name and nothing else (GY-1072): its
