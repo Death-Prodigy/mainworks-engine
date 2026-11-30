@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { readCredentialFile } from '../private-file.js';
 import { registryCommand } from '../cli/master-registry.js';
 import { readDaemonState } from '../daemon/state.js';
+import { dockerBytes } from '../daemon/leftovers.js';
 import { masterConfigSchema } from '../master/profiles.js';
 import type { AgentRegistry } from '../model/registry.js';
 import { publishedSourceImages } from './adapters.js';
@@ -104,19 +105,58 @@ function worktreeRepositories(root: string, carried: string[]): string[] {
 }
 
 function scanFiles(paths: string[], skip: string[]) {
-  const unreadable: string[] = [], skipped: string[] = [];
+  const unreadable: string[] = [], skipped: string[] = [], seen = new Set<string>();
+  let bytes = 0;
   const visit = (path: string) => {
-    if (skip.includes(path)) return;
+    if (skip.includes(path) || seen.has(path)) return;
+    seen.add(path);
     try {
       const entry = lstatSync(path);
       if (entry.isSymbolicLink()) return;
       if (special(entry)) skipped.push(path);
       else if (entry.isDirectory()) for (const name of readdirSync(path)) visit(join(path, name));
-      else accessSync(path, constants.R_OK);
+      else {
+        accessSync(path, constants.R_OK);
+        if (entry.isFile()) bytes += entry.size;
+      }
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') unreadable.push(path); }
   };
   for (const path of paths) visit(path);
-  return { unreadable: [...new Set(unreadable)], skipped: [...new Set(skipped)] };
+  return { unreadable: [...new Set(unreadable)], skipped: [...new Set(skipped)], bytes };
+}
+
+const targetSpaceMargin = 1.2;
+
+function formatBytes(bytes: number): string {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let value = bytes, unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+  return unit === 0 ? `${Math.round(value)} B` : `${value.toFixed(1)} ${units[unit]}`;
+}
+
+function parseDfAvailableBytes(output: string): number | null {
+  const lines = output.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (lines.length < 2) return null;
+  const cols = lines.at(-1)!.split(/\s+/);
+  const capIndex = cols.findIndex((col, idx) => idx >= 4 && /^(?:\d+%|-)$/.test(col));
+  const kb = Number(capIndex >= 4 ? cols[capIndex - 1] : cols[3]);
+  return Number.isFinite(kb) && kb >= 0 ? kb * 1024 : null;
+}
+
+async function probeTargetFreeBytes(directory: string, execCommand: RemoteExec): Promise<number | null> {
+  const script = `p=${shellQuote(directory)}; while [ ! -e "$p" ] && [ ! -L "$p" ]; do parent=$(dirname "$p"); [ "$parent" = "$p" ] && break; p=$parent; done; df -Pk "$p"`;
+  const result = await execCommand('sh', ['-c', script]);
+  return result.code === 0 ? parseDfAvailableBytes(result.stdout) : null;
+}
+
+async function dockerVolumeBytes(volume: string): Promise<number> {
+  const result = await capture('docker', ['system', 'df', '-v', '--format', 'json'], { timeout: 30_000 });
+  if (result.code !== 0) return 0;
+  try {
+    const parsed = JSON.parse(result.stdout) as { Volumes?: { Name?: string; Size?: string }[] };
+    const row = (parsed.Volumes ?? []).find(entry => entry.Name === volume);
+    return row ? dockerBytes(row.Size) : 0;
+  } catch { return 0; }
 }
 
 /** Stages content in a temporary file and transfers it to `to:destPath` with rsync. */
@@ -397,6 +437,19 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     ...(state?.mergeWriter.inFlight ? [`${state.mergeWriter.inFlight.key} is in a merge trial`] : []),
     ...(state?.mergeWriter.queue ?? []).map(entry => `${entry.key} is queued to merge`),
   ];
+  const stateName = basename(stateDirectory(root)), rootSkipped = [join(stateName, 'worktrees'), join(stateName, 'masked')], databaseFiles = [basename(postgres), basename(volumeArchive)];
+  const { unreadable, skipped: specials, bytes: fileBytes } = scanFiles(
+    [...directories, ...(hasMachineDir ? [sourceMachineDir] : []), ...unitFiles, ...credentials],
+    [...rootSkipped.map(entry => join(root, entry)), ...(!local ? [volumeArchive] : [])],
+  );
+  const copyBytes = fileBytes + (local ? 0 : await dockerVolumeBytes(volume));
+  const requiredBytes = Math.ceil(copyBytes * targetSpaceMargin);
+  const spaceDirectory = options.into ? join(resolve(options.into), targetDirectory) : targetDirectory;
+  const availableBytes = options.into ? await probeTargetFreeBytes(spaceDirectory, capture) : sshOk ? await probeTargetFreeBytes(targetDirectory, remoteExec) : null;
+  if (availableBytes !== null && availableBytes < requiredBytes) {
+    targetRefusals.push(`${to} has ${formatBytes(availableBytes)} free at ${targetDirectory}, below the ${formatBytes(requiredBytes)} needed (${formatBytes(copyBytes)} to copy plus 20%); free space on ${to} and rerun`);
+  }
+
   const refusals = [
     ...targetRefusals,
     ...workRefusals,
@@ -410,8 +463,6 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const planeStop = localPlaneUnit ? [['systemctl', '--user', 'stop', localPlaneUnit]] : [['docker', 'compose', '--project-directory', join(directory, 'compose'), 'stop']];
   const stop = [...loopStop, ...planeStop];
   const sourceSystemdUnits = [...loopUnitNames, ...(localPlaneUnit ? [localPlaneUnit] : [])];
-  const stateName = basename(stateDirectory(root)), rootSkipped = [join(stateName, 'worktrees'), join(stateName, 'masked')], databaseFiles = [basename(postgres), basename(volumeArchive)];
-  const { unreadable, skipped: specials } = scanFiles([...directories, ...(hasMachineDir ? [sourceMachineDir] : []), ...unitFiles, ...credentials], rootSkipped.map(entry => join(root, entry)));
   const skipped = specials.length ? `Left behind ${specials.length} socket, FIFO or device file${specials.length === 1 ? '' : 's'}, which nothing can copy: ${specials.join(', ')}` : null;
   const start = [
     ...(options.into ? [trialImageStartCommand(root)] : []),
