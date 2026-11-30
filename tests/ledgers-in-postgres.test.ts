@@ -25,9 +25,8 @@ import type { DispatchEffects } from '../src/dispatch/effects.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 
 const token = 'fixture-coordinator-token'.padEnd(40, 'x');
-let store: Store, url = '', lockStore: Store;
-useTestStore('ledgers_in_postgres', { credentials: [{ id: 'fixture-loop', role: 'coordinator', token }, { id: 'worker', role: 'worker', token: 'worker-token'.padEnd(40, 'x') }] }, ctx => { ({ store, url } = ctx); });
-useTestStore('loop_state_coordination_lock', {}, ctx => { lockStore = ctx.store; });
+let store: Store, url = '';
+useTestStore('ledgers_in_postgres', { credentials: [{ id: 'fixture-loop', role: 'coordinator', token }, { id: 'worker', role: 'worker', token: 'worker-token'.padEnd(40, 'x') }], storeOptions: { migrated: true } }, ctx => { ({ store, url } = ctx); });
 
 test('ledgers-in-postgres: first cycle migrates legacy files, resumes attempts and dispatch, and launches past 200 records', async () => {
   const host = await fleet({ name: 'claude-reviewer', agentName: 'reviewer', kind: 'claude', concurrency: 20 }, 'claude-reviewer');
@@ -66,7 +65,7 @@ test('ledgers-in-postgres: first cycle migrates legacy files, resumes attempts a
     reconcileReviews: (work, agents) => reconcileReviews(host.root, config, { work, agents, run: host.run, observe: () => null }),
     reconcileProducers: (work, agents) => reconcileProducers(host.root, config, work, agents, { run: host.run }),
     launchReview: async (work, request, profile, agents, at) => {
-      const result = await launchReview(host.root, work, profile.name, agents, at, { run: host.run, registerLaunch: host.registerLaunch, requestId: request.id, probe: registry.probe });
+      const result = await launchReview(host.root, work, profile.name, agents, at, { run: host.run, registerLaunch: host.registerLaunch, requestId: request.id, probe: registry.probe, headlessStartupMs: 0 });
       launched.push('review'); return result;
     },
     launchProducer: async (work, request, profile, agents, at) => {
@@ -122,7 +121,7 @@ test('ledgers-in-postgres: first cycle migrates legacy files, resumes attempts a
 });
 
 test('ledgers-in-postgres: a loop-state write never waits on the coordination lock (GY-3341)', async () => {
-  const store = lockStore;
+  const scope = '00'.padEnd(64, '0');
   const cursor = emptyDispatchCursor(masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard', repository: 'owner/project', baseBranch: 'main', githubAppId: 1, hostId: 'machine-a', masterAgentName: 'gmp', workers: [] }));
   cursor.ticks = 3;
   // Another session holds the fleet advisory lock, as a slow host's coordination batches do.
@@ -133,12 +132,15 @@ test('ledgers-in-postgres: a loop-state write never waits on the coordination lo
     // Executor bookkeeping is not a coordination decision: the write settles while the fleet lock is
     // held. Waiting on it (the base tip) outlived the pool's 60 s statement timeout on a slow host,
     // and the control plane answered the loop's own cursor save with a 500.
-    const fiveSeconds = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the loop-state write waited on the coordination lock')), 5_000));
-    await assert.doesNotReject(Promise.race([storedLoopState(store, { id: 'loop', role: 'coordinator' }, '00'.padEnd(64, '0')).write('dispatch', [cursor]), fiveSeconds]));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const fiveSeconds = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('the loop-state write waited on the coordination lock')), 5_000); });
+    try {
+      await assert.doesNotReject(Promise.race([storedLoopState(store, { id: 'loop', role: 'coordinator' }, scope).write('dispatch', [cursor]), fiveSeconds]));
+    } finally { clearTimeout(timer); }
   } finally {
     await holder.query('ROLLBACK');
     holder.release();
   }
-  const saved = (await store.pool.query(`SELECT data->>'ticks' AS ticks FROM loop_state WHERE kind='dispatch'`)).rows[0];
+  const saved = (await store.pool.query(`SELECT data->>'ticks' AS ticks FROM loop_state WHERE scope=$1 AND kind='dispatch'`, [scope])).rows[0];
   assert.equal(saved.ticks, '3', 'the write landed while the coordination lock was held elsewhere');
 });
