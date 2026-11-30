@@ -100,11 +100,6 @@ test('integration:review-reasons-name-the-finding — stored 11-28 verdict texts
       event: verdict('GY-4152', 80, 'src/daemon/lead-repair.ts:103 — Duplicate refusal fails for long faults. The loop fingerprints the last 1000 characters of the fault, while the CLI (src/cli/master/operations.ts:72,75) fingerprints the first 500 characters'),
       expected: 'missed sibling',
     },
-    {
-      name: 'host or trial fault resubmit (GY-4149 Lead rework)',
-      event: leadRework(85, 'All three refusals were the trial-host fault (missing mainworks-trial:local, GY-4160), now cleared: trials build again since 17:27Z. Resubmit approved head 8dae265e36d7 unchanged; requirements unchanged.'),
-      expected: 'host or trial fault',
-    },
   ];
 
   for (const { name, event, expected } of cases) {
@@ -112,6 +107,12 @@ test('integration:review-reasons-name-the-finding — stored 11-28 verdict texts
     assert.notEqual(label, 'other', `${name} must not be labeled 'other'`);
     assert.equal(label, expected, `${name} label`);
   }
+
+  // GY-4294: Lead reworks count under 'lead', never under 'review' or reviewReasons.
+  const leadFlow = flowNumbers([item('GY-4149', [leadRework(85, 'All three refusals were the trial-host fault (missing mainworks-trial:local, GY-4160), now cleared: trials build again since 17:27Z. Resubmit approved head 8dae265e36d7 unchanged; requirements unchanged.')])], 6, now);
+  assert.equal(leadFlow.rework.lead, 1);
+  assert.equal(leadFlow.rework.review, 0);
+  assert.deepEqual(leadFlow.reviewReasons, []);
 });
 
 test('integration:review-reasons-name-the-finding — replayed over the stored 11-28 6h window, at most one in five verdicts is labeled other', () => {
@@ -137,9 +138,11 @@ test('integration:review-reasons-name-the-finding — replayed over the stored 1
   ];
 
   const flow = flowNumbers([item('GY-4171', events)], 6, now);
+  const verdicts = events.filter(event => event.binding !== null);
   const total = flow.rework.review + flow.rework['product review'];
-  assert.equal(total, events.length);
-  const other = events.filter(event => labelOf(event) === 'other').length;
+  assert.equal(total, verdicts.length);
+  assert.equal(flow.rework.lead, events.length - verdicts.length);
+  const other = verdicts.filter(event => labelOf(event) === 'other').length;
   assert.ok(other * 5 <= total, `expected at most 1/5 'other', got ${other}/${total}: ${JSON.stringify(flow.reviewReasons)}`);
   assert.ok(flow.reviewReasons.length > 0 && flow.reviewReasons[0].label !== 'other', `top reason should name the finding kind, got ${JSON.stringify(flow.reviewReasons)}`);
 });

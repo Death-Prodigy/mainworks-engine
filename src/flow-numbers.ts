@@ -6,7 +6,7 @@ export const flowWindows = { '6h': 6, '24h': 24, '7d': 168 } as const;
 export type FlowWindow = keyof typeof flowWindows;
 export const flowStations = ['ready', 'build', 'review', 'test queue', 'merge trial', 'acceptance', 'waiting for sign-off', 'waiting for the merge writer', 'merge', 'live'] as const;
 type FlowStation = typeof flowStations[number];
-export const reworkCauses = ['review', 'product review', 'merge trial', 'acceptance', 'base moved', 'red base'] as const;
+export const reworkCauses = ['review', 'product review', 'merge trial', 'acceptance', 'base moved', 'red base', 'lead'] as const;
 type ReworkCause = typeof reworkCauses[number];
 
 /**
@@ -59,18 +59,18 @@ function reworkCause(reason: string, binding: string | null | undefined): Rework
   if (/base failure|on the base tip too/i.test(reason)) return 'red base';
   if (ground.endsWith(`:${mergeWriterTrialGround}`)) return 'merge trial';
   if (/:proof|:human:/.test(ground)) return 'acceptance';
-  if (/product review/.test(reason)) return 'product review';
-  return 'review';
+  if (ground.includes(':product-verdict:') || /product review requested changes/i.test(reason) || (ground.includes(':verdict:') && /product review/i.test(reason))) return 'product review';
+  if (ground.includes(':verdict:') || /requested changes on /i.test(reason)) return 'review';
+  return 'lead';
 }
 
-/** GY-3839 / GY-4171: a short label for a review's first BLOCKING finding (past its `PATH:LINE — ` or `SCREEN — ` prefix), or a Lead rework reason when no BLOCKING line is present. */
+/** GY-3839 / GY-4171: a short label for a review's first BLOCKING finding (past its `PATH:LINE — ` or `SCREEN — ` prefix). */
 function reviewReason(reason: string): string {
   const blocking = /BLOCKING:?\s*(.*)/.exec(reason)?.[1];
   const line = blocking ?? reason;
   const prefix = blocking ? /\s[-–—]\s/.exec(line) : null;
   const head = prefix ? line.slice(0, prefix.index) : '';
   const finding = prefix ? line.slice(prefix.index + prefix[0].length) : line;
-  if (!blocking && /trial-host fault|flaking under host load|timing out at host load|resubmit (?:approved |your current )?head|no workspace record|stuck in build/i.test(reason)) return 'host or trial fault';
   if (/\bplanner\b.*\bmaster\b/i.test(finding)) return 'old planner name';
   if (/weaken|assertion|\bcheck\b.*\b(?:deleted|removed|dropped)\b/i.test(finding)) return 'weakened assertion';
   if (/regress|no longer|used to/i.test(finding)) return 'regression';
