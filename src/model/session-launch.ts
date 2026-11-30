@@ -24,7 +24,7 @@ import { coordinateOwed } from './launch-sentinel.js';
  */
 const coordinateAttempts = 3;
 const coordinateRetryMs = 500;
-export interface LaunchedCoordinates { pane?: string | null; agentName?: string | null }
+export interface LaunchedCoordinates { pane?: string | null; agentName?: string | null; transcript?: string | null }
 export async function registeredLaunch<T>(record: ((handle: SessionHandleInput) => Promise<unknown>) | undefined, handle: SessionHandleInput,
   start: () => Promise<T>, coordinates: (launched: T) => LaunchedCoordinates | undefined = launched => launched as LaunchedCoordinates | undefined,
   attach?: (pane: string) => string): Promise<T> {
@@ -46,8 +46,8 @@ export async function registeredLaunch<T>(record: ((handle: SessionHandleInput) 
     throw error;
   }
   const where = coordinates(launched);
-  const pane = where?.pane ?? null, agentName = where?.agentName ?? null;
-  if (!registered || pane || (agentName && agentName !== handle.agentName)) {
+  const pane = where?.pane ?? null, agentName = where?.agentName ?? null, transcript = where?.transcript ?? null;
+  if (!registered || pane || transcript || (agentName && agentName !== handle.agentName)) {
     // A registration that was refused, unanswered, or never written is taken over now: this attempt's
     // runtime started, so the launcher let it run and it is the session the record must describe. The
     // record it takes over may still be running under the same id as another session's (GY-1532:
@@ -56,7 +56,7 @@ export async function registeredLaunch<T>(record: ((handle: SessionHandleInput) 
     // reopened record carries none of the previous session's observation, which would otherwise
     // read this one's pane, listed before its agent starts, as an agent that exited.
     if (!registered) await record({ ...handle, launch, supersede: true, state: 'finished', outcome: `superseded: a later launch for ${handle.subject ?? handle.id} started its runtime, so this record describes the session before it` }).catch(() => {});
-    const coordinated = { ...handle, launch, ...(registered ? {} : { supersede: true }), state: 'running' as const, ...(agentName ? { agentName } : {}), ...(pane ? { pane, ...(attach ? { attach: attach(pane) } : {}) } : {}) };
+    const coordinated = { ...handle, launch, ...(registered ? {} : { supersede: true }), state: 'running' as const, ...(agentName ? { agentName } : {}), ...(pane ? { pane, ...(attach ? { attach: attach(pane) } : {}) } : {}), ...(transcript ? { transcript } : {}) };
     for (let attempt = 1; attempt <= coordinateAttempts; attempt++) {
       const answered = await record(coordinated).then(answer => answer !== coordinateOwed ? 'landed' : 'owed', () => 'refused' as const);
       if (answered !== 'refused') break; // landed, or stashed owed with this payload for the next cycle's retry (GY-1895)

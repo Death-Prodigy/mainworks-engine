@@ -962,7 +962,7 @@ export async function launchReview(root: string, work: Work, profileName: string
         };
       };
       const delivery: RequestDelivery = 'request';
-      let answered: Promise<Awaited<ReturnType<typeof postReview>>> | null = null, headlessContext: HeadlessReviewContext | null = null;
+      let answered: Promise<Awaited<ReturnType<typeof postReview>>> | null = null, transcript: string | null = null, headlessContext: HeadlessReviewContext | null = null;
       let serving: { url: string; directory: string; close: () => Promise<void> } | null = null, noApp = false;
       let remoteServe: { url: string; prefix: string[]; prepareLocal: () => Promise<{ url: string; directory: string; close: () => Promise<void> }> } | null = null;
       const on = { current: selected };
@@ -1030,7 +1030,7 @@ export async function launchReview(root: string, work: Work, profileName: string
         const request = (answer?: string) => reviewPrompt(config, binding, checkout, undefined, reservation.record.reviewInputs!.criteria, reservation.record.reviewRound, work.observation?.candidate.sha === binding.sha ? work.observation.files : null, null, memory, { maps, paths: [...new Set([work.description, ...work.criteria.map(criterion => criterion.text)].flatMap(namedPaths))] }, { head: binding.sha, baseTip: binding.baseSha, ...(postMerge ? { postMerge: { mergeSha: postMerge.mergeSha } } : {}), ...(changedAssertions.length ? { changedAssertions } : {}), ...(product ? { product: true, trialEvidence: productTrialEvidence(work, binding.sha), ...(work.preview?.state === 'running' ? { previewUrl: `${config.url}${work.preview.path}/` } : {}), ...(serving ? { servedUrl: serving.url } : remoteServe ? { servedUrl: remoteServe.url } : {}), ...(noApp ? { noApp: true } : {}) } : {}), ...(answer ? { answer } : {}) }, reservation.record.reviewInputs?.scenarioRequirements);
         const moveAccount = moveOffLoggedOutAccount(config, profile, work.key, on, dependencies.probe, next => prepareAccountLaunch(next.account));
         const diffAndAnswer = `${await reviewDiff(root, binding.baseSha, binding.sha, dependencies.run)}\n${headlessReviewAnswer(binding.key, product, headlessContext.screenshots)}`;
-        ({ settled: answered } = await startHeadlessSession({ name: agentName, work: binding.key, subject: id, kind: prepared.kind, account: on.current.account?.name ?? profileAccount(profile.name), args: prepared.args, environment: prepared.environment, directory: host ? checkout.worktree : checkout.directory,
+        ({ settled: answered, transcript } = await startHeadlessSession({ name: agentName, work: binding.key, subject: id, kind: prepared.kind, account: on.current.account?.name ?? profileAccount(profile.name), args: prepared.args, environment: prepared.environment, directory: host ? checkout.worktree : checkout.directory,
           ...(prepared.loginHome ? { loginHome: prepared.loginHome } : {}),
           contract: prepared.contract, coordinatorRoot: dependencies.coordinatorRoot, credentialMask: prepared.credentialMask, role: prepared.role, exec: headless, moveAccount,
           ...(dependencies.headlessStartupMs !== undefined ? { startupMs: dependencies.headlessStartupMs } : {}),
@@ -1075,7 +1075,7 @@ export async function launchReview(root: string, work: Work, profileName: string
       }).catch(() => {});
       void answered?.then(() => serving?.close(), () => serving?.close());
       return { review: record.id, requestId: record.requestId ?? null, work: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, profile: profile.name, agentName,
-        pane: record.pane, checkout: checkout.directory, reviewer: reviewerIdentity, tokenExpiresAt: minted.expiresAt, approvals, delivery, mode: 'control-plane' as const, launch: registered?.launch ?? null,
+        pane: record.pane, transcript, checkout: checkout.directory, reviewer: reviewerIdentity, tokenExpiresAt: minted.expiresAt, approvals, delivery, mode: 'control-plane' as const, launch: registered?.launch ?? null,
         account: on.current.account ? { environment: on.current.account.name, kind: on.current.account.kind, quota: on.current.health?.quota ?? null, skipped: on.current.skipped } : null,
         recorded: 'the request is recorded; master status reconciles the verdict and closes the session' };
     });
