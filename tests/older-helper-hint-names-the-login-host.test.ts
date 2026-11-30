@@ -50,15 +50,15 @@ test(`${proof} — older record gy-compute@NAME-compute resolves alias HostName 
   assert.equal(remote.older, true);
 
   const [line] = outdatedShimAttention([remote]);
-  const expected = `mainworks host add ${userInfo().username}@omarchypc in a terminal`;
+  const expected = `mainworks host add ${userInfo().username}@omarchypc`;
   assert.ok(line, 'older helper raises an attention line');
   assert.ok(line.text.includes(expected), `expected "${expected}" in text: ${line.text}`);
   assert.ok(line.next.includes(expected), `expected "${expected}" in next: ${line.next}`);
-  assert.doesNotMatch(line.text, /@omarchypc-compute in a terminal/, 'never names the compute alias as the login target');
+  assert.doesNotMatch(line.text, /host add \S+@omarchypc-compute/, 'never names the compute alias as the login target');
   assert.doesNotMatch(line.next, /@omarchypc-compute/, 'never names the compute alias in next');
 });
 
-test(`${proof} — recorded login USER@HOST is preferred over current user, and host add no-terminal message never names the helper-port alias`, async () => {
+test(`${proof} — recorded login USER@HOST is preferred over current user, and host add never names the helper-port alias`, async () => {
   const dir = await temporaryDirectory('older-helper-recorded');
   const file = join(dir, 'hosts.json');
   const alias = 'gy-compute@omarchypc-compute';
@@ -72,6 +72,7 @@ test(`${proof} — recorded login USER@HOST is preferred over current user, and 
       return 'user vish\nhostname omarchypc\nport 22\n';
     }
     if (command === 'ssh') throw Object.assign(new Error('unreachable'), { status: 255 });
+    if (command === 'tailscale') throw new Error('no tailscale');
     throw new Error(`unexpected command: ${command} ${args.join(' ')}`);
   };
 
@@ -83,15 +84,16 @@ test(`${proof} — recorded login USER@HOST is preferred over current user, and 
     local: 'here',
   });
   const [line] = outdatedShimAttention(readings.filter(r => !r.local));
-  assert.ok(line!.text.includes('mainworks host add alice@omarchypc in a terminal'), line!.text);
-  assert.ok(line!.next.includes('mainworks host add alice@omarchypc in a terminal'), line!.next);
+  assert.ok(line!.text.includes('mainworks host add alice@omarchypc'), line!.text);
+  assert.ok(line!.next.includes('mainworks host add alice@omarchypc'), line!.next);
 
-  // 2. host add without a terminal on vish@omarchypc-compute (resolving to omarchypc:2222) prints
+  // 2. host add without a terminal on vish@omarchypc-compute (resolving to omarchypc:2222) targets
   // the login target (never the helper-port alias).
   await assert.rejects(
     addHost('vish@omarchypc-compute', { file: join(dir, 'empty-hosts.json'), knownHosts: join(dir, 'known_hosts'), run, terminal: false }),
     (error: Error) => {
-      assert.equal(error.message, 'Run this in a terminal: mainworks host add vish@omarchypc');
+      assert.match(error.message, /^vish@omarchypc was not prepared:/);
+      assert.doesNotMatch(error.message, /omarchypc-compute/);
       return true;
     },
   );
@@ -100,7 +102,8 @@ test(`${proof} — recorded login USER@HOST is preferred over current user, and 
   await assert.rejects(
     addHost('vish@omarchypc-compute', { file, knownHosts: join(dir, 'known_hosts'), run, terminal: false }),
     (error: Error) => {
-      assert.equal(error.message, 'Run this in a terminal: mainworks host add alice@omarchypc');
+      assert.match(error.message, /^alice@omarchypc was not prepared:/);
+      assert.doesNotMatch(error.message, /omarchypc-compute/);
       return true;
     },
   );
@@ -116,7 +119,7 @@ test(`${proof} — recorded login USER@HOST is preferred over current user, and 
   withEnv({ HOME: sshHome }, () => {
     const [direct] = outdatedShimAttention([{ host: 'gy-compute@alpha-compute', away: false, older: true }]);
     assert.ok(
-      direct!.text.includes(`mainworks host add ${userInfo().username}@alpha in a terminal`),
+      direct!.text.includes(`mainworks host add ${userInfo().username}@alpha`),
       `real ssh -G resolves alpha-compute to alpha: ${direct!.text}`,
     );
     assert.doesNotMatch(direct!.next, /alpha-compute/);

@@ -991,9 +991,9 @@ export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 
       const detail = `${probe.host} runs an older helper${probe.perInstallPool ? ' (per-install trial-slots pool)' : ''}${probe.e2eLocal ? ', so its e2e cases run on this machine' : ''}`;
       return [{ subject: `host ${probe.host}`, text: isListed ? detail : `${detail}: run ${hostAddCommand(probe.host, probe.login)} to update it`, next: isListed ? `The loop updates the helper on ${key} automatically when supported` : `Run ${hostAddCommand(probe.host, probe.login)}` }];
     }
-    // GY-3891: a host migrated without sudo stays ready; one low-priority line says how to replace the root-installed helper when convenient. GY-4245: listed machines drop the host add prompt.
+    // GY-3891, GY-4302: a host migrated without sudo is already running the current helper; never ask the owner to run host add.
     if (!probe.away && probe.migrated) {
-      return isListed ? [] : [{ subject: `host ${probe.host}`, text: `${probe.host}: updated without sudo; run mainworks host add ${hostLoginTarget(probe.host, probe.login)} when convenient to replace the installed helper`, next: `Run mainworks host add ${hostLoginTarget(probe.host, probe.login)} when convenient to replace the installed helper` }];
+      return isListed ? [] : [{ subject: `host ${probe.host}`, text: `${probe.host}: updated without sudo (running current helper)`, next: `No owner action needed; helper updates automatically without sudo` }];
     }
     return [];
   });

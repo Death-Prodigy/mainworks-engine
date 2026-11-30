@@ -367,6 +367,13 @@ export async function shardHosts(label: string, names: string[], images: Record<
   }
   await executable(join(bin, 'ssh'), `#!/bin/sh
 if [ "$1" = -G ]; then exec /usr/bin/ssh "$@"; fi
+prev=
+for arg; do
+  if [ "$prev" = -o ]; then
+    case "$arg" in SetEnv=*=*) kv="\${arg#SetEnv=}"; export "\${kv%%=*}"="\${kv#*=}" ;; esac
+  fi
+  prev="$arg"
+done
 for arg; do case "$arg" in -fNM|-O) exit 0;; esac; done
 for last; do :; done
 for arg; do case "$arg" in *@*) target="$arg";; esac; done

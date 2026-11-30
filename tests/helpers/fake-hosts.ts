@@ -196,6 +196,7 @@ exit 0
   sudo: `#!/bin/sh
 D='${dir}'
 full="$*"
+[ "$1" = -n ] && shift
 [ "$1" = -u ] && user="$2" && shift 2
 while :; do case "$1" in *=*) export "$1"; shift ;; *) break ;; esac; done
 export HOME="$D/home/$user" USER="$user" LOGNAME="$user" FAKE_SSH_USER="$user"

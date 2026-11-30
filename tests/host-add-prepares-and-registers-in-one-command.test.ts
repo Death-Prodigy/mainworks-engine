@@ -48,14 +48,8 @@ const output = async (argv: string[]) => {
   return { lines, relayed: relayed.join('') };
 };
 
-test(`${proof} — without a terminal nothing changes and the exact command is printed; in a terminal one command prepares, records and probes; again it is a no-op`, { timeout: 120_000 }, async () => {
+test(`${proof} — one command prepares, records and probes (with or without a terminal); again it is a no-op`, { timeout: 120_000 }, async () => {
   const target = `${ownerLogin}@fresh`;
-  terminal(false);
-  await assert.rejects(main(['host', 'add', target]), (error: Error) => { assert.equal(error.message, `Run this in a terminal: mainworks host add ${target}`); return true; });
-  assert.deepEqual(await recorded(), [], 'nothing recorded');
-  assert.equal(existsSync(hosts.home('fresh')), false, 'nothing prepared on the host');
-  assert.equal(await sudoCalls(), 0);
-
   terminal(true);
   const added = await output(['host', 'add', target]);
   assert.equal(await sudoCalls(), 1, 'the prepare script ran once, with sudo, over the SSH session');
@@ -66,6 +60,7 @@ test(`${proof} — without a terminal nothing changes and the exact command is p
   const keys = await readFile(join(hosts.home('fresh'), '.ssh', 'authorized_keys'), 'utf8');
   assert.ok(keys.includes(`restrict,command="graphyard-host-shim-${hostShimDigest}" ${hosts.publicKey}`), "this machine's key reaches only the helper");
 
+  terminal(false);
   const again = await output(['host', 'add', target]);
   assert.deepEqual(again.lines, ['gy-compute@fresh is already prepared and added: nothing to do.']);
   assert.equal(await sudoCalls(), 1, 'no second sudo');
@@ -74,7 +69,7 @@ test(`${proof} — without a terminal nothing changes and the exact command is p
 
 test(`${proof} — host prepare stays for machines with no SSH login, and attention lines name the one command`, async () => {
   assert.match((await output(['host', 'prepare'])).relayed, /#!\/bin\/sh\n# Run once on the host with: sudo sh prepare\.sh/);
-  const command = `mainworks host add ${userInfo().username}@box in a terminal`;
+  const command = `mainworks host add ${userInfo().username}@box`;
   for (const probe of [{ host: 'gy-compute@box', away: true, update: true }, { host: 'gy-compute@box', away: false, older: true }]) {
     const [line] = outdatedShimAttention([probe]);
     assert.ok(`${line!.text} ${line!.next}`.includes(command), `${line!.text} / ${line!.next}`);
@@ -86,7 +81,7 @@ test(`${proof} — guide infra says how to add a machine in at most three senten
   const cell = /^\| Compute machines \| (.*?) Merge trials/m.exec(infra)?.[1] ?? '';
   const sentences = cell.split(/(?<=\.) /);
   assert.ok(sentences.length <= 3, cell);
-  assert.match(sentences[0]!, /mainworks host add YOU@HOST` in a terminal/);
+  assert.match(sentences[0]!, /mainworks host add YOU@HOST`/);
   assert.match(sentences[1]!, /host share HOST KEY/);
   assert.match(sentences[2]!, /^Helper updates then need nobody\.$/);
 });

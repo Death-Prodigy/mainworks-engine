@@ -164,6 +164,12 @@
       "name": "Move an install with a recorded build machine and helper signing key, verifying the target lists the machine, runs trials and Builders, accepts signed helper updates, keeps file modes (0600 for the key) and merges into an existing target machine directory (GY-4290)",
       "run": "node --import tsx tests/helpers/run-tests.ts tests/install-move-keeps-build-machines.test.ts",
       "timeoutSeconds": 300
+    },
+    {
+      "kind": "command",
+      "name": "Confined Lead session adds a stand-in machine via tailnet fallback with no TTY, updates a pre-GY-3891 forced launcher with no sudo, and owner asks are limited to passwords, money and credentials (GY-4302)",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/owner-asks-only-for-passwords-money-credentials.test.ts tests/lead-adds-and-updates-hosts-without-owner.test.ts",
+      "timeoutSeconds": 300
     }
   ]
 }

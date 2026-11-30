@@ -144,8 +144,8 @@ test(`${proof} — missing MAINWORKS_SIGNERS raises one Needs-you entry with hos
   const counterFile = join(hosts.root, 'update-attempts.log');
   await writeFile(hostsJson, JSON.stringify([{ target, login, addedAt: '2026-11-20T00:00:00.000Z' }]));
 
-  // Stand-in pre-GY-3891 helper: update-shim fails with Python KeyError: 'MAINWORKS_SIGNERS'.
-  const keyErrorFail = `exec python3 -I -c "import os; os.environ['MAINWORKS_SIGNERS']"`;
+  // Stand-in pre-GY-3891 helper on an sshd that strips SetEnv: update-shim fails with Python KeyError: 'MAINWORKS_SIGNERS'.
+  const keyErrorFail = `unset MAINWORKS_SIGNERS; exec python3 -I -c "import os; os.environ['MAINWORKS_SIGNERS']"`;
   await writeFile(hosts.shim, oldHelperScript(counterFile, hostShimVerbs, keyErrorFail));
 
   const run: ChildRun = (command, args, options) =>
@@ -241,7 +241,7 @@ test(`${proof} — readHostReadings missing-verb path also stops retrying on mis
 
   // Missing a non-trial verb (e.g. run-e2e:1) so readHostReadings itself invokes updateHostShim.
   const missingVerbList = hostShimVerbs.filter(v => v !== 'run-e2e:1');
-  const keyErrorFail = `exec python3 -I -c "import os; os.environ['MAINWORKS_SIGNERS']"`;
+  const keyErrorFail = `unset MAINWORKS_SIGNERS; exec python3 -I -c "import os; os.environ['MAINWORKS_SIGNERS']"`;
   await writeFile(hosts.shim, oldHelperScript(counterFile, missingVerbList, keyErrorFail));
 
   const run: ChildRun = (command, args, options) =>

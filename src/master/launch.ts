@@ -19,7 +19,7 @@ import { type ConsentPrompt, consentAnswers, detectConsentPrompt, ownCheckoutTru
 import { assertIsolatableHostControlEndpoints } from './confinement.js';
 import { dataDirectory } from '../install/worktree-root.js';
 import { configHome } from '../install/secrets.js';
-import { hostKnownHostsFile, hostsFile } from '../hosts.js';
+import { helperSigner, helperSigningKeyFile, hostKnownHostsFile, hostsFile } from '../hosts.js';
 import { bwrapOnPath, masterConfinementVariable, confinementRefusalText, coordinatorConfinement, coordinatorConfinementRefusal, mountNamespaceProbeResult, readOnlyMountWrapper, assertCredentialsMasked, type CoordinatorConfinement, type ConfinementInput, type CredentialMask, type MaskProbe } from './confinement.js';
 import { runtimeLoginHomes, checkoutGitDirectory, checkoutGitProblem, checkoutWorktreeAdminDirectory, coordinatorCheckoutRoot } from './profiles.js';
 import type { MasterRun } from './profiles.js';
@@ -202,12 +202,14 @@ export async function masterSessionConfinement(kind: string, root: string, probe
   // `master review GY-N` reach it from inside the confinement.
   // GY-3445: and the host-wide heavy-jobs folder, whose drain record `master drain` and `master resume` write.
   const heavyJobs = heavyJobsDirectory();
-  // GY-3698: the machine's compute known-hosts and host list files, so `host add` works from the confined master while the rest of machine/ stays hidden.
+  // GY-3698, GY-4302: the machine's compute known-hosts and host list files writable, and helper-signing-key read-only, so `host add` and signed helper updates work from the confined master while the rest of machine/ stays hidden.
   const config = configHome(environment && setting('CONFIG_HOME', environment));
-  const knownHosts = hostKnownHostsFile(config), hosts = hostsFile(config);
+  const knownHosts = hostKnownHostsFile(config), hosts = hostsFile(config), signingKey = helperSigningKeyFile(config);
   for (const path of [heavyJobs, dirname(knownHosts)]) mkdirSync(path, { recursive: true });
   if (!existsSync(knownHosts)) writeFileSync(knownHosts, '', { mode: 0o600 });
   if (!existsSync(hosts)) writeFileSync(hosts, '[]\n', { mode: 0o600 });
+  if (!existsSync(signingKey)) { try { helperSigner(config); } catch { /* ssh-keygen unavailable in minimal fixture */ } }
+  const signingKeyBind = existsSync(signingKey) ? ['--ro-bind', signingKey, signingKey] : [];
   const [bwrap, ...words] = readOnlyMountWrapper({ coordinatorRoot: root, sessionDirectory: root, bwrap: probe.bwrap ?? undefined, writable: [managed, heavyJobs, knownHosts, hosts, ...writable], drainWritable: true, environment, ...(credentialMask ? { credentialMask } : {}), ...(herdrPaths?.length ? { herdrPaths } : {}) });
   const records = masterRecords(root);
   mkdirSync(records, { recursive: true, mode: 0o700 });
@@ -216,7 +218,7 @@ export async function masterSessionConfinement(kind: string, root: string, probe
   // GY-3237: the session's HOME is a scratch home, so the host's data directory is named outright:
   // the checkouts its `master review` allocates land in the host's managed worktree root, where
   // the Herdr pane the host starts for the reviewer finds them.
-  const wrapper = [bwrap, '--setenv', masterConfinementVariable, 'master', '--setenv', 'GRAPHYARD_DATA_HOME', dataDirectory(), '--setenv', 'GRAPHYARD_CONFIG_HOME', config, ...words.slice(0, command), '--ro-bind', records, records, ...words.slice(command)];
+  const wrapper = [bwrap, '--setenv', masterConfinementVariable, 'master', '--setenv', 'GRAPHYARD_DATA_HOME', dataDirectory(), '--setenv', 'GRAPHYARD_CONFIG_HOME', config, ...words.slice(0, command), '--ro-bind', records, records, ...signingKeyBind, ...words.slice(command)];
   await assertCredentialsMasked(wrapper, { coordinatorRoot: root, sessionDirectory: root, credentialMask });
   const reexposed = wrapper.filter((word, index) => index > 0 && wrapper[index - 1] === '--bind');
   return { mechanism: 'read-only-mount', wrapper, detail: `the coordinator checkout at ${resolve(root)} is bind-mounted read-only for the master session in a bubblewrap namespace whose /proc shows only its own processes and whose host systemd and bus sockets are hidden; only ${reexposed.join(', ')} are re-exposed writable, so no command it runs, nor any host process it could ask to start, can patch the checkout's tracked files` };

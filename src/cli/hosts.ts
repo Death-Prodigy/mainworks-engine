@@ -5,9 +5,9 @@ import { defineCommands } from './registry.js';
 export const hostCommands = defineCommands([{
   name: 'host',
   help: [
-    '  host add YOU@HOST             In a terminal: prepare the host over SSH (sudo asked once there): an',
-    '                                unprivileged gy-compute user with rootless Docker, whose key may only run',
-    '                                graphyard-host-shim; then record and probe it. Again: a no-op',
+    '  host add YOU@HOST             Prepare the host over SSH (runs from Lead or terminal; sudo password asked',
+    '                                only if never prepared): an unprivileged gy-compute user with rootless Docker,',
+    '                                whose key may only run graphyard-host-shim; then record and probe it. Again: a no-op',
     '  host add gy-compute@HOST[:PORT]  Record a prepared host after checking it answers only through the shim,',
     '  host add ALIAS                as neither root nor the docker group; Workers lists it (away when unreachable).',
     '                                Warns when your own account logs into it unattended on port 22',
@@ -158,7 +158,7 @@ export const hostCommands = defineCommands([{
         const cleanProblem = problem ? stripHostAdd(problem) : null;
         return `${host.target}  added ${host.addedAt}${limit}${turbo}${bench ? `, benched until ${bench.until}: ${bench.reason}` : ''}${cooldown ? `, sessions paused until ${cooldown.until}: ${cooldown.reason}` : ''}${host.sessions && !cooldown ? (cleanProblem ? `, set to ${host.sessions} sessions but takes none: ${cleanProblem}` : `, takes ${host.sessions} sessions`) : ''}`;
       }));
-      console.log(hosts.length ? lines.join('\n') : 'No host added: this machine runs all work. Add one with mainworks host add YOU@HOST in a terminal.');
+      console.log(hosts.length ? lines.join('\n') : 'No host added: this machine runs all work. Add one with mainworks host add YOU@HOST.');
     } else throw new Error('Usage: mainworks host add USER@HOST[:PORT] | host add ALIAS | host share HOST PUBLIC-KEY | host unshare HOST PUBLIC-KEY | host prepare | host sessions USER@HOST N | host remove USER@HOST | host list');
   },
 }]);
