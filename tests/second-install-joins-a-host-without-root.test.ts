@@ -36,8 +36,8 @@ describe('second-install-joins-a-host-without-root', { concurrency: true }, () =
 describe('share and unshare', () => {
 let hosts: Awaited<ReturnType<typeof fakeHosts>>, restoreEnv: (() => void) | undefined;
 before(async () => {
-  hosts = await fakeHosts('second-install-joins', [{ name: 'box' }]);
-  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: join(hosts.root, 'config') });
+  hosts = await fakeHosts('second-install-joins', [{ name: 'box', hwmon: false }]);
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: join(hosts.root, 'config'), GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' });
 });
 after(() => restoreEnv?.());
 
