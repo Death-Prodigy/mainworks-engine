@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, readFile, realpath, chmod } from 'node:fs/promises';
-import { resolve, isAbsolute, dirname, basename, relative, sep } from 'node:path';
+import { lstat, readdir, readFile, realpath, chmod } from 'node:fs/promises';
+import { resolve, isAbsolute, dirname, basename, join, relative, sep } from 'node:path';
 import { defaultChildRun } from './child-runner.js';
 import { writeFailure } from './disk-space.js';
 
@@ -16,6 +16,15 @@ export async function readCredentialFile(file: string) {
   return value;
 }
 async function repositoryWorktrees(root: string) {
+  if (!process.env.GIT_DIR && !process.env.GIT_COMMON_DIR && !process.env.GIT_WORK_TREE) {
+    const dotGit = join(root, '.git');
+    const isPrimary = await lstat(dotGit).then(info => info.isDirectory(), () => false)
+      && await lstat(join(dotGit, 'HEAD')).then(info => info.isFile(), () => false);
+    if (isPrimary) {
+      const linked = await readdir(join(dotGit, 'worktrees')).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? [] : null);
+      if (linked && linked.length === 0) return [await realpath(root).catch(() => resolve(root))];
+    }
+  }
   let worktrees: string[];
   try {
     const records = (await defaultChildRun('git', ['worktree', 'list', '--porcelain', '-z'], { cwd: root })).split('\0');

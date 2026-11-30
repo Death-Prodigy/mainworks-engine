@@ -1,10 +1,12 @@
-import { headlessStartupMs, type HeadlessExec } from '../src/headless-session.js';
+import { type HeadlessExec } from '../src/headless-session.js';
 import { loopStateClient, loopStateContext } from '../src/loop-state.js';
-import { clearRuns } from '../src/runner/registry.js';
+import { storedLoopState } from '../src/server/loop-state.js';
+import { endRun, liveRuns } from '../src/runner/registry.js';
+import { runRecord } from '../src/runner/types.js';
 import { launchReview } from './helpers/pending-review.js';
 import { until } from './helpers/until.js';
 
-import { test } from './helpers/loop-state.js';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -58,18 +60,19 @@ function work(overrides: Partial<Work> = {}): Work {
 /**
  * The review records every ledger write has left, kept in write order (GY-3663). The headless stub
  * reads it at the instant its runtime starts: a ledger read from the stub raced the launcher, which
- * clears `launching` once the runtime has had headlessStartupMs, so a loaded host read too late.
- * On a loaded ledger, the first read after each runtime start takes longer than that startup.
+ * clears `launching` once the runtime has had its startup observation window, so a loaded host read
+ * too late. On a loaded ledger, the first read after each runtime start takes longer than that startup.
  */
+const pinnedStartupMs = 50;
 type Ledger = { written: Map<string, ReviewRecord>; started: () => void; loaded: boolean };
 function mirrored<T>(body: (ledger: Ledger) => Promise<T>, loaded = false) {
-  const outer = loopStateContext.getStore()!, written = new Map<string, ReviewRecord>();
+  const written = new Map<string, ReviewRecord>();
   let slow = false;
   const started = () => { slow = loaded; };
   return loopStateContext.run(scope => {
-    const client = outer(scope);
+    const client = storedLoopState(store, { id: 'fixture-coordinator', role: 'coordinator' }, scope);
     return {
-      read: async kind => { if (slow) { slow = false; await new Promise(done => setTimeout(done, headlessStartupMs + 1000)); } return client.read(kind); },
+      read: async kind => { if (slow) { slow = false; await new Promise(done => setTimeout(done, pinnedStartupMs + 50)); } return client.read(kind); },
       write: async (kind, records, removed = [], migrate) => {
         await client.write(kind, records, removed, migrate);
         if (kind !== 'reviews') return;
@@ -81,13 +84,15 @@ function mirrored<T>(body: (ledger: Ledger) => Promise<T>, loaded = false) {
 }
 
 /** A master with two reviewer profiles — the two runtimes the incident launched. */
-async function reviewerMaster(ledger: Ledger) {
-  const { root, git } = await gitRepo({ label: 'gy124' }), credentials = await temporaryDirectory('gy124-cred');
+async function reviewerMaster(ledger: Ledger, slot = '1') {
+  const { root, git } = await gitRepo({ label: `gy124-${slot}` }), credentials = await temporaryDirectory(`gy124-cred-${slot}`);
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const coordinator = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
   await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'wE' }, coordinator as typeof fetch);
-  await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' });
-  await saveReviewerProfile(root, { name: 'second-reviewer', agentName: 'review-second-1', kind: 'claude' });
+  const agentNames = [`review-claude-${slot}`, `review-second-${slot}`] as const;
+  await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: agentNames[0], kind: 'claude' });
+  await saveReviewerProfile(root, { name: 'second-reviewer', agentName: agentNames[1], kind: 'claude' });
+  const loaded = await loadMasterConfig(root);
   // Herdr, stubbed: every tab created and every runtime started is logged, and at the moment a
   // runtime starts the ledger on disk is read, so the test sees what a reconciler would see then.
   const log = { tabs: [] as string[], started: [] as { pane: string; recorded: ReviewRecord[] }[] };
@@ -102,25 +107,11 @@ async function reviewerMaster(ledger: Ledger) {
   };
   const headless: HeadlessExec = (_command, _args, options) => {
     ledger.started();
-    if (!ledger.loaded) startupAtOnce();
     log.tabs.push(options.run); log.started.push({ pane: options.run, recorded: [...ledger.written.values()] });
     return new Promise(() => {});
   };
   const registerLaunch = async () => ({ launch: 'fixture-launch' });
-  return { root, credentials, run, headless, registerLaunch, log };
-}
-
-/**
- * GY-3875: the launcher arms its startup observation (headlessStartupMs) the moment the stubbed
- * runtime starts; the stub's runtime never fails, so waiting it out only idles each race. That one
- * timer fires at once; the pinned test, whose subject is a read slower than startup, keeps it.
- */
-function startupAtOnce() {
-  const real = globalThis.setTimeout;
-  globalThis.setTimeout = ((handler: () => void, ms?: number, ...rest: unknown[]) => {
-    globalThis.setTimeout = real;
-    return real(handler, ms === headlessStartupMs ? 0 : ms, ...rest);
-  }) as typeof setTimeout;
+  return { root, credentials, loaded, agentNames, startupMs: ledger.loaded ? pinnedStartupMs : 0, run, headless, registerLaunch, log };
 }
 
 type Launcher = 'cycle' | 'dispatcher';
@@ -147,11 +138,17 @@ function deferred<T = void>() { let resolve!: (value: T) => void; const promise 
  */
 async function race(master: Awaited<ReturnType<typeof reviewerMaster>>, order: (typeof interleavings)[number]) {
   await updateReviewLedger(master.root, current => { current.reviews = []; });
-  clearRuns();
+  const nowIso = new Date().toISOString();
+  for (const entry of liveRuns()) {
+    if (master.agentNames.some(prefix => entry.name === prefix || entry.name.startsWith(`${prefix}-`))) {
+      entry.run.cancel('race reset');
+      endRun(entry.name, runRecord('claude', { events: [] }, null, nowIso, nowIso));
+    }
+  }
   master.log.tabs.length = 0; master.log.started.length = 0;
   // Both ticks launch their configured reviewer profile; the dispatcher's is wired to the second
   // one, as the incident's two sessions ran two runtimes.
-  const loaded = await loadMasterConfig(master.root);
+  const { loaded } = master;
   const config = { ...loaded, run: { ...loaded.run, reviewerProfile: 'claude-reviewer' } };
   // GY-3030: the registry is the only authority for the reviewer's slot; both launchers ask one
   // registry, fresh for each race, so the session the winner holds never carries into the next.
@@ -162,14 +159,17 @@ async function race(master: Awaited<ReturnType<typeof reviewerMaster>>, order: (
   const request = item.autoDispatch!.review!;
   const agents: HerdrAgent[] = [];
   const other = (who: Launcher): Launcher => who === 'cycle' ? 'dispatcher' : 'cycle';
-  const door = { cycle: deferred(), dispatcher: deferred() }, minting = { cycle: deferred(), dispatcher: deferred() }, settled = { cycle: deferred(), dispatcher: deferred() };
+  const door = { cycle: deferred(), dispatcher: deferred() }, arrived = { cycle: deferred(), dispatcher: deferred() }, minting = { cycle: deferred(), dispatcher: deferred() }, settled = { cycle: deferred(), dispatcher: deferred() };
   const outcomes: Partial<Record<Launcher, { launched: boolean; error?: string }>> = {};
   // A token is minted after the reservation is written and before any tab exists: holding the first
   // launcher there keeps its record `launching` while the second one is let in.
   const registerLaunch = (who: Launcher) => async () => { minting[who].resolve(); if (order.at === 'launching' && order.first === who) await settled[other(who)].promise; return master.registerLaunch(); };
-  const launch = (who: Launcher, profile: string) => (work: Work, dispatch: { id: string }, herdr: { name?: string }[], observedAt: string) => door[who].promise
-    .then(() => launchReview(master.root, work, profile, herdr, observedAt, { run: master.run, headless: master.headless, probe: fleet, registerLaunch: registerLaunch(who), requestId: dispatch.id }))
-    .then(result => { outcomes[who] = { launched: true }; settled[who].resolve(); return result; }, error => { outcomes[who] = { launched: false, error: error.message }; settled[who].resolve(); throw error; });
+  const launch = (who: Launcher, profile: string) => (work: Work, dispatch: { id: string }, herdr: { name?: string }[], observedAt: string) => {
+    arrived[who].resolve();
+    return door[who].promise
+      .then(() => launchReview(master.root, work, profile, herdr, observedAt, { run: master.run, headless: master.headless, headlessStartupMs: master.startupMs, probe: fleet, registerLaunch: registerLaunch(who), requestId: dispatch.id, verificationMaps: async () => [], sessionHost: async () => null }))
+      .then(result => { outcomes[who] = { launched: true }; settled[who].resolve(); return result; }, error => { outcomes[who] = { launched: false, error: error.message }; settled[who].resolve(); throw error; });
+  };
   // A dispatch tick, launching through the real launcher with WHO's profile.
   const effects = (who: Launcher): DispatchEffects => ({
     snapshot: async () => ({ work: [item], now: new Date().toISOString() }), agents: () => agents,
@@ -180,6 +180,7 @@ async function race(master: Awaited<ReturnType<typeof reviewerMaster>>, order: (
   });
   const second = { ...config, run: { ...config.run, reviewerProfile: 'second-reviewer' } };
   const both = Promise.allSettled([runDispatchTick(config, emptyDispatchCursor(config), effects('cycle')), runDispatchTick(second, emptyDispatchCursor(second), effects('dispatcher'))]);
+  await Promise.all([arrived.cycle.promise, arrived.dispatcher.promise]);
   if (!order.first) { door.cycle.resolve(); door.dispatcher.resolve(); }
   else {
     door[order.first].resolve();
@@ -224,9 +225,8 @@ async function assertOneSession(master: Awaited<ReturnType<typeof reviewerMaster
 }
 
 test('unit:one-reviewer-per-request — the cycle step and the dispatcher launching for the same request in one tick start one session with one record, recorded before its runtime starts', async () => {
-  await sessionProviderContract();
   await mirrored(async ledger => {
-    const master = await reviewerMaster(ledger);
+    const [, master] = await Promise.all([sessionProviderContract(), reviewerMaster(ledger)]);
     // GY-1111: the dispatcher losing used to read as "both stood down" — its refusal is settled as its
     // result (GY-1090), not thrown — so each launcher's outcome is now read where it launches, and
     // every order the two can reach the ledger in is driven explicitly.
@@ -278,19 +278,24 @@ test('unit:one-reviewer-per-request — the cycle step and the dispatcher launch
   });
 });
 
-test('unit:one-reviewer-per-request-pinned — with the ledger read after a runtime starts slower than its startup, the session still started under its own launching reservation', () => mirrored(async ledger => {
-  const master = await reviewerMaster(ledger);
-  for (const order of [interleavings[1], interleavings[4]]) await assertOneSession(master, order, await race(master, order));
-}, true));
+test('unit:one-reviewer-per-request-pinned — with the ledger read after a runtime starts slower than its startup, the session still started under its own launching reservation', async () => {
+  await Promise.all([interleavings[1], interleavings[4]].map((order, index) => mirrored(async ledger => {
+    const master = await reviewerMaster(ledger, `pinned-${index}`);
+    await assertOneSession(master, order, await race(master, order));
+  }, true)));
+});
 
 /** Rounds of every interleaving the repeatable proof runs; the PR records the consecutive whole-file runs. */
 const repeatRounds = 10;
 test('unit:one-reviewer-per-request-repeatable — every interleaving of the cycle step and the dispatcher, repeated, starts one session with one record each time', async () => {
-  await mirrored(async ledger => {
-    const master = await reviewerMaster(ledger);
-    for (let round = 1; round <= repeatRounds; round++)
+  // GY-4371: run the 10 rounds across 5 isolated masters (distinct repos, ledgers and agentNames)
+  // in parallel so all 50 races and every assertion still run without serializing 50× on one ledger.
+  const workers = 5;
+  await Promise.all(Array.from({ length: workers }, (_, worker) => mirrored(async ledger => {
+    const master = await reviewerMaster(ledger, `rep-${worker}`);
+    for (let round = worker + 1; round <= repeatRounds; round += workers)
       for (const order of interleavings) await assertOneSession(master, { ...order, name: `round ${round}, ${order.name}` }, await race(master, order));
-  });
+  })));
 });
 
 // ---- Conflicting verdicts on one head: a real Postgres, the observation stubbed ----------------
