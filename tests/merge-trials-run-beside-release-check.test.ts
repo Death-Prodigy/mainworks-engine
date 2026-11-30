@@ -112,16 +112,14 @@ test('integration:merge-trials-run-beside-release-check — a release check tryi
     const waitingGates = gateStarts.filter(entry => entry.said().includes('waiting'));
     assert.equal(runningGates.length, 2);
     assert.equal(waitingGates.length, 2);
-    for (const entry of runningGates) await host.end(entry.child);
+    await Promise.all(runningGates.map(entry => host.end(entry.child)));
     await until(async () => waitingGates.every(entry => entry.said().includes('starting')) && await host.started() === 6,
       'the release check finishes its remaining containers once its own slots free', 10_000, 50);
 
     // Free a merge slot: the third merge trial starts.
     await host.end(merge1.child);
     await until(async () => merge3.said().includes('starting') && await host.started() === 7, 'the queued third merge trial takes the freed merge slot', 10_000, 50);
-    await host.end(merge2.child);
-    await host.end(merge3.child);
-    for (const entry of waitingGates) await host.end(entry.child);
+    await Promise.all([merge2, merge3, ...waitingGates].map(entry => host.end(entry.child)));
   } finally {
     await host.close();
   }
@@ -226,7 +224,12 @@ test('integration:merge-trials-run-beside-release-check — a release check tryi
 
     // One mergeWriterStep cycle must start the queued merge trial before the release check ends.
     await mergeWriterStep(cycle);
-    await Promise.race([mergeEntered, new Promise((_, reject) => setTimeout(() => reject(new Error('queued merge trial did not start within one cycle while release check ran')), 5_000))]);
+    let mergeTimer: ReturnType<typeof setTimeout>;
+    try {
+      await Promise.race([mergeEntered, new Promise((_, reject) => { mergeTimer = setTimeout(() => reject(new Error('queued merge trial did not start within one cycle while release check ran')), 5_000); })]);
+    } finally {
+      clearTimeout(mergeTimer!);
+    }
     assert.equal(mergeStartedBeforeGateEnd, true, 'queued merge trial started before the release check ended');
     await mergeWriterIdle(state);
 
