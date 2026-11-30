@@ -86,6 +86,7 @@ const OWNER_COMMAND_ASK_ALLOWLIST: readonly AllowlistEntry[] = [
   { file: 'src/hosts.ts', match: /helper cannot self-update: \$\{hostAddCommand/, needs: 'password', reason: 'Replacing a helper that lacks any update verb requires sudo once' },
   { file: 'src/hosts.ts', match: /plain shell.*run \$\{hostAddCommand|logs in as root; run \$\{hostAddCommand|in the docker group.*run \$\{hostAddCommand/, needs: 'password', reason: 'Creating the restricted gy-compute user with rootless Docker requires sudo once' },
   { file: 'src/hosts.ts', match: /takes no sessions: run \$\{hostAddCommand|add it with mainworks host add/, needs: 'password', reason: 'Preparing or adding a build machine for remote sessions may require sudo once' },
+  { file: 'src/install/move.ts', match: /cannot reach build machine .*run \\`\$\{hostAddCommand/, needs: 'password', reason: 'Authorizing the move target\'s SSH key on a build machine runs its prepare over the owner\'s login with sudo once' },
   { file: 'src/cli/hosts.ts', match: /Add one with mainworks host add YOU@HOST/, needs: 'password', reason: 'Preparing a new build machine may require a sudo password once' },
   { file: 'src/guide/setup.ts', match: /Add a compute machine with \\`\$\{COMMAND_NAME\} host add YOU@HOST\\`/, needs: 'password', reason: 'Preparing a new build machine may require a sudo password once' },
   { file: 'src/guide/infra.ts', match: /Add a machine once with \\`\$\{COMMAND_NAME\} host add YOU@HOST\\`/, needs: 'password', reason: 'Preparing a new build machine may require a sudo password once' },
