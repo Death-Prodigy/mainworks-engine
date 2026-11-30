@@ -146,7 +146,7 @@ def memory_pressure():
     psi = read(load.get('memoryPressure') or '/proc/pressure/memory')
     match = re.search(r'^some\b[^\n]*\bavg60=([0-9]+(?:\.[0-9]+)?)', psi, re.M)
     if match and float(match.group(1)) >= 50:
-        return 'memory pressure is ' + str(round(float(match.group(1)))) + ' percent (PSI some avg60 >= 50)'
+        return 'memory is ' + str(round(float(match.group(1)))) + '% busy'
     meminfo = read(load.get('meminfo') or '/proc/meminfo')
     total = re.search(r'^MemTotal:\s+(\d+)\s+kB', meminfo, re.M)
     avail = re.search(r'^MemAvailable:\s+(\d+)\s+kB', meminfo, re.M)
@@ -154,7 +154,7 @@ def memory_pressure():
         total_b, avail_b = int(total.group(1)) * 1024, int(avail.group(1)) * 1024
         floor_b = min(max(total_b // 10, 2 << 30), total_b // 2)
         if avail_b < floor_b:
-            return 'memory is low: ' + gb(avail_b) + ' available of ' + gb(floor_b) + ' kept free'
+            return 'only ' + gb(avail_b) + ' memory free of ' + gb(floor_b) + ' kept free'
     return None
 def pressure():
     hot = hottest()
@@ -355,6 +355,6 @@ export function trialFloorAttention(slots = trialSlots()) {
 /** GY-4348: the one master status attention line while any trial start on this machine waits on memory pressure; none otherwise. */
 export function trialMemoryAttention(slots = trialSlots()) {
   const waits = trialPressureNotes('memory', slots);
-  return waits.length ? [{ subject: 'trial memory pressure', text: `${waits.length} trial start(s) wait on memory pressure: ${waits[0]}`,
+  return waits.length ? [{ subject: 'trial memory pressure', text: `${waits.length} trial start${waits.length === 1 ? ' waits' : 's wait'}: ${waits[0]}`,
     next: `Wait for running trials to free memory; a start that waits ${trialPressureBoundSeconds / 60} minutes fails as a trial-host fault` }] : [];
 }
