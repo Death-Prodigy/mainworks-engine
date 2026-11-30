@@ -25,7 +25,7 @@ export const vishMsiHelperName = `graphyard-host-shim-${vishMsiHelperDigest}`;
 export const vishMsiHelperScript = () => readFile(fileURLToPath(new URL('../fixtures/graphyard-host-shim-gy-3879.sh', import.meta.url)), 'utf8');
 
 /** The launcher of a root helper from before GY-3879 (GY-3780's lines): MAINWORKS_SHIM alone, then the user's copy. */
-const preSignersLauncher = (name: string) => `#!/bin/sh
+const preSignersLauncher = `#!/bin/sh
 # graphyard-host-shim: the only command Mainworks's SSH key may run here (mainworks host prepare).
 refuse() { echo "graphyard-host-shim refuses: $SSH_ORIGINAL_COMMAND" >&2; exit 1; }
 [ $# -eq 0 ] || { [ $# -eq 2 ] && [ "$1" = --home ]; } || refuse
@@ -51,7 +51,7 @@ export async function installVishMsiHelper(hosts: FakeHosts, name: string, sudo:
   const copies = join(hosts.home(name), '.graphyard', 'shims');
   await mkdir(copies, { recursive: true });
   await copyFile(installed, join(copies, `${vishMsiHelperName}-`));
-  await writeFile(installed, preSignersLauncher(vishMsiHelperName));
+  await writeFile(installed, preSignersLauncher);
   await chmod(installed, 0o755);
   const ownerHome = hosts.home(name, ownerLogin);
   await mkdir(join(ownerHome, '.ssh'), { recursive: true });

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } 
 import type { Dashboard } from './dashboard';
 import { isClosed, type Work } from '../../src/model';
 import { blockerSince } from '../../src/model/work';
-import { parkedOnHuman, humanOnlyRefusal, openHumanOnly, recommendedFirst, type HumanRequestRow } from '../../src/model/human-request';
+import { itemHumanOnlyRows, parkedOnHuman, humanOnlyRefusal, openHumanOnly, recommendedFirst, type HumanRequestRow } from '../../src/model/human-request';
 import { formatAge } from '../../src/model/duration';
 import { humanAsk } from '../../src/model/human-ask';
 import LiveTerminal, { type TerminalHandle } from '../components/live-terminal';
@@ -199,7 +199,8 @@ export default function MasterPage({ work, observedAt, token, api, setSelected, 
     event.preventDefault();
     attach(files);
   };
-  const requests = [...(status?.humanOnly ?? openHumanOnly(work.map(item => ({ work: item })), now))].sort((a, b) => b.waitedMs - a.waitedMs);
+  // GY-4345: a machine whose helper cannot self-update is named in attention, with the Lead's host lines; its Needs-you row is the owner's.
+  const requests = itemHumanOnlyRows([...(status?.humanOnly ?? openHumanOnly(work.map(item => ({ work: item })), now))].sort((a, b) => b.waitedMs - a.waitedMs));
   const incidents = Array.isArray(status?.production?.incidents) ? status.production.incidents : [];
   const entries = leadFeed({ typed, requests, ledger, registry, incidents: incidents as never, work });
   useEffect(() => { if (feed.current) feed.current.scrollTop = feed.current.scrollHeight; }, [entries.length, activeTab]);
