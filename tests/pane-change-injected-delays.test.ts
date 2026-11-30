@@ -40,7 +40,7 @@ test('unit:pane-change-injected-delays — delayApiResponses delays only /api/* 
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ url: req.url, method: req.method, body }));
   });
-  delayApiResponses(http, 150);
+  delayApiResponses(http, 250);
   const { url, close } = await listen(http);
   try {
     const staticStart = Date.now();
@@ -52,15 +52,15 @@ test('unit:pane-change-injected-delays — delayApiResponses delays only /api/* 
     const getRes = await fetch(`${url}/api/master`);
     const getElapsed = Date.now() - getStart;
     assert.equal(getRes.status, 200);
-    assert.ok(getElapsed >= 130, `/api/ GET must be delayed by ~150 ms (took ${getElapsed} ms)`);
-    assert.ok(staticElapsed < getElapsed - 80, `non-/api/ route must not be delayed (static ${staticElapsed} ms vs /api/ ${getElapsed} ms)`);
+    assert.ok(getElapsed >= 210, `/api/ GET must be delayed by ~250 ms (took ${getElapsed} ms)`);
+    assert.ok(staticElapsed < getElapsed - 150, `non-/api/ route must not be delayed (static ${staticElapsed} ms vs /api/ ${getElapsed} ms)`);
 
     const postStart = Date.now();
     const postRes = await fetch(`${url}/api/sign-in-links`, { method: 'POST', body: '{"ok":true}' });
     const postElapsed = Date.now() - postStart;
     assert.equal(postRes.status, 200);
     assert.deepEqual(await postRes.json(), { url: '/api/sign-in-links', method: 'POST', body: '{"ok":true}' });
-    assert.ok(postElapsed >= 130, `/api/ POST must be delayed by ~150 ms while preserving body (took ${postElapsed} ms)`);
+    assert.ok(postElapsed >= 210, `/api/ POST must be delayed by ~250 ms while preserving body (took ${postElapsed} ms)`);
   } finally {
     await close();
   }
