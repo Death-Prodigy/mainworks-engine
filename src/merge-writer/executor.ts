@@ -552,10 +552,7 @@ export async function runMergeTrial(input: MergeTrialInput): Promise<MergeTrialR
   // The bound E2E cases' counts ride the same proofs map the acceptance gate reads (GY-2965).
   const e2eCounts = Object.fromEntries((verdict.e2e ?? []).map(entry => [entry.proof, { executed: entry.executed, failed: entry.failed }]));
   // GY-3837: declared preMerge check proofs ride the same proofs map.
-  const checkCounts = Object.fromEntries((input.checkProofs ?? []).map(proof => {
-    const name = proof.slice('check:'.length), status = verdict.checks?.[name];
-    return [proof, status === 'pass' ? { executed: 1, failed: 0 } : status === 'fail' ? { executed: 1, failed: 1 } : { executed: 0, failed: 0, reason: `the trial did not run preMerge check ${name}` }];
-  }));
+  const checkCounts = checkProofCounts(input.checkProofs, verdict.checks);
   // GY-3267: the candidate run's kept screenshots are the after side; the base run adds the before.
   const shots = mergeTrialShots([], verdict.e2e ?? [], 'after');
   const assertions = verdict.tests.failed.length ? assertionsByFile(tap, verdict.tests.failed) : {};
@@ -568,7 +565,7 @@ export async function runMergeTrial(input: MergeTrialInput): Promise<MergeTrialR
   const retest = async (sha: string, failing: string[], e2eProofs: readonly string[] = [], counting?: 'count', e2eFrom?: string, candidateProofFiles?: readonly string[]) => {
     // GY-4417: a failing browser check stops the trial before the test check, so its rerun keeps the head's changed files and selects that check's tests.
     const changedFiles = failing.some(file => file.startsWith('browser-tests/')) ? [...new Set([...input.changedFiles, ...failing])] : failing;
-    try { const rerun = await runTrial({ ...rerunInput, rerun: true, ...(counting ? { boundOnly: input.proofs.length ? 'tests' as const : true } : {}), files: failing, selectFiles, e2eProofs, ...(e2eFrom ? { e2eFrom, candidateProofFiles } : {}), mergeSha: sha, changedFiles, run, reporter, onAttempt: rerunAttempt, ...(counting ? { countProofs } : {}) }); return { run: rerun, tap, proofs: counted() }; }
+    try { const rerun = await runTrial({ ...rerunInput, rerun: true, ...(counting ? { boundOnly: input.proofs.length ? 'tests' as const : true } : {}), files: failing, selectFiles, e2eProofs, ...(e2eFrom ? { e2eFrom, candidateProofFiles } : {}), mergeSha: sha, changedFiles, run, reporter, onAttempt: rerunAttempt, ...(counting ? { countProofs } : {}) }); return { run: rerun, tap, proofs: counted(), files: [...files] }; }
     catch (error) { return error instanceof TrialCleanupError && error.verdict ? { run: error.verdict, tap, proofs: counted() } : null; }
   };
   const ownProofFiles = discovered ?? input.proofFiles;
@@ -621,11 +618,15 @@ function rememberBaseTipCheck(tip: string, key: string, entry: BaseTipCheckEntry
 }
 // GY-4417: browser specs are rerun too: a Chromium crash ("Target crashed" / "Page crashed") fails every spec
 // of the suite at once, and without a rerun it sent unrelated heads back.
+const checkProofCounts = (checkProofs: readonly string[] | undefined, checks: TrialRun['checks']): ProofCounts => Object.fromEntries((checkProofs ?? []).map(proof => {
+  const name = proof.slice('check:'.length), status = checks?.[name];
+  return [proof, status === 'pass' ? { executed: 1, failed: 0 } : status === 'fail' ? { executed: 1, failed: 1 } : { executed: 0, failed: 0, reason: `the trial did not run preMerge check ${name}` }];
+}));
 const testFile = /^(?:tests\/[\w./-]+\.test|browser-tests\/[\w./-]+\.spec)\.[cm]?[jt]s$/;
 
 /** Attribute failing test files via rerun (flakes) and base-tip check (base failures), keeping item proof failures held (GY-1834, GY-2960). */
 export async function attributeFailures(first: MergeTrialRun, firstTap: string, input: MergeTrialInput, git: ChildRun,
-  retest: (sha: string, files: string[]) => Promise<{ run: TrialRun; tap: string } | null>): Promise<MergeTrialRun> {
+  retest: (sha: string, files: string[]) => Promise<{ run: TrialRun; tap: string; proofs?: ProofCounts; files?: string[] } | null>): Promise<MergeTrialRun> {
   const failed = first.tests.failed.filter(file => testFile.test(file));
   if (first.build !== 'pass' || !failed.length || failed.length !== first.tests.failed.length) return first;
   const own = (test: string) => { const proof = leadingProof(test); return !!proof && input.proofs.includes(proof); };
@@ -658,7 +659,14 @@ export async function attributeFailures(first: MergeTrialRun, firstTap: string, 
   }
   if (flakedFiles.length || flakedTests.length) {
     result.flaked = { files: flakedFiles, tests: flakedTests };
-    if (!still.length && !held.length) result = { ...result, runnerExit: rerun.run.runnerExit ?? 0 };
+    if (!still.length && !held.length) {
+      // GY-4417: a failed browser check stopped the first run before later checks, so the passing rerun's checks,
+      // files and the proofs it ran stand beside the first run's (its E2E counts, which no rerun repeats).
+      const checks = { ...first.checks, ...rerun.run.checks };
+      const ran = Object.fromEntries(Object.entries(rerun.proofs ?? {}).filter(([, count]) => count.executed > 0));
+      result = { ...result, runnerExit: rerun.run.runnerExit ?? 0, files: [...new Set([...first.files, ...rerun.files ?? []])],
+        proofs: { ...first.proofs, ...ran, ...checkProofCounts(input.checkProofs, checks) }, ...(Object.keys(checks).length ? { checks } : {}) };
+    }
   }
   // A base failure is matched by failing case; a rerun naming none (a browser suite's) has nothing to match on the base.
   if (!still.length || held.length || ownAgain || !again.size) return result;

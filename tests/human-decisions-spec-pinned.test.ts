@@ -33,3 +33,16 @@ test('unit:human-decisions-spec-pinned — a browser crash that fails human-deci
   assert.deepEqual(failedAgain.tests.failed, ['browser-tests/human-decisions.spec.ts']);
   assert.match(trialFailureReason({ run: failedAgain })!, /browser-tests\/human-decisions\.spec\.ts/);
 });
+
+test('unit:human-decisions-spec-pinned — the passing rerun of a crashed browser check reports the test check and proofs the first run stopped before, keeping its E2E counts', async () => {
+  // The crash failed test:browser, so the trial stopped before the test check: unit:x and check:test never ran.
+  const stopped: MergeTrialRun = { ...first, checks: { 'test:browser': 'fail' }, files: ['browser-tests/dashboard.spec.ts'],
+    proofs: { 'unit:x': { executed: 0, failed: 0 }, 'e2e:smoke': { executed: 3, failed: 0 }, 'check:test': { executed: 0, failed: 0, reason: 'the trial did not run preMerge check test' } } };
+  const bound = { ...input, proofs: ['unit:x'], checkProofs: ['check:test'] };
+  const passed = await attributeFailures(stopped, '', bound, async () => '', async () => ({
+    run: { ...verdict([]), checks: { 'test:browser': 'pass', test: 'pass' } }, tap: '', proofs: { 'unit:x': { executed: 2, failed: 0 } }, files: ['tests/x.test.ts'],
+  }));
+  assert.deepEqual(passed.proofs, { 'unit:x': { executed: 2, failed: 0 }, 'e2e:smoke': { executed: 3, failed: 0 }, 'check:test': { executed: 1, failed: 0 } });
+  assert.deepEqual(passed.checks, { 'test:browser': 'pass', test: 'pass' });
+  assert.deepEqual(passed.files, ['browser-tests/dashboard.spec.ts', 'tests/x.test.ts']);
+});
