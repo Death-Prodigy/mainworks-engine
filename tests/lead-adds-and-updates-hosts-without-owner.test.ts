@@ -20,10 +20,10 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 // - host add and machine preparation run from a confined Lead session with no TTY, offering the
 //   helper signing key as its real SSH identity and resolving tailnet addresses from the
 //   loop-maintained tailnet-peers.json when /run/tailscale is hidden by confinement.
-// - A build machine running the pre-GY-3891 forced launcher takes the current helper with no sudo
-//   on an sshd that drops unaccepted SetEnv; a broken GY-3879..GY-3890 shim on an sshd without
-//   AcceptEnv MAINWORKS_SIGNERS honestly surfaces one sudo ask, and succeeds without sudo when
-//   AcceptEnv MAINWORKS_SIGNERS is configured.
+// - A build machine running a pre-GY-3879 forced launcher (update-shim:1), a GY-3891-or-later
+//   helper (update-shim:2 with signer fallback), or an sshd with AcceptEnv MAINWORKS_SIGNERS takes
+//   the current helper with no sudo; only a GY-3879..GY-3890 helper behind an sshd without
+//   AcceptEnv MAINWORKS_SIGNERS raises exactly one owner ask naming host add.
 // - Status lists any remaining owner ask in one line with the reason it needs a person.
 
 const proof = 'integration:lead-adds-and-updates-hosts-without-owner';
@@ -179,17 +179,19 @@ exit 1
   assert.deepEqual(await readHosts(join(root, 'pw-hosts.json')), [], 'nothing recorded when sudo password is needed');
 });
 
-test(`${proof} — stand-in host running pre-GY-3891 forced launcher updates with no sudo on real-AcceptEnv sshd, and missing AcceptEnv fails honestly`, { timeout: 120_000 }, async t => {
+test(`${proof} — stand-in hosts on pre-GY-3879 launcher and GY-3891+ helper update with no sudo, while GY-3879..GY-3890 without AcceptEnv raises one host add ask`, { timeout: 120_000 }, async t => {
   const config = await temporaryDirectory('pre-3891-config');
   patchEnv({ GRAPHYARD_CONFIG_HOME: config }, t);
 
-  const hosts = await shardHosts('pre-3891-forced', ['oldbox', 'brokenbox'], {});
+  const hosts = await shardHosts('pre-3891-forced', ['oldbox', 'gy3891box', 'brokenbox'], {});
   const oldTarget = 'gy-compute@oldbox';
+  const gy3891Target = 'gy-compute@gy3891box';
   const brokenTarget = 'gy-compute@brokenbox';
   const file = join(hosts.root, 'hosts.json');
   const knownHosts = join(hosts.root, 'known_hosts');
   await writeFile(file, JSON.stringify([
     { target: oldTarget, login: 'vish@oldbox', addedAt: '2026-11-20T00:00:00.000Z' },
+    { target: gy3891Target, login: 'vish@gy3891box', addedAt: '2026-11-20T00:00:00.000Z' },
     { target: brokenTarget, login: 'vish@brokenbox', addedAt: '2026-11-20T00:00:00.000Z' },
   ]));
 
@@ -237,7 +239,52 @@ PY
 esac
 `;
 
-  // 2) Broken GY-3879..GY-3890 shim copy on brokenbox: advertises update-shim:2 only and indexes os.environ['MAINWORKS_SIGNERS'].
+  // 2) GY-3891-or-later helper copy on gy3891box: speaks update-shim:2, falls back to own + '.signers'
+  //    when MAINWORKS_SIGNERS is unset (no AcceptEnv MAINWORKS_SIGNERS required).
+  const gy3891ShimsDir = join(hosts.home('gy3891box'), '.graphyard', 'shims');
+  await mkdir(gy3891ShimsDir, { recursive: true });
+  await writeFile(join(gy3891ShimsDir, 'graphyard-host-shim-.signers'), `mainworks-helper namespaces="mainworks-helper" ${helperSigner(config)}\n`);
+  await writeFile(join(gy3891ShimsDir, 'graphyard-host-shim-'), `#!/bin/sh
+case "$SSH_ORIGINAL_COMMAND" in
+  probe)
+    echo "shim ${oldDigest}"
+    echo "verbs ${hostShimVerbs.filter(v => v !== 'run-e2e:1').join(' ')}"
+    echo "user 1001 gy-compute"
+    echo "compose 2.fixture"
+    echo "cores 8"
+    echo "load 0.25"
+    echo "cpu 100 0 100 800 0 0 0 0 0 0"
+    echo "runs 0"
+    ;;
+  update-shim\\ *)
+    exec python3 -I -c "$(cat <<'PY'
+import hashlib, os, subprocess, sys, tempfile
+asked = os.environ.get('SSH_ORIGINAL_COMMAND', '')
+digest = asked.split(' ')[1]
+signature, signed, content = sys.stdin.buffer.read(1 << 20).partition(b'-----END SSH SIGNATURE-----\\n')
+if not signed or hashlib.sha256(content).hexdigest() != digest:
+    sys.exit('graphyard-host-shim refuses the update')
+own = os.environ['MAINWORKS_SHIM']
+signers = os.environ.get('MAINWORKS_SIGNERS') or (own + '.signers')
+with tempfile.NamedTemporaryFile() as sig_file:
+    sig_file.write(signature + signed)
+    sig_file.flush()
+    v = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', signers, '-I', 'mainworks-helper', '-n', 'mainworks-helper', '-s', sig_file.name], input=content, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+if v.returncode != 0 or b'Good "mainworks-helper" signature' not in v.stdout:
+    sys.exit('graphyard-host-shim refuses the update: bad signature')
+with tempfile.NamedTemporaryFile(dir=os.path.dirname(own), delete=False) as f:
+    f.write(content)
+os.replace(f.name, own)
+PY
+)" ;;
+  *)
+    echo "graphyard-host-shim refuses: $SSH_ORIGINAL_COMMAND" >&2
+    exit 1
+    ;;
+esac
+`);
+
+  // 3) Broken GY-3879..GY-3890 shim copy on brokenbox: advertises update-shim:2 only and indexes os.environ['MAINWORKS_SIGNERS'].
   const brokenShimsDir = join(hosts.home('brokenbox'), '.graphyard', 'shims');
   await mkdir(brokenShimsDir, { recursive: true });
   await writeFile(join(brokenShimsDir, 'graphyard-host-shim-'), `#!/bin/sh
@@ -305,15 +352,25 @@ esac
   assert.equal(addResult.added, false);
   assert.equal(sudoInvoked, 0, 'host add on migrated current host uses no sudo');
 
-  // Part B: brokenbox has NO AcceptEnv MAINWORKS_SIGNERS in its sshd config -> stand-in sshd drops SetEnv,
-  // failing honestly with KeyError 'MAINWORKS_SIGNERS' and raising one owner ask naming the one-time sudo reason.
+  // Part B: gy3891box (GY-3891-or-later helper, no AcceptEnv MAINWORKS_SIGNERS) updates to current helper with NO sudo.
+  const gy3891Error = await refreshHostHelper(gy3891Target, { run, knownHosts, login: 'vish@gy3891box' });
+  assert.equal(gy3891Error, null, `GY-3891+ helper should update with no sudo, got: ${gy3891Error}`);
+  assert.equal(sudoInvoked, 0, 'no sudo invoked during GY-3891+ helper update');
+  const gy3891Probe = await probeHost(gy3891Target, run, knownHosts, 'vish@gy3891box');
+  assert.equal(gy3891Probe.ok, true);
+  assert.equal(gy3891Probe.ok && gy3891Probe.shim, hostShimDigest, 'gy3891box now runs the current helper');
+
+  // Part C: brokenbox (GY-3879..GY-3890 helper, NO AcceptEnv MAINWORKS_SIGNERS) -> stand-in sshd drops SetEnv,
+  // failing honestly with KeyError 'MAINWORKS_SIGNERS' and raising exactly one owner ask naming host add.
   const brokenError = await refreshHostHelper(brokenTarget, { run, knownHosts, login: 'vish@brokenbox' });
   assert.match(brokenError ?? '', /KeyError.*MAINWORKS_SIGNERS/, 'stand-in sshd without AcceptEnv drops SetEnv honestly');
   const readings = await readHostReadings([], { file, knownHosts, run, local: 'here', update: true });
-  const oldReading = readings.find(r => r.host === oldTarget)!;
-  assert.equal(oldReading.away, false);
-  assert.equal(oldReading.older, undefined);
-  assert.deepEqual(outdatedShimAttention([oldReading], new Set(['oldbox'])), []);
+  for (const updated of [oldTarget, gy3891Target]) {
+    const reading = readings.find(r => r.host === updated)!;
+    assert.equal(reading.away, false);
+    assert.equal(reading.older, undefined);
+    assert.deepEqual(outdatedShimAttention([reading], new Set([updated.split('@')[1]!])), []);
+  }
 
   const ownerAdds = hostsNeedingOwnerAdd(readings);
   assert.equal(ownerAdds.length, 1);
@@ -322,7 +379,7 @@ esac
   assert.equal(askLines.length, 1);
   assert.match(askLines[0]!, /brokenbox.*mainworks host add vish@brokenbox.*sudo password once/i);
 
-  // Part C: once brokenbox's sshd config explicitly has AcceptEnv MAINWORKS_SIGNERS, SetEnv is forwarded and update succeeds with NO sudo.
+  // Part D: once brokenbox's sshd config explicitly has AcceptEnv MAINWORKS_SIGNERS, SetEnv is forwarded and update succeeds with NO sudo.
   await mkdir(join(hosts.root, 'hosts', 'brokenbox', 'etc', 'ssh'), { recursive: true });
   await writeFile(join(hosts.root, 'hosts', 'brokenbox', 'etc', 'ssh', 'sshd_graphyard_config'), 'AcceptEnv MAINWORKS_SIGNERS\n');
   const acceptedError = await refreshHostHelper(brokenTarget, { run, knownHosts, login: 'vish@brokenbox' });
