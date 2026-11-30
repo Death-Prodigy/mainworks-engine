@@ -17,12 +17,13 @@ import { workFixture } from './work-fixture.js';
 import { AgentRegistry } from '../../src/agent-registry.js';
 import { Engine } from '../../src/engine.js';
 import { loadMasterConfig, saveWorkerProfile, setupMaster } from '../../src/master/config.js';
-import { dispatchWork, prepareWorkerLaunch, workerCommand, workerRunHandle } from '../../src/master/dispatch.js';
+import { dispatchWork, prepareWorkerLaunch, releaseWorkerLaunch, workerCommand, workerRunHandle } from '../../src/master/dispatch.js';
 import { runtimeKinds, type RuntimeKind } from '../../src/master/runtimes.js';
 import { gitRunnerFor } from '../../src/merge-writer/local-observation.js';
 import { bridgeTerminals } from '../../src/master/terminal-bridge.js';
-import { spawnHeadless, workerRunsDirectory } from '../../src/headless-session.js';
+import { spawnHeadless, workerRunsDirectory, type HeadlessWorker } from '../../src/headless-session.js';
 import { liveRun } from '../../src/runner/registry.js';
+import { shellQuote } from '../../src/shell-quote.js';
 import type { Principal, Work } from '../../src/model.js';
 import { server } from '../../src/server.js';
 import { Store } from '../../src/store.js';
@@ -59,8 +60,8 @@ export interface HeadlessWorkers {
   /** One registry account per entry, each with a stub model executable for its runtime kind. */
   configure: (entries: { name: string; kind: string; failure?: string; result?: string; printed?: string; exit?: number; smokePass?: boolean; wait?: boolean; afterWait?: string }[]) => Promise<void>;
   /** One host dispatch invocation: the real launcher, its origin fetch answered from the local base; `startupMs` is how long its start is watched. */
-  dispatch: (work: Work, startupMs?: number) => Promise<Awaited<ReturnType<typeof dispatchWork>>>;
-  submitted: (id: string, epoch: number) => Promise<Work>;
+  dispatch: (work: Work, startupMs?: HeadlessWorker['startupMs'], overrides?: { agentName?: string; accounts?: string[] }) => Promise<Awaited<ReturnType<typeof dispatchWork>>>;
+  submitted: (id: string, epoch: number, liveAgentName?: string) => Promise<Work>;
   started: (name: string) => Promise<{ args: string[]; cwd: string; tty: boolean }>;
   runLog: (work: Work, run: string) => Promise<{ status: number; body: any }>;
   stop: () => Promise<void>;
@@ -93,37 +94,43 @@ export type HeadlessWorkersHandle = () => HeadlessWorkers;
 export async function headlessWorkers(label: string, leaseSeconds = 120, agentName = 'eng-a', bridge = true): Promise<HeadlessWorkers> {
   // GY-3627: inheriting NODE_COMPILE_CACHE lets bin/graphyard.mjs load dist/cli.mjs in-process instead of spawning a second Node per CLI call.
   process.env.NODE_COMPILE_CACHE ??= join(tmpdir(), 'node-compile-cache');
-  const store: Store = await withDatabase(label);
+  const storePromise = withDatabase(label).then(async created => { await created.init(); return created; });
+  let store!: Store;
   let close: (() => Promise<void>) | undefined;
   const bridged = new AbortController();
-  let root!: string, bin!: string, scratch!: string, url!: string, herdrCalls!: string, hostId!: string;
+  let root!: string, bin!: string, scratch!: string, url!: string, herdrCalls!: string, hostId!: string, credentialFile!: string;
   try {
-    await store.init();
     await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
     scratch = await temporaryDirectory(label, join(process.cwd(), '.graphyard'));
-    root = await temporaryDirectory('coordinator', scratch);
-    bin = await temporaryDirectory('bin', scratch);
+    const [coordDir, binDir, credentials, checkouts] = await Promise.all([
+      temporaryDirectory('coordinator', scratch),
+      temporaryDirectory('bin', scratch),
+      temporaryDirectory('credentials', scratch),
+      temporaryDirectory('checkouts', scratch),
+    ]);
+    root = coordDir; bin = binDir;
+    herdrCalls = sharedHerdrCalls ??= join(scratch, 'herdr-calls');
+    credentialFile = join(credentials, 'worker-a.token');
+    const [{ git, head }, initializedStore] = await Promise.all([
+      gitRepo({ root, files: { 'README.md': 'Fixture.\n' } }),
+      storePromise,
+      writeFile(join(bin, 'herdr'), `#!/bin/sh\necho "$@" >> ${herdrCalls}\nexit 1\n`, { mode: 0o755 }),
+      writeFile(credentialFile, token(worker), { mode: 0o600 }),
+    ]);
+    store = initializedStore;
+    git('remote', 'add', 'origin', 'https://github.com/owner/project.git'); git('update-ref', 'refs/remotes/origin/main', head);
+    process.env.PATH = `${bin}:${process.env.PATH}`;
     const engine = new Engine(store, leaseSeconds, 'owner/project'); engine.gitRunner = gitRunnerFor(root);
     ({ url, close } = await listen(server(engine, [coordinator, worker, reader, { id: 'fixture-admin', role: 'admin' } as Principal].map(principal => ({ ...principal, token: token(principal) })))));
-    const { git, head } = await gitRepo({ root, files: { 'README.md': 'Fixture.\n' } });
-    git('remote', 'add', 'origin', 'https://github.com/owner/project.git'); git('update-ref', 'refs/remotes/origin/main', head);
-    // Herdr is on PATH and records any call: a worker launch must make none. Fixtures running at once
-    // share one record, since whichever fixture's bin leads PATH answers a call.
-    herdrCalls = sharedHerdrCalls ??= join(scratch, 'herdr-calls');
-    await writeFile(join(bin, 'herdr'), `#!/bin/sh\necho "$@" >> ${herdrCalls}\nexit 1\n`, { mode: 0o755 });
-    process.env.PATH = `${bin}:${process.env.PATH}`;
-    const credentials = await temporaryDirectory('credentials', scratch);
-    await setupMaster(root, { url, token: token(coordinator), cliPath: launcher, credentialDirectory: credentials, run: { worktreeRoot: await temporaryDirectory('checkouts', scratch) } });
+    await setupMaster(root, { url, token: token(coordinator), cliPath: launcher, credentialDirectory: credentials, run: { worktreeRoot: checkouts } });
     hostId = (await loadMasterConfig(root)).hostId;
-    const credentialFile = join(credentials, 'worker-a.token');
-    await writeFile(credentialFile, token(worker), { mode: 0o600 });
     await saveWorkerProfile(root, { name: 'launch', principal: worker.id, agentName, mode: 'launch', kind: 'claude', credentialFile }, async () => ({ actor: worker }));
     // The loop's host bridge, which serves run logs to the item page.
     if (bridge) await new Promise<void>(resolve => bridgeTerminals(url, token(coordinator), bridged.signal, resolve, undefined, root));
   } catch (error) {
     bridged.abort();
     await close?.();
-    await store.close();
+    await (store ?? await storePromise.catch(() => undefined))?.close();
     throw error;
   }
   const registry = new AgentRegistry(store);
@@ -138,21 +145,51 @@ export async function headlessWorkers(label: string, leaseSeconds = 120, agentNa
   }
   async function configure(entries: { name: string; kind: string; failure?: string; result?: string; printed?: string; exit?: number; smokePass?: boolean; wait?: boolean; afterWait?: string }[]) {
     const accounts = (await registry.document(coordinator)).accounts.filter(account => !entries.some(entry => entry.name === account.name)).map(({ quota, quotaDecision, smoke, unjudged, ...account }) => ({ ...account, enabled: false }));
-    const runtimes = [];
-    for (const entry of entries) {
+    const configured = await Promise.all(entries.map(async entry => {
       const home = await temporaryDirectory(entry.name, scratch); homes.set(entry.name, home);
-      await writeFile(join(home, 'settings.json'), JSON.stringify({ env: { ANTHROPIC_API_KEY: 'fixture-key' } }));
-      await writeFile(join(home, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'fixture-key', anthropic: { type: 'api', key: 'fixture-key' } }));
-      await writeFile(join(home, 'cli-config.json'), JSON.stringify({ authInfo: { userId: entry.name } }));
-      // GY-3329: a cursor account's usable sign-in is cursor/auth.json under its home.
-      await mkdir(join(home, 'cursor'), { recursive: true });
-      await writeFile(join(home, 'cursor', 'auth.json'), JSON.stringify({ accessToken: 'fixture-sign-in' }));
-      await mkdir(join(home, 'opencode'), { recursive: true });
-      await writeFile(join(home, 'opencode/auth.json'), JSON.stringify({ anthropic: { type: 'api', key: 'fixture-key' } }));
+      const accountBin = join(home, 'bin');
       const executable = entry.kind === 'cursor' ? 'cursor-agent' : entry.kind;
-      // The model executable: it records its argv, prints on both streams, leaves uncommitted work, and
-      // then either stops on its failure or commits and submits its head as the leased worker.
-      await writeFile(join(bin, executable), `#!${process.execPath}
+      await Promise.all([
+        mkdir(join(home, 'cursor'), { recursive: true }),
+        mkdir(join(home, 'opencode'), { recursive: true }),
+        mkdir(accountBin, { recursive: true }),
+      ]);
+      await Promise.all([
+        writeFile(join(home, 'settings.json'), JSON.stringify({ env: { ANTHROPIC_API_KEY: 'fixture-key' } })),
+        writeFile(join(home, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'fixture-key', anthropic: { type: 'api', key: 'fixture-key' } })),
+        writeFile(join(home, 'cli-config.json'), JSON.stringify({ authInfo: { userId: entry.name } })),
+        // GY-3329: a cursor account's usable sign-in is cursor/auth.json under its home.
+        writeFile(join(home, 'cursor', 'auth.json'), JSON.stringify({ accessToken: 'fixture-sign-in' })),
+        writeFile(join(home, 'opencode/auth.json'), JSON.stringify({ anthropic: { type: 'api', key: 'fixture-key' } })),
+        // The model executable: it records its argv, prints on both streams, leaves uncommitted work, and
+        // then either stops on its failure or commits and submits its head as the leased worker.
+        // Failure-only stubs use /bin/sh so limit-exit runs and live smoke probes avoid a Node startup each.
+        writeFile(join(accountBin, executable), entry.failure && !entry.result && !entry.printed && !entry.wait && !entry.afterWait
+          ? `#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "Reply with the single word OK." ]; then
+    ${entry.smokePass ? "printf 'OK\\n'; exit 0" : `printf '%s\\n' ${shellQuote(entry.failure)} >&2; exit 1`}
+  fi
+done
+printf '1' >> "$RUNTIME_HOME/starts"
+key=""; epoch=""
+for a in "$@"; do
+  case "$a" in
+    *"complete GY-"*" --head"*)
+      rest=\${a#*complete }
+      key=\${rest%% *}
+      rest=\${rest#* }
+      epoch=\${rest%% *}
+      ;;
+  esac
+done
+printf 'stub %s working on %s epoch %s\\n' ${shellQuote(entry.kind)} "$key" "$epoch"
+printf 'stub %s diagnostics token=leaked-secret-value\\n' ${shellQuote(entry.kind)} >&2
+printf 'partial work of epoch %s\\n' "$epoch" > "notes-$epoch.txt"
+printf '%s\\n' ${shellQuote(entry.failure)} >&2
+exit 1
+`
+          : `#!${process.execPath}
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 const home = process.env.RUNTIME_HOME, args = process.argv.slice(2);
@@ -178,58 +215,66 @@ if (${JSON.stringify(entry.failure ?? '')}) { console.error(${JSON.stringify(ent
   const response = await fetch(process.env.GRAPHYARD_URL + '/api/work/' + key + '/submit', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.GRAPHYARD_TOKEN, 'Content-Type': 'application/json', 'Idempotency-Key': key + ':' + epoch }, body: JSON.stringify({ epoch: Number(epoch), head }) });
   console.log('submitted ' + head + ' ' + response.status);
 })();
-`, { mode: 0o755 });
-      runtimes.push({ name: entry.name, launch: { kind: entry.kind, args: ['--interactive-must-not-appear'], headlessArgs: ['one-task', '--prompt', '{request}'],
-        environment: { PATH: `${bin}:/usr/bin:/bin`, HOME: home }, homeVariable: 'RUNTIME_HOME', modelFlag: '--model' } });
-      accounts.push({ enabled: true, maxSessions: null, name: entry.name, runtime: entry.name, model: 'fixture', credential: { host: hostId, home } });
-    }
+`, { mode: 0o755 }),
+      ]);
+      return {
+        runtime: { name: entry.name, launch: { kind: entry.kind, args: ['--interactive-must-not-appear'], headlessArgs: ['one-task', '--prompt', '{request}'],
+          environment: { PATH: `${accountBin}:${bin}:/usr/bin:/bin`, HOME: home }, homeVariable: 'RUNTIME_HOME', modelFlag: '--model' } },
+        account: { enabled: true, maxSessions: null, name: entry.name, runtime: entry.name, model: 'fixture', credential: { host: hostId, home } },
+      };
+    }));
+    const runtimes = configured.map(item => item.runtime);
+    accounts.push(...configured.map(item => item.account));
     await registry.mutate(coordinator, 'apply', { runtimes, accounts, models: [{ name: 'fixture', id: 'fixture-model' }],
-      roles: [{ name: 'worker', accounts: entries.map(entry => entry.name), concurrency: 4 }], reason: 'fixture runtime matrix' }, randomUUID());
+      roles: [{ name: 'worker', accounts: entries.map(entry => entry.name), concurrency: Math.max(4, entries.length) }], reason: 'fixture runtime matrix' }, randomUUID());
     await registry.observe(coordinator, { host: hostId, observations: entries.map(entry => ({ account: entry.name, quota: { loggedIn: true, state: 'available' }, smoke: { result: 'pass', reason: null } })) }, randomUUID());
   }
-  async function dispatch(work: Work, startupMs = 5000) {
+  async function dispatch(work: Work, startupMs: HeadlessWorker['startupMs'] = 5000, overrides?: { agentName?: string; accounts?: string[] }) {
     const config = await loadMasterConfig(root);
+    const profile = { ...config.workers[0]!, ...(overrides?.agentName ? { agentName: overrides.agentName } : {}), ...(overrides?.accounts ? { accounts: overrides.accounts } : {}) };
+    const exclude = overrides?.accounts ? [...homes.keys()].filter(name => !overrides.accounts!.includes(name)) : undefined;
+    // Claim, unclaim and worktree talk to the real control plane with the worker's own token
+    // and run the real createWorktree() implementation in-process, avoiding extra Node+CLI
+    // startups per dispatch while keeping the real `watch` supervisor process end-to-end.
+    const inProcessWorkerCommand: Parameters<typeof prepareWorkerLaunch>[3] = async (command, args, options) => {
+      if (command === 'git' && args[0] === 'fetch') return '';
+      if (command === process.execPath && args[0] === launcher && (args[1] === 'claim' || args[1] === 'unclaim')) {
+        const workerToken = (await readFile(options!.env!.GRAPHYARD_TOKEN_FILE!, 'utf8')).trim();
+        const target = await apiOk(url, workerToken, `work/${encodeURIComponent(args[2]!)}`) as { id: string };
+        const endpoint = args[1] === 'claim' ? 'claim' : 'release';
+        const body = args[1] === 'claim' ? {} : { epoch: Number(args[3]) };
+        return JSON.stringify(await apiOk(url, workerToken, `work/${target.id}/${endpoint}`, { method: 'POST', body }));
+      }
+      if (command === process.execPath && args[0] === launcher && args[1] === 'worktree') {
+        const workerToken = (await readFile(options!.env!.GRAPHYARD_TOKEN_FILE!, 'utf8')).trim();
+        const workerHostId = options!.env!.GRAPHYARD_HOST_ID!;
+        const workerApi: CliContext['api'] = (path, data) => apiOk(url, workerToken, path, { method: data === undefined ? 'GET' : 'POST', body: data });
+        const target = await workerApi(`work/${encodeURIComponent(args[2]!)}`);
+        let printed = '';
+        const context: CliContext = {
+          command: 'worktree', id: args[2], args: args.slice(3), rest: args.slice(2), base: url, connection: null,
+          api: workerApi, print: value => { printed = JSON.stringify(value); },
+          individualToken: async () => workerToken, individualHostId: () => workerHostId,
+          activeCliPath: async () => launcher, repositoryRoot: () => options?.cwd ?? root,
+        };
+        await createWorktree(context, target);
+        return printed;
+      }
+      return workerCommand(command, args, options);
+    };
     // GY-3715: a short startup observation. Every fixture run that ends at once (a limit exit) has
     // ended well inside it, and a live successor no longer holds each dispatch for the full ten seconds.
-    return dispatchWork(root, work, config.workers[0]!, { allWork: [work], observedAt: now(), headless: spawnHeadless, startupMs, remoteHost: async () => null,
-      prepare: (at, key, profile, _run, claimBy, keep, cycle) => prepareWorkerLaunch(at, key, profile, async (command, args, options) => {
-        if (command === 'git' && args[0] === 'fetch') return '';
-        // Claim, unclaim and worktree talk to the real control plane with the worker's own token
-        // and run the real createWorktree() implementation in-process, avoiding two extra Node+CLI
-        // startups per dispatch while keeping the real `watch` supervisor process end-to-end.
-        if (command === process.execPath && args[0] === launcher && (args[1] === 'claim' || args[1] === 'unclaim')) {
-          const workerToken = (await readFile(options!.env!.GRAPHYARD_TOKEN_FILE!, 'utf8')).trim();
-          const target = await apiOk(url, workerToken, `work/${encodeURIComponent(args[2]!)}`) as { id: string };
-          const body = args[1] === 'claim' ? {} : { epoch: Number(args[3]) };
-          return JSON.stringify(await apiOk(url, workerToken, `work/${target.id}/${args[1]}`, { method: 'POST', body }));
-        }
-        if (command === process.execPath && args[0] === launcher && args[1] === 'worktree') {
-          const workerToken = (await readFile(options!.env!.GRAPHYARD_TOKEN_FILE!, 'utf8')).trim();
-          const workerHostId = options!.env!.GRAPHYARD_HOST_ID!;
-          const workerApi: CliContext['api'] = (path, data) => apiOk(url, workerToken, path, { method: data === undefined ? 'GET' : 'POST', body: data });
-          const target = await workerApi(`work/${encodeURIComponent(args[2]!)}`);
-          let printed = '';
-          const context: CliContext = {
-            command: 'worktree', id: args[2], args: args.slice(3), rest: args.slice(2), base: url, connection: null,
-            api: workerApi, print: value => { printed = JSON.stringify(value); },
-            individualToken: async () => workerToken, individualHostId: () => workerHostId,
-            activeCliPath: async () => launcher, repositoryRoot: () => options?.cwd ?? root,
-          };
-          return withCwd(options?.cwd ?? root, async () => {
-            await createWorktree(context, target);
-            return printed;
-          });
-        }
-        return workerCommand(command, args, options);
-      }, claimBy, keep, cycle),
+    return dispatchWork(root, work, profile, { allWork: [work], observedAt: now(), headless: spawnHeadless, startupMs, exclude, remoteHost: async () => null, verificationMaps: async () => [],
+      prepare: (at, key, profileName, _run, claimBy, keep, cycle) => prepareWorkerLaunch(at, key, profileName, inProcessWorkerCommand, claimBy, keep, cycle),
+      release: (at, key, epoch, profileName, blocker) => releaseWorkerLaunch(at, key, epoch, profileName, blocker, inProcessWorkerCommand),
       capacity: async event => { const result = await api(coordinator, 'POST', `work/${work.id}/capacity`, event); assert.equal(result.status, 200, JSON.stringify(result.body)); },
       // The loop records each run on the item as it starts (daemon/cycle.ts), as the coordinator.
-      onRun: async run => { const result = await api(coordinator, 'POST', `work/${work.id}/session`, workerRunHandle(work, config.workers[0]!, hostId, run)); assert.equal(result.status, 200, JSON.stringify(result.body)); } });
+      onRun: async run => { const result = await api(coordinator, 'POST', `work/${work.id}/session`, workerRunHandle(work, profile, hostId, run)); assert.equal(result.status, 200, JSON.stringify(result.body)); } });
   }
-  async function submitted(id: string, epoch: number) {
+  async function submitted(id: string, epoch: number, liveAgentName = agentName) {
     for (let tries = 0; tries < 2000; tries++) {
       const item = await stored(id);
-      if (item.submission?.epoch === epoch && !liveRun(agentName)) return item;
+      if (item.submission?.epoch === epoch && !liveRun(liveAgentName)) return item;
       await new Promise(resolve => setTimeout(resolve, 15));
     }
     assert.fail(`${id} epoch ${epoch} was never submitted by its worker: ${JSON.stringify((await stored(id)).lease)}`);
@@ -260,16 +305,16 @@ export function headlessWorkerKindGroups(label: string, kinds: readonly RuntimeK
 }
 
 /** One per-kind matrix test, as both files declare it: the kind claims, commits and completes as one headless run. */
-function headlessWorkerKindTest(workers: HeadlessWorkersHandle, kind: RuntimeKind) {
+export function headlessWorkerKindTest(workers: HeadlessWorkersHandle, kind: RuntimeKind, options?: { agentName?: string; accounts?: string[] }) {
   test(`e2e:headless-workers — ${kind} claims, commits and completes as one headless run`, async () => {
     const f = workers();
-    await f.configure([{ name: kind, kind }]);
+    if (!options?.accounts) await f.configure([{ name: kind, kind }]);
     const work = await f.readyItem(`GY-${9600 + runtimeKinds.indexOf(kind)}`);
-    const launched = await f.dispatch(work);
+    const launched = await f.dispatch(work, undefined, options);
     assert.equal(launched.epoch, 1);
     assert.equal(launched.runtime, kind);
     assert.match(launched.run, /^[0-9a-f-]{36}$/);
-    const item = await f.submitted(work.id, 1);
+    const item = await f.submitted(work.id, 1, options?.agentName);
     assert.equal(item.lease, null, 'complete ended the lease');
     assert.equal(item.workspaces[0]?.owner, worker.id, 'the worker claimed under its own identity');
     const argv = (await f.started(kind)).args as string[];

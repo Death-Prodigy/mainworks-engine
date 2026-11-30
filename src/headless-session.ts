@@ -450,8 +450,8 @@ export interface HeadlessWorker extends HeadlessAccountLaunch {
   freshPrompt?: string;
   /** The run's hard bound, the configured attempt ceiling; the loop's attempt bound stops a run without progress first. */
   timeoutMs: number;
-  /** How long the start is watched; `workerStartupMs` by default. */
-  startupMs?: number;
+  /** How long the start is watched (milliseconds, or a callback returning milliseconds or a promise resolved once live); `workerStartupMs` by default. */
+  startupMs?: number | ((run: { account: string | null; epoch: number }) => number | Promise<void>);
   /** GY-3405: the added host the session runs on, and the `mainworks host session … --` words that run it there in place of this machine's confinement. */
   remote?: { host: string; words: string[] };
   /** Hears a run that outlived its startup observation end, with what it printed, once its process has ended. */
@@ -513,9 +513,12 @@ export async function startHeadlessWorker(input: HeadlessWorker): Promise<{ id: 
   };
   const stop = new AbortController(), detached = new AbortController();
   const running = input.exec(argv[0]!, argv.slice(1), { cwd: input.directory, env, timeoutMs: input.timeoutMs, signal: stop.signal, run: directory, detached: detached.signal, ...(stdin !== undefined ? { stdin } : {}) });
+  const startupWait = typeof input.startupMs === 'function' ? input.startupMs({ account: input.account, epoch: input.epoch }) : (input.startupMs ?? workerStartupMs);
   const ended = await Promise.race([
     running.then(() => ({ ok: true as const, error: null as unknown }), (error: unknown) => ({ ok: false as const, error })),
-    new Promise<null>(done => setTimeout(() => done(null), input.startupMs ?? workerStartupMs).unref()),
+    typeof startupWait === 'number'
+      ? new Promise<null>(done => setTimeout(() => done(null), startupWait).unref())
+      : startupWait.then(() => null),
   ]);
   const printed = () => runLogTail(input.root, id) ?? '';
   if (ended) {
