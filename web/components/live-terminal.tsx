@@ -82,7 +82,7 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
       if (!live) return;
       const terminal = new Terminal({ cols: columns, rows, scrollback: 5000, convertEol: false, cursorBlink: true, fontSize: 13 });
       terminal.open(host.current!);
-      let socket: WebSocket, reconnect: ReturnType<typeof setTimeout> | undefined, delay = 250;
+      let socket: WebSocket, reconnect: ReturnType<typeof setTimeout> | undefined, delay = 250, unanswered: ReturnType<typeof setTimeout> | undefined;
       let writable = false, doubted = false, viewOnly = false, gone = false;
       // GY-4207 / GY-4357: after a pane change or dropped terminal, hold any scrollback and reset
       // in-place via CSI (\x1b[r\x1b[3J\x1b[2J\x1b[H\x1b[0m\x1b[?2004l) inside the same FIFO write
@@ -132,15 +132,20 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
       const connect = () => {
         if (!live) return;
         writable = false;
-        let opened = false, refused = false;
+        let opened = false, refused = false, stale = false;
         const query = new URLSearchParams({ cols: String(terminal.cols), rows: String(terminal.rows) });
-        socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/terminal?${query}`, ['graphyard', token]);
+        const attempt = socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/terminal?${query}`, ['graphyard', token]);
         socket.binaryType = 'arraybuffer';
+        // GY-4404: an attempt whose upgrade or hello never arrives is closed and retried, never waited on
+        // for good: nothing else ever closes it, so the terminal sat at 'reconnecting' after a drop.
+        clearTimeout(unanswered);
+        unanswered = setTimeout(() => { stale = true; attempt.close(); }, Math.max(2000, delay * 4));
         socket.onopen = () => { opened = true; doubted = false; };
         socket.onmessage = event => {
           if (!live) return;
           if (typeof event.data === 'string') {
             const message = JSON.parse(event.data);
+            if (message.refused || message.mode) clearTimeout(unanswered);
             if (message.refused) { refused = gone = true; writable = false; release(false); setReason(message.refused); setState('refused'); return; }
             if (message.type === 'scrollback') { pendingReset = true; pendingScrollback = withoutAlternateScreen(message.data.replace(/\r?\n/g, '\r\n')); return; }
             if (message.note) { setReason(message.note); return; }
@@ -169,12 +174,13 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
           } else terminal.write(frame);
         };
         socket.onclose = async () => {
+          clearTimeout(unanswered);
           writable = false;
           pendingReset = true; pendingScrollback = null;
           if (!live || refused) return;
           // Browsers hide HTTP upgrade refusal details. Distinguish an unavailable
-          // terminal from an offline server before deciding whether to retry.
-          if (!opened) {
+          // terminal from an offline server before deciding whether to retry; an unanswered attempt just retries.
+          if (!opened && !stale) {
             const response = await fetch('/api/status', { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(1500) }).catch(() => null);
             if (!live) return;
             if (response && response.status < 500) {
@@ -261,7 +267,7 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
       window.addEventListener('resize', fit); document.addEventListener('visibilitychange', visible); window.addEventListener('online', onOnline);
       fit(); connect();
       stop = () => {
-        release(false); clearTimeout(reconnect); reconnect = undefined; observer.disconnect(); window.removeEventListener('resize', fit); document.removeEventListener('visibilitychange', visible); window.removeEventListener('online', onOnline);
+        release(false); clearTimeout(reconnect); clearTimeout(unanswered); reconnect = undefined; observer.disconnect(); window.removeEventListener('resize', fit); document.removeEventListener('visibilitychange', visible); window.removeEventListener('online', onOnline);
         element.removeEventListener('paste', paste, true); element.removeEventListener('drop', drop); element.removeEventListener('dragover', over); element.removeEventListener('contextmenu', context);
         element.removeEventListener('touchstart', touchStart); element.removeEventListener('touchmove', touchMove);
         typing.dispose(); socket.close(); terminal.dispose(); sendKey.current = () => {}; handleRef.current = noHandle; handle?.(null);
