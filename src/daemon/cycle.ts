@@ -63,6 +63,7 @@ import { yardAlertStep } from './yard-alerts.js';
 import { deliveryAlertStep } from './delivery-alerts.js';
 import { recordStallAlarm, stallAlarm } from './stall-alarm.js';
 import { plannerStep } from './planner.js';
+import { isReadyOrReleasedUnclaimed, recordSupplyReading } from './supply-history.js';
 import { controlPlaneStep } from './control-plane.js';
 import { leadRepairStep } from './lead-repair.js';
 import { reworkWorktreePath } from '../cli/workspace-worktree.js';
@@ -732,6 +733,10 @@ async function dispatchStep(cycle: Cycle) {
     const alarm = stallAlarm({ now: clock, open: open.filter(unheld), ready: claimable.filter(unheld), releasable,
       released: open.filter(item => item.ready && item.stage !== 'done').length, freeSlots: allowed - running, state });
     if (recordStallAlarm(state, alarm, clock)) { cycle.log(`[mainworks-master] cycle ${state.cycle}: ${alarm ?? 'the stall alarm cleared'}`); await effects.persist(state); }
+    // GY-4334: record ready/released-and-unclaimed count and free builder slots at most once a minute, keeping 24 h.
+    const freeSlots = Math.max(0, allowed - running);
+    const readyCount = snapshot.work.filter(item => isReadyOrReleasedUnclaimed(item, clock)).length;
+    recordSupplyReading(state, { ready: readyCount, freeSlots }, clock);
     plannerStep(cycle, { freeSlots: allowed - running, releasableCount: releasable.length });
   }
   // GY-3605, GY-3965: run one dispatch tick at a time, waiting up to tickWaitMs before continuing to masterSession.
