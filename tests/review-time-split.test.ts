@@ -49,7 +49,7 @@ test('integration:review-time-split — lead status deliverySpeed shows review w
     const requested = index * 100, started = requested + review.wait, ended = started + review.run, merged = ended + 5;
     const id = `review-${index}`;
     const sessions = [handle(id, 'review', review.runtime, at(started), at(ended))];
-    // GY-a also has a post-merge review, after its merge: not part of the time to merge.
+    // GY-a also has a post-merge review, started after its merge: not part of the time to merge.
     if (index === 0) sessions.push(handle('post-merge-0', 'review', 'claude', at(merged + 10), at(merged + 200)));
     if (index === 3) sessions.push(handle('worker:1', 'implementation', 'claude', at(requested - 30), null));
     const history = [request(id, requested), ...(index === 0 ? [request('post-merge-0', merged + 1)] : [])];

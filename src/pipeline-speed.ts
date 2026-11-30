@@ -191,7 +191,7 @@ export function deliverySpeed(merged: MergedItem[], open: Pick<Work, 'key' | 'st
   // Items whose ledger could not be read, or holds no release, are left out of the spreads and named.
   const unmeasured = speeds.filter(entry => !entry.speed).map(entry => entry.item.key);
   // GY-4353: review time split into waiting for a reviewer (request to session start) and the reviewer running (start to verdict).
-  const reviews = items.flatMap(item => (item.reviews ?? []).filter(review => Date.parse(review.endedAt) <= Date.parse(item.mergedAt))
+  const reviews = items.flatMap(item => (item.reviews ?? []).filter(review => Date.parse(review.startedAt) <= Date.parse(item.mergedAt))
     .map(review => ({ key: item.key, runtime: review.runtime, waiting: review.requestedAt ? Date.parse(review.startedAt) - Date.parse(review.requestedAt) : NaN, running: Date.parse(review.endedAt) - Date.parse(review.startedAt) })));
   const stages: Record<string, Spread | null> = Object.fromEntries(deliverySpeedStages.map(stage => [stage, spread(measured.flatMap(speed => stage in speed.stages ? [speed.stages[stage]] : []))]));
   const review = { ...stages.review, waiting: spread(reviews.flatMap(entry => entry.waiting >= 0 ? [entry.waiting] : [])), running: spread(reviews.flatMap(entry => entry.running >= 0 ? [entry.running] : [])),
