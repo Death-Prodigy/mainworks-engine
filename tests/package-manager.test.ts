@@ -13,6 +13,10 @@ import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { writePnpmWorkspace } from './helpers/pnpm-workspace-fixture.js';
+import { shardHosts } from './helpers/shard-hosts.js';
+import { readShardHosts } from '../src/merge-writer/remote-shards.js';
+import { patchEnv } from './helpers/env.js';
+import { chmodSync, existsSync, readFileSync } from 'node:fs';
 
 // GY-3200: one helper reads the lockfile; npm checkouts keep today's commands, pnpm ones run
 // through `npm exec --yes -- pnpm@<version>` in the trial, worktree setup and the serve pass.
@@ -107,4 +111,60 @@ test('unit:tests/package-manager.test.ts — turbo build and test: with turbo.js
   assert.deepEqual(buildArgv(plain, null), [...pnpm10, '--recursive', '--if-present', 'run', 'build']);
   assert.equal(buildArgv(plain, []), null);
   assert.deepEqual(testArgv(plain, ['one']), [...pnpm10, 'test']);
+});
+
+test('unit:tests/package-manager.test.ts — local and build-machine trials run identical install, build and test commands for the same pnpm workspace inputs', async () => {
+  const image = 'mainworks-trial:cmd-parity';
+  const fixture = await shardHosts('cmd-parity', ['host-a'], { [image]: `sha256:${'4411'.repeat(16)}` });
+  const restore = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image });
+  try {
+    const remoteLog = join(fixture.root, 'remote-npm.jsonl');
+    const fakeNpm = join(fixture.root, 'hosts', 'host-a', 'bin', 'npm');
+    writeFileSync(fakeNpm, `#!${process.execPath}\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(remoteLog)}, JSON.stringify(['npm', ...process.argv.slice(2)]) + '\\n');\n`, { mode: 0o755 });
+    chmodSync(fakeNpm, 0o755);
+
+    const root = await temporaryDirectory('package-manager-parity', tmpdir());
+    writePnpmWorkspace(root, {
+      '.gitignore': 'node_modules\n.graphyard\n',
+      'turbo.json': '{}',
+      'package.json': JSON.stringify({ name: 'w', packageManager: 'pnpm@10.34.9+sha512.abc', scripts: { test: 'echo ok' } }),
+    });
+    const { git, head: base } = await gitRepo({ root, files: {} });
+    write(root, { 'apps/one/build.mjs': '// changed\n' });
+    git('commit', '-q', '-am', 'change one');
+    const merged = await trialMerge(async args => git(...args), { head: git('rev-parse', 'HEAD'), baseTip: base });
+    assert.ok('mergeSha' in merged);
+
+    const localRan: string[][] = [];
+    const localRun: ChildRun = (command, args, options) => {
+      if (command !== 'npm') return defaultChildRun(command, args, options);
+      localRan.push([command, ...args]);
+      return '';
+    };
+    const localTrial = await runTrial({
+      root, base: await temporaryDirectory('parity-local', tmpdir()), mergeSha: merged.mergeSha, baseTip: base,
+      changedFiles: ['apps/one/build.mjs'], timeoutMs: 60_000, environment: { PATH: process.env.PATH! }, run: localRun, retries: 0,
+    });
+    assert.equal(localTrial.build, 'pass', localTrial.logTail);
+
+    const remoteRun: ChildRun = (command, args, options) => defaultChildRun(command, args, {
+      ...options,
+      env: { ...process.env, ...options?.env, PATH: `${fixture.bin}:${process.env.PATH}`, ...(command === 'sh' ? { GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' } : {}) },
+    });
+    const remoteTrial = await runTrial({
+      root, base: await temporaryDirectory('parity-remote', tmpdir()), mergeSha: merged.mergeSha, baseTip: base,
+      changedFiles: ['apps/one/build.mjs'], timeoutMs: 60_000, environment: { PATH: process.env.PATH! }, run: remoteRun, retries: 0,
+      trialHost: 'gy-compute@host-a',
+      remote: {
+        hosts: ['gy-compute@host-a'],
+        read: async (named, transport) => (await readShardHosts(named, remoteRun, 6, transport)).map(r => ({ ...r, cores: 6, busy: 0, steal: 0, celsius: 50, away: false })),
+      },
+    });
+    assert.equal(remoteTrial.build, 'pass', remoteTrial.logTail);
+    assert.ok(existsSync(remoteLog), `expected remote npm log; got:\n${remoteTrial.logTail}`);
+    const remoteRan = readFileSync(remoteLog, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
+    assert.deepEqual(remoteRan, localRan);
+  } finally {
+    restore();
+  }
 });
