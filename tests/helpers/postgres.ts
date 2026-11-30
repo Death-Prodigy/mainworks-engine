@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import pg from 'pg';
 import { Store } from '../../src/store.js';
 import { reserveTestPorts } from '../../src/cli/test-isolation.js';
-import { copyTemplateCluster } from '../../src/e2e/warm-postgres.js';
+import { copyTemplateCluster, templateDatabase } from '../../src/e2e/warm-postgres.js';
 import { postgresBinaries, startCluster, type LocalPaths } from '../../src/install/local-runtime.js';
 import { tempOwnerMarker } from '../../src/tmp-reclaim.js';
 import { temporaryDirectory } from './temp-dirs.js';
@@ -47,19 +47,26 @@ async function clusterUrl() {
 }
 
 /** A fresh empty database. Keep its URL when testing migrations, replicas or child servers. */
-export async function databaseUrl(label: string): Promise<string> {
+export async function databaseUrl(label: string, { migrated = false }: { migrated?: boolean } = {}): Promise<string> {
   const url = new URL(await clusterUrl());
   const name = `${label.replace(/[^a-z0-9_]/gi, '_').slice(0, 24)}_${randomUUID().replaceAll('-', '')}`;
   const client = new pg.Client({ connectionString: url.href });
   await client.connect();
-  try { await client.query(`CREATE DATABASE "${name}"`); } finally { await client.end(); }
+  try {
+    if (migrated) {
+      try { await client.query(`CREATE DATABASE "${name}" TEMPLATE "${templateDatabase}"`); }
+      catch { await client.query(`CREATE DATABASE "${name}"`); }
+    } else {
+      await client.query(`CREATE DATABASE "${name}"`);
+    }
+  } finally { await client.end(); }
   url.pathname = `/${name}`;
   return url.href;
 }
 
 /** Return a Store on a fresh database; callers initialise it and await store.close() in teardown. */
-export async function withDatabase(label: string, options?: ConstructorParameters<typeof Store>[1]): Promise<Store> {
-  return new Store(await databaseUrl(label), options);
+export async function withDatabase(label: string, options?: ConstructorParameters<typeof Store>[1] & { migrated?: boolean }): Promise<Store> {
+  return new Store(await databaseUrl(label, { migrated: options?.migrated }), options);
 }
 
 /** Disable only this database, disconnecting its clients without disrupting other files. */

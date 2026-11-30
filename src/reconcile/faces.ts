@@ -38,7 +38,11 @@ export interface ReconcileFull { cause: 'view' | 'configuration' | 'interval'; m
  * the document moves — every reread and every write re-records it from the evaluation of what
  * stands then.
  */
-export interface ReconcileEntry { number: number; work: Work; version: string; settled: boolean; face: string; due: number | null }
+export interface ReconcileEntry { number: number; work: Work; version: string; settled: boolean; face: string | null; due: number | null }
+/** Lazily materialize an entry's serialized fleet face from `entry.work` on first read (GY-4390). */
+export function entryFace(entry: ReconcileEntry): string {
+  return entry.face ??= fleetFace(entry.work);
+}
 /** A write a reconciliation batch planned (GY-1290): its evaluation of the item, on a copy, at the row version and the clock it read, with the due instant that evaluation read (GY-1873). */
 export interface ReconcilePlan { id: string; work: Work; version: string; now: Date; due: number | null }
 /** One planned write, committed: whether it wrote, whether later planned items must be evaluated again, and what to keep of it once committed. */
@@ -47,7 +51,7 @@ export interface ReconcileWritten { wrote: boolean; stale: boolean; faceMoved: O
 export interface ReconcilePass {
   fleet: Map<string, ReconcileEntry>; all: () => Work[]; view: () => void; replace: (work: Work) => void; lockWait: (ms: number) => void;
   cluster: () => string | undefined;
-  versionsOf: (db: PoolClient) => Promise<Map<string, string>>; moved: (versions: Map<string, string>) => string[]; reread: (db: PoolClient, ids: string[]) => Promise<FaceMove[]>;
+  movedSince: (db: PoolClient) => Promise<string[]>; reread: (db: PoolClient, ids: string[]) => Promise<FaceMove[]>;
 }
 /** The face object `fleetFace` serializes, for comparing two documents without re-parsing their face strings. */
 function faceObject(work: Work): Record<string, unknown> {
@@ -171,7 +175,8 @@ function readerPaths(work: Work): string[] {
 export function readsFace(entry: ReconcileEntry, reach: FaceReach) {
   const work = entry.work;
   if (work.id === reach.id) return false;
-  if (entry.face.includes(reach.id) || (entry.face.includes(reach.key) && reach.mention.test(entry.face))) return true;
+  const face = entryFace(entry);
+  if (face.includes(reach.id) || (face.includes(reach.key) && reach.mention.test(face))) return true;
   if (reach.resources.size && (work.exclusiveResources ?? []).some(resource => reach.resources.has(resource))) return true;
   if (!reach.paths.length) return false;
   return readerPaths(work).some(path => reach.paths.some(other => pathScopesOverlap(path, other)));
@@ -202,14 +207,15 @@ export function filterFaceReaders(entries: ReconcileEntry[], reaches: FaceReach[
   const matched = new Set<string>();
   for (const entry of entries) {
     const work = entry.work;
+    const face = entryFace(entry);
     idPattern.lastIndex = 0;
     let found = false;
-    for (let m = idPattern.exec(entry.face); m; m = idPattern.exec(entry.face)) {
+    for (let m = idPattern.exec(face); m; m = idPattern.exec(face)) {
       if (ids.get(m[0]) !== work.id) { found = true; break; }
     }
     if (!found) {
       keyPattern.lastIndex = 0;
-      for (let m = keyPattern.exec(entry.face); m; m = keyPattern.exec(entry.face)) {
+      for (let m = keyPattern.exec(face); m; m = keyPattern.exec(face)) {
         if (keys.get(m[0]) !== work.id) { found = true; break; }
       }
     }

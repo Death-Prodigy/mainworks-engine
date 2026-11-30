@@ -80,7 +80,7 @@ export class Engine {
   reconcileTick() { return reconcileTick(this); }
   coordinationLockWithin(db: PoolClient, ms: number) { return coordinationLockWithin(db, ms); }
   /** One item's reconciliation inside a batch (`reconcile/scheduler.ts`); a method so a test can wrap it. */
-  reconcileItem(db: PoolClient, work: Work, all: Work[], now: Date, options: { dryRun?: boolean; before?: string } = {}) { return reconcileItem(this, db, work, all, now, options); }
+  reconcileItem(db: PoolClient, work: Work, all: Work[], now: Date, options: { dryRun?: boolean; before?: string; stripHeavyForDiff?: boolean } = {}) { return reconcileItem(this, db, work, all, now, options); }
 
   /**
    * How long one reconciliation batch may hold its items' row locks before it yields (GY-274).

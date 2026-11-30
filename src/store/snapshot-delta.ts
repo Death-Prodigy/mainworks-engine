@@ -148,17 +148,18 @@ export const resolvedPayloadSql = (alias = 'events') =>
   `CASE WHEN ${alias}.payload ? 'delta' THEN (${alias}.payload - 'delta' - 'stage') || jsonb_build_object('work', ${eventWorkSql(alias)}) ELSE ${alias}.payload END`;
 
 /** The one ledger read a save makes: the item's last full snapshot and how many rows followed it. */
-const snapshotBaseSql = `SELECT b.seq, b.payload->'work' AS work, (SELECT count(*)::int FROM events n WHERE n.work_id=$1 AND n.seq>b.seq) AS since
+export const snapshotBaseSql = `SELECT b.seq, b.payload->'work' AS work, (SELECT count(*)::int FROM events n WHERE n.work_id=$1 AND n.seq>b.seq) AS since
     FROM events b WHERE b.work_id=$1 AND b.payload ? 'work' ORDER BY b.seq DESC LIMIT 1`;
+export type SnapshotBase = { seq: string; work: Work; since: number };
 /**
  * Append one save to the ledger: a delta on the item's last full snapshot when it is small
  * and recent, or whenever the save is routine; the whole document otherwise.
  */
-export async function appendSave(db: pg.PoolClient, work: Work, actor: string, kind: string, details?: unknown, text = JSON.stringify(work)) {
+export async function appendSave(db: pg.PoolClient, work: Work, actor: string, kind: string, details?: unknown, text = JSON.stringify(work), prefetchedBase?: SnapshotBase | null) {
   // `text` is the document as `save` just wrote it; it is parsed only to diff against a snapshot.
   const detailText = JSON.stringify(details) as string | undefined;
   const full = detailText === undefined ? `{"work":${text}}` : `{"work":${text},"details":${detailText}}`;
-  const base = (await db.query(snapshotBaseSql, [work.id])).rows[0] as { seq: string; work: Work; since: number } | undefined;
+  const base = prefetchedBase !== undefined ? (prefetchedBase ?? undefined) : (await db.query(snapshotBaseSql, [work.id])).rows[0] as SnapshotBase | undefined;
   const routine = routineSave.has(kind);
   let row = full;
   const document: Work | undefined = base?.work && JSON.parse(text);

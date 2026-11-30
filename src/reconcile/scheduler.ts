@@ -12,7 +12,7 @@ import { clusterId, isSettledSummary, isStandIn, lockedRows, rememberSaved, save
 import type { Engine } from '../engine.js';
 import { recordDispatch } from '../engine/evaluate.js';
 import { preserveAssignment, renewalGrace, recordPlaneLiveness } from '../engine/leases.js';
-import { describeFaceMoves, describeFull, faceDocument, faceFields, faceReach, filterFaceReaders, fleetFace, mergeFaceMoves, workFaceFields, type FaceMove, type OwnFaceMove, type ReconcilePass, type ReconcilePlan, type ReconcileTick, type ReconcileFull, type ReconcileWritten } from './faces.js';
+import { describeFaceMoves, describeFull, entryFace, faceDocument, faceFields, faceReach, filterFaceReaders, fleetFace, mergeFaceMoves, workFaceFields, type FaceMove, type OwnFaceMove, type ReconcilePass, type ReconcilePlan, type ReconcileTick, type ReconcileFull, type ReconcileWritten } from './faces.js';
 
 /** A reconciliation batch that found the coordination lock held past its wait before it wrote (GY-727, GY-1290): it runs again. */
 class ReconcileContended extends Error {}
@@ -144,14 +144,13 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
   // Only unsettled rows plus any `done` candidates (which may settle mid-pass) are versioned:
   // a settled delivery that stays settled is never visited.
   let doneCandidates: string[] = [];
-  const versionsOf = async (db: PoolClient) => {
-    const map = new Map<string, string>();
-    for (const row of (await db.query(reconcileVersionsSql, [doneCandidates])).rows as { id: string; version: string }[]) map.set(row.id, row.version);
-    return map;
-  };
-  const moved = (versions: Map<string, string>) => {
+  const movedSince = async (db: PoolClient) => {
     const changedIds: string[] = [];
-    for (const [id, version] of versions) if (fleet.get(id)?.version !== version) changedIds.push(id);
+    const rows = (await db.query(reconcileVersionsSql, [doneCandidates])).rows as { id: string; version: string }[];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (fleet.get(row.id)?.version !== row.version) changedIds.push(row.id);
+    }
     return changedIds;
   };
   // Read moved rows again into the view. Every face the read finds moved is noted for the next
@@ -162,11 +161,19 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
     documentsRead += rows.length;
     const moves: FaceMove[] = [];
     for (const row of rows) {
-      const face = fleetFace(row.document), before = fleet.get(row.id)?.face ?? '';
-      if (before !== face) { const move = { id: row.id, key: row.document.key, fields: faceFields(before, face) }; moves.push(move); engine.noteFaceMove(move, before, row.document); }
-      // The document moved, so whatever due its last evaluation read is stale; the item is a candidate
-      // this pass (a moved row is changed), and its next evaluation records the fresh instant (GY-1873).
-      fleet.set(row.id, { number: Number(row.number), work: row.document, version: row.version, settled: false, face, due: null });
+      const existing = fleet.get(row.id);
+      if (!existing || existing.face === '') {
+        const move = { id: row.id, key: row.document.key, fields: ['new'] };
+        moves.push(move);
+        engine.noteFaceMove(move, '', row.document);
+        fleet.set(row.id, { number: Number(row.number), work: row.document, version: row.version, settled: false, face: null, due: null });
+      } else {
+        const before = entryFace(existing), face = fleetFace(row.document);
+        if (before !== face) { const move = { id: row.id, key: row.document.key, fields: faceFields(before, face) }; moves.push(move); engine.noteFaceMove(move, before, row.document); }
+        // The document moved, so whatever due its last evaluation read is stale; the item is a candidate
+        // this pass (a moved row is changed), and its next evaluation records the fresh instant (GY-1873).
+        fleet.set(row.id, { number: Number(row.number), work: row.document, version: row.version, settled: false, face, due: null });
+      }
     }
     view();
     return moves;
@@ -175,7 +182,7 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
   // The live items whose recorded due instant has passed (GY-1873), kept beside the pass's other
   // candidate sets so the batches can say what an evaluation was woken by.
   let clockDue = new Set<string>();
-  const pass: ReconcilePass = { fleet, all: () => all, view, replace, cluster: () => cluster, versionsOf, moved, reread, lockWait: ms => { tick.lockWaitMs = Math.max(tick.lockWaitMs, Math.round(ms)); } };
+  const pass: ReconcilePass = { fleet, all: () => all, view, replace, cluster: () => cluster, movedSince, reread, lockWait: ms => { tick.lockWaitMs = Math.max(tick.lockWaitMs, Math.round(ms)); } };
   try {
     for (;;) {
       const opening = !opened, evaluating: string[] = [], plans: ReconcilePlan[] = [];
@@ -194,7 +201,7 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
           openedAt = now.getTime();
           if (full) engine.reconcileFullAt = openedAt;
           const versions = new Map(listed.map(row => [row.id, row]));
-          for (const id of [...fleet.keys()]) if (!versions.has(id)) { const entry = fleet.get(id)!; engine.noteFaceMove({ id, key: entry.work.key, fields: ['gone'] }, entry.face, null); fleet.delete(id); }
+          for (const id of [...fleet.keys()]) if (!versions.has(id)) { const entry = fleet.get(id)!; engine.noteFaceMove({ id, key: entry.work.key, fields: ['gone'] }, entryFace(entry), null); fleet.delete(id); }
           changed = listed.filter(row => { const entry = fleet.get(row.id); return !entry || entry.version !== row.version || entry.settled !== row.settled; }).map(row => row.id);
           // Under the lock the pass reads no document whole (GY-1027): a row that moved is held as its
           // stand-in — a settled delivery's summary, an open item's projection, served from the
@@ -204,9 +211,9 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
             const row = versions.get(document.id), entry = fleet.get(document.id);
             if (!row || entry && entry.version === row.version && entry.settled === row.settled) continue;
             const settled = isSettledSummary(document);
-            if (!settled) { fleet.set(document.id, { number, work: document, version: row.version, settled, face: entry?.face ?? '', due: null }); continue; }
-            const face = fleetFace(document);
-            if (entry?.face !== face) engine.noteFaceMove({ id: document.id, key: document.key, fields: faceFields(entry?.face ?? '', face) }, entry?.face ?? '', document);
+            if (!settled) { fleet.set(document.id, { number, work: document, version: row.version, settled, face: entry ? entryFace(entry) : '', due: null }); continue; }
+            const face = fleetFace(document), before = entry ? entryFace(entry) : '';
+            if (before !== face) engine.noteFaceMove({ id: document.id, key: document.key, fields: faceFields(before, face) }, before, document);
             fleet.set(document.id, { number, work: document, version: row.version, settled, face, due: null });
           }
           view();
@@ -260,7 +267,7 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
           decided = true;
         }
         // Evaluation, holding no lock: each item on a copy of its current document, writing nothing.
-        await reread(db, moved(await versionsOf(db)));
+        await reread(db, await movedSince(db));
         const started = performance.now(), batch = next;
         let lastYield = started;
         // Each item is evaluated against the fleet as the batch's earlier writes will leave it, as if each had been written in turn.
@@ -268,8 +275,8 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
         while (next < candidates.length) {
           if (next > batch && (plans.length >= engine.reconcileBatchWrites || performance.now() - started >= engine.reconcileBatchMs)) return false;
           // The dry run awaits no I/O: yield to timers and renewals immediately when a renewal is in
-          // flight, every 4 items, or once 1 ms has elapsed since the last yield (GY-1867, GY-4306).
-          if (engine.renewing || (next > batch && (next - batch) % 4 === 0) || performance.now() - lastYield >= 1) {
+          // flight, every 8 items, or once 1 ms has elapsed since the last yield (GY-1867, GY-4306, GY-4390).
+          if (engine.renewing || (next > batch && (next - batch) % 8 === 0) || performance.now() - lastYield >= 1) {
             await engine.yieldToRenewals();
             lastYield = performance.now();
           }
@@ -283,8 +290,22 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
             for (const plan of plans) { const idx = indexById.get(plan.id); if (idx !== undefined) evalFleet[idx] = plan.work; }
           }
           evaluating.push(id);
-          const entry = fleet.get(id)!, before = JSON.stringify(entry.work), copy = JSON.parse(before) as Work;
-          const outcome = await engine.reconcileItem(db, copy, evalFleet ?? all, now, { dryRun: true, before });
+          const entry = fleet.get(id)!;
+          // Heavy fields that `reconcileItem` never mutates on open items are shared by reference
+          // during the dry-run evaluation so cloning and change-detection only touch the ~2 KB
+          // mutable skeleton rather than 30+ KB of histories (GY-4390).
+          const shareHeavy = entry.work.stage !== 'done';
+          const { evidence, queueHistory, sessions, description, criteria, ...skeleton } = entry.work as Work & { queueHistory?: unknown };
+          const before = JSON.stringify(shareHeavy ? skeleton : entry.work);
+          const copy = JSON.parse(before) as Work & { queueHistory?: unknown };
+          if (shareHeavy) {
+            if (evidence !== undefined) copy.evidence = evidence;
+            if (queueHistory !== undefined) copy.queueHistory = queueHistory;
+            if (sessions !== undefined) copy.sessions = sessions;
+            if (description !== undefined) copy.description = description;
+            if (criteria !== undefined) copy.criteria = criteria;
+          }
+          const outcome = await engine.reconcileItem(db, copy, evalFleet ?? all, now, { dryRun: true, before, stripHeavyForDiff: shareHeavy });
           // The evaluation read the document as it stands: its due instant stands whatever it wrote (GY-1873).
           entry.due = outcome.due;
           if (!tick.full && clockDue.has(id)) tick.due++;
@@ -367,8 +388,8 @@ export async function reconcileWrite(engine: Engine, plan: ReconcilePlan, stale:
     const waitStarted = performance.now(), locked = await engine.coordinationLockWithin(db, engine.reconcileCommitLockWaitMs);
     pass.lockWait(performance.now() - waitStarted);
     if (!locked) throw new ReconcileContended();
-    const [versions, rowResult] = await Promise.all([pass.versionsOf(db), db.query(reconcileRowLockSql, [plan.id])]);
-    if ((await pass.reread(db, pass.moved(versions))).length) stale = true;
+    const [movedIds, rowResult] = await Promise.all([pass.movedSince(db), db.query(reconcileRowLockSql, [plan.id])]);
+    if ((await pass.reread(db, movedIds)).length) stale = true;
     const row = rowResult.rows[0] as { version: string } | undefined;
     if (!row || !pass.fleet.has(plan.id)) return { wrote: false as const, stale, faceMoved: null, saved: [], apply: () => {} };
     if (row.version !== pass.fleet.get(plan.id)!.version) await pass.reread(db, [plan.id]);
@@ -395,9 +416,9 @@ export async function reconcileWrite(engine: Engine, plan: ReconcilePlan, stale:
   }, { lane: 'background', coordinationLock: false, retryStaleWrites: false });
   if (!committed.wrote) return committed;
   const { entry, work, before, version, due, saved } = committed;
-  const face = fleetFace(work);
-  const faceMoved = face !== entry.face ? { move: { id: plan.id, key: work.key, fields: entry.face ? workFaceFields(before, work) : ['new'] }, before, after: work } : null;
-  return { wrote: true, stale: committed.stale, faceMoved, saved, apply: () => { Object.assign(entry, { work, version, face, due }); pass.replace(work); } };
+  const fields = entry.face === '' ? ['new'] : workFaceFields(before, work);
+  const faceMoved = fields.length ? { move: { id: plan.id, key: work.key, fields }, before, after: work } : null;
+  return { wrote: true, stale: committed.stale, faceMoved, saved, apply: () => { Object.assign(entry, { work, version, face: null, due }); pass.replace(work); } };
 }
 
 /**
@@ -409,6 +430,7 @@ export async function reconcileWrite(engine: Engine, plan: ReconcilePlan, stale:
  * the write is tried again.
  */
 export async function coordinationLockWithin(db: PoolClient, ms: number) {
+  if ((await db.query('SELECT pg_try_advisory_xact_lock($1) AS ok', [advisoryLocks.coordination])).rows[0]?.ok) return true;
   const { blocking, deadlock_ms: deadlockMs } = (await db.query(reconcileCommitBlockingSql, [advisoryLocks.coordination])).rows[0];
   if (blocking) return false;
   try {
@@ -429,7 +451,7 @@ export async function coordinationLockWithin(db: PoolClient, ms: number) {
  * writes nothing: `wrote` says the evaluation would write, which is all the batch's lock-free
  * phase asks.
  */
-export async function reconcileItem(engine: Engine, db: PoolClient, work: Work, all: Work[], now: Date, { dryRun = false, before: preSerialized }: { dryRun?: boolean; before?: string } = {}): Promise<{ wrote: boolean; due: number | null }> {
+export async function reconcileItem(engine: Engine, db: PoolClient, work: Work, all: Work[], now: Date, { dryRun = false, before: preSerialized, stripHeavyForDiff = false }: { dryRun?: boolean; before?: string; stripHeavyForDiff?: boolean } = {}): Promise<{ wrote: boolean; due: number | null }> {
   // A delivered item is not re-evaluated, but one still holding rows, a merge-queue entry (stored
   // before GY-1236) or an action from before its delivery — every item delivered before GY-185 —
   // is settled here once, and the check that finds nothing to settle costs no evaluation. A
@@ -464,7 +486,8 @@ export async function reconcileItem(engine: Engine, db: PoolClient, work: Work, 
   // Every violation found at the start of the tick is repaired by the evaluation above — the
   // derivation names its successor and the queue opens its row — and the ledger says so.
   if (stranded) ledger.push(livenessRepairEntry(stranded, work, all, now));
-  if (!jsonChanged(before, work)) return { wrote: false, due };
+  const after = stripHeavyForDiff ? (({ evidence: _e, queueHistory: _q, sessions: _s, description: _d, criteria: _c, ...rest }) => rest)(work as Work & { queueHistory?: unknown }) : work;
+  if (!jsonChanged(before, after)) return { wrote: false, due };
   reconcileWrites.set(work, { ledger });
   if (!dryRun) await writeReconciled(engine, db, work, all, now);
   return { wrote: true, due };
@@ -476,8 +499,10 @@ async function writeReconciled(engine: Engine, db: PoolClient, work: Work, all: 
   reconcileWrites.delete(work);
   if ('delivered' in write) { await save(db, work, 'graphyard', 'delivery.settled', now); return; }
   const { ledger } = write;
-  for (const entry of ledger) await record(db, work, 'graphyard', entry.kind, { details: { ...entry.details, at: now.toISOString() } });
-  await recordDispatch(db, work, now);
-  await save(db, work, 'graphyard', 'reconciled', now, ledger.length ? { ledger: ledger.map(entry => entry.kind) } : undefined);
+  await Promise.all([
+    ...ledger.map(entry => record(db, work, 'graphyard', entry.kind, { details: { ...entry.details, at: now.toISOString() } })),
+    recordDispatch(db, work, now),
+    save(db, work, 'graphyard', 'reconciled', now, ledger.length ? { ledger: ledger.map(entry => entry.kind) } : undefined),
+  ]);
   if (work.submission) await wakeJob(db, work.id);
 }

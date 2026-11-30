@@ -59,6 +59,8 @@ export interface LockedReadOptions {
   forUpdate?: boolean;
   /** A reconciliation batch's own rows (GY-1027): the first `limit` unsettled items numbered after `after` are read whole too. */
   after?: number; limit?: number;
+  /** Fan out cold stand-in projection queries across pool connections when warming outside a transaction. */
+  parallel?: boolean;
 }
 
 /** Every work item in number order, read for a decision under the coordination lock (see the module comment). */
@@ -66,7 +68,7 @@ export async function lockedWork(db: Queryable, focus: readonly (string | null |
   return (await lockedRows(db, focus, options)).map(row => row.document);
 }
 /** `lockedWork` with each item's number, which orders the board. */
-export async function lockedRows(db: Queryable, focus: readonly (string | null | undefined)[] = [], { forUpdate = false, after, limit }: LockedReadOptions = {}): Promise<{ number: number; document: Work }[]> {
+export async function lockedRows(db: Queryable, focus: readonly (string | null | undefined)[] = [], { forUpdate = false, after, limit, parallel = false }: LockedReadOptions = {}): Promise<{ number: number; document: Work }[]> {
   const named = focus.filter((entry): entry is string => !!entry);
   // Versions: a stand-in is keyed by the row it was built from — the document's row for a projection,
   // the index row for a summary — and by the item's revision. The row is rewritten (new xmin) with
@@ -98,11 +100,20 @@ export async function lockedRows(db: Queryable, focus: readonly (string | null |
   }
   const missingProjections = rest.filter(row => !row.settled && !standIns.has(row.number)).map(row => row.number);
   if (missingProjections.length) {
-    for (const row of (await db.query(`SELECT d.id, d.wx, d.rev, x.document::text AS text
+    const projectionSql = `SELECT d.id, d.wx, d.rev, x.document::text AS text
       FROM (SELECT w.id::text AS id, w.xmin::text AS wx, ${revisionSql} AS rev, ${detoasted('w.document')} AS document FROM work_items w LEFT JOIN work_index i ON i.id = w.id WHERE w.number = ANY($1::bigint[]) OFFSET 0) d
-      CROSS JOIN ${coordinationRelevance(coordinationTail)} CROSS JOIN LATERAL (SELECT ${coordinationDocumentSql} AS document) x`, [missingProjections])).rows) {
-      const document = standIn(projections, row.text);
-      standIns.set(numberOf.get(row.id)!, document); remember(`${cluster}/w/${row.id}:${row.wx}@${row.rev}`, document);
+      CROSS JOIN ${coordinationRelevance(coordinationTail)} CROSS JOIN LATERAL (SELECT ${coordinationDocumentSql} AS document) x`;
+    const chunks: number[][] = [];
+    if (parallel && missingProjections.length > 100) {
+      const chunkSize = Math.ceil(missingProjections.length / 4);
+      for (let i = 0; i < missingProjections.length; i += chunkSize) chunks.push(missingProjections.slice(i, i + chunkSize));
+    } else chunks.push(missingProjections);
+    const results = await Promise.all(chunks.map(chunk => db.query(projectionSql, [chunk])));
+    for (const result of results) {
+      for (const row of result.rows) {
+        const document = standIn(projections, row.text);
+        standIns.set(numberOf.get(row.id)!, document); remember(`${cluster}/w/${row.id}:${row.wx}@${row.rev}`, document);
+      }
     }
   }
   // A row with no stand-in changed between the two reads (a settled item reopened, say): it is read whole below.
@@ -130,7 +141,7 @@ export async function lockedRows(db: Queryable, focus: readonly (string | null |
  * transaction. A cold cache — each new process — would otherwise make the first locked read fetch every
  * settled summary and project every open document while it holds the lock.
  */
-export async function warmLockedReads(db: Queryable) { await lockedRows(db, []); }
+export async function warmLockedReads(db: Queryable) { await lockedRows(db, [], { parallel: true }); }
 
 
 type Listed = { number: number; id: string; wx: string; ix: string | null; rev: string; settled: boolean; focus: boolean };

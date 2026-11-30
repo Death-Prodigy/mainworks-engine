@@ -26,7 +26,11 @@ export function stableJson(value: unknown): string {
   if (value instanceof Date) return JSON.stringify(value);
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record);
-  if (keys.length > 1) keys.sort();
+  if (keys.length > 1) {
+    let sorted = true;
+    for (let i = 1; i < keys.length; i++) if (keys[i - 1] > keys[i]) { sorted = false; break; }
+    if (!sorted) keys.sort();
+  }
   let out = '{', first = true;
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i], entry = record[key];

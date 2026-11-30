@@ -54,7 +54,7 @@ function holdAcrossTheHistory() {
       const result = await (target.query as any)(...args);
       // A batch opened without the lock holds it from a successful advisory-lock acquisition (the
       // opening pass's own lock, or a planned write's waited one) to its end.
-      if (!holdsLock && String(args[0]).includes('pg_advisory_xact_lock')) holdsLock = true;
+      if (!holdsLock && (String(args[0]).includes('pg_advisory_xact_lock') || (String(args[0]).includes('pg_try_advisory_xact_lock') && result?.rows?.[0]?.ok))) holdsLock = true;
       return result;
     } });
     const result = await fn(watched, now);
