@@ -35,7 +35,7 @@ import { gateFailedNamingNoTest, gateRecordPath, readGateRecord } from '../batch
 import { afterGateRevert, gatePushHold, notePushHeld } from './gate-revert-hold.js';
 import { baseFailureHoldMs, isBaseRepair, isGateRepair, isHotfix, checkProofsOf, criterionProofs, pushPassedTrial, mergeHeads, mergeBatches, type HeadResult, e2eProofsOf, firstParentHolds, keyReusedRefusal, mergeRecordStatus, mergeQueue, previewRecordEvent, proofTestFiles, pushArgs, pushEnvironment, mergeWriterRemote, pushFailureWithStderr, reconcileIntents, runMergeTrial, staleLeaseRejection, trialRefusalHeld, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../merge-writer/executor.js';
 import { mainworksVerifiedRef, publishedVersion } from '../release.js';
-import { message, storeAction, type DaemonState } from './state.js';
+import { message, storeAction, type DaemonActionKind, type DaemonState } from './state.js';
 import { cpuPressureHeld, trialCapNow } from './cpu-pressure.js';
 import { standingLimit } from '../master/profiles.js';
 import { reportTrialHostFault, reportTrialImageFault, reportTrialNetworkFault, reportTrialSandboxFault } from './control-plane.js';
@@ -112,6 +112,17 @@ export const trialImageKey = 'merge-writer:trial-image';
 export { mergeRecordKey } from '../merge-writer/executor.js';
 
 const output = (error: unknown) => { const failed = error as { stdout?: unknown; stderr?: unknown; message?: string }; return `${typeof failed.stdout === 'string' ? failed.stdout : ''}${typeof failed.stderr === 'string' ? failed.stderr : ''}` || String(failed.message ?? error); };
+/** One action the merge writer stores under `key`, its attempts the key's next unless given. */
+const writerAction = (state: DaemonState, key: string, work: string | null, actionState: 'done' | 'failed', detail: string, at: string, attempts = (state.actions[key]?.attempts ?? 0) + 1, kind: DaemonActionKind = 'merge') =>
+  storeAction(state, key, { kind, work, principal: null, state: actionState, detail, attempts, epoch: null, cycle: state.cycle, at });
+/** Owes the rework a refusal of `rework.key`'s head grounds (AC-3), once per head; it is asked for until the server confirms it. */
+const oweRework = (writer: MergeWriterState, rework: Omit<PendingRework, 'attempts' | 'lastError'>) => {
+  if (!writer.reworks.some(entry => entry.key === rework.key && entry.head === rework.head)) writer.reworks = [...writer.reworks, { ...rework, attempts: 0, lastError: null }].slice(-mergeWriterKeptReworks);
+};
+/** The newest refusal of `key`'s `head`, in place of any earlier one of it. */
+const noteRefusal = (writer: MergeWriterState, refusal: MergeWriterState['refusals'][number]) => {
+  writer.refusals = [...writer.refusals.filter(entry => entry.key !== refusal.key || entry.head !== refusal.head), refusal].slice(-mergeWriterKeptRefusals);
+};
 
 /**
  * GY-3290: a trial — a merge's, the batch gate's, a diagnostic's, a revert's; in this process or
@@ -344,7 +355,6 @@ function carriedHeadStale(work: readonly Work[], key: string, head: string): str
   if (item.hold) return `${key} was held`; // GY-3728: a held item cannot merge, so its trial frees its slot
   return null;
 }
-/** Resolves once the merge in flight for `state` has settled; for the step's tests. */
 /** The item previews this loop process serves, by item key (GY-1902). */
 const itemPreviews = new WeakMap<DaemonState, Map<string, LivePreview>>();
 /** Whether a merge trial is running beside the cycle: the loop's restart waits while one is, since it would cut its landing short. */
@@ -514,24 +524,21 @@ export async function replayUnconfirmed(cycle: Pick<Cycle, 'state' | 'now' | 'sn
     if (kept.some(entry => entry.id === pending.id)) { kept.push(pending); continue; }
     const actionKey = `merge-writer-replay:${pending.key}:${pending.attempt}:${pending.write}`, kind = String(pending.event.kind);
     const item = snapshot.work.find(entry => entry.id === pending.id);
-    const action = (actionState: 'done' | 'failed', detail: string) => performed.push(storeAction(state, actionKey, { kind: 'merge', work: pending.key, principal: null, state: actionState, detail: detail.slice(0, 1900), attempts: pending.replays + 1, epoch: null, cycle: state.cycle, at: at() }));
+    const action = (actionState: 'done' | 'failed', detail: string) => performed.push(writerAction(state, actionKey, pending.key, actionState, detail.slice(0, 1900), at(), pending.replays + 1));
     const ledger = item?.mergeLedger ? `${item.mergeLedger.state}${item.mergeLedger.mergeSha ? ` ${item.mergeLedger.mergeSha.slice(0, 12)}` : ''}` : 'empty';
     const adopt = (why: string) => action('done', `The ${kind} record of ${pending.key} (attempt ${pending.attempt}, write ${pending.write}) ${why}; it is never sent again: the item's merge ledger (${ledger}) is adopted and the next merge runs under a new attempt id`);
     if (!item) { adopt('names an item the snapshot no longer holds'); continue; }
     // A failed trial's refusal grounds a rework the lost reply never handed the settled flight: it is owed once the server holds the refusal (the replay stored or answered it, or the adopted ledger records it), and asked for by requestPendingReworks.
     const head = String(pending.event.head ?? '').toLowerCase(), reason = String(pending.event.reason ?? '');
     const cause = typeof pending.event.cause === 'string' ? pending.event.cause as MergeRefusalCause : undefined;
-    const oweRework = () => {
-      if (kind !== 'refused' || !isReworkCause(cause) || writer.reworks.some(entry => entry.key === pending.key && entry.head === head)) return;
-      writer.reworks = [...writer.reworks, { key: pending.key, id: pending.id, head, reason: reason.slice(0, 2000), ...(cause ? { cause } : {}), refusedAt: at(), attempts: 0, lastError: null }].slice(-mergeWriterKeptReworks);
-    };
+    const owe = () => { if (kind === 'refused' && isReworkCause(cause)) oweRework(writer, { key: pending.key, id: pending.id, head, reason: reason.slice(0, 2000), ...(cause ? { cause } : {}), refusedAt: at() }); };
     const ledgerHolds = () => item.mergeLedger?.state === 'refused' && item.mergeLedger.head?.toLowerCase() === head && item.mergeLedger.refusal?.reason === reason;
     try {
       await record({ ...item, mergeAttempt: { id: pending.attempt, write: pending.write } }, pending.event as unknown as MergeRecordEvent);
-      oweRework();
+      owe();
       action('done', `Replayed the ${kind} record of ${pending.key} (attempt ${pending.attempt}, write ${pending.write}) with its exact input; the server answered its receipt and the merge proceeds from the ledger`);
     } catch (error) {
-      if (ledgerHolds()) oweRework();
+      if (ledgerHolds()) owe();
       if (keyReusedRefusal(error)) adopt('was refused as a key reused with different input');
       else if (!replyUnknown(error)) adopt(`was refused: ${errorText(error).slice(0, 500)}`);
       else if (pending.replays + 1 >= mergeWriterUnconfirmedReplays) adopt(`was still unanswered after ${pending.replays + 1} replays: ${errorText(error).slice(0, 500)}`);
@@ -572,9 +579,7 @@ async function requestPendingReworks(cycle: Pick<Cycle, 'state' | 'effects' | 'n
   for (const item of snapshot.work) {
     const refused = trialRefusalHeld(item.candidate, item.mergeLedger);
     if (!refused || item.reworkRequested) continue;
-    const head = item.candidate!.sha.toLowerCase();
-    if (writer.reworks.some(entry => entry.key === item.key && entry.head === head)) continue;
-    writer.reworks = [...writer.reworks, { key: item.key, id: item.id, head, reason: refused.reason.slice(0, 2000), cause: refused.cause, refusedAt: at(), attempts: 0, lastError: null }].slice(-mergeWriterKeptReworks);
+    oweRework(writer, { key: item.key, id: item.id, head: item.candidate!.sha.toLowerCase(), reason: refused.reason.slice(0, 2000), cause: refused.cause, refusedAt: at() });
   }
   if (!writer.reworks.length) return false;
   const kept: PendingRework[] = [];
@@ -582,7 +587,7 @@ async function requestPendingReworks(cycle: Pick<Cycle, 'state' | 'effects' | 'n
     const key = mergeWriterReworkKey(pending.key, pending.head);
     const item = snapshot.work.find(entry => entry.key === pending.key);
     const applied = !item || item.stage === 'done' || item.reworkRequested || item.candidate?.sha.toLowerCase() !== pending.head;
-    const action = (actionState: 'done' | 'failed', detail: string) => performed.push(storeAction(state, key, { kind: 'judgement', work: pending.key, principal: null, state: actionState, detail: detail.slice(0, 1900), attempts: pending.attempts + 1, epoch: null, cycle: state.cycle, at: at() }));
+    const action = (actionState: 'done' | 'failed', detail: string) => performed.push(writerAction(state, key, pending.key, actionState, detail.slice(0, 1900), at(), pending.attempts + 1, 'judgement'));
     if (applied) { action('done', `The rework the merge writer's refusal of ${pending.key} head ${pending.head} grounds is applied: the snapshot shows the item ${!item || item.stage === 'done' ? 'done' : item.reworkRequested ? 'returned to a worker' : 'on a new head'}`); continue; }
     if (!effects.rework) { kept.push({ ...pending, attempts: pending.attempts + 1, lastError: 'this loop runs without the master identity' }); action('failed', `The rework the merge writer's refusal of ${pending.key} head ${pending.head} grounds waits: this loop runs without the master identity, so apply it with mainworks master rework ${pending.key} REASON`); continue; }
     // GY-4016: a merge conflict is judged again on main as it is now; a head that merges onto it cleanly is queued for its trial there, not returned.
@@ -597,19 +602,15 @@ async function requestPendingReworks(cycle: Pick<Cycle, 'state' | 'effects' | 'n
           action('done', `${pending.key} head ${pending.head.slice(0, 12)} now merges cleanly onto ${reads.baseBranch} ${tip.slice(0, 12)}: it is trialled there instead of returned to a worker`);
           continue;
         }
-      } catch (error) {
-        kept.push({ ...pending, attempts: pending.attempts + 1, lastError: (error instanceof Error ? error.message : String(error)).slice(0, 2000) });
-        continue;
-      }
+      } catch (error) { kept.push({ ...pending, attempts: pending.attempts + 1, lastError: errorText(error).slice(0, 2000) }); continue; }
     }
     const rework = trialFailureRework(item, pending.head, pending.reason, pending.cause);
     try {
       await effects.rework(item, rework.reason, rework.input.binding);
       action('done', `Returned ${pending.key} to a worker on the merge writer's refusal of head ${pending.head}`);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      kept.push({ ...pending, attempts: pending.attempts + 1, lastError: message.slice(0, 2000) });
-      action('failed', `The rework the merge writer's refusal of ${pending.key} head ${pending.head} grounds was not applied (attempt ${pending.attempts + 1}); it is applied again next cycle: ${message}`);
+      kept.push({ ...pending, attempts: pending.attempts + 1, lastError: errorText(error).slice(0, 2000) });
+      action('failed', `The rework the merge writer's refusal of ${pending.key} head ${pending.head} grounds was not applied (attempt ${pending.attempts + 1}); it is applied again next cycle: ${errorText(error)}`);
     }
   }
   writer.reworks = kept;
@@ -645,8 +646,7 @@ async function settleServeRevertFlight(cycle: ServeRevertCycle, reads: MergeWrit
   const { state, performed } = cycle;
   const revert = flight.revert, writer = state.mergeWriter, revertState = serveRevertState(state);
   const at = () => new Date(cycle.now()).toISOString();
-  const action = (actionState: 'done' | 'failed', detail: string) => performed.push(storeAction(state, mergeWriterActionKey(flight.key, flight.head),
-    { kind: 'merge', work: flight.key, principal: null, state: actionState, detail: detail.slice(0, 1900), attempts: (state.actions[mergeWriterActionKey(flight.key, flight.head)]?.attempts ?? 0) + 1, epoch: null, cycle: state.cycle, at: at() }));
+  const action = (actionState: 'done' | 'failed', detail: string) => performed.push(writerAction(state, mergeWriterActionKey(flight.key, flight.head), flight.key, actionState, detail.slice(0, 1900), at()));
   const short = (sha: string) => sha.slice(0, 12);
   if (!settled.ok && settled.retry) {
     // The attempt is owed, not due: the next one waits the base-failure hold unless the tip
@@ -716,11 +716,9 @@ async function fileOwedRelands(cycle: ServeRevertCycle, reads: MergeWriterReads)
         outcome: 'reverted', revertSha: done.revertSha, reason: null, reland,
         failingCase: done.failingCase, failingStep: done.failingStep, failingReason: done.failingReason, at: done.at });
       done.reland = reland;
-      performed.push(storeAction(state, key, { kind: 'merge', work: done.culprit, principal: null, state: 'done',
-        detail: `Filed ${reland} for the revert of ${done.culprit}'s merge ${done.mergeSha.slice(0, 12)}`.slice(0, 1900), attempts, epoch: null, cycle: state.cycle, at }));
+      performed.push(writerAction(state, key, done.culprit, 'done', `Filed ${reland} for the revert of ${done.culprit}'s merge ${done.mergeSha.slice(0, 12)}`.slice(0, 1900), at, attempts));
     } catch (error) {
-      performed.push(storeAction(state, key, { kind: 'merge', work: done.culprit, principal: null, state: 'failed',
-        detail: `Filing the re-land for the revert of ${done.culprit}'s merge failed and is retried: ${message(error)}`.slice(0, 1900), attempts, epoch: null, cycle: state.cycle, at }));
+      performed.push(writerAction(state, key, done.culprit, 'failed', `Filing the re-land for the revert of ${done.culprit}'s merge failed and is retried: ${message(error)}`.slice(0, 1900), at, attempts));
     }
     changed = true;
   }
@@ -819,8 +817,7 @@ async function serveRevertAttempt(cycle: ServeRevertCycle, reads: MergeWriterRea
       await reads.record(result.culprit, { kind: 'serve-revert', ...failing, mergeSha: result.mergeSha,
         outcome: 'refused', revertSha: null, reason: result.reason.slice(0, 2000), reland: null, at: at() });
       revertState.held = { recorded: true, serve, culprit: result.culprit.key, reason: result.reason.slice(0, 2000), at: at() };
-      performed.push(storeAction(state, mergeWriterActionKey(result.culprit.key, result.mergeSha), { kind: 'merge', work: result.culprit.key, principal: null, state: 'failed',
-        detail: `Held: ${result.reason}`.slice(0, 1900), attempts: 1, epoch: null, cycle: state.cycle, at: at() }));
+      performed.push(writerAction(state, mergeWriterActionKey(result.culprit.key, result.mergeSha), result.culprit.key, 'failed', `Held: ${result.reason}`.slice(0, 1900), at(), 1));
       return true;
     }
     return result.outcome === 'scheduled';
@@ -958,11 +955,8 @@ async function adoptRestartedTrials(cycle: Pick<Cycle, 'state' | 'effects' | 'no
     if (handle) adopted.push({ work: snapshot.work.find(work => work.key === entry.key)!, handle });
   }
   if (!adopted.length) return false;
-  performed.push(storeAction(state, `merge-writer-trial-adoption`, { kind: 'merge', work: null, principal: null, state: 'done', attempts: 1, epoch: null, cycle: state.cycle, at: new Date(now()).toISOString(),
-    detail: `Adopted the merge trial(s) of ${adopted.map(({ work }) => work.key).join(', ')} the last loop left running: each keeps its own verdict — merged, or refused for its own failure — and never settles as refused merely because the loop restarted` }));
-  for (const { work, handle } of adopted) {
-    await startMergeFlight(cycle, reads, [work], { adopted: new Map([[work.key, handle]]) });
-  }
+  performed.push(writerAction(state, `merge-writer-trial-adoption`, null, 'done', `Adopted the merge trial(s) of ${adopted.map(({ work }) => work.key).join(', ')} the last loop left running: each keeps its own verdict — merged, or refused for its own failure — and never settles as refused merely because the loop restarted`, new Date(now()).toISOString(), 1));
+  for (const { work, handle } of adopted) await startMergeFlight(cycle, reads, [work], { adopted: new Map([[work.key, handle]]) });
   return true;
 }
 
@@ -978,6 +972,22 @@ async function refreshGithubRateLimit(cycle: Pick<Cycle, 'state' | 'now'>, reads
   calls.limitAskedAt = new Date(now).toISOString();
   const reading = await reads.githubRateLimit().catch(() => null);
   if (reading) calls.rateLimit = reading;
+}
+
+/**
+ * Reports a trial-host fault where it is owned: GY-3328 a trial image the host lacks and could not
+ * provision raises one attention line until a trial runs again; GY-3275 a repository trial image
+ * that could not build, GY-3316 a trial network Docker refused for spent address pools, and GY-3339
+ * a nested sandbox AppArmor denied are reported upstream once; GY-3249 a host the build could not
+ * reach is reported once per host (GY-3332: a container that gave up waiting on load reports nothing).
+ */
+async function reportHostFault(cycle: Cycle, error: unknown) {
+  const missingImage = trialImageMissingFault(error), network = trialNetworkPoolFault(error), host = trialHostFaultHost(error);
+  if (missingImage) writerAction(cycle.state, trialImageKey, null, 'failed', missingImage.slice(0, 1900), new Date(cycle.now()).toISOString(), undefined, 'attention');
+  else if (trialRepositoryImageFault(error)) await reportTrialImageFault(cycle);
+  else if (network !== null) await reportTrialNetworkFault(cycle, network);
+  else if (trialSandboxFault(error)) await reportTrialSandboxFault(cycle);
+  else if (host) await reportTrialHostFault(cycle, host);
 }
 
 /**
@@ -1078,7 +1088,7 @@ export async function mergeWriterStep(cycle: Cycle) {
       for (const result of results) {
         const { key: itemKey, id } = result.work, head = result.work.candidate?.sha.toLowerCase() ?? flight.head;
         const key = mergeWriterActionKey(itemKey, head), attempts = (state.actions[key]?.attempts ?? 0) + 1;
-        const action = (actionState: 'done' | 'failed', detail: string) => performed.push(storeAction(state, key, { kind: 'merge', work: itemKey, principal: null, state: actionState, detail: detail.slice(0, 1900), attempts, epoch: null, cycle: state.cycle, at: at() }));
+        const action = (actionState: 'done' | 'failed', detail: string) => performed.push(writerAction(state, key, itemKey, actionState, detail.slice(0, 1900), at(), attempts));
         if ('error' in result) {
           const error = result.error;
           if (error instanceof TrialTimeoutError) {
@@ -1087,40 +1097,20 @@ export async function mergeWriterStep(cycle: Cycle) {
             const counted = countTrialTimeout(writer, { key: itemKey, id, head }, at(), timeoutFiles(error), writer.queue.some(entry => entry.key !== itemKey));
             action('failed', counted.reason ? `Merge of ${itemKey} head ${head} timed out its trial ${counted.count} times while other heads passed or waited (${error.message}); the head is refused once this cycle has settled the intent its trial left open, and returns to a worker`
               : `Merge of ${itemKey} head ${head} timed out in its trial (${error.message}); a timeout measures the host, not the merge, so the head stays queued in its place and is tried again`);
-          } else if (trialImageMissingFault(error)) {
-            // GY-3328: the host lacks the trial image and could not provision it: no verdict on the head, one attention line until a trial runs again.
-            action('failed', `Merge of ${itemKey} head ${head} stopped on a trial-host fault (${message(error)}); the head is not refused to rework and stays queued`);
-            storeAction(state, trialImageKey, { kind: 'attention', work: null, principal: null, state: 'failed', detail: trialImageMissingFault(error)!.slice(0, 1900), attempts: (state.actions[trialImageKey]?.attempts ?? 0) + 1, epoch: null, cycle: state.cycle, at: at() });
           } else if (trialHeatFault(error)) {
             // GY-3535: heat slowed the trial, not the head: queued again with no rework; the third heat failure (the control plane then holds the head) raises one attention line.
             const heatKey = `trial-heat:${itemKey}:${head}`, heated = (state.actions[heatKey]?.attempts ?? 0) + 1;
             action('failed', `Merge of ${itemKey} head ${head}: trial slowed by heat, retried; no rework (${message(error)})`);
-            performed.push(storeAction(state, heatKey, heated < 3 ? { kind: 'merge', work: itemKey, principal: null, state: 'done', detail: `${itemKey}: trial slowed by heat, retried`, attempts: heated, epoch: null, cycle: state.cycle, at: at() }
-              : { kind: 'attention', work: itemKey, principal: null, state: 'failed', detail: `${itemKey}: three merge trials failed while the CPU was too hot; cool the host, then unblock ${itemKey}.`, attempts: heated, epoch: null, cycle: state.cycle, at: at() }));
+            performed.push(heated < 3 ? writerAction(state, heatKey, itemKey, 'done', `${itemKey}: trial slowed by heat, retried`, at(), heated)
+              : writerAction(state, heatKey, itemKey, 'failed', `${itemKey}: three merge trials failed while the CPU was too hot; cool the host, then unblock ${itemKey}.`, at(), heated, 'attention'));
           } else if (trialOverloadFault(error)) {
             action('failed', `Merge of ${itemKey} head ${head} stopped on ${message(error)}; no rework; the same head retries until three overloaded trials raise a blocker to the master`);
             const attentionKey = `trial-overload:${itemKey}:${head}`;
-            if (!state.actions[attentionKey]) performed.push(storeAction(state, attentionKey, { kind: 'attention', work: itemKey, principal: null,
-              state: 'failed', detail: `${itemKey}: ${message(error)}; the same head is queued again. After three overloaded trials the master must resolve the host.`,
-              attempts: 1, epoch: null, cycle: state.cycle, at: at() }));
-          } else if (trialRepositoryImageFault(error)) {
-            // GY-3275: the repository's own trial image could not be built: no verdict on the head, reported upstream like a fetch fault (GY-3249).
-            action('failed', `Merge of ${itemKey} head ${head} stopped on a trial-host fault (${message(error)}); the head is not refused to rework and stays queued`);
-            await reportTrialImageFault(cycle);
-          } else if (trialNetworkPoolFault(error) !== null) {
-            // GY-3316: Docker refused the trial's network for spent address pools: no verdict on the head, reported once.
-            action('failed', `Merge of ${itemKey} head ${head} stopped on a trial-host fault (${message(error)}); the head is not refused to rework and stays queued`);
-            await reportTrialNetworkFault(cycle, trialNetworkPoolFault(error)!);
-          } else if (trialSandboxFault(error)) {
-            // GY-3339: AppArmor denied the trial's nested sandbox: no verdict on the head, reported upstream once per repository.
-            action('failed', `Merge of ${itemKey} head ${head} stopped on a trial-host fault (${message(error)}); the head is not refused to rework and stays queued`);
-            await reportTrialSandboxFault(cycle);
+            if (!state.actions[attentionKey]) performed.push(writerAction(state, attentionKey, itemKey, 'failed', `${itemKey}: ${message(error)}; the same head is queued again. After three overloaded trials the master must resolve the host.`, at(), 1, 'attention'));
           } else if (message(error).startsWith(trialHostFaultPrefix)) {
-            // GY-3249: the trial host could not reach a host the build needs, or (GY-3332) its container gave up waiting on the
-            // host's load: no verdict on the head; a fetch fault is reported upstream once per host.
+            // A trial-host fault is no verdict on the head: it stays queued, and the fault is reported where it is owned.
             action('failed', `Merge of ${itemKey} head ${head} stopped on a trial-host fault (${message(error)}); the head is not refused to rework and stays queued`);
-            const host = trialHostFaultHost(error);
-            if (host) await reportTrialHostFault(cycle, host);
+            await reportHostFault(cycle, error);
           } else if (error instanceof TrialCancelledError) action('failed', `Merge of ${itemKey} head ${head} stopped: its trial was cancelled because ${error.reason}; the head is not refused to rework and, while it is still queued, is trialled again on the current base`);
           else action('failed', keyReusedRefusal(error) ? `Merge of ${itemKey} head ${head} was refused a record key reused with different input; that key is never sent again: the item's merge ledger is adopted and the head is tried again under a new attempt id`
             : `Merge of ${itemKey} head ${head} failed before it was recorded, so the head stays queued and is tried again: ${error instanceof Error ? error.message : String(error)}`);
@@ -1137,7 +1127,7 @@ export async function mergeWriterStep(cycle: Cycle) {
           action('done', outcome.outcome === 'merged' ? `Merged ${itemKey} head ${head} as ${outcome.mergeSha} onto ${outcome.baseTip} with ${outcome.pushes} push(es); ${reads.baseBranch} observed at ${outcome.observedTip} and the item delivered`
             : `Reconciled ${itemKey} head ${head}: ${reads.baseBranch} already held ${outcome.mergeSha} (observed at ${outcome.observedTip}), so it was delivered without a second push`);
         } else {
-          writer.refusals = [...writer.refusals.filter(entry => entry.key !== itemKey || entry.head !== head), { key: itemKey, head, reason: outcome.reason.slice(0, 2000), cause: outcome.cause, at: at() }].slice(-mergeWriterKeptRefusals);
+          noteRefusal(writer, { key: itemKey, head, reason: outcome.reason.slice(0, 2000), cause: outcome.cause, at: at() });
           // GY-3164: a settle whose marker keeps the passing trial for the head's review is a head
           // waiting for approval, not one held in the queue: its result lands once the same head is approved.
           action('failed', outcome.outcome === 'requeued' && outcome.cause === 'ahead-of-review'
@@ -1145,9 +1135,7 @@ export async function mergeWriterStep(cycle: Cycle) {
             : outcome.outcome === 'requeued' ? `Merge of ${itemKey} head ${head} refused: ${outcome.reason} (${outcome.pushes} leased pushes rejected); the head stays queued`
             : `Merge of ${itemKey} head ${head} refused: ${outcome.reason}; the refusal is recorded on the ledger and the rework it grounds is requested`);
           // The trial failed the head (AC-3): the rework is owed until the server confirms it, and asked for below.
-          if (outcome.outcome === 'refused' && !writer.reworks.some(entry => entry.key === itemKey && entry.head === head)) {
-            writer.reworks = [...writer.reworks, { key: itemKey, id, head, reason: outcome.reason.slice(0, 2000), cause: outcome.cause, refusedAt: at(), attempts: 0, lastError: null }].slice(-mergeWriterKeptReworks);
-          }
+          if (outcome.outcome === 'refused') oweRework(writer, { key: itemKey, id, head, reason: outcome.reason.slice(0, 2000), cause: outcome.cause, refusedAt: at() });
         }
       }
     }
@@ -1177,8 +1165,7 @@ export async function mergeWriterStep(cycle: Cycle) {
     const dropped = judged.filter(([, why]) => !!why), kept = judged.filter(([, why]) => !why).map(([entry]) => entry);
     if (dropped.length && (kept.length || !flying(state))) {
       for (const [entry] of dropped) if (entry.run) reads.stopTrialRun?.({ directory: entry.run!.directory });
-      performed.push(storeAction(state, 'merge-writer-inflight-adopted', { kind: 'merge', work: null, principal: null, state: 'done', attempts: 1, epoch: null, cycle: state.cycle, at: at(),
-        detail: `Dropped the in-flight trial ${dropped.length > 1 ? 'entries' : 'entry'} of ${dropped.map(([entry, why]) => `${entry.key} head ${entry.head.slice(0, 12)}: ${why}`).join('; ')}`.slice(0, 1900) }));
+      performed.push(writerAction(state, 'merge-writer-inflight-adopted', null, 'done', `Dropped the in-flight trial ${dropped.length > 1 ? 'entries' : 'entry'} of ${dropped.map(([entry, why]) => `${entry.key} head ${entry.head.slice(0, 12)}: ${why}`).join('; ')}`.slice(0, 1900), at(), 1));
       if (kept.length) writer.inFlights = writer.inFlights!.filter(entry => !dropped.some(([gone]) => gone === entry));
       else delete writer.inFlights;
       nameFlight(state);
@@ -1245,8 +1232,7 @@ export async function mergeWriterStep(cycle: Cycle) {
       } catch (error) { if (writer.unconfirmed?.length) await effects.persist(state); throw error; }
       writer.lastMergeAt = at();
       writer.queue = writer.queue.filter(entry => entry.key !== item.key);
-      performed.push(storeAction(state, mergeWriterActionKey(item.key, item.candidate!.sha), { kind: 'merge', work: item.key, principal: null, state: 'done', attempts: 1, epoch: null, cycle: state.cycle, at: at(),
-        detail: `Merged ${item.key} on its completed trial` }));
+      performed.push(writerAction(state, mergeWriterActionKey(item.key, item.candidate!.sha), item.key, 'done', `Merged ${item.key} on its completed trial`, at(), 1));
       changed = true; settledNow.add(item.key);
     }
   }
@@ -1266,10 +1252,9 @@ export async function mergeWriterStep(cycle: Cycle) {
     catch (error) { if (writer.unconfirmed?.length) await effects.persist(state); throw error; }
     for (const entry of reconciled) {
       if (entry.outcome === 'reconciled') writer.lastMergeAt = at();
-      performed.push(storeAction(state, `merge-writer-reconcile:${entry.key}:${entry.mergeSha}`, { kind: 'merge', work: entry.key, principal: null, state: entry.outcome === 'held' ? 'failed' : 'done', attempts: 1, epoch: null, cycle: state.cycle, at: at(),
-        detail: entry.outcome === 'held' ? `Recovery of ${entry.key} for ${entry.mergeSha} remains held: ${entry.reason}; original intent and trial retained, head excluded from fresh merges`
+      performed.push(writerAction(state, `merge-writer-reconcile:${entry.key}:${entry.mergeSha}`, entry.key, entry.outcome === 'held' ? 'failed' : 'done', entry.outcome === 'held' ? `Recovery of ${entry.key} for ${entry.mergeSha} remains held: ${entry.reason}; original intent and trial retained, head excluded from fresh merges`
           : entry.outcome === 'reconciled' ? `Reconciled an open intent of ${entry.key}: ${reads.baseBranch} holds ${entry.mergeSha}, so it is recorded pushed and reconciled and the item delivered without a second push`
-          : `Settled an open intent of ${entry.key} for ${entry.mergeSha}: it is refused and the current head queued again` }));
+          : `Settled an open intent of ${entry.key} for ${entry.mergeSha}: it is refused and the current head queued again`, at(), 1));
       changed = true;
     }
     // GY-2079: with the cycle's open intents settled, a head whose timeout record reached the bound is refused: the refusal is the ledger's last word for the head, so the queue drops it, and the rework it grounds is requested next cycle. A write whose reply was lost is replayed (GY-1852); the record keeps its reason and is asked for again.
@@ -1280,12 +1265,9 @@ export async function mergeWriterStep(cycle: Cycle) {
       try { await record(item, { kind: 'refused', head: counted.head, reason: counted.reason, cause: 'trial-failed' }); }
       catch { continue; }
       const key = mergeWriterActionKey(counted.key, counted.head);
-      writer.refusals = [...writer.refusals.filter(entry => entry.key !== counted.key || entry.head !== counted.head), { key: counted.key, head: counted.head, reason: counted.reason.slice(0, 2000), cause: 'trial-failed' as const, at: at() }].slice(-mergeWriterKeptRefusals);
-      if (!writer.reworks.some(entry => entry.key === counted.key && entry.head === counted.head)) {
-        writer.reworks = [...writer.reworks, { key: counted.key, id: counted.id, head: counted.head, reason: counted.reason.slice(0, 2000), cause: 'trial-failed' as const, refusedAt: at(), attempts: 0, lastError: null }].slice(-mergeWriterKeptReworks);
-      }
-      performed.push(storeAction(state, key, { kind: 'merge', work: counted.key, principal: null, state: 'failed', attempts: (state.actions[key]?.attempts ?? 0) + 1, epoch: null, cycle: state.cycle, at: at(),
-        detail: `Merge of ${counted.key} head ${counted.head} timed out its trial ${counted.count} times while other heads passed or waited: refused (${counted.reason}); the refusal is recorded on the ledger and the rework it grounds is requested` }));
+      noteRefusal(writer, { key: counted.key, head: counted.head, reason: counted.reason.slice(0, 2000), cause: 'trial-failed', at: at() });
+      oweRework(writer, { key: counted.key, id: counted.id, head: counted.head, reason: counted.reason.slice(0, 2000), cause: 'trial-failed', refusedAt: at() });
+      performed.push(writerAction(state, key, counted.key, 'failed', `Merge of ${counted.key} head ${counted.head} timed out its trial ${counted.count} times while other heads passed or waited: refused (${counted.reason}); the refusal is recorded on the ledger and the rework it grounds is requested`, at()));
       counted.reason = null;
       changed = true;
     }
@@ -1309,8 +1291,7 @@ export async function mergeWriterStep(cycle: Cycle) {
         const head = work.candidate!.sha.toLowerCase(), prior = ledger[work.key];
         if (prior?.state === 'refused' && prior.head === head && prior.refusal?.reason === holding.reason) continue;
         await record(work, { kind: 'refused', head, reason: holding.reason, cause: 'host-fault' });
-        performed.push(storeAction(state, `merge-writer-base-hold:${work.key}:${head}`, { kind: 'merge', work: work.key, principal: null, state: 'done', attempts: 1, epoch: null, cycle: state.cycle, at: at(),
-          detail: `Held ${work.key} head ${head} without a trial: ${reads.baseBranch} fails and the trial slots go to its hotfixes and base repairs (${holding.reason.slice(0, 500)}); it waits for a green ${reads.baseBranch} and is trialled once ${reads.baseBranch} changes what fails` }));
+        performed.push(writerAction(state, `merge-writer-base-hold:${work.key}:${head}`, work.key, 'done', `Held ${work.key} head ${head} without a trial: ${reads.baseBranch} fails and the trial slots go to its hotfixes and base repairs (${holding.reason.slice(0, 500)}); it waits for a green ${reads.baseBranch} and is trialled once ${reads.baseBranch} changes what fails`, at(), 1));
         changed = true;
       }
       const runnable = ordered.filter(entry => !holding.held.has(entry.id) && !gateHolding.held.has(entry.id));
@@ -1376,5 +1357,3 @@ export const mergeWriterSummary = (writer: MergeWriterState | null | undefined, 
   const inFlight = writer.inFlight && timed(writer.inFlight);
   return { trials: writer.trials, stepMedians: trialStepMedians(writer.trials ?? []), queue: writer.queue, inFlight, ...(writer.inFlights ? { inFlights: writer.inFlights.map(timed) } : {}), lastMergeAt: writer.lastMergeAt, untrialledLandings: writer.untrialledLandings ?? 0, refusals: writer.refusals, reworks: writer.reworks, progress: writer.progress, motionBoundMs: writer.motionBoundMs, serveRevert: writer.serveRevert, ...(writer.pushHold ? { pushHold: writer.pushHold } : {}), ...(writer.unconfirmed?.length ? { unconfirmed: writer.unconfirmed.map(entry => unconfirmedWriteLine(entry, now ?? Date.now())) } : {}) };
 };
-;
-;
