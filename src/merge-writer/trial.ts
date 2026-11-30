@@ -291,8 +291,7 @@ const ownerLive = async (directory: string) => { const owner = await readTempOwn
 const lockLive = async (entry: string) => existsSync(`${entry}.lock`) && await ownerLive(`${entry}.lock`);
 const claimKeptUse = async (entry: string) => {
   const use = `${entry}.use-${randomUUID()}`;
-  await mkdir(use, { recursive: true });
-  await writeTempOwner(use);
+  try { await mkdir(use, { recursive: true }); await writeTempOwner(use); } catch (error) { await dropOwned(use); throw error; }
   return { use, release: () => dropOwned(use) };
 };
 const takeKeptLock = async (entry: string): Promise<string | null> => {
@@ -356,30 +355,32 @@ async function acquireKeptBaseBuild(options: {
     try { return (await gitAt(entry, ['rev-parse', 'HEAD'])).trim().toLowerCase() === sha && (await gitAt(entry, ['status', '--porcelain'])).trim() === ''; }
     catch { return false; }
   };
-  for (;;) {
-    if (!needsExclusive && existsSync(keptBaseBuildMarker(entry)) && !await lockLive(entry)) {
-      heldUse = await claimKeptUse(entry);
-      if (await ready()) { reused = true; break; }
-      await releaseUse();
+  try {
+    for (;;) {
+      if (!needsExclusive && existsSync(keptBaseBuildMarker(entry)) && !await lockLive(entry)) {
+        heldUse = await claimKeptUse(entry);
+        if (await ready()) { reused = true; break; }
+        await releaseUse();
+      }
+      if ((lock = await takeKeptLock(entry))) {
+        if (!needsExclusive && await ready()) { heldUse = await claimKeptUse(entry); await releaseLock(); reused = true; break; }
+        if ((await keptBuildUses(entry)).length) { await releaseLock(); return null; }
+        heldUse = await claimKeptUse(entry);
+        if (await ready()) { if (!needsExclusive) await releaseLock(); reused = true; break; }
+        await takeBack(entry);
+        const near = await nearRoot();
+        if (near) await symlink(join(await mkdtemp(join(near, keptBuildPlacePrefix)), 'checkout'), entry);
+        await gitRoot(['worktree', 'add', '--detach', near ? await readlink(entry) : entry, sha], signal);
+        break;
+      }
+      if (now() >= deadline) throw onTimeout(`waited for another pass to build ${sha.slice(0, 12)}`);
+      signal?.throwIfAborted();
+      await new Promise(next => setTimeout(next, 500));
     }
-    if ((lock = await takeKeptLock(entry))) {
-      if (!needsExclusive && await ready()) { heldUse = await claimKeptUse(entry); await releaseLock(); reused = true; break; }
-      if ((await keptBuildUses(entry)).length) { await releaseLock(); return null; }
-      heldUse = await claimKeptUse(entry);
-      if (await ready()) { if (!needsExclusive) await releaseLock(); reused = true; break; }
-      await takeBack(entry);
-      const near = await nearRoot();
-      if (near) await symlink(join(await mkdtemp(join(near, keptBuildPlacePrefix)), 'checkout'), entry);
-      await gitRoot(['worktree', 'add', '--detach', near ? await readlink(entry) : entry, sha], signal);
-      break;
-    }
-    if (now() >= deadline) throw onTimeout(`waited for another pass to build ${sha.slice(0, 12)}`);
-    signal?.throwIfAborted();
-    await new Promise(next => setTimeout(next, 500));
-  }
-  const tree = await realpath(entry);
-  if (reused) { const at = new Date(); await utimes(keptBaseBuildMarker(entry), at, at).catch(() => {}); }
-  return { tree, reused, releaseLock, releaseUse };
+    const tree = await realpath(entry);
+    if (reused) { const at = new Date(); await utimes(keptBaseBuildMarker(entry), at, at).catch(() => {}); }
+    return { tree, reused, releaseLock, releaseUse };
+  } catch (error) { await releaseLock(); await releaseUse(); throw error; }
 }
 export const trialTemporaryMode = 0o1700;
 export const trialTemporaryVariables = (directory: string) => ({ TMPDIR: directory, TMP: directory, TEMP: directory, TURBO_CACHE_DIR: join(directory, 'turbo') });
@@ -1290,8 +1291,8 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
           log.push(`affected packages: ${selected.summary}`);
           affected = selected.packages;
         }
-        try { packageScripts = manifest === undefined ? undefined : JSON.parse(manifest)?.scripts; }
-        catch { enter('build'); return failBuild(); }
+        const scriptsParsed = () => { try { packageScripts = manifest === undefined ? undefined : JSON.parse(manifest)?.scripts; return true; } catch { enter('build'); return false; } };
+        if (remote && !scriptsParsed()) return failBuild();
         if (!remote) {
           env = { ...env, PATH: (await pinnedNodePath(worktree, env.PATH, async (command, args) => {
             const ran = await child('install', command, args, { env: npmCiEnvironment(env) });
@@ -1331,6 +1332,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
             }
           }
         }
+        if (!remote && !scriptsParsed()) return failBuild();
       }
       if (!remote) localDepsReady = true;
     }
