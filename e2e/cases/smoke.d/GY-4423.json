@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "master-page-ux server fixture waits on the server ready signal before checking the Lead heading and keeps all assertions (GY-4423)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/master-page-ux-fixture-ready-pinned.test.ts",
+  "timeoutSeconds": 120
+}
