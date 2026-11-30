@@ -299,7 +299,7 @@ test('integration:install-move-checks-units-active — --start rolls back withou
 
     const tgtLogLines = await readLines(targetLog);
     const healthIdx = tgtLogLines.findIndex(line => line.startsWith('curl '));
-    const activeIdx = tgtLogLines.findIndex(line => line.includes(`systemctl --user is-active ${recorded.master}`));
+    const activeIdx = tgtLogLines.findLastIndex(line => line.includes(`systemctl --user is-active ${recorded.master}`));
     assert.ok(healthIdx >= 0 && activeIdx > healthIdx, `is-active must run after /healthz check: ${JSON.stringify(tgtLogLines)}`);
   }
 
@@ -342,10 +342,11 @@ test('integration:install-move-checks-units-active — --start rolls back withou
     assert.equal(await accountHost(), 'target-host', 'registry account points to target-host');
 
     const tgtLogLines = await readLines(targetLog);
+    const healthIdx = tgtLogLines.findIndex(line => line.startsWith('curl '));
     const enableIdx = tgtLogLines.findIndex(line => line.includes('systemctl --user enable '));
     for (const unit of allUnits) {
-      const idx = tgtLogLines.findIndex(line => line.includes(`systemctl --user is-active ${unit}`));
-      assert.ok(idx >= 0 && idx < enableIdx, `is-active for ${unit} must run before enable: ${JSON.stringify(tgtLogLines)}`);
+      const idx = tgtLogLines.findLastIndex(line => line.includes(`systemctl --user is-active ${unit}`));
+      assert.ok(idx > healthIdx && idx < enableIdx, `is-active for ${unit} must run after /healthz and before enable: ${JSON.stringify(tgtLogLines)}`);
     }
   }
 });
