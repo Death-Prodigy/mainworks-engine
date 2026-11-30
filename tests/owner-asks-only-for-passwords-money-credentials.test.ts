@@ -42,7 +42,6 @@ const OWNER_COMMAND_ASK_ALLOWLIST: readonly AllowlistEntry[] = [
   { file: 'src/setup-from-zero.ts', match: /'run mainworks up from this checkout'/, needs: 'credential', reason: 'Initial install requires the owner credentials and accounts' },
   { file: 'src/setup-from-zero.ts', match: /'run mainworks up and connect agent accounts/, needs: 'credential', reason: 'Connecting agent accounts requires personal account logins' },
   { file: 'src/setup-from-zero.ts', match: /'run mainworks master init --token-stdin/, needs: 'credential', reason: 'Rewriting the unit with a new master credential requires the owner token' },
-  { file: 'src/setup-from-zero.ts', match: /remove the conflicting systemd drop-in.*then rerun mainworks up/, needs: 'credential', reason: 'Re-applying initial host unit setup after removing a manual drop-in uses the owner install session' },
   { file: 'src/host-readiness.ts', match: /rerun mainworks up from this checkout; its Herdr step/, needs: 'credential', reason: 'Initial Herdr plugin setup during mainworks up uses the owner host session' },
   { file: 'src/install/index.ts', match: /Run mainworks install from the checkout/, needs: 'credential', reason: 'Initial installation uses owner repository and provider credentials' },
   { file: 'src/install/index.ts', match: /service was not observed on .*run mainworks install/, needs: 'payment', reason: 'Provisioning a hosting service requires the owner hosting account and billing' },
@@ -95,16 +94,51 @@ const OWNER_COMMAND_ASK_ALLOWLIST: readonly AllowlistEntry[] = [
   { file: 'src/cli/master-registry.ts', match: /No agent CLI login was found on this host; log one in/, needs: 'credential', reason: 'Logging into an agent CLI requires the person account credentials' },
   // Database restore after failed migration / install migration over SSH
   { file: 'src/cli/upgrade.ts', match: /rollforward:.*rerun mainworks upgrade/, needs: 'credential', reason: 'Restoring a production database backup requires operator credentials' },
-  { file: 'src/backup.ts', match: /Restore requires a database migrated .*run \\`mainworks db migrate\\`/, needs: 'credential', reason: 'Migrating and restoring a production database requires operator credentials' },
   { file: 'src/guide/infra.ts', match: /move an install to another host, run \\`\$\{COMMAND_NAME\} install move/, needs: 'credential', reason: 'Moving an install copies mode-0600 credentials and database over SSH using owner credentials' },
 ];
 
+type AgentAudience = 'worker' | 'reviewer' | 'lead' | 'agent-guide' | 'loop-host-cause';
+
+interface AgentOnlyEntry {
+  file: string;
+  match: RegExp;
+  audience: AgentAudience;
+}
+
 /**
- * Commands directed at agents (workers, reviewers, Lead) or internal CLI skew/setup automation,
- * identified strictly by the command text itself — never by source identifiers and never exempting
- * owner-facing terminal asks.
+ * File-scoped list of command texts shown ONLY to agents (workers, reviewers, Lead, `mainworks guide`,
+ * `mainworks doctor` setup-from-zero agent steps, or machine-parsed loop host-causes). Never a broad
+ * global regex: any owner-facing text in src/ naming master start/restart, upgrade, doctor, paths,
+ * or sync will fail this test unless explicitly justified above.
  */
-const AGENT_COMMAND_TEXT = /\b(?:run|rerun):?\s+\\?[`'"]?(?:mainworks|graphyard|\$\{COMMAND_NAME\})\s+(?:sync|verify|e2e\s+sync|bench\s+trial|paths\b|master\s+(?:attest|host-causes\s+clear|registry\s+propose|start|restart)|lead\s+host-causes\s+clear|upgrade\b(?!.*--to)|init\s+--scan(?!.*Install an agent CLI)|doctor\b|up[^\n]*?\s+--agent\b)/i;
+const AGENT_ONLY_COMMAND_TEXT: readonly AgentOnlyEntry[] = [
+  // Agent guides (`mainworks guide` / `master guide` are procedures for agents)
+  { file: 'src/guide/infra.ts', match: /run \\`\$\{COMMAND_NAME\} paths \[--install NAME\]\\`/, audience: 'agent-guide' },
+  { file: 'src/guide/lead.ts', match: /run \\`\$\{COMMAND_NAME\} paths \[--install NAME\]\\`/, audience: 'agent-guide' },
+  { file: 'src/guide/setup.ts', match: /Run \\`\$\{COMMAND_NAME\} paths \[--install NAME\]\\`/, audience: 'agent-guide' },
+  { file: 'src/guide/proof.ts', match: /run \\`mainworks bench trial --compare REF\\`/, audience: 'agent-guide' },
+  // Worker / reviewer / benchmark CLI refusals
+  { file: 'src/bench.ts', match: /Run mainworks bench trial --compare/, audience: 'worker' },
+  { file: 'src/cli/verify.ts', match: /run mainworks verify \$\{key\} again/, audience: 'worker' },
+  { file: 'src/e2e/runner.ts', match: /run mainworks e2e sync/, audience: 'worker' },
+  { file: 'src/scenarios.ts', match: /run mainworks e2e sync first/, audience: 'worker' },
+  { file: 'src/model/coordination.ts', match: /or run mainworks sync \$\{work\.key\} and push/, audience: 'worker' },
+  { file: 'src/reviewer.ts', match: /Run mainworks sync \$\{work\.key\} and push/, audience: 'reviewer' },
+  // Lead / master loop inbox, host-causes, registry, and agent-run doctor steps
+  { file: 'src/daemon/master-stalled-delivery.ts', match: /run mainworks master attest/, audience: 'lead' },
+  { file: 'src/dispatch/host-cause.ts', match: /run mainworks master host-causes clear/, audience: 'lead' },
+  { file: 'src/cli/master-registry.ts', match: /run mainworks master registry propose/, audience: 'lead' },
+  { file: 'src/setup-from-zero.ts', match: /loopCode: 'rerun mainworks up --agent from this checkout'/, audience: 'lead' },
+  { file: 'src/setup-from-zero.ts', match: /unitOverrides: 'remove the conflicting systemd drop-in this line names, then rerun mainworks up --agent'/, audience: 'lead' },
+  { file: 'src/setup-from-zero.ts', match: /loopLock: 'run mainworks master restart on that host:/, audience: 'lead' },
+  { file: 'src/setup-from-zero.ts', match: /rerun mainworks up\$\{code\.repository .* --agent from this checkout/, audience: 'lead' },
+  { file: 'src/readiness.ts', match: /Run `mainworks init --scan` in the repository clone first/, audience: 'lead' },
+  { file: 'src/readiness.ts', match: /Run `mainworks doctor` inside the repository clone/, audience: 'lead' },
+  { file: 'src/readiness.ts', match: /rerun mainworks up\$\{loopCode\?\.repository .* --agent from this checkout/, audience: 'lead' },
+  // Machine-parsed CLI/server skew host-cause (cleared automatically by deploy unit / loop) and identity-repair CLI guard
+  { file: 'src/cli/context.ts', match: /CLI \$\{cliRelease\} and server \$\{serverRelease\} differ: run mainworks upgrade/, audience: 'loop-host-cause' },
+  { file: 'src/cli/upgrade.ts', match: /Identity repair requires an installed cli-releases\/<commit> directory; run mainworks upgrade from a readable Mainworks checkout/, audience: 'lead' },
+];
 const SHARE_FOLLOWUP_TEXT = /that install can now run mainworks host add/i;
 
 function walkTs(directory: string): string[] {
@@ -170,7 +204,7 @@ test(`${proof} — every user-visible command ask in src/ is in the allowlist an
 
   const unallowed = found.filter(item =>
     !OWNER_COMMAND_ASK_ALLOWLIST.some(entry => entry.file === item.file && entry.match.test(item.text))
-    && !AGENT_COMMAND_TEXT.test(item.text)
+    && !AGENT_ONLY_COMMAND_TEXT.some(entry => entry.file === item.file && entry.match.test(item.text))
     && !SHARE_FOLLOWUP_TEXT.test(item.text),
   );
   assert.deepEqual(
@@ -179,11 +213,17 @@ test(`${proof} — every user-visible command ask in src/ is in the allowlist an
     'every user-visible owner command ask in src/ must be automated/removed or justified in the allowlist as needing a password, payment, or credential for a person',
   );
 
-  // Every allowlist entry must still match at least one real ask in src/ (no dead/stale entries).
+  // Every allowlist and agent-only entry must still match at least one real ask in src/ (no dead/stale entries).
   const stale = OWNER_COMMAND_ASK_ALLOWLIST.filter(entry => !found.some(item => item.file === entry.file && entry.match.test(item.text)));
   assert.deepEqual(
     stale.map(entry => `${entry.file}: ${entry.match}`),
     [],
     'remove stale allowlist entries that no longer match any text in src/',
+  );
+  const staleAgent = AGENT_ONLY_COMMAND_TEXT.filter(entry => !found.some(item => item.file === entry.file && entry.match.test(item.text)));
+  assert.deepEqual(
+    staleAgent.map(entry => `${entry.file}: ${entry.match}`),
+    [],
+    'remove stale agent-only entries that no longer match any text in src/',
   );
 });

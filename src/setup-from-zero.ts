@@ -40,7 +40,7 @@ export const setupSteps = {
   kernel: 'boot Linux 7.0 or later, which offers Landlock ABI 9 (Ubuntu 26.04: sudo apt install linux-image-oem-7.3, then reboot)',
   trialAppArmor: trialAppArmorFix,
   loopCode: 'rerun mainworks up --agent from this checkout',
-  unitOverrides: 'remove the conflicting systemd drop-in this line names, then rerun mainworks up',
+  unitOverrides: 'remove the conflicting systemd drop-in this line names, then rerun mainworks up --agent',
   loopUnitRelease: 'run mainworks master init --token-stdin --replace-supervisor from this checkout so the unit starts the release this install serves',
   loopLock: 'run mainworks master restart on that host: it restarts the loop through its unit, or stops the unit before a detached one, so a single loop remains',
   deploySource: 'restart this install\'s deploy unit (mainworks upgrade --watch), which replaces the worktree with a standalone clone at the same commit',
