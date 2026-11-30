@@ -95,7 +95,7 @@ export async function headlessWorkers(label: string, leaseSeconds = 120, agentNa
   // GY-3627: inheriting NODE_COMPILE_CACHE lets bin/graphyard.mjs load dist/cli.mjs in-process instead of spawning a second Node per CLI call.
   process.env.NODE_COMPILE_CACHE ??= join(tmpdir(), 'node-compile-cache');
   const storePromise = withDatabase(label).then(async created => { await created.init(); return created; });
-  let store: Store | undefined;
+  let store!: Store;
   let close: (() => Promise<void>) | undefined;
   const bridged = new AbortController();
   let root!: string, bin!: string, scratch!: string, url!: string, herdrCalls!: string, hostId!: string, credentialFile!: string;
