@@ -290,12 +290,12 @@ test(`${proof} — empty board with free builder slots launches one planner sess
   assert.equal(f.prompts.length, 1, 'no second planner launch within 30 minutes on an empty board');
 });
 
-test(`${proof} — no planner launch when three ready items exist`, async () => {
-  const f = await fixture({ work: [makeWork('GY-500'), makeWork('GY-501'), makeWork('GY-502')], workers: 4 });
+test(`${proof} — no planner launch when four ready items exist`, async () => {
+  const f = await fixture({ work: [makeWork('GY-500'), makeWork('GY-501'), makeWork('GY-502'), makeWork('GY-503')], workers: 4 });
   f.advance(60);
   await f.cycle();
-  assert.equal(f.prompts.length, 0, 'no planner launch when three ready items exist');
-  assert.equal(f.createdPayloads.length, 0, 'no draft filed when three ready items exist');
+  assert.equal(f.prompts.length, 0, 'no planner launch when four ready items exist');
+  assert.equal(f.createdPayloads.length, 0, 'no draft filed when four ready items exist');
 });
 
 test(`${proof} — no planner launch when no operator-agent is configured`, async () => {

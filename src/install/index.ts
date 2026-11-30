@@ -1238,7 +1238,7 @@ function observeOnlySteps(session: InstallSession, url: string, plan: InstallPla
 function nextSteps(session: InstallSession, url: string, profiles: ProfileRegistration) {
   const steps = [
     `Open ${url} and sign in with the credential in ${tokenFile(session.directory, principalOfRole(session.principals, 'admin').id)}.`,
-    'Create the first work item: write it like examples/work.json and run "mainworks master create FILE"; the supervised master loop dispatches, reviews and merges it.',
+    'State the first goal on Home (New task); the supervised master loop plans, dispatches, reviews and merges it.',
   ];
   steps.push(`The merge writer trial-merges each submitted head and pushes ${session.inputs.baseBranch} with ${session.inputs.pushAuth ? "the operator's gh login (--push-auth gh)" : 'the deploy key alone'}; no GitHub App, webhook, pull request or branch protection is involved, and reviews run as control-plane reviewer sessions (mainworks master environments --apply writes their profiles).`);
   if (!profiles.workers.length) steps.push('No authenticated agent runtime was found on this machine; sign in to a supported runtime and rerun --apply, or add a worker profile with "mainworks master worker add".');

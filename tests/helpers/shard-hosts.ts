@@ -367,11 +367,38 @@ export async function shardHosts(label: string, names: string[], images: Record<
   }
   await executable(join(bin, 'ssh'), `#!/bin/sh
 if [ "$1" = -G ]; then exec /usr/bin/ssh "$@"; fi
+setenvs=
+prev=
+for arg; do
+  if [ "$prev" = -o ]; then
+    case "$arg" in SetEnv=*=*) setenvs="$setenvs
+\${arg#SetEnv=}" ;; esac
+  fi
+  prev="$arg"
+done
 for arg; do case "$arg" in -fNM|-O) exit 0;; esac; done
 for last; do :; done
-for arg; do case "$arg" in *@*) target="$arg";; esac; done
+prev=
+for arg; do
+  if [ "$prev" = -i ] || [ "$prev" = -o ] || [ "$prev" = -p ] || [ "$prev" = -F ]; then prev=; continue; fi
+  case "$arg" in -i|-o|-p|-F) prev="$arg" ;; *@*) target="$arg" ;; esac
+done
 host="\${target#*@}"; dir="${root}/hosts/$host"
 if [ ! -d "$dir" ] || [ -e "$dir.down" ]; then echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255; fi
+# GY-4302: model OpenSSH AcceptEnv accurately — only forward SetEnv variables that the host's sshd config explicitly accepts.
+if [ -n "$setenvs" ]; then
+  printf '%s\\n' "$setenvs" | while IFS='=' read -r k v; do :; done
+  IFS='
+'
+  for kv in $setenvs; do
+    [ -n "$kv" ] || continue
+    k="\${kv%%=*}"; v="\${kv#*=}"
+    if /usr/bin/grep -Eq "^[[:space:]]*AcceptEnv[[:space:]].*\\b\${k}\\b" "$dir/etc/ssh/sshd_config" "$dir/etc/ssh/sshd_graphyard_config" 2>/dev/null; then
+      export "$k"="$v"
+    fi
+  done
+  unset IFS
+fi
 cd "$dir/home" && export HOME="$dir/home" PATH="$dir/bin:/usr/bin:/bin" GRAPHYARD_HOST_FLOOR_GB=0
 # GY-3834: FAKE_SSH_KEY names another install's key, which reaches only the command its authorized_keys line forces.
 if [ -n "$FAKE_SSH_KEY" ]; then

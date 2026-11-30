@@ -46,6 +46,7 @@ export interface ReconcileWritten { wrote: boolean; stale: boolean; faceMoved: O
 /** The running pass's kept view and its readers, as one planned write needs them. */
 export interface ReconcilePass {
   fleet: Map<string, ReconcileEntry>; all: () => Work[]; view: () => void; replace: (work: Work) => void; lockWait: (ms: number) => void;
+  cluster: () => string | undefined;
   versionsOf: (db: PoolClient) => Promise<Map<string, string>>; moved: (versions: Map<string, string>) => string[]; reread: (db: PoolClient, ids: string[]) => Promise<FaceMove[]>;
 }
 /** The face object `fleetFace` serializes, for comparing two documents without re-parsing their face strings. */
@@ -62,7 +63,13 @@ function faceObject(work: Work): Record<string, unknown> {
   };
   return { ...rest, lastAssignment: assignment, actionQueue: actions, lease: lease ? { owner: lease.owner, epoch: lease.epoch } : null };
 }
+const frozenFaces = new WeakMap<Work, string>();
 export function fleetFace(work: Work) {
+  if (Object.isFrozen(work)) {
+    let cached = frozenFaces.get(work);
+    if (cached === undefined) frozenFaces.set(work, cached = stableJson(faceObject(work)));
+    return cached;
+  }
   return stableJson(faceObject(work));
 }
 /**

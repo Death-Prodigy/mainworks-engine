@@ -498,7 +498,7 @@ export const branchNamespace = 'graphyard';
  */
 export function baseBranchNamespaceRefusal(branch: string): string | null {
   return branch === branchNamespace || branch.startsWith(`${branchNamespace}/`)
-    ? `--base-branch ${branch} is Mainworks's own branch namespace: ${onboardingBranch} and the worker branches (${branchNamespace}/gy-N-EPOCH) live under ${branchNamespace}/, and GitHub refuses to create those refs beside it, so the onboarding push and every worker branch would fail. Run mainworks up again with a base branch outside ${branchNamespace}/` : null;
+    ? `--base-branch ${branch} is Mainworks's own branch namespace: ${onboardingBranch} and the worker branches (${branchNamespace}/gy-N-EPOCH) live under ${branchNamespace}/, and GitHub refuses to create those refs beside it, so the onboarding push and every worker branch would fail. Pass a --base-branch outside ${branchNamespace}/` : null;
 }
 
 export async function runUp(request: UpRequest, deps: UpDependencies): Promise<UpResult> {

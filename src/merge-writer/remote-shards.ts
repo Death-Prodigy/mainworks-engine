@@ -855,8 +855,7 @@ export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 
       return [{ subject, text: isListed ? detail : `${detail}: run ${add} to update it`, next: isListed ? `The loop updates the helper on ${key} automatically when supported` : `Run ${add}` }];
     }
     if (!probe.away && probe.migrated && !isListed) {
-      const cmd = `mainworks host add ${hostLoginTarget(probe.host, probe.login)} when convenient to replace the installed helper`;
-      return [{ subject, text: `${probe.host}: updated without sudo; run ${cmd}`, next: `Run ${cmd}` }];
+      return [{ subject, text: `${probe.host}: updated without sudo (running current helper)`, next: 'No owner action needed; helper updates automatically without sudo' }];
     }
     return [];
   });

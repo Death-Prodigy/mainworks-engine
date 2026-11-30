@@ -248,7 +248,7 @@ async function restoreFrom(pool: pg.Pool, backup: RestoreSource) {
     // schema check has shown the tables exist: a write waits for the restore, then sees its ledger (GY-257).
     await db.query('SELECT pg_advisory_xact_lock($1)', [advisoryLocks.backup]);
     const current = Number((await db.query('SELECT COALESCE(MAX(version),0) AS version FROM graphyard_schema')).rows[0].version);
-    if (current !== schemaVersion) throw new Error(`Restore requires a database migrated to schema generation ${schemaVersion} (found ${current}); run \`mainworks db migrate\` with the release that took the backup or a newer one, then restore`);
+    if (current !== schemaVersion) throw new Error(`Restore requires a database migrated to schema generation ${schemaVersion} (found ${current}); migrate the target database with the release that took the backup or a newer one first`);
     // Postgres takes those locks one table at a time, so a writer holding a later table that then asks for
     // one already locked here deadlocks with the restore, and Postgres may abort the restore (GY-443). That
     // is transient, as it is for a migration: the restore rolls back and runs again, waits for the writer
