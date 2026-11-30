@@ -660,8 +660,10 @@ const reportUnusable = (label: string, directory: string, error: unknown) =>
 export async function sessionVerificationSlot(label: string, environment: NodeJS.ProcessEnv = process.env, log: (line: string) => void = line => process.stderr.write(`${line}\n`)): Promise<HeldSlot | null> {
   const directory = setting(slotsDirectoryVariable, environment);
   if (!directory || setting(heldVariable, environment)) return null;
+  const poll = Number(setting('VERIFICATION_POLL_MS', environment));
+  const pollMs = Number.isFinite(poll) && poll > 0 ? poll : undefined;
   let held: HeldSlot;
-  try { held = await acquireVerificationSlot({ directory, label, project: setting(projectVariable, environment), onWait: log, drainable: true }); }
+  try { held = await acquireVerificationSlot({ directory, label, project: setting(projectVariable, environment), onWait: log, drainable: true, ...(pollMs !== undefined ? { pollMs } : {}) }); }
   catch (error) { reportUnusable(label, directory, error); return null; }
   process.once('exit', held.release);
   return held;
