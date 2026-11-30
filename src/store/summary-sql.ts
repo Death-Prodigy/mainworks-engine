@@ -20,7 +20,8 @@ import { detoasted } from './coordination-sql.js';
  *   end and how it ended, the submission, rework rounds, hand-offs, the reconstruction's coverage);
  * - `sessions`: only those that ended in the last `summarySessionWindowMs`, which the Workers page
  *   counts per account;
- * - `completedActions`: how many action rows it completed, which the action report totals.
+ * - `completedActions`: how many action rows it completed, which the action report totals;
+ * - `reviewTimes`: each finished review session's request, start and end, which the review time split reads (GY-4353).
  *
  * `summary: true` is how a reader tells it from a document; `GET /api/work/:id` answers the whole
  * document, history included, for the reader that needs it.
@@ -35,6 +36,10 @@ const compactPipeline = (p: string) => `jsonb_build_object('submittedAt', ${p}->
   'attempts', (SELECT COALESCE(jsonb_agg(jsonb_build_object('claimedAt', a.entry->'claimedAt', 'endedAt', a.entry->'endedAt', 'end', a.entry->'end') ORDER BY a.position), '[]'::jsonb) FROM jsonb_array_elements(${array(`${p}->'attempts'`)}) WITH ORDINALITY AS a(entry, position)))`;
 const recentSessions = (sessions: string) => `(SELECT COALESCE(jsonb_agg(s.entry ORDER BY s.position), '[]'::jsonb) FROM jsonb_array_elements(${array(sessions)}) WITH ORDINALITY AS s(entry, position)
   WHERE graphyard_timestamptz(COALESCE(s.entry->>'endedAt', s.entry->>'updatedAt', s.entry->>'startedAt')) >= statement_timestamp() - interval '${summarySessionWindowMs} milliseconds')`;
+/** GY-4353: the finished review sessions of `sessions`, each with its dispatch request's time from `dispatch` (pipeline-speed.ts reviewTimes). */
+const reviewTimes = (sessions: string, dispatch: string) => `(SELECT COALESCE(jsonb_agg(jsonb_build_object('requestedAt', (SELECT r.request->'requestedAt' FROM jsonb_array_elements(${array(`${dispatch}->'history'`)} || jsonb_build_array(${dispatch}->'review', ${dispatch}->'product')) AS r(request)
+    WHERE r.request->>'id' = s.entry->>'id' LIMIT 1), 'startedAt', s.entry->'startedAt', 'endedAt', s.entry->'endedAt', 'runtime', s.entry->'runtime') ORDER BY s.position), '[]'::jsonb)
+  FROM jsonb_array_elements(${array(sessions)}) WITH ORDINALITY AS s(entry, position) WHERE s.entry->>'kind' = 'review' AND jsonb_typeof(s.entry->'endedAt') = 'string')`;
 
 /**
  * Every settled delivery's summary with its item number, one row each: the work index's stored
@@ -42,9 +47,9 @@ const recentSessions = (sessions: string) => `(SELECT COALESCE(jsonb_agg(s.entry
  * timeline, recent sessions and completed-action count.
  */
 export const settledSummariesSql = `SELECT d.number, (d.summary ${summaryOmitted.map(field => `- '${field}'`).join(' ')})
-    || jsonb_build_object('sessions', ${recentSessions('h.sessions')}, 'completedActions', (SELECT count(*) FROM jsonb_array_elements(${array('h.history')}) AS r(entry) WHERE r.entry->>'result' = 'done'), 'summary', true)
+    || jsonb_build_object('sessions', ${recentSessions('h.sessions')}, 'completedActions', (SELECT count(*) FROM jsonb_array_elements(${array('h.history')}) AS r(entry) WHERE r.entry->>'result' = 'done'), 'reviewTimes', ${reviewTimes('h.sessions', 'h.dispatch')}, 'summary', true)
     || CASE WHEN d.summary ? 'summary' THEN jsonb_build_object('plainSummary', d.summary->>'summary') ELSE '{}'::jsonb END
     || CASE WHEN jsonb_typeof(h.pipeline) = 'object' THEN jsonb_build_object('pipeline', ${compactPipeline('h.pipeline')}) ELSE '{}'::jsonb END AS document
   FROM (SELECT i.number, i.id, ${detoasted('i.summary')} AS summary FROM work_index i WHERE i.settled OFFSET 0) d
-  CROSS JOIN LATERAL (SELECT x.document->'pipeline' AS pipeline, x.document->'sessions' AS sessions, x.document->'actionQueue'->'history' AS history
+  CROSS JOIN LATERAL (SELECT x.document->'pipeline' AS pipeline, x.document->'sessions' AS sessions, x.document->'actionQueue'->'history' AS history, x.document->'autoDispatch' AS dispatch
     FROM (SELECT ${detoasted('w.document')} AS document FROM work_items w WHERE w.id = d.id OFFSET 0) x) h`;
