@@ -27,7 +27,9 @@ const prefix = 'mainworks-postgres-template-';
 const staleMs = 3_600_000;
 // GY-4175: throwaway clusters already disable fsync; also disable synchronous_commit and
 // full_page_writes so COMMIT never serializes on shared WALWriteLock / WAL flushes under load.
-const throwawayClusterConf = 'fsync = off\nsynchronous_commit = off\nfull_page_writes = off\n';
+// GY-4312: disable autovacuum on throwaway clusters too so background vacuum/analyze workers
+// never wake up mid-test on bulk deletes (such as events-retention-bounded's 190k-row pass).
+const throwawayClusterConf = 'fsync = off\nsynchronous_commit = off\nfull_page_writes = off\nautovacuum = off\n';
 
 function run(program: string, args: string[]) {
   return new Promise<void>((accept, reject) => {

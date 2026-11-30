@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { databaseUrl } from './helpers/postgres.js';
+import { startPostgres } from './helpers/postgres.js';
 import { Store, save } from '../src/store.js';
 import { compactLedger, batchLookupSql, ledgerCompactionBatch, ledgerCompactedKind, ledgerRetentionMs } from '../src/store/compaction.js';
 import { Engine } from '../src/engine.js';
@@ -34,12 +34,21 @@ const token = 'operator-' + 'a'.repeat(32);
 const sha = (c: string) => c.repeat(40);
 
 test('e2e:events-retention-bounded — one retention pass over 200,000 events deletes in bounded batches with short statements while healthz and /api/events answer, and keeps only rows inside the retention rule', async t => {
-  const url = await databaseUrl('events-retention');
-  const store = new Store(url); await store.init();
+  // GY-4312: this test enforces a strict 2,000 ms wall-clock bound on every statement and
+  // concurrent read over 200,000 events, so it runs on its own dedicated warm Postgres cluster
+  // rather than the shard's shared GRAPHYARD_TEST_DATABASE_URL cluster.
+  const cluster = await startPostgres();
+  let close: (() => Promise<void>) | undefined;
+  let retention: pg.Pool | undefined;
+  let store: Store | undefined;
+  t.after(async () => { await close?.(); await retention?.end(); await store?.close(); await cluster.stop(); });
+  const url = cluster.url;
+  store = new Store(url); await store.init();
   const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = null;
-  const { url: base, close } = await listen(server(engine, [{ id: 'operator', role: 'admin', sessionKind: 'human', token }]));
-  const retention = new pg.Pool({ connectionString: url, max: 2 });
-  t.after(async () => { await close(); await retention.end(); await store.close(); });
+  const listening = await listen(server(engine, [{ id: 'operator', role: 'admin', sessionKind: 'human', token }]));
+  const base = listening.url;
+  close = listening.close;
+  retention = new pg.Pool({ connectionString: url, max: 2 });
 
   // One row of each seeded kind through its real writer: a loop-state save of four review records, and a routine heartbeat save.
   const reviews = Array.from({ length: 4 }, (_, i) => reviewRecordSchema.parse({ id: randomUUID(), key: `GY-${i + 1}`, pr: i + 1, sha: sha('a'), baseSha: sha('b'), policyRevision: 1,
