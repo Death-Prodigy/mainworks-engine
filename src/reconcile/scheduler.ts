@@ -352,8 +352,8 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
 /**
  * Write one item a reconciliation batch planned, in a transaction of its own (GY-1290). It waits
  * in line for the coordination lock holding no row, so no fleet command can move what the item
- * reads while it writes; reads again whatever moved since the batch evaluated; and only then
- * takes the item's row lock, which nothing but a lease renewal can hold now, for its own write.
+ * reads while it writes; then pipelines the version check with taking the item's row lock (which
+ * nothing but a lease renewal can hold now) and rereads whatever moved since the batch evaluated.
  * When neither the item's row nor any item's face moved since the evaluation (`stale` carries an
  * earlier write that came out other than evaluated), the evaluation stands and is written as it
  * is; otherwise the item is evaluated again, on its current document against the current fleet.

@@ -364,20 +364,40 @@ test('unit:locked-read-relative-bound — a full reconciliation pass over 1000 i
 
 describe('locked-read:core', { concurrency: false }, () => {
 let coreResults: Map<string, CoreResult> | undefined;
+let coreOutput = '';
 if (!isCoreChild) {
   before(async () => {
     const { NODE_TEST_CONTEXT: _ctx, GRAPHYARD_TEST_DATABASE_URL: _db, ...childEnv } = process.env;
-    const { stdout, stderr } = await execFileAsync(
-      process.execPath,
-      ['--import', 'tsx', '--test', thisFile],
-      { env: { ...childEnv, GRAPHYARD_LOCKED_READ_CORE_CHILD: '1' }, maxBuffer: 10 * 1024 * 1024 },
-    ).catch((err: { stdout?: string; stderr?: string; message?: string }) => ({ stdout: err.stdout ?? '', stderr: `${err.stderr ?? ''}\n${err.message ?? ''}` }));
+    type ChildError = Error & { code?: number | string | null; signal?: NodeJS.Signals | null; stdout?: string; stderr?: string };
+    let stdout = '', stderr = '';
+    let childError: ChildError | null = null;
+    try {
+      ({ stdout, stderr } = await execFileAsync(
+        process.execPath,
+        ['--import', 'tsx', '--test', thisFile],
+        { env: { ...childEnv, GRAPHYARD_LOCKED_READ_CORE_CHILD: '1' }, maxBuffer: 10 * 1024 * 1024 },
+      ));
+    } catch (error) {
+      childError = error as ChildError;
+      stdout = childError.stdout ?? '';
+      stderr = childError.stderr ?? '';
+    }
+    coreOutput = [stdout, stderr, childError?.message].filter(Boolean).join('\n');
     coreResults = new Map();
     for (const line of `${stdout}\n${stderr}`.split('\n')) {
       const idx = line.indexOf(coreMarker);
       if (idx === -1) continue;
-      const entry = JSON.parse(line.slice(idx + coreMarker.length)) as CoreResult;
-      coreResults.set(entry.id, entry);
+      try {
+        const entry = JSON.parse(line.slice(idx + coreMarker.length)) as CoreResult;
+        coreResults.set(entry.id, entry);
+      } catch {
+        // Ignore a truncated marker line; childError or the missing-result assertion fails with coreOutput.
+      }
+    }
+    const hasFailedMarker = [...coreResults.values()].some(entry => !entry.ok);
+    if (childError && !hasFailedMarker) {
+      const exit = childError.signal ? `signal ${childError.signal}` : `exit ${childError.code ?? 'error'}`;
+      assert.fail(`locked-read:core child exited abnormally (${exit}):\n${coreOutput}`);
     }
   });
 } else {
@@ -390,7 +410,7 @@ function coreTest(id: string, name: string, fn: (log: (line: string) => void) =>
   test(name, async () => {
     if (!isCoreChild) {
       const result = coreResults?.get(id);
-      assert.ok(result, `locked-read:core child produced no result for ${id}`);
+      assert.ok(result, `locked-read:core child produced no result for ${id}:\n${coreOutput}`);
       for (const line of result.logs) console.log(line);
       if (!result.ok) assert.fail(result.error ?? `${id} failed in locked-read:core child`);
       return;

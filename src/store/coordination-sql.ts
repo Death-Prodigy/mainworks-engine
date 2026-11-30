@@ -130,12 +130,12 @@ export const reconcileRowsSql = `SELECT w.id, w.number, w.xmin::text AS version,
 /** Items a pass reads whole after its opening stand-ins (GY-727, GY-1027, GY-1124): the rows that moved since the view the pass keeps. */
 export const reconcileRereadSql = 'SELECT w.id, w.number, w.xmin::text AS version, w.document FROM work_items w WHERE w.id = ANY($1::uuid[])';
 /**
- * The versions of every row not settled now, never their documents: `xmin` changes with every
- * write to the row, including writes that bump no revision (a claim renewal), so a pass that
- * compares these with what it read (and notices any previously unsettled candidate that left this
- * set by becoming settled or deleted) knows exactly which items moved since. A settled delivery
- * that stays settled is never visited, so a batch's check grows with the live items, not with the
- * history (GY-727).
+ * The versions of every row not settled now (plus any explicit `done` candidates in `$1`), never
+ * their documents: `xmin` changes with every write to the row, including writes that bump no
+ * revision (a claim renewal), so a pass that compares these with what it read knows which
+ * unsettled or tracked items moved since (rows deleted or newly settled are caught by the write's
+ * own row-version check or the next pass's opening). A settled delivery that stays settled is
+ * never visited, so a batch's check grows with the live items, not with the history (GY-727).
  */
 export const reconcileVersionsSql = `SELECT w.id, w.xmin::text AS version FROM work_items w
   JOIN (SELECT unnest($1::uuid[]) AS id UNION SELECT i.id FROM work_index i WHERE NOT i.settled) live ON live.id = w.id`;
