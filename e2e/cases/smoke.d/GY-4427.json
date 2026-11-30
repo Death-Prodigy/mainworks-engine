@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "install move warns, before stopping anything and without refusing, about each build machine the target cannot reach over SSH (GY-4427)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/install-move-checks-build-machines.test.ts",
+  "timeoutSeconds": 60
+}
