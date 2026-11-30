@@ -66,6 +66,7 @@ async function createStandInTargetBin(dir: string) {
 
   await writeFile(join(dir, 'rsync'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
   await writeFile(join(dir, 'git'), `#!${shPath}\necho "git version 2.43.0"\nexit 0\n`, { mode: 0o755 });
+  await writeFile(join(dir, 'bwrap'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
 
   await writeFile(join(dir, 'docker'), `#!${shPath}
 echo "docker $*" >> "$FAKE_TARGET_LOG"
