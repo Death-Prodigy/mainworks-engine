@@ -112,7 +112,7 @@ test('integration:headless-review — a review request is one headless run whose
   const token = JSON.parse(await readFile(join(running!.sessionDirectory, reviewBindingFile), 'utf8')).verdictToken as string;
   const [child] = fake.runs;
   assert.equal(child!.command, realRuntimeBinary('claude', child!.env), 'the installed Claude binary, including a resolved mise shim');
-  assert.deepEqual(child!.args.slice(-4, -1), ['-p', '--output-format', 'json'], 'print mode with its JSON report, the request its last argument');
+  assert.deepEqual(child!.args.slice(-5, -1), ['-p', '--verbose', '--output-format', 'stream-json'], 'print mode with step-by-step stream-json report, the request its last argument');
   const prompt = child!.args.at(-1)!;
   assert.match(prompt, /\[AC-1\] The flag reads headless/, 'the request names the criteria');
   assert.ok(prompt.includes(`git diff ${base} ${head}`) && prompt.includes('+export const flag = "headless-diff-marker";'), 'the request carries the exact diff');
@@ -172,7 +172,7 @@ test('integration:headless-review — a malformed answer is run once more with t
 
 test('integration:headless-review — each runtime runs its one-shot form, and the host exec returns a child\'s output or refuses a failed one naming its error', async () => {
   assert.deepEqual(headlessArgs('codex', ['--ask-for-approval', 'never', '--sandbox', 'workspace-write', '--add-dir', '/x'], 'REQUEST'), ['exec', '--sandbox', 'workspace-write', '--add-dir', '/x', '--skip-git-repo-check', '--json', 'REQUEST'], 'codex exec takes no approval flag: it never asks');
-  assert.deepEqual(headlessArgs('claude', ['--permission-mode', 'bypassPermissions'], 'REQUEST'), ['--permission-mode', 'bypassPermissions', '-p', '--output-format', 'json', 'REQUEST']);
+  assert.deepEqual(headlessArgs('claude', ['--permission-mode', 'bypassPermissions'], 'REQUEST'), ['--permission-mode', 'bypassPermissions', '-p', '--verbose', '--output-format', 'stream-json', 'REQUEST']);
   assert.deepEqual(headlessArgs('pi', ['--model', 'm', '{request}'], 'REQUEST'), ['--model', 'm', 'REQUEST', '-p'], 'a registry contract places the request itself');
   assert.equal(headlessKind('gemini'), false, 'a runtime with no built-in form requires an explicit contract');
   assert.deepEqual(headlessArgs('muse', [], 'REQUEST'), ['exec', 'REQUEST']);
@@ -197,8 +197,8 @@ test('integration:headless-run-survives-loop-restart — a headless review in fl
   const exec: HeadlessExec = (_command, _args, options) => spawnHeadless(process.execPath, [script], options);
   const launched = await launchReview(root, work, 'reviewer-claude', [], now(), { run, headless: exec, requestId: 'headless-request-restart' });
   const runs = headlessRunsDirectory(root);
-  await until(() => existsSync(runs) && readdirSync(runs).some(name => readRunMeta(join(runs, name)) !== null), 'the detached child to start', 5_000, 25);
-  const [directory] = readdirSync(runs).map(name => join(runs, name));
+  await until(() => existsSync(runs) && readdirSync(runs).some(name => { const m = readRunMeta(join(runs, name)); return !!m && runAlive(m); }), 'the detached child to start', 5_000, 25);
+  const directory = readdirSync(runs).map(name => join(runs, name)).find(dir => { const m = readRunMeta(dir); return !!m && runAlive(m); });
   const meta = readRunMeta(directory!)!;
   assert.ok(runAlive(meta), 'the child is live');
   const stableRun = (await readReviewLedger(root)).reviews.find(record => record.id === launched.review)!.headless!;
@@ -232,7 +232,8 @@ test('integration:headless-run-survives-loop-restart — a headless review in fl
   assert.equal(record.verdict?.reviewer, reviewer);
   const [review] = (await stored(work.id)).observation!.reviews as { reviewer: string; sha: string; state: string; source?: string }[];
   assert.deepEqual([review!.reviewer, review!.sha, review!.state, review!.source], [reviewer, head, 'APPROVED', 'control-plane'], 'the verdict landed under the reviewer identity');
-  assert.equal(existsSync(directory!), false, 'the run directory goes once its answer is recorded');
+  assert.equal(existsSync(directory!), true, 'the settled run directory is kept for its transcript');
+  assert.ok(JSON.parse(await readFile(join(directory!, 'session.json'), 'utf8')).settledAt, 'settledAt is recorded so loop restart does not re-adopt it');
 });
 
 

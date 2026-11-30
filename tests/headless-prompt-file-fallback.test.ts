@@ -63,7 +63,7 @@ const stdinStub = `#!${process.execPath}
 import fs from 'node:fs';
 const args = process.argv.slice(2);
 const last = args.at(-1);
-const fromStdin = last === '-p' || last === 'json' || last === undefined;
+const fromStdin = last === '-p' || last === 'json' || last === 'stream-json' || last === undefined;
 const prompt = fromStdin ? fs.readFileSync(0, 'utf8') : last;
 if (!prompt) { console.error('empty prompt'); process.exit(1); }
 const seen = {

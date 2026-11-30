@@ -153,9 +153,10 @@ export function runContainment(input: { cgroup?: string | null; systemd?: () => 
   return 'setsid';
 }
 
-/** The files of a run's directory: its registry entry, Pi's output, and the exit its shell records. */
+/** The files of a run's directory: its registry entry, Pi's output, timestamped transcript, and the exit its shell records. */
 export const runFiles = (directory: string) => ({
   meta: join(directory, 'run.json'), stdout: join(directory, 'stdout.jsonl'), stderr: join(directory, 'stderr.log'),
+  transcript: join(directory, 'transcript.jsonl'),
   exit: join(directory, 'exit'), stopped: join(directory, 'stopped.json'), stdin: join(directory, 'stdin.txt'),
   prompt: join(directory, 'prompt.txt'),
 });
@@ -180,7 +181,10 @@ const quoted = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
  * With CPUs reserved for another project (GY-4006) the command starts under `taskset -c`, and a scope
  * also names them (AllowedCPUs), so everything the run starts keeps off them.
  */
-export function detachedLaunch(directory: string, id: string, command: string, args: string[], containment: RunContainment, confinement: readonly string[] = [], boundSeconds?: number, scopeProperties: readonly string[] = [], stdinFile?: string) {
+/** Inline Node reader that tees raw stdout to `stdout.jsonl` and appends each line with an ISO `at` timestamp to `transcript.jsonl` (GY-4406). */
+const transcriptStamper = "const fs=require('node:fs'),[out,log]=process.argv.slice(1);process.on('SIGTERM',()=>{});fs.writeFileSync(out,'',{mode:0o600});let p='';const emit=l=>{if(!l)return;const at=new Date().toISOString();let r;try{const v=JSON.parse(l);r=v&&typeof v==='object'&&!Array.isArray(v)?{at,...v}:{at,text:l};}catch{r={at,text:l};}try{fs.appendFileSync(log,JSON.stringify(r)+'\\n',{mode:0o600});}catch{}};process.stdin.setEncoding('utf8');process.stdin.on('data',c=>{try{fs.appendFileSync(out,c,{mode:0o600});}catch{}const ls=(p+c).split('\\n');p=ls.pop();for(const l of ls)emit(l);});process.stdin.on('end',()=>{if(p)emit(p);});";
+
+export function detachedLaunch(directory: string, id: string, command: string, args: string[], containment: RunContainment, confinement: readonly string[] = [], boundSeconds?: number, scopeProperties: readonly string[] = [], stdinFile?: string, transcriptFile?: string) {
   if (confinement.length) args = confinedRuntimeArgs(command, args);
   const files = runFiles(directory), pending = `${files.exit}.tmp`;
   const confined = confinement.map(word => `${quoted(word)} `).join('');
@@ -196,7 +200,11 @@ export function detachedLaunch(directory: string, id: string, command: string, a
   // shell sent inside that instant is lost, so the watchdog never relies on receiving it.
   const watchdog = boundSeconds ? `( trap 'kill "$nap" 2>/dev/null; exit 0' TERM; sleep ${Math.ceil(boundSeconds)} & nap=$!; wait "$nap"; trap '' TERM; kill -TERM -$$; trap 'exit 0' TERM; `
     + `for grace in 1 2 3 4 5; do kill -0 $$ 2>/dev/null || exit 0; sleep 1; done; kill -KILL -$$ ) & watchdog=$!; ` : '';
-  const script = `trap : TERM INT HUP; ${watchdog}if command -v "$0" >/dev/null 2>&1; then ${confined}"$0" "$@" <${stdinFile ? quoted(stdinFile) : '/dev/null'} >${quoted(files.stdout)} 2>${quoted(files.stderr)}; code=$?; `
+  const fifo = join(directory, 'stdout.fifo');
+  const runCmd = transcriptFile
+    ? `rm -f ${quoted(fifo)}; mkfifo -m 600 ${quoted(fifo)}; ${quoted(process.execPath)} -e ${quoted(transcriptStamper)} ${quoted(files.stdout)} ${quoted(transcriptFile)} <${quoted(fifo)} & reader=$!; ${confined}"$0" "$@" <${stdinFile ? quoted(stdinFile) : '/dev/null'} >${quoted(fifo)} 2>${quoted(files.stderr)}; code=$?; wait "$reader"; rm -f ${quoted(fifo)}; `
+    : `${confined}"$0" "$@" <${stdinFile ? quoted(stdinFile) : '/dev/null'} >${quoted(files.stdout)} 2>${quoted(files.stderr)}; code=$?; `;
+  const script = `trap : TERM INT HUP; ${watchdog}if command -v "$0" >/dev/null 2>&1; then ${runCmd}`
     + `else printf '%s: command not found\\n' "$0" >${quoted(files.stderr)}; code=spawn; fi; ${watchdog ? 'kill -TERM "$watchdog" 2>/dev/null; ' : ''}printf '%s\\n' "$code" >${quoted(pending)} && mv -f ${quoted(pending)} ${quoted(files.exit)}`;
   const shell = [...reservedCpuPrefix(), '/bin/sh', '-c', script, command, ...args];
   const unit = containment === 'systemd' ? `graphyard-run-${id}.scope` : null;
@@ -204,8 +212,8 @@ export function detachedLaunch(directory: string, id: string, command: string, a
 }
 
 /** GY-3438: an agent session's launch — a worker, reviewer or producer — whose scope carries the session's CPU and memory share. */
-export const sessionLaunch = (directory: string, id: string, command: string, args: string[], containment: RunContainment, confinement: readonly string[] = [], stdinFile?: string) =>
-  detachedLaunch(directory, id, command, args, containment, confinement, undefined, containment === 'systemd' ? sessionScopeProperties() : [], stdinFile);
+export const sessionLaunch = (directory: string, id: string, command: string, args: string[], containment: RunContainment, confinement: readonly string[] = [], stdinFile?: string, transcriptFile?: string) =>
+  detachedLaunch(directory, id, command, args, containment, confinement, undefined, containment === 'systemd' ? sessionScopeProperties() : [], stdinFile, transcriptFile);
 
 /** A process's start time (/proc/PID/stat), which tells it from a later process given the same pid. */
 export function processIdentity(pid: number): string | null {
