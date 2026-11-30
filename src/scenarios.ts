@@ -151,7 +151,8 @@ const scenarioSchema = z.object({
   title: z.string().min(1).max(200),
   purpose: z.string().min(1).max(5000),
   setup: z.array(z.string().min(1).max(2000)).max(30).default([]),
-  steps: z.array(z.string().min(1).max(2000)).min(1).max(50),
+  // GY-4435: a repository case appends its <case>.d/ step files (GY-4138) to the 50 its own file holds, so the registry takes more.
+  steps: z.array(z.string().min(1).max(2000)).min(1).max(500),
   expected: z.array(z.string().min(1).max(2000)).min(1).max(50),
   environment: z.string().regex(/^[a-zA-Z0-9._-]+$/).max(100),
   runner: z.string().min(1).max(100),
@@ -222,8 +223,8 @@ const caseRunSchema = z.object({
   durationMs: z.number().int().min(0).max(86_400_000),
   outcome: z.enum(['pass', 'fail']),
   /** The steps that ran, the failing one included. */
-  executed: z.number().int().min(0).max(50),
-  failingStep: z.object({ index: z.number().int().min(0).max(49), name: z.string().min(1).max(500), reason: z.string().min(1).max(1000) }).strict().nullable(),
+  executed: z.number().int().min(0).max(500),
+  failingStep: z.object({ index: z.number().int().min(0).max(499), name: z.string().min(1).max(500), reason: z.string().min(1).max(1000) }).strict().nullable(),
 }).strict().refine(run => (run.outcome === 'fail') === (run.failingStep !== null), 'A failed run names its failing step, and a passing run names none');
 
 /** The detail an E2E case run adds to a scenario run: where it ran, how long it took, the step that failed. */
