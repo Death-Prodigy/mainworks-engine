@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, mkdir, cp } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -12,7 +12,7 @@ import { discover } from '../src/onboarding.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { runFixture } from './helpers/hard-math-fixture.js';
 import { generate, profile } from '../benchmarks/hard-math/generator.js';
-import { oracle, oracleDigest, oracleSource } from '../benchmarks/hard-math/oracle.js';
+import { openOracle, oracleDigest, oracleSource } from '../benchmarks/hard-math/oracle.js';
 import { verifyArtifact } from '../benchmarks/hard-math/artifact.js';
 import { benchmarkRoot } from '../benchmarks/hard-math/isolation.js';
 import { pinnedPython } from '../benchmarks/hard-math/python.js';
@@ -26,6 +26,17 @@ import { countProofCases } from '../src/merge-writer/executor.js';
 // Pinned dependencies outside implementation worktrees: the trial image's, or digest-pinned wheels.
 const python=await pinnedPython(await temporaryDirectory('hard-math-python',process.cwd()));
 const pythonEnvironment=dirname(dirname(python));
+const seeds=[1,2,3] as const;
+// Persistent frozen verify.py sessions pay SymPy's import once in parallel and are shared across
+// the generator, certification, and adapter tests so heavy seed checks never serialize (GY-4401).
+const oracleSessions=Array.from({length:5},()=>openOracle(python));
+const seedRefs=Promise.all(seeds.map((seed,i)=>oracleSessions[i].call(generate(seed).map(request=>({request,reference:true})))));
+seedRefs.catch(()=>{});
+const allRefs=seedRefs.then(groups=>groups.flat());
+allRefs.catch(()=>{});
+after(async()=>{await Promise.all(oracleSessions.map(session=>session.close()));});
+
+describe('integration:hard-math-smoke', {concurrency:true}, ()=>{
 test('integration:hard-math-smoke — seed npm test emits a positive canonical TAP proof count',async()=>{
   const root=await temporaryDirectory('hard-math-seed-tap',process.cwd());
   await cp(join(benchmarkRoot,'seed'),root,{recursive:true});
@@ -38,19 +49,20 @@ test('integration:hard-math-smoke — seed npm test emits a positive canonical T
 test('integration:hard-math-smoke — frozen generator covers all families and independent exact oracle rejects incomplete, overlapping, wide, unreduced, endpoint and multiplicity errors',async()=>{
   const frozen=JSON.parse(await readFile('benchmarks/hard-math/profiles/frozen-v1.json','utf8'));
   assert.equal(await oracleDigest(),frozen.oracleDigest);
-  for(const seed of [1,2,3]) {
+  const refsBySeed=await seedRefs;
+  await Promise.all(seeds.map(async(seed,index)=>{
     const samples=generate(seed);assert.ok(samples.length<=24);assert.deepEqual(new Set(samples.map(s=>s.family)),new Set(profile.families));
     assert.deepEqual(generate(seed),samples);
     for(const s of samples) {assert.ok(s.coefficients.length-1<=32);assert.ok(s.coefficients.every(c=>(BigInt(c)<0n?-BigInt(c):BigInt(c)).toString(2).length<=256));}
-    const refs=await oracle(python,samples.map(request=>({request,reference:true})));
-    const checks=await oracle(python,samples.map((request,i)=>({request,output:refs[i]})));
+    const refs=refsBySeed[index];
+    const checks=await oracleSessions[index].call(samples.map((request,i)=>({request,output:refs[i]})));
     assert.ok(checks.every(c=>c.pass),JSON.stringify(checks));
-  }
+  }));
   const request={coefficients:['1','-2','1'],precisionBits:64};
   const root={lo:{n:'1',d:'1'},hi:{n:'1',d:'1'},multiplicity:2};
   const bad=[{roots:[]},{roots:[{...root,multiplicity:1}]},{roots:[root,root]},{roots:[{...root,lo:{n:'2',d:'2'}}]},{roots:[{...root,hi:{n:'2',d:'1'}}]},{roots:[{...root,lo:{n:'0',d:'1'},hi:{n:'2',d:'1'}}]},{roots:[{...root,lo:{n:'0',d:'1'},hi:{n:'0',d:'1'}}]}];
-  assert.ok((await oracle(python,bad.map(output=>({request,output})))).every(c=>c.pass===false));
-  assert.equal((await oracle(python,[{request,output:{roots:[root]}}]))[0].pass,true);
+  assert.ok((await oracleSessions[2].call(bad.map(output=>({request,output})))).every(c=>c.pass===false));
+  assert.equal((await oracleSessions[2].call([{request,output:{roots:[root]}}]))[0].pass,true);
 });
 
 test('integration:hard-math-smoke — routing retains eligible models, capability/cost order and skips unavailable accounts through the existing registry policy',()=>{
@@ -115,20 +127,23 @@ print('pinned immutable oracle')
 test('integration:hard-math-smoke — controlled lookup artifact independently passes CLI/API/UI certification', {timeout:60_000},async()=>{
   const parent=await temporaryDirectory('hard-math-artifact',process.cwd()),root=join(parent,'repository'),scratch=join(parent,'scratch');
   await cp(join(benchmarkRoot,'seed'),root,{recursive:true});
-  await writeControlledArtifact(root,python,oracleSource);
-  const result=await verifyArtifact({root,sha:'a'.repeat(40),seed:1,python,oracleSource,oracleDigest:await oracleDigest(),scratch,hidden:[join(process.cwd(),'.graphyard')]});
+  await writeControlledArtifact(root,python,oracleSource,undefined,seeds,undefined,allRefs);
+  const result=await verifyArtifact({root,sha:'a'.repeat(40),seed:1,python,oracleSource,oracleDigest:await oracleDigest(),scratch,hidden:[join(process.cwd(),'.graphyard')],oracle:oracleSessions[2]});
   assert.equal(result.cli,true);assert.equal(result.api,true);assert.equal(result.ui,true);assert.equal(result.cases,generate(1).length);
 });
 
 test('integration:hard-math-smoke — controlled lookup normalizes CLI keys and emitted browser whitespace through the contract',async()=>{
   const parent=await temporaryDirectory('hard-math-adapters',process.cwd()),root=join(parent,'repository');
   await cp(join(benchmarkRoot,'seed'),root,{recursive:true});
-  await writeControlledArtifact(root,python,oracleSource);
-  const samples=[1,2,3].flatMap(seed=>generate(seed));
+  await writeControlledArtifact(root,python,oracleSource,undefined,seeds,undefined,allRefs);
+  const bySeed=seeds.map(seed=>generate(seed));
+  const samples=bySeed.flat();
   const output=await command(process.execPath,['src/cli.mjs'],{cwd:root,input:samples.map(request=>JSON.stringify(request)).join('\n')+'\n',includeStdout:true});
   const answers=output.stdout.trim().split('\n').map(line=>JSON.parse(line));
   assert.equal(answers.length,samples.length);
-  const checks=await oracle(python,samples.map((request,i)=>({request,output:answers[i]})));
+  let offset=0;
+  const groups=bySeed.map(group=>{const slice=answers.slice(offset,offset+group.length);offset+=group.length;return {group,slice};});
+  const checks=(await Promise.all(groups.map(({group,slice},index)=>oracleSessions[index<2?index+3:2].call(group.map((request,i)=>({request,output:slice[i]})))))).flat();
   assert.ok(checks.every(c=>c.pass),JSON.stringify(checks));
   const {runInNewContext}=await import('node:vm');
   let submit:((event:{preventDefault():void})=>Promise<void>)|undefined;
@@ -144,4 +159,5 @@ test('integration:hard-math-smoke — controlled lookup normalizes CLI keys and 
   assert.ok(submit);await submit({preventDefault(){}});
   assert.deepEqual(jobs,[{jobs:[{coefficients:['1','0','-2'],precisionBits:64}]}]);
   assert.equal(nodes['#error'].textContent,'');assert.equal(nodes['#results'].textContent.split('\n').length,2);
+});
 });
