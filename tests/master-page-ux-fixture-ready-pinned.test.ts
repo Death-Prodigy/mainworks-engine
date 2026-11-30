@@ -59,7 +59,7 @@ test('unit:master-page-ux-fixture-ready-pinned — server fixture waits on the s
   assert.match(specSource, /const settled = \{ timeout: 15_000 \};/, 'settled timeout must not be lengthened');
   assert.match(specSource, /const fastPoll = \{ intervals: \[50\] \};/, 'fastPoll interval must not be lengthened');
   assert.match(specSource, /test\.setTimeout\(60_000\);/, 'test timeout must not be lengthened');
-  assert.match(specSource, /getByRole\('heading', \{ name: 'Lead', exact: true \}\)\)\.toBeVisible\(\{ timeout: 15_000 \}\)/, 'Lead heading assertion and timeout must be kept');
+  assert.match(specSource, /await gotoDashboardReady\(page, `\$\{url\}\/#sign-in=\$\{code\}&master`\);\n\s*await expect\(page\.getByRole\('heading', \{ name: 'Lead', exact: true \}\)\)\.toBeVisible\(\{ timeout: 15_000 \}\);/, 'server fixture Lead heading assertion and timeout must be kept');
 
   await ensureDashboardBuilt(process.cwd());
   setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });

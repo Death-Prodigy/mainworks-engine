@@ -129,12 +129,14 @@ async function fixture(shared: SharedServer, phone = false) {
 
 /** Waits for the server's initial dashboard-ready responses before looking for the Lead heading (GY-4423). */
 async function gotoDashboardReady(page: Page, targetUrl: string) {
-  await Promise.all([
-    page.waitForResponse(response => new URL(response.url()).pathname === '/api/status' && response.ok()),
-    page.waitForResponse(response => new URL(response.url()).pathname === '/api/work-snapshot' && response.ok()),
+  const [status, snapshot] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/status'),
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/work-snapshot'),
     page.waitForResponse(response => new URL(response.url()).pathname === '/api/board'),
     page.goto(targetUrl),
   ]);
+  expect(status.ok(), `/api/status returned ${status.status()}`).toBe(true);
+  expect(snapshot.ok(), `/api/work-snapshot returned ${snapshot.status()}`).toBe(true);
 }
 
 /** The sign-in link opens the Lead page on its conversation; its live session is its own address. */
