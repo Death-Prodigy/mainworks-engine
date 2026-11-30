@@ -25,6 +25,7 @@ import { deduplicateHostRecords, ownerMachineDirectory, parseHostRecords } from 
 import { standardConfigPair, stateDirectory } from './layout.js';
 import { recordedCommit } from '../release.js';
 import { cliCommit } from '../protocol-version.js';
+import { tailnetShare } from '../up.js';
 
 export interface MoveApi { read(path: string): Promise<any>; write(path: string, data: unknown): Promise<any> }
 export interface MoveDependencies {
@@ -263,6 +264,19 @@ async function waitForTargetHealth(remoteExec: RemoteExec, healthUrl: string, ex
 }
 
 /** The move of the install whose checkout is ROOT to host TO; `into` writes the target's files under that directory instead of `TO:` over SSH. */
+/** GY-4317: serve the moved install on the target's tailnet with the same tailnet-only `tailscale serve` its setup runs (never a funnel); one line either way. */
+async function serveOnTargetTailnet(remoteExec: RemoteExec, to: string, url: string, socket: string): Promise<string> {
+  const status = await remoteExec('tailscale', ['status', '--json'], { timeout: 15_000 });
+  let self: any = null;
+  try { self = status.code === 0 ? JSON.parse(status.stdout)?.Self : null; } catch { /* no tailnet */ }
+  if (!self || self.Online === false) return `Tailscale is not running on ${to}, so the install opens only on ${to} itself; install Tailscale there, sign in, and run mainworks up there to share it.`;
+  const share = tailnetShare(url, { dnsName: self.DNSName ?? null, ip: self.TailscaleIPs?.[0] ?? null }, (await remoteExec('test', ['-S', socket])).code === 0 ? socket : null);
+  if (!share) return `It answers at ${url}.`;
+  const served = await remoteExec(share.command[0]!, share.command.slice(1), { timeout: 30_000 });
+  if (served.code !== 0) return `${share.command.join(' ')} did not finish on ${to}${detailOf(served)}; run it there once Tailscale allows serve, then open ${share.url}.`;
+  return `Open it on your tailnet at ${share.url}.`;
+}
+
 export async function moveInstall(root: string, options: { to: string; into?: string; plan?: boolean; start?: boolean }, dependencies: MoveDependencies = {}) {
   root = resolve(root);
   const masterFile = join(stateDirectory(root), 'master.json'), connectionFile = join(stateDirectory(root), 'connection.json');
@@ -526,7 +540,8 @@ export async function moveInstall(root: string, options: { to: string; into?: st
       }
     }
     const disabledSummary = disabled.length ? `; disabled on ${from}: ${disabled.join(', ')}` : '';
-    return { ...plan, applied: true, started: true, disabled, ...(expectedCommit ? { commit: expectedCommit } : {}), next: `The install is running on ${to}${disabledSummary}` };
+    const tailnet = await serveOnTargetTailnet(remoteExec, to, config.url, join(targetDirectory, 'compose', 'serve', 'serve.sock'));
+    return { ...plan, applied: true, started: true, disabled, ...(expectedCommit ? { commit: expectedCommit } : {}), next: `The install is running on ${to}${disabledSummary}. ${tailnet}` };
   }
   return { ...plan, applied: true, started: false, next: `On ${to}, run: ${start.join(' && ')}` };
 }
