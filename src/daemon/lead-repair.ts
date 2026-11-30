@@ -96,7 +96,7 @@ export async function writeLoopEnvDropIn(opts: { unit: string; ownUnit: string; 
 
 export const leadRepairAttention = (state: Pick<DaemonState, 'actions'> | null | undefined) =>
   Object.entries(state?.actions ?? {}).filter(([k, a]) => k.startsWith(escalationPrefix) && a.state === 'failed')
-    .map(([, a]) => ({ subject: 'host repair', text: a.detail, next: 'Fix the host fault named above, then run mainworks lead host-causes clear' }));
+    .map(([, a]) => ({ subject: 'host repair', text: a.detail, next: 'Fix the host fault named above; the Lead clears host causes with mainworks lead host-causes clear' }));
 
 function captureHostFault(cycle: RepairCycle, req: QueuedLeadRepair, root: string | null) {
   let detail = '', subject: string | null = null;
@@ -207,7 +207,7 @@ async function runRepair(ctx: RepairCtx): Promise<'done' | 'restarting'> {
   else {
     await row.rollback?.(ctx, prep, 'before-record');
     const action = prep.refused ? 'was refused' : req.kind === 'loop-env' ? `tried ${prep.command}, rolled back the drop-in, and rerun still failed` : `ran ${prep.command} and rerun still failed`;
-    escalation = [`next: operator — Fix ${row.label} on ${hostname()} for ${req.step} (repair ${req.id} ${action}), then run mainworks lead host-causes clear`, `Before (${req.step}): ${prep.beforeOutput || '(no prior output recorded)'}`, `After (${prep.command} + rerun): ${afterOutput || '(no rerun output recorded)'}`].join('\n');
+    escalation = [`next: operator — Fix ${row.label} on ${hostname()} for ${req.step} (repair ${req.id} ${action}); the Lead clears it with mainworks lead host-causes clear`, `Before (${req.step}): ${prep.beforeOutput || '(no prior output recorded)'}`, `After (${prep.command} + rerun): ${afterOutput || '(no rerun output recorded)'}`].join('\n');
     afterFingerprint = faultFingerprintFor(req.step, afterDetail, prep.subject);
     const entry = storeAction(cycle.state, escKey, { kind: 'attention', work: null, principal: null, state: 'failed', detail: escalation.slice(0, 1900), attempts: (cycle.state.actions[escKey]?.attempts ?? 0) + 1, epoch: null, cycle: cycle.state.cycle, at: new Date(cycle.clock).toISOString() });
     cycle.log(actionLine(cycle.state.cycle, entry));

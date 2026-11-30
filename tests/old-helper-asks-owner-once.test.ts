@@ -144,7 +144,7 @@ test(`${proof} — missing MAINWORKS_SIGNERS raises one Needs-you entry with hos
   const counterFile = join(hosts.root, 'update-attempts.log');
   await writeFile(hostsJson, JSON.stringify([{ target, login, addedAt: '2026-11-20T00:00:00.000Z' }]));
 
-  // Stand-in pre-GY-3891 helper: update-shim fails with Python KeyError: 'MAINWORKS_SIGNERS'.
+  // Stand-in pre-GY-3891 helper: update-shim fails with Python KeyError: 'MAINWORKS_SIGNERS' (sshd has no AcceptEnv MAINWORKS_SIGNERS).
   const keyErrorFail = `exec python3 -I -c "import os; os.environ['MAINWORKS_SIGNERS']"`;
   await writeFile(hosts.shim, oldHelperScript(counterFile, hostShimVerbs, keyErrorFail));
 

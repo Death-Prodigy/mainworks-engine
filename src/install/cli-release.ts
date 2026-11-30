@@ -420,7 +420,7 @@ function resolveCli() {
     if (cli) return cli;
   }
   if (installs.length > 1) {
-    console.error('Multiple Mainworks installs found on this machine: run mainworks from a repository checkout or pass --repo OWNER/NAME.');
+    console.error('Multiple Mainworks installs found on this machine: pass --repo OWNER/NAME or invoke from a repository checkout.');
     process.exit(1);
   }
   console.error('No Mainworks install found on this machine: run mainworks install --apply in a repository checkout.');

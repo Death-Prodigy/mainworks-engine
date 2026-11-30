@@ -137,6 +137,13 @@ async function updateRemovedHosts(file: string, mutate: (removed: Set<string>) =
 
 /** GY-3879, GY-4243: the key this owner signs helper updates with, beside hosts.json; never the SSH login key, so the login alone runs only the helper. */
 export const helperSigningKeyFile = (home?: string) => join(ownerMachineDirectory(home), 'helper-signing-key');
+/** GY-4302: cached tailnet hostname -> IP map written by the unconfined loop and bind-mounted read-only into confined Lead sessions where /run/tailscale is hidden. */
+export const tailnetPeersFile = (home?: string) => join(ownerMachineDirectory(home), 'tailnet-peers.json');
+/** GY-4302: offer the helper signing key alongside default/agent SSH identities whenever it exists, so confined Lead sessions (where ~/.ssh is masked) and the unconfined loop both authenticate with the key authorized by localPublicKey(). */
+export const sshIdentityArgs = (config?: string): string[] => {
+  const signingKey = helperSigningKeyFile(config);
+  return existsSync(signingKey) ? ['-i', signingKey] : [];
+};
 /** The signing key's public half (TYPE BODY), read from the key, which is created on first use. */
 export function helperSigner(home?: string) {
   const file = helperSigningKeyFile(home);
@@ -313,6 +320,7 @@ AllowStreamLocalForwarding no
 X11Forwarding no
 PermitTunnel no
 PermitTTY no
+AcceptEnv MAINWORKS_SIGNERS
 PidFile /run/graphyard-sshd.pid
 GRAPHYARD_SSHD
   "$sshd" -t -f /etc/ssh/sshd_graphyard_config
@@ -338,12 +346,13 @@ echo "Ready. On the Mainworks machine run: mainworks host add $target"
 `;
 }
 
-/** This machine's SSH public key, the one `host prepare` authorizes. */
+/** This machine's SSH public key, the one `host prepare` authorizes. Falls back to the owner's helper signing key inside a confined Lead session where ~/.ssh is masked (GY-4302). */
 export async function localPublicKey(home = homedir()) {
   for (const name of ['id_ed25519.pub', 'id_ecdsa.pub', 'id_rsa.pub']) {
     const key = await readFile(join(home, '.ssh', name), 'utf8').catch(() => null);
     if (key?.trim()) return key.trim();
   }
+  if (home === homedir() && existsSync(helperSigningKeyFile())) return helperSigner();
   throw new Error(`No SSH public key in ${join(home, '.ssh')}: create one with ssh-keygen -t ed25519, then run that command again`);
 }
 
@@ -396,28 +405,32 @@ function resolveLoginTargetSync(target: string, options: { recorded?: string; ac
   const result = spawnSync('ssh', [...sshConfigArgs(), '-G', ...sshTarget(target)], { encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'] });
   return loginTargetFromSsh(target, result.status === 0 ? result.stdout : '', options.account);
 }
+/** GY-3834, GY-3836, GY-4302: the login target (`USER@HOST`) and the one command that prepares a host (runs from Lead or terminal). */
 export const hostLoginTarget = (target: string, login?: string) => login ?? resolveLoginTargetSync(target);
-export const hostAddCommand = (target: string, login?: string) => `mainworks host add ${hostLoginTarget(target, login)} in a terminal`;
+export const hostAddCommand = (target: string, login?: string) => `mainworks host add ${hostLoginTarget(target, login)}`;
 const outdatedShimReason = (target: string, missing: readonly string[] = [], login?: string) => `${target}'s graphyard-host-shim is older than this release: run ${hostAddCommand(target, login)}${missing.length ? ` (it lacks ${missing.join(', ')})` : ''}`;
 const lastLine = (text: string) => text.trim().split('\n').filter(Boolean).at(-1) ?? '';
 export const sshTarget = (target: string) => { const port = /^(.+@.+):(\d+)$/.exec(target); return port ? ['-p', port[2]!, port[1]!] : [target]; };
 const knownHostsFor = (options: { file?: string; knownHosts?: string }) => options.knownHosts ?? (options.file ? join(dirname(options.file), 'known_hosts') : hostKnownHostsFile());
 const ensureKnownHostsDirectory = async (knownHosts: string) => { if (!existsSync(dirname(knownHosts))) await mkdir(dirname(knownHosts), { recursive: true }).catch(() => {}); };
-const sshBaseArgs = (knownHosts: string) => ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', ...hostKeySshOptions(knownHosts)];
+const sshBaseArgs = (knownHosts: string) => ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', ...sshIdentityArgs(), ...hostKeySshOptions(knownHosts)];
 const ssh = async (target: string, verb: string, run: ChildRun, knownHosts = hostKnownHostsFile()) => {
   await ensureKnownHostsDirectory(knownHosts);
   return run('ssh', [...sshBaseArgs(knownHosts), ...sshTarget(target), verb], { timeoutMs: 15_000 });
 };
-async function sshPipe(target: string, verb: string, input: string, run: ChildRun, knownHosts: string, extraArgs: string[] = []) {
+async function sshPipe(target: string, verb: string, input: string, run: ChildRun, knownHosts: string, extraArgs: readonly string[] = []) {
   await ensureKnownHostsDirectory(knownHosts);
   const words = ['ssh', ...sshBaseArgs(knownHosts), ...extraArgs, ...sshTarget(target), verb];
   return run('sh', ['-c', `printf %s ${shellQuote(input)} | ${words.map(shellQuote).join(' ')}`], { timeoutMs: 15_000 });
 }
 const isSshTransportError = (error: any) => error?.status === 255 || Boolean(error?.timedOut);
 const hostKeyChanged = (error: any) => /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key for .* has changed/i.test(`${error?.stderr ?? ''}\n${error?.message ?? ''}`);
+const sshPermissionDenied = (error: any) => /permission denied/i.test(`${error?.stderr ?? ''}\n${error?.message ?? ''}`);
 const sshFailure = (target: string, error: any, knownHosts: string) => hostKeyChanged(error)
   ? `${target}'s SSH host key changed: remove its old line from ${knownHosts} if you rebuilt the host`
-  : `${target} is unreachable over SSH: ${lastLine(String(error?.stderr ?? '')) || (error?.timedOut ? 'no answer within 15 seconds' : String(error?.message ?? error))}`;
+  : sshPermissionDenied(error)
+    ? `${target} refused this session's SSH key (Permission denied): authorize this machine's key on ${target} or run with an SSH identity that can reach it`
+    : `${target} is unreachable over SSH: ${lastLine(String(error?.stderr ?? '')) || (error?.timedOut ? 'no answer within 15 seconds' : String(error?.message ?? error))}`;
 async function sshShare(target: string, verb: string, input: string, action: string, run: ChildRun, knownHosts: string) {
   try { await sshPipe(target, verb, input, run, knownHosts); }
   catch (error: any) {
@@ -469,27 +482,39 @@ async function replaceHelperOverLogin(target: string, run: ChildRun, knownHosts:
   }
 }
 
-async function updateHostShim(target: string, run: ChildRun, knownHosts: string, form: 'v1' | 'v2' = 'v2', login?: string): Promise<string | null> {
+/** GY-3780, GY-3879, GY-3891, GY-4302: send this release's shim to a host on another one, signed for update-shim:2 (supplying MAINWORKS_SIGNERS when sshd accepts it) or unsigned once to migrate from update-shim:1: null once the host took it, else why not. */
+async function updateHostShim(target: string, run: ChildRun, knownHosts: string, form: 'v1' | 'v2' = 'v2'): Promise<string | null> {
   let payload: string, body: string;
   try { payload = hostShimScriptWithSigner(helperSigner()); body = form === 'v2' ? signHelper(payload) + payload : payload; }
   catch (error: any) { return `this machine could not sign the helper: ${String(error?.message ?? error).split('\n')[0]}`; }
-  const extra = form === 'v2' ? ['-o', 'SetEnv=MAINWORKS_SIGNERS=/etc/ssh/graphyard_helper_signers'] : [];
-  try { await sshPipe(target, `update-shim ${sha256(payload)}`, body, run, knownHosts, extra); return null; }
-  catch (error: any) {
-    const detail = lastLine(String(error?.stderr ?? '')) || (error?.timedOut ? 'no answer within 15 seconds' : error?.status !== undefined ? `exit ${error.status}` : lastLine(String(error?.message ?? '')) || 'exit signal');
-    if (isMissingSignersUpdateError(detail) && await replaceHelperOverLogin(target, run, knownHosts, login)) return null;
-    return detail;
-  }
+  const signersOption = form === 'v2' ? ['-o', 'SetEnv=MAINWORKS_SIGNERS=/etc/ssh/graphyard_helper_signers'] : [];
+  try { await sshPipe(target, `update-shim ${sha256(payload)}`, body, run, knownHosts, signersOption); return null; }
+  catch (error: any) { return lastLine(String(error?.stderr ?? '')) || (error?.timedOut ? 'no answer within 15 seconds' : error?.status !== undefined ? `exit ${error.status}` : lastLine(String(error?.message ?? '')) || 'exit signal'); }
 }
 
+/** GY-4302, GY-4313: try advertised update-shim forms (v2 then v1); if a stale pre-MAINWORKS_SIGNERS helper still raises KeyError, replace it over the existing login SSH door. */
+async function updateHostShimWithFallback(target: string, verbs: readonly string[] | null | undefined, run: ChildRun, knownHosts: string, login?: string): Promise<string | null> {
+  const forms: ('v2' | 'v1')[] = [
+    ...(verbs?.includes('update-shim:2') ? ['v2' as const] : []),
+    ...(verbs?.includes('update-shim:1') ? ['v1' as const] : []),
+  ];
+  let updateError: string | null = 'no update form';
+  for (const form of forms) {
+    updateError = await updateHostShim(target, run, knownHosts, form);
+    if (!updateError) return null;
+  }
+  if (updateError && isMissingSignersUpdateError(updateError) && await replaceHelperOverLogin(target, run, knownHosts, login)) return null;
+  return updateError;
+}
+
+/** GY-4262, GY-4302, GY-4313: install this Lead's host helper on a build machine whose reading marked it older; null once current, else the command's error. */
 export async function refreshHostHelper(target: string, options: { run?: ChildRun; knownHosts?: string; login?: string } = {}): Promise<string | null> {
   const run = options.run ?? defaultChildRun, knownHosts = options.knownHosts ?? hostKnownHostsFile();
   const probe = await probeHost(target, run, knownHosts, options.login);
   if (!probe.ok && !('update' in probe)) return probe.reason;
   if (probe.shim === hostShimDigest) return null;
-  const form = shimUpdateForm(probe.verbs);
-  if (!form) return `${target}'s helper cannot self-update: run ${hostAddCommand(target, options.login)}`;
-  const updateError = await updateHostShim(target, run, knownHosts, form, options.login);
+  if (!shimUpdateForm(probe.verbs)) return `${target}'s helper cannot self-update: ${hostAddCommand(target, options.login)}`;
+  const updateError = await updateHostShimWithFallback(target, probe.verbs, run, knownHosts, options.login);
   if (updateError) return updateError;
   const updated = await probeHost(target, run, knownHosts, options.login);
   return !updated.ok ? updated.reason : updated.shim === hostShimDigest ? null : 'it took the update but still runs the older helper';
@@ -513,43 +538,171 @@ async function loginUser(target: string, run: ChildRun) {
   return target.includes('@') ? target.split('@')[0]! : /^user (\S+)$/m.exec(await sshConfig(target, run, false))?.[1] ?? hostUser;
 }
 
-/** GY-3834: run the prepare script on the host over one SSH session with sudo; its prompts and output reach this terminal. What it printed. */
-async function prepareOverSsh(target: string, script: string, knownHosts: string) {
-  await ensureKnownHostsDirectory(knownHosts);
-  const child = spawn('ssh', ['-t', ...hostKeySshOptions(knownHosts), ...sshTarget(target), `sudo sh -c ${shellQuote(script)}`], { stdio: ['inherit', 'pipe', 'inherit'] });
-  let output = '';
-  child.stdout.on('data', (chunk: Buffer) => { output += chunk; process.stdout.write(chunk); });
-  const code = await new Promise<number | null>(resolve => { child.on('close', resolve); child.on('error', () => resolve(null)); });
-  if (code !== 0) throw new Error(`${target} was not prepared: the script stopped${code === null ? '' : ` (exit ${code})`}; its output is above`);
-  return output;
+/** GY-4302: parse `tailscale status --json` into a lowercase hostname/DNSName -> tailnet address map. */
+export function parseTailnetPeers(raw: string): Record<string, string> {
+  const peers: Record<string, string> = {};
+  let parsed: { Self?: { HostName?: string; DNSName?: string; TailscaleIPs?: string[] }; Peer?: Record<string, { HostName?: string; DNSName?: string; TailscaleIPs?: string[] }> } | null = null;
+  try { parsed = JSON.parse(raw); } catch { return peers; }
+  const nodes = [parsed?.Self, ...Object.values(parsed?.Peer ?? {})].filter((n): n is NonNullable<typeof n> => Boolean(n && typeof n === 'object'));
+  for (const node of nodes) {
+    const hostName = node.HostName?.trim().toLowerCase() ?? '';
+    const dnsName = node.DNSName?.trim().toLowerCase().replace(/\.$/, '') ?? '';
+    const dnsShort = dnsName.split('.')[0] ?? '';
+    const ips = Array.isArray(node.TailscaleIPs) ? node.TailscaleIPs : [];
+    const addr = ips.find(ip => typeof ip === 'string' && !ip.includes(':')) ?? ips[0] ?? (dnsName || null);
+    if (!addr) continue;
+    for (const key of [hostName, dnsName, dnsShort]) {
+      if (key && key !== addr.toLowerCase()) peers[key] = addr;
+    }
+  }
+  return peers;
 }
 
+/** GY-4302: read `tailscale status --json` on the unconfined host and persist the peer map for confined Lead sessions. */
+export async function refreshTailnetPeers(options: { configHome?: string; run?: ChildRun } = {}): Promise<Record<string, string>> {
+  const run = options.run ?? defaultChildRun;
+  const file = tailnetPeersFile(options.configHome);
+  try {
+    const raw = String(await run('tailscale', ['status', '--json'], { timeoutMs: 2_000 }));
+    const peers = parseTailnetPeers(raw);
+    if (!existsSync(dirname(file))) await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify(peers, null, 2) + '\n', { mode: 0o600 });
+    return peers;
+  } catch {
+    return readTailnetPeers(options.configHome);
+  }
+}
+
+export async function readTailnetPeers(configHome?: string): Promise<Record<string, string>> {
+  try {
+    const parsed = JSON.parse(await readFile(tailnetPeersFile(configHome), 'utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[0] === 'string' && typeof entry[1] === 'string'));
+  } catch { return {}; }
+}
+
+/** GY-4302: look up a machine's tailnet IPv4 (or MagicDNS) address from `tailscale status --json` (unconfined) or the loop-maintained tailnet-peers.json (confined Lead). */
+export async function resolveTailnetAddress(host: string, run: ChildRun = defaultChildRun, configHome?: string): Promise<string | null> {
+  const needle = host.trim().toLowerCase().replace(/\.$/, '');
+  if (!needle) return null;
+  try {
+    const raw = String(await run('tailscale', ['status', '--json'], { timeoutMs: 2_000 }));
+    const live = parseTailnetPeers(raw)[needle];
+    if (live && live.toLowerCase() !== needle) return live;
+  } catch { /* confined Lead cannot reach /run/tailscale; read the loop-maintained peer map instead */ }
+  const cached = (await readTailnetPeers(configHome))[needle];
+  return cached && cached.toLowerCase() !== needle ? cached : null;
+}
+
+const replaceTargetHost = (target: string, newHost: string) => {
+  const userPrefix = target.includes('@') ? `${target.split('@')[0]}@` : '';
+  const portSuffix = /:\d+$/.exec(target)?.[0] ?? '';
+  return `${userPrefix}${newHost}${portSuffix}`;
+};
+
+const isSudoPasswordError = (text: string) => /sudo:.*(?:password is required|a terminal is required|no tty present|askpass)/i.test(text);
+const isSshConnectError = (error: any, text: string) =>
+  !sshPermissionDenied(error) && (error?.status === 255 || error?.timedOut || /connection refused|no route to host|could not resolve hostname|name or service not known|unreachable over ssh/i.test(text));
+
+/** GY-3834, GY-4302: run the prepare script on the host over one SSH session with sudo; works both in a terminal and non-interactively (sudo -n) from a Lead session. */
+async function prepareOverSsh(target: string, script: string, knownHosts: string, options: { interactive: boolean; run: ChildRun }) {
+  await ensureKnownHostsDirectory(knownHosts);
+  if (options.interactive) {
+    const child = spawn('ssh', ['-t', ...sshIdentityArgs(), ...hostKeySshOptions(knownHosts), ...sshTarget(target), `sudo sh -c ${shellQuote(script)}`], { stdio: ['inherit', 'pipe', 'inherit'] });
+    let output = '';
+    child.stdout.on('data', (chunk: Buffer) => { output += chunk; process.stdout.write(chunk); });
+    const code = await new Promise<number | null>(resolve => { child.on('close', resolve); child.on('error', () => resolve(null)); });
+    if (code !== 0) {
+      const err = new Error(`${target} was not prepared: the script stopped${code === null ? '' : ` (exit ${code})`}; its output is above`);
+      if (code === 255) (err as any).sshConnectFailed = true;
+      throw err;
+    }
+    return output;
+  }
+  try {
+    return String(await options.run('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ...sshIdentityArgs(), ...hostKeySshOptions(knownHosts), ...sshTarget(target), `sudo -n sh -c ${shellQuote(script)}`], { timeoutMs: 120_000 }));
+  } catch (error: any) {
+    const detail = `${error?.stderr ?? ''}\n${error?.message ?? ''}`;
+    if (isSudoPasswordError(detail)) {
+      throw new Error(`${target} needs a sudo password once to prepare ${hostUser}: run mainworks host add ${target}`);
+    }
+    if (sshPermissionDenied(error)) {
+      throw new Error(`${target} refused this session's SSH key (Permission denied): authorize this machine's key on ${target} or run with an SSH identity that can reach it`);
+    }
+    const err = new Error(`${target} was not prepared: ${lastLine(String(error?.stderr ?? '')) || (error?.timedOut ? 'no answer within 120 seconds' : String(error?.message ?? error))}`);
+    if (isSshConnectError(error, detail)) (err as any).sshConnectFailed = true;
+    throw err;
+  }
+}
+
+/**
+ * Record a host. GY-3834, GY-4302: given the owner's own login rather than gy-compute, find the host prepared
+ * (a no-op when its helper already answers this machine's key), update any older helper with no sudo, else
+ * prepare it over SSH — from a Lead session with no TTY or from a terminal — falling back to its tailnet
+ * address when its own name is refused locally, and record gy-compute@HOST.
+ */
 export async function addHost(target: string, options: { file?: string; knownHosts?: string; run?: ChildRun; terminal?: boolean; publicKey?: string; factory?: string } = {}) {
   const file = options.file ?? hostsFile(), run = options.run ?? defaultChildRun, knownHosts = knownHostsFor(options);
   const factory = options.factory ?? setting('REPOSITORY') ?? undefined;
   if (target.length > 300 || !hostTargetPattern.test(target)) throw new Error(`Name the host as USER@HOST, USER@HOST:PORT or an ssh-config alias, for example ${hostUser}@omarchypc:${computePort}: got ${JSON.stringify(target)}`);
-  if (['root', hostUser].includes(await loginUser(target, run))) return recordHost(target, file, run, knownHosts, true, undefined, factory);
+  if (['root', hostUser].includes(await loginUser(target, run))) {
+    try { return await recordHost(target, file, run, knownHosts, true, undefined, factory); }
+    catch (error: any) {
+      if (!isSshConnectError(error, String(error?.message ?? ''))) throw error;
+      const tailnetAddr = await resolveTailnetAddress(targetHost(target), run);
+      if (!tailnetAddr) throw error;
+      return recordHost(replaceTargetHost(target, tailnetAddr), file, run, knownHosts, true, undefined, factory);
+    }
+  }
   const existing = await readHosts(file), login = await resolveLoginTarget(target, { run }), host = targetHost(login);
   const inCluster = existing.find(entry => entry.target === target || targetHost(entry.target) === targetHost(target) || targetHost(entry.target) === host || entry.login === login || (entry.login ? targetHost(entry.login) === host : false));
   const loginTarget = inCluster?.login ?? login;
-  const candidates = [...new Set([...(inCluster ? [inCluster.target] : []), `${hostUser}@${host}`, `${hostUser}@${host}:${computePort}`, target])];
-  const probes = await Promise.all(candidates.map(candidate => probeHost(candidate, run, knownHosts, loginTarget)));
-  const current = candidates.find((_, i) => { const p = probes[i]!; return p.ok && p.shim === hostShimDigest && !p.migrated; });
+  let candidates = [...new Set([...(inCluster ? [inCluster.target] : []), `${hostUser}@${host}`, `${hostUser}@${host}:${computePort}`, target])];
+  let probes = await Promise.all(candidates.map(candidate => probeHost(candidate, run, knownHosts, loginTarget)));
+  let tailnetAddr: string | null | undefined;
+  const resolveTailnet = async () => {
+    if (tailnetAddr === undefined) tailnetAddr = await resolveTailnetAddress(host, run);
+    return tailnetAddr;
+  };
+  if (probes.every(probe => !probe.ok && !('shim' in probe))) {
+    const addr = await resolveTailnet();
+    if (addr) {
+      const extra = [`${hostUser}@${addr}`, `${hostUser}@${addr}:${computePort}`].filter(c => !candidates.includes(c));
+      if (extra.length) {
+        candidates = [...candidates, ...extra];
+        probes = [...probes, ...(await Promise.all(extra.map(candidate => probeHost(candidate, run, knownHosts, loginTarget))))];
+      }
+    }
+  }
+  const current = candidates.find((_, i) => { const p = probes[i]!; return p.ok && p.shim === hostShimDigest; });
   if (current) return { ...(await recordHost(current, file, run, knownHosts, false, loginTarget, factory)), target: current, prepared: true };
   const updatableIndex = candidates.findIndex((_, i) => { const p = probes[i]!; return 'shim' in p && p.shim !== hostShimDigest && Boolean(shimUpdateForm(p.verbs)); });
   if (updatableIndex >= 0) {
     const updatable = candidates[updatableIndex]!, probed = probes[updatableIndex]!;
-    const updateError = await updateHostShim(updatable, run, knownHosts, shimUpdateForm('verbs' in probed ? probed.verbs : null)!, loginTarget);
+    const updateError = await updateHostShimWithFallback(updatable, 'verbs' in probed ? probed.verbs : null, run, knownHosts, loginTarget);
     if (!updateError) {
       const updated = await probeHost(updatable, run, knownHosts, loginTarget);
       if (updated.ok && updated.shim === hostShimDigest) return { ...(await recordHost(updatable, file, run, knownHosts, false, loginTarget, factory)), target: updatable, prepared: false };
     }
   }
-  if (!(options.terminal ?? (process.stdin.isTTY && process.stdout.isTTY))) throw new Error(`Run this in a terminal: mainworks host add ${loginTarget}`);
-  const output = await prepareOverSsh(loginTarget, hostPrepareScript(options.publicKey ?? await localPublicKey()), knownHosts);
+  const interactive = options.terminal ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const script = hostPrepareScript(options.publicKey ?? await localPublicKey());
+  let effectiveHost = host;
+  let effectiveLogin = loginTarget;
+  let output: string;
+  try {
+    output = await prepareOverSsh(loginTarget, script, knownHosts, { interactive, run });
+  } catch (error: any) {
+    if (!error?.sshConnectFailed) throw error;
+    const addr = await resolveTailnet();
+    if (!addr) throw error;
+    effectiveHost = addr;
+    effectiveLogin = replaceTargetHost(loginTarget, addr);
+    output = await prepareOverSsh(effectiveLogin, script, knownHosts, { interactive, run });
+  }
   const port = /host add \S+?:(\d+)\s*$/m.exec(output)?.[1];
-  const compute = `${hostUser}@${host}${port ? `:${port}` : ''}`;
-  return { ...(await recordHost(compute, file, run, knownHosts, false, loginTarget, factory)), target: compute, prepared: false };
+  const compute = `${hostUser}@${effectiveHost}${port ? `:${port}` : ''}`;
+  return { ...(await recordHost(compute, file, run, knownHosts, false, effectiveLogin, factory)), target: compute, prepared: false };
 }
 
 async function hostKeys(target: string, run: ChildRun) {
@@ -689,7 +842,7 @@ export async function setHostSessions(target: string, sessions: number, options:
   const file = options.file ?? hostsFile();
   if (!Number.isSafeInteger(sessions) || sessions < 0 || sessions > 64) throw new Error(`Name how many sessions ${target} takes at once, 0 to 64: got ${sessions}`);
   const hosts = await readHosts(file);
-  if (!hosts.some(host => host.target === target)) throw new Error(`${target} is not added: run mainworks host add ${target} first`);
+  if (!hosts.some(host => host.target === target)) throw new Error(`${target} is not added yet (add it with mainworks host add ${target} first)`);
   const problem = sessions ? await sessionHelperProblem(target, options.run) : null;
   if (problem) throw new Error(problem);
   await updateHosts(file, hosts, host => host.target === target ? { sessions } : null);
@@ -700,6 +853,10 @@ const lacksHelperVerbs = (probe: Awaited<ReturnType<typeof probeHost>>) =>
 
 export async function readHostReadings(previous: HostReading[], options: { file?: string; knownHosts?: string; run?: ChildRun; local?: string; update?: boolean; factory?: string } = {}): Promise<HostReading[]> {
   const knownHosts = knownHostsFor(options), factory = options.factory?.trim();
+  // GY-4302: keep tailnet-peers.json fresh from the unconfined loop so confined Lead sessions can resolve tailnet addresses without /run/tailscale.
+  if (options.update && !process.env.GRAPHYARD_CONFINEMENT) {
+    await refreshTailnetPeers({ run: options.run }).catch(() => {});
+  }
   let listed = await readHosts(options.file).catch(() => []);
   if (factory && listed.length) listed = await updateHosts(options.file ?? hostsFile(), listed, () => ({ factory })).catch(() => listed);
   return Promise.all(([null, ...listed] as (HostRecord | null)[]).map(async record => {

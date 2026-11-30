@@ -155,16 +155,20 @@ for (const steal of [0.7, 0]) test(`${proof} — eight cores with ${steal * 100}
   const mergeSha = git(root, 'rev-parse', 'HEAD');
   const cpu = cpuFixture(steal), timings: string[] = [];
   const files = Array.from({ length: 8 }, (_, n) => `tests/t${n}.test.ts`);
+  const expectedLanes = steal ? 2 : 8;
   let running = 0, maximum = 0;
+  let releaseBarrier!: () => void;
+  const barrier = new Promise<void>(resolve => { releaseBarrier = resolve; });
   const seen: string[] = [];
   const run: ChildRun = async (command, args, { wrapper: _wrapper, ...options } = {}) => {
     if (command === 'npm') { cpu.step(); return ''; }
     if (args.includes('scripts/ci-tests.mjs')) { cpu.step(); return files.join('\n'); }
     if (args.includes('--files-from')) {
       running++; maximum = Math.max(maximum, running);
+      if (running >= expectedLanes) releaseBarrier();
       const shard = (await readFile(args[args.indexOf('--files-from') + 1]!, 'utf8')).trim().split('\n');
       seen.push(...shard);
-      await new Promise(resolve => setTimeout(resolve, 30));
+      await barrier;
       await writeFile(args[args.indexOf('--durations') + 1]!, shard.map(file => JSON.stringify({ file, passed: true, durationMs: 1 })).join('\n'));
       cpu.step(); running--;
       return shard.map(file => `ok - ${file}`).join('\n');
