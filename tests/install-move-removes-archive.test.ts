@@ -70,6 +70,10 @@ async function createStandInTargetBin(dir: string) {
   // Target `rm` deletes inside $FAKE_TARGET_FS when targeting an absolute path.
   await writeFile(join(dir, 'rm'), `#!${shPath}
 echo "target-rm $*" >> "$FAKE_TARGET_LOG"
+if [ "$FAKE_FAIL_TARGET_RM" = "1" ]; then
+  echo "ssh: connection closed" >&2
+  exit 255
+fi
 flags=""
 for arg in "$@"; do
   case "$arg" in
@@ -233,6 +237,10 @@ done
 case "$dst" in
   *:*)
     remote_path="\${dst#*:}"
+    if [ "$FAKE_FAIL_ARCHIVE_COPY" = "1" ] && [ "\${remote_path##*/}" = "graphyard-data.tar" ]; then
+      echo "rsync: connection unexpectedly closed" >&2
+      exit 255
+    fi
     if [ -f "$src" ]; then
       ${realMkdir} -p "$FAKE_TARGET_FS$(${realDirname} "$remote_path")"
       ${realCp} "$src" "$FAKE_TARGET_FS$remote_path"
@@ -434,6 +442,50 @@ services:
     await resetAccount();
   }
 
+  // 2b. Rolled-back --start move where archive copy fails because SSH to target dropped
+  //     (so target rm also fails): rollback still restarts source, repoints accounts back to
+  //     source, removes the source archive, and notes the target rm failure.
+  {
+    const sourceLog = join(scratch, 'rb-ssh-drop-src.log');
+    const targetLog = join(scratch, 'rb-ssh-drop-tgt.log');
+    const targetRunning = join(scratch, 'rb-ssh-drop-tgt-running.txt');
+    let errMessage = '';
+
+    await withEnv({
+      PATH: `${sourceBin}:${basePath}`,
+      FAKE_TARGET_BIN: targetBin,
+      FAKE_TARGET_FS: targetFs,
+      FAKE_TARGET_VOLUMES: targetVolumes,
+      FAKE_TARGET_LOG: targetLog,
+      FAKE_TARGET_RUNNING: targetRunning,
+      FAKE_SOURCE_LOG: sourceLog,
+      FAKE_HEALTH_MODE: 'never',
+      FAKE_EXPECTED_COMMIT: movedCommit,
+      FAKE_FAIL_ARCHIVE_COPY: '1',
+      FAKE_FAIL_TARGET_RM: '1',
+    }, async () => {
+      await assert.rejects(
+        moveInstall(root, { to: 'target-host', start: true }, {
+          configHome,
+          unitDirectory: units,
+          healthTimeoutMs: 300,
+          healthIntervalMs: 100,
+        }),
+        error => {
+          errMessage = (error as Error).message;
+          return /still runs on old-host/i.test(errMessage);
+        },
+      );
+    });
+
+    assert.equal(existsSync(sourceArchive), false, 'source graphyard-data.tar must be deleted once source restarts even when target rm fails');
+    assert.match(errMessage, /could not remove .*graphyard-data\.tar on target-host/, `rollback must note failed target rm: ${errMessage}`);
+    assert.match(errMessage, /claude-a point at old-host again/, `rollback must repoint accounts back to source: ${errMessage}`);
+    assert.match(errMessage, /removed .*graphyard-data\.tar on old-host/, `rollback must name removed source archive: ${errMessage}`);
+    const registry = await apiOk(url, token, 'agent-registry/document') as { accounts: { name: string; credential: { host: string } }[] };
+    assert.equal(registry.accounts.find(a => a.name === 'claude-a')?.credential.host, 'old-host', 'account must be repointed back to old-host');
+  }
+
   // 3. Move WITHOUT --start (--into DIR): keeps graphyard-data.tar for start.sh.
   {
     const intoDir = join(scratch, 'into-target');
@@ -496,5 +548,40 @@ services:
     assert.ok(Array.isArray(parsed.removed) && parsed.removed.length === 2, `removed must name both archives, got: ${JSON.stringify(parsed.removed)}`);
     assert.match(parsed.next, /graphyard-data\.tar.*old-host/, `summary must name removed source archive: ${parsed.next}`);
     assert.match(parsed.next, /graphyard-data\.tar.*target-host/, `summary must name removed target archive: ${parsed.next}`);
+  }
+
+  // 5. Successful --start move where target rm fails: move still completes and reports the failed delete.
+  {
+    await resetAccount();
+    await writeFile(join(directory, 'compose', 'compose.yaml'), composeContent, 'utf8');
+    const sourceLog = join(scratch, 'ok-rm-fail-src.log');
+    const targetLog = join(scratch, 'ok-rm-fail-tgt.log');
+    const targetRunning = join(scratch, 'ok-rm-fail-tgt-running.txt');
+    const targetVolumes2 = join(scratch, 'target-volumes-2');
+    await mkdir(targetVolumes2, { recursive: true });
+
+    const moved = await withEnv({
+      PATH: `${sourceBin}:${basePath}`,
+      FAKE_TARGET_BIN: targetBin,
+      FAKE_TARGET_FS: targetFs,
+      FAKE_TARGET_VOLUMES: targetVolumes2,
+      FAKE_TARGET_LOG: targetLog,
+      FAKE_TARGET_RUNNING: targetRunning,
+      FAKE_SOURCE_LOG: sourceLog,
+      FAKE_HEALTH_MODE: 'healthy',
+      FAKE_EXPECTED_COMMIT: movedCommit,
+      FAKE_FAIL_TARGET_RM: '1',
+    }, () => moveInstall(root, { to: 'target-host', start: true }, {
+      configHome,
+      unitDirectory: units,
+      healthTimeoutMs: 300,
+      healthIntervalMs: 100,
+    }));
+
+    assert.equal(moved.applied, true);
+    assert.equal(moved.started, true);
+    assert.equal(existsSync(sourceArchive), false, 'source graphyard-data.tar must be gone even when target rm fails');
+    assert.match(moved.next, /could not remove .*graphyard-data\.tar on target-host/, `summary must note failed target rm: ${moved.next}`);
+    await rm(targetArchive, { force: true });
   }
 });

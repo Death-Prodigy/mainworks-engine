@@ -680,8 +680,12 @@ export async function moveInstall(root: string, options: { to: string; into?: st
       }
       if (targetVolumeCreated && !local) await stopRemote('docker', ['volume', 'rm', volume], `removed Docker volume ${volume} on ${to}`);
       if (targetArchiveCopied && !local) {
-        await target.remove(targetArchive);
-        undone.push(`removed ${targetArchive} on ${to}`);
+        try {
+          await target.remove(targetArchive);
+          undone.push(`removed ${targetArchive} on ${to}`);
+        } catch (removeError) {
+          undone.push(`could not remove ${targetArchive} on ${to} (${(removeError as Error).message})`);
+        }
       }
       const restart = async (commands: string[][], what: string) => {
         if (!stopped.has(commands)) return;
@@ -698,8 +702,12 @@ export async function moveInstall(root: string, options: { to: string; into?: st
       }
       await restart(loopStop, loopStop.map(command => command.at(-1)).join(', '));
       if (sourceArchiveWritten && !local) {
-        await rm(volumeArchive, { force: true });
-        undone.push(`removed ${volumeArchive} on ${from}`);
+        try {
+          await rm(volumeArchive, { force: true });
+          undone.push(`removed ${volumeArchive} on ${from}`);
+        } catch (removeError) {
+          undone.push(`could not remove ${volumeArchive} on ${from} (${(removeError as Error).message})`);
+        }
       }
     } catch (undo) {
       throw new Error(`The move to ${to} failed (${(error as Error).message}) and could not be fully undone (${(undo as Error).message})${undone.length ? `; it ${undone.join('; ')}` : ''}`);
@@ -720,17 +728,26 @@ export async function moveInstall(root: string, options: { to: string; into?: st
         disabled.push(`graphyard-${installId} (compose)`);
       }
     }
-    const removed: string[] = [];
+    const removed: string[] = [], removeFailed: string[] = [];
     if (!local) {
-      await rm(volumeArchive, { force: true });
-      removed.push(`${volumeArchive} on ${from}`);
-      await target.remove(targetArchive);
-      removed.push(`${targetArchive} on ${to}`);
+      try {
+        await rm(volumeArchive, { force: true });
+        removed.push(`${volumeArchive} on ${from}`);
+      } catch (removeError) {
+        removeFailed.push(`${volumeArchive} on ${from} (${(removeError as Error).message})`);
+      }
+      try {
+        await target.remove(targetArchive);
+        removed.push(`${targetArchive} on ${to}`);
+      } catch (removeError) {
+        removeFailed.push(`${targetArchive} on ${to} (${(removeError as Error).message})`);
+      }
     }
     const disabledSummary = disabled.length ? `; disabled on ${from}: ${disabled.join(', ')}` : '';
     const removedSummary = removed.length ? `; removed ${removed.join(' and ')}` : '';
+    const removeFailedSummary = removeFailed.length ? `; could not remove ${removeFailed.join(' and ')}` : '';
     const tailnet = await serveOnTargetTailnet(remoteExec, to, config.url, join(targetDirectory, 'compose', 'serve', 'serve.sock'));
-    return { ...plan, applied: true, started: true, disabled, removed, ...(expectedCommit ? { commit: expectedCommit } : {}), next: `The install is running on ${to}${disabledSummary}${removedSummary}. ${tailnet}` };
+    return { ...plan, applied: true, started: true, disabled, removed, ...(expectedCommit ? { commit: expectedCommit } : {}), next: `The install is running on ${to}${disabledSummary}${removedSummary}${removeFailedSummary}. ${tailnet}` };
   }
   return { ...plan, applied: true, started: false, next: `On ${to}, run: ${start.join(' && ')}` };
 }
