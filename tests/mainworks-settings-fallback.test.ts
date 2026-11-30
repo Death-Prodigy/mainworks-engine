@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -9,6 +10,9 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { deployEnvFile, deployProject } from '../src/deploy-commands.js';
 import { setting } from '../src/setting.js';
 import { listen } from './helpers/http-server.js';
+import type { ChildRun } from '../src/child-runner.js';
+import { readHostReadings, readTailnetPeers, tailnetPeersFile } from '../src/hosts.js';
+import { withEnv } from './helpers/env.js';
 
 // GY-3573: every setting reads MAINWORKS_X before GRAPHYARD_X through one helper.
 
@@ -155,4 +159,30 @@ test('unit:e2e-mainworks-settings-fallback-pinned — deployProject reads UAT_UR
     const missingAttempt = await deployProject(missing.root, missing.install, sha);
     assert.match(missingAttempt.problem ?? '', /\bMAINWORKS_UAT_URL\b/, `missing URL names MAINWORKS_UAT_URL: ${missingAttempt.problem}`);
   } finally { await close(); }
+});
+
+test(`unit:mainworks-settings-fallback-pinned — readHostReadings reads CONFINEMENT through setting(): MAINWORKS_CONFINEMENT, like GRAPHYARD_CONFINEMENT, keeps the loop's tailnet refresh out of a confined session`, async () => {
+  const config = await temporaryDirectory('settings-confinement'), file = join(config, 'machine', 'hosts.json');
+  const peers = { loopbox: '100.64.0.1' }, commands: string[] = [];
+  const run: ChildRun = (command, args) => {
+    commands.push(`${command} ${args.join(' ')}`);
+    if (command === 'tailscale') return JSON.stringify({ Self: { HostName: 'loopbox', TailscaleIPs: [peers.loopbox] } });
+    throw new Error(`${command} is not part of this read`);
+  };
+  const read = () => readHostReadings([], { file, run, local: 'here', update: true });
+  const refreshes = () => commands.filter(command => command.startsWith('tailscale'));
+
+  // The unconfined loop: its update read runs `tailscale status --json` and writes the peer map confined Lead sessions read.
+  await withEnv({ MAINWORKS_CONFIG_HOME: config }, read);
+  assert.deepEqual(refreshes(), ['tailscale status --json']);
+  assert.deepEqual(await readTailnetPeers(config), peers, 'the refresh wrote tailnet-peers.json');
+
+  // Inside a confinement, whichever name marks it, the same read never reaches tailscale and writes nothing.
+  for (const env of [{ MAINWORKS_CONFINEMENT: 'master' }, { GRAPHYARD_CONFINEMENT: 'master' }, { MAINWORKS_CONFINEMENT: 'master', GRAPHYARD_CONFINEMENT: 'master' }]) {
+    await rm(tailnetPeersFile(config), { force: true });
+    commands.length = 0;
+    await withEnv({ MAINWORKS_CONFIG_HOME: config, ...env }, read);
+    assert.deepEqual(refreshes(), [], `a session marked ${Object.keys(env).join(' and ')} does not refresh tailnet-peers.json`);
+    assert.equal(existsSync(tailnetPeersFile(config)), false, 'nothing was written');
+  }
 });
