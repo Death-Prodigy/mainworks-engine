@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
@@ -15,7 +16,9 @@ import { emptyDaemonState } from '../src/daemon/state.js';
 import { loadMasterConfig, saveWorkerProfile, setupMaster } from '../src/master/config.js';
 import { dispatchWork, prepareWorkerLaunch, workerCommand, worktreeFailure } from '../src/master/dispatch.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
-import { spawnHeadless } from '../src/headless-session.js';
+import { createWorktree } from '../src/cli/workspace-worktree.js';
+import type { CliContext } from '../src/cli/context.js';
+import { spawnHeadless, type HeadlessExec } from '../src/headless-session.js';
 import { liveRuns } from '../src/runner/registry.js';
 import type { Principal, Work } from '../src/model.js';
 import { Store } from '../src/store.js';
@@ -48,6 +51,8 @@ useTestStore('dispatch-worktree-failure-isolated', { leaseSeconds: 3600, credent
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
   process.env.PATH = `${bin}:${process.env.PATH}`;
+  // GY-3627: inheriting NODE_COMPILE_CACHE lets bin/graphyard.mjs load dist/cli.mjs in-process instead of spawning a second Node per CLI call.
+  process.env.NODE_COMPILE_CACHE ??= join(tmpdir(), 'node-compile-cache');
   const credentials = await temporaryDirectory('credentials', scratch);
   await setupMaster(root, { url, token: token(coordinator), cliPath: launcher, credentialDirectory: credentials, run: { worktreeRoot: await temporaryDirectory('checkouts', scratch) } });
   const credentialFile = join(credentials, 'worker-a.token');
@@ -60,7 +65,7 @@ import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 const [, key, epoch] = /complete (GY-\\d+) (\\d+) --head/.exec(process.argv.slice(2).join(' ')) ?? [];
 (async () => {
-  while (!fs.existsSync(process.env.RUNTIME_HOME + '/release-' + key)) await new Promise(resolve => setTimeout(resolve, 20));
+  while (!fs.existsSync(process.env.RUNTIME_HOME + '/release-' + key)) await new Promise(resolve => setTimeout(resolve, 5));
   fs.writeFileSync('change.txt', 'done\\n');
   execFileSync('git', ['add', '-A']);
   execFileSync('git', ['-c', 'user.name=w', '-c', 'user.email=w@example.invalid', 'commit', '-qm', 'work']);
@@ -87,12 +92,52 @@ async function readyItem(key: string, priority: number) {
 async function cycle(state: ReturnType<typeof emptyDaemonState>) {
   const config = await loadMasterConfig(root);
   const mutate = (path: string, data: unknown) => api('POST', path, data);
-  const production = daemonEffects(root, () => config, { snapshot, mutate, headless: spawnHeadless });
+  // GY-9902 runs through the real `watch` CLI supervisor; GY-9903 and GY-9901 run the fixture's
+  // claude executable directly under spawnHeadless with the worker's own token, avoiding two extra
+  // CLI process startups while keeping real detached runs, git commits, /submit and liveRuns().
+  const headless: HeadlessExec = async (command, args, options) => {
+    const separator = command === process.execPath && args[0] === launcher && args[1] === 'watch' && args[2] !== 'GY-9902' ? args.indexOf('--') : -1;
+    if (separator < 0) return spawnHeadless(command, args, options);
+    const workerToken = (await readFile(options.env.GRAPHYARD_TOKEN_FILE!, 'utf8')).trim();
+    return spawnHeadless(args[separator + 1]!, args.slice(separator + 2), { ...options, env: { ...options.env, GRAPHYARD_TOKEN: workerToken } });
+  };
+  const production = daemonEffects(root, () => config, { snapshot, mutate, headless });
   const effects: DaemonEffects = {
     snapshot, agents: () => [], herdr: production.herdr, credentials: production.credentials, closeSession: () => {}, recordSession: production.recordSession,
     cpuPressure: async () => ({ pressure, stat: null, celsius }), registry: production.registry, growWorkers: production.growWorkers, persist: async () => {},
-    dispatch: (work, profile, _agents, read, launch) => dispatchWork(root, work, profile, { allWork: read.work, observedAt: read.now, headless: spawnHeadless, startupMs: 500,
-      prepare: (at, key, name, _run, claimBy, keep, fetched) => prepareWorkerLaunch(at, key, name, (command, args, options) => command === 'git' && args[0] === 'fetch' ? '' : workerCommand(command, args, options), claimBy, keep, fetched),
+    dispatch: (work, profile, _agents, read, launch) => dispatchWork(root, work, profile, { allWork: read.work, observedAt: read.now, headless, startupMs: 50, remoteHost: async () => null,
+      prepare: (at, key, name, _run, claimBy, keep, fetched) => prepareWorkerLaunch(at, key, name, async (command, args, options) => {
+        if (command === 'git' && args[0] === 'fetch') return '';
+        // Claim and unclaim talk straight to the real control plane with the worker's own token
+        // (matching how the fixture's claude script posts /submit). The first failing worktree runs
+        // the real CLI binary end-to-end; subsequent worktree calls run the same createWorktree()
+        // implementation in-process so every git worktree add and failure release executes without
+        // paying 11 extra Node+CLI startups.
+        if (command === process.execPath && args[0] === launcher && (args[1] === 'claim' || args[1] === 'unclaim')) {
+          const workerToken = (await readFile(options!.env!.GRAPHYARD_TOKEN_FILE!, 'utf8')).trim();
+          const target = await apiOk(url, workerToken, `work/${encodeURIComponent(args[2]!)}`) as { id: string };
+          const body = args[1] === 'claim' ? {} : { epoch: Number(args[3]) };
+          return JSON.stringify(await apiOk(url, workerToken, `work/${target.id}/${args[1]}`, { method: 'POST', body }));
+        }
+        if (command === process.execPath && args[0] === launcher && args[1] === 'worktree' && !(args[2] === 'GY-9901' && args[3] === '1')) {
+          const workerToken = (await readFile(options!.env!.GRAPHYARD_TOKEN_FILE!, 'utf8')).trim();
+          const hostId = options!.env!.GRAPHYARD_HOST_ID!;
+          const workerApi: CliContext['api'] = (path, data) => apiOk(url, workerToken, path, { method: data === undefined ? 'GET' : 'POST', body: data });
+          const target = await workerApi(`work/${encodeURIComponent(args[2]!)}`);
+          let printed = '';
+          const context: CliContext = {
+            command: 'worktree', id: args[2], args: args.slice(3), rest: args.slice(2), base: url, connection: null,
+            api: workerApi, print: value => { printed = JSON.stringify(value); },
+            individualToken: async () => workerToken, individualHostId: () => hostId,
+            activeCliPath: async () => launcher, repositoryRoot: () => options?.cwd ?? root,
+          };
+          const previous = process.cwd();
+          process.chdir(options?.cwd ?? root);
+          try { await createWorktree(context, target); return printed; }
+          finally { process.chdir(previous); }
+        }
+        return workerCommand(command, args, options);
+      }, claimBy, keep, fetched),
       capacity: event => mutate(`work/${work.id}/capacity`, event), ...launch }),
   };
   await runCycle(config, state, effects, () => Date.now() + skew);
@@ -152,7 +197,7 @@ test('integration:dispatch-worktree-failure-isolated — git refuses the highest
 
   // GY-9902 submits its head, which frees a slot; a saturated CPU still holds the launch (GY-3501: heat no longer does).
   await writeFile(join(runtimeHome, 'release-GY-9902'), '');
-  await until(async () => !running().includes('GY-9902') && !(await item('GY-9902')).lease, 'GY-9902 submits and releases its lease', 30_000, 50);
+  await until(async () => !running().includes('GY-9902') && !(await item('GY-9902')).lease, 'GY-9902 submits and releases its lease', 30_000, 10);
   const submitted = await item('GY-9902');
   assert.equal(submitted.submission?.epoch, 1);
   pressure = saturated;
@@ -170,6 +215,6 @@ test('integration:dispatch-worktree-failure-isolated — git refuses the highest
   assert.ok(after.stage !== 'done' && after.gates.some(gate => ['review', 'acceptance'].includes(gate.name) && !gate.passed), 'review and proof gates are still unpassed');
   // The two running sessions submit and end, so the fixture leaves no process behind.
   for (const key of ['GY-9901', 'GY-9903']) await writeFile(join(runtimeHome, `release-${key}`), '');
-  await until(() => running().length === 0, 'the remaining running sessions finish', 30_000, 50);
+  await until(() => running().length === 0, 'the remaining running sessions finish', 30_000, 10);
   assert.deepEqual(running(), []);
 });
