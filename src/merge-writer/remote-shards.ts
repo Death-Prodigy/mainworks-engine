@@ -89,6 +89,25 @@ export async function rereadHotHosts(
 export const localOnlyTestPattern = /docker|bwrap|unshare|landlock|hard-math|delivery-pipeline|npm exec|\/var\/tmp|npm_config_cache|worktreeRoot|setupMaster/i;
 /** GY-4002: a test file that names local-only words only as text (approved prose, fixtures) says so with this line, and runs on a host. */
 export const hostSafeMarker = '// mainworks: runs on a test machine; its local-only words are text, not use.';
+/**
+ * GY-4315: test files that deliberately generate CPU or database load (busy-loop workers,
+ * parallel Playwright repeat runs, high-volume retention deletes, or continuous DB contention).
+ * Each runs in its own shard and never overlaps with another load-marked file on the same machine.
+ */
+export const loadTestFiles: readonly string[] = [
+  'tests/browser-specs-stable-under-load.test.ts',
+  'tests/db-speed-tests-assert-plans.test.ts',
+  'tests/events-retention-bounded.test.ts',
+  'tests/image-lock-step-under-load.test.ts',
+  'tests/locked-read-holds-under-db-load.test.ts',
+  'tests/master-page-ux-pane-change-under-load.test.ts',
+  'tests/master-page-ux-stable.test.ts',
+  'tests/reconcile-contention.test.ts',
+  'tests/session-fair-share-live.test.ts',
+];
+const loadTestFileSet = new Set(loadTestFiles);
+/** Whether `file` is marked as a load-generating test file (GY-4315). */
+export const isLoadTestFile = (file: string) => loadTestFileSet.has(file);
 /** Whether a test file's text may run on a remote shard: it names none of the local-only words, or carries hostSafeMarker. */
 export const remoteableTestFile = (text: string) => text.includes(hostSafeMarker) || !localOnlyTestPattern.test(text);
 /**
@@ -191,40 +210,54 @@ export interface ShardPlacement { ran: string[]; queuedWhileIdle: number; droppe
  * while a host has room. This machine's reading never takes it out (GY-3588): it keeps its room, and
  * its launcher waits on heat.
  * `pinned` (GY-3419) names shards that may run only on this machine: a shard holding a
- * local-only test file never reaches a host, which could not run it. A host that throws
+ * local-only test file never reaches a host, which could not run it. `load` (GY-4315) names
+ * shards holding a load-generating test file: at most one load-marked shard runs on any machine at
+ * a time, while other shards still share machines as today. A host that throws
  * `HostDroppedError` takes no more shards this trial and its shard is
  * re-queued first. `stopped` ends placement once a shard ended the trial; running shards are awaited.
  */
-export async function runShardsOnHosts<R>(input: { count: number; hosts: readonly PlacedHost<R>[]; breadth: number; run: (host: PlacedHost<R>, index: number) => Promise<void>; stopped?: () => boolean; pinned?: readonly boolean[] }): Promise<ShardPlacement> {
+export async function runShardsOnHosts<R>(input: { count: number; hosts: readonly PlacedHost<R>[]; breadth: number; run: (host: PlacedHost<R>, index: number) => Promise<void>; stopped?: () => boolean; pinned?: readonly boolean[]; load?: readonly boolean[] }): Promise<ShardPlacement> {
   const queue = Array.from({ length: input.count }, (_, index) => index), ran: string[] = [], dropped = new Set<string>(), busy = new Set<string>();
   const running = new Map(input.hosts.map(host => [host.name, 0]));
+  const loadRunning = new Map(input.hosts.map(host => [host.name, 0]));
   const inFlight = new Set<Promise<void>>();
   let queuedWhileIdle = 0, failure: { error: unknown } | null = null;
   // GY-3588: this machine is always usable up to its room; its launcher holds each container start while a sensor is hot.
   const usable = (host: PlacedHost<R>) => host === input.hosts[0] || !dropped.has(host.name) && !busy.has(host.name) && underHeatLimit(host.reading);
   const left = (host: PlacedHost<R>) => realFreeCores(host.reading) - running.get(host.name)! * input.breadth;
   const pick = (index: number) => {
-    const open = input.hosts.filter(host => usable(host) && (!input.pinned?.[index] || host === input.hosts[0]) && running.get(host.name)! < host.room);
+    const isLoad = Boolean(input.load?.[index]);
+    const open = input.hosts.filter(host => usable(host) && (!input.pinned?.[index] || host === input.hosts[0]) && running.get(host.name)! < host.room && (!isLoad || loadRunning.get(host.name)! === 0));
     // GY-3609: another machine with room comes first; this machine's heat is what slows a trial.
     const others = open.filter(host => host !== input.hosts[0]);
     return (others.length ? others : open).reduce<PlacedHost<R> | undefined>((best, host) => !best || left(host) > left(best) ? host : best, undefined);
   };
   const start = (host: PlacedHost<R>, index: number) => {
+    const isLoad = Boolean(input.load?.[index]);
     running.set(host.name, running.get(host.name)! + 1);
+    if (isLoad) loadRunning.set(host.name, loadRunning.get(host.name)! + 1);
     const flight: Promise<void> = input.run(host, index).then(() => { ran[index] = host.name; busy.clear(); }, error => {
       if (error instanceof HostBusyError && host !== input.hosts[0]) { busy.add(host.name); queue.unshift(index); }
       else if (error instanceof HostDroppedError && host !== input.hosts[0]) { dropped.add(host.name); busy.clear(); queue.unshift(index); }
       else failure ??= { error };
-    }).finally(() => { running.set(host.name, running.get(host.name)! - 1); inFlight.delete(flight); });
+    }).finally(() => {
+      running.set(host.name, running.get(host.name)! - 1);
+      if (isLoad) loadRunning.set(host.name, loadRunning.get(host.name)! - 1);
+      inFlight.delete(flight);
+    });
     inFlight.add(flight);
   };
   while (queue.length || inFlight.size) {
     if (queue.length && !failure && !input.stopped?.()) {
-      const host = pick(queue[0]!);
-      if (host) { start(host, queue.shift()!); continue; }
+      let pickedPos = -1, host: PlacedHost<R> | undefined;
+      for (let pos = 0; pos < queue.length; pos++) {
+        const candidate = pick(queue[pos]!);
+        if (candidate) { pickedPos = pos; host = candidate; break; }
+      }
+      if (host) { start(host, queue.splice(pickedPos, 1)[0]!); continue; }
       // A pinned shard can only queue behind this machine's room; only a free-roaming shard that
       // waited while a usable host idled counts as a placement wait.
-      if (!input.pinned?.[queue[0]!] && input.hosts.some(other => usable(other) && running.get(other.name) === 0)) queuedWhileIdle++;
+      if (queue.some(index => !input.pinned?.[index]) && input.hosts.some(other => usable(other) && running.get(other.name) === 0)) queuedWhileIdle++;
     }
     if (!inFlight.size) {
       if (!busy.size || failure || input.stopped?.()) break;

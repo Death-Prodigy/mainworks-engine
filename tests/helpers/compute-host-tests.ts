@@ -4,7 +4,7 @@ import { availableParallelism, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultChildRun, type ChildRun } from '../../src/child-runner.js';
-import { HostDroppedError, readShardHosts, realFreeCores, remoteShardSession, runShardsOnHosts, shardHosts, shardSshSession, splitLocalOnlyTests, underHeatLimit, type HostReading, type PlacedHost, type ShardSshSession } from '../../src/merge-writer/remote-shards.js';
+import { HostDroppedError, isLoadTestFile, readShardHosts, realFreeCores, remoteShardSession, runShardsOnHosts, shardHosts, shardSshSession, splitLocalOnlyTests, underHeatLimit, type HostReading, type PlacedHost, type ShardSshSession } from '../../src/merge-writer/remote-shards.js';
 import { trialImage } from '../../src/merge-writer/trial-container.js';
 
 // GY-3610: what `npm run test:affected` runs its selected files with. Workers' own test runs were the
@@ -51,7 +51,13 @@ export async function runOnComputeHosts(input: ComputeRunOptions): Promise<numbe
     const ready = hosts.map((name, index) => ({ name, remote: name, reading: readings[index]!, room: 1 })).filter(host => underHeatLimit(host.reading) && realFreeCores(host.reading) >= 1);
     if (!ready.length) return null;
     const split = await splitLocalOnlyTests(input.files, file => readFile(join(input.root, file), 'utf8'));
-    const shards = ready.map((_, index) => split.remoteable.filter((__, at) => at % ready.length === index)).filter(group => group.length);
+    const loadRemoteable = split.remoteable.filter(isLoadTestFile);
+    const regularRemoteable = split.remoteable.filter(file => !isLoadTestFile(file));
+    const shards = [
+      ...loadRemoteable.map(file => [file]),
+      ...ready.map((_, index) => regularRemoteable.filter((__, at) => at % ready.length === index)).filter(group => group.length),
+    ];
+    const load = shards.map((_, index) => index < loadRemoteable.length);
     print(`test:affected: ${split.remoteable.length} file(s) on ${ready.map(host => host.name).join(', ')}${split.localOnly.length ? `, ${split.localOnly.length} local-only here` : ''}\n`);
     const session = shards.length ? remoteShardSession({ root: input.root, sha: await snapshot(input.root, run), image: input.image ?? trialImage(), run, deadline: Date.now() + 60 * 60_000, transport }) : null;
     let failed = false;
@@ -60,7 +66,7 @@ export async function runOnComputeHosts(input: ComputeRunOptions): Promise<numbe
     try {
       // This machine takes no remote file (room 0): a shard every host turned away runs here after.
       const here: PlacedHost<string> = { name: 'here', room: 0, reading: { name: 'here', cores: 0, busy: 0, steal: 0, celsius: null, limit: Infinity, away: false } };
-      const placement = await runShardsOnHosts({ count: shards.length, hosts: [here, ...ready], breadth: remoteBreadth, run: async (host, index) => {
+      const placement = await runShardsOnHosts({ count: shards.length, hosts: [here, ...ready], breadth: remoteBreadth, load, run: async (host, index) => {
         // Anything that keeps the shard off the host (no trial image here, a host that drops it) turns it away: it runs here instead.
         const ended = await session!.run(host.remote!, index, shards[index]!, (list, records) => [...command, '--files-from', list, '--durations', records, `--test-concurrency=${remoteBreadth}`, '--file-timeout=300000'], remoteBreadth)
           .catch(error => { throw error instanceof HostDroppedError ? error : new HostDroppedError(host.name, String((error as Error).message ?? error).slice(-300)); });
