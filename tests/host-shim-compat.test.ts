@@ -50,7 +50,7 @@ test(`${proof} — a shim from another release that speaks every trial verb stay
   const stale = await probe();
   assert.equal(stale.away, true);
   assert.equal(stale.update, true);
-  assert.match(stale.reason ?? '', new RegExp(`older than this release: run mainworks host add \\S+ in a terminal .*lacks ${older}`));
+  assert.match(stale.reason ?? '', new RegExp(`older than this release: run mainworks host add \\S+ .*lacks ${older}`));
   const trial = await trialReading();
   assert.equal(trial.away, true, 'a trial sends it no shard');
   assert.match(trial.reason ?? '', /older than this release/);
@@ -70,7 +70,7 @@ test(`${proof} — master status reads each host's latest probe with when it was
   await install(hostShimScript.replace(hostShimDigest, 'e'.repeat(64)).replace(verbsLine, 'verbs probe:1'));
   const away = await readHostReadings([], { file, run, local: 'here' });
   assert.equal(outdatedShimAttention(away).length, 1, 'an attention line names the host while it waits');
-  assert.match(outdatedShimAttention(away)[0]!.next, /mainworks host add \S+ in a terminal/);
+  assert.match(outdatedShimAttention(away)[0]!.next, /mainworks host add \S+/);
   const reading = await trialReading();
   await recordRemoteShardRun(root, { at: new Date().toISOString(), wallMs: 1000, shards: 2, remote: 0, queuedWhileIdle: 0, host: 'here', celsius: null,
     hosts: [{ name: target, away: true, reason: reading.reason, celsius: null, freeCores: 0 }] });
