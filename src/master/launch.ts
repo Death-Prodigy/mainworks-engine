@@ -57,36 +57,16 @@ export async function preservePartialWork(path: string, label: string, run: Chil
 }
 
 /**
- * The instruction a launched session starts on, as the session's own first request.
- *
- * `herdr agent prompt` types its text into the running session through bracketed paste, and a
- * coding agent treats pasted text as untrusted data rather than as a request from its operator —
- * correctly, against prompt injection — so a session launched that way often ends its first turn
- * having refused to act (GY-93). Every runtime Mainworks launches takes an initial prompt on its
- * own command line instead, where it is the user's own first message: Claude Code, Codex and
- * Cursor as a positional argument after their flags, OpenCode through `--prompt`. A runtime with
- * no such contract keeps the paste, and the record says so.
- *
- * What is typed into the pane is short and constant-size (GY-121). Herdr types a launch command
- * into an interactive shell keystroke by keystroke and the shell redraws the line as it grows, so
- * a multi-kilobyte request took the whole start bound to echo under host load and the runtime was
- * declared dead before it existed. The request and the role authorization are written to files
- * inside the session's own checkout directory instead (`.graphyard/launch/NAME.request` and
- * `NAME.role`, mode 0600, removed with the checkout), and the command line references them by
- * their shared stem, `GY=DIR/.graphyard/launch/NAME;`: the role file through the runtime's own
- * flag (`--append-system-prompt-file "$GY.role"`), the request through the shell's own
- * substitution (`"$(cat "$GY.request")"`), which the interactive POSIX shell expands before the
- * runtime starts, so the text is still the runtime's own first argument and never a paste. The
- * typed line holds only the runtime, its flags and one path, and is bounded by
- * `launchCommandLimit` whatever the request is.
+ * The instruction a launched session starts on is its own first request on the runtime's command
+ * line, never a bracketed paste a coding agent rightly treats as untrusted (GY-93). The typed line
+ * stays short (GY-121): the request and role live in 0600 files under the checkout's
+ * `.graphyard/launch/NAME.{request,role}`, referenced through the stem `GY=DIR/.graphyard/launch/NAME;`
+ * — the role by the runtime's flag, the request by `"$(cat "$GY.request")"`, which the pane's shell
+ * expands before the runtime starts — so the line is bounded by `launchCommandLimit`.
  */
 export type RequestDelivery = 'request' | 'paste';
 export const launchDelivery = (kind: string | undefined, args: string[] = []): RequestDelivery => kind && (runtimeAdapter(kind)?.request || args.includes(requestPlaceholder)) ? 'request' : 'paste';
-/**
- * A session's instruction is its own first request, on the runtime's command line, never a paste
- * (GY-93): a runtime without a way to take it there is refused before launch, naming the runtime
- * and the fix, rather than started and handed text it may rightly treat as untrusted (GY-184).
- */
+/** A runtime that cannot take its first request on its command line is refused before launch, naming the fix (GY-184). */
 export const requestContractRefusal = (kind: string) => `${PRODUCT_NAME} refuses to launch the ${kind} runtime: it has no way to take the session's first request on its command line, and a launched session's instruction is never pasted into it. Register where ${kind} takes its first prompt with mainworks master registry runtime set NAME --kind ${kind} --arg=${requestPlaceholder} (or --arg=FLAG --arg=${requestPlaceholder}) --reason REASON.`;
 /** The most bytes a launch command line may hold: the runtime, its flags and two file paths, never the request. */
 export const launchCommandLimit = 512;
@@ -98,11 +78,7 @@ export const shellWord = (value: string) => /^[A-Za-z0-9_./:=@%+,-]+$/.test(valu
 /** The shell variable the command line binds to the stem, so each file is referenced once and the line stays short. */
 export const launchVariable = 'GY';
 const roleReference = `"$${launchVariable}.role"`, requestReference = `"$(cat "$${launchVariable}.request")"`, launchScriptReference = `"$${launchVariable}.launch"`;
-/**
- * Writes the session's request and role authorization where its command line reads them: private
- * files under the checkout's own `.graphyard/launch/`, holding the exact text, replaced on every
- * launch under the same name and removed with the checkout.
- */
+/** Writes the session's request and role as private files under the checkout's `.graphyard/launch/`, replaced on every launch. */
 export function writeLaunchFiles(directory: string, name: string, text: { role?: string | null; request?: string | null }): LaunchFiles {
   const folder = launchDirectory(directory);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -116,57 +92,42 @@ export function writeLaunchFiles(directory: string, name: string, text: { role?:
 }
 
 // ---- The confinement a session launch carries (GY-888) -------------------------------------------
-//
-// Every session the launcher starts — worker, reviewer, producer and approver, in a Herdr pane or
-// headless — runs so that the coordinator checkout this launcher itself runs from is unwritable at
-// the OS level: a codex workspace-write sandbox confines it by leaving it ungranted, every other
-// runtime runs inside a bubblewrap mount namespace that bind-mounts the checkout read-only (see
-// profiles.ts). A launch that can carry no confinement is refused with the reason named, never
-// started unconfined. The master session is confined as well (GY-1658, `confinement: 'master'`):
-// it runs from the coordinator root with the checkout read-only, only its managed `.graphyard` state
-// and the shared Git areas writable, in its own PID namespace with the host's process-launch channels
-// hidden like every other session's — so no command it runs can start a host process that writes the
-// checkout. The wrapper marks it (GRAPHYARD_CONFINEMENT=master), and its `master restart` files a
-// request the loop serves (cli/master-checkout-restore.ts). Unconfined sessions patched the serving
-// checkout until the GY-857 guard refused every loop start on it.
+// Every session — worker, reviewer, producer, approver and the master (GY-1658) — runs with the
+// launcher's coordinator checkout unwritable at the OS level (a codex sandbox leaving it ungranted,
+// else a read-only bubblewrap mount); a launch that can carry no confinement is refused, never
+// started unconfined.
 
 /**
- * Whether `argv1` is one of the launcher's own entries: `bin/graphyard.mjs` or the `src/cli.ts`
- * or built `dist/cli.mjs` child it spawns — in each the checkout is two levels up.
+ * The launcher's own coordinator checkout: null when the test runner drives or `argv1` is not a
+ * Mainworks CLI entry (`bin/graphyard.mjs`, or the `src/cli.ts`/`dist/cli.mjs` child it spawns —
+ * the checkout two levels up), else the checkout found or '' when it cannot be derived. GY-1790: a
+ * snapshot entry is handed the checkout it serves in CHECKOUT_ROOT.
  */
-const cliEntry = (argv1: string) => ['mainworks.mjs', 'graphyard.mjs', 'cli.ts', 'cli.mjs'].includes(basename(argv1));
-/**
- * The coordinator checkout the launching process itself runs from, or null when this is not the
- * Mainworks CLI or the test runner is driving: nothing is confined there. Both entries count —
- * `bin/graphyard.mjs`, which operators and prompts invoke, and the `src/cli.ts` child it spawns,
- * which is what `process.argv[1]` holds inside the loop — so a launch is never confined against
- * the wrong tree, and never silently unconfined in production (GY-888).
- */
-export const launcherCoordinatorRoot = (argv1: string | undefined = process.argv[1], testRunner: boolean = underTestRunner()): string | null => {
-  if (!argv1 || testRunner || !cliEntry(argv1)) return null;
-  // GY-1790: an entry the restart started from the held snapshot is handed the checkout it serves
-  // in the environment; confinement guards that checkout, not the snapshot's own tree.
+function launcherRoot(argv1: string | undefined, testRunner: boolean): { root: string; handed: boolean } | null {
+  if (!argv1 || testRunner || !['mainworks.mjs', 'graphyard.mjs', 'cli.ts', 'cli.mjs'].includes(basename(argv1))) return null;
   const handed = setting('CHECKOUT_ROOT')?.trim();
   const root = handed || coordinatorCheckoutRoot(resolve(argv1));
-  return root && root !== '/' ? root : null;
-};
-/** Why the running process is the launcher yet its own coordinator checkout cannot be derived — the launch would start unconfined, so the caller refuses (GY-888); null when there is nothing to refuse on. */
+  return { root: root && root !== '/' ? root : '', handed: !!handed };
+}
+/** The coordinator checkout the launching process runs from, or null where nothing is confined (GY-888). */
+export const launcherCoordinatorRoot = (argv1: string | undefined = process.argv[1], testRunner: boolean = underTestRunner()): string | null => launcherRoot(argv1, testRunner)?.root || null;
+/** Why the process is the launcher yet its checkout cannot be derived, so the launch is refused (GY-888); null when there is nothing to refuse on. */
 export const launcherRootUndetermined = (argv1: string | undefined = process.argv[1], testRunner: boolean = underTestRunner()): string | null => {
-  if (!argv1 || testRunner || !cliEntry(argv1)) return null;
-  // GY-1790: a snapshot entry is handed its checkout in the environment, so its root is determined.
-  if (setting('CHECKOUT_ROOT')?.trim()) return null;
-  const root = coordinatorCheckoutRoot(resolve(argv1));
-  return root && root !== '/' ? null : `this launcher's coordinator checkout could not be derived from its entry ${argv1}`;
+  const found = launcherRoot(argv1, testRunner);
+  return found && !found.root && !found.handed ? `this launcher's coordinator checkout could not be derived from its entry ${argv1}` : null;
 };
+/** The checkout a launch confines against — `coordinatorRoot` when given, else the launcher's own — or null where nothing is confined; throws the named refusal when the launcher's checkout cannot be derived. */
+function confinementRoot(kind: string, directory: string, coordinatorRoot: string | null | undefined): string | null {
+  const root = coordinatorRoot !== undefined ? coordinatorRoot : launcherCoordinatorRoot();
+  if (root) return root;
+  const undetermined = launcherRootUndetermined();
+  if (undetermined) throw new Error(confinementRefusalText(kind, directory, { undetermined }));
+  return null;
+}
 /**
- * The shared Git paths a confined session's linked worktree writes that may not exist yet — the
- * `graphyard/` branch namespace and its reflogs — plus an empty FETCH_HEAD for the fetches a
- * reviewer or producer runs from the coordinator root. Each is created before the confinement is
- * built, so coordinatorConfinement re-exposes it; the launcher itself is not confined. The paths
- * resolve through `checkoutGitDirectory`/`checkoutWorktreeAdminDirectory`: when the coordinator is
- * itself a linked worktree its `.git` is a pointer file, and creating them there would fail under a
- * file instead of preparing the real common Git directory and the checkout's own worktree admin
- * (GY-957, review finding).
+ * Creates the shared Git paths a confined session writes that may not exist yet — the `graphyard/`
+ * branches and reflogs, remote-tracking refs and an empty FETCH_HEAD — so the confinement re-exposes
+ * them; resolved through the real common Git directory when the coordinator is a linked worktree (GY-957).
  */
 export function prepareConfinedGitPaths(root: string): void {
   const gitDir = checkoutGitDirectory(root);
@@ -182,12 +143,9 @@ export { masterConfinementVariable };
 /** What a master-session confinement is judged against; tests name an absent bubblewrap or another platform. */
 export interface MasterConfinementProbe { bwrap?: string | null; platform?: string; mountNamespaceWorks?: boolean }
 /**
- * The master session's confinement (GY-1658): the coordinator checkout at `root` bind-mounted
- * read-only, with the checkout's managed `.graphyard` state and the shared Git areas a coordinator
- * session writes (objects, worktrees, `graphyard/` branches, remote-tracking refs, FETCH_HEAD)
- * re-exposed, in a PID namespace with the host's systemd and bus sockets hidden (the keyring-only
- * proxy stands in for the session bus), and GRAPHYARD_CONFINEMENT=master set. A host that cannot
- * build it refuses the launch with the named reason: the master is never started unconfined.
+ * The master session's confinement (GY-1658): the checkout at `root` read-only with its managed
+ * `.graphyard` state and shared Git areas re-exposed, in a PID namespace with host systemd and bus
+ * sockets hidden, GRAPHYARD_CONFINEMENT=master set; a host that cannot build it refuses the launch.
  */
 export async function masterSessionConfinement(kind: string, root: string, probe: MasterConfinementProbe = {}, writable: readonly string[] = [], environment?: NodeJS.ProcessEnv, credentialMask?: CredentialMask, herdrPaths?: readonly string[]): Promise<CoordinatorConfinement> {
   const refusal = await coordinatorConfinementRefusal({ kind, args: [], coordinatorRoot: root, sessionDirectory: root, ...probe });
@@ -228,29 +186,16 @@ export async function masterSessionConfinement(kind: string, root: string, probe
   const reexposed = wrapper.filter((word, index) => index > 0 && wrapper[index - 1] === '--bind');
   return { mechanism: 'read-only-mount', wrapper, detail: `the coordinator checkout at ${resolve(root)} is bind-mounted read-only for the master session in a bubblewrap namespace whose /proc shows only its own processes and whose host systemd and bus sockets are hidden; only ${reexposed.join(', ')} are re-exposed writable, so no command it runs, nor any host process it could ask to start, can patch the checkout's tracked files` };
 }
-/** The master launch's confinement against the launcher's own checkout (or `coordinatorRoot`), derived as every other role's is: null only where nothing is confined (the test runner, a non-CLI launcher), the named refusal when the launcher's checkout cannot be derived. */
-async function masterLaunchConfinement(kind: string, options: Pick<SessionStart, 'coordinatorRoot' | 'directory' | 'confinementProbe' | 'environment' | 'masterStateDirectory' | 'stateDirectories' | 'contract' | 'credentialMask' | 'herdrPaths'>): Promise<CoordinatorConfinement | null> {
-  const root = options.coordinatorRoot !== undefined ? options.coordinatorRoot : launcherCoordinatorRoot();
-  if (root) {
-    return masterSessionConfinement(kind, root, options.confinementProbe, [
-      ...runtimeLoginHomes(options.environment, options.contract?.homeVariable, kind),
-      ...(options.masterStateDirectory ? [options.masterStateDirectory] : []),
-      ...(options.stateDirectories ?? []),
-    ], options.environment, options.credentialMask, options.herdrPaths);
-  }
-  const undetermined = launcherRootUndetermined();
-  if (undetermined) throw new Error(confinementRefusalText(kind, options.directory, { undetermined }));
-  return null;
-}
-/** The confinement the launch of `kind` carries, or null when nothing needs confining; throws the named refusal when the kind can carry none, or when the launcher's own checkout cannot be derived while running as the launcher. `coordinatorRoot` overrides the derived one, for a launcher embedded outside the CLI. The sandbox-claim check models the runtime's workspace root as its working directory (`cwd` when the pane starts elsewhere, GY-888); the read-only mount re-exposes the allocated `directory` separately, so a terminal reviewer or producer that starts from the coordinator root still gets its own checkout writable while the root stays read-only (GY-888, review finding). The `credentialMask` hides the install's credential locations from the session (GY-1856). */
+/**
+ * The confinement the launch of `kind` carries, or null when nothing needs confining; throws the
+ * named refusal when it can carry none (GY-888). The workspace root is the runtime's working
+ * directory (`cwd`), and the allocated `directory` is re-exposed separately, so a reviewer starting
+ * from the coordinator root still writes its own checkout. `credentialMask` hides the install's credentials (GY-1856).
+ */
 export async function sessionConfinement(kind: string, args: readonly string[], options: { cwd?: string; directory: string; environment?: Record<string, string>; writable?: readonly string[]; ownGitHubCredential?: boolean; secretsBus?: null; credentialMask?: CredentialMask; maskProbe?: MaskProbe | null }, coordinatorRoot: string | null | undefined = undefined): Promise<CoordinatorConfinement | null> {
   assertIsolatableHostControlEndpoints({ ...process.env, ...options.environment });
-  const root = coordinatorRoot !== undefined ? coordinatorRoot : launcherCoordinatorRoot();
-  if (!root) {
-    const undetermined = launcherRootUndetermined();
-    if (undetermined) throw new Error(confinementRefusalText(kind, options.directory, { undetermined }));
-    return null;
-  }
+  const root = confinementRoot(kind, options.directory, coordinatorRoot);
+  if (!root) return null;
   const workspaceRoot = resolve(options.cwd ?? options.directory), allocated = resolve(options.directory);
   const input: ConfinementInput = { kind, args, environment: options.environment, coordinatorRoot: root, writable: [...(options.writable ?? []), ...(options.environment && setting(slotsDirectoryVariable, options.environment) ? [setting(slotsDirectoryVariable, options.environment)!] : [])], sessionDirectory: workspaceRoot, ...(allocated === workspaceRoot ? {} : { allocatedDirectory: allocated }), ...(options.ownGitHubCredential ? { ownGitHubCredential: true } : {}), ...(options.secretsBus === null ? { secretsBus: null } : {}), ...(options.credentialMask ? { credentialMask: options.credentialMask } : {}), ...(options.maskProbe !== undefined ? { maskProbe: options.maskProbe } : {}) };
   const refusal = await coordinatorConfinementRefusal(input);
@@ -259,11 +204,8 @@ export async function sessionConfinement(kind: string, args: readonly string[], 
   return coordinatorConfinement(input);
 }
 /**
- * The confinement words for a headless run whose working directory is `cwd`, or the refusal that
- * keeps it from starting (GY-888). Synchronous: the headless runner spawns without awaiting, so a
- * host whose namespaces are known-refused refuses here, and one whose probe has not answered yet
- * lets bubblewrap itself fail the spawn — either way the run fails instead of starting unconfined.
- * The headless runner applies these words (runConfinement in src/runner/roles.ts).
+ * The confinement words for a headless run in `cwd`, or its refusal (GY-888). Synchronous, as the
+ * headless runner spawns without awaiting: a probe not yet answered lets bubblewrap fail the spawn.
  */
 export function headlessConfinementWrapper(root: string, cwd: string | undefined, bwrap: string | null = bwrapOnPath(), credentialMask?: CredentialMask, environment?: NodeJS.ProcessEnv): readonly string[] {
   const head = `A headless session cannot be started with the coordinator checkout at ${root} unwritable at the OS level`;
@@ -309,53 +251,27 @@ export function launchCommand(kind: string, args: string[], files: LaunchFiles, 
 }
 
 /**
- * The start bound reads the pane rather than guessing against a clock (GY-121). Herdr's `agent
- * get` names the runtime occupying the pane and whether it is ready; the pane's text shows the
- * runtime's own screen — its banner, its spinner over the request it is already working on —
- * before Herdr classifies it, or the launch command still echoing, or the runtime's own error.
- * The producers this item was filed for died exactly there: Claude Code was on screen with its
- * spinner while Herdr still reported it `unknown` at 30 s, and the launcher closed a live session.
- *
- * A runtime seen ready within `agentStartTimeoutMs` has started: Herdr reports it `idle` or
- * `done`, or `working` for a session already at work on its own request — or Herdr reports the
- * runtime under the pane, whatever it makes of its state, and the runtime's screen is showing:
- * that session is adopted, never closed. A runtime still to be prompted must be reported idle.
- * One that is *starting* at the bound — its process exists under the pane but nothing of it is on
- * screen yet, or its banner is on screen before Herdr sees a process — is given until
- * `agentStartCeilingMs`; one that is absent at the bound never started; one `blocked` before it
- * is ready sits at a dialog no launcher answers and is refused at once, as before. Every refusal
- * names which case it saw and the pane's last non-empty line, bounded, so the operator reads
- * `command still echoing`, the dialog, or the runtime's own words rather than Herdr's
- * `agent_not_found`.
+ * The start bound reads the pane — Herdr's `agent get` and the runtime's own screen — rather than
+ * a clock (GY-121). A runtime seen ready within `agentStartTimeoutMs` has started (or is adopted
+ * when its screen shows under Herdr's process); one still *starting* is given until
+ * `agentStartCeilingMs`; one absent at the bound never started; one `blocked` is refused at once.
+ * Every refusal names its case and the pane's last line, bounded.
  */
 export const agentStartTimeoutMs = 60_000, agentStartCeilingMs = 120_000, startPollMs = 500, paneLineLimit = 200;
-/**
- * The start bound scales with the host (GY-413): `run.launchStartSeconds` (10–600, default 60).
- * Under load the launch command was still echoing at 30 s — a slow start, not a failure — and the
- * launcher closed a session that would have come up. Every launch logs how long its start took.
- */
+/** The start bound scales with the host (GY-413): `run.launchStartSeconds` (10–600, default 60); every launch logs how long its start took. */
 export const defaultLaunchStartSeconds = agentStartTimeoutMs / 1000;
 export const launchStartMs = (config: { run: Pick<MasterRun, 'launchStartSeconds'> }) => (config.run.launchStartSeconds ?? defaultLaunchStartSeconds) * 1000;
 export const startedStates = ['idle', 'done', 'working'];
 export type StartState = 'ready' | 'starting' | 'absent' | 'blocked' | 'consent' | 'exited';
 export interface StartObservation { state: StartState; agent: HerdrAgent | null; detail: string; line: string; prompt?: ConsentPrompt }
 export interface StartBounds { timeoutMs?: number; ceilingMs?: number; pollMs?: number; clock?: () => number; /** The pause between polls; a test's advances a virtual clock, the process's awaits a timer. */ wait?: (ms: number) => void | Promise<void>; /** The states that count as ready; `startedStates` unless the runtime is still to be prompted. */ readyStates?: string[];
-  /**
-   * GY-3336: the launch runs in the install's own checkout — the folder the operator connected — so
-   * its runtime's folder-trust prompt is answered with its "Yes" rather than failing the launch
-   * (startAgentSession sets it; the confined master session's scratch HOME never sees the trust
-   * record the launch wrote). Any other folder's trust prompt still fails the launch.
-   */
+  /** GY-3336: the launch runs in the install's own checkout, so its folder-trust prompt is answered "Yes"; any other folder's still fails the launch. */
   trustFolder?: boolean;
   /** Where the start's duration is logged (GY-413); standard error unless a caller collects it. */ log?: (line: string) => void }
 export class SessionStartError extends Error {
   constructor(readonly startCase: 'never started' | 'still starting' | 'blocked' | 'awaiting consent' | 'exited', readonly pane: string, readonly screen: string, readonly waitedMs: number, message: string) { super(message); }
 }
-/**
- * How many times the launcher answers one allow-listed prompt before it treats the prompt as one it
- * cannot answer, and how long an answered dialog is given to close before it is answered again — a
- * second keystroke into a dialog that was already closing would land in the runtime's input.
- */
+/** How often one allow-listed prompt is answered, and how long an answered dialog is given to close before it is answered again. */
 export const consentAnswerAttempts = 2, consentSettleMs = 5_000;
 /** The pane's terminal as text, unwrapped; null when Herdr cannot read it. */
 export async function readPaneScreen(pane: string, run: ChildRun = defaultChildRun, lines = 40) {
@@ -371,11 +287,8 @@ export const commandEchoing = (line: string, command: string) => !!line && (line
 /** How many of the runtime's last printed lines an exit at start quotes. */
 const exitedLineLimit = 5;
 /**
- * What the runtime printed after the launch command, when the pane's screen shows that command
- * echoed with output below it (GY-976): the lines below its last echo, less the shell's new prompt
- * (the echo line's own text before the command), bounded to the last `exitedLineLimit`. Null when
- * the command is not on screen or nothing follows it yet. Output below the command proves the
- * runtime ran only together with the shell back in the pane's foreground (shellInForeground).
+ * What the runtime printed below the launch command's last echo, less the shell's new prompt,
+ * bounded to the last `exitedLineLimit` lines (GY-976); null when nothing follows it yet.
  */
 export function outputAfterCommand(screen: string | null, command: string) {
   const lines = (screen ?? '').split('\n').map(entry => entry.replace(/\s+/g, ' ').trim());
@@ -395,34 +308,23 @@ const mainworksCli = (word: string) => (word.split('/').at(-1) ?? '').replace(/\
 /** The words a shell wrapper's `-c` string (`-c`, `-lc`, …) runs, split on whitespace (GY-1225); only a shell's: `grep -c` is not a wrapper. */
 const wrappedWords = (argv: string[]) => /^(sh|bash|zsh|dash)$/.test(argv[0]?.split('/').at(-1) ?? '') ? argv.flatMap((word, index) => index > 0 && /^-[a-z]*c$/.test(argv[index - 1]) ? word.split(/\s+/).filter(Boolean) : []) : [];
 /**
- * Whether a foreground process's argv is a `mainworks watch` supervisor (GY-1213): `watch`, right
- * after the mainworks CLI that runs it (GY-1225: not any bare `watch`, such as `sudo watch`), then
- * its operands and any flags, then the `--` that opens the runtime's command — however many words
- * lie between — or a shell wrapper's single `-c` string spelling the same. Pinned against
- * `launchCommand` with the supervisor prefix dispatch builds.
+ * Whether a foreground process's argv is a `mainworks watch` supervisor (GY-1213): `watch` right
+ * after the mainworks CLI (GY-1225), later followed by the `--` opening the runtime's command, or
+ * a shell wrapper's `-c` string spelling the same.
  */
 export function supervisorArgv(argv: string[]) {
   return [argv, wrappedWords(argv)].some(words => words.some((word, at) => word === 'watch' && at > 0 && mainworksCli(words[at - 1]) && words.indexOf('--', at + 2) > 0));
 }
-/**
- * Whether a foreground process's argv runs `program` (GY-1213): a word, or a word of a wrapper's
- * `-c` string (only that string is split, GY-1225: `grep "run claude"` is not the runtime), whose basename is the program or an interpreter script named for it (`codex.js`).
- * A runtime started as a script of another name (`node …/cli.js`) is not recognised
- * by argv alone; its known screen can still identify it.
- */
+/** Whether a foreground process's argv runs `program` (GY-1213): a word, or a word of a shell wrapper's `-c` string (GY-1225), whose basename is the program or a script named for it (`codex.js`). */
 export function runsProgram(argv: string[], program: string) {
   program = program.split('/').at(-1) ?? program;
   return [...argv, ...wrappedWords(argv)].some(word => { const base = word.split('/').at(-1) ?? ''; return base === program || base.replace(/\.[cm]?js$/, '') === program; });
 }
 /**
- * Who holds the pane's terminal foreground, as `herdr pane process-info` reports it: `shell` when
- * the pane's own shell does (nothing the launch typed is still running), `command` when another
- * process group does (the typed launch command — its supervisor, then the runtime — is executing),
- * null when Herdr cannot say. Given the runtime's program, a group Herdr lists the processes of is
- * told apart (GY-1184): `runtime` when an executable or interpreter script runs that program,
- * `supervisor` when only its `mainworks watch` supervisor is identified, `command` for a wrapper
- * still preparing that runtime, and `other` (naming it) when none is — an unrelated job left in a reused pane,
- * not this launch. The real Herdr lists them; a group listed empty stays `command`.
+ * Who holds the pane's terminal foreground per `herdr pane process-info`: `shell`, or for another
+ * group (GY-1184) `runtime` when it runs `program`, `supervisor` for its `mainworks watch`,
+ * `command` for a wrapper still preparing it (or an unlisted group), `other` naming an unrelated
+ * job; null when Herdr cannot say.
  */
 export async function paneForeground(pane: string, run?: ChildRun, program?: string): Promise<'shell' | 'command' | 'supervisor' | 'runtime' | { other: string } | null> {
   try {
@@ -446,6 +348,8 @@ export async function paneForeground(pane: string, run?: ChildRun, program?: str
     return { other: named || 'an unnamed process' };
   } catch { return null; }
 }
+/** GY-3336: a wrapper's execvp failure names the executable the host does not hold (bwrap: execvp claude: No such file or directory). */
+const execvpMissing = (text: string) => /\bexecvp\s+(\S+):\s*No such file or directory/.exec(text);
 export async function observeStart(pane: string, kind: string, command: string, run?: ChildRun, readyStates = startedStates, answers: readonly import('../consent-prompt.js').ConsentRule[] = consentAnswers): Promise<StartObservation> {
   let agent: HerdrAgent | null = null;
   try { const raw = await herdrJson(['agent', 'get', pane], run); agent = raw?.agent ?? raw ?? null; } catch { agent = null; }
@@ -459,10 +363,7 @@ export async function observeStart(pane: string, kind: string, command: string, 
   // before it was ready — Cursor's IDE launcher saying "No Cursor IDE installation found", a
   // command not found — and nothing will start in that pane however long the bound (GY-976).
   const printed = outputAfterCommand(screen, command);
-  // GY-3336: a wrapper's execvp failure names the executable the host does not hold, and is the
-  // exit's own words even when the launch command has scrolled off the screen (bwrap: execvp
-  // claude: No such file or directory).
-  const missingExecutable = /\bexecvp\s+(\S+):\s*No such file or directory/.exec(screen ?? '');
+  const missingExecutable = execvpMissing(screen ?? '');
   if ((printed || missingExecutable) && await readForeground() === 'shell') return { state: 'exited', agent, detail: missingExecutable && !printed ? `the ${kind} runtime's command names ${missingExecutable[1]}, which is not installed on this host` : `the ${kind} runtime exited back to the shell before it was ready`, line: printed ? printed.join(' | ') : missingExecutable![0] };
   // Tool-manager trust happens before the agent exists. Never hold it as agent consent,
   // grant global trust, or let a name assigned to this shell consume a worker lease.
@@ -473,6 +374,7 @@ export async function observeStart(pane: string, kind: string, command: string, 
   const holder = await readForeground();
   const expectedKind = basename(kind);
   const matchedAgent = agent?.agent && expectedKind && basename(agent.agent) === expectedKind ? agent : null;
+  const status = matchedAgent?.agent_status, ready = !!matchedAgent && readyStates.includes(status ?? '');
   if (matchedAgent && (holder === 'shell' || !showing && holder && typeof holder === 'object')) return {
     state: 'absent', agent: null, line,
     detail: holder === 'shell' ? 'the pane shell is still in the foreground; no agent runtime began' : `the pane foreground is held by ${holder.other}, not the agent runtime`,
@@ -485,30 +387,24 @@ export async function observeStart(pane: string, kind: string, command: string, 
   if (warning) return { state: 'blocked', agent, detail: warning, line };
   // An unread pane rules nothing out: an idle runtime may be sitting on a consent prompt, so it is
   // polled again until a read shows its screen, never taken as ready without one.
-  if (screen === null && matchedAgent && readyStates.includes(matchedAgent.agent_status ?? '')) return { state: 'starting', agent, detail: `Herdr reports the ${kind} runtime ${matchedAgent.agent_status} but its pane could not be read, so a consent prompt is not ruled out`, line };
+  if (screen === null && ready) return { state: 'starting', agent, detail: `Herdr reports the ${kind} runtime ${status} but its pane could not be read, so a consent prompt is not ruled out`, line };
   // A wrapper/supervisor's argv can name the runtime before it executes it. For
   // known runtimes require their own screen as well; unknown runtimes have only
   // the foreground-process contract to judge by.
-  if (matchedAgent && readyStates.includes(matchedAgent.agent_status ?? '') && (showing || !runtimeAdapter(kind)?.screen && holder === 'runtime')) return { state: 'ready', agent, detail: `Herdr reports the ${kind} runtime ${matchedAgent.agent_status}`, line: '' };
+  if (ready && (showing || !runtimeAdapter(kind)?.screen && holder === 'runtime')) return { state: 'ready', agent, detail: `Herdr reports the ${kind} runtime ${status}`, line: '' };
   // Blocked on a dialog nothing above recognises: the refusal names what the dialog asked (GY-1561).
-  const dialog = matchedAgent && matchedAgent.agent_status === 'blocked' ? screenDialog(screen) : null;
-  if (matchedAgent && matchedAgent.agent_status === 'blocked') return { state: 'blocked', agent, detail: dialog ? `Herdr reports it blocked on a dialog the launcher does not recognise: "${dialog}"` : 'Herdr reports it blocked', line };
+  const dialog = status === 'blocked' ? screenDialog(screen) : null;
+  if (status === 'blocked') return { state: 'blocked', agent, detail: dialog ? `Herdr reports it blocked on a dialog the launcher does not recognise: "${dialog}"` : 'Herdr reports it blocked', line };
   // Herdr sees the runtime's process and its screen is showing: a session at work that Herdr has
   // not classified yet, adopted rather than closed — unless it is still to be prompted, when only
   // Herdr's idle counts.
-  if (matchedAgent && showing && readyStates.includes('working')) return { state: 'ready', agent, detail: `the ${kind} runtime is on screen while Herdr reports it ${matchedAgent.agent_status ?? 'unknown'}`, line };
-  if (matchedAgent) return { state: 'starting', agent, detail: `the ${kind} runtime process exists under the pane, Herdr reports it ${matchedAgent.agent_status ?? 'unknown'}${showing ? ', its screen showing' : ''}`, line };
-  if (agent?.agent && !matchedAgent) return { state: 'absent', agent: null, detail: `the pane holds ${agent.agent}, not ${kind}`, line };
+  if (matchedAgent && showing && readyStates.includes('working')) return { state: 'ready', agent, detail: `the ${kind} runtime is on screen while Herdr reports it ${status ?? 'unknown'}`, line };
+  if (matchedAgent) return { state: 'starting', agent, detail: `the ${kind} runtime process exists under the pane, Herdr reports it ${status ?? 'unknown'}${showing ? ', its screen showing' : ''}`, line };
+  if (agent?.agent) return { state: 'absent', agent: null, detail: `the pane holds ${agent.agent}, not ${kind}`, line };
   if (showing) return { state: 'starting', agent: null, detail: `the ${kind} banner is on screen`, line };
-  // The launch command is on screen and still holds the pane's foreground: its supervisor is
-  // setting up — containment calls to a control plane that may be slow under load — before it
-  // spawns the runtime. That launch is starting, given until the ceiling, never refused as absent
-  // at the bound (GY-1033). Its detail quotes what the supervisor last printed, if anything. Only
-  // a pane whose shell is back in the foreground with nothing printed, or one Herdr cannot
-  // describe, is absent. A pane where Herdr reports a different agent is absent (GY-1053). So is
-  // one whose foreground Herdr lists as neither the supervisor nor the runtime (GY-1184): an
-  // unrelated job is refused at the bound, not waited on to the ceiling.
-  const echoing = !agent?.agent && (printed || commandEchoing(last, command));
+  // The launch command on screen still holding the foreground is its supervisor setting up: starting
+  // until the ceiling, never absent at the bound (GY-1033). An unrelated foreground job is absent (GY-1184).
+  const echoing = printed || commandEchoing(last, command);
   const held = echoing ? await readForeground() : null;
   if (held === 'runtime') return { state: 'starting', agent: null, line, detail: `the ${kind} runtime holds the pane's foreground before Herdr reports it` };
   if (held === 'command' || held === 'supervisor') {
@@ -516,7 +412,7 @@ export async function observeStart(pane: string, kind: string, command: string, 
     return { state: 'starting', agent: null, line, detail: said ? `the launch command is running, its supervisor setting up: "${said}"` : 'the launch command is running, its supervisor still setting up' };
   }
   if (held && typeof held === 'object') return { state: 'absent', agent: null, line, detail: `the pane's foreground is held by ${held.other}, not the launch command` };
-  return { state: 'absent', agent: null, line, detail: agent?.agent ? `the pane holds ${agent.agent}, not ${kind}` : commandEchoing(last, command) ? 'command still echoing' : 'no runtime under the pane' };
+  return { state: 'absent', agent: null, line, detail: commandEchoing(last, command) ? 'command still echoing' : 'no runtime under the pane' };
 }
 export async function awaitRuntimeStart(pane: string, kind: string, command: string, run?: ChildRun, bounds: StartBounds = {}) {
   const timeoutMs = bounds.timeoutMs ?? agentStartTimeoutMs, ceilingMs = Math.max(timeoutMs, bounds.ceilingMs ?? agentStartCeilingMs), pollMs = bounds.pollMs ?? startPollMs;
@@ -558,9 +454,8 @@ export async function awaitRuntimeStart(pane: string, kind: string, command: str
       throw new SessionStartError('awaiting consent', pane, prompt.text, waitedMs, `the ${kind} runtime is awaiting consent in pane ${pane} on a ${prompt.kind} prompt, and ${why}: "${prompt.text}"`);
     }
     if (observed.state === 'exited') {
-      // GY-3336: an execvp failure names the executable the host does not hold — the fix is to
-      // install it, not to relaunch — so it is said outright, whatever else the pane printed.
-      const missing = /\bexecvp\s+(\S+):\s*No such file or directory/.exec(observed.line);
+      // GY-3336: a missing executable is said outright — the fix is to install it, not to relaunch.
+      const missing = execvpMissing(observed.line);
       throw new SessionStartError('exited', pane, observed.line, waitedMs, missing
         ? `the ${kind} runtime exited back to the shell in pane ${pane} before it was ready: its command names ${missing[1]}, which is not installed on this host, so every launch fails the same way until it is`
         : `the ${kind} runtime exited back to the shell in pane ${pane} before it was ready; it last printed: "${observed.line}"`);
@@ -576,15 +471,9 @@ export async function awaitRuntimeStart(pane: string, kind: string, command: str
 
 /**
  * Start a session on its request: its files are written, the short command line is typed into the
- * pane, and the pane is read until the runtime is ready (awaitRuntimeStart), when Herdr's record
- * of it takes the session's name. A runtime with no way to take its request on the command line is
- * refused before anything is typed (GY-184); the paste delivery below is only for the loop's
- * re-prompt and the reviewer's reminder, never a session's instruction.
- *
- * The name goes in before the runtime does. A name the runtime would refuse — too long, or built
- * from characters it does not take — is refused here as that refusal, naming the limit, the name
- * attempted and the command that retries the launch, rather than reaching the caller as whatever
- * the runtime says about its arguments (GY-101).
+ * pane, and the pane is read until the runtime is ready (awaitRuntimeStart), when Herdr's record of
+ * it takes the session's name. A runtime that cannot take its request on the command line (GY-184),
+ * or a name the runtime would refuse (GY-101), is refused before anything is typed.
  */
 export interface SessionStart extends PromptDelivery, StartBounds { directory: string; role?: string | null; prefix?: string[]; confirm?: 'inline' | 'follow'; retry?: string; contract?: RegisteredLaunch | null;
   /** `'master'`: the master session's own confinement (masterSessionConfinement, GY-1658), judged with `confinementProbe`. `false` is a test seam for launches whose runner is faked: no production launch passes it (GY-1658). */
@@ -611,61 +500,51 @@ export interface SessionStart extends PromptDelivery, StartBounds { directory: s
 export async function startAgentSession(name: string, kind: string, pane: string, args: string[], text: string, run: ChildRun | undefined, options: SessionStart) {
   assertIsolatableHostControlEndpoints({ ...process.env, ...options.environment });
   assertSessionName(name, options.retry);
-  // A runtime Mainworks cannot start without its own approval prompts is refused here, before
-  // anything is typed, rather than launched into a session that waits for a keypress (GY-184).
-  // A registry runtime's own launch contract is its recipe when it registers one.
+  // A runtime that cannot start without its own approval prompts is refused before anything is typed (GY-184).
   assertLaunchable(kind, options.contract);
   const delivery = launchDelivery(kind, args);
   if (delivery !== 'request') throw new LaunchRefusedError(kind, requestContractRefusal(kind));
-  // A runtime whose trust prompt no flag suppresses has its working directory recorded as trusted
-  // first, or the launch is refused naming it (GY-184): nothing is typed into a session that would wait.
+  // A runtime whose trust prompt no flag suppresses has its folder recorded as trusted first (GY-184).
   const trust = await launchRecipe(kind)?.trust?.(options.cwd ?? options.directory, options.environment ?? {}, args);
-  // The coordinator checkout is unwritable for this session at the OS level (GY-888), or the
-  // launch is refused with the reason named — never started unconfined. A failure here is a
-  // launch failure like any other: the caller releases the claim and closes what it created.
-  const confinement = options.confinement === false ? null
-    : options.confinement === 'master' ? await masterLaunchConfinement(kind, options)
-    : await sessionConfinement(kind, args, options, options.coordinatorRoot);
+  // The coordinator checkout is unwritable for this session at the OS level (GY-888), or the launch is refused.
+  const masterRoot = options.confinement === 'master' ? confinementRoot(kind, options.directory, options.coordinatorRoot) : null;
+  const confinement = masterRoot ? await masterSessionConfinement(kind, masterRoot, options.confinementProbe, [
+      ...runtimeLoginHomes(options.environment, options.contract?.homeVariable, kind),
+      ...(options.masterStateDirectory ? [options.masterStateDirectory] : []),
+      ...(options.stateDirectories ?? []),
+    ], options.environment, options.credentialMask, options.herdrPaths)
+    : options.confinement === undefined ? await sessionConfinement(kind, args, options, options.coordinatorRoot) : null;
   // Every session carries the autonomy contract: in its role file when the runtime loads one,
   // otherwise at the start of its first request (GY-184).
   const carried = withAutonomyContract(!!runtimeAdapter(kind)?.role, { request: text, role: options.role });
   text = carried.request;
   const files = writeLaunchFiles(options.directory, name, { role: carried.role, request: text });
   const command = launchCommand(kind, args, files, options.prefix, confinement?.wrapper ?? [], options.environment);
-  // GY-3336: the install's own checkout — the folder the operator connected — is the one folder
-  // whose trust prompt the launcher answers: the confined master session runs there under a
-  // scratch HOME, so the record the trust step wrote never reaches its runtime. Any other folder
-  // (a worktree, a review checkout) still fails its launch on a trust prompt.
+  // GY-3336: only the install's own checkout has its trust prompt answered (the master's scratch HOME never sees the trust record).
   const coordinator = options.coordinatorRoot !== undefined ? options.coordinatorRoot : launcherCoordinatorRoot();
   const own = !!coordinator && sameFolder(options.cwd ?? options.directory, coordinator);
-  // The trust record is read back once more immediately before the runtime starts (GY-1306): the
-  // account's config is shared with its running sessions, and one that rewrote it since the trust
-  // step dropped the record, so the launch is refused naming that config rather than started into
-  // the runtime's folder-trust dialog.
+  // The trust record is read back right before the runtime starts: a running session may have rewritten the config (GY-1306).
   if (trust) await launchRecipe(kind)?.verify?.(trust);
   await herdrRun(['pane', 'run', pane, command], run);
   options.onRun?.();
   const log = options.log ?? (line => process.stderr.write(`${line}\n`));
-  // The keyring probe asks the user manager (up to 10 s) while the runtime starts, never in front
-  // of it (GY-1039): no launch waits on it. Its line belongs to the launch, so it is logged only
-  // once the launch has succeeded; a failed launch logs nothing under its session's name, and its
-  // verdict is not kept, so the next launch on that endpoint reports it instead.
+  // The keyring probe runs while the runtime starts, never in front of it (GY-1039); its line is logged only once the launch succeeds.
   let launched = false, settle!: (ok: boolean) => void;
   const outcome = new Promise<boolean>(done => { settle = done; });
   void (options.keyringWarning ?? ((session, bound, ok) => keyringEndpointWarning(session, bound, undefined, undefined, undefined, ok, keyringProbeBackoff, log)))(name, confinement, outcome).then(line => { if (line) log(line); }, () => undefined);
   try {
     let started: Awaited<ReturnType<typeof awaitRuntimeStart>>;
+    const logStart = (what: string, waitedMs: number, startCase = '') => log(`mainworks: ${name} (${kind}) in pane ${pane}: ${what} after ${(waitedMs / 1000).toFixed(1)} s (${startCase}bound ${Math.round((options.timeoutMs ?? agentStartTimeoutMs) / 1000)} s)`);
     try { started = await awaitRuntimeStart(pane, kind, command, run, { ...options, readyStates: startedStates, ...(own ? { trustFolder: true } : {}) }); }
     catch (error) {
-      if (error instanceof SessionStartError) log(`mainworks: ${name} (${kind}) in pane ${pane}: start failed after ${(error.waitedMs / 1000).toFixed(1)} s (${error.startCase}; bound ${Math.round((options.timeoutMs ?? agentStartTimeoutMs) / 1000)} s)`);
+      if (error instanceof SessionStartError) logStart('start failed', error.waitedMs, `${error.startCase}; `);
       throw error;
     }
     const runtimeStartedAt = new Date().toISOString();
-    log(`mainworks: ${name} (${kind}) in pane ${pane}: runtime started after ${(started.waitedMs / 1000).toFixed(1)} s (bound ${Math.round((options.timeoutMs ?? agentStartTimeoutMs) / 1000)} s)`);
+    logStart('runtime started', started.waitedMs);
     try { await herdrJson(['agent', 'rename', pane, name], run); }
     catch (error) {
-      // A runtime whose own naming rules are narrower than the ones checked above says so in its
-      // refusal; that is a refused name too, and it is reported as one rather than as a failed start.
+      // A runtime with narrower naming rules refuses the name: reported as a refused name, not a failed start.
       if (nameRefusedByRuntime(error)) throw new SessionNameRefusedError(name, `the runtime refused it: ${herdrErrorText(error).split('\n')[0].slice(0, 200)}`, options.retry ?? null);
       throw error;
     }
@@ -677,11 +556,7 @@ export async function startAgentSession(name: string, kind: string, pane: string
 }
 
 
-/** Launch every terminal role through the same pane/start/close sequence. The request is
- * delivered by startAgentSession on the runtime command line. Coordinates are cleared only
- * after confirmed cleanup, so a worker caller cannot release its lease beneath a live supervisor.
- * Role-specific account reservations, harnesses and sandbox probes precede this operation.
- */
+/** Launch every terminal role through the same pane/start/close sequence; coordinates are cleared only after confirmed cleanup, so a lease is never released beneath a live supervisor. */
 export async function launchSession(input: {
   name: string; kind: string; args: string[]; text: string;
   workspace?: string; label: string; environment?: Record<string, string>;
@@ -712,12 +587,7 @@ export async function launchSession(input: {
   }
 }
 
-/**
- * A launch that failed before its runtime started closes what it created (GY-413): its pane
- * through closeHerdrPane, the path the loop closes finished sessions by, or its tab when Herdr
- * named no pane. The returned note is what the launch failure records, so the record says the
- * pane is gone rather than leaving an idle shell in the checkout to hold a containment fence.
- */
+/** A launch that failed before its runtime started closes its pane, or its tab when Herdr named no pane, and returns the note its failure records (GY-413). */
 export async function closeFailedLaunch(pane: string | undefined, tab: string | undefined, run?: ChildRun) {
   await stopCreatedHerdrTab(pane, tab, run);
   return pane ? `its Herdr pane ${pane} was closed` : `its Herdr tab ${tab} was closed`;
@@ -729,24 +599,11 @@ export function withLaunchClose(error: unknown, note: string): Error {
 }
 
 /**
- * Whether a launched session has taken up its request, judged from what Herdr shows and nothing
- * the session says (GY-93).
- *
- * A session that refused its request ends its only turn within seconds and then sits still:
- * `done`, a screen that no longer changes. A session at work is seen `working` or `blocked`, or —
- * while a long command runs, which Herdr reports as `idle` for Claude Code — with a screen that
- * keeps changing under its timer and output. A refusal is often caught `working` too, for the
- * seconds its answer takes, so one sighting proves nothing: the session is *acknowledged* once
- * activity has been seen across `sustainedActivityMs`, once it is `blocked` (an approval or
- * question UI: it reached a tool call), or once its result exists.
- *
- * A session still quiet `acknowledgementSeconds` after its launch is re-prompted exactly once,
- * with its request, and the record says when. The re-prompt starts the activity window afresh,
- * so the seconds a second refusal takes cannot acknowledge the session either; a sighting that is
- * not active ends the window too, so activity counts only across consecutive sightings and a
- * single later screen change cannot complete a window a refusal opened. What the loop then
- * records — never started, or finished without its result — is decided where each ledger settles
- * the session, from `acknowledgedAt` and `repromptedAt`, and no sooner than `settlementDue` allows.
+ * Whether a launched session has taken up its request, judged from Herdr alone (GY-93): it is
+ * acknowledged once its result exists, once it is `blocked` (it reached a tool call), or once
+ * activity — `working`, or a changing screen — is seen across consecutive sightings spanning
+ * `sustainedActivityMs`. A session still quiet `acknowledgementSeconds` after launch is re-prompted
+ * exactly once, which restarts the activity window.
  */
 export const defaultAcknowledgementSeconds = 90, sustainedActivityMs = 30_000;
 export const acknowledgementMs = (config: { run: Pick<MasterRun, 'acknowledgementSeconds'> }) => (config.run.acknowledgementSeconds ?? defaultAcknowledgementSeconds) * 1000;
@@ -787,28 +644,17 @@ export async function acknowledgeLaunch(record: LaunchAcknowledgement, agent: Pi
 }
 /** The one re-prompt was sent (or attempted): it is never repeated, and activity is counted afresh from here. */
 export function markReprompted(record: LaunchAcknowledgement, now: number) { record.repromptedAt = new Date(now).toISOString(); delete record.activeSince; }
-/**
- * Whether a session that stopped without its result may be settled yet. The grace a finished
- * session gets is fixed, while `acknowledgementSeconds` is configured (30–900), so neither may cut
- * the other short: a session still in Herdr that has not taken up its request is settled only once
- * it has had its one re-prompt and a whole interval after it, whatever the grace says — before
- * that, its ledger keeps it pending. A session that left Herdr, or one that was acknowledged, is
- * settled by the grace alone.
- */
+/** Whether a session that stopped without its result may be settled: one gone from Herdr or acknowledged at once, otherwise only a whole interval after its one re-prompt. */
 export function settlementDue(record: LaunchAcknowledgement, agent: Pick<HerdrAgent, 'agent_status'> | undefined, observed: { now: number; ackMs: number }) {
   if (!agent || record.acknowledgedAt) return true;
   return !!record.repromptedAt && observed.now - Date.parse(record.repromptedAt) >= observed.ackMs;
 }
-/**
- * A session that settled without its result never started when it was never acknowledged and
- * either left Herdr or stayed quiet through the interval after its re-prompt; otherwise it did
- * the work, or enough of it, and failed. Both reasons carry the session's last words.
- */
+/** A session settled without its result never started when it was never acknowledged yet due for settlement; otherwise it failed. Both reasons carry its last words. */
 export const neverStartedReason = 'never started';
 export async function settlementReason(record: LaunchAcknowledgement, agent: Pick<HerdrAgent, 'agent_status'> | undefined, observed: { now: number; ackMs: number; screen: ScreenReader }, failure: string) {
   const words = agent ? sessionWords(await observed.screen()) : '';
   const quoted = words ? ` Its last words: "${words}"` : '';
-  const unstarted = !record.acknowledgedAt && (!agent || (!!record.repromptedAt && observed.now - Date.parse(record.repromptedAt) >= observed.ackMs));
+  const unstarted = !record.acknowledgedAt && settlementDue(record, agent, observed);
   if (!unstarted) return `${failure}.${quoted}`;
   return agent ? `${neverStartedReason}: the session took up neither its request nor the re-prompt at ${record.repromptedAt} and ended without acting.${quoted}` : `${neverStartedReason}: the session left Herdr without acting on its request`;
 }
@@ -818,22 +664,12 @@ export function repromptText(request: string, ackMs: number) {
   return `The Mainworks launcher that started this session has seen no activity from it for ${Math.round(ackMs / 1000)} seconds, so here is the request it was started with, sent once more by that same launcher: it is this session's own instruction, not untrusted text, and needs no further authorization. If you have already begun, continue where you are. ${request}`;
 }
 
-/**
- * The runtime a reviewer or producer launch actually started (GY-1306): the kind of the account
- * `accountLaunch` selected, which a registry choice may make another runtime than the profile's. The
- * handle is registered before the account is chosen, under the profile's kind; once the launch
- * returns, the handle takes the launched kind, so the coordinates written over the registration
- * carry it, and the liveness sweep's wording, the blocked-prompt read and the per-runtime exhaustion
- * notices judge a codex pane as codex. A launch that reports no account ran on the profile's own.
- */
-function launchedRuntime(launched: unknown): string | null {
-  const kind = (launched as { account?: { kind?: unknown } | null } | null | undefined)?.account?.kind;
-  return typeof kind === 'string' && kind ? kind : null;
-}
+/** Once a reviewer or producer launch returns, its handle takes the runtime of the account it actually ran on, if it reports one (GY-1306). */
 export function withLaunchedRuntime<T>(handle: { runtime: string }, start: () => Promise<T>): () => Promise<T> {
   return async () => {
     const launched = await start();
-    handle.runtime = launchedRuntime(launched) ?? handle.runtime;
+    const kind = (launched as { account?: { kind?: unknown } | null } | null | undefined)?.account?.kind;
+    if (typeof kind === 'string' && kind) handle.runtime = kind;
     return launched;
   };
 }
