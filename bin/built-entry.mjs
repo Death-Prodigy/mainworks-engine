@@ -8,7 +8,7 @@ import { join, relative } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const builtEntries = ['cli', 'server'];
+export const builtEntries = ['cli', 'server', 'watch'];
 
 /** `<root>/dist/<name>.mjs` when it exists and is at least as new as every file under `<root>/src`, else null. */
 export function builtEntry(root, name) {

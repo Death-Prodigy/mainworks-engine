@@ -1,7 +1,6 @@
 // Concern: workspace commands — sync with the base branch tip, and the supervised worker watch under lease.
-import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readFile, realpath, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { Work } from '../model.js';
@@ -166,56 +165,6 @@ export const workspaceCommands = defineCommands([
     name: 'watch',
     help: ['  watch GY-N EPOCH -- COMMAND   Run a worker, heartbeat, stop on lease loss'],
     // Not work-scoped (GY-1033): the setup line comes from argv before any control-plane call, even the item lookup, once the epoch is checked (GY-1184).
-    async run(context) {
-      const [{ controlPlaneRestartWindowMs, restartTolerantApi, setupLine, supervise }, { isConfirmedCoordinationRefusal, resolveWork }] = await Promise.all([
-        import('../session-watch.js'), import('./context.js'),
-      ]);
-      const { id, args, api, base } = context; const epoch = Number(args[0]); const separator = args.indexOf('--');
-      if (!id || !Number.isSafeInteger(epoch) || epoch <= 0 || separator < 0 || !args[separator + 1]) throw new Error('Usage: watch GY-N EPOCH -- command args');
-      console.error(setupLine(id, epoch));
-      // Every call the launch cannot do without rides out a control-plane restart (GY-1506): a
-      // deploy answering 502s or "retry shortly" for a minute must not end the attempt before it starts.
-      const setupUntil = performance.now() + controlPlaneRestartWindowMs;
-      const setupApi = restartTolerantApi(api, () => setupUntil);
-      const work = await resolveWork(setupApi, id);
-      const workspace = work.workspaces.find((w: any) => w.epoch === epoch); const hostId = context.individualHostId();
-      if (!workspace || workspace.host !== hostId || await realpath(process.cwd()) !== await realpath(workspace.path)) throw new Error('Run watch from the assigned workspace on its registered host');
-      const workerStatus = await setupApi('status'); if (workerStatus.actor?.role !== 'worker') throw new Error('watch requires a worker credential; never pass operator or producer credentials to implementation processes');
-      const watchToken = await context.individualToken();
-      // Under both names, so a MAINWORKS_* value this shell carried never shadows the worker's own (GY-3573).
-      const own = { URL: base, TOKEN: watchToken, CLI: await context.activeCliPath(), HOST_ID: hostId };
-      for (const [name, value] of Object.entries(own)) process.env[`GRAPHYARD_${name}`] = process.env[`MAINWORKS_${name}`] = value;
-      // `complete` ends the lease, so the renewal after a submission is refused by design: say
-      // so before the supervisor stops the session, so the stop reads as the end of the attempt
-      // rather than as a lost assignment. A direct single-attempt fetch surfaces connection errors
-      // and 5xx immediately to `supervise()`, which owns the 5-minute unreachable retry loop (GY-3785).
-      const renewUrl = `${base.replace(/\/+$/, '')}/api/work/${work.id}/heartbeat`;
-      const renew = async () => {
-        try {
-          const response = await fetch(renewUrl, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${watchToken}`, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
-            body: JSON.stringify({ epoch }),
-            signal: AbortSignal.timeout(15_000),
-          });
-          const body = await response.json();
-          if (!response.ok) {
-            const error = new Error(JSON.stringify(body));
-            (error as any).confirmedRefusal = isConfirmedCoordinationRefusal(response.status, body);
-            (error as any).status = response.status;
-            throw error;
-          }
-          return body;
-        } catch (error) {
-          if (error instanceof Error && error.message.includes('ended when') && error.message.includes('was submitted')) console.error(`${work.key} epoch ${epoch} was submitted; its implementation lease has ended and the worker session is being stopped.`);
-          throw error;
-        }
-      };
-      // The agent leads its own process group inside the headless run's own scope (GY-3259), and its output goes to the run log.
-      process.exitCode = await supervise(args[separator + 1], args.slice(separator + 2), epoch, renew, {
-          detached: true,
-          ...(setting('RUN_LOG') ? { log: setting('RUN_LOG') } : {}),
-        });
-    },
+    run: async context => (await import('../watch.js')).runWatch(context),
   },
 ]);
