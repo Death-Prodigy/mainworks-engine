@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { Launcher, runCycle } from '../src/daemon/cycle.js';
@@ -169,6 +169,8 @@ test('unit:stale-helper-without-signers-is-replaced — refreshing a host whose 
   const after = await hostsModule.probeHost(target, run, knownHosts, login);
   assert.equal(after.ok, true);
   assert.equal(after.shim, hostShimDigest, 'host now runs the current helper');
+  const signersFile = await readFile(join(hosts.host('vish-msi-compute'), 'etc', 'ssh', 'graphyard_helper_signers'), 'utf8');
+  assert.ok(signersFile.includes(hostsModule.helperSigner()), 'helper signers file carries this coordinator signing key');
   assert.ok(!(await authorizedKeys(hosts, 'vish-msi-compute')).includes(vishMsiHelperName), 'no key names the old helper any more');
 
   // Failure path: when sudo on that door asks for a password, refreshHostHelper preserves the KeyError MAINWORKS_SIGNERS reason.
