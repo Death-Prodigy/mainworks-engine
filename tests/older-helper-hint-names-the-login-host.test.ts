@@ -87,10 +87,11 @@ test(`${proof} — recorded login USER@HOST is preferred over current user, and 
   assert.ok(line!.text.includes('mainworks host add alice@omarchypc'), line!.text);
   assert.ok(line!.next.includes('mainworks host add alice@omarchypc'), line!.next);
 
+  const dummyKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFJpeHR1cmU test';
   // 2. host add without a terminal on vish@omarchypc-compute (resolving to omarchypc:2222) targets
   // the login target (never the helper-port alias).
   await assert.rejects(
-    addHost('vish@omarchypc-compute', { file: join(dir, 'empty-hosts.json'), knownHosts: join(dir, 'known_hosts'), run, terminal: false }),
+    addHost('vish@omarchypc-compute', { file: join(dir, 'empty-hosts.json'), knownHosts: join(dir, 'known_hosts'), run, terminal: false, publicKey: dummyKey }),
     (error: Error) => {
       assert.match(error.message, /^vish@omarchypc was not prepared:/);
       assert.doesNotMatch(error.message, /omarchypc-compute/);
@@ -100,7 +101,7 @@ test(`${proof} — recorded login USER@HOST is preferred over current user, and 
 
   // 3. With a recorded login for that host, host add without a terminal uses the recorded login.
   await assert.rejects(
-    addHost('vish@omarchypc-compute', { file, knownHosts: join(dir, 'known_hosts'), run, terminal: false }),
+    addHost('vish@omarchypc-compute', { file, knownHosts: join(dir, 'known_hosts'), run, terminal: false, publicKey: dummyKey }),
     (error: Error) => {
       assert.match(error.message, /^alice@omarchypc was not prepared:/);
       assert.doesNotMatch(error.message, /omarchypc-compute/);

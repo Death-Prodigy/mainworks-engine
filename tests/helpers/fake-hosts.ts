@@ -36,6 +36,8 @@ export interface FakeHost {
   tamperSlirpChecksum?: boolean;
   /** GY-3834: not prepared; the owner's own login (vish) opens a plain shell whose sudo is the stand-in, so `host add vish@HOST` prepares it over SSH. */
   owner?: boolean;
+  /** GY-4302: override the public key authorized for this host's owner login when testing real key-matching in stand-in ssh. */
+  authorizedKey?: string;
   /** GY-3879: what `sudo -u USER` runs may write only that user's home, the run directory and the log (Landlock), as a real unprivileged user may; root's lines write anywhere. */
   confineUser?: boolean;
   /** Redirect /sys/class/hwmon into the fixture so probes skip reading the host's sysfs sensors. */
@@ -346,13 +348,15 @@ export async function fakeHosts(label: string, hosts: FakeHost[]): Promise<FakeH
       await setupHostRoot(host, dir);
       const home = join(dir, 'home', ownerLogin);
       await mkdir(join(home, '.ssh'), { recursive: true });
-      await writeFile(join(home, '.ssh', 'authorized_keys'), `${fixturePublicKey}\n`);
+      await writeFile(join(home, '.ssh', 'authorized_keys'), `${host.authorizedKey ?? fixturePublicKey}\n`);
       continue;
     }
     if (host.unrestricted) {
       const home = join(dir, 'home', 'vish');
       await mkdir(join(home, '.ssh'), { recursive: true });
-      await writeFile(join(home, '.ssh', 'authorized_keys'), `${fixturePublicKey}\n`);
+      await mkdir(join(dir, 'standins'), { recursive: true });
+      await executable(join(dir, 'standins', 'sudo'), '#!/bin/sh\necho "sudo: a password is required" >&2\nexit 1\n');
+      await writeFile(join(home, '.ssh', 'authorized_keys'), `${host.authorizedKey ?? fixturePublicKey}\n`);
       continue;
     }
     outputs.set(host.name, await runPrepareScript(host, dir));
@@ -367,11 +371,12 @@ export async function fakeHosts(label: string, hosts: FakeHost[]): Promise<FakeH
     if (host.docker === false) await writeFile(join(dir, 'home', hostUser, 'bin', 'docker'), '#!/bin/sh\nexit 1\n');
   }
   await executable(join(bin, 'ssh'), `#!/bin/sh
-G= port= target= last=
+G= port= target= last= identity=
 while [ $# -gt 0 ]; do
   case "$1" in
     -G) G=1 ;;
     -p) port="$2"; shift ;;
+    -i) identity="$2"; shift ;;
     -o|-F) shift ;;
     -t) ;;
     *) if [ -z "$target" ]; then target="$1"; else last="$1"; fi ;;
@@ -400,8 +405,17 @@ if [ "$port" != 22 ]; then
   /usr/bin/grep -qx "AllowUsers $user" "$conf" || { echo "$user@$host: Permission denied (publickey)." >&2; exit 255; }
   force=$(sed -n 's/^ForceCommand //p' "$conf")
 fi
-# The caller's key (GY-3688: FAKE_SSH_KEY names another install's) picks its own line, as sshd does.
-line=$(/usr/bin/grep -F "\${FAKE_SSH_KEY:-${fixturePublicKey}}" "$keys" 2>/dev/null | head -n 1)
+# The caller's key (GY-3688: FAKE_SSH_KEY names another install's; GY-4302: FAKE_CHECK_KEY=1 verifies the offered -i identity) picks its own line, as sshd does.
+if [ -n "$FAKE_CHECK_KEY" ]; then
+  if [ -z "$identity" ] || [ ! -r "$identity" ]; then
+    echo "$user@$host: Permission denied (publickey)." >&2; exit 255
+  fi
+  offered=$(ssh-keygen -y -f "$identity" 2>/dev/null | awk '{print $1 " " $2}')
+  [ -n "$offered" ] || { echo "$user@$host: Permission denied (publickey)." >&2; exit 255; }
+  line=$(/usr/bin/grep -F "$offered" "$keys" 2>/dev/null | head -n 1)
+else
+  line=$(/usr/bin/grep -F "\${FAKE_SSH_KEY:-${fixturePublicKey}}" "$keys" 2>/dev/null | head -n 1)
+fi
 if [ -z "$line" ]; then echo "$user@$host: Permission denied (publickey)." >&2; exit 255; fi
 cd "$home" || exit 255
 case "$line" in 'restrict,command="'*) force=$(printf %s "$line" | sed 's/^restrict,command="\\([^"]*\\)".*/\\1/') ;; esac

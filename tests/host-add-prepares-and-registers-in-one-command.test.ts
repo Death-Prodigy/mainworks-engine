@@ -12,11 +12,10 @@ import { outdatedShimAttention } from '../src/merge-writer/remote-shards.js';
 import infra from '../src/guide/infra.js';
 import { patchEnv, withEnv } from './helpers/env.js';
 
-// GY-3834 AC-1: `host add OWNER@HOST` in a terminal prepares the machine over its own SSH session
-// (sudo there, prompts reaching the owner's terminal), records gy-compute@HOST and prints one line with
-// the probe's result. Without a terminal it changes nothing and prints that exact command. Again on a
-// prepared machine it is a no-op that says so; `host prepare` still prints the script; attention lines
-// name the one command and never a script to copy.
+// GY-3834, GY-4302: `host add OWNER@HOST` prepares the machine over its own SSH session (in a terminal
+// or from a Lead session with no TTY), records gy-compute@HOST and prints one line with the probe's
+// result. Again on a prepared machine it is a no-op that says so; `host prepare` still prints the
+// script; attention lines name the one command and never a script to copy.
 
 const proof = 'integration:host-add-prepares-and-registers-in-one-command';
 let hosts: Awaited<ReturnType<typeof fakeHosts>>, config: string, restoreEnv: () => void;

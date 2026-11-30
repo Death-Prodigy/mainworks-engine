@@ -51,6 +51,7 @@ import { applicationAttention, reworkAttention } from '../master/attention.js';
 import { lastPublic, publicLinkOffLine } from '../model/incidents.js';
 import { trialFloorAttention } from '../merge-writer/trial-load.js';
 import { humanDecisionLabel, openHumanRequests, parkedOnHuman } from '../model/human-request.js';
+import { hostsNeedingOwnerAdd } from '../model/loop-presence.js';
 import { humanAsk } from '../model/human-ask.js';
 import { blockerSince } from '../model/work.js';
 import { formatAge } from '../model/duration.js';
@@ -364,6 +365,9 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
       openHumanRequests: openHumanRequests(open, now),
       loggedOutAccounts: (fleet?.accounts ?? []).filter(account => account.enabled && account.roles.length && account.loggedIn === false && account.ineligible),
       missingCommitOwner: ownerAttention.length > 0,
+      hostOwnerAdds: hostsNeedingOwnerAdd(stateHosts),
+      appArmorNeeded: [...trialImageFault, ...stepFailureAttention].some(entry => /mainworks-trial|apparmor_parser/i.test(entry.text)),
+      tailscaleSignIn: Boolean(linkOff && /tailscale/i.test(linkOff.doing)),
     }),
     // GY-3095: the pipeline has stopped where a role cannot launch; each line names the role, the refusal, how long it has lasted and the next command.
     // GY-3204: and each application whose versionUrl lags main or fails to answer.
@@ -531,6 +535,9 @@ export function ownerAskLines(input: {
   openHumanRequests: readonly { work: string; request: { kind: string; ask?: string | null; needed: string } }[];
   loggedOutAccounts: readonly { name: string; roles: readonly { role: string }[] }[];
   missingCommitOwner: boolean;
+  hostOwnerAdds?: readonly { host: string; machine: string; command: string }[];
+  appArmorNeeded?: boolean;
+  tailscaleSignIn?: boolean;
 }): string[] {
   const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
   const lines: string[] = [];
@@ -544,6 +551,15 @@ export function ownerAskLines(input: {
   }
   if (input.missingCommitOwner) {
     lines.push(oneLine(`Commit author: ${ownerAttentionLine} (needs a person: owner identity)`));
+  }
+  for (const entry of input.hostOwnerAdds ?? []) {
+    lines.push(oneLine(`${entry.machine}: run ${entry.command} once to update its old helper (needs a person: sudo password once)`));
+  }
+  if (input.appArmorNeeded) {
+    lines.push(oneLine(`Trial AppArmor profile: rerun mainworks up to load mainworks-trial (needs a person: sudo password once)`));
+  }
+  if (input.tailscaleSignIn) {
+    lines.push(oneLine(`Team access: sign in to Tailscale on this machine so the public link serves (needs a person: Tailscale account credential)`));
   }
   return lines;
 }
