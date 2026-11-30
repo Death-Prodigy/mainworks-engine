@@ -124,6 +124,12 @@ const noteRefusal = (writer: MergeWriterState, refusal: MergeWriterState['refusa
   writer.refusals = [...writer.refusals.filter(entry => entry.key !== refusal.key || entry.head !== refusal.head), refusal].slice(-mergeWriterKeptRefusals);
 };
 
+/** What a trial reads of the item it carries, in this process or detached: its proofs, whether it reproduces, its approved selector, and the host it runs on. */
+const trialItemInputs = (item: Parameters<MergePorts['trial']>[2], trialHost: string | undefined) => {
+  const selectorApproved = 'observation' in item && (!!exactApproval(item as Work) || !!carriedApproval(item as Work));
+  return { proofs: criterionProofs(item), e2eProofs: e2eProofsOf(item), checkProofs: checkProofsOf(item), reproduce: item.type !== 'chore', ...(selectorApproved ? { selectorApproved: true as const } : {}), ...(trialHost ? { trialHost } : {}) };
+};
+
 /**
  * GY-3290: a trial — a merge's, the batch gate's, a diagnostic's, a revert's; in this process or
  * detached — is one heavy job of the host: it waits here for a slot of the budget every Mainworks
@@ -191,14 +197,9 @@ export function mergeWriterReads(config: Pick<MasterConfig, 'baseBranch' | 'run'
       const changes = (await git('diff', '--name-status', '--no-renames', baseTip, merged.mergeSha)).split('\n').filter(line => line.trim()).map(line => line.trim().split('\t') as [string, string]);
       return { mergeSha: merged.mergeSha, files: changes.map(([, path]) => path), addedOrModified: changes.filter(([status]) => status === 'A' || status === 'M').map(([, path]) => path), added: changes.filter(([status]) => status === 'A').map(([, path]) => path) };
     },
-    trial: async (mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal, timeoutMs) => {
-      const proofs = criterionProofs(item);
-      // Discovered inside each retried attempt (GY-1832), so a git grep that fails or times out is timed and retried like the trial's other reads.
-      const discoverProofFiles = (runOptions: { timeoutMs?: number }) => proofTestFiles(run, root, mergeSha, proofs, runOptions);
-      const selectorApproved = 'observation' in item && (!!exactApproval(item as Work) || !!carriedApproval(item as Work));
-      return heavyTrial(item.key, onStep, signal, trialHost => (options.trial ?? runMergeTrial)({ root, base: options.base, caches: true, mergeSha, changedFiles: files, proofs, e2eProofs: e2eProofsOf(item), checkProofs: checkProofsOf(item), proofFiles: [], discoverProofFiles, ...(item.environments ? { e2eOrigins: item.environments } : {}), key: item.key, reproduce: item.type !== 'chore', run, environment: options.environment, hidden, ...(baseTip ? { baseTip } : {}), ...(selectorApproved ? { selectorApproved: true } : {}), ...(trialHost ? { trialHost } : {}), ...(onStep ? { onStep } : {}), ...(onTiming ? { onTiming } : {}), ...(signal ? { signal } : {}),
-        ...trialShareAllowance(share, timeoutMs) }));
-    },
+    // Proof files are discovered inside each retried attempt (GY-1832), so a git grep that fails or times out is timed and retried like the trial's other reads.
+    trial: async (mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal, timeoutMs) => heavyTrial(item.key, onStep, signal, trialHost => (options.trial ?? runMergeTrial)({ root, base: options.base, caches: true, mergeSha, changedFiles: files, ...trialItemInputs(item, trialHost), proofFiles: [],
+      discoverProofFiles: runOptions => proofTestFiles(run, root, mergeSha, criterionProofs(item), runOptions), ...(item.environments ? { e2eOrigins: item.environments } : {}), key: item.key, run, environment: options.environment, hidden, ...(baseTip ? { baseTip } : {}), ...(onStep ? { onStep } : {}), ...(onTiming ? { onTiming } : {}), ...(signal ? { signal } : {}), ...trialShareAllowance(share, timeoutMs) })),
     // GY-1902: an item citing a case bound to a declared static application is previewed from the coordinator checkout, its record written through the merge-record route.
     itemPreviews: { root, base: options.base, timeoutMs: trialTimeoutMinutes * 60_000, run, hostEnvironment: options.environment, now: options.now,
       delivery: () => loadProjectDelivery(options.environment ?? process.env, root), baseTip: tip, record: (item, preview, site) => options.record(item, previewRecordEvent(preview, site)), ...options.itemPreviews },
@@ -263,19 +264,18 @@ async function baseFailureHolds(reads: MergeWriterReads, ledger: Readonly<Record
  */
 async function gateFailureHolds(reads: MergeWriterReads, due: readonly Work[]): Promise<{ red: boolean; held: Set<string>; reason: string }> {
   const none = { red: false, held: new Set<string>(), reason: '' };
-  if (!reads.gate || !due.length) return none;
-  const record = readGateRecord(gateRecordPath(reads.gate.root));
-  if (!record?.lastOutcome || record.lastOutcome.outcome !== 'error' || !/naming no failing test/i.test(record.lastOutcome.reason ?? '')) return none;
+  const record = due.length ? gateRedRecord(reads) : null;
+  if (!record) return none;
   try {
-    const tip = (await reads.fetch()).toLowerCase();
-    if (!gateFailedNamingNoTest(record, tip)) return none;
-    return {
-      red: true,
-      held: new Set(due.filter(work => !isHotfix(work) && !isGateRepair(work) && !isBaseRepair(work)).map(work => work.id)),
-      reason: record.lastOutcome.reason ?? 'the batch gate failed naming no failing test',
-    };
+    if (!gateFailedNamingNoTest(record, (await reads.fetch()).toLowerCase())) return none;
+    return { red: true, held: new Set(due.filter(work => !isHotfix(work) && !isGateRepair(work) && !isBaseRepair(work)).map(work => work.id)), reason: record.lastOutcome?.reason ?? 'the batch gate failed naming no failing test' };
   } catch { return none; }
 }
+/** The batch gate's record while its last run failed naming no failing test, else null. */
+const gateRedRecord = (reads: MergeWriterReads) => {
+  const record = reads.gate ? readGateRecord(gateRecordPath(reads.gate.root)) : null;
+  return record?.lastOutcome?.outcome === 'error' && /naming no failing test/i.test(record.lastOutcome.reason ?? '') ? record : null;
+};
 
 /** What a serve-revert flight (GY-2990) settled as: the pushed revert, a held revert, or one to try again. */
 export type RevertSettled = { ok: true } | { ok: false; reason: string; retry?: boolean };
@@ -860,10 +860,8 @@ function mergeFlightTrials(reads: MergeWriterReads, state: DaemonState, persist:
     }
     if (!launch) return reads.trial(mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal, timeoutMs);
     await reads.ensureTrialImage?.();
-    const selectorApproved = 'observation' in item && (!!exactApproval(item as Work) || !!carriedApproval(item as Work));
-    const launched = launch({ key: item.key, head: heads?.[0]?.head ?? mergeSha, mergeSha,
-      baseTip: baseTip?.toLowerCase() ?? null, changedFiles: [...files], proofs: criterionProofs(item), e2eProofs: e2eProofsOf(item), checkProofs: checkProofsOf(item),
-      reproduce: item.type !== 'chore', cores: null, ...(selectorApproved ? { selectorApproved: true } : {}), ...(trialHost ? { trialHost } : {}), ...trialShareAllowance(share, timeoutMs, reads.cores), ...(share === 1 && reads.cores ? { cores: reads.cores } : {}) });
+    const launched = launch({ key: item.key, head: heads?.[0]?.head ?? mergeSha, mergeSha, baseTip: baseTip?.toLowerCase() ?? null, changedFiles: [...files], cores: null,
+      ...trialItemInputs(item, trialHost), ...trialShareAllowance(share, timeoutMs, reads.cores), ...(share === 1 && reads.cores ? { cores: reads.cores } : {}) });
     // The run's directory is persisted on the in-flight entry before its verdict can land, so a restart after it adopts the run.
     const entry = state.mergeWriter.inFlights?.find(candidate => candidate.key === item.key);
     if (entry) { entry.host = trialHost ? machineName(trialHost) : 'this machine'; entry.run = { directory: launched.directory, mergeSha }; await persist().catch(() => {}); }
@@ -1210,11 +1208,7 @@ export async function mergeWriterStep(cycle: Cycle) {
   const parallel = Math.min(nowCap, Math.max(mergeFloor, hostNow - batchGateBusySlots(state)));
   // GY-4159: when the batch gate failed naming no failing test, keep one slot open for hotfixes and
   // batch-gate-repaired items so a busy gate/diagnostics slot cannot starve the repair.
-  const gateRedRecord = reads.gate ? readGateRecord(gateRecordPath(reads.gate.root)) : null;
-  const gateRedBypass = gateRedRecord?.lastOutcome?.outcome === 'error'
-    && /naming no failing test/i.test(gateRedRecord.lastOutcome.reason ?? '')
-    && trialCapNow(state, fullCap) >= 1
-    && snapshot.work.some(item => isHotfix(item) || isGateRepair(item));
+  const gateRedBypass = !!gateRedRecord(reads) && trialCapNow(state, fullCap) >= 1 && snapshot.work.some(item => isHotfix(item) || isGateRepair(item));
   const admitSlots = gateRedBypass ? Math.max(parallel, 1) : parallel;
   const busy = new Set([...live].flatMap(flight => flight.keys ?? [flight.key])), busySlots = flightSlots(state);
   // Pushing a completed trial takes no trial slot, even while every slot is occupied.
