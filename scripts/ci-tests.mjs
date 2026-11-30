@@ -68,6 +68,7 @@ const staticRuleTests = [
   'tests/no-old-name.test.ts',
   'tests/knip-clean.test.ts',
   'tests/schema-generation-guard.test.ts',
+  'tests/owner-asks-only-for-passwords-money-credentials.test.ts',
 ];
 const staticRuleSet = new Set(staticRuleTests);
 

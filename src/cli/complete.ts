@@ -423,6 +423,7 @@ const staticRuleTests = [
   'tests/import-cycles.test.ts',
   'tests/no-old-name.test.ts',
   'tests/knip-clean.test.ts',
+  'tests/owner-asks-only-for-passwords-money-credentials.test.ts',
 ] as const;
 
 /** First failing detail line from a static-rule test run: an offending `path:line:...` line if present, else the first assertion/error line. */
