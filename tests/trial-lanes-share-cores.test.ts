@@ -102,8 +102,8 @@ for (const withGate of [false, true]) test(`e2e:trial-lanes-share-cores — ${wi
     const work = (await store.pool.query('SELECT document FROM work_items ORDER BY document->>\'key\'')).rows.map(row => row.document as Work);
     const effects = { mergeWriter: reads, persist: async () => {}, rework: async () => {} };
     const cycle = { state, effects, now: () => now, snapshot: { work, now: at }, performed: [], log: () => {} } as unknown as Cycle;
-    // A real batch-gate flight held in fetch, so it is busy while the writer selects slots.
-    const gateReads = { ...reads, gate: { root: fixture.root, repository: 'fixture/lanes' }, git: async () => '', fetch: async () => { await gateWait; return baseTip; } };
+    // A real batch-gate flight held past fetch, so it is busy without holding the shared ref turn while the writer selects slots.
+    const gateReads = { ...reads, gate: { root: fixture.root, repository: 'fixture/lanes' }, git: async () => { await gateWait; return ''; }, fetch: async () => 'b'.repeat(40) };
     await writeGateRecord(gateRecordPath(fixture.root), { ...bootstrapGate('fixture/lanes', baseTip), diagnosticsAt: at });
     if (withGate) gateFlight = await batchGateStep({ ...cycle, effects: { ...cycle.effects, mergeWriter: gateReads } });
     await gateFlight?.diagnostics;

@@ -12,7 +12,7 @@ import { onboardingCase } from '../onboarding-time.js';
 import { baseStillFails, relandItemFor, revertMergeCommit, serveLandings, serveRangeCommits, trialAndPushRevert, type ServeRevertPorts } from '../merge-writer/serve-revert.js';
 import { gateTrialKey as gateKey, trialStartOwner, trialStartWaiting } from '../merge-writer/trial-load.js';
 import { caseDetails, caseFailed, caseOutputs, lines, outputLines, shardedCatalog, type CatalogRun } from './catalog-shards.js';
-import { heavyTrial, oweServeRevertRecord, trialShareAllowance, type MergeWriterReads } from './cycle-merge-writer.js';
+import { heavyTrial, oweServeRevertRecord, sharedTurns, trialShareAllowance, type MergeWriterReads } from './cycle-merge-writer.js';
 import { criterionProofs, e2eProofsOf, openFlakyItem } from '../merge-writer/executor.js';
 import type { Cycle } from './cycle.js';
 import { actionLine } from './run.js';
@@ -395,11 +395,14 @@ async function rolloutCommit(root: string, repository: string, reads: MergeWrite
  * the cycle; the scheduled diagnostics run beside it when due. Neither blocks the cycle or a merge.
  */
 export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'snapshot' | 'now' | 'log'>) {
-  const reads = cycle.effects.mergeWriter, gate = reads?.gate;
+  const rawReads = cycle.effects.mergeWriter, gate = rawReads?.gate;
   // GY-3450: a drain never stops the gate — it is the deploy path; the diagnostics wait it out (GY-3304).
-  if (!reads?.git || !gate) return null;
+  if (!rawReads?.git || !gate) return null;
+  // GY-4378: serialize the gate's fetch, revert push and verified-ref push with the merge writer's
+  // ref turns on the same checkout so concurrent git operations never collide on refs/remotes/origin/*.lock.
+  const reads = sharedTurns(cycle.state, rawReads, { holdForGate: false });
   const file = gateRecordPath(gate.root);
-  const git = reads.git;
+  const git = rawReads.git;
   // GY-3336: while the fetch-refusal backoff stands, neither the gate nor its bootstrap fetches —
   // the refusal is the owner's to fix, and the loop has already said so in one standing line.
   const standing = cycle.state.actions[fetchRefusalKey];
