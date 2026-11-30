@@ -1,35 +1,12 @@
 // Concern: GY-3412 — graphyard-host-shim, the only command this machine's SSH key may run on a host
-// (authorized_keys restrict,command=…, written by `mainworks host prepare`). It runs as the host's
-// unprivileged gy-compute user with rootless Docker and answers fixed verbs with validated arguments:
-//   probe                          the shim's own digest and verbs (GY-3517), then cores, load, CPU steal, sensors and running trial containers
-//   receive-pack REPO SHA          a git pack on stdin into the per-repo mirror ~/.graphyard/mirrors/REPO.git
-//   receive-image IMAGE            `docker save` output on stdin, loaded once per warm image; GY-3952: an older one of its family goes
-//                                  only when this install alone loaded it and no run named it for an hour
-//   receive-image RUN FILE IMAGE ID [check]  GY-3825: check or load a Compose service image named by RUN's committed FILE
-//   prepare-run REPO SHA IMAGE     a checkout of SHA cloned from the mirror under ~/.graphyard/runs,
-//                                  or `need-pack LAST` / `need-image` when the host lacks either
-//   run-shard RUN INDEX            JSON {files, argv, cpus, deadline} on stdin, nothing else; the trial launcher runs argv
-//                                  in IMAGE with --network=none, CPU, memory and process limits, only RUN mounted
-//   run-e2e RUN INDEX              GY-4140: as run-shard, for a shard of e2e cases, on Docker's bridge network (outbound allowed) as a local trial's e2e cases run
-//   fetch-records RUN INDEX        the shard's per-file records
-//   run-check RUN                  JSON {file, services, argv, cpus, deadline} on stdin (GY-3645): the commit's own Compose file
-//                                  started as one project, argv run by the trial launcher on its first service's network
-//                                  with the services' variables, the project and its volumes removed whatever argv answered
-//   clean RUN                      remove a run directory
-//   update-shim DIGEST             GY-3780: an SSH signature then this release's shim on stdin, kept as gy-compute's own copy, which the
-//                                  installed shim runs from then on, only when its SHA-256 is DIGEST and (GY-3879) a coordinator key in the
-//                                  root-owned /etc/ssh/graphyard_helper_signers signed it
-//   share / unshare                GY-3834: one ssh-ed25519 public key line on stdin, bound to this same helper (restrict: no shell,
-//                                  pty or forwarding) with its own state directory under ~/.graphyard/installs, or that key's shared line removed
-// GY-3879: a shared key (the helper started with --home) is refused update-shim, share and unshare, and never re-tags an image another install loaded.
-//   run-session RUN                GY-3405: one agent session in IMAGE with RUN's checkout mounted at the session's own
-//                                  working directory; the first stdin line is JSON {argv, env, cwd, homes}, nothing else,
-//                                  each home an in-memory tmpfs; the rest of stdin (the login) goes straight into the container;
-//                                  no Docker log, a memory limit, a deadline, and a guardian that removes the container
-// Anything else is refused. As in a local trial, containers may start nested sandboxes (seccomp and system
-// paths unconfined, the mainworks-trial AppArmor profile where Docker uses AppArmor; GY-3549), and never
-// get the Docker socket, so a shard, which has no network either, reaches no private address, the tailnet or the host.
-// A check's Compose project may reach no host path outside its run directory, nor any host namespace, device or capability.
+// (authorized_keys restrict,command=…, written by `mainworks host prepare`). Runs as unprivileged
+// gy-compute with rootless Docker and answers fixed verbs with validated arguments:
+//   probe | receive-pack REPO SHA | receive-image (IMAGE | BASE [ID [check]] | RUN FILE IMAGE ID [check])
+//   prepare-run REPO SHA IMAGE | run-shard RUN INDEX | run-e2e RUN INDEX | fetch-records RUN INDEX
+//   run-check RUN | clean RUN | run-session RUN | update-shim DIGEST | share | unshare | share-key
+// GY-3879: a shared key (--home) is refused update-shim, share, unshare and share-key, and never re-tags another install's image.
+// Containers get no Docker socket, seccomp/system paths unconfined (mainworks-trial AppArmor where enabled; GY-3549);
+// shards have --network=none, e2e cases use bridge (GY-4140), and Compose checks stay within their run directory.
 import { createHash } from 'node:crypto';
 import { trialLauncher } from './merge-writer/trial-container.js';
 import { trialAppArmorProfile } from './merge-writer/trial-apparmor.js';
@@ -58,22 +35,11 @@ const warmImagePattern = /^graphyard-warm:[0-9a-f]{12}-(?:[0-9a-f]{12}|none)(?:-
 
 /** GY-3405: no agent session runs longer on a host; Mainworks ends every session well before. */
 const sessionHours = 8;
-/**
- * GY-3517: the verbs this shim speaks, each with a revision. Bump a verb's revision when a release
- * changes what it does in a way a trial relies on, and add a new verb here; any other change to the
- * shim (its launcher, limits, wording) leaves this list alone, so hosts on the older shim keep taking shards.
- */
+/** GY-3517: the verbs this shim speaks, each with a revision; bump only when a release changes behaviour a trial relies on. */
 export const hostShimVerbs = ['probe:1', 'probe:2', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'run-shard:4', 'run-e2e:1', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1', 'share:2', 'shares:1'];
-/** GY-4010: `shares:1` marks a helper carrying this release's shipped shares, so the loop sends it to every host. */
-/** GY-3645: `run-check` is no trial verb: a host takes a whole check once its probe names a Compose plugin, which only a shim with the verb prints. */
 /** The verbs a merge trial uses: a host whose shim lacks any of them (and every older form the coordinator still speaks) takes no shards until prepare runs again there. */
 export const trialVerbs = hostShimVerbs.filter(verb => !/^(?:run-session|update-shim|shares?|run-e2e):/.test(verb));
-/**
- * GY-3804: older verb revisions the coordinator still speaks beside the current one in `hostShimVerbs`.
- * A host speaking any listed revision for a trial verb stays ready; one lacking every supported revision
- * waits for prepare. When a verb's revision is bumped in `hostShimVerbs`, add its previous revision here
- * and keep a coordinator branch for it until every host has moved on.
- */
+/** GY-3804: older verb revisions the coordinator still speaks beside the current one in `hostShimVerbs`. */
 const olderTrialVerbs: Readonly<Record<string, readonly string[]>> = {
   'probe:2': ['probe:1'],
   'receive-image:3': ['receive-image:2', 'receive-image:1'],
@@ -89,24 +55,21 @@ export const legacyShimVerbs: Record<string, readonly string[]> = {
 /** The verbs a probed shim speaks: its probe's verbs line, else what its digest is known to speak. */
 export const probeShimVerbs = (probe: { shim: string | null; verbs: string[] | null }): readonly string[] =>
   probe.verbs ?? (probe.shim === hostShimDigest ? hostShimVerbs : probe.shim ? legacyShimVerbs[probe.shim] : undefined) ?? [];
+const supportsVerb = (verb: string) => (verbs?: readonly string[] | null) => !verbs || verbs.includes(verb);
 /** GY-3804: whether a host's probed verbs accept the commit-keyed v2 warm image tag (absent verbs default to v2). */
 export const supportsWarmImageV2 = (verbs?: readonly string[] | null) =>
   !verbs || ((verbs.includes('receive-image:2') || verbs.includes('receive-image:3')) && verbs.includes('prepare-run:2'));
 /** GY-3825: whether a host's probed verbs accept check service images over receive-image:3 (absent verbs default to current). */
-export const supportsCheckImages = (verbs?: readonly string[] | null) =>
-  !verbs || verbs.includes('receive-image:3');
+export const supportsCheckImages = supportsVerb('receive-image:3');
 /** GY-3928: whether a host's probed verbs accept the GY-3914 per-run nonce on run-shard and return its nonce-authenticated verdict (absent verbs default to current). */
-export const supportsRunShardNonce = (verbs?: readonly string[] | null) =>
-  !verbs || verbs.includes('run-shard:3');
+export const supportsRunShardNonce = supportsVerb('run-shard:3');
 /** GY-4150: whether a probed helper counts trial slots in gy-compute's shared pool rather than per install. */
 export const hasSharedTrialSlots = (probe: { shim: string | null; verbs: string[] | null }) =>
   probeShimVerbs(probe).includes('run-shard:4');
 /** GY-4140: whether a host's probed verbs run e2e cases on the bridge network (absent verbs default to current); a host without it runs none, and readiness never depends on it. */
-export const supportsNetworkedE2e = (verbs?: readonly string[] | null) =>
-  !verbs || verbs.includes('run-e2e:1');
+export const supportsNetworkedE2e = supportsVerb('run-e2e:1');
 /** GY-4255: whether a host's probed verbs report per-CPU heat limits and accept per-host hotCelsius overrides (absent verbs default to current). */
-export const supportsHeatLimit = (verbs?: readonly string[] | null) =>
-  !verbs || verbs.includes('probe:2');
+export const supportsHeatLimit = supportsVerb('probe:2');
 /** GY-3952: the verbs this release speaks that a probed helper lacks; a coordinator updates a helper only for one of these, never for its digest alone. */
 export const missingHelperVerbs = (probe: { shim: string | null; verbs: string[] | null }) => {
   const speaks = probeShimVerbs(probe);
@@ -118,8 +81,7 @@ export const missingTrialVerbs = (probe: { shim: string | null; verbs: string[] 
   return required.filter(verb => !speaks.includes(verb) && !(olderTrialVerbs[verb] ?? []).some(older => speaks.includes(older)));
 };
 
-/** GY-4010: the shares files this release ships (deploy/shares/*.json, which the owner copies to a host), by machine hostname;
- * built in, so the bundled server and image, which carry no deploy/ folder, load without reading them. */
+/** GY-4010: the shares files this release ships (deploy/shares/*.json, which the owner copies to a host), by machine hostname. */
 export const shippedShares: Record<string, object> = {
   omarchypc: { host: 'omarchypc-compute', hostname: 'omarchypc', totals: { shards: 30, containers: 16, sessions: 4 }, owner: { shards: 16, containers: 8, sessions: 2 }, default: { shards: 14, containers: 8, sessions: 2 }, installs: {} },
   'vish-msi': { host: 'vish-msi-compute', hostname: 'vish-msi', totals: { shards: 22, containers: 12, sessions: 4 }, owner: { shards: 12, containers: 6, sessions: 2 }, default: { shards: 10, containers: 6, sessions: 2 }, installs: {} },
@@ -142,7 +104,7 @@ export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock"
 run_verbs() {
   exec python3 -I -c "$(cat <<'GRAPHYARD_VERBS'
-import fcntl, glob, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
+import contextlib, fcntl, glob, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 LAUNCHER = ${JSON.stringify(trialLauncher)}
 asked = os.environ.get('SSH_ORIGINAL_COMMAND', '')
 def refuse():
@@ -151,12 +113,25 @@ def refuse():
 shared = len(sys.argv) == 3
 base_home = os.path.expanduser('~')
 home = sys.argv[2] if shared else base_home
-# GY-4010: each install key's share of this machine: ~/.graphyard/shares.json, else the shipped file for this machine
-# (deploy/shares, when gy-compute runs it). The host's own key is 'owner' (falling back to 'default'); a shared key is
-# its state folder's name (its key's hash) under 'installs', else 'default'. Without either file, nothing changes.
+# GY-4010: each install key's share of this machine: ~/.graphyard/shares.json, else shipped shares for gy-compute.
 SHARES_FILE = os.path.join(base_home, '.graphyard', 'shares.json')
 SHARES_STATE = os.path.join(base_home, '.graphyard', 'shares-state')
 SHIPPED_SHARES = json.loads(${JSON.stringify(JSON.stringify(shippedShares))})
+def _drop(path, fd=None):
+    try: os.unlink(path)
+    except OSError: pass
+    if fd is not None:
+        try: os.close(fd)
+        except OSError: pass
+@contextlib.contextmanager
+def shares_lock():
+    os.makedirs(SHARES_STATE, exist_ok=True)
+    fd = os.open(os.path.join(SHARES_STATE, 'lock'), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 def load_shares():
     import pwd, socket
     try:
@@ -173,26 +148,16 @@ def load_shares():
         return max(0, int((entry or {}).get(kind, 0)))
     return me, totals, share_of
 def _read_locked_json(path):
-    try:
-        fd = os.open(path, os.O_RDWR)
-    except OSError:
-        return None
+    try: fd = os.open(path, os.O_RDWR)
+    except OSError: return None
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        try:
-            raw = os.pread(fd, 4096, 0).decode('utf-8', 'replace')
-            return json.loads(raw)
-        except (OSError, ValueError):
-            return None
-        finally:
-            os.close(fd)
+        try: return json.loads(os.pread(fd, 4096, 0).decode('utf-8', 'replace'))
+        except (OSError, ValueError): return None
+        finally: os.close(fd)
     # Lock succeeded: owner is dead, reap it.
-    try:
-        os.unlink(path)
-    except OSError:
-        pass
-    os.close(fd)
+    _drop(path, fd)
     return None
 def scan_shares(kind):
     running, run_by, wait_by = [], {}, {}
@@ -214,102 +179,62 @@ def _lock_file(path, payload):
     fcntl.flock(fd, fcntl.LOCK_EX)
     os.write(fd, json.dumps(payload).encode())
     return fd
+def _record_slots(prefix, needs, pid, payload_of):
+    return [(p, _lock_file(p, payload_of(k))) for i, k in enumerate(needs) for p in (os.path.join(SHARES_STATE, '%s-%s-%d-%d' % (prefix, k, pid, i)),)]
 def acquire_shares(needs):
     loaded = load_shares()
     if loaded is None:
         return None
     me, totals, share_of = loaded
-    os.makedirs(SHARES_STATE, exist_ok=True)
-    pid = os.getpid()
-    waits = []
-    init_lock = os.open(os.path.join(SHARES_STATE, 'lock'), os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(init_lock, fcntl.LOCK_EX)
-        for idx, kind in enumerate(needs):
-            wpath = os.path.join(SHARES_STATE, 'wait-' + kind + '-' + str(pid) + '-' + str(idx))
-            waits.append((wpath, _lock_file(wpath, {'install': me, 'pid': pid})))
-    finally:
-        os.close(init_lock)
-    signaled = set()
+    pid, signaled = os.getpid(), set()
+    with shares_lock():
+        waits = _record_slots('wait', needs, pid, lambda _: {'install': me, 'pid': pid})
     try:
         while True:
-            lock_fd = os.open(os.path.join(SHARES_STATE, 'lock'), os.O_RDWR | os.O_CREAT, 0o600)
-            try:
-                fcntl.flock(lock_fd, fcntl.LOCK_EX)
-                admit = {}
-                can_admit = True
+            with shares_lock():
+                admit, can_admit = {}, True
                 for kind in needs:
                     if totals[kind] <= 0:
                         sys.exit('graphyard-host-shim refuses: no ' + kind + ' share on this host')
                     entries, run_by, wait_by = scan_shares(kind)
-                    run_total = sum(run_by.values())
-                    my_run = run_by.get(me, 0)
-                    my_share = share_of(me, kind)
+                    run_total, my_run, my_share = sum(run_by.values()), run_by.get(me, 0), share_of(me, kind)
                     owner_waiting = any(other != me and wait_by.get(other, 0) > 0 and run_by.get(other, 0) < share_of(other, kind) for other in wait_by)
                     if run_total < totals[kind]:
-                        if my_run < my_share:
-                            admit[kind] = False
-                        elif not owner_waiting:
-                            admit[kind] = True
-                        else:
-                            can_admit = False
+                        if my_run < my_share: admit[kind] = False
+                        elif not owner_waiting: admit[kind] = True
+                        else: can_admit = False
                     else:
                         can_admit = False
                         if my_run < my_share:
                             over = [e for e in entries if e.get('borrowed') and e['install'] != me and run_by.get(e['install'], 0) > share_of(e['install'], kind)]
                             if over and (kind, over[0]['path']) not in signaled:
                                 signaled.add((kind, over[0]['path']))
-                                try:
-                                    os.kill(int(over[0]['pid']), signal.SIGTERM)
-                                except OSError:
-                                    pass
+                                try: os.kill(int(over[0]['pid']), signal.SIGTERM)
+                                except OSError: pass
                 if can_admit:
-                    held = []
-                    for idx, kind in enumerate(needs):
-                        rpath = os.path.join(SHARES_STATE, 'run-' + kind + '-' + str(pid) + '-' + str(idx))
-                        held.append((rpath, _lock_file(rpath, {'install': me, 'pid': pid, 'borrowed': admit[kind]})))
+                    held = _record_slots('run', needs, pid, lambda k: {'install': me, 'pid': pid, 'borrowed': admit[k]})
                     return {'held': held, 'borrowed': any(admit.values()), 'totals': totals}
-            finally:
-                os.close(lock_fd)
             time.sleep(0.05)
     finally:
         for wpath, wfd in waits:
-            try:
-                os.unlink(wpath)
-            except OSError:
-                pass
-            os.close(wfd)
+            _drop(wpath, wfd)
 def release_shares(slot):
     if not slot:
         return
     for rpath, rfd in slot['held']:
-        try:
-            os.unlink(rpath)
-        except OSError:
-            pass
-        try:
-            os.close(rfd)
-        except OSError:
-            pass
+        _drop(rpath, rfd)
     slot['held'] = []
 if asked == 'probe':
     loaded = load_shares()
     if loaded is not None:
         me, totals, share_of = loaded
-        os.makedirs(SHARES_STATE, exist_ok=True)
-        lock_fd = os.open(os.path.join(SHARES_STATE, 'lock'), os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            _, s_run, _ = scan_shares('shards')
-            _, c_run, _ = scan_shares('containers')
-            _, ss_run, _ = scan_shares('sessions')
-        finally:
-            os.close(lock_fd)
-        s_used, c_used, ss_used = sum(s_run.values()), sum(c_run.values()), sum(ss_run.values())
+        with shares_lock():
+            runs_by = {k: scan_shares(k)[1] for k in ('shards', 'containers', 'sessions')}
+        used = {k: sum(v.values()) for k, v in runs_by.items()}
         print('share install=%s shards=%d shards-total=%d shards-used=%d shards-others=%d containers=%d containers-total=%d containers-used=%d sessions=%d sessions-total=%d sessions-used=%d sessions-others=%d' % (
-            me, share_of(me, 'shards'), totals['shards'], s_used, s_used - s_run.get(me, 0),
-            share_of(me, 'containers'), totals['containers'], c_used,
-            share_of(me, 'sessions'), totals['sessions'], ss_used, ss_used - ss_run.get(me, 0)))
+            me, share_of(me, 'shards'), totals['shards'], used['shards'], used['shards'] - runs_by['shards'].get(me, 0),
+            share_of(me, 'containers'), totals['containers'], used['containers'],
+            share_of(me, 'sessions'), totals['sessions'], used['sessions'], used['sessions'] - runs_by['sessions'].get(me, 0)))
     sys.exit(0)
 words = asked.split(' ')
 verb, args = words[0], words[1:]
@@ -335,6 +260,31 @@ def quiet(*command, **options):
     return subprocess.call(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options) == 0
 def has_image(image):
     return quiet('docker', 'image', 'inspect', image)
+def atomic_write(path, data, mode=None, dir_mode=None):
+    parent = os.path.dirname(path)
+    os.makedirs(parent, exist_ok=True) if dir_mode is None else os.makedirs(parent, mode=dir_mode, exist_ok=True)
+    with tempfile.NamedTemporaryFile('wb' if isinstance(data, bytes) else 'w', dir=parent, delete=False) as fh:
+        fh.write(data)
+    if mode is not None:
+        os.chmod(fh.name, mode)
+    os.replace(fh.name, path)
+def valid_rel_path(value):
+    return isinstance(value, str) and bool(value) and not value.startswith('/') and '..' not in value.split('/') and '\\0' not in value
+def mem_total_mb():
+    return next((int(line.split()[1]) for line in open('/proc/meminfo') if line.startswith('MemTotal:')), 4 << 20) // 1024
+def has_apparmor():
+    return 'apparmor' in subprocess.run(['docker', 'info', '--format', '{{json .SecurityOptions}}'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+def require_run_image(run_dir):
+    img = open(os.path.join(run_dir, 'image')).read().strip()
+    if not has_image(img):
+        sys.exit('${trialFaultLine}missing image ' + img)
+    return img
+def yield_borrowed(code):
+    sys.stderr.write('graphyard-host-shim: yielded borrowed share\\n')
+    sys.stderr.flush()
+    sys.exit(code)
+def compose_down(*base_cmd):
+    return quiet(*base_cmd, 'down', '--volumes', '--remove-orphans', '--rmi', 'local', '--timeout', '5')
 # GY-3952: when a run of this install last named each warm image; no upload on this host removes one any install named within the hour.
 named = os.path.join(home, '.graphyard', 'warm-named')
 def name_image(image):
@@ -348,17 +298,68 @@ def record_check_image(img_id, name):
     marker = os.path.join(check_images, img_id.replace(':', '_') + '.json')
     names = []
     if os.path.isfile(marker):
-        try:
-            names = list(json.load(open(marker)).get('names') or [])
-        except (OSError, ValueError):
-            names = []
+        try: names = list(json.load(open(marker)).get('names') or [])
+        except (OSError, ValueError): names = []
     if name not in names:
         names.append(name)
     with open(marker, 'w') as fh:
         json.dump({'id': img_id, 'names': names}, fh)
     os.utime(marker, None)
+def verify_signed(limit, noun, digest=None):
+    signature, signed, content = sys.stdin.buffer.read(limit).partition(b'-----END SSH SIGNATURE-----\\n')
+    if not signed:
+        signature, content = b'', signature
+    if digest is not None and hashlib.sha256(content).hexdigest() != digest:
+        sys.exit('graphyard-host-shim refuses the update: its content does not match ' + digest)
+    if not signed:
+        sys.exit('graphyard-host-shim refuses the ' + noun + ': no key this host was prepared with signed it')
+    own = os.environ['MAINWORKS_SHIM']
+    extra_signers = os.path.join(base_home, '.graphyard', 'helper-signers')
+    signer_lines = []
+    for candidate in (os.environ.get('MAINWORKS_SIGNERS'), '/etc/ssh/graphyard_helper_signers', extra_signers, own + '.signers'):
+        if candidate and os.path.isfile(candidate):
+            try:
+                for line in open(candidate).read().splitlines():
+                    s = line.strip()
+                    if s and s not in signer_lines:
+                        signer_lines.append(s)
+            except OSError:
+                pass
+    if not signer_lines:
+        sys.exit('this helper has no trusted signer: run mainworks host add USER@HOST once')
+    with tempfile.NamedTemporaryFile('w') as combined, tempfile.NamedTemporaryFile() as sig_file:
+        combined.write('\\n'.join(signer_lines) + '\\n')
+        combined.flush()
+        sig_file.write(signature + signed)
+        sig_file.flush()
+        verified = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', combined.name, '-I', 'mainworks-helper', '-n', 'mainworks-helper', '-s', sig_file.name],
+                                  input=content, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if verified.returncode != 0 or b'Good "mainworks-helper" signature' not in verified.stdout:
+        sys.exit('graphyard-host-shim refuses the ' + noun + ': no key this host was prepared with signed it')
+    return content, signer_lines, own, extra_signers
+def update_authorized_keys(key_text, mode):
+    found = re.fullmatch(r'(ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})( [A-Za-z0-9@._+-]{1,100})?\\n?', key_text)
+    if not found:
+        sys.exit('graphyard-host-shim refuses: not one ssh-ed25519 public key line')
+    key, ssh = found.group(1), os.path.join(base_home, '.ssh')
+    keys = os.path.join(ssh, 'authorized_keys')
+    lines = open(keys).read().splitlines() if os.path.exists(keys) else []
+    holds = lambda line: (' ' + key + ' ') in (line + ' ')
+    if any(holds(line) and ' --home ' not in line for line in lines):
+        if mode == 'share':
+            sys.exit("graphyard-host-shim refuses: that key is this host's own")
+        if mode == 'share-key':
+            return
+    # Only a shared line goes: the host's own lines stay whatever key is named.
+    lines = [line for line in lines if line and not (holds(line) and ' --home ' in line)]
+    if mode != 'unshare':
+        helper = re.match(r'graphyard-host-shim(?:-[0-9a-f]{64})?', os.path.basename(os.environ['MAINWORKS_SHIM'])).group(0)
+        state = os.path.join(base_home, '.graphyard', 'installs', hashlib.sha256(key.encode()).hexdigest()[:12])
+        os.makedirs(state, exist_ok=True)
+        lines.append('restrict,command="' + helper + ' --home ' + state + '" ' + key + (found.group(2) or ''))
+    atomic_write(keys, ''.join(line + '\\n' for line in lines), 0o600, 0o700)
 def load_compose_config(run_dir, project_name, file_path):
-    if not isinstance(file_path, str) or not file_path or file_path.startswith('/') or '..' in file_path.split('/') or '\\0' in file_path:
+    if not valid_rel_path(file_path):
         refuse()
     repo = os.path.realpath(os.path.join(run_dir, 'repo'))
     compose = os.path.realpath(os.path.join(repo, file_path))
@@ -366,15 +367,12 @@ def load_compose_config(run_dir, project_name, file_path):
     if not compose.startswith(repo + os.sep) or committed.returncode != 0 or not os.path.isfile(compose) or open(compose, 'rb').read() != committed.stdout:
         refuse()
     base = ['docker', 'compose', '-p', project_name, '--project-directory', os.path.dirname(compose), '--env-file', os.devnull, '-f', compose]
-    # Compose reads include, extends and label files from anywhere before any configuration can be checked; an escape could spell those words.
     if re.search(r'\\b(?:include|extends|label_file)\\b|\\\\[xuU]', open(compose, errors='replace').read()):
         sys.exit('graphyard-host-shim refuses: ' + file_path + ' includes or extends other files, or writes a character by an escape')
     try:
         config = json.loads(subprocess.run(base + ['config', '--format', 'json'], capture_output=True, text=True).stdout)
     except ValueError:
         sys.exit('graphyard-host-shim: docker compose cannot read ' + file_path)
-    # The host lends this run directory and nothing else: no host path outside it, no host namespace, device or
-    # capability, and no volume, network, secret or config shared or driven from outside (compose-preview.ts holds a local check alike).
     within = lambda path: isinstance(path, str) and (os.path.realpath(os.path.join(os.path.dirname(compose), path)) + os.sep).startswith(os.path.realpath(run_dir) + os.sep)
     problems = []
     for name, entry in (config.get('services') or {}).items():
@@ -421,42 +419,31 @@ if verb == 'receive-pack':
         fcntl.flock(ref_lock, fcntl.LOCK_EX)
         subprocess.check_call(['git', '--git-dir=' + mirror, 'update-ref', 'refs/graphyard/last', args[1]])
     quiet('git', '--git-dir=' + mirror, 'gc', '--auto', '-q')
-elif verb == 'receive-image' and check_image_receive:
-    run_dir = os.path.join(runs, args[0])
-    if not os.path.isdir(run_dir):
-        refuse()
-    _, config = load_compose_config(run_dir, 'mainworks-check-' + args[0][6:].lower(), args[1])
-    declared_images = {entry.get('image') for entry in (config.get('services') or {}).values() if isinstance(entry, dict) and isinstance(entry.get('image'), str)}
-    if args[2] not in declared_images:
-        refuse()
-    expected_id = args[3]
-    if shared and image_id(args[2]) not in ('', expected_id):
-        refuse()
-    if len(args) == 5:
-        if has_image(expected_id):
-            if image_id(args[2]) != expected_id:
-                subprocess.check_call(['docker', 'tag', expected_id, args[2]], stdout=subprocess.DEVNULL)
-            record_check_image(expected_id, args[2])
-            print('have')
-        else:
-            print('need-image')
-        sys.exit(0)
-    subprocess.check_call(['docker', 'load', '-q'], stdout=subprocess.DEVNULL)
-    if not has_image(expected_id):
-        sys.exit('graphyard-host-shim: the image stream does not hold ' + args[2])
-    if image_id(args[2]) != expected_id:
-        subprocess.check_call(['docker', 'tag', expected_id, args[2]], stdout=subprocess.DEVNULL)
-    record_check_image(expected_id, args[2])
-elif verb == 'receive-image' and base_image_receive:
-    before = image_id(args[0])
-    expected_id = args[1] if len(args) >= 2 else None
+elif verb == 'receive-image':
+    if check_image_receive:
+        run_dir = os.path.join(runs, args[0])
+        if not os.path.isdir(run_dir):
+            refuse()
+        _, config = load_compose_config(run_dir, 'mainworks-check-' + args[0][6:].lower(), args[1])
+        declared_images = {entry.get('image') for entry in (config.get('services') or {}).values() if isinstance(entry, dict) and isinstance(entry.get('image'), str)}
+        if args[2] not in declared_images:
+            refuse()
+        target, expected_id, check_only = args[2], args[3], len(args) == 5
+        record = lambda: record_check_image(expected_id, target)
+    elif base_image_receive:
+        target, expected_id, check_only = args[0], (args[1] if len(args) >= 2 else None), len(args) == 3
+        record = lambda: name_image(target)
+    else:
+        target, expected_id, check_only = args[0], None, False
+        record = lambda: name_image(target)
+    before = image_id(target)
     if shared and expected_id and before not in ('', expected_id):
         refuse()
-    if len(args) == 3:
+    if check_only:
         if has_image(expected_id):
             if before != expected_id:
-                subprocess.check_call(['docker', 'tag', expected_id, args[0]], stdout=subprocess.DEVNULL)
-            name_image(args[0])
+                subprocess.check_call(['docker', 'tag', expected_id, target], stdout=subprocess.DEVNULL)
+            record()
             print('have')
         else:
             print('need-image')
@@ -464,51 +451,37 @@ elif verb == 'receive-image' and base_image_receive:
     subprocess.check_call(['docker', 'load', '-q'], stdout=subprocess.DEVNULL)
     if expected_id:
         if not has_image(expected_id):
-            sys.exit('graphyard-host-shim: the image stream does not hold ' + args[0])
-        if image_id(args[0]) != expected_id:
-            subprocess.check_call(['docker', 'tag', expected_id, args[0]], stdout=subprocess.DEVNULL)
+            sys.exit('graphyard-host-shim: the image stream does not hold ' + target)
+        if image_id(target) != expected_id:
+            subprocess.check_call(['docker', 'tag', expected_id, target], stdout=subprocess.DEVNULL)
     else:
-        if not has_image(args[0]):
-            sys.exit('graphyard-host-shim: the image stream does not hold ' + args[0])
-        if shared and before and image_id(args[0]) != before:
-            quiet('docker', 'tag', before, args[0])
+        if not has_image(target):
+            sys.exit('graphyard-host-shim: the image stream does not hold ' + target)
+        if shared and before and image_id(target) != before:
+            quiet('docker', 'tag', before, target)
             refuse()
-    name_image(args[0])
-elif verb == 'receive-image':
-    before = image_id(args[0])
-    subprocess.check_call(['docker', 'load', '-q'], stdout=subprocess.DEVNULL)
-    if not has_image(args[0]):
-        sys.exit('graphyard-host-shim: the image stream does not hold ' + args[0])
-    if shared and before and image_id(args[0]) != before:
-        quiet('docker', 'tag', before, args[0])
-        refuse()
-    owned = os.path.join(home, '.graphyard', 'images')
-    os.makedirs(owned, exist_ok=True)
-    open(os.path.join(owned, args[0].replace(':', '_')), 'w').close()
-    name_image(args[0])
-    # GY-3952, GY-4160: an older warm image of this trial image and lockfile goes only when this install alone loaded it, no active run names it, and no run named it for an hour.
-    family = args[0].rsplit('-', 1)[0] + '-'
-    states = {os.path.realpath(state) for state in [os.path.join(home, '.graphyard'), os.path.join(os.path.expanduser('~'), '.graphyard')] + glob.glob(os.path.join(os.path.expanduser('~'), '.graphyard', 'installs', '*', '.graphyard'))}
-    others = [os.path.join(state, 'images') for state in states if state != os.path.realpath(os.path.join(home, '.graphyard'))]
-    active_run_images = set()
-    for state in states:
-        rdir = os.path.join(state, 'runs')
-        if os.path.isdir(rdir):
-            for entry in os.listdir(rdir):
-                img_file = os.path.join(rdir, entry, 'image')
-                if os.path.isfile(img_file):
-                    try:
-                        active_run_images.add(open(img_file).read().strip())
-                    except OSError:
-                        pass
-    for image in subprocess.run(['docker', 'images', 'graphyard-warm', '--format', '{{.Repository}}:{{.Tag}}'], capture_output=True, text=True).stdout.split():
-        marker = image.replace(':', '_')
-        if image == args[0] or image in active_run_images or not image.startswith(family) or not os.path.exists(os.path.join(owned, marker)) or any(os.path.exists(os.path.join(store, marker)) for store in others):
-            continue
-        if time.time() - max(os.path.getmtime(path) for path in [os.path.join(owned, marker)] + [os.path.join(state, 'warm-named', marker) for state in states] if os.path.exists(path)) < 3600:
-            continue
-        if quiet('docker', 'image', 'rm', image):
-            os.remove(os.path.join(owned, marker))
+    record()
+    if not check_image_receive and not base_image_receive:
+        owned = os.path.join(home, '.graphyard', 'images')
+        os.makedirs(owned, exist_ok=True)
+        open(os.path.join(owned, target.replace(':', '_')), 'w').close()
+        # GY-3952, GY-4160: prune an older warm image of this family only when this install alone loaded it, no active run names it, and no run named it for an hour.
+        family = target.rsplit('-', 1)[0] + '-'
+        states = {os.path.realpath(s) for s in [os.path.join(home, '.graphyard'), os.path.join(base_home, '.graphyard')] + glob.glob(os.path.join(base_home, '.graphyard', 'installs', '*', '.graphyard'))}
+        others = [os.path.join(s, 'images') for s in states if s != os.path.realpath(os.path.join(home, '.graphyard'))]
+        active_run_images = set()
+        for s in states:
+            for img_file in glob.glob(os.path.join(s, 'runs', '*', 'image')):
+                try: active_run_images.add(open(img_file).read().strip())
+                except OSError: pass
+        for image in subprocess.run(['docker', 'images', 'graphyard-warm', '--format', '{{.Repository}}:{{.Tag}}'], capture_output=True, text=True).stdout.split():
+            marker = image.replace(':', '_')
+            if image == target or image in active_run_images or not image.startswith(family) or not os.path.exists(os.path.join(owned, marker)) or any(os.path.exists(os.path.join(store, marker)) for store in others):
+                continue
+            if time.time() - max(os.path.getmtime(p) for p in [os.path.join(owned, marker)] + [os.path.join(s, 'warm-named', marker) for s in states] if os.path.exists(p)) < 3600:
+                continue
+            if quiet('docker', 'image', 'rm', image):
+                os.remove(os.path.join(owned, marker))
 elif verb == 'prepare-run':
     if not has_commit(args[1]):
         last = subprocess.run(['git', '--git-dir=' + mirror, 'rev-parse', '-q', '--verify', 'refs/graphyard/last'], capture_output=True, text=True).stdout.strip()
@@ -524,10 +497,8 @@ elif verb == 'prepare-run':
         if not re.fullmatch(RUN, name):
             continue
         path = os.path.join(runs, name)
-        try:
-            age = time.time() - os.path.getmtime(path)
-        except FileNotFoundError:
-            continue
+        try: age = time.time() - os.path.getmtime(path)
+        except FileNotFoundError: continue
         if age > 86400:
             shutil.rmtree(path, ignore_errors=True)
     run = tempfile.mkdtemp(prefix='trial-', dir=runs)
@@ -540,8 +511,7 @@ elif verb == 'prepare-run':
         os.symlink('/home/node/deps/node_modules', os.path.join(checkout, 'node_modules'))
     with open(os.path.join(run, 'image'), 'w') as file:
         file.write(args[2])
-    # Container GID 0 maps to the host user's group under rootless Docker. Only this
-    # run is writable by that group; UID 1000 can start Postgres without being root.
+    # Container GID 0 maps to the host user's group under rootless Docker; UID 1000 can start Postgres without being root.
     for directory, dirs, files in os.walk(run):
         os.chmod(directory, os.stat(directory).st_mode | 0o2070)
         for name in files:
@@ -550,118 +520,26 @@ elif verb == 'prepare-run':
                 os.chmod(path, os.stat(path).st_mode | 0o060)
     print('run ' + os.path.basename(run))
 elif verb == 'update-shim':
-    signature, signed, content = sys.stdin.buffer.read(1 << 20).partition(b'-----END SSH SIGNATURE-----\\n')
-    if not signed:
-        signature, content = b'', signature
-    own = os.environ['MAINWORKS_SHIM']
-    if hashlib.sha256(content).hexdigest() != args[0]:
-        sys.exit('graphyard-host-shim refuses the update: its content does not match ' + args[0])
-    if not signed:
-        sys.exit('graphyard-host-shim refuses the update: no key this host was prepared with signed it')
-    extra_signers = os.path.join(base_home, '.graphyard', 'helper-signers')
-    signer_sources = []
-    for candidate in (os.environ.get('MAINWORKS_SIGNERS'), '/etc/ssh/graphyard_helper_signers', extra_signers, own + '.signers'):
-        if candidate and candidate not in signer_sources and os.path.isfile(candidate):
-            signer_sources.append(candidate)
-    if not signer_sources:
-        sys.exit('this helper has no trusted signer: run mainworks host add USER@HOST once')
-    signer_lines = []
-    for path in signer_sources:
-        try:
-            for line in open(path).read().splitlines():
-                s = line.strip()
-                if s and s not in signer_lines:
-                    signer_lines.append(s)
-        except OSError:
-            pass
-    if not signer_lines:
-        sys.exit('this helper has no trusted signer: run mainworks host add USER@HOST once')
-    with tempfile.NamedTemporaryFile('w') as combined, tempfile.NamedTemporaryFile() as sig_file:
-        combined.write('\\n'.join(signer_lines) + '\\n')
-        combined.flush()
-        sig_file.write(signature + signed)
-        sig_file.flush()
-        verified = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', combined.name, '-I', 'mainworks-helper', '-n', 'mainworks-helper', '-s', sig_file.name],
-                                  input=content, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if verified.returncode != 0 or b'Good "mainworks-helper" signature' not in verified.stdout:
-        sys.exit('graphyard-host-shim refuses the update: no key this host was prepared with signed it')
+    content, signer_lines, own, extra_signers = verify_signed(1 << 20, 'update', args[0])
     # GY-4243: a verified signed helper carrying a new signer adds it to gy-compute's helper-signers with no sudo.
     embedded = re.search(rb'^signer="((?:ssh|ecdsa|sk)-[A-Za-z0-9@._-]+ [A-Za-z0-9+/=]+)"$', content, re.M)
     if embedded:
         new_line = 'mainworks-helper namespaces="mainworks-helper" ' + embedded.group(1).decode('ascii')
         if new_line not in signer_lines:
-            os.makedirs(os.path.dirname(extra_signers), exist_ok=True)
             existing_extra = open(extra_signers).read().splitlines() if os.path.isfile(extra_signers) else []
             if new_line not in existing_extra:
-                with tempfile.NamedTemporaryFile('w', dir=os.path.dirname(extra_signers), delete=False) as sf:
-                    sf.write('\\n'.join([l for l in existing_extra if l.strip()] + [new_line]) + '\\n')
-                os.chmod(sf.name, 0o600)
-                os.replace(sf.name, extra_signers)
+                atomic_write(extra_signers, '\\n'.join([l for l in existing_extra if l.strip()] + [new_line]) + '\\n', 0o600)
     os.makedirs(os.path.dirname(own), exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=os.path.dirname(own), delete=False) as file:
         file.write(content)
     os.replace(file.name, own)
 elif verb == 'share-key':
-    signature, signed, content = sys.stdin.buffer.read(8192).partition(b'-----END SSH SIGNATURE-----\\n')
-    if not signed:
-        sys.exit('graphyard-host-shim refuses the key: no key this host was prepared with signed it')
-    own = os.environ['MAINWORKS_SHIM']
-    signers = os.environ.get('MAINWORKS_SIGNERS') or own + '.signers'
-    if not os.path.isfile(signers) and os.path.isfile('/etc/ssh/graphyard_helper_signers'):
-        signers = '/etc/ssh/graphyard_helper_signers'
-    if not os.path.isfile(signers):
-        sys.exit('this helper has no trusted signer: run mainworks host add USER@HOST once')
-    with tempfile.NamedTemporaryFile() as sig_file:
-        sig_file.write(signature + signed)
-        sig_file.flush()
-        verified = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', signers, '-I', 'mainworks-helper', '-n', 'mainworks-helper', '-s', sig_file.name],
-                                  input=content, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if verified.returncode != 0 or b'Good "mainworks-helper" signature' not in verified.stdout:
-        sys.exit('graphyard-host-shim refuses the key: no key this host was prepared with signed it')
-    try:
-        key_text = content.decode('utf8')
-    except UnicodeDecodeError:
-        sys.exit('graphyard-host-shim refuses: not one ssh-ed25519 public key line')
-    found = re.fullmatch(r'(ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})( [A-Za-z0-9@._+-]{1,100})?\\n?', key_text)
-    if not found:
-        sys.exit('graphyard-host-shim refuses: not one ssh-ed25519 public key line')
-    key, ssh = found.group(1), os.path.join(os.path.expanduser('~'), '.ssh')
-    keys = os.path.join(ssh, 'authorized_keys')
-    lines = open(keys).read().splitlines() if os.path.exists(keys) else []
-    holds = lambda line: (' ' + key + ' ') in (line + ' ')
-    if not any(holds(line) and ' --home ' not in line for line in lines):
-        lines = [line for line in lines if line and not (holds(line) and ' --home ' in line)]
-        helper = re.match(r'graphyard-host-shim(?:-[0-9a-f]{64})?', os.path.basename(own)).group(0)
-        state = os.path.join(os.path.expanduser('~'), '.graphyard', 'installs', hashlib.sha256(key.encode()).hexdigest()[:12])
-        os.makedirs(state, exist_ok=True)
-        lines.append('restrict,command="' + helper + ' --home ' + state + '" ' + key + (found.group(2) or ''))
-        os.makedirs(ssh, mode=0o700, exist_ok=True)
-        with tempfile.NamedTemporaryFile('w', dir=ssh, delete=False) as file:
-            file.write(''.join(line + '\\n' for line in lines))
-        os.chmod(file.name, 0o600)
-        os.replace(file.name, keys)
+    content, _, _, _ = verify_signed(8192, 'key')
+    try: key_text = content.decode('utf8')
+    except UnicodeDecodeError: sys.exit('graphyard-host-shim refuses: not one ssh-ed25519 public key line')
+    update_authorized_keys(key_text, 'share-key')
 elif verb in ('share', 'unshare'):
-    found = re.fullmatch(r'(ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})( [A-Za-z0-9@._+-]{1,100})?\\n?', sys.stdin.read(4096))
-    if not found:
-        sys.exit('graphyard-host-shim refuses: not one ssh-ed25519 public key line')
-    key, ssh = found.group(1), os.path.join(os.path.expanduser('~'), '.ssh')
-    keys = os.path.join(ssh, 'authorized_keys')
-    lines = open(keys).read().splitlines() if os.path.exists(keys) else []
-    holds = lambda line: (' ' + key + ' ') in (line + ' ')
-    if verb == 'share' and any(holds(line) and ' --home ' not in line for line in lines):
-        sys.exit("graphyard-host-shim refuses: that key is this host's own")
-    # Only a shared line goes: the host's own lines stay whatever key is named.
-    lines = [line for line in lines if line and not (holds(line) and ' --home ' in line)]
-    if verb == 'share':
-        helper = re.match(r'graphyard-host-shim(?:-[0-9a-f]{64})?', os.path.basename(os.environ['MAINWORKS_SHIM'])).group(0)
-        state = os.path.join(os.path.expanduser('~'), '.graphyard', 'installs', hashlib.sha256(key.encode()).hexdigest()[:12])
-        os.makedirs(state, exist_ok=True)
-        lines.append('restrict,command="' + helper + ' --home ' + state + '" ' + key + (found.group(2) or ''))
-    os.makedirs(ssh, mode=0o700, exist_ok=True)
-    with tempfile.NamedTemporaryFile('w', dir=ssh, delete=False) as file:
-        file.write(''.join(line + '\\n' for line in lines))
-    os.chmod(file.name, 0o600)
-    os.replace(file.name, keys)
+    update_authorized_keys(sys.stdin.read(4096), verb)
 elif verb == 'run-session':
     # Only the first line is the shim's: read unbuffered, so the login after it reaches the container's stdin and never a file here.
     line = b''
@@ -670,10 +548,8 @@ elif verb == 'run-session':
         if not byte:
             break
         line += byte
-    try:
-        session = json.loads(line)
-    except ValueError:
-        refuse()
+    try: session = json.loads(line)
+    except ValueError: refuse()
     if not isinstance(session, dict) or set(session) != {'argv', 'env', 'cwd', 'homes'}:
         refuse()
     argv, env, cwd, homes = session['argv'], session['env'], session['cwd'], session['homes']
@@ -687,30 +563,20 @@ elif verb == 'run-session':
         sys.exit('graphyard-host-shim: no run ' + args[0])
     held_share = acquire_shares(('sessions',))
     name = 'mainworks-session-' + args[0][len('trial-'):]
-    # The network is the default one: the session reaches its model provider and the control plane. Only the checkout is mounted; the root is
-    # read-only, as a trial's is, and every home and /tmp is memory.
-    # No log driver: the login handed back on stderr never reaches the host's disk. Half the host's memory at most.
-    memory = next((int(line.split()[1]) for line in open('/proc/meminfo') if line.startswith('MemTotal:')), 4 << 20) // 1024 // 2
-    create = ['docker', 'create', '-i', '--init', '--name', name, '--user', '1000:0', '--workdir', cwd, '--log-driver', 'none', '--memory', '%dm' % max(1024, memory),
-              '--pids-limit', '4096',
-              '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--security-opt', 'seccomp=unconfined', '--tmpfs', '/tmp:mode=1777']
-    if 'apparmor' in subprocess.run(['docker', 'info', '--format', '{{json .SecurityOptions}}'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout:
+    create = ['docker', 'create', '-i', '--init', '--name', name, '--user', '1000:0', '--workdir', cwd, '--log-driver', 'none', '--memory', '%dm' % max(1024, mem_total_mb() // 2),
+              '--pids-limit', '4096', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--security-opt', 'seccomp=unconfined', '--tmpfs', '/tmp:mode=1777']
+    if has_apparmor():
         create += ['--security-opt', 'apparmor=${trialAppArmorProfile}']
-    for home in homes:
-        create += ['--tmpfs', home + ':uid=1000,gid=0,mode=0700']
+    for h in homes:
+        create += ['--tmpfs', h + ':uid=1000,gid=0,mode=0700']
     create += ['--mount', 'type=bind,src=' + os.path.join(run, 'repo') + ',dst=' + cwd]
     for key, value in sorted(env.items()):
         create += ['--env', key + '=' + value]
-    run_image = open(os.path.join(run, 'image')).read().strip()
-    if not has_image(run_image):
-        sys.exit('${trialFaultLine}missing image ' + run_image)
-    # The session stops at its deadline on its own, even when no shim or guardian is left to remove it.
-    create += ['--entrypoint', '/usr/bin/timeout', run_image, '--kill-after=10', '${sessionHours}h'] + argv
-    # A container of this name already live (a retried session) is left alone: no guardian is started for a container this call did not create.
+    create += ['--entrypoint', '/usr/bin/timeout', require_run_image(run), '--kill-after=10', '${sessionHours}h'] + argv
     if not quiet(*create):
         release_shares(held_share)
         sys.exit('graphyard-host-shim: the session container could not be created')
-    # A guardian outside this process tree removes the container once the shim is gone, however it ended (a dropped SSH session, a kill).
+    # A guardian outside this process tree removes the container once the shim is gone.
     reader, writer = os.pipe()
     if os.fork() == 0:
         os.close(writer)
@@ -718,15 +584,13 @@ elif verb == 'run-session':
         if os.fork() == 0:
             os.chdir('/')
             devnull = os.open(os.devnull, os.O_RDWR)
-            for fd in (0, 1, 2):
-                os.dup2(devnull, fd)
+            for fd in (0, 1, 2): os.dup2(devnull, fd)
             os.read(reader, 1)
             quiet('docker', 'rm', '-f', name)
         os._exit(0)
     os.close(reader)
     os.wait()
-    proc = [None]
-    yielded = [False]
+    proc, yielded = [None], [False]
     def on_term(number, frame):
         yielded[0] = True
         if proc[0] is not None and proc[0].poll() is None:
@@ -739,19 +603,14 @@ elif verb == 'run-session':
         quiet('docker', 'rm', '-f', name)
         release_shares(held_share)
     if yielded[0] and held_share and held_share['borrowed']:
-        sys.stderr.write('graphyard-host-shim: yielded borrowed share\\n')
-        sys.stderr.flush()
-        sys.exit(143)
+        yield_borrowed(143)
     sys.exit(code)
 else:
     run = os.path.join(runs, args[0])
     project = 'mainworks-check-' + args[0][6:].lower()
-    # A request names its files or Compose file, command, CPUs and deadline only: one asking for anything else (a mount, an image, a network) is refused.
     if verb in ('run-shard', 'run-e2e', 'run-check'):
-        try:
-            request = json.load(sys.stdin)
-        except ValueError:
-            refuse()
+        try: request = json.load(sys.stdin)
+        except ValueError: refuse()
         if verb in ('run-shard', 'run-e2e'):
             if not isinstance(request, dict) or not ({'files', 'argv', 'cpus', 'deadline'} <= set(request) <= {'files', 'argv', 'cpus', 'deadline', 'nonce', 'hotCelsius'}):
                 refuse()
@@ -768,27 +627,17 @@ else:
     if verb in ('run-shard', 'run-e2e', 'run-check'):
         name_image(open(os.path.join(run, 'image')).read().strip())
     def launch(network, command, variables={}, held_share=None, hot_override=None, **options):
-        run_image = open(os.path.join(run, 'image')).read().strip()
-        if not has_image(run_image):
-            sys.exit('${trialFaultLine}missing image ' + run_image)
-        # The CPUs this process may use, as the probe's nproc counts them: a shim kept off some of the host's CPUs (GY-4006) clamps a shard to the rest.
+        run_image = require_run_image(run)
         cores = len(os.sched_getaffinity(0))
         cap = held_share['totals']['containers'] if held_share else max(2, max(${minimumTrialContainers}, cores // 2))
-        slots_dir = os.path.join(base_home, '.gy', 'trial-slots')
-        memory = next((int(line.split()[1]) for line in open('/proc/meminfo') if line.startswith('MemTotal:')), 4 << 20) // 1024 // cap
-        load_spec = {'slots': slots_dir, 'cap': cap, 'order': ${trialStartOrder.merge}, 'hotCelsius': ${trialHotCelsius},
+        load_spec = {'slots': os.path.join(base_home, '.gy', 'trial-slots'), 'cap': cap, 'order': ${trialStartOrder.merge}, 'hotCelsius': ${trialHotCelsius},
                      'floorBytes': float(os.environ.get('GRAPHYARD_HOST_FLOOR_GB', ${defaultDiskFloorGb})) * 1e9, 'hwmon': '/sys/class/hwmon', 'pressureBoundSeconds': ${trialPressureBoundSeconds}}
         if hot_override is not None:
             load_spec['hotCelsiusOverride'] = hot_override
         spec = {'image': run_image, 'mounts': [[run, run, False]], 'network': network,
                 'deadline': min(deadline, int(time.time() * 1000) + 3 * 3600 * 1000), 'docker': os.environ['DOCKER_HOST'], 'user': '1000:0',
-                'limits': {'cpus': max(1, min(cpus, cores)), 'memory': '%dm' % max(512, memory), 'pids': 4096},
-                'apparmor': '${trialAppArmorProfile}' if 'apparmor' in subprocess.run(['docker', 'info', '--format', '{{json .SecurityOptions}}'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout else None,
-                'load': load_spec}
-        # Keep new files removable by the host's mapped group too, point Node at the warm image's compile cache,
-        # and overlay its built CLI/server entries when src/ matches its commit (or rebuild them when the head changed src/).
-        # Shards of one trial on this host share run/repo from separate PID namespaces: each takes a lock on a shared
-        # file before reading dist/, and only the first links or rebuilds it, so nothing writes there once any shard runs.
+                'limits': {'cpus': max(1, min(cpus, cores)), 'memory': '%dm' % max(512, mem_total_mb() // cap), 'pids': 4096},
+                'apparmor': '${trialAppArmorProfile}' if has_apparmor() else None, 'load': load_spec}
         prelude = (
             'umask 0002; '
             'warm="\${GRAPHYARD_WARM_DIR:-/warm}"; '
@@ -799,43 +648,32 @@ else:
             '  if [ ! -f dist/.warm-done ]; then '
             '    if git diff --quiet "$(cat "$warm/commit")" HEAD -- src bin/built-entry.mjs package.json 2>/dev/null; then '
             '      for f in "$warm"/dist/*.mjs; do [ -f "$f" ] || continue; ln -sf "$f" "dist/$(basename "$f")"; done; '
-            '    elif [ -f bin/built-entry.mjs ]; then '
-            '      node bin/built-entry.mjs; '
-            '    fi; '
+            '    elif [ -f bin/built-entry.mjs ]; then node bin/built-entry.mjs; fi; '
             '    : > dist/.warm-done; '
-            '  fi; '
-            '  exec 9>&-; '
-            'fi; '
-            'exec "$@"'
+            '  fi; exec 9>&-; '
+            'fi; exec "$@"'
         )
-        command = ['/bin/sh', '-c', prelude, 'sh'] + command
         os.chdir(os.path.join(run, 'repo'))
         sys.stdout.flush()
-        proc = subprocess.Popen([sys.executable, '-I', '-S', '-c', LAUNCHER, json.dumps(spec)] + command, **options,
+        proc = subprocess.Popen([sys.executable, '-I', '-S', '-c', LAUNCHER, json.dumps(spec), '/bin/sh', '-c', prelude, 'sh'] + command, **options,
                                 env={'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': '/tmp', 'CI': '1', **variables,
                                      'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'safe.directory', 'GIT_CONFIG_VALUE_0': os.getcwd()})
-        yielded = [False]
-        prev = signal.getsignal(signal.SIGTERM)
+        yielded, prev = [False], signal.getsignal(signal.SIGTERM)
         def on_term(number, frame):
             yielded[0] = True
             if proc.poll() is None:
                 proc.terminate()
         if held_share and held_share['borrowed']:
             signal.signal(signal.SIGTERM, on_term)
-        try:
-            code = proc.wait()
-        finally:
-            signal.signal(signal.SIGTERM, prev)
+        try: code = proc.wait()
+        finally: signal.signal(signal.SIGTERM, prev)
         if yielded[0] and held_share and held_share['borrowed']:
             release_shares(held_share)
-            sys.stderr.write('graphyard-host-shim: yielded borrowed share\\n')
-            sys.stderr.flush()
-            sys.exit(75)
+            yield_borrowed(75)
         return code
     if verb == 'clean':
-        # A check the connection dropped under may have left its project up.
         if os.path.exists(os.path.join(run, 'compose-project')):
-            quiet('docker', 'compose', '-p', project, 'down', '--volumes', '--remove-orphans', '--rmi', 'local', '--timeout', '5')
+            compose_down('docker', 'compose', '-p', project)
         shutil.rmtree(run, ignore_errors=True)
         # GY-3825: remove received check images unused by any run for 7 days.
         if os.path.isdir(check_images):
@@ -843,31 +681,20 @@ else:
             for entry in os.listdir(check_images):
                 marker = os.path.join(check_images, entry)
                 try:
-                    if os.path.getmtime(marker) >= cutoff:
-                        continue
+                    if os.path.getmtime(marker) >= cutoff: continue
                     record = json.load(open(marker))
-                except (OSError, ValueError):
-                    continue
-                removed = True
-                rec_id = record.get('id')
-                tags = record.get('names') or []
+                except (OSError, ValueError): continue
+                rec_id, tags = record.get('id'), record.get('names') or []
                 if any(re.fullmatch(BASE_IMAGE, tag) or re.fullmatch(IMAGE, tag) for tag in tags):
                     continue
-                for tag in tags:
-                    if rec_id and image_id(tag) == rec_id and not quiet('docker', 'image', 'rm', tag):
-                        removed = False
+                removed = all([not (rec_id and image_id(tag) == rec_id) or quiet('docker', 'image', 'rm', tag) for tag in tags])
                 if rec_id and has_image(rec_id) and not quiet('docker', 'image', 'rm', rec_id):
                     removed = False
                 if removed:
-                    try:
-                        os.remove(marker)
-                    except OSError:
-                        pass
+                    _drop(marker)
     elif verb == 'fetch-records':
-        try:
-            sys.stdout.write(open(os.path.join(run, 'tests-' + args[1] + '.jsonl')).read())
-        except OSError:
-            pass
+        try: sys.stdout.write(open(os.path.join(run, 'tests-' + args[1] + '.jsonl')).read())
+        except OSError: pass
     elif verb in ('run-shard', 'run-e2e'):
         files = request['files']
         if not strings(files, '\\0\\n'):
@@ -877,33 +704,26 @@ else:
             file.write('\\n'.join(files) + '\\n')
         held_share = acquire_shares(('shards', 'containers'))
         try:
-            # GY-4140: e2e cases get the network a local trial gives them; test shards get none.
             code = launch('bridge' if verb == 'run-e2e' else 'none', [{'{list}': listed, '{records}': records}.get(word, word) for word in argv], held_share=held_share, hot_override=hot_celsius)
         finally:
             release_shares(held_share)
-        # GY-3914: the shim reports the shard's verdict on its own output stream carrying the per-run nonce (never passed into the container).
         if nonce is not None:
-            try:
-                records_text = open(records).read()
-            except OSError:
-                records_text = ''
+            try: records_text = open(records).read()
+            except OSError: records_text = ''
             sys.stdout.write('\\nmainworks-verdict:' + nonce + ' ' + json.dumps({'status': code, 'records': records_text}) + '\\n')
             sys.stdout.flush()
         sys.exit(code)
     else:
         file, services = request['file'], request['services']
-        if not isinstance(file, str) or not file or file.startswith('/') or '..' in file.split('/') or '\\0' in file or not isinstance(services, list) or not 0 < len(services) <= 8 \
+        if not valid_rel_path(file) or not isinstance(services, list) or not 0 < len(services) <= 8 \\
                 or not all(isinstance(entry, dict) and set(entry) == {'service', 'port'} and isinstance(entry['service'], str) and re.fullmatch(NAME, entry['service']) and type(entry['port']) is int for entry in services):
             refuse()
         base, config = load_compose_config(run, project, file)
-        names, steps = [entry['service'] for entry in services], []
-        # Collect requested services plus transitive depends_on so missing-image errors name the right service.
-        svc_map = config.get('services') or {}
+        names, steps, svc_map = [entry['service'] for entry in services], [], config.get('services') or {}
         needed, queue = [], list(names)
         while queue:
             svc = queue.pop(0)
-            if svc in needed or svc not in svc_map:
-                continue
+            if svc in needed or svc not in svc_map: continue
             needed.append(svc)
             deps = svc_map[svc].get('depends_on') or []
             queue.extend(deps.keys() if isinstance(deps, dict) else deps)
@@ -916,9 +736,7 @@ else:
         held_share = None
         def stop(number, frame):
             if number == signal.SIGTERM and held_share and held_share['borrowed']:
-                sys.stderr.write('graphyard-host-shim: yielded borrowed share\\n')
-                sys.stderr.flush()
-                raise SystemExit(75)
+                yield_borrowed(75)
             raise SystemExit(128 + number)
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGHUP, stop)
@@ -929,31 +747,24 @@ else:
             up = subprocess.run(base + ['up', '-d', '--quiet-pull'] + names, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             container = subprocess.run(base + ['ps', '-q', names[0]], capture_output=True, text=True).stdout.split() if up.returncode == 0 else []
             if not container:
-                if up.returncode != 0 and re.search(r'pull access denied|manifest unknown|not found|repository does not exist|unauthorized|no such image|failed to resolve', up.stdout, re.I):
-                    missing = next(((svc, svc_map[svc]['image']) for svc in needed if isinstance((svc_map.get(svc) or {}).get('image'), str) and not has_image(svc_map[svc]['image'])), None)
-                    if missing:
-                        print('service %s: image %s is neither local nor pullable' % missing)
-                        status = 1
-                    else:
-                        sys.exit('graphyard-host-shim: the services did not start: ' + up.stdout[-500:])
+                missing = next(((svc, svc_map[svc]['image']) for svc in needed if isinstance((svc_map.get(svc) or {}).get('image'), str) and not has_image(svc_map[svc]['image'])), None) if up.returncode != 0 and re.search(r'pull access denied|manifest unknown|not found|repository does not exist|unauthorized|no such image|failed to resolve', up.stdout, re.I) else None
+                if missing:
+                    print('service %s: image %s is neither local nor pullable' % missing)
+                    status = 1
                 else:
                     sys.exit('graphyard-host-shim: the services did not start: ' + up.stdout[-500:])
             else:
                 steps.append('services %d' % ((time.time() - at) * 1000))
-                variables = {}
-                for entry in services:
-                    name = 'GRAPHYARD_SERVICE_' + re.sub('[^A-Z0-9]', '_', entry['service'].upper())
-                    variables[name + '_HOST'], variables[name + '_PORT'] = entry['service'], str(entry['port'])
+                variables = {'GRAPHYARD_SERVICE_' + re.sub('[^A-Z0-9]', '_', e['service'].upper()) + k: v for e in services for k, v in (('_HOST', e['service']), ('_PORT', str(e['port'])))}
                 at = time.time()
                 status = launch('container:' + container[0], argv, variables, held_share=held_share, hot_override=hot_celsius, stderr=subprocess.STDOUT)
                 steps.append('command %d' % ((time.time() - at) * 1000))
         finally:
             at = time.time()
-            if quiet(*base, 'down', '--volumes', '--remove-orphans', '--rmi', 'local', '--timeout', '5'):
+            if compose_down(*base):
                 os.remove(os.path.join(run, 'compose-project'))
             release_shares(held_share)
             steps.append('teardown %d' % ((time.time() - at) * 1000))
-        # The command's own exit travels as a line: this verb exits 0 whenever the command ran.
         print('\\n' + '\\n'.join('mainworks-check ' + step for step in steps) + '\\nmainworks-check exit %d' % status)
 GRAPHYARD_VERBS
 )" "$@"
@@ -970,14 +781,13 @@ ${hostProbeScript.split('\n').map(line => `    ${line}`).join('\n')}
     [ ! -f "$HOME/.graphyard/shares.json" ] || run_verbs "$@"
     ;;
   receive-pack\\ *|receive-image\\ *|prepare-run\\ *|run-shard\\ *|run-e2e\\ *|run-check\\ *|fetch-records\\ *|clean\\ *|run-session\\ *|update-shim\\ *|share|unshare|share-key)
-    # The verbs that take arguments, validated and run in Python.
     run_verbs "$@" ;;
   *) refuse ;;
 esac
 `;
 /** GY-3476: this release's shim, named by the digest its probe prints; GY-3517: a host on another digest stays ready while it speaks every trial verb. */
 export const hostShimDigest = createHash('sha256').update(shimTemplate).digest('hex');
-export const hostShimScript = shimTemplate.replace(shimDigestSlot, hostShimDigest).replace(shimSignerSlot, '""');
 /** GY-3891, GY-3896: this release's shim carrying the coordinator's signing key, which a copy run without /etc/ssh/graphyard_helper_signers stores beside itself. */
 export const hostShimScriptWithSigner = (signer: string) =>
   shimTemplate.replace(shimDigestSlot, hostShimDigest).replace(shimSignerSlot, JSON.stringify(signer));
+export const hostShimScript = hostShimScriptWithSigner('');
