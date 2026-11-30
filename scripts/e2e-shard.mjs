@@ -8,7 +8,8 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { runTrialE2eCases } from '../src/merge-writer/e2e-trial.ts';
-import { buildArgv, buildStepFailure, declaredBuildArgv, packageManager } from '../src/package-manager.ts';
+import { npmCiEnvironment } from '../src/cli/test-isolation.ts';
+import { buildArgv, buildStepFailure, declaredBuildArgv, installArgv, packageManager } from '../src/package-manager.ts';
 
 const [list, records, budget, keep] = process.argv.slice(2), written = resolve(records);
 const proofs = readFileSync(resolve(list), 'utf8').split('\n').map(line => line.match(/^e2e\/cases\/(.+)\.json$/)?.[1]).filter(Boolean).map(id => `e2e:${id}`);
@@ -39,15 +40,25 @@ try {
   const objects = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-path', 'objects'], { encoding: 'utf8' }).trim();
   writeFileSync(join(worktree, '.git', 'objects', 'info', 'alternates'), `${objects}\n`);
   git(['-C', worktree, 'checkout', '-q', '--detach', mergeSha]);
-  if (existsSync(join(checkout, 'node_modules'))) symlinkSync(join(checkout, 'node_modules'), join(worktree, 'node_modules'));
   process.chdir(worktree);
 } catch (error) { refuse(`the shard's worktree of ${mergeSha.slice(0, 12)}`, error); }
-// GY-3968: the shard's checkout is a fresh clone, so build it first as a trial does: a served dashboard needs dist/.
+// GY-3968: the shard's checkout is a fresh clone, so install and build it first as a trial does:
+// a pnpm/turbo project has no pre-installed warm node_modules (GY-4370), and a served dashboard needs dist/.
 // GY-4247: run the build graphyard.json declares when one is declared, falling back to today's build otherwise.
-const scripts = existsSync('package.json') ? JSON.parse(readFileSync('package.json', 'utf8')).scripts : undefined;
-const manager = packageManager(worktree);
+const hasPackage = existsSync('package.json');
+const manager = hasPackage ? packageManager(worktree) : { name: 'npm' };
+if (manager.name === 'npm' && existsSync(join(checkout, 'node_modules'))) {
+  try { symlinkSync(join(checkout, 'node_modules'), join(worktree, 'node_modules')); }
+  catch (error) { refuse(`the shard's worktree of ${mergeSha.slice(0, 12)}`, error); }
+}
+if (hasPackage && (manager.name === 'pnpm' || (!existsSync(join(worktree, 'node_modules')) && existsSync(join(worktree, 'package-lock.json'))))) {
+  const install = installArgv(manager);
+  try { execFileSync(install[0], install.slice(1), { stdio: 'pipe', maxBuffer: 64 << 20, env: npmCiEnvironment(process.env) }); }
+  catch (error) { refuse(`the install step ${install.join(' ')}`, error); }
+}
+const scripts = hasPackage ? JSON.parse(readFileSync('package.json', 'utf8')).scripts : undefined;
 const declaredBuild = declaredBuildArgv(worktree, manager);
-const build = declaredBuild ?? (scripts?.build ? buildArgv(manager, null) : null);
+const build = declaredBuild ?? (scripts?.build || (manager.name === 'pnpm' && manager.workspace) ? buildArgv(manager, null) : null);
 if (build) {
   try { execFileSync(build[0], build.slice(1), { stdio: 'pipe', maxBuffer: 64 << 20 }); }
   catch (error) { refuse(`the build step ${build.join(' ')}`, error); }

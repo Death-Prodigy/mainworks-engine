@@ -1581,11 +1581,11 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
           else await symlink(warm, join(worktree, 'node_modules'));
           log.push(`dependency image ${dependencies!.slice(0, 12)} reused: the same trial image and lockfile installed before, so nothing is installed`);
         } else if (manager.name === 'pnpm' || await holds('package-lock.json')) {
-          const [command, ...args] = installArgv(manager);
-          const installed = await fetching('install', () => child('install', command!, args, { env: npmCiEnvironment(env) }));
+          const argv = installArgv(manager);
+          const installed = await fetching('install', () => child('install', argv[0]!, argv.slice(1), { env: npmCiEnvironment(env) }));
           if (hostEnded(installed) || toolchainStartFailed(installed)) throw runnerFailure('install', installed);
           readOnly('install', installed);
-          if (!installed.ok) return failBuild();
+          if (!installed.ok) return failBuild([], { failingCase: buildStepFailure(`the install step ${argv.join(' ')}`, installed).failingStep });
           if (manager.name === 'npm' && dependencies) {
             await commitDependencies(caches, dependencies, join(worktree, 'node_modules'))
               .then(() => log.push(`dependency image ${dependencies!.slice(0, 12)} committed for later trials with the same trial image and lockfile`),
@@ -1629,7 +1629,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       : manager.name === 'pnpm' ? installArgv(manager) : null;
     if (installRemoteArgv) {
       const installed = await fetching('install', () => remoteStep('install', installRemoteArgv, undefined, { network: true }));
-      if (!installed.ok) return failBuild();
+      if (!installed.ok) return failBuild([], { failingCase: buildStepFailure(`the install step ${installArgv(manager).join(' ')}`, installed).failingStep });
     }
     const declaredBuild = declaredBuildArgvFromText(await gitShow('graphyard.json').catch(() => null), manager);
     const argv = declaredBuild ?? buildArgv(manager, affected);

@@ -129,7 +129,7 @@ export function buildStepFailure(
   failed: { status?: number | null; signal?: string | null; stdout?: unknown; stderr?: unknown; out?: unknown; cause?: unknown; message?: string },
 ): { failingStep: string; output: string[] } {
   const output = [textOf(failed.stdout), textOf(failed.stderr), textOf(failed.out)]
-    .join('\n').split('\n').map(line => line.trim()).filter(Boolean).slice(-80);
+    .join('\n').split('\n').map(line => line.trim()).filter(line => line && line !== 'undefined').slice(-80);
   const ended = failed.signal ? `signal ${failed.signal}`
     : typeof failed.status === 'number' ? `exit ${failed.status}`
     : failed.cause ? String(failed.cause)
