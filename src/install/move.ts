@@ -213,6 +213,14 @@ function createTarget(to: string, into: string | undefined, exec: Exec, remoteEx
       await rm(full, { recursive: true, force: true });
       await symlink(linkTarget, full);
     },
+    async remove(destPath: string) {
+      if (!intoRoot) {
+        const res = await remoteExec('rm', ['-f', destPath], { timeout: 60_000 });
+        if (res.code !== 0) throw commandFailure('rm', res);
+        return;
+      }
+      await rm(dest(destPath), { force: true });
+    },
   };
 }
 
@@ -458,7 +466,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const composeFile = join(directory, 'compose', 'compose.yaml');
   const urlPort = (() => { try { return Number(new URL(config.url).port) || null; } catch { return null; } })();
   const serverPort = (local ? null : composeServerPort(composeFile)) ?? existingRecord?.deployment?.port ?? urlPort;
-  const volume = `graphyard-${installId}_graphyard-data`, volumeArchive = join(directory, 'graphyard-data.tar');
+  const volume = `graphyard-${installId}_graphyard-data`, volumeArchive = join(directory, 'graphyard-data.tar'), targetArchive = join(targetDirectory, basename(volumeArchive));
   let units: { master: string; deploy: string } | null = null;
   try { const recorded = readInstallUnits(root, dependencies.unitDirectory); units = { master: recorded.master, deploy: deployUnitOf(recorded) }; } catch { /* no units recorded */ }
   const unitDirectory = dependencies.unitDirectory ?? userUnitDirectory();
@@ -563,7 +571,8 @@ export async function moveInstall(root: string, options: { to: string; into?: st
 
   await persistLoopStateScope(masterFile, stored);
   const each = async (commands: string[][]) => { for (const [program, ...args] of commands) await exec(program!, args).catch(() => {}); };
-  const stopping = dependencies.stop ?? each, starting = dependencies.start ?? each, disabling = dependencies.disable ?? each;
+  const eachStrict = async (commands: string[][]) => { for (const [program, ...args] of commands) await exec(program!, args); };
+  const stopping = dependencies.stop ?? each, starting = dependencies.start ?? eachStrict, disabling = dependencies.disable ?? each;
 
   let expectedCommit: string | null = null;
   if (options.start) {
@@ -575,7 +584,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   }
 
   const stopped = new Set<string[][]>(), repointed: string[] = [];
-  let targetPlaneStarted = false, targetUnitsStarted = false, targetVolumeCreated = false;
+  let targetPlaneStarted = false, targetUnitsStarted = false, targetVolumeCreated = false, sourceArchiveWritten = false, targetArchiveCopied = false;
   const stopNow = async (commands: string[][]) => { if (!commands.length) return; stopped.add(commands); await stopping(commands); };
   const runTargetStep = async (step: string, program: string, args: string[], runOptions: RunOptions = {}) => {
     const result = await remoteExec(program, args, runOptions);
@@ -632,8 +641,10 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     await stopNow(planeStop);
     if (local) await target.copy(postgres, { dest: join(targetDirectory, 'postgres'), contents: true });
     else {
+      sourceArchiveWritten = true;
       await exec('docker', ['run', '--rm', '-v', `${volume}:/data`, '-v', `${directory}:/out`, 'postgres:17-alpine', 'tar', '-C', '/data', '-cf', '/out/graphyard-data.tar', '.']);
-      await target.copy(volumeArchive, { dest: join(targetDirectory, basename(volumeArchive)) });
+      targetArchiveCopied = true;
+      await target.copy(volumeArchive, { dest: targetArchive });
     }
     if (options.into) await writeFile(join(resolve(options.into), 'start.sh'), `#!/bin/sh\nset -e\n${start.join('\n')}\n`, { mode: 0o700 });
     if (options.start) {
@@ -668,6 +679,10 @@ export async function moveInstall(root: string, options: { to: string; into?: st
         await stopRemote('docker', ['compose', '--project-directory', join(targetDirectory, 'compose'), 'down'], `removed the control plane containers on ${to}`);
       }
       if (targetVolumeCreated && !local) await stopRemote('docker', ['volume', 'rm', volume], `removed Docker volume ${volume} on ${to}`);
+      if (targetArchiveCopied && !local) {
+        await target.remove(targetArchive);
+        undone.push(`removed ${targetArchive} on ${to}`);
+      }
       const restart = async (commands: string[][], what: string) => {
         if (!stopped.has(commands)) return;
         await starting(commands.map(([program, ...args]) => [program!, ...args.map(word => word === 'stop' ? 'start' : word)]));
@@ -682,6 +697,10 @@ export async function moveInstall(root: string, options: { to: string; into?: st
         undone.push(`${repointed.join(', ')} point at ${from} again`);
       }
       await restart(loopStop, loopStop.map(command => command.at(-1)).join(', '));
+      if (sourceArchiveWritten && !local) {
+        await rm(volumeArchive, { force: true });
+        undone.push(`removed ${volumeArchive} on ${from}`);
+      }
     } catch (undo) {
       throw new Error(`The move to ${to} failed (${(error as Error).message}) and could not be fully undone (${(undo as Error).message})${undone.length ? `; it ${undone.join('; ')}` : ''}`);
     }
@@ -701,9 +720,17 @@ export async function moveInstall(root: string, options: { to: string; into?: st
         disabled.push(`graphyard-${installId} (compose)`);
       }
     }
+    const removed: string[] = [];
+    if (!local) {
+      await rm(volumeArchive, { force: true });
+      removed.push(`${volumeArchive} on ${from}`);
+      await target.remove(targetArchive);
+      removed.push(`${targetArchive} on ${to}`);
+    }
     const disabledSummary = disabled.length ? `; disabled on ${from}: ${disabled.join(', ')}` : '';
+    const removedSummary = removed.length ? `; removed ${removed.join(' and ')}` : '';
     const tailnet = await serveOnTargetTailnet(remoteExec, to, config.url, join(targetDirectory, 'compose', 'serve', 'serve.sock'));
-    return { ...plan, applied: true, started: true, disabled, ...(expectedCommit ? { commit: expectedCommit } : {}), next: `The install is running on ${to}${disabledSummary}. ${tailnet}` };
+    return { ...plan, applied: true, started: true, disabled, removed, ...(expectedCommit ? { commit: expectedCommit } : {}), next: `The install is running on ${to}${disabledSummary}${removedSummary}. ${tailnet}` };
   }
   return { ...plan, applied: true, started: false, next: `On ${to}, run: ${start.join(' && ')}` };
 }
