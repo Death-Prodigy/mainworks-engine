@@ -801,19 +801,25 @@ export function heatFallbacksInLastHour(entries: readonly HeatFallbackRecord[], 
   return entries.reduce((sum, entry) => Date.parse(entry.at) >= cutoff && Date.parse(entry.at) <= now ? sum + entry.count : sum, 0);
 }
 
-/** Master status's remote shard summary over the last 20 trials, or null before any trial ran with hosts. */
-export function remoteShardSummary(runs: readonly RemoteShardRun[], probes?: readonly HostProbe[], listed?: ReadonlySet<string>, factoriesByMachine?: ReadonlyMap<string, readonly string[]>) {
-  if (!runs.length) return null;
+/** GY-4324: a loop host probe older than 10 minutes is reported as stale in lead status. */
+export const staleHostReadingMs = 10 * 60_000;
+
+/** Master status's remote shard summary over the last 20 trials, or the loop's latest recorded host probes when no trial has run yet. */
+export function remoteShardSummary(runs: readonly RemoteShardRun[], probes?: readonly HostProbe[], listed?: ReadonlySet<string>, factoriesByMachine?: ReadonlyMap<string, readonly string[]>, now = Date.now()) {
+  const nonLocalProbes = probes?.filter(probe => !probe.local) ?? [];
+  if (!runs.length && !nonLocalProbes.length) return null;
   const shards = runs.reduce((sum, run) => sum + run.shards + (run.e2e?.cases ?? 0), 0), remote = runs.reduce((sum, run) => sum + run.remote + (run.e2e?.remote ?? 0), 0);
-  const walls = runs.map(run => run.wallMs).sort((a, b) => a - b), latest = runs.at(-1)!;
+  const walls = runs.map(run => run.wallMs).sort((a, b) => a - b), latest = runs.at(-1) ?? null;
   const peaks = runs.map(run => run.celsius).filter((value): value is number => value !== null);
   const cleanReason = (name: string, reason?: string) => reason && listed?.has(machineName(name)) ? stripHostAdd(reason) : reason;
   const rawHosts = probes
-    ? probes.filter(probe => !probe.local).map(probe => {
+    ? nonLocalProbes.map(probe => {
       const reason = cleanReason(probe.host, probe.reason), factories = mergeFactories(probe.factories, factoriesByMachine?.get(machineName(probe.host)));
-      return { name: probe.host, away: probe.away, ...(reason ? { reason } : {}), celsius: probe.celsius, ...(probe.limit === undefined ? {} : { limit: probe.limit }), ...(probe.sensor ? { sensor: probe.sensor } : {}), readAt: probe.at ?? null, state: probe.away ? 'away' : 'ready', ...(factories.length ? { factories } : {}) };
+      const parsedAt = probe.at ? Date.parse(probe.at) : NaN;
+      const stale = Number.isFinite(parsedAt) && now - parsedAt > staleHostReadingMs;
+      return { name: probe.host, away: probe.away, ...(reason ? { reason } : {}), celsius: probe.celsius, ...(probe.limit === undefined ? {} : { limit: probe.limit }), ...(probe.sensor ? { sensor: probe.sensor } : {}), readAt: probe.at ?? null, ...(stale ? { stale: true } : {}), state: stale ? 'stale' : probe.away ? 'away' : 'ready', ...(factories.length ? { factories } : {}) };
     })
-    : latest.hosts.map(host => {
+    : latest!.hosts.map(host => {
       const reason = cleanReason(host.name, host.reason), factories = mergeFactories(factoriesByMachine?.get(machineName(host.name)));
       return { ...host, ...(reason ? { reason } : {}), state: host.away ? 'away' : 'ready', ...(factories.length ? { factories } : {}) };
     });
@@ -826,11 +832,11 @@ export function remoteShardSummary(runs: readonly RemoteShardRun[], probes?: rea
   return {
     trials: runs.length,
     shardsRemote: `${shards ? Math.round(remote / shards * 100) : 0}%`,
-    trialWallSeconds: { median: Math.round(walls[Math.floor((walls.length - 1) / 2)]! / 1000), latest: Math.round(latest.wallMs / 1000) },
+    trialWallSeconds: latest ? { median: Math.round(walls[Math.floor((walls.length - 1) / 2)]! / 1000), latest: Math.round(latest.wallMs / 1000) } : { median: 0, latest: 0 },
     queuedWhileHostIdle: runs.reduce((sum, run) => sum + run.queuedWhileIdle, 0),
-    peakCelsius: { host: latest.host, celsius: peaks.length ? Math.max(...peaks) : null },
+    peakCelsius: latest ? { host: latest.host, celsius: peaks.length ? Math.max(...peaks) : null } : { host: '', celsius: null },
     hosts: [...byMachine.values()],
-    latest: { run: latest.label ?? 'merge trial', shards: latest.shards, remote: latest.remote },
+    latest: latest ? { run: latest.label ?? 'merge trial', shards: latest.shards, remote: latest.remote } : { run: 'none', shards: 0, remote: 0 },
   };
 }
 

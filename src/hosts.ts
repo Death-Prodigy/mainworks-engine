@@ -431,6 +431,7 @@ async function sshPipe(target: string, verb: string, input: string, run: ChildRu
 const isSshTransportError = (error: any) => error?.status === 255 || Boolean(error?.timedOut);
 const hostKeyChanged = (error: any) => /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key for .* has changed/i.test(`${error?.stderr ?? ''}\n${error?.message ?? ''}`);
 const sshPermissionDenied = (error: any) => /permission denied/i.test(`${error?.stderr ?? ''}\n${error?.message ?? ''}`);
+export const isSshKeyRefusal = (reason: string) => /refused this session's SSH key \(Permission denied\)/i.test(reason);
 const sshFailure = (target: string, error: any, knownHosts: string) => hostKeyChanged(error)
   ? `${target}'s SSH host key changed: remove its old line from ${knownHosts} if you rebuilt the host`
   : sshPermissionDenied(error)
@@ -856,7 +857,7 @@ export async function setHostSessions(target: string, sessions: number, options:
 const lacksHelperVerbs = (probe: Awaited<ReturnType<typeof probeHost>>) =>
   probe.shim !== undefined && missingHelperVerbs({ shim: probe.shim, verbs: probe.verbs ?? null }).length > 0;
 
-export async function readHostReadings(previous: HostReading[], options: { file?: string; knownHosts?: string; run?: ChildRun; local?: string; update?: boolean; factory?: string } = {}): Promise<HostReading[]> {
+export async function readHostReadings(previous: HostReading[], options: { file?: string; knownHosts?: string; run?: ChildRun; local?: string; update?: boolean; factory?: string; log?: (line: string) => void } = {}): Promise<HostReading[]> {
   const knownHosts = knownHostsFor(options), factory = options.factory?.trim();
   // GY-4302: keep tailnet-peers.json fresh from the unconfined loop so confined Lead sessions can resolve tailnet addresses without /run/tailscale.
   if (options.update && !process.env.GRAPHYARD_CONFINEMENT) {
@@ -886,6 +887,9 @@ export async function readHostReadings(previous: HostReading[], options: { file?
     const at = new Date().toISOString(), factories = record?.factories?.length ? { factories: record.factories } : {};
     if (!probe.ok) {
       if (target && !login) login = await resolveLoginTarget(target, { run: options.run });
+      if (target && isSshKeyRefusal(probe.reason) && !(was?.away && was.reason === probe.reason)) {
+        options.log?.(`[hosts] ${probe.reason}`);
+      }
       return { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), ...factories, at, away: true, since: was?.away ? was.since ?? was.at ?? at : at, ...('update' in probe ? { update: true } : {}), ...failure, reason: probe.reason, cores: null, celsius: null, steal: null, runs: null, busy: null, stat: null };
     }
     const older = Boolean(target && (probe.shim !== hostShimDigest || (probe.verbs !== null && trialVerbs.some(verb => !probe.verbs!.includes(verb)))));
