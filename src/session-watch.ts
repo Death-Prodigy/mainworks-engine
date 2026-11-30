@@ -481,6 +481,7 @@ export async function supervise(command: string, args: string[], epoch: number, 
       // A detached agent's process group that has emptied needs no grace (GY-3715): the supervisor
       // finishes at once rather than waiting the full grace after an agent that already exited.
       const groupGone = () => { if (!detached || platform === 'win32' || containment || !child?.pid) return false; try { process.kill(-child.pid, 0); return false; } catch { return true; } };
+      if (groupGone()) { finish(null, code); return; }
       const poll = scheduleInterval(() => { if (groupGone()) { cancelInterval(poll); cancelTimeout(kill); finish(null, code); } }, 50);
       // Keep this timer referenced even if the group leader exits first.
       const kill = scheduleTimeout(async () => {

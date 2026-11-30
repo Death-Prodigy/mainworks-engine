@@ -38,6 +38,8 @@ export interface FakeHost {
   owner?: boolean;
   /** GY-3879: what `sudo -u USER` runs may write only that user's home, the run directory and the log (Landlock), as a real unprivileged user may; root's lines write anywhere. */
   confineUser?: boolean;
+  /** Redirect /sys/class/hwmon into the fixture so probes skip reading the host's sysfs sensors. */
+  hwmon?: false;
 }
 
 /** The operator public key the fixture authorizes on every host (the wrapper reads no key material). */
@@ -298,14 +300,17 @@ async function setupHostRoot(host: FakeHost, dir: string) {
 }
 
 /** The one rewrite of a prepare script: the test is not root, so the shim's /usr/local/bin and the files it writes under /etc/ssh and /etc/systemd/system land inside the fixture. */
-const fixturePaths = (script: string, dir: string) => script.replaceAll('/usr/local/bin/graphyard-host-shim', join(dir, 'usr-local-bin', 'graphyard-host-shim'))
-  .replaceAll('/etc/ssh/', `${dir}/etc/ssh/`).replaceAll('/etc/systemd/system/', `${dir}/etc/systemd/system/`);
+const fixturePaths = (script: string, dir: string, host: FakeHost) => {
+  const rewritten = script.replaceAll('/usr/local/bin/graphyard-host-shim', join(dir, 'usr-local-bin', 'graphyard-host-shim'))
+    .replaceAll('/etc/ssh/', `${dir}/etc/ssh/`).replaceAll('/etc/systemd/system/', `${dir}/etc/systemd/system/`);
+  return host.hwmon === false ? rewritten.replaceAll('/sys/class/hwmon', join(dir, 'hwmon')) : rewritten;
+};
 
 /** Run the printed script itself against the stand-in host: gy-compute, linger, subuid, shim, key, rootless Docker. */
 async function runPrepareScript(host: FakeHost, dir: string, install: PrepareInstall = {}) {
   await setupHostRoot(host, dir);
   // Every line but the fixture paths runs exactly as printed.
-  const script = fixturePaths(hostPrepareScript(install.publicKey ?? fixturePublicKey, install.shim), dir);
+  const script = fixturePaths(hostPrepareScript(install.publicKey ?? fixturePublicKey, install.shim), dir, host);
   const file = join(dir, 'prepare.sh');
   await writeFile(file, script);
   const result = spawnSync('sh', [file], { encoding: 'utf8', input: install.input ?? '', env: { ...process.env, PATH: `${join(dir, 'standins')}:${process.env.PATH}` } });

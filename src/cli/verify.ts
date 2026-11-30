@@ -97,7 +97,8 @@ export async function runProof(root: string, proof: string, files: string[], por
   const spawn = (command: string, args: string[]) => spawnSync(command, args, { cwd: root, encoding: 'utf8', env: isolatedTestEnvironment(process.env, testPortEnvironment(reservation.base)), maxBuffer: 64 * 1024 * 1024 });
   const scratch = await mkdtemp(join(tmpdir(), 'graphyard-proof-'));
   try {
-    const run = files.length ? spawn(process.execPath, ['--import', import.meta.resolve('tsx'), '--test', '--test-reporter=tap', ...files]) : null;
+    const needsTsx = files.some(file => /\.(ts|mts)$/.test(file));
+    const run = files.length ? spawn(process.execPath, [...(needsTsx ? ['--import', import.meta.resolve('tsx')] : []), '--test', '--test-reporter=tap', ...files]) : null;
     const tap = String(run?.stdout ?? ''), { executed, failed, skipped } = countProofCases(tap, proof);
     // GY-3170: what TAP counted nothing for, the repository's own runner counts, as the merge trial does.
     if (!executed && !skipped) {
