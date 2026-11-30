@@ -266,7 +266,7 @@ const harnessRuntimes: Record<TrustKind, HarnessRuntimeSpec> = {
     }),
   },
   agy: {
-    configFile: env => configPath(env, 'AGY_CONFIG_DIR', 'settings.json', () => resolve(env.HOME ?? homedir(), '.gemini', 'antigravity-cli', 'settings.json')),
+    configFile: env => agyConfigFile(env),
     dialog: "Antigravity's workspace-trust prompt",
     ref: 'those settings',
     dirLabel: "the settings' directory",
@@ -318,7 +318,7 @@ export function trustClaudeFolder(directory: string, environment: Record<string,
 export function verifyClaudeTrust(trust: FolderTrust) { return verifyTrust('claude', trust); }
 export function trustCodexFolder(directory: string, environment: Record<string, string> = {}) { return trustFolder('codex', directory, environment); }
 export function verifyCodexTrust(trust: FolderTrust) { return verifyTrust('codex', trust); }
-export function agyConfigFile(environment: Record<string, string> = {}) { return harnessRuntimes.agy.configFile(environment); }
+export const agyConfigFile = (environment: Record<string, string> = {}) => configPath(environment, 'AGY_CONFIG_DIR', 'settings.json', () => resolve(environment.HOME ?? homedir(), '.gemini', 'antigravity-cli', 'settings.json'));
 export function trustAgyFolder(directory: string, environment: Record<string, string> = {}) { return trustFolder('agy', directory, environment); }
 
 /** One Claude launch the checkout's folder trust would refuse, as setup and the loop name it (GY-3225). */
