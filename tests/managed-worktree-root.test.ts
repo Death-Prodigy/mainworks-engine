@@ -127,7 +127,7 @@ test('integration:managed-worktree-root — producer and reviewer checkouts are 
   // A reviewer session: the same root, the same rule, and a harness that lets it check the head
   // out at that one path only.
   const reviewCalls: string[][] = []; let reviewStart: string[] = [];
-  const reviewed = await launchReview(root, work('GY-89'), 'reviewer-a', [], new Date().toISOString(), { headless: (command, args, options) => { reviewStart = args; return pendingHeadless(command, args, options); }, run: herdr(reviewCalls), registerLaunch: async () => ({ launch: 'fixture-launch' }), filesystem: durable, probe: fleet('reviewer') });
+  const reviewed = await launchReview(root, work('GY-89'), 'reviewer-a', [], new Date().toISOString(), { headless: (command, args, options) => { reviewStart = args; return pendingHeadless(command, args, options); }, headlessStartupMs: 0, run: herdr(reviewCalls), registerLaunch: async () => ({ launch: 'fixture-launch' }), filesystem: durable, probe: fleet('reviewer') });
   assert.equal(dirname(reviewed.checkout), managed);
   assert.match(reviewed.checkout, /\/graphyard-review-gy-89-aaaaaaa-[0-9a-f]{8}$/);
   assert.equal((await readReviewLedger(root)).reviews[0].checkout, reviewed.checkout);
@@ -248,7 +248,7 @@ test('integration:ephemeral-checkout-reclaim — every checkout is removed when 
   // Reviewer sessions, the same four ways.
   const registerLaunch = async () => ({ launch: 'fixture-launch' });
   const review = async (key: string) => {
-    const launched = await launchLegacyReview(root, work(key), 'reviewer-a', [], new Date().toISOString(), { run: herdr(), registerLaunch, filesystem: durable, probe: fleet('reviewer') });
+    const launched = await launchLegacyReview(root, work(key), 'reviewer-a', [], new Date().toISOString(), { headlessStartupMs: 0, run: herdr(), registerLaunch, filesystem: durable, probe: fleet('reviewer') });
     await occupy(git, launched.checkout);
     return launched.checkout;
   };
@@ -501,16 +501,21 @@ test('unit:host-verification-slots — heavy verification runs started by a sess
  * runs have started: a held slot is not yet a started run, and a gate opened between the two let
  * the first holder finish before the second began (GY-3354).
  */
-async function fiveRunsTwoSlots(scratch: string, environment: Record<string, string>, log: string) {
+async function fiveRunsTwoSlots(scratch: string, environment: Record<string, string>, log: string, options: { extraEnv?: Record<string, string>; onWaitersReady?: () => Promise<void> | void } = {}) {
   const runs = 5, gate = join(scratch, 'gate'), stderrs: string[] = Array(runs).fill('');
   const waitPattern = /waits for a host heavy-job slot: every Mainworks project on this host shares 2 at once, held by npm test \(owner\/project\) \[pid \d+/;
   const finished = Promise.all(Array.from({ length: runs }, (_, index) => new Promise<{ code: number | null; stderr: string }>(done => {
-    const child = spawn('npm', ['test'], { cwd: scratch, env: { ...process.env, ...environment, RUN_LOG: log, RUN_GATE: gate }, stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn('npm', ['test'], { cwd: scratch, env: { ...process.env, ...environment, GRAPHYARD_VERIFICATION_POLL_MS: '20', ...options.extraEnv, RUN_LOG: log, RUN_GATE: gate }, stdio: ['ignore', 'ignore', 'pipe'] });
     child.stderr.on('data', chunk => { stderrs[index] += chunk; });
     child.on('close', code => done({ code, stderr: stderrs[index] }));
   })));
   const events = async () => (await readFile(log, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => line.split(' ')[0]);
-  await until(async () => stderrs.filter(stderr => waitPattern.test(stderr)).length >= runs - 2 && (await events()).length >= 2, 'three runs report waiting and both holders start', 30_000, 50);
+  let waitersNotified = false;
+  await until(async () => {
+    const waiting = stderrs.filter(stderr => waitPattern.test(stderr)).length >= runs - 2;
+    if (waiting && !waitersNotified && options.onWaitersReady) { waitersNotified = true; await options.onWaitersReady(); }
+    return waiting && (await events()).length >= 2;
+  }, 'three runs report waiting and both holders start', 30_000, 20);
   const heldWhileWaiting = heldSlots(environment.GRAPHYARD_VERIFICATION_SLOTS_DIR).length;
   await writeFile(gate, '');
   return { heldWhileWaiting, outcomes: await finished, events: await events(), waitPattern };
@@ -524,14 +529,17 @@ function peakOf(events: string[]) {
 
 test('unit:managed-worktree-root-pinned — a holder whose run starts late still runs alongside the other: the five-run gate waits for both holders to start (GY-3354)', async () => {
   const scratch = await temporaryDirectory('slots-straggler');
-  // The second holder's run starts a second after it took its slot, as a starved host delays it.
+  // The second holder's run starts only after all three waiters have reported waiting, as a starved host delays it.
   // Opened on the waiters' lines alone, the gate let the first holder finish before it began.
-  const fakeBin = join(scratch, 'fake-bin'), log = join(scratch, 'runs.log');
+  const fakeBin = join(scratch, 'fake-bin'), log = join(scratch, 'runs.log'), straggler = join(scratch, 'straggler');
   await mkdir(fakeBin, { recursive: true });
-  await writeFile(join(fakeBin, 'npm'), `#!/bin/sh\nif mkdir "$RUN_LOG.1" 2>/dev/null; then :; elif mkdir "$RUN_LOG.2" 2>/dev/null; then sleep 1; fi\necho "start $$" >> "$RUN_LOG"\nwhile [ ! -e "$RUN_GATE" ]; do sleep 0.05; done\necho "end $$" >> "$RUN_LOG"\n`);
+  await writeFile(join(fakeBin, 'npm'), `#!/bin/sh\nif mkdir "$RUN_LOG.1" 2>/dev/null; then :; elif mkdir "$RUN_LOG.2" 2>/dev/null; then while [ ! -e "$RUN_STRAGGLER" ]; do sleep 0.02; done; fi\necho "start $$" >> "$RUN_LOG"\nwhile [ ! -e "$RUN_GATE" ]; do sleep 0.02; done\necho "end $$" >> "$RUN_LOG"\n`);
   await chmod(join(fakeBin, 'npm'), 0o755);
   const environment = verificationEnvironment('owner/project', { PATH: [fakeBin, process.env.PATH].join(delimiter), GRAPHYARD_DATA_HOME: join(scratch, 'managed') });
-  const { heldWhileWaiting, outcomes, events } = await fiveRunsTwoSlots(scratch, environment, log);
+  const { heldWhileWaiting, outcomes, events } = await fiveRunsTwoSlots(scratch, environment, log, {
+    extraEnv: { RUN_STRAGGLER: straggler },
+    onWaitersReady: async () => { await new Promise(done => setTimeout(done, 50)); await writeFile(straggler, ''); },
+  });
   assert.equal(heldWhileWaiting, 2);
   assert.deepEqual(outcomes.map(outcome => outcome.code), Array(5).fill(0), 'every run completes');
   assert.equal(peakOf(events), 2, 'both holders ran at once: the bound was used');
