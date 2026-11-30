@@ -31,7 +31,7 @@ import { shellQuote } from '../shell-quote.js';
 import { recordTestSelection, selectionCounts } from './test-selection.js';
 import { supportsCheckImages, supportsNetworkedE2e } from '../host-shim.js';
 import type { HeldSlot } from '../master/verification-slots.js';
-import { HostBusyError, HostDroppedError, isLoadTestFile, readShardHosts, recordHeatFallback, rereadHotHosts, shardSshSession, type ShardSshSession, runShardsOnHosts, realFreeCores, recordRemoteShardRun, remoteShardSession, shardHosts, hostableTrialCase, trialE2eOnHosts, splitLocalOnlyTests, trialImageHasBrowser, underHeatLimit, type HostReading, type PlacedHost } from './remote-shards.js';
+import { HostBusyError, HostDroppedError, isLoadTestFile, isOverloadedHost, overloadedHostReason, readShardHosts, recordHeatFallback, rereadHotHosts, shardSshSession, type ShardSshSession, runShardsOnHosts, realFreeCores, recordRemoteShardRun, remoteShardSession, shardHosts, hostableTrialCase, trialE2eOnHosts, splitLocalOnlyTests, trialImageHasBrowser, underHeatLimit, underLoadLimit, type HostReading, type PlacedHost } from './remote-shards.js';
 import { repositoryTrialImage, trialDockerfile, TrialRepositoryImageError } from './repository-trial-image.js';
 import { addressPoolsSpent, checkServiceVariables, dockerEnvironment, previewNetworkCount, startCheckServices, tcpAcceptProbe, type CheckServices } from '../compose-preview.js';
 import { diskFloorBytes, gateTrialKey, trialFileTimeoutMs, heatWaitSeconds, TrialHeatError, trialContainerFault, missingImageFault, trialLoad, trialShardLanes, trialStartOwner } from './trial-load.js';
@@ -1175,9 +1175,10 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     const closeTransport = () => (session ? session.close() : !input.remote?.transport ? transport.close() : Promise.resolve()).catch(() => {});
     try {
       const reading = (await readHostsFor(transport)([target]))[1];
-      if (!reading || reading.away || !underHeatLimit(reading) || !supportsNetworkedE2e(reading.verbs)) {
-        const why = !reading ? 'away' : reading.away ? (reading.reason ?? 'away') : !underHeatLimit(reading) ? `too hot (${reading.sensor ? `${reading.sensor} ` : ''}${reading.celsius}°C, limit ${reading.limit}°C)` : 'helper lacks run-e2e:1';
+      if (!reading || reading.away || !underHeatLimit(reading) || !underLoadLimit(reading) || !supportsNetworkedE2e(reading.verbs)) {
+        const why = !reading ? 'away' : reading.away ? (reading.reason ?? 'away') : !underHeatLimit(reading) ? `too hot (${reading.sensor ? `${reading.sensor} ` : ''}${reading.celsius}°C, limit ${reading.limit}°C)` : !underLoadLimit(reading) ? overloadedHostReason(reading) : 'helper lacks run-e2e:1';
         log.push(`[remote] trial host ${target} is not ready (${why}); falling back to this machine`);
+        if (reading && isOverloadedHost(reading)) input.onTiming?.(`placement: skipped ${shortHost} (${overloadedHostReason(reading)})`, 0);
         await closeTransport();
         return false;
       }
@@ -1469,12 +1470,12 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         delayMs: input.remote?.heatRereadMs, sleep: input.remote?.heatSleep, eligible: reading => Boolean(reading.compose), signal: input.signal,
       });
       session = openRemoteSession(transport, readings);
-      const host = readings.filter(reading => underHeatLimit(reading) && reading.compose)
+      const host = readings.filter(reading => underHeatLimit(reading) && underLoadLimit(reading) && reading.compose)
         .sort((a, b) => Number(supportsCheckImages(b.verbs)) - Number(supportsCheckImages(a.verbs)) || realFreeCores(b) - realFreeCores(a))[0];
       if (!host) {
         const hotHosts = readings.filter(reading => !reading.away && reading.compose && !underHeatLimit(reading)).map(reading => reading.name);
         if (hotHosts.length) await recordHeat('check', 1, hotHosts);
-        return here(`no host is ready (${readings.map(reading => `${reading.name}: ${reading.away ? reading.reason ?? 'away' : !reading.compose ? 'no Docker Compose plugin: install docker-compose-plugin there' : reading.reason ?? 'too hot'}`).join('; ')})`, readings.map(reading => reading.name));
+        return here(`no host is ready (${readings.map(reading => `${reading.name}: ${reading.away ? reading.reason ?? 'away' : !reading.compose ? 'no Docker Compose plugin: install docker-compose-plugin there' : isOverloadedHost(reading) ? overloadedHostReason(reading) : reading.reason ?? 'too hot'}`).join('; ')})`, readings.map(reading => reading.name));
       }
       return await runCheckOnHost(session, host.name, host.name, host.cores);
     } finally { await (session ? session.close() : transport.close()); }
@@ -1690,7 +1691,13 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     const readings = wholeRemote || !hosts.length
       ? initialReadings
       : [initialReadings[0]!, ...(await rereadHotHosts(initialReadings.slice(1), async named => (await readHosts!(named)).slice(1), { delayMs: input.remote?.heatRereadMs, sleep: input.remote?.heatSleep, signal: input.signal }))];
-    const remoteLanes = readings.slice(1).filter(underHeatLimit).reduce((sum, reading) => sum + Math.floor(realFreeCores(reading)), 0);
+    const overloaded = readings.slice(1).filter(isOverloadedHost);
+    for (const reading of overloaded) {
+      const reason = overloadedHostReason(reading);
+      reading.reason ??= reason;
+      log.push(`[remote] skipped ${reading.name}: ${reason}`);
+    }
+    const remoteLanes = readings.slice(1).filter(reading => underHeatLimit(reading) && underLoadLimit(reading)).reduce((sum, reading) => sum + Math.floor(realFreeCores(reading)), 0);
     const split = await splitLocalOnlyTests(files, file => localPrepared ? readFile(join(worktree, file), 'utf8') : gitShow(file),
       hosts.length ? { remoteBrowser: () => trialImageHasBrowser(runImage ?? trialImage(), run) } : {});
     if (split.browserLocalOnly) log.push('browser tests stay on this machine: the trial image lacks a browser');
@@ -1705,7 +1712,8 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     const slots = await import('../master/verification-slots.js');
     const slotsDirectory = setting(slots.slotsDirectoryVariable);
     const { lanes, breadth } = trialShardBreadth(wholeRemote ? wholeRemote.reading.cores : cores, shards.length, wholeRemote ? null : await trialAffordableFiles(input.memory));
-    input.onTiming?.(`tests: ${lanes} lanes, breadth ${breadth}`, 0);
+    const skippedOverloaded = overloaded.map(reading => `${machineName(reading.name)} (load ${reading.busy} on ${reading.cores} cores)`);
+    input.onTiming?.(`tests: ${lanes} lanes, breadth ${breadth}${skippedOverloaded.length ? `; skipped overloaded ${skippedOverloaded.join(', ')}` : ''}`, 0);
     const settledShards: ({ group: TrialGroup; entries: string[]; unattributed: TrialRunnerError | null; passed: string[]; records: string; machine: string; durationMs: number; finishedAt: number } | undefined)[] = [];
     const localMachine = machineName(readings[0]?.name ?? hostname());
     let stopped: unknown = null, outputShown = false;
@@ -1767,6 +1775,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       const local: PlacedHost<string> = { name: readings[0]?.name ?? 'local', room: lanes, reading: readings[0] ?? { name: 'local', cores, busy: 0, steal: 0, celsius: null, limit: Infinity, away: false } };
       const placed = [local, ...hosts.map((host, index) => {
         const reading = readings[index + 1]!;
+        if (!underLoadLimit(reading)) return { name: host, remote: host, reading, room: 0 };
         const byCores = Math.max(wholeRemote ? 1 : 0, Math.floor(realFreeCores(reading) / breadth));
         const byShare = reading.share ? Math.min(reading.share.shardsTotal, Math.max(reading.share.shards, Math.min(Math.max(0, reading.share.shardsTotal - reading.share.shardsOthers), byCores))) : byCores;
         return { name: host, remote: host, reading, room: Math.min(byShare, hostShare(host)) };
