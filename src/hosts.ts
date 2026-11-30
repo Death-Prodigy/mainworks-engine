@@ -1,6 +1,4 @@
-// Compute hosts Mainworks watches for test shards and agent sessions (GY-3407, GY-3412, GY-3440, GY-3834).
-// `host prepare` / `host add` sets up unprivileged gy-compute with rootless Docker and a restricted shim;
-// `host share` binds another install's key through the shim without root. Each loop cycle probes every host.
+// Compute hosts Mainworks watches for test shards and agent sessions (GY-3407..GY-4348).
 import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { readFile, rm, writeFile, mkdir } from 'node:fs/promises';
@@ -22,12 +20,7 @@ import { machineName, mergeFactories } from './model/machine-load.js';
 import { isMissingSignersUpdateError } from './model/loop-presence.js';
 
 /** GY-4010: this install's share on a shared compute host, reported by its helper when ~/.graphyard/shares.json exists. */
-export interface HostShareProbe {
-  install: string;
-  shards: number; shardsTotal: number; shardsUsed: number; shardsOthers: number;
-  containers: number; containersTotal: number; containersUsed: number;
-  sessions: number; sessionsTotal: number; sessionsUsed: number; sessionsOthers: number;
-}
+export interface HostShareProbe { install: string; shards: number; shardsTotal: number; shardsUsed: number; shardsOthers: number; containers: number; containersTotal: number; containersUsed: number; sessions: number; sessionsTotal: number; sessionsUsed: number; sessionsOthers: number }
 /** `sessions` (GY-3405): how many agent sessions the host takes at once; absent or 0, it takes test shards only. `login` (GY-3836): the owner's USER@HOST login the host was added with. `factories` (GY-4245): factories using this build machine. `hotCelsius` (GY-4255): optional per-host heat limit override in °C. */
 export interface HostRecord { target: string; addedAt: string; sessions?: number; login?: string; factory?: string; factories?: string[]; hotCelsius?: number }
 /** GY-3517: `at` is when this probe read the host; `update` marks one away only because its shim lacks a trial verb. */
@@ -37,8 +30,7 @@ export interface HostReading { sessionCooldown?: SessionCooldown; /** GY-4160: b
 export function ownerMachineDirectory(home?: string): string {
   const cluster = !home ? setting('CLUSTER_HOME') : undefined;
   if (cluster) return resolve(cluster);
-  const base = home ? resolve(home) : configHome();
-  const pair = standardConfigPair(base);
+  const base = home ? resolve(home) : configHome(), pair = standardConfigPair(base);
   if (!pair) return join(base, 'machine');
   const legacy = join(pair.legacy, 'machine');
   return existsSync(join(legacy, 'hosts.json')) || existsSync(join(legacy, 'helper-signing-key')) ? legacy : join(pair.mainworks, 'machine');
@@ -49,8 +41,7 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 
 export interface SessionCooldown { reason: string; until: string }
 export interface HostBench { reason: string; image?: string; until: string }
-export const hostBenchMs = 30 * 60_000;
-export const localBenchKey = 'local';
+export const hostBenchMs = 30 * 60_000, localBenchKey = 'local';
 const timedFile = (prefix: string, target: string, file = hostsFile()) => join(dirname(file), `${prefix}-${sha256(target)}.json`);
 async function readTimed<T extends { until: string }>(prefix: string, target: string, file?: string): Promise<T | null> {
   const entry = JSON.parse(await readFile(timedFile(prefix, target, file), 'utf8').catch(() => 'null')) as T | null;
@@ -63,9 +54,7 @@ async function writeTimed<T extends { until: string }>(prefix: string, target: s
   return record;
 }
 export const sessionCooldown = (target: string, file?: string) => readTimed<SessionCooldown>('session-cooldown', target, file);
-export const coolSessionHost = async (target: string, reason: string, file?: string): Promise<void> => {
-  await writeTimed('session-cooldown', target, { reason: reason.slice(-500), until: new Date(Date.now() + hostBenchMs).toISOString() }, file);
-};
+export const coolSessionHost = async (target: string, reason: string, file?: string): Promise<void> => { await writeTimed('session-cooldown', target, { reason: reason.slice(-500), until: new Date(Date.now() + hostBenchMs).toISOString() }, file); };
 export const hostBench = (target: string, file?: string) => readTimed<HostBench>('host-bench', target, file);
 export const benchHost = (target: string, reason: string, options: { image?: string; file?: string; durationMs?: number } = {}) =>
   writeTimed<HostBench>('host-bench', target, { reason: reason.replace(/\s+/g, ' ').trim().slice(0, 300), ...(options.image ? { image: options.image } : {}), until: new Date(Date.now() + (options.durationMs ?? hostBenchMs)).toISOString() }, options.file);
@@ -75,39 +64,37 @@ const hostTargetPattern = /^(?:[a-z_][a-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*(?::\
 const computePort = 2222;
 export const hostUser = 'gy-compute';
 
-function parseJsonArray<T>(text: string, guard: (entry: any) => entry is T): T[] {
-  try { const parsed = JSON.parse(text) as unknown; return Array.isArray(parsed) ? parsed.filter(guard) : []; }
-  catch { return []; }
-}
+const parseJsonArray = <T>(text: string, guard: (entry: any) => entry is T): T[] => {
+  try { const parsed = JSON.parse(text) as unknown; return Array.isArray(parsed) ? parsed.filter(guard) : []; } catch { return []; }
+};
+const pickHostFields = (r: { sessions?: number; login?: string; hotCelsius?: number; factories?: string[] }) => ({
+  ...(r.sessions !== undefined ? { sessions: r.sessions } : {}), ...(r.login ? { login: r.login } : {}),
+  ...(r.hotCelsius !== undefined ? { hotCelsius: r.hotCelsius } : {}), ...(r.factories?.length ? { factories: r.factories } : {}),
+});
 export const parseHostRecords = (text: string): HostRecord[] => parseJsonArray(text, (entry): entry is HostRecord => typeof entry?.target === 'string');
 export function deduplicateHostRecords(records: HostRecord[]): HostRecord[] {
   const byMachine = new Map<string, HostRecord>();
   for (const entry of records) {
     const key = machineName(entry.target), prev = byMachine.get(key);
-    const factories = mergeFactories(prev?.factories, entry.factory, entry.factories);
     const base = prev ?? (({ factory: _f, factories: _fs, ...rest }) => rest)(entry);
-    const sessions = prev?.sessions ?? entry.sessions, login = prev?.login || entry.login, hotCelsius = prev?.hotCelsius ?? entry.hotCelsius;
-    byMachine.set(key, { ...base, ...(sessions !== undefined ? { sessions } : {}), ...(login ? { login } : {}), ...(hotCelsius !== undefined ? { hotCelsius } : {}), ...(factories.length ? { factories } : {}) });
+    byMachine.set(key, { ...base, ...pickHostFields({ sessions: prev?.sessions ?? entry.sessions, login: prev?.login || entry.login, hotCelsius: prev?.hotCelsius ?? entry.hotCelsius, factories: mergeFactories(prev?.factories, entry.factory, entry.factories) }) });
   }
   return [...byMachine.values()];
 }
 function siblingHostsFile(file: string): string | null {
-  const resolved = resolve(file), parent = dirname(dirname(resolved));
-  const pair = basename(dirname(resolved)) === 'machine' ? standardConfigPair(parent) : null;
+  const resolved = resolve(file), parent = dirname(dirname(resolved)), pair = basename(dirname(resolved)) === 'machine' ? standardConfigPair(parent) : null;
   if (!pair) return null;
   const sibling = join(parent === pair.mainworks ? pair.legacy : pair.mainworks, 'machine', basename(resolved));
   return sibling !== resolved ? sibling : null;
 }
 async function readMachineJson<T>(file: string, parse: (text: string) => T[]): Promise<T[]> {
   const resolved = resolve(file), sibling = siblingHostsFile(resolved);
-  const files = sibling && existsSync(sibling) ? [resolved, sibling] : [resolved];
-  return (await Promise.all(files.map(path => readFile(path, 'utf8').then(parse, () => [])))).flat();
+  return (await Promise.all((sibling && existsSync(sibling) ? [resolved, sibling] : [resolved]).map(p => readFile(p, 'utf8').then(parse, () => [])))).flat();
 }
 async function writeMachineJson(file: string, value: unknown) {
-  const payload = JSON.stringify(value, null, 2) + '\n';
+  const payload = JSON.stringify(value, null, 2) + '\n', sibling = siblingHostsFile(file);
   if (!existsSync(dirname(file))) await mkdir(dirname(file), { recursive: true });
   await writeFile(file, payload);
-  const sibling = siblingHostsFile(file);
   if (sibling && existsSync(sibling)) await writeFile(sibling, payload);
 }
 export const readHosts = async (file = hostsFile()): Promise<HostRecord[]> => deduplicateHostRecords(await readMachineJson(file, parseHostRecords));
@@ -121,12 +108,9 @@ async function updateHosts(file: string, hosts: HostRecord[], patchFor: (host: H
     const patch = patchFor(host);
     if (!patch) return host;
     const factories = mergeFactories(host.factories, patch.factory);
-    const loginChanged = Boolean(patch.login && host.login !== patch.login);
-    const factoriesChanged = factories.length !== (host.factories?.length ?? 0);
-    const sessionsChanged = patch.sessions !== undefined && host.sessions !== patch.sessions;
-    if (!loginChanged && !factoriesChanged && !sessionsChanged) return host;
+    if (!(patch.login && host.login !== patch.login) && factories.length === (host.factories?.length ?? 0) && (patch.sessions === undefined || host.sessions === patch.sessions)) return host;
     changed = true;
-    return { ...host, ...(patch.login ? { login: patch.login } : {}), ...(patch.sessions !== undefined ? { sessions: patch.sessions } : {}), ...(factories.length ? { factories } : {}) };
+    return { ...host, ...pickHostFields({ login: patch.login || host.login, sessions: patch.sessions ?? host.sessions, factories }) };
   });
   if (changed) await writeHosts(file, next);
   return next;
@@ -140,24 +124,18 @@ async function updateRemovedHosts(file: string, mutate: (removed: Set<string>) =
 export const helperSigningKeyFile = (home?: string) => join(ownerMachineDirectory(home), 'helper-signing-key');
 /** GY-4302: cached tailnet hostname -> IP map written by the unconfined loop and bind-mounted read-only into confined Lead sessions where /run/tailscale is hidden. */
 export const tailnetPeersFile = (home?: string) => join(ownerMachineDirectory(home), 'tailnet-peers.json');
-/** GY-4302, GY-4321: offer the helper signing key in addition to (not instead of) this machine's default SSH identities whenever it exists. Passing `-i <signingKey>` alone makes OpenSSH drop its default `~/.ssh/id_*` keys, breaking hosts authorized before GY-4302. */
+/** GY-4302, GY-4321: offer the helper signing key in addition to (not instead of) this machine's default SSH identities whenever it exists. */
 const defaultSshIdentityNames = ['id_ed25519', 'id_ecdsa', 'id_rsa', 'id_ed25519_sk', 'id_ecdsa_sk'] as const;
 export const sshIdentityArgs = (config?: string, home = homedir()): string[] => {
   const signingKey = helperSigningKeyFile(config);
-  if (!existsSync(signingKey)) return [];
-  const defaults = defaultSshIdentityNames
-    .map(name => join(home, '.ssh', name))
-    .filter(file => existsSync(file));
-  return [...new Set([...defaults, signingKey])].flatMap(file => ['-i', file]);
+  return existsSync(signingKey) ? [...new Set([...defaultSshIdentityNames.map(n => join(home, '.ssh', n)).filter(existsSync), signingKey])].flatMap(f => ['-i', f]) : [];
 };
 /** The signing key's public half (TYPE BODY), read from the key, which is created on first use. */
 export function helperSigner(home?: string) {
   const file = helperSigningKeyFile(home);
   if (!existsSync(file)) {
     mkdirSync(dirname(file), { recursive: true });
-    // GY-3945: processes creating the key together (a trial's fresh home, the suite's parallel files) each make a
-    // pair beside it. Linking the private half in keeps the first pair and fails with EEXIST for the rest, who read
-    // that one; ssh-keygen writing here directly refused the key that landed under it.
+    // GY-3945: create beside the target and link in so parallel processes keep the first pair (EEXIST).
     const pair = mkdtempSync(join(dirname(file), '.helper-signing-key-'));
     try {
       execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'mainworks-helper', '-f', join(pair, 'key')], { stdio: 'ignore' });
@@ -166,7 +144,6 @@ export function helperSigner(home?: string) {
   }
   return execFileSync('ssh-keygen', ['-y', '-f', file], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(/\s+/).slice(0, 2).join(' ');
 }
-/** An SSH signature of `text` the host's helper verifies against the signers prepare recorded there. */
 const signHelper = (text: string, home?: string) => execFileSync('ssh-keygen', ['-Y', 'sign', '-q', '-f', helperSigningKeyFile(home), '-n', 'mainworks-helper'], { input: text, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
 
 /** GY-3419, GY-3879: run as gy-compute with its home and the host's Docker version: fetch the static rootless extras and slirp4netns into that home unless a copy is there, and print the setup tool's path. */
@@ -228,11 +205,7 @@ function hostHelperReplaceScript(publicKey: string, shim = { script: hostShimScr
   return `set -eu\nuser=${hostUser}\n${hostHelperInstallLines(publicKey, shim, signer)}\n`;
 }
 
-/**
- * The one-time script `host prepare` prints, for the host's owner to run with sudo. GY-3688: one host
- * serves several installs, so the helper is named by its digest, this machine's key is appended beside
- * the others bound to that helper, and helpers no key names are removed.
- */
+/** The one-time script `host prepare` prints for the host's owner to run with sudo (GY-3688). */
 export function hostPrepareScript(publicKey: string, shim = { script: hostShimScript, digest: hostShimDigest }, signer = helperSigner()) {
   return `#!/bin/sh
 # Run once on the host with: sudo sh prepare.sh
@@ -352,7 +325,7 @@ echo "Ready. On the Mainworks machine run: mainworks host add $target"
 `;
 }
 
-/** This machine's SSH public key, the one `host prepare` authorizes. Falls back to the owner's helper signing key inside a confined Lead session where ~/.ssh is masked (GY-4302). */
+/** This machine's SSH public key, falling back to the helper signing key in confined Lead sessions (GY-4302). */
 export async function localPublicKey(home = homedir()) {
   for (const name of ['id_ed25519.pub', 'id_ecdsa.pub', 'id_rsa.pub']) {
     const key = await readFile(join(home, '.ssh', name), 'utf8').catch(() => null);
@@ -362,31 +335,22 @@ export async function localPublicKey(home = homedir()) {
   throw new Error(`No SSH public key in ${join(home, '.ssh')}: create one with ssh-keygen -t ed25519, then run that command again`);
 }
 
+const shareFields = ['shards', 'shards-total', 'shards-used', 'shards-others', 'containers', 'containers-total', 'containers-used', 'sessions', 'sessions-total', 'sessions-used', 'sessions-others'] as const;
 function parseHostShare(text: string): HostShareProbe | null {
   const line = /^share (.+)$/m.exec(text)?.[1];
   if (!line) return null;
   const pairs = Object.fromEntries(line.split(/\s+/).map(part => { const eq = part.indexOf('='); return eq > 0 ? [part.slice(0, eq), part.slice(eq + 1)] : ['', '']; }));
-  const num = (key: string) => { const v = Number(pairs[key]); return Number.isFinite(v) ? v : null; };
-  const install = pairs.install;
-  const [shards, shardsTotal, shardsUsed, shardsOthers, containers, containersTotal, containersUsed, sessions, sessionsTotal, sessionsUsed, sessionsOthers] =
-    ['shards', 'shards-total', 'shards-used', 'shards-others', 'containers', 'containers-total', 'containers-used', 'sessions', 'sessions-total', 'sessions-used', 'sessions-others'].map(num);
-  if (!install || [shards, shardsTotal, shardsUsed, shardsOthers, containers, containersTotal, containersUsed, sessions, sessionsTotal, sessionsUsed, sessionsOthers].some(v => v === null)) return null;
-  return { install, shards: shards!, shardsTotal: shardsTotal!, shardsUsed: shardsUsed!, shardsOthers: shardsOthers!, containers: containers!, containersTotal: containersTotal!, containersUsed: containersUsed!, sessions: sessions!, sessionsTotal: sessionsTotal!, sessionsUsed: sessionsUsed!, sessionsOthers: sessionsOthers! };
+  if (!pairs.install || shareFields.some(k => !Number.isFinite(Number(pairs[k])))) return null;
+  return { install: pairs.install, ...Object.fromEntries(shareFields.map(k => [k.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()), Number(pairs[k])])) } as HostShareProbe;
 }
 
 export function parseHostProbe(text: string) {
   if (/^(?:graphyard|mainworks)-no-docker$/m.test(text)) return null;
   const number = (pattern: RegExp) => { const value = Number(pattern.exec(text)?.[1]); return Number.isFinite(value) ? value : null; };
-  const tempMedian = number(/^temp-median (\d+)$/m);
-  const tempLimit = /^temp-limit (\d+)(?: (.+))?$/m.exec(text);
-  const temps = [...text.matchAll(/^temp (\S+) (\d+)$/gm)].filter(match => cpuSensorNames.includes(match[1]!)).map(match => Math.floor(Number(match[2]) / 1000));
-  const user = /^user (\d+) ?(.*)$/m.exec(text);
-  const verbs = /^verbs (.*)$/m.exec(text)?.[1]?.split(' ').filter(Boolean) ?? null;
-  const share = parseHostShare(text);
-  return { shim: /^shim ([0-9a-f]{64})$/m.exec(text)?.[1] ?? null, verbs, migrated: /^migrated 1$/m.test(text), compose: /^compose \S/m.test(text), sandbox: /^sandbox 1$/m.test(text), cores: number(/^cores (\d+)$/m), load: number(/^load ([\d.]+)$/m), runs: number(/^runs\s+(\d+)$/m), celsius: tempMedian ?? (temps.length ? Math.max(...temps) : null), limit: tempLimit ? Number(tempLimit[1]) : trialHotCelsius, sensor: tempLimit?.[2]?.trim() || null, stat: cpuStatTotals(text),
-    /** GY-4008: turbo or boost off now; null on a CPU with neither. */
-    turboOff: /^turbo-off ([01])$/m.exec(text) ? /^turbo-off 1$/m.test(text) : null,
-    uid: user ? Number(user[1]) : null, groups: user ? user[2]!.split(/\s+/).filter(Boolean) : [], ...(share ? { share } : {}) };
+  const tempMedian = number(/^temp-median (\d+)$/m), tempLimit = /^temp-limit (\d+)(?: (.+))?$/m.exec(text);
+  const temps = [...text.matchAll(/^temp (\S+) (\d+)$/gm)].filter(m => cpuSensorNames.includes(m[1]!)).map(m => Math.floor(Number(m[2]) / 1000));
+  const user = /^user (\d+) ?(.*)$/m.exec(text), verbs = /^verbs (.*)$/m.exec(text)?.[1]?.split(' ').filter(Boolean) ?? null, share = parseHostShare(text);
+  return { shim: /^shim ([0-9a-f]{64})$/m.exec(text)?.[1] ?? null, verbs, migrated: /^migrated 1$/m.test(text), compose: /^compose \S/m.test(text), sandbox: /^sandbox 1$/m.test(text), cores: number(/^cores (\d+)$/m), load: number(/^load ([\d.]+)$/m), runs: number(/^runs\s+(\d+)$/m), celsius: tempMedian ?? (temps.length ? Math.max(...temps) : null), limit: tempLimit ? Number(tempLimit[1]) : trialHotCelsius, sensor: tempLimit?.[2]?.trim() || null, stat: cpuStatTotals(text), turboOff: /^turbo-off ([01])$/m.exec(text) ? /^turbo-off 1$/m.test(text) : null, uid: user ? Number(user[1]) : null, groups: user ? user[2]!.split(/\s+/).filter(Boolean) : [], ...(share ? { share } : {}) };
 }
 
 const targetHost = (target: string) => target.replace(/^.*@/, '').replace(/:\d+$/, '');
@@ -397,32 +361,27 @@ function loginTargetFromSsh(target: string, sshOutput: string, account = userInf
   const isCompute = !explicitUser || explicitUser === hostUser || explicitUser === 'root';
   return `${isCompute ? account : explicitUser}@${resolvedHost && (isCompute || port === String(computePort)) ? resolvedHost : targetHost(target)}`;
 }
-const sshConfigArgs = () => {
-  const config = join(homedir(), '.ssh', 'config');
-  return homedir() !== userInfo().homedir && existsSync(config) ? ['-F', config] : [];
-};
+const sshConfigArgs = () => { const config = join(homedir(), '.ssh', 'config'); return homedir() !== userInfo().homedir && existsSync(config) ? ['-F', config] : []; };
+const sshGArgs = (target: string, useConfig = true) => [...(useConfig ? sshConfigArgs() : []), '-G', ...sshTarget(target)];
 const sshConfig = async (target: string, run: ChildRun, useConfig = true) =>
-  String(await Promise.resolve(run('ssh', [...(useConfig ? sshConfigArgs() : []), '-G', ...sshTarget(target)], { timeoutMs: 5_000 })).catch(() => ''));
-async function resolveLoginTarget(target: string, options: { recorded?: string; run?: ChildRun; account?: string } = {}): Promise<string> {
-  return options.recorded ?? loginTargetFromSsh(target, await sshConfig(target, options.run ?? defaultChildRun), options.account);
-}
-function resolveLoginTargetSync(target: string, options: { recorded?: string; account?: string } = {}): string {
-  if (options.recorded) return options.recorded;
-  const result = spawnSync('ssh', [...sshConfigArgs(), '-G', ...sshTarget(target)], { encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'] });
-  return loginTargetFromSsh(target, result.status === 0 ? result.stdout : '', options.account);
-}
+  String(await Promise.resolve(run('ssh', sshGArgs(target, useConfig), { timeoutMs: 5_000 })).catch(() => ''));
+const resolveLoginTarget = async (target: string, run: ChildRun = defaultChildRun) => loginTargetFromSsh(target, await sshConfig(target, run));
 /** GY-3834, GY-3836, GY-4302: the login target (`USER@HOST`) and the one command that prepares a host (runs from Lead or terminal). */
-export const hostLoginTarget = (target: string, login?: string) => login ?? resolveLoginTargetSync(target);
+export const hostLoginTarget = (target: string, login?: string) => {
+  if (login) return login;
+  const result = spawnSync('ssh', sshGArgs(target), { encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'] });
+  return loginTargetFromSsh(target, result.status === 0 ? result.stdout : '');
+};
 export const hostAddCommand = (target: string, login?: string) => `mainworks host add ${hostLoginTarget(target, login)}`;
 const outdatedShimReason = (target: string, missing: readonly string[] = [], login?: string) => `${target}'s graphyard-host-shim is older than this release: run ${hostAddCommand(target, login)}${missing.length ? ` (it lacks ${missing.join(', ')})` : ''}`;
 const lastLine = (text: string) => text.trim().split('\n').filter(Boolean).at(-1) ?? '';
 export const sshTarget = (target: string) => { const port = /^(.+@.+):(\d+)$/.exec(target); return port ? ['-p', port[2]!, port[1]!] : [target]; };
 const knownHostsFor = (options: { file?: string; knownHosts?: string }) => options.knownHosts ?? (options.file ? join(dirname(options.file), 'known_hosts') : hostKnownHostsFile());
 const ensureKnownHostsDirectory = async (knownHosts: string) => { if (!existsSync(dirname(knownHosts))) await mkdir(dirname(knownHosts), { recursive: true }).catch(() => {}); };
-const sshBaseArgs = (knownHosts: string) => ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', ...sshIdentityArgs(), ...hostKeySshOptions(knownHosts)];
-const ssh = async (target: string, verb: string, run: ChildRun, knownHosts = hostKnownHostsFile()) => {
+const sshBaseArgs = (knownHosts: string, connectTimeout = 5) => ['-o', 'BatchMode=yes', '-o', `ConnectTimeout=${connectTimeout}`, ...sshIdentityArgs(), ...hostKeySshOptions(knownHosts)];
+const ssh = async (target: string, verb: string, run: ChildRun, knownHosts = hostKnownHostsFile(), extraArgs: readonly string[] = [], timeoutMs = 15_000, connectTimeout = 5) => {
   await ensureKnownHostsDirectory(knownHosts);
-  return run('ssh', [...sshBaseArgs(knownHosts), ...sshTarget(target), verb], { timeoutMs: 15_000 });
+  return run('ssh', [...sshBaseArgs(knownHosts, connectTimeout), ...extraArgs, ...sshTarget(target), verb], { timeoutMs });
 };
 async function sshPipe(target: string, verb: string, input: string, run: ChildRun, knownHosts: string, extraArgs: readonly string[] = []) {
   await ensureKnownHostsDirectory(knownHosts);
@@ -431,51 +390,35 @@ async function sshPipe(target: string, verb: string, input: string, run: ChildRu
 }
 
 /** GY-4343: environment for a remote SSH session container (worktree Git identity, in-memory HOME, relay CLI and safe.directory). */
-export const sshSessionEnv = (env: Record<string, string>, options: { cli: string; gitName?: string; gitEmail?: string }): Record<string, string> => ({
-  ...(options.gitName ? { GIT_AUTHOR_NAME: options.gitName, GIT_COMMITTER_NAME: options.gitName } : {}),
-  ...(options.gitEmail ? { GIT_AUTHOR_EMAIL: options.gitEmail, GIT_COMMITTER_EMAIL: options.gitEmail } : {}),
-  ...env,
-  HOME: '/tmp/mainworks-home',
-  GRAPHYARD_CLI: options.cli,
-  GIT_CONFIG_COUNT: '1',
-  GIT_CONFIG_KEY_0: 'safe.directory',
-  GIT_CONFIG_VALUE_0: '*',
+export const sshSessionEnv = (env: Record<string, string>, { cli, gitName, gitEmail }: { cli: string; gitName?: string; gitEmail?: string }): Record<string, string> => ({
+  ...(gitName ? { GIT_AUTHOR_NAME: gitName, GIT_COMMITTER_NAME: gitName } : {}),
+  ...(gitEmail ? { GIT_AUTHOR_EMAIL: gitEmail, GIT_COMMITTER_EMAIL: gitEmail } : {}),
+  ...env, HOME: '/tmp/mainworks-home', GRAPHYARD_CLI: cli, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '*',
 });
 
-/** GY-4343: spawn one SSH session over multiplexed `words`, forwarding SIGTERM/SIGINT and cleaning up listeners on exit or error. */
+/** GY-4343: spawn one SSH session over `words`, forwarding SIGTERM/SIGINT and cleaning up listeners on exit or error. */
 export function spawnSshSession(
   words: readonly string[],
   command: string,
-  handlers: {
-    stdin?: string;
-    onStdout?: (chunk: Buffer) => void;
-    onStderrLine?: (line: string, write: (text: string) => void) => void;
-    onError?: (error: Error) => void;
-    beforeClose?: () => Promise<void>;
-  } = {},
+  handlers: { stdin?: string; stdio?: ['inherit' | 'pipe', 'pipe', 'inherit' | 'pipe']; onStdout?: (chunk: Buffer) => void; onStderrLine?: (line: string, write: (text: string) => void) => void; onError?: (error: Error) => void; beforeClose?: () => Promise<void> } = {},
 ): Promise<number> {
   return new Promise<number>(resolve => {
-    const child = spawn('ssh', [...words, command], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn('ssh', [...words, command], { stdio: handlers.stdio ?? ['pipe', 'pipe', 'pipe'] });
     const forward = (signal: NodeJS.Signals) => { try { child.kill(signal); } catch {} };
     const cleanup = () => { process.off('SIGTERM', forward); process.off('SIGINT', forward); };
-    const write = (text: string) => { child.stdin.write(text); };
-    process.on('SIGTERM', forward);
-    process.on('SIGINT', forward);
-    child.stdin.on('error', () => {});
+    const write = (text: string) => { child.stdin?.write(text); };
+    process.on('SIGTERM', forward); process.on('SIGINT', forward);
+    child.stdin?.on('error', () => {});
     if (handlers.stdin) write(handlers.stdin);
-    if (handlers.onStdout) child.stdout.on('data', handlers.onStdout);
-    if (handlers.onStderrLine) createInterface({ input: child.stderr }).on('line', line => handlers.onStderrLine!(line, write));
+    if (handlers.onStdout && child.stdout) child.stdout.on('data', handlers.onStdout);
+    if (handlers.onStderrLine && child.stderr) createInterface({ input: child.stderr }).on('line', line => handlers.onStderrLine!(line, write));
     child.on('error', error => { cleanup(); handlers.onError?.(error); resolve(255); });
     child.on('close', status => { cleanup(); void (handlers.beforeClose?.() ?? Promise.resolve()).then(() => resolve(status ?? 255)); });
   });
 }
 
 /** GY-4343: tear down an SSH session's timer, cleanup tasks (lease release, remote run/transport close) and scratch directory. */
-export async function cleanupSshSession(options: {
-  timer?: ReturnType<typeof setInterval> | null;
-  tasks?: readonly (() => unknown | Promise<unknown>)[];
-  scratch?: string;
-}): Promise<void> {
+export async function cleanupSshSession(options: { timer?: ReturnType<typeof setInterval> | null; tasks?: readonly (() => unknown | Promise<unknown>)[]; scratch?: string }): Promise<void> {
   if (options.timer) clearInterval(options.timer);
   for (const task of options.tasks ?? []) await Promise.resolve().then(task).catch(() => {});
   if (options.scratch) await rm(options.scratch, { recursive: true, force: true }).catch(() => {});
@@ -492,8 +435,7 @@ const sshFailure = (target: string, error: any, knownHosts: string) => hostKeyCh
 async function sshShare(target: string, verb: string, input: string, action: string, run: ChildRun, knownHosts: string) {
   try { await sshPipe(target, verb, input, run, knownHosts); }
   catch (error: any) {
-    const detail = isSshTransportError(error) ? sshFailure(target, error, knownHosts) : lastLine(String(error?.stderr ?? '')).replace(/^graphyard-host-shim refuses(?: the key)?: /, '') || `exit ${error?.status}`;
-    throw new Error(`${target} was not ${action}: ${detail}`);
+    throw new Error(`${target} was not ${action}: ${isSshTransportError(error) ? sshFailure(target, error, knownHosts) : lastLine(String(error?.stderr ?? '')).replace(/^graphyard-host-shim refuses(?: the key)?: /, '') || `exit ${error?.status}`}`);
   }
 }
 const shimUpdateForm = (verbs?: readonly string[] | null): 'v2' | 'v1' | null =>
@@ -522,47 +464,38 @@ export async function probeHost(target: string | null, run: ChildRun = defaultCh
 
 /** GY-3896, GY-4278, GY-4313: skip retrying a missing-signers error only when this release already tried it; other errors retry hourly. */
 export const skipHostHelperUpdate = (host: { updateError?: string; updateFailedAt?: string; updateDigest?: string } | undefined, now: number): boolean =>
-  Boolean(host?.updateError && (
-    isMissingSignersUpdateError(host.updateError)
-      ? host.updateDigest === hostShimDigest
-      : Boolean(host.updateFailedAt && now - Date.parse(host.updateFailedAt) < 3_600_000)
-  ));
+  Boolean(host?.updateError && (isMissingSignersUpdateError(host.updateError) ? host.updateDigest === hostShimDigest : Boolean(host.updateFailedAt && now - Date.parse(host.updateFailedAt) < 3_600_000)));
 
 async function replaceHelperOverLogin(target: string, run: ChildRun, knownHosts: string, login?: string): Promise<boolean> {
   try {
-    const loginTarget = login ?? await resolveLoginTarget(target, { run });
-    const script = hostHelperReplaceScript(await localPublicKey());
-    await ensureKnownHostsDirectory(knownHosts);
-    await run('ssh', [...sshBaseArgs(knownHosts), ...sshTarget(loginTarget), `sudo -n sh -c ${shellQuote(script)}`], { timeoutMs: 30_000 });
+    await ssh(login ?? await resolveLoginTarget(target, run), `sudo -n sh -c ${shellQuote(hostHelperReplaceScript(await localPublicKey()))}`, run, knownHosts, [], 30_000);
     return true;
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
-/** GY-3780, GY-3879, GY-3891, GY-4302: send this release's shim to a host on another one, signed for update-shim:2 (supplying MAINWORKS_SIGNERS when sshd accepts it) or unsigned once to migrate from update-shim:1: null once the host took it, else why not. */
+/** GY-3780..GY-4313: update a host's shim via advertised forms (v2 then v1), falling back to login-door replacement on missing-signers KeyError, then re-probe. */
 async function updateHostShim(target: string, run: ChildRun, knownHosts: string, form: 'v1' | 'v2' = 'v2'): Promise<string | null> {
   let payload: string, body: string;
   try { payload = hostShimScriptWithSigner(helperSigner()); body = form === 'v2' ? signHelper(payload) + payload : payload; }
   catch (error: any) { return `this machine could not sign the helper: ${String(error?.message ?? error).split('\n')[0]}`; }
-  const signersOption = form === 'v2' ? ['-o', 'SetEnv=MAINWORKS_SIGNERS=/etc/ssh/graphyard_helper_signers'] : [];
-  try { await sshPipe(target, `update-shim ${sha256(payload)}`, body, run, knownHosts, signersOption); return null; }
+  try { await sshPipe(target, `update-shim ${sha256(payload)}`, body, run, knownHosts, form === 'v2' ? ['-o', 'SetEnv=MAINWORKS_SIGNERS=/etc/ssh/graphyard_helper_signers'] : []); return null; }
   catch (error: any) { return lastLine(String(error?.stderr ?? '')) || (error?.timedOut ? 'no answer within 15 seconds' : error?.status !== undefined ? `exit ${error.status}` : lastLine(String(error?.message ?? '')) || 'exit signal'); }
 }
 
-/** GY-4302, GY-4313: try advertised update-shim forms (v2 then v1); if a stale pre-MAINWORKS_SIGNERS helper still raises KeyError, replace it over the existing login SSH door. */
-async function updateHostShimWithFallback(target: string, verbs: readonly string[] | null | undefined, run: ChildRun, knownHosts: string, login?: string): Promise<string | null> {
-  const forms: ('v2' | 'v1')[] = [
-    ...(verbs?.includes('update-shim:2') ? ['v2' as const] : []),
-    ...(verbs?.includes('update-shim:1') ? ['v1' as const] : []),
-  ];
-  let updateError: string | null = 'no update form';
-  for (const form of forms) {
-    updateError = await updateHostShim(target, run, knownHosts, form);
-    if (!updateError) return null;
-  }
-  if (updateError && isMissingSignersUpdateError(updateError) && await replaceHelperOverLogin(target, run, knownHosts, login)) return null;
-  return updateError;
+const lacksHelperVerbs = (probe: Awaited<ReturnType<typeof probeHost>>) =>
+  probe.shim !== undefined && missingHelperVerbs({ shim: probe.shim, verbs: probe.verbs ?? null }).length > 0;
+
+async function applyHostHelperUpdate(target: string, verbs: readonly string[] | null | undefined, run: ChildRun, knownHosts: string, login?: string, requireCurrent = false) {
+  const forms: ('v2' | 'v1')[] = [...(verbs?.includes('update-shim:2') ? ['v2' as const] : []), ...(verbs?.includes('update-shim:1') ? ['v1' as const] : [])];
+  let error: string | null = 'no update form';
+  for (const form of forms) { error = await updateHostShim(target, run, knownHosts, form); if (!error) break; }
+  if (error && isMissingSignersUpdateError(error) && await replaceHelperOverLogin(target, run, knownHosts, login)) error = null;
+  if (error) return { error, probe: undefined };
+  const updated = await probeHost(target, run, knownHosts, login);
+  const failed = requireCurrent
+    ? (!updated.ok ? updated.reason : updated.shim === hostShimDigest ? null : 'it took the update but still runs the older helper')
+    : (lacksHelperVerbs(updated) ? 'it took the update but still runs the older helper' : null);
+  return { error: failed, probe: updated };
 }
 
 /** GY-4262, GY-4302, GY-4313: install this Lead's host helper on a build machine whose reading marked it older; null once current, else the command's error. */
@@ -572,10 +505,7 @@ export async function refreshHostHelper(target: string, options: { run?: ChildRu
   if (!probe.ok && !('update' in probe)) return probe.reason;
   if (probe.shim === hostShimDigest) return null;
   if (!shimUpdateForm(probe.verbs)) return `${target}'s helper cannot self-update: ${hostAddCommand(target, options.login)}`;
-  const updateError = await updateHostShimWithFallback(target, probe.verbs, run, knownHosts, options.login);
-  if (updateError) return updateError;
-  const updated = await probeHost(target, run, knownHosts, options.login);
-  return !updated.ok ? updated.reason : updated.shim === hostShimDigest ? null : 'it took the update but still runs the older helper';
+  return (await applyHostHelperUpdate(target, probe.verbs, run, knownHosts, options.login, true)).error;
 }
 
 async function opensPlainShell(target: string, run: ChildRun, knownHosts: string) {
@@ -585,177 +515,121 @@ async function opensPlainShell(target: string, run: ChildRun, knownHosts: string
 
 async function operatorLogin(target: string, run: ChildRun = defaultChildRun, account = userInfo().username, knownHosts = hostKnownHostsFile()) {
   const login = `${account}@${parseSshConfig(await sshConfig(target, run, false)).hostname ?? targetHost(target)}`;
-  try {
-    await ensureKnownHostsDirectory(knownHosts);
-    await run('ssh', [...sshBaseArgs(knownHosts), '-p', '22', login, 'true'], { timeoutMs: 15_000 });
-    return { login, unattended: true };
-  } catch { return { login, unattended: false }; }
+  try { await ssh(login, 'true', run, knownHosts, ['-p', '22']); return { login, unattended: true }; }
+  catch { return { login, unattended: false }; }
 }
 
-async function loginUser(target: string, run: ChildRun) {
-  return target.includes('@') ? target.split('@')[0]! : /^user (\S+)$/m.exec(await sshConfig(target, run, false))?.[1] ?? hostUser;
-}
+const loginUser = async (target: string, run: ChildRun) =>
+  target.includes('@') ? target.split('@')[0]! : /^user (\S+)$/m.exec(await sshConfig(target, run, false))?.[1] ?? hostUser;
 
-/** GY-4302: parse `tailscale status --json` into a lowercase hostname/DNSName -> tailnet address map. */
+/** GY-4302: parse `tailscale status --json`, persist peers for confined Lead sessions, and resolve tailnet addresses. */
 export function parseTailnetPeers(raw: string): Record<string, string> {
   const peers: Record<string, string> = {};
   let parsed: { Self?: { HostName?: string; DNSName?: string; TailscaleIPs?: string[] }; Peer?: Record<string, { HostName?: string; DNSName?: string; TailscaleIPs?: string[] }> } | null = null;
   try { parsed = JSON.parse(raw); } catch { return peers; }
-  const nodes = [parsed?.Self, ...Object.values(parsed?.Peer ?? {})].filter((n): n is NonNullable<typeof n> => Boolean(n && typeof n === 'object'));
-  for (const node of nodes) {
-    const hostName = node.HostName?.trim().toLowerCase() ?? '';
-    const dnsName = node.DNSName?.trim().toLowerCase().replace(/\.$/, '') ?? '';
-    const dnsShort = dnsName.split('.')[0] ?? '';
+  for (const node of [parsed?.Self, ...Object.values(parsed?.Peer ?? {})]) {
+    if (!node || typeof node !== 'object') continue;
+    const hostName = node.HostName?.trim().toLowerCase() ?? '', dnsName = node.DNSName?.trim().toLowerCase().replace(/\.$/, '') ?? '';
     const ips = Array.isArray(node.TailscaleIPs) ? node.TailscaleIPs : [];
     const addr = ips.find(ip => typeof ip === 'string' && !ip.includes(':')) ?? ips[0] ?? (dnsName || null);
-    if (!addr) continue;
-    for (const key of [hostName, dnsName, dnsShort]) {
-      if (key && key !== addr.toLowerCase()) peers[key] = addr;
-    }
+    if (addr) for (const key of [hostName, dnsName, dnsName.split('.')[0] ?? '']) if (key && key !== addr.toLowerCase()) peers[key] = addr;
   }
   return peers;
 }
-
-/** GY-4302: read `tailscale status --json` on the unconfined host and persist the peer map for confined Lead sessions. */
+const liveTailnetPeers = async (run: ChildRun) => parseTailnetPeers(String(await run('tailscale', ['status', '--json'], { timeoutMs: 2_000 })));
 export async function refreshTailnetPeers(options: { configHome?: string; run?: ChildRun } = {}): Promise<Record<string, string>> {
-  const run = options.run ?? defaultChildRun;
   const file = tailnetPeersFile(options.configHome);
   try {
-    const raw = String(await run('tailscale', ['status', '--json'], { timeoutMs: 2_000 }));
-    const peers = parseTailnetPeers(raw);
+    const peers = await liveTailnetPeers(options.run ?? defaultChildRun);
     if (!existsSync(dirname(file))) await mkdir(dirname(file), { recursive: true });
     await writeFile(file, JSON.stringify(peers, null, 2) + '\n', { mode: 0o600 });
     return peers;
-  } catch {
-    return readTailnetPeers(options.configHome);
-  }
+  } catch { return readTailnetPeers(options.configHome); }
 }
-
 export async function readTailnetPeers(configHome?: string): Promise<Record<string, string>> {
   try {
     const parsed = JSON.parse(await readFile(tailnetPeersFile(configHome), 'utf8')) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[0] === 'string' && typeof entry[1] === 'string'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? Object.fromEntries(Object.entries(parsed).filter((e): e is [string, string] => typeof e[0] === 'string' && typeof e[1] === 'string')) : {};
   } catch { return {}; }
 }
-
-/** GY-4302: look up a machine's tailnet IPv4 (or MagicDNS) address from `tailscale status --json` (unconfined) or the loop-maintained tailnet-peers.json (confined Lead). */
 export async function resolveTailnetAddress(host: string, run: ChildRun = defaultChildRun, configHome?: string): Promise<string | null> {
   const needle = host.trim().toLowerCase().replace(/\.$/, '');
   if (!needle) return null;
-  try {
-    const raw = String(await run('tailscale', ['status', '--json'], { timeoutMs: 2_000 }));
-    const live = parseTailnetPeers(raw)[needle];
-    if (live && live.toLowerCase() !== needle) return live;
-  } catch { /* confined Lead cannot reach /run/tailscale; read the loop-maintained peer map instead */ }
-  const cached = (await readTailnetPeers(configHome))[needle];
-  return cached && cached.toLowerCase() !== needle ? cached : null;
+  const pick = (map: Record<string, string>) => { const addr = map[needle]; return addr && addr.toLowerCase() !== needle ? addr : null; };
+  try { const live = pick(await liveTailnetPeers(run)); if (live) return live; } catch {}
+  return pick(await readTailnetPeers(configHome));
 }
 
-const replaceTargetHost = (target: string, newHost: string) => {
-  const userPrefix = target.includes('@') ? `${target.split('@')[0]}@` : '';
-  const portSuffix = /:\d+$/.exec(target)?.[0] ?? '';
-  return `${userPrefix}${newHost}${portSuffix}`;
-};
-
+const replaceTargetHost = (target: string, newHost: string) => `${target.includes('@') ? `${target.split('@')[0]}@` : ''}${newHost}${/:\d+$/.exec(target)?.[0] ?? ''}`;
 const isSudoPasswordError = (text: string) => /sudo:.*(?:password is required|a terminal is required|no tty present|askpass)/i.test(text);
-const isSshConnectError = (error: any, text: string) =>
-  !sshPermissionDenied(error) && (error?.status === 255 || error?.timedOut || /connection refused|no route to host|could not resolve hostname|name or service not known|unreachable over ssh/i.test(text));
+const isSshConnectError = (error: any, text: string) => !sshPermissionDenied(error) && (error?.status === 255 || error?.timedOut || /connection refused|no route to host|could not resolve hostname|name or service not known|unreachable over ssh/i.test(text));
 
-/** GY-3834, GY-4302: run the prepare script on the host over one SSH session with sudo; works both in a terminal and non-interactively (sudo -n) from a Lead session. */
+/** GY-3834, GY-4302: run the prepare script over one SSH session with sudo (terminal or non-interactive Lead session). */
 async function prepareOverSsh(target: string, script: string, knownHosts: string, options: { interactive: boolean; run: ChildRun }) {
   await ensureKnownHostsDirectory(knownHosts);
   if (options.interactive) {
-    const child = spawn('ssh', ['-t', ...sshIdentityArgs(), ...hostKeySshOptions(knownHosts), ...sshTarget(target), `sudo sh -c ${shellQuote(script)}`], { stdio: ['inherit', 'pipe', 'inherit'] });
-    let output = '';
-    child.stdout.on('data', (chunk: Buffer) => { output += chunk; process.stdout.write(chunk); });
-    const code = await new Promise<number | null>(resolve => { child.on('close', resolve); child.on('error', () => resolve(null)); });
+    let output = '', errored = false;
+    const code = await spawnSshSession(['-t', ...sshIdentityArgs(), ...hostKeySshOptions(knownHosts), ...sshTarget(target)], `sudo sh -c ${shellQuote(script)}`, {
+      stdio: ['inherit', 'pipe', 'inherit'], onStdout: chunk => { output += chunk; process.stdout.write(chunk); }, onError: () => { errored = true; },
+    });
     if (code !== 0) {
-      const err = new Error(`${target} was not prepared: the script stopped${code === null ? '' : ` (exit ${code})`}; its output is above`);
-      if (code === 255) (err as any).sshConnectFailed = true;
+      const err = new Error(`${target} was not prepared: the script stopped${errored ? '' : ` (exit ${code})`}; its output is above`);
+      if (!errored && code === 255) (err as any).sshConnectFailed = true;
       throw err;
     }
     return output;
   }
-  try {
-    return String(await options.run('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ...sshIdentityArgs(), ...hostKeySshOptions(knownHosts), ...sshTarget(target), `sudo -n sh -c ${shellQuote(script)}`], { timeoutMs: 120_000 }));
-  } catch (error: any) {
+  try { return String(await ssh(target, `sudo -n sh -c ${shellQuote(script)}`, options.run, knownHosts, [], 120_000, 10)); }
+  catch (error: any) {
     const detail = `${error?.stderr ?? ''}\n${error?.message ?? ''}`;
-    if (isSudoPasswordError(detail)) {
-      throw new Error(`${target} needs a sudo password once to prepare ${hostUser}: run mainworks host add ${target}`);
-    }
-    if (sshPermissionDenied(error)) {
-      throw new Error(`${target} refused this session's SSH key (Permission denied): authorize this machine's key on ${target} or run with an SSH identity that can reach it`);
-    }
+    if (isSudoPasswordError(detail)) throw new Error(`${target} needs a sudo password once to prepare ${hostUser}: run mainworks host add ${target}`);
+    if (sshPermissionDenied(error)) throw new Error(sshFailure(target, error, knownHosts));
     const err = new Error(`${target} was not prepared: ${lastLine(String(error?.stderr ?? '')) || (error?.timedOut ? 'no answer within 120 seconds' : String(error?.message ?? error))}`);
     if (isSshConnectError(error, detail)) (err as any).sshConnectFailed = true;
     throw err;
   }
 }
 
-/**
- * Record a host. GY-3834, GY-4302: given the owner's own login rather than gy-compute, find the host prepared
- * (a no-op when its helper already answers this machine's key), update any older helper with no sudo, else
- * prepare it over SSH — from a Lead session with no TTY or from a terminal — falling back to its tailnet
- * address when its own name is refused locally, and record gy-compute@HOST.
- */
+/** GY-3834, GY-4302: record a host, updating any older helper or preparing it over SSH (with tailnet fallback) when given the owner's login. */
 export async function addHost(target: string, options: { file?: string; knownHosts?: string; run?: ChildRun; terminal?: boolean; publicKey?: string; factory?: string } = {}) {
-  const file = options.file ?? hostsFile(), run = options.run ?? defaultChildRun, knownHosts = knownHostsFor(options);
-  const factory = options.factory ?? setting('REPOSITORY') ?? undefined;
+  const file = options.file ?? hostsFile(), run = options.run ?? defaultChildRun, knownHosts = knownHostsFor(options), factory = options.factory ?? setting('REPOSITORY') ?? undefined;
   if (target.length > 300 || !hostTargetPattern.test(target)) throw new Error(`Name the host as USER@HOST, USER@HOST:PORT or an ssh-config alias, for example ${hostUser}@omarchypc:${computePort}: got ${JSON.stringify(target)}`);
   if (['root', hostUser].includes(await loginUser(target, run))) {
     try { return await recordHost(target, file, run, knownHosts, true, undefined, factory); }
     catch (error: any) {
-      if (!isSshConnectError(error, String(error?.message ?? ''))) throw error;
-      const tailnetAddr = await resolveTailnetAddress(targetHost(target), run);
-      if (!tailnetAddr) throw error;
-      return recordHost(replaceTargetHost(target, tailnetAddr), file, run, knownHosts, true, undefined, factory);
+      const addr = isSshConnectError(error, String(error?.message ?? '')) ? await resolveTailnetAddress(targetHost(target), run) : null;
+      if (!addr) throw error;
+      return recordHost(replaceTargetHost(target, addr), file, run, knownHosts, true, undefined, factory);
     }
   }
-  const existing = await readHosts(file), login = await resolveLoginTarget(target, { run }), host = targetHost(login);
-  const inCluster = existing.find(entry => entry.target === target || targetHost(entry.target) === targetHost(target) || targetHost(entry.target) === host || entry.login === login || (entry.login ? targetHost(entry.login) === host : false));
+  const existing = await readHosts(file), login = await resolveLoginTarget(target, run), host = targetHost(login);
+  const inCluster = existing.find(e => e.target === target || targetHost(e.target) === targetHost(target) || targetHost(e.target) === host || e.login === login || (e.login ? targetHost(e.login) === host : false));
   const loginTarget = inCluster?.login ?? login;
   let candidates = [...new Set([...(inCluster ? [inCluster.target] : []), `${hostUser}@${host}`, `${hostUser}@${host}:${computePort}`, target])];
-  let probes = await Promise.all(candidates.map(candidate => probeHost(candidate, run, knownHosts, loginTarget)));
+  let probes = await Promise.all(candidates.map(c => probeHost(c, run, knownHosts, loginTarget)));
   let tailnetAddr: string | null | undefined;
-  const resolveTailnet = async () => {
-    if (tailnetAddr === undefined) tailnetAddr = await resolveTailnetAddress(host, run);
-    return tailnetAddr;
-  };
-  if (probes.every(probe => !probe.ok && !('shim' in probe))) {
-    const addr = await resolveTailnet();
-    if (addr) {
-      const extra = [`${hostUser}@${addr}`, `${hostUser}@${addr}:${computePort}`].filter(c => !candidates.includes(c));
-      if (extra.length) {
-        candidates = [...candidates, ...extra];
-        probes = [...probes, ...(await Promise.all(extra.map(candidate => probeHost(candidate, run, knownHosts, loginTarget))))];
-      }
-    }
+  const resolveTailnet = async () => tailnetAddr === undefined ? (tailnetAddr = await resolveTailnetAddress(host, run)) : tailnetAddr;
+  if (probes.every(p => !p.ok && !('shim' in p))) {
+    const addr = await resolveTailnet(), extra = addr ? [`${hostUser}@${addr}`, `${hostUser}@${addr}:${computePort}`].filter(c => !candidates.includes(c)) : [];
+    if (extra.length) { candidates = [...candidates, ...extra]; probes = [...probes, ...(await Promise.all(extra.map(c => probeHost(c, run, knownHosts, loginTarget))))]; }
   }
   const current = candidates.find((_, i) => { const p = probes[i]!; return p.ok && p.shim === hostShimDigest; });
   if (current) return { ...(await recordHost(current, file, run, knownHosts, false, loginTarget, factory)), target: current, prepared: true };
   const updatableIndex = candidates.findIndex((_, i) => { const p = probes[i]!; return 'shim' in p && p.shim !== hostShimDigest && Boolean(shimUpdateForm(p.verbs)); });
   if (updatableIndex >= 0) {
     const updatable = candidates[updatableIndex]!, probed = probes[updatableIndex]!;
-    const updateError = await updateHostShimWithFallback(updatable, 'verbs' in probed ? probed.verbs : null, run, knownHosts, loginTarget);
-    if (!updateError) {
-      const updated = await probeHost(updatable, run, knownHosts, loginTarget);
-      if (updated.ok && updated.shim === hostShimDigest) return { ...(await recordHost(updatable, file, run, knownHosts, false, loginTarget, factory)), target: updatable, prepared: false };
-    }
+    const { error } = await applyHostHelperUpdate(updatable, 'verbs' in probed ? probed.verbs : null, run, knownHosts, loginTarget, true);
+    if (!error) return { ...(await recordHost(updatable, file, run, knownHosts, false, loginTarget, factory)), target: updatable, prepared: false };
   }
   const interactive = options.terminal ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const script = hostPrepareScript(options.publicKey ?? await localPublicKey());
-  let effectiveHost = host;
-  let effectiveLogin = loginTarget;
-  let output: string;
-  try {
-    output = await prepareOverSsh(loginTarget, script, knownHosts, { interactive, run });
-  } catch (error: any) {
-    if (!error?.sshConnectFailed) throw error;
-    const addr = await resolveTailnet();
+  let effectiveHost = host, effectiveLogin = loginTarget, output: string;
+  try { output = await prepareOverSsh(loginTarget, script, knownHosts, { interactive, run }); }
+  catch (error: any) {
+    const addr = error?.sshConnectFailed ? await resolveTailnet() : null;
     if (!addr) throw error;
-    effectiveHost = addr;
-    effectiveLogin = replaceTargetHost(loginTarget, addr);
+    effectiveHost = addr; effectiveLogin = replaceTargetHost(loginTarget, addr);
     output = await prepareOverSsh(effectiveLogin, script, knownHosts, { interactive, run });
   }
   const port = /host add \S+?:(\d+)\s*$/m.exec(output)?.[1];
@@ -771,15 +645,11 @@ async function hostKeys(target: string, run: ChildRun) {
 
 async function recordHost(target: string, file: string, run: ChildRun, knownHosts: string, checkOperator = true, login?: string, factory?: string) {
   const hosts = await readHosts(file);
-  if (hosts.some(host => host.target === target)) {
-    return { added: false, target, hosts: await updateHosts(file, hosts, host => host.target === target ? { login, factory } : null) };
-  }
+  if (hosts.some(h => h.target === target)) return { added: false, target, hosts: await updateHosts(file, hosts, h => h.target === target ? { login, factory } : null) };
   if (hosts.length) {
-    const [keys, ...others] = await Promise.all([target, ...hosts.map(host => host.target)].map(name => hostKeys(name, run)));
-    const matched = hosts.find((_, index) => [...others[index]!].some(key => keys!.has(key)));
-    if (matched) {
-      return { added: false, target, matched: matched.target, hosts: await updateHosts(file, hosts, host => host.target === matched.target ? { factory } : null) };
-    }
+    const [keys, ...others] = await Promise.all([target, ...hosts.map(h => h.target)].map(name => hostKeys(name, run)));
+    const matched = hosts.find((_, i) => [...others[i]!].some(k => keys!.has(k)));
+    if (matched) return { added: false, target, matched: matched.target, hosts: await updateHosts(file, hosts, h => h.target === matched.target ? { factory } : null) };
   }
   const refuse = (reason: string) => { throw new Error(`${target} was not added: ${reason}`); };
   const shell = await opensPlainShell(target, run, knownHosts);
@@ -789,8 +659,7 @@ async function recordHost(target: string, file: string, run: ChildRun, knownHost
   if (!probe.ok) refuse(probe.reason);
   if (probe.ok && probe.uid === 0) refuse(`it logs in as root; run ${hostAddCommand(target, login)}, which creates the unprivileged ${hostUser} user`);
   if (probe.ok && probe.groups.includes('docker')) refuse(`${target.split('@')[0]} is in the docker group, which is root on that host; run ${hostAddCommand(target, login)} for ${hostUser} with rootless Docker`);
-  const factories = mergeFactories(factory);
-  const next = [...hosts, { target, addedAt: new Date().toISOString(), ...(login ? { login } : {}), ...(factories.length ? { factories } : {}) }];
+  const next = [...hosts, { target, addedAt: new Date().toISOString(), ...pickHostFields({ login, factories: mergeFactories(factory) }) }];
   await writeHosts(file, next);
   await updateRemovedHosts(file, removed => removed.delete(target));
   return { added: true, target, hosts: next, probe: probe.ok ? probe : null, operator: checkOperator ? await operatorLogin(target, run, userInfo().username, knownHosts) : null };
@@ -807,32 +676,19 @@ export async function shareHostKeySigned(target: string, publicKey: string, opti
   const trimmed = publicKey.trim();
   if (!sshEd25519PublicKeyPattern.test(trimmed)) throw new Error(`${target} was not shared: not one ssh-ed25519 public key line`);
   helperSigner(options.configHome);
-  const payload = `${trimmed}\n`;
-  await sshShare(target, 'share-key', signHelper(payload, options.configHome) + payload, 'shared', options.run ?? defaultChildRun, options.knownHosts ?? hostKnownHostsFile(options.configHome));
+  await sshShare(target, 'share-key', signHelper(`${trimmed}\n`, options.configHome) + `${trimmed}\n`, 'shared', options.run ?? defaultChildRun, options.knownHosts ?? hostKnownHostsFile(options.configHome));
   return trimmed.split(/\s+/)[2] ?? 'that key';
 }
 
 function mergeClusterHosts(local: readonly HostRecord[], remote: readonly HostRecord[], factory?: string): HostRecord[] {
-  const normalized = remote
-    .filter(entry => typeof entry?.target === 'string' && hostTargetPattern.test(entry.target))
-    .map(entry => {
-      const factories = mergeFactories(entry.factories, entry.factory, factory);
-      return {
-        target: entry.target,
-        addedAt: typeof entry.addedAt === 'string' && entry.addedAt ? entry.addedAt : new Date().toISOString(),
-        ...(typeof entry.sessions === 'number' ? { sessions: entry.sessions } : {}),
-        ...(typeof entry.login === 'string' && entry.login ? { login: entry.login } : {}),
-        ...(typeof entry.hotCelsius === 'number' ? { hotCelsius: entry.hotCelsius } : {}),
-        ...(factories.length ? { factories } : {}),
-      };
-    });
-  return deduplicateHostRecords([...local, ...normalized]);
+  return deduplicateHostRecords([...local, ...remote.filter(e => typeof e?.target === 'string' && hostTargetPattern.test(e.target)).map(e => ({
+    target: e.target, addedAt: typeof e.addedAt === 'string' && e.addedAt ? e.addedAt : new Date().toISOString(),
+    ...pickHostFields({ sessions: typeof e.sessions === 'number' ? e.sessions : undefined, login: typeof e.login === 'string' ? e.login : undefined, hotCelsius: typeof e.hotCelsius === 'number' ? e.hotCelsius : undefined, factories: mergeFactories(e.factories, e.factory, factory) }),
+  }))]);
 }
 
 export interface ClusterJoinResult { target: string; added: boolean; error?: string }
-
-const clusterJoinAttempted = new Map<string, number>();
-const clusterJoinRetryMs = 10 * 60_000;
+const clusterJoinAttempted = new Map<string, number>(), clusterJoinRetryMs = 10 * 60_000;
 
 export async function syncClusterHosts(options: {
   url: string; host?: string; token: string; publicKey?: string; file?: string; knownHosts?: string; localHost?: string;
@@ -843,39 +699,29 @@ export async function syncClusterHosts(options: {
   const listResponse = await fetcher(`${base}/hosts`, { headers, signal: AbortSignal.timeout(timeoutMs) });
   if (!listResponse.ok) throw new Error(`cluster host list from ${options.host ?? base} answered HTTP ${listResponse.status}`);
   const listed = await listResponse.json() as { hosts?: HostRecord[] };
-  const remoteHosts = Array.isArray(listed.hosts) ? listed.hosts : [];
   const [local, removed] = await Promise.all([readHosts(file), readRemovedHosts(file)]);
-  const filterActive = (entries: HostRecord[]) => options.force ? entries : entries.filter(entry => !removed.has(entry.target));
-  const activeRemote = filterActive(remoteHosts);
+  const filterActive = (entries: HostRecord[]) => options.force ? entries : entries.filter(e => !removed.has(e.target));
+  const activeRemote = filterActive(Array.isArray(listed.hosts) ? listed.hosts : []);
   if (!activeRemote.length) return { hosts: local, joined: [] };
-
-  const now = Date.now(), localTargets = new Set(local.map(entry => entry.target));
-  const awayTargets = new Set((options.previous ?? []).filter(reading => reading.away && !reading.bench).map(reading => reading.host));
-  const needsJoin = activeRemote.map(entry => entry.target).filter(target =>
-    options.force || !localTargets.has(target) || (awayTargets.has(target) && now - (clusterJoinAttempted.get(`${base}|${target}`) ?? 0) >= clusterJoinRetryMs));
-
+  const now = Date.now(), localTargets = new Set(local.map(e => e.target)), awayTargets = new Set((options.previous ?? []).filter(r => r.away && !r.bench).map(r => r.host));
+  const needsJoin = activeRemote.map(e => e.target).filter(t => options.force || !localTargets.has(t) || (awayTargets.has(t) && now - (clusterJoinAttempted.get(`${base}|${t}`) ?? 0) >= clusterJoinRetryMs));
   let joined: ClusterJoinResult[] = [], effectiveRemote = activeRemote;
   if (needsJoin.length) {
-    for (const target of needsJoin) clusterJoinAttempted.set(`${base}|${target}`, now);
+    for (const t of needsJoin) clusterJoinAttempted.set(`${base}|${t}`, now);
     const joinResponse = await fetcher(`${base}/hosts/join`, {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify({ publicKey: (options.publicKey ?? await localPublicKey()).trim(), ...(options.localHost ? { host: options.localHost } : {}), ...(options.factory ? { factory: options.factory } : {}), targets: needsJoin }),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!joinResponse.ok) {
-      const detail = await joinResponse.text().catch(() => '');
-      throw new Error(`cluster host join on ${options.host ?? base} answered HTTP ${joinResponse.status}${detail ? `: ${detail}` : ''}`);
-    }
+    if (!joinResponse.ok) throw new Error(`cluster host join on ${options.host ?? base} answered HTTP ${joinResponse.status}${await joinResponse.text().then(d => d ? `: ${d}` : '', () => '')}`);
     const payload = await joinResponse.json() as { hosts?: HostRecord[]; results?: ClusterJoinResult[] };
     if (Array.isArray(payload.hosts)) effectiveRemote = filterActive(payload.hosts);
     if (Array.isArray(payload.results)) joined = payload.results;
   }
-
   const merged = mergeClusterHosts(local, effectiveRemote, options.factory);
   if (JSON.stringify(merged) !== JSON.stringify(local)) await writeHosts(file, merged);
-  if (options.force && effectiveRemote.some(entry => removed.has(entry.target))) {
-    for (const entry of effectiveRemote) removed.delete(entry.target);
+  if (options.force && effectiveRemote.some(e => removed.has(e.target))) {
+    for (const e of effectiveRemote) removed.delete(e.target);
     await writeRemovedHosts(file, removed);
   }
   return { hosts: merged, joined };
@@ -883,8 +729,8 @@ export async function syncClusterHosts(options: {
 
 export async function removeHost(target: string, options: { file?: string } = {}) {
   const file = options.file ?? hostsFile(), hosts = await readHosts(file);
-  if (!hosts.some(host => host.target === target)) return { removed: false, hosts };
-  const next = hosts.filter(host => host.target !== target);
+  if (!hosts.some(h => h.target === target)) return { removed: false, hosts };
+  const next = hosts.filter(h => h.target !== target);
   await writeHosts(file, next);
   await updateRemovedHosts(file, removed => { removed.add(target); return true; });
   return { removed: true, hosts: next };
@@ -892,61 +738,46 @@ export async function removeHost(target: string, options: { file?: string } = {}
 
 const sessionHelperReason = (target: string, probe: Awaited<ReturnType<typeof probeHost>>, login?: string) =>
   probe.ok && probe.verbs?.includes('run-session:1') ? null : probe.ok || probe.update ? `${target}'s helper is older than this release and takes no sessions: run ${hostAddCommand(target, login)} first` : probe.reason;
-export async function sessionHelperProblem(target: string, run: ChildRun = defaultChildRun): Promise<string | null> {
-  return sessionHelperReason(target, await probeHost(target, run));
-}
+export const sessionHelperProblem = async (target: string, run: ChildRun = defaultChildRun): Promise<string | null> =>
+  sessionHelperReason(target, await probeHost(target, run));
 
 export async function setHostSessions(target: string, sessions: number, options: { file?: string; run?: ChildRun } = {}) {
   const file = options.file ?? hostsFile();
   if (!Number.isSafeInteger(sessions) || sessions < 0 || sessions > 64) throw new Error(`Name how many sessions ${target} takes at once, 0 to 64: got ${sessions}`);
   const hosts = await readHosts(file);
-  if (!hosts.some(host => host.target === target)) throw new Error(`${target} is not added yet (add it with mainworks host add ${target} first)`);
+  if (!hosts.some(h => h.target === target)) throw new Error(`${target} is not added yet (add it with mainworks host add ${target} first)`);
   const problem = sessions ? await sessionHelperProblem(target, options.run) : null;
   if (problem) throw new Error(problem);
-  await updateHosts(file, hosts, host => host.target === target ? { sessions } : null);
+  await updateHosts(file, hosts, h => h.target === target ? { sessions } : null);
 }
-
-const lacksHelperVerbs = (probe: Awaited<ReturnType<typeof probeHost>>) =>
-  probe.shim !== undefined && missingHelperVerbs({ shim: probe.shim, verbs: probe.verbs ?? null }).length > 0;
 
 export async function readHostReadings(previous: HostReading[], options: { file?: string; knownHosts?: string; run?: ChildRun; local?: string; update?: boolean; factory?: string; log?: (line: string) => void } = {}): Promise<HostReading[]> {
   const knownHosts = knownHostsFor(options), factory = options.factory?.trim();
-  // GY-4302: keep tailnet-peers.json fresh from the unconfined loop so confined Lead sessions can resolve tailnet addresses without /run/tailscale.
-  if (options.update && !setting('CONFINEMENT')) {
-    await refreshTailnetPeers({ run: options.run }).catch(() => {});
-  }
+  if (options.update && !setting('CONFINEMENT')) await refreshTailnetPeers({ run: options.run }).catch(() => {});
   let listed = await readHosts(options.file).catch(() => []);
   if (factory && listed.length) listed = await updateHosts(options.file ?? hostsFile(), listed, () => ({ factory })).catch(() => listed);
   return Promise.all(([null, ...listed] as (HostRecord | null)[]).map(async record => {
-    const target = record?.target ?? null, host = target ?? options.local ?? hostname();
+    const target = record?.target ?? null, host = target ?? options.local ?? hostname(), was = previous.find(r => r.host === host);
     let login = record?.login, probe = await probeHost(target, options.run, knownHosts, login), updateError: string | undefined, updateFailedAt: string | undefined, updateDigest: string | undefined;
-    const was = previous.find(reading => reading.host === host);
-    const updateForm = target && lacksHelperVerbs(probe) ? shimUpdateForm(probe.verbs) : null;
-    if (options.update && target && updateForm) {
+    if (options.update && target && lacksHelperVerbs(probe) && shimUpdateForm(probe.verbs)) {
       if (skipHostHelperUpdate(was, Date.now())) ({ updateError, updateFailedAt, updateDigest } = was!);
       else {
-        updateError = await updateHostShimWithFallback(target, probe.verbs, options.run ?? defaultChildRun, knownHosts, login) ?? undefined;
-        if (!updateError) {
-          const updated = await probeHost(target, options.run, knownHosts, login);
-          if (lacksHelperVerbs(updated)) updateError = 'it took the update but still runs the older helper';
-          else probe = updated;
-        }
-        if (updateError) { updateFailedAt = new Date().toISOString(); updateDigest = hostShimDigest; }
+        const updated = await applyHostHelperUpdate(target, probe.verbs, options.run ?? defaultChildRun, knownHosts, login);
+        if (updated.error) { updateError = updated.error; updateFailedAt = new Date().toISOString(); updateDigest = hostShimDigest; }
+        else probe = updated.probe!;
       }
     }
     const [cooldown, bench] = await Promise.all([target ? sessionCooldown(target, options.file) : null, hostBench(target ?? localBenchKey, options.file)]);
     const failure = { ...(updateError ? { updateError, updateFailedAt, ...(updateDigest ? { updateDigest } : {}) } : {}), ...(cooldown ? { sessionCooldown: cooldown } : {}), ...(bench ? { bench } : {}) };
     const at = new Date().toISOString(), factories = record?.factories?.length ? { factories: record.factories } : {};
     if (!probe.ok) {
-      if (target && !login) login = await resolveLoginTarget(target, { run: options.run });
-      if (target && isSshKeyRefusal(probe.reason) && !(was?.away && was.reason === probe.reason)) {
-        options.log?.(`[hosts] ${probe.reason}`);
-      }
+      if (target && !login) login = await resolveLoginTarget(target, options.run);
+      if (target && isSshKeyRefusal(probe.reason) && !(was?.away && was.reason === probe.reason)) options.log?.(`[hosts] ${probe.reason}`);
       return { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), ...factories, at, away: true, since: was?.away ? was.since ?? was.at ?? at : at, ...('update' in probe ? { update: true } : {}), ...failure, reason: probe.reason, cores: null, celsius: null, steal: null, runs: null, busy: null, stat: null };
     }
-    const older = Boolean(target && (probe.shim !== hostShimDigest || (probe.verbs !== null && trialVerbs.some(verb => !probe.verbs!.includes(verb)))));
+    const older = Boolean(target && (probe.shim !== hostShimDigest || (probe.verbs !== null && trialVerbs.some(v => !probe.verbs!.includes(v)))));
     const perInstallPool = Boolean(target && !hasSharedTrialSlots(probe)), memoryCapped = Boolean(target && !hasUncappedTrialMemory(probe)), migrated = Boolean(target && probe.migrated), e2eLocal = Boolean(target && !supportsNetworkedE2e(probeShimVerbs(probe)));
-    if (target && (older || perInstallPool || memoryCapped || migrated || updateError) && !login) login = await resolveLoginTarget(target, { run: options.run });
+    if (target && (older || perInstallPool || memoryCapped || migrated || updateError) && !login) login = await resolveLoginTarget(target, options.run);
     const takesNone = record?.sessions && target ? sessionHelperReason(target, probe, login) : null;
     const limit = typeof record?.hotCelsius === 'number' && Number.isFinite(record.hotCelsius) ? record.hotCelsius : probe.limit;
     const reading = { host, ...(target ? {} : { local: true }), ...(login ? { login } : {}), ...factories, at, away: false, ...(older ? { older: true } : {}), ...(perInstallPool ? { perInstallPool: true } : {}), ...(memoryCapped ? { memoryCapped: true } : {}), ...(e2eLocal ? { e2eLocal: true } : {}), ...failure, ...(migrated ? { migrated: true } : {}), ...(takesNone ? { takesNone } : {}), cores: probe.cores, celsius: probe.celsius, limit, ...(probe.sensor ? { sensor: probe.sensor } : {}), steal: stealPercent(was?.stat ?? null, probe.stat), runs: probe.runs, busy: probe.load, ...(probe.turboOff === null ? {} : { turboOff: probe.turboOff }), stat: probe.stat, ...(probe.share ? { share: probe.share } : {}) };
