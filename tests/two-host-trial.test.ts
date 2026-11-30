@@ -2,7 +2,7 @@ import { after, before, test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import { until } from './helpers/until.js';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -41,29 +41,48 @@ before(async () => {
   const python = await pinnedPython(await temporaryDirectory('two-host-oracle'));
   answers = join(hosts.root, 'answers.jsonl'); slow = join(hosts.root, 'slow');
   const samples = [1, 2, 3].flatMap(seed => generate(seed));
-  // Each file holds three polynomials; the runner asks the oracle for their isolating intervals, then has it verify them.
+  // Put both heavy dense-high-degree polynomials (#0, #8) in files 3 and 2 (local shards 4 and 3) so they overlap with remote host setup instead of waiting behind it.
+  [samples[0], samples[9]] = [samples[9]!, samples[0]!];
+  // Each file holds three polynomials; one persistent oracle process per shard computes their isolating intervals and verifies them.
   const runner = `import { readFileSync, appendFileSync, existsSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createInterface } from 'node:readline';
 const at = name => process.argv[process.argv.indexOf(name) + 1];
 const remote = process.cwd().includes('/.graphyard/runs/');
 if (remote && existsSync(${JSON.stringify(slow)})) { appendFileSync(${JSON.stringify(slow)}, 'started\\n'); execFileSync('sleep', ['60']); }
-const oracle = lines => execFileSync(${JSON.stringify(python)}, ['oracle/verify.py'], { input: lines.map(line => JSON.stringify(line)).join('\\n') + '\\n', encoding: 'utf8' }).trim().split('\\n').map(line => JSON.parse(line));
-for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(Boolean)) {
-  const requests = JSON.parse(readFileSync(file, 'utf8'));
-  const roots = oracle(requests.map(request => ({ request, reference: true })));
-  const checked = oracle(requests.map((request, index) => ({ request, output: roots[index] })));
-  const passed = checked.every(result => result.pass === true);
-  appendFileSync(${JSON.stringify(answers)}, JSON.stringify({ file, remote, answer: createHash('sha256').update(JSON.stringify(roots)).digest('hex'), passed }) + '\\n');
-  appendFileSync(at('--durations'), JSON.stringify({ file, passed, durationMs: 1 }) + '\\n');
-  console.log((passed ? 'ok ' : 'not ok ') + file + (remote ? ' on the second host' : ' here'));
+const child = spawn(${JSON.stringify(python)}, ['oracle/verify.py'], { stdio: ['pipe', 'pipe', 'inherit'] });
+const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]();
+const oracle = async items => {
+  const out = [];
+  for (const item of items) {
+    child.stdin.write(JSON.stringify(item) + '\\n');
+    const next = await lines.next();
+    if (next.done) throw new Error('oracle exited early');
+    out.push(JSON.parse(next.value));
+  }
+  return out;
+};
+try {
+  for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(Boolean)) {
+    const requests = JSON.parse(readFileSync(file, 'utf8'));
+    const roots = await oracle(requests.map(request => ({ request, reference: true })));
+    const checked = await oracle(requests.map((request, index) => ({ request, output: roots[index] })));
+    const passed = checked.every(result => result.pass === true);
+    appendFileSync(process.env.TWO_HOST_ANSWERS || ${JSON.stringify(answers)}, JSON.stringify({ file, remote, answer: createHash('sha256').update(JSON.stringify(roots)).digest('hex'), passed }) + '\\n');
+    appendFileSync(at('--durations'), JSON.stringify({ file, passed, durationMs: 1 }) + '\\n');
+    console.log((passed ? 'ok ' : 'not ok ') + file + (remote ? ' on the second host' : ' here'));
+  }
+} finally {
+  child.stdin.end();
+  if (child.exitCode === null && child.signalCode === null) await new Promise(resolve => child.once('close', resolve));
 }
 `;
   repository = await shardRepository('two-host-repo', [], {
     'scripts/tests.mjs': runner, 'oracle/verify.py': await readFile(oracleSource, 'utf8'),
     ...Object.fromEntries(files.map((file, index) => [file, JSON.stringify(samples.slice(index * 3, index * 3 + 3).map(({ coefficients, precisionBits }) => ({ coefficients, precisionBits })))])),
   });
-  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image });
+  restoreEnv = patchEnv({ GRAPHYARD_TRIAL_IMAGE: image, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' });
 });
 after(() => { second?.kill(); restoreEnv?.(); });
 
@@ -77,23 +96,25 @@ const run: ChildRun = async (command, args, options) => {
 };
 /** One trial on `remote` hosts; each host's reading comes from its real probe over SSH, levelled to two free cores so placement alternates. */
 async function trial(remote: string[], timings: string[] = []) {
-  await rm(answers, { force: true });
-  const result = await runTrial({ root: repository.root, base: await temporaryDirectory('two-host-base'), mergeSha: repository.sha, changedFiles: files, timeoutMs: 240_000, cores: 2, run, retries: 0,
+  const base = await temporaryDirectory('two-host-base');
+  const answersFile = remote.length ? answers : join(base, 'answers.jsonl');
+  await rm(answersFile, { force: true });
+  const trialRun: ChildRun = remote.length ? run : (command, args, options) => run(command, args, { ...options, env: { ...options?.env, TWO_HOST_ANSWERS: answersFile } });
+  const result = await runTrial({ root: repository.root, base, mergeSha: repository.sha, changedFiles: files, timeoutMs: 240_000, cores: remote.length ? 2 : 4, run: trialRun, retries: 0,
     onTiming: step => timings.push(step),
-    remote: { hosts: remote, read: async named => (await readShardHosts(named, run, 2)).map(reading => ({ ...reading, cores: reading.away ? 0 : 2, busy: 0, steal: 0, celsius: null })) } });
-  const lines = existsSync(answers) ? (await readFile(answers, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { file: string; remote: boolean; answer: string; passed: boolean }) : [];
+    remote: { hosts: remote, read: async (named, transport) => (await readShardHosts(named, run, 2, transport)).map(reading => ({ ...reading, cores: reading.away ? 0 : 2, busy: 0, steal: 0, celsius: null })) } });
+  const lines = existsSync(answersFile) ? (await readFile(answersFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { file: string; remote: boolean; answer: string; passed: boolean }) : [];
   return { result, lines, byFile: Object.fromEntries(lines.map(line => [line.file, line.answer])) };
 }
 
 test(`${proof} — shards split across both hosts; the verdict and the oracle-checked hard-math answers equal a one-host run; logs return`, { timeout: 600_000 }, async () => {
-  const one = await trial([]);
+  const timings: string[] = [];
+  const [one, two] = await Promise.all([trial([]), trial([target], timings)]);
   assert.equal(one.result.build, 'pass', one.result.logTail);
   assert.deepEqual({ passed: one.result.tests.passed, failed: one.result.tests.failed }, { passed: files.length, failed: [] }, one.result.logTail);
   assert.equal(one.lines.length, files.length);
   assert.ok(one.lines.every(line => line.passed && !line.remote), 'the oracle verified every answer on this machine');
 
-  const timings: string[] = [];
-  const two = await trial([target], timings);
   assert.equal(two.result.build, 'pass', two.result.logTail);
   assert.deepEqual({ passed: two.result.tests.passed, failed: two.result.tests.failed, files: two.result.tests.files }, { passed: one.result.tests.passed, failed: [], files: one.result.tests.files }, two.result.logTail);
   const remote = two.lines.filter(line => line.remote);
@@ -114,7 +135,7 @@ test(`${proof} — shards split across both hosts; the verdict and the oracle-ch
 test(`${proof} — killing the second host's SSH mid-shard re-queues that shard on this machine with no fault`, { timeout: 600_000 }, async () => {
   await writeFile(slow, '');
   const waiting = (async () => {
-    await until(async () => (await readFile(slow, 'utf8').catch(() => '')).includes('started'), 'slow shard starts on second host', 60_000, 100);
+    await until(async () => (await readFile(slow, 'utf8').catch(() => '')).includes('started'), 'slow shard starts on second host', 60_000, 10);
     second.kill();
   })();
   try {
@@ -143,8 +164,13 @@ test(`${proof} — over the second host's key a plain shell command, a read outs
     ['fetch-records ../../.ssh 1'],
     [`run-shard ${run} 1`, JSON.stringify({ files: ['tests/math-0.test.ts'], argv: ['node', 'scripts/tests.mjs'], cpus: 1, deadline: Date.now() + 60_000, mounts: [['/', '/host', false]] })],
   ];
-  for (const [command, input] of asks) {
-    const result = spawnSync(join(hosts.bin, 'ssh'), ['-o', 'BatchMode=yes', target, command], { encoding: 'utf8', input: input ?? '' });
+  const results = await Promise.all(asks.map(([command, input]) => new Promise<[string, { status: number | null; stdout: string; stderr: string }]>(resolve => {
+    const child = execFile(join(hosts.bin, 'ssh'), ['-o', 'BatchMode=yes', target, command], { encoding: 'utf8' }, (error, stdout, stderr) => {
+      resolve([command, { status: error ? (typeof error.code === 'number' ? error.code : null) : 0, stdout, stderr }]);
+    });
+    child.stdin?.end(input ?? '');
+  })));
+  for (const [command, result] of results) {
     assert.equal(result.status, 1, `${command}: ${result.stdout}${result.stderr}`);
     assert.equal(result.stdout, '', command);
     assert.match(result.stderr, /graphyard-host-shim refuses/, command);
