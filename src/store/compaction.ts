@@ -65,10 +65,13 @@ const batchLookupNextSql = `SELECT seq, work_id, created_at::text AS created_at_
   ORDER BY created_at LIMIT $5`;
 
 const batchItems = `WITH items AS MATERIALIZED (SELECT w.work_id,
+    -- Range bounds + leading work_id in ORDER BY keep Postgres on events_work_delivery / events_work instead of scanning events_pkey.
     (SELECT x.payload->'work'->'delivery'->>'authorizationRevision' FROM events x
-      WHERE x.work_id = w.work_id AND ${DELIVERY_EVENT_PREDICATE} ORDER BY x.seq LIMIT 1) AS cited,
+      WHERE x.work_id >= w.work_id AND x.work_id <= w.work_id AND ${DELIVERY_EVENT_PREDICATE}
+      ORDER BY x.work_id, x.seq LIMIT 1) AS cited,
     (SELECT n.seq FROM events n
-      WHERE n.work_id = w.work_id AND (n.payload ? 'work' OR n.payload ? 'delta') ORDER BY n.seq DESC LIMIT 1) AS newest
+      WHERE n.work_id >= w.work_id AND n.work_id <= w.work_id AND (n.payload ? 'work' OR n.payload ? 'delta')
+      ORDER BY n.work_id DESC, n.seq DESC LIMIT 1) AS newest
     FROM (SELECT DISTINCT work_id FROM events WHERE seq = ANY($1::bigint[]) AND work_id IS NOT NULL) w JOIN work_index i ON i.id = w.work_id
     WHERE NOT COALESCE(i.pr_state = 'merged' AND i.stage IS DISTINCT FROM 'done', false))`;
 const batchLooseSql = `${batchItems}
