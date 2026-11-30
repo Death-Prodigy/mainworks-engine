@@ -72,14 +72,16 @@ export const spawnHeadless: HeadlessExec = async (command, args, options) => {
   }
   const id = basename(options.run), containment = runContainment(), launch = sessionLaunch(options.run, id, command, args, containment, [], stdinFile);
   let failure: string | null = null;
+  let wake: (() => void) | null = null;
   const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: options.env, stdio: ['ignore', 'ignore', 'ignore'], detached: true });
-  child.on('error', error => { failure = `${command} could not be started: ${error.message}`; });
+  child.on('error', error => { failure = `${command} could not be started: ${error.message}`; wake?.(); });
+  child.once('exit', () => { wake?.(); });
   child.unref();
   const meta: RunMeta = { version: 1, id, command: command.slice(0, 4000), pid: child.pid ?? null, identity: child.pid ? processIdentity(child.pid) : null, containment, unit: launch.unit,
     startedAt: new Date().toISOString(), timeoutMs: options.timeoutMs, exitGraceMs: 0 };
   writeFileSync(runFiles(options.run).meta, JSON.stringify(meta), { mode: 0o600 });
   const reproArgv = unwrappedLaunchArgv([launch.file, ...launch.args], command, args);
-  return awaitHeadlessRun(options.run, { signal: options.signal, detached: options.detached, failure: () => failure }).catch(error => {
+  return awaitHeadlessRun(options.run, { signal: options.signal, detached: options.detached, failure: () => failure, onWake: fn => { wake = fn; } }).catch(error => {
     throw attachContainedStep(error instanceof Error ? error : new Error(String(error)), {
       step: 'review',
       label: command,
@@ -110,25 +112,30 @@ const runtimeError = (stdout: string): string => {
  * exits 0; a throw on any other exit, on its bound (it is killed), on `signal` (it is stopped), or
  * when its process is gone without an exit. `detached` stops the wait and leaves the child running.
  */
-export function awaitHeadlessRun(directory: string, options: { signal?: AbortSignal; detached?: AbortSignal; failure?: () => string | null; pollMs?: number } = {}): Promise<string> {
+export function awaitHeadlessRun(directory: string, options: { signal?: AbortSignal; detached?: AbortSignal; failure?: () => string | null; pollMs?: number; onWake?: (wake: () => void) => void } = {}): Promise<string> {
   const files = runFiles(directory);
   return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | null = null, settled = false;
+    const done = (fn: () => void) => { if (settled) return; settled = true; if (timer) clearTimeout(timer); fn(); };
     const tick = (): void => {
+      if (settled) return;
+      if (timer) { clearTimeout(timer); timer = null; }
       if (options.detached?.aborted) return;
       const meta = readRunMeta(directory), exit = readText(files.exit)?.trim() ?? null, command = meta?.command ?? 'the headless run';
       if (exit !== null) {
         const stdout = (readText(files.stdout) ?? '').slice(-outputLimit), stderr = (readText(files.stderr) ?? '').slice(-4000);
-        if (exit === '0') return resolve(stdout);
+        if (exit === '0') return done(() => resolve(stdout));
         const said = stderr.trim().slice(-400) || runtimeError(stdout);
-        return reject(Object.assign(new Error(`${command} ${exit === 'spawn' ? 'could not be started' : `exited with code ${exit}`}${said ? `: ${said}` : ''}`), { output: `${stdout.slice(-4000)}\n${stderr}`, exitCode: exit === 'spawn' ? null : Number(exit) }));
+        return done(() => reject(Object.assign(new Error(`${command} ${exit === 'spawn' ? 'could not be started' : `exited with code ${exit}`}${said ? `: ${said}` : ''}`), { output: `${stdout.slice(-4000)}\n${stderr}`, exitCode: exit === 'spawn' ? null : Number(exit) })));
       }
       const failed = options.failure?.();
-      if (failed) return reject(new Error(failed));
-      if (!meta || !runAlive(meta)) return readText(files.exit) === null ? reject(new Error(`${command} is gone without recording an exit`)) : tick();
-      if (options.signal?.aborted) { signalRun(meta, 'SIGTERM'); return reject(new Error(`${command} was stopped: ${String(options.signal.reason ?? 'cancelled')}`)); }
-      if (Date.now() - Date.parse(meta.startedAt) > meta.timeoutMs) { signalRun(meta, 'SIGKILL'); return reject(new Error(`${command} ran past its ${Math.round(meta.timeoutMs / 60_000)}-minute bound and was killed`)); }
-      setTimeout(tick, options.pollMs ?? 250);
+      if (failed) return done(() => reject(new Error(failed)));
+      if (!meta || !runAlive(meta)) return readText(files.exit) === null ? done(() => reject(new Error(`${command} is gone without recording an exit`))) : tick();
+      if (options.signal?.aborted) { const reason = options.signal.reason; signalRun(meta, 'SIGTERM'); return done(() => reject(new Error(`${command} was stopped: ${String(reason ?? 'cancelled')}`))); }
+      if (Date.now() - Date.parse(meta.startedAt) > meta.timeoutMs) { signalRun(meta, 'SIGKILL'); return done(() => reject(new Error(`${command} ran past its ${Math.round(meta.timeoutMs / 60_000)}-minute bound and was killed`))); }
+      timer = setTimeout(tick, options.pollMs ?? 250);
     };
+    options.onWake?.(() => { if (!settled) tick(); });
     tick();
   });
 }

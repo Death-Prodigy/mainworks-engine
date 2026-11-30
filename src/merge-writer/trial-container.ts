@@ -75,6 +75,7 @@ if guardian == 0:
     os.setsid()
     def owner_gone():
         return bool(select.select([reader], [], [], 0)[0])
+    removed = False
     try:
         created = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         if created.returncode != 0:
@@ -96,9 +97,11 @@ if guardian == 0:
                     break
             # Remove first: this also ends the attached client and its output pipes.
             subprocess.run(docker + ['rm', '--force', '--volumes', container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            removed = True
             status = client.wait()
     finally:
-        subprocess.run(docker + ['rm', '--force', '--volumes', container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not removed:
+            subprocess.run(docker + ['rm', '--force', '--volumes', container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os._exit(status if status >= 0 else 128 - status)
 os.close(reader)
 def stop(number, frame):

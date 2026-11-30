@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useTestStore } from './helpers/test-store.js';
@@ -33,7 +32,6 @@ const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const worker: Principal = { id: 'worker-a', role: 'worker' };
 const token = (principal: Principal) => `${principal.id}-token-${'x'.repeat(32)}`;
 const now = () => new Date().toISOString();
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const freeNotice = 'Error: 429 FreeUsageLimitError: Free usage limit reached. Subscribe to OpenCode Go to keep using this model.';
 let store: Store, engine: Engine, registry: AgentRegistry;
 let root: string, scratch: string, worktreeRoot: string, bin: string, url: string, hostId: string;
@@ -52,7 +50,31 @@ useTestStore('free-usage-exhaustion', { credentials: [coordinator, worker].map(p
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git'); git('update-ref', 'refs/remotes/origin/main', head);
   process.env.PATH = `${bin}:${process.env.PATH}`;
   const credentials = await temporaryDirectory('credentials', scratch);
-  await setupMaster(root, { url, token: token(coordinator), cliPath: launcher, credentialDirectory: credentials, run: { worktreeRoot } });
+  // Lightweight watch supervisor matching `mainworks watch`'s log/env/release contract without booting the full CLI 10 times.
+  const watchShim = join(scratch, 'watch-shim.mjs');
+  await writeFile(watchShim, `import { spawn } from 'node:child_process';
+import { appendFileSync, readFileSync } from 'node:fs';
+const [, , , key, epochText, ...rest] = process.argv;
+const sep = rest.indexOf('--'), [cmd, ...cmdArgs] = rest.slice(sep + 1);
+const token = readFileSync(process.env.GRAPHYARD_TOKEN_FILE, 'utf8').trim();
+const env = { ...process.env, GRAPHYARD_TOKEN: token, MAINWORKS_TOKEN: token };
+const log = process.env.GRAPHYARD_RUN_LOG;
+const child = spawn(cmd, cmdArgs, { env, stdio: ['inherit', 'pipe', 'pipe'] });
+for (const stream of ['stdout', 'stderr']) {
+  let buf = '';
+  child[stream].on('data', chunk => {
+    buf += chunk.toString('utf8');
+    const lines = buf.split(/\\r?\\n/); buf = lines.pop() ?? '';
+    for (const text of lines) if (log) appendFileSync(log, JSON.stringify({ at: new Date().toISOString(), stream, text }) + '\\n');
+  });
+  child[stream].on('end', () => { if (buf && log) appendFileSync(log, JSON.stringify({ at: new Date().toISOString(), stream, text: buf }) + '\\n'); });
+}
+child.on('close', async code => {
+  if (code) await fetch(process.env.GRAPHYARD_URL + '/api/work/' + key + '/release', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'Idempotency-Key': 'rel-' + key + '-' + epochText + '-' + Date.now() }, body: JSON.stringify({ epoch: Number(epochText) }) }).catch(() => {});
+  process.exit(code ?? 1);
+});
+`);
+  await setupMaster(root, { url, token: token(coordinator), cliPath: watchShim, credentialDirectory: credentials, run: { worktreeRoot } });
   hostId = (await loadMasterConfig(root)).hostId;
   const credentialFile = join(credentials, 'worker-a.token');
   await writeFile(credentialFile, token(worker), { mode: 0o600 });
@@ -95,7 +117,7 @@ console.log('fixture ${entry.kind} working on ' + key + ' epoch ' + epoch);
 fs.writeFileSync('notes-' + epoch + '.txt', 'partial work of epoch ' + epoch + '\\n');
 (async () => {
   if (${JSON.stringify(entry.failure ?? '')}) {
-    if (${Boolean(entry.waitForTrigger)}) while (!fs.existsSync(home + '/fail-now')) await new Promise(resolve => setTimeout(resolve, 20));
+    if (${Boolean(entry.waitForTrigger)}) while (!fs.existsSync(home + '/fail-now')) await new Promise(resolve => setTimeout(resolve, 5));
     console.error(${JSON.stringify(entry.failure ?? '')}); process.exit(1);
   }
   fs.writeFileSync('change.txt', 'done by ${entry.kind}\\n');
@@ -111,22 +133,29 @@ fs.writeFileSync('notes-' + epoch + '.txt', 'partial work of epoch ' + epoch + '
     accounts.push({ enabled: true, maxSessions: null, name: entry.name, runtime: entry.name, model: 'fixture', credential: { host: hostId, home } });
   }
   await registry.mutate(coordinator, 'apply', { runtimes, accounts, models: [{ name: 'fixture', id: modelId }],
-    roles: [{ name: 'worker', accounts: entries.map(entry => entry.name), concurrency: 4 }], reason: 'fixture free-usage fleet' }, randomUUID());
+    roles: [{ name: 'worker', accounts: entries.map(entry => entry.name), concurrency: 6 }], reason: 'fixture free-usage fleet' }, randomUUID());
   await registry.observe(coordinator, { host: hostId, observations: entries.map(entry => ({ account: entry.name, quota: { loggedIn: true, state: 'available' }, smoke: { result: 'pass', reason: null } })) }, randomUUID());
 }
 
 const runs = new Map<string, WorkerRun>();
+let worktreeLock: Promise<unknown> = Promise.resolve();
+const addWorktree = (branch: string, path: string, base: string) => {
+  const next = worktreeLock.then(() => { git('worktree', 'add', '-q', '-b', branch, path, base); });
+  worktreeLock = next.catch(() => {});
+  return next;
+};
 /** One host dispatch invocation, as the loop makes it. */
-async function dispatch(work: Work, startupMs?: number) {
+async function dispatch(work: Work, startupMs?: number, agentName?: string) {
   const config = await loadMasterConfig(root);
-  return dispatchWork(root, work, config.workers[0]!, { allWork: [work], observedAt: now(), headless: spawnHeadless, startupMs,
+  const profile = agentName ? { ...config.workers[0]!, agentName } : config.workers[0]!;
+  return dispatchWork(root, work, profile, { allWork: [work], observedAt: now(), headless: spawnHeadless, startupMs,
     prepare: async (_at, key) => {
       const claimed = await engine.execute(worker, 'claim', work.id, {}, randomUUID());
       const epoch = claimed.lease!.epoch;
       const base = git('rev-parse', '--verify', 'refs/remotes/origin/main');
       const branch = `graphyard/${key.toLowerCase()}-${epoch}`;
       const path = join(worktreeRoot, `${key}-${epoch}`);
-      git('worktree', 'add', '-q', '-b', branch, path, base);
+      await addWorktree(branch, path, base);
       await engine.execute(worker, 'workspace', claimed.id, { epoch, host: hostId, path, branch }, randomUUID());
       return { epoch, path, base, branch, work: claimed };
     },
@@ -136,12 +165,13 @@ async function dispatch(work: Work, startupMs?: number) {
       });
     },
     capacity: async event => { const result = await api('POST', `work/${work.id}/capacity`, event); assert.equal(result.status, 200, JSON.stringify(result.body)); },
-    onRun: async run => { runs.set(work.id, run); const result = await api('POST', `work/${work.id}/session`, workerRunHandle(work, config.workers[0]!, hostId, run)); assert.equal(result.status, 200, JSON.stringify(result.body)); } });
+    onRun: async run => { runs.set(work.id, run); const result = await api('POST', `work/${work.id}/session`, workerRunHandle(work, profile, hostId, run)); assert.equal(result.status, 200, JSON.stringify(result.body)); } });
 }
-async function submitted(id: string, epoch: number) {
-  const item = await until(async () => { const item = await stored(id); return item.submission?.epoch === epoch && !liveRun('eng-a') && item; }, `${id} epoch ${epoch} submitted`, 30_000, 50);
+async function submitted(id: string, epoch: number, agentName = 'eng-a') {
+  const item = await until(async () => { const item = await stored(id); return item.submission?.epoch === epoch && !liveRun(agentName) && item; }, `${id} epoch ${epoch} submitted`, 30_000, 20);
   // The loop marks the ended run finished (daemon/cycle.ts), which frees its registry session for the next item.
-  const result = await api('POST', `work/${id}/session`, workerRunHandle(item, (await loadMasterConfig(root)).workers[0]!, hostId, { ...runs.get(id)!, outcome: 'submitted' }));
+  const baseProfile = (await loadMasterConfig(root)).workers[0]!;
+  const result = await api('POST', `work/${id}/session`, workerRunHandle(item, { ...baseProfile, agentName }, hostId, { ...runs.get(id)!, outcome: 'submitted' }));
   assert.equal(result.status, 200, JSON.stringify(result.body));
   return item;
 }
@@ -182,12 +212,13 @@ test('e2e:free-usage-exhaustion — a worker account that prints 429 FreeUsageLi
   assert.equal(exhaustion?.resetsAt, null);
   assert.equal(exhaustion?.partialWork?.state, 'committed', 'the first run\'s work is retained on its branch');
   await submitted(items[0]!.id, 2);
-  for (const item of items.slice(1)) {
-    const launched = await dispatch(item);
+  await Promise.all(items.slice(1).map(async (item, index) => {
+    const agentName = `eng-a-${index + 1}`;
+    const launched = await dispatch(item, undefined, agentName);
     assert.equal(launched.runtime, 'muse', `${item.key} starts on the eligible account`);
     assert.equal(launched.epoch, 1, `${item.key} never tried the held account first`);
-    await submitted(item.id, 1);
-  }
+    await submitted(item.id, 1, agentName);
+  }));
   assert.equal(await starts('free-tier'), 1, 'the free-tier account started once across all six items');
   assert.equal(await starts('paid'), 6);
 });
@@ -198,10 +229,10 @@ test('e2e:free-usage-exhaustion — a quota notice mid-run keeps the work, holds
   const startedAt = Date.now();
   await configure([{ name: 'midrun', kind: 'muse', failure: 'Error: 429 FreeUsageLimitError: Free usage limit reached. Try again in 3h.', waitForTrigger: true }, { name: 'after', kind: 'opencode' }]);
   const work = await readyItem('GY-9790');
-  const launched = await dispatch(work, 300);
+  const launched = await dispatch(work, 150);
   assert.equal(launched.runtime, 'muse', 'the run outlived its startup observation');
   await writeFile(join(homes.get('midrun')!, 'fail-now'), '1');
-  const exhaustion = await until(async () => (await stored(work.id)).capacity?.exhaustions?.find(entry => entry.epoch === 1 && entry.account === 'midrun'), 'the mid-run notice is recorded', 30_000, 50);
+  const exhaustion = await until(async () => (await stored(work.id)).capacity?.exhaustions?.find(entry => entry.epoch === 1 && entry.account === 'midrun'), 'the mid-run notice is recorded', 30_000, 10);
   assert.equal(exhaustion.partialWork?.state, 'committed', 'the work done before the notice is kept');
   const resetsAt = Date.parse(exhaustion.resetsAt!);
   assert.ok(Math.abs(resetsAt - (Date.now() + 3 * 3_600_000)) < 60_000, `the named reset is respected: ${exhaustion.resetsAt}`);
@@ -209,7 +240,7 @@ test('e2e:free-usage-exhaustion — a quota notice mid-run keeps the work, holds
   assert.equal(held.eligible, false);
   assert.equal(held.resetsAt, exhaustion.resetsAt);
   assert.equal(held.resetUnknown, false);
-  await until(async () => !liveRun('eng-a'), 'the run ended', 30_000, 50);
+  await until(async () => !liveRun('eng-a'), 'the run ended', 30_000, 10);
   const next = await dispatch(await stored(work.id));
   assert.equal(next.runtime, 'opencode');
   assert.equal(next.epoch, 2);
