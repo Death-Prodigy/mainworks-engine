@@ -8,5 +8,5 @@ const loop = pipelineLoop({ ...where, snapshot }, { gate: true });
 for (;;) {
   await loop.cycle();
   for (const line of loop.lines.splice(0)) console.error(line);
-  await new Promise(resolve => setTimeout(resolve, 50));
+  await new Promise(resolve => setTimeout(resolve, 20));
 }
