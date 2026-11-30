@@ -223,11 +223,12 @@ function declaredNodeRequirement(cliPath: string): { raw: string; min: Semver } 
   return null;
 }
 
-async function probeTargetPrerequisites(to: string, targetDirectory: string, requiredNode: { raw: string; min: Semver } | null, remoteExec: RemoteExec): Promise<string[]> {
+async function probeTargetPrerequisites(to: string, targetDirectory: string, requiredNode: { raw: string; min: Semver } | null, requireCompose: boolean, remoteExec: RemoteExec): Promise<string[]> {
   const writableCheck = `p=${shellQuote(targetDirectory)}; while [ ! -e "$p" ] && [ ! -L "$p" ]; do parent=$(dirname "$p"); [ "$parent" = "$p" ] && break; p=$parent; done; [ -d "$p" ] && [ -w "$p" ] && [ -x "$p" ]`;
   const checks: [string, string[], (detail: string) => string][] = [
     ['sh', ['-c', 'command -v rsync >/dev/null 2>&1'], () => `${to} is missing rsync; install rsync on ${to} (e.g. apt install rsync) and rerun`],
     ['docker', ['info'], d => `${to} cannot run Docker${d}; install Docker and ensure this user can run \`docker info\` on ${to}, then rerun`],
+    ...(requireCompose ? [['docker', ['compose', 'version'], (d: string) => `${to} is missing the Docker Compose plugin${d}; install the Docker Compose plugin on ${to} (e.g. apt install docker-compose-plugin) and rerun`] as [string, string[], (detail: string) => string]] : []),
     ['systemctl', ['--user', 'show-environment'], d => `${to} has no reachable user systemd${d}; enable user systemd on ${to} (e.g. \`sudo loginctl enable-linger $USER\` and verify \`systemctl --user show-environment\`) and rerun`],
     ['sh', ['-c', writableCheck], () => `${to} cannot write the install directory ${targetDirectory}; create or grant write permission on ${targetDirectory} (or its parent) on ${to}, then rerun`],
     ['sh', ['-c', 'command -v git >/dev/null 2>&1'], () => `${to} is missing git; install git on ${to} (e.g. apt install git) and rerun`],
@@ -346,8 +347,9 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     if (await target.hasDir(pair.mainworks)) targetConfigHome = pair.mainworks;
     else if (!options.into ? sshOk : await target.hasDir(pair.legacy)) targetConfigHome = pair.legacy;
   }
+  const postgres = join(directory, 'postgres'), local = existsSync(postgres);
   const targetDirectory = join(targetConfigHome, installId);
-  if (!options.into && sshOk) targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, declaredNodeRequirement(config.cliPath), remoteExec));
+  if (!options.into && sshOk) targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, remoteExec));
 
   const otherDirectory = pair ? join(targetConfigHome === pair.mainworks ? pair.legacy : pair.mainworks, installId) : null;
   const sourceMachineDir = ownerMachineDirectory(dependencies.configHome), hasMachineDir = existsSync(sourceMachineDir);
@@ -359,7 +361,6 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   }
 
   const mapPath = (path: string) => path === directory ? targetDirectory : path.startsWith(`${directory}/`) ? join(targetDirectory, relative(directory, path)) : path;
-  const postgres = join(directory, 'postgres'), local = existsSync(postgres);
   const existingRecord = await readInstallRecord(directory).catch(() => null);
   const serverImage = local ? null : (composeServerImage(join(directory, 'compose', 'compose.yaml')) ?? existingRecord?.deployment?.image ?? `mainworks-local:${installId}`);
   const serverImageSource = [join(directory, 'deploy', 'build', '.graphyard', 'cli-published'), join(directory, 'deploy', 'build'), root, dirname(dirname(config.cliPath))]

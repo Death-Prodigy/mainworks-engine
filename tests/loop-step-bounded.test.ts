@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { gateRecordPath, readGateRecord } from '../src/batch-gate.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import { Launcher, runCycle, tickWaitMs } from '../src/daemon/cycle.js';
+import { diskHeadroomKey, reclaimWaitMs } from '../src/daemon/disk-headroom.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { daemonEffects, type DaemonEffects } from '../src/daemon/effects.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
@@ -200,4 +201,76 @@ test('unit:loop-step-bounded — slow hourly job-leftovers reclaim and CLI relea
   const next = await cycle();
   assert.ok(next.actions.some(action => action.kind === 'reclaim' && action.detail.includes('container mainworks-trial-1')), 'the settled job-leftovers reclaim is reported with the next cycle');
   assert.ok(next.actions.some(action => action.kind === 'reclaim' && action.detail.includes('/install/cli-releases/old')), 'the settled CLI release sweep is reported with the next cycle');
+});
+
+// GY-4347: low-disk headroom reclaim (`reclaimDisk` -> `reclaimMainworksLeftovers`, which runs
+// Docker container/network/image cleanup, `buildx prune`, and waits on the host image lock) was
+// awaited unbounded inside diskHeadroomStep in the close step, so a slow reclaim took the close
+// step past its 60 s timeout. It now waits out its short bound and finishes beside the cycle,
+// one at a time, recording its outcome and clearing the shortage when it ends.
+test('unit:loop-step-bounded — a slow disk headroom reclaim runs beside the cycle: the close step settles, the reclaim is not started twice, and its outcome clears the shortage when it ends', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const now = Date.parse('2030-04-02T12:00:00Z');
+  let freeBytes = 12e9, reclaims = 0, persisted = 0;
+  let finish!: (removed: string[]) => void;
+  const effects: DaemonEffects = {
+    snapshot: async () => ({ work: [], now: new Date(now).toISOString() }),
+    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {},
+    persist: async () => { persisted++; },
+    diskVolumes: async () => [{ path: '/home', freeBytes }],
+    reclaimDisk: () => { reclaims++; return new Promise<string[]>(resolve => { finish = resolve; }); },
+  };
+  const state = emptyDaemonState(config), launcher = new Launcher(), lines: string[] = [];
+  const settle = async () => { for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve)); };
+  let firstDone = false;
+  const first = runCycle(config, state, effects, () => now, launcher, line => lines.push(line)).finally(() => { firstDone = true; });
+  await settle();
+  assert.equal(reclaims, 1, 'the disk reclaim started');
+  assert.equal(firstDone, false, 'the cycle gives a fast reclaim its bounded wait first');
+  t.mock.timers.tick(reclaimWaitMs);
+  await settle();
+  assert.ok(firstDone, 'the cycle settled once the reclaim wait expired, long before the 60 s step timeout');
+  await first;
+  assert.ok(!lines.some(line => line.includes('the close step failed')), lines.join('\n'));
+  assert.ok(state.diskHeadroom, 'the shortage still holds launches while the reclaim runs');
+
+  // A second cycle while the reclaim is still running settles immediately and does not start another.
+  let secondDone = false;
+  const second = runCycle(config, state, effects, () => now + 30_000, launcher, line => lines.push(line)).finally(() => { secondDone = true; });
+  await settle();
+  assert.ok(secondDone, 'a cycle while reclaim is already running settles without waiting');
+  await second;
+  assert.equal(reclaims, 1, 'a disk reclaim still running is not started again');
+
+  // When the background reclaim finishes and frees room above the floor, its outcome is recorded and the shortage clears.
+  const beforeFinish = persisted;
+  freeBytes = 45e9;
+  finish(['image mainworks-trial:old', 'container mainworks-trial-1']);
+  await settle();
+  assert.equal(state.leftovers.counts.reclaimed, 2);
+  assert.equal(state.diskUse?.reclaimed?.bytes, 33e9);
+  assert.equal(state.diskHeadroom, null, 'the shortage clears once the settled reclaim restores the floor');
+  assert.equal(state.actions[diskHeadroomKey]?.state, 'done');
+  assert.ok(Object.values(state.actions).some(action => action.kind === 'reclaim' && action.detail.includes('image mainworks-trial:old')), 'the settled reclaim is recorded');
+  assert.ok(persisted > beforeFinish, 'the settled reclaim outcome is persisted');
+
+  await runCycle(config, state, effects, () => now + 60_000, launcher, line => lines.push(line));
+  assert.equal(reclaims, 1, 'no further reclaim starts once free space is back above the floor');
+
+  // A background reclaim that fails logs its error and releases the guard so a later cycle retries.
+  let fail!: (error: Error) => void;
+  freeBytes = 10e9;
+  effects.reclaimDisk = () => { reclaims++; return new Promise<string[]>((_, reject) => { fail = reject; }); };
+  const third = runCycle(config, state, effects, () => now + 90_000, launcher, line => lines.push(line));
+  await settle();
+  t.mock.timers.tick(reclaimWaitMs);
+  await third;
+  assert.equal(reclaims, 2);
+  fail(new Error('docker daemon busy'));
+  await settle();
+  assert.ok(lines.some(line => line.includes('the disk headroom reclaim failed: docker daemon busy')), lines.join('\n'));
+  effects.reclaimDisk = async () => { reclaims++; freeBytes = 50e9; return ['image mainworks-trial:retry']; };
+  await runCycle(config, state, effects, () => now + 120_000, launcher, line => lines.push(line));
+  assert.equal(reclaims, 3, 'a failed background reclaim releases the guard for the next cycle');
+  assert.equal(state.diskHeadroom, null);
 });
