@@ -13,6 +13,7 @@ import { remoteShardSession, shardSshSession } from './merge-writer/remote-shard
 import { trialImage } from './merge-writer/trial-container.js';
 import { trialHotCelsius } from './merge-writer/trial-load.js';
 import { conversationPaths, injectMemoryHomeIntoBwrap, withBorrowedLogin, type LoginHomeClient } from './login-home.js';
+import { setting } from './setting.js';
 
 export const remoteRuntimes: readonly string[] = ['claude', 'codex', 'opencode', 'cursor'];
 export const loginFiles = ['.credentials.json', '.claude.json', 'settings.json', 'auth.json', 'config.toml', 'opencode/auth.json', 'cursor/auth.json', 'cli-config.json'];
@@ -114,7 +115,7 @@ def answers():
     runtime.terminate()
 def watch():
     while True:
-        time.sleep(${syncSeconds})
+        time.sleep(handover.get('syncSeconds', ${syncSeconds}))
         if not pending: sync()
 runtime = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
 say('started', '{}')
@@ -145,7 +146,7 @@ import { randomUUID } from 'node:crypto';
 const session = ${JSON.stringify(sessionDirectory)}, id = randomUUID();
 writeFileSync(session + '/calls', JSON.stringify({ id, argv: process.argv.slice(2) }) + '\\n', { flag: 'a' });
 const answer = session + '/answer-' + id + '.json';
-while (!existsSync(answer)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+while (!existsSync(answer)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
 const reply = JSON.parse(readFileSync(answer, 'utf8'));
 process.stdout.write(reply.stdout); process.stderr.write(reply.stderr); process.exitCode = reply.status;
 `;
@@ -156,7 +157,7 @@ export interface RemoteSession {
   homes: string[];
   loginHome?: { client: LoginHomeClient; account: string; home: string; sessionId: string; holder: string; factory?: string; homeVariable?: string | null; conversation?: string };
   cli: string; argv: string[]; env: Record<string, string>; confine?: string[];
-  run?: ChildRun; image?: string; output?: NodeJS.WritableStream; errors?: NodeJS.WritableStream;
+  run?: ChildRun; image?: string; syncSeconds?: number; output?: NodeJS.WritableStream; errors?: NodeJS.WritableStream;
 }
 
 const droppedExit = 255;
@@ -309,7 +310,9 @@ async function runOnHost(input: RemoteSession): Promise<number> {
       } catch (error) { reply.stderr = `mainworks relay: ${error instanceof Error ? error.message : String(error)}\n`; }
       write(`${JSON.stringify({ id, ...reply })}\n`);
     };
-    const handover = { files, back: login, conversation: input.loginHome?.conversation ? conversationPaths.map(name => join(input.loginHome!.home, name)) : [] };
+    const envSync = Number(setting('SESSION_SYNC_SECONDS'));
+    const syncInterval = input.syncSeconds ?? (Number.isFinite(envSync) && envSync > 0 ? envSync : syncSeconds);
+    const handover = { files, back: login, conversation: input.loginHome?.conversation ? conversationPaths.map(name => join(input.loginHome!.home, name)) : [], ...(syncInterval !== syncSeconds ? { syncSeconds: syncInterval } : {}) };
     let agentStarted = false, preparationError = '', printed = false, queue = Promise.resolve();
     const code = await transport.session(input.target, words => spawnSshSession(words, `run-session ${runName}`, {
       stdin: `${JSON.stringify(request)}\n${JSON.stringify(handover)}\n`,
