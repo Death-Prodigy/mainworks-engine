@@ -1,15 +1,15 @@
-import { after, before, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { hostShimDigest, hostShimScript, hostShimVerbs } from '../src/host-shim.js';
-import { helperSigningKeyFile, readHostReadings } from '../src/hosts.js';
+import { helperSigner, helperSigningKeyFile, readHostReadings } from '../src/hosts.js';
 import { outdatedShimAttention } from '../src/merge-writer/remote-shards.js';
 import { encodeLoopHosts, loopHosts } from '../src/model/loop-presence.js';
-import { shardHosts, type ShardHostsFixture } from './helpers/shard-hosts.js';
+import { shardHosts } from './helpers/shard-hosts.js';
 import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
@@ -75,35 +75,60 @@ const neitherFormHelperScript = previousHelperScript
   .replace(`shim ${oldDigest}`, `shim ${'2'.repeat(64)}`)
   .replace(' update-shim:1', '');
 
-let hosts: ShardHostsFixture, config: string, hostsJson: string, restoreEnv: (() => void) | undefined;
+let config: string, restoreEnv: (() => void) | undefined;
 
 before(async () => {
-  hosts = await shardHosts('previous-helper-migrates', ['box'], {});
   config = await temporaryDirectory('previous-helper-migrates-config');
-  restoreEnv = patchEnv({ GRAPHYARD_CONFIG_HOME: config });
-  hostsJson = join(hosts.root, 'hosts.json');
-  await writeFile(hostsJson, JSON.stringify([{ target, addedAt: '2026-11-20T00:00:00.000Z', login: 'vish@box' }]));
-  await mkdir(join(hosts.home('box'), '.ssh'), { recursive: true });
-  await writeFile(join(hosts.home('box'), '.ssh', 'authorized_keys'), `restrict,command="graphyard-host-shim" ${keyA}\n`);
+  // GY-4112 / GY-4328: one heat sample per probe, not five 0.5 s apart (~2.7 s per probe on a host with CPU sensors).
+  restoreEnv = patchEnv({ GRAPHYARD_CONFIG_HOME: config, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' });
+  helperSigner(config);
 });
 
 after(() => restoreEnv?.());
 
-const run: ChildRun = (command, args, options) =>
-  defaultChildRun(command, args, { ...options, env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}` } });
-const call = (verb: string, input: string | Buffer = '', extraEnv: Record<string, string> = {}) =>
-  spawnSync(join(hosts.bin, 'ssh'), [target, verb], { input, encoding: 'utf8', env: { ...process.env, PATH: `${hosts.bin}:${process.env.PATH}`, ...extraEnv } });
+const spawnAsync = (command: string, args: readonly string[], options: { input?: string | Buffer; env?: NodeJS.ProcessEnv } = {}) =>
+  new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+    const child = spawn(command, args, { env: options.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', status => resolve({ status, stdout, stderr }));
+    child.stdin.on('error', () => {});
+    child.stdin.end(options.input ?? '');
+  });
+
+async function makeHost(label: string) {
+  const hosts = await shardHosts(label, ['box'], {});
+  const hostsJson = join(hosts.root, 'hosts.json');
+  await writeFile(hostsJson, JSON.stringify([{ target, addedAt: '2026-11-20T00:00:00.000Z', login: 'vish@box' }]));
+  await mkdir(join(hosts.home('box'), '.ssh'), { recursive: true });
+  await writeFile(join(hosts.home('box'), '.ssh', 'authorized_keys'), `restrict,command="graphyard-host-shim" ${keyA}\n`);
+  // GY-4328: skip tailscale status --json (2 s timeout when tailscaled is unreachable in trials).
+  const run: ChildRun = (command, args, options) => {
+    if (command === 'tailscale') throw new Error('no tailscale');
+    return defaultChildRun(command, args, { ...options, env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}` } });
+  };
+  const call = (verb: string, input: string | Buffer = '', extraEnv: Record<string, string> = {}) =>
+    spawnAsync(join(hosts.bin, 'ssh'), [target, verb], { input, env: { ...process.env, PATH: `${hosts.bin}:${process.env.PATH}`, ...extraEnv } });
+  const shimsDir = () => join(hosts.home('box'), '.graphyard', 'shims');
+  return { hosts, hostsJson, run, call, shimsDir };
+}
+
 const sha = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
 const sign = (text: string, key = helperSigningKeyFile(config)) =>
   execFileSync('ssh-keygen', ['-Y', 'sign', '-q', '-f', key, '-n', 'mainworks-helper'], { input: text, encoding: 'utf8' });
-const shimsDir = () => join(hosts.home('box'), '.graphyard', 'shims');
 
+describe(proof, { concurrency: true }, () => {
 test(`${proof} — loop migrates an update-shim:1 host without sudo, migrated copy refuses v1 and shared-key updates, later releases update via signed v2, and status shows the low-priority migrated line`, async () => {
+  const { hosts, hostsJson, run, call, shimsDir } = await makeHost('previous-helper-migrates');
   await rm(shimsDir(), { recursive: true, force: true });
   await writeFile(hosts.shim, previousHelperScript);
 
   // Before loop update: host advertises update-shim:1 without update-shim:2.
-  const beforeProbe = call('probe');
+  const beforeProbe = await call('probe');
   assert.equal(beforeProbe.status, 0, beforeProbe.stderr);
   assert.match(beforeProbe.stdout, /\bupdate-shim:1\b/);
   assert.doesNotMatch(beforeProbe.stdout, /\bupdate-shim:2\b/);
@@ -114,13 +139,6 @@ test(`${proof} — loop migrates an update-shim:1 host without sudo, migrated co
   assert.equal(reading.away, false, `migrated host must stay ready: ${reading.reason}`);
   assert.equal(reading.older, undefined, 'migrated host is no longer older');
   assert.equal(reading.migrated, true, 'migrated host is marked migrated without sudo');
-
-  // Probe now lists update-shim:2 (and not update-shim:1) and this release's digest.
-  const afterProbe = call('probe');
-  assert.equal(afterProbe.status, 0, afterProbe.stderr);
-  assert.match(afterProbe.stdout, new RegExp(`^shim ${hostShimDigest}$`, 'm'));
-  assert.match(afterProbe.stdout, /\bupdate-shim:2\b/);
-  assert.doesNotMatch(afterProbe.stdout, /\bupdate-shim:1\b/);
 
   // Status carries the exact low-priority line and never blocks work on the host.
   const crossed = loopHosts(encodeLoopHosts(readings))!;
@@ -134,33 +152,48 @@ test(`${proof} — loop migrates an update-shim:1 host without sudo, migrated co
     `expected migrated wording, got: ${migratedLine.text}`,
   );
 
-  // 2. The installed migrated copy refuses update-shim:1 (unsigned) from the primary key and unknown signers.
-  const forged = '#!/bin/sh\necho owned\n';
-  const otherKey = join(await temporaryDirectory('migrated-other-key'), 'key');
-  execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', otherKey]);
-  for (const input of [forged, sign(forged, otherKey) + forged, sign(hostShimScript) + forged]) {
-    const refused = call(`update-shim ${sha(forged)}`, input);
-    assert.equal(refused.status, 1, 'migrated copy must refuse unsigned or wrongly-signed updates');
-    assert.match(refused.stderr, /^graphyard-host-shim refuses the update: /);
-  }
-
-  // 3. The migrated copy refuses update-shim, share and unshare from a shared key (--home).
+  // Run read-only checks on the migrated copy in parallel: post-migration probe, forged updates, and shared-key refusals.
   const [copiedName] = await readdir(shimsDir());
   assert.ok(copiedName, 'migrated copy exists in ~/.graphyard/shims');
   const copiedPath = join(shimsDir(), copiedName!);
   const sharedState = join(hosts.home('box'), '.graphyard', 'installs', 'shared-test');
   await mkdir(sharedState, { recursive: true });
-  for (const [verb, input] of [
+  const forged = '#!/bin/sh\necho owned\n';
+  const otherKey = join(await temporaryDirectory('migrated-other-key'), 'key');
+  execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', otherKey]);
+  const signedCurrent = sign(hostShimScript);
+  const forgedInputs = [forged, sign(forged, otherKey) + forged, signedCurrent + forged];
+  const sharedCalls = [
     [`update-shim ${sha(forged)}`, forged],
-    [`update-shim ${sha(hostShimScript)}`, sign(hostShimScript) + hostShimScript],
+    [`update-shim ${sha(hostShimScript)}`, signedCurrent + hostShimScript],
     ['share', `${keyC}\n`],
     ['unshare', `${keyA}\n`],
-  ] as const) {
-    const refused = spawnSync('sh', [copiedPath, '--home', sharedState], {
+  ] as const;
+
+  const [afterProbe, forgedResults, sharedResults] = await Promise.all([
+    call('probe'),
+    Promise.all(forgedInputs.map(input => call(`update-shim ${sha(forged)}`, input))),
+    Promise.all(sharedCalls.map(([verb, input]) => spawnAsync('sh', [copiedPath, '--home', sharedState], {
       input,
-      encoding: 'utf8',
       env: { ...process.env, HOME: hosts.home('box'), MAINWORKS_SHIM: copiedPath, SSH_ORIGINAL_COMMAND: verb },
-    });
+    }))),
+  ]);
+
+  // Probe now lists update-shim:2 (and not update-shim:1) and this release's digest.
+  assert.equal(afterProbe.status, 0, afterProbe.stderr);
+  assert.match(afterProbe.stdout, new RegExp(`^shim ${hostShimDigest}$`, 'm'));
+  assert.match(afterProbe.stdout, /\bupdate-shim:2\b/);
+  assert.doesNotMatch(afterProbe.stdout, /\bupdate-shim:1\b/);
+
+  // 2. The installed migrated copy refuses update-shim:1 (unsigned) from the primary key and unknown signers.
+  for (const refused of forgedResults) {
+    assert.equal(refused.status, 1, 'migrated copy must refuse unsigned or wrongly-signed updates');
+    assert.match(refused.stderr, /^graphyard-host-shim refuses the update: /);
+  }
+
+  // 3. The migrated copy refuses update-shim, share and unshare from a shared key (--home).
+  for (const [index, [verb]] of sharedCalls.entries()) {
+    const refused = sharedResults[index]!;
     assert.equal(refused.status, 1, `shared key must be refused ${verb}`);
     assert.equal(refused.stderr, `graphyard-host-shim refuses: ${verb}\n`, verb);
   }
@@ -173,10 +206,11 @@ test(`${proof} — loop migrates an update-shim:1 host without sudo, migrated co
   assert.equal(later.away, false, `later signed update should succeed: ${later.reason}`);
   assert.equal(later.older, undefined);
   assert.equal(later.migrated, true, 'root-installed file is still the previous one');
-  assert.match(call('probe').stdout, new RegExp(`^shim ${hostShimDigest}$`, 'm'));
+  assert.match((await call('probe')).stdout, new RegExp(`^shim ${hostShimDigest}$`, 'm'));
 });
 
 test(`${proof} — host with neither form shows the 'run mainworks host add' instruction; a failed update keeps the host ready and shows the reason`, async () => {
+  const { hosts, hostsJson, run, shimsDir } = await makeHost('previous-helper-neither-or-failed');
   // Host offering neither update-shim:1 nor update-shim:2 shows the host add instruction.
   await rm(shimsDir(), { recursive: true, force: true });
   await writeFile(hosts.shim, neitherFormHelperScript);
@@ -203,4 +237,5 @@ test(`${proof} — host with neither form shows the 'run mainworks host add' ins
   assert.ok(failedLine);
   assert.match(failedLine.text, /Disk quota exceeded/);
   assert.match(failedLine.next, /Run mainworks host add vish@box/);
+});
 });
