@@ -98,9 +98,10 @@ const writerAction = (state: DaemonState, key: string, work: string | null, acti
 const oweRework = (writer: MergeWriterState, rework: Omit<PendingRework, 'attempts' | 'lastError'>) => {
   if (!writer.reworks.some(entry => entry.key === rework.key && entry.head === rework.head)) writer.reworks = [...writer.reworks, { ...rework, attempts: 0, lastError: null }].slice(-mergeWriterKeptReworks);
 };
-/** The newest refusal of `key`'s `head`, in place of any earlier one of it. */
-const noteRefusal = (writer: MergeWriterState, refusal: MergeWriterState['refusals'][number]) => {
-  writer.refusals = [...writer.refusals.filter(entry => entry.key !== refusal.key || entry.head !== refusal.head), refusal].slice(-mergeWriterKeptRefusals);
+/** A refusal the writer settled for `key`'s head, newest in place of any earlier one of it, owing its rework (AC-3) when `owesRework`. */
+const keepRefusal = (writer: MergeWriterState, { key, id, head, reason, cause }: Pick<PendingRework, 'key' | 'id' | 'head' | 'reason' | 'cause'>, at: string, owesRework: boolean) => {
+  writer.refusals = [...writer.refusals.filter(entry => entry.key !== key || entry.head !== head), { key, head, reason: reason.slice(0, 2000), cause, at }].slice(-mergeWriterKeptRefusals);
+  if (owesRework) oweRework(writer, { key, id, head, reason: reason.slice(0, 2000), cause, refusedAt: at });
 };
 
 /** What a trial reads of the item it carries, in this process or detached: its proofs, whether it reproduces, its approved selector, and the host it runs on. */
@@ -737,8 +738,8 @@ const fullServeSha = (sha: string) => /^[0-9a-f]{40}$/i.test(sha);
 /** GY-3564: every detached trial run a flight awaits, by directory, with how to settle it from its files when its completion is lost. */
 const awaitedRuns = new WeakMap<DaemonState, Map<string, (finished: { run: MergeTrialRun } | { error: Error }) => void>>();
 function awaitRun(state: DaemonState, handle: TrialRunHandle, ...watch: Parameters<TrialRunHandle['trial']>): Promise<MergeTrialRun> {
-  let runs = awaitedRuns.get(state);
-  if (!runs) awaitedRuns.set(state, runs = new Map());
+  const runs = awaitedRuns.get(state) ?? new Map();
+  awaitedRuns.set(state, runs);
   let collect!: (finished: { run: MergeTrialRun } | { error: Error }) => void;
   const collected = new Promise<MergeTrialRun>((resolve, reject) => { collect = finished => { handle.detach(); if ('run' in finished) resolve(finished.run); else reject(finished.error); }; });
   runs.set(handle.directory, collect);
@@ -746,12 +747,9 @@ function awaitRun(state: DaemonState, handle: TrialRunHandle, ...watch: Paramete
 }
 
 /**
- * GY-3159: the merge flights' trial port. A trial whose reads launch detached runs launches one and
- * persists its directory on the head's in-flight entry — before its verdict can land — so the
- * restart onto a newly served release leaves the run alive for the next loop to adopt; a trial a
- * restart left (`adopted`) answers its own run on its original intent in place of a launch.
- * A moved base tip is handled by the normal landing after the trial finishes. Reads without a launcher (a
- * test's substituted trial) trial in this process as before.
+ * GY-3159: the merge flights' trial port. A detached run's directory is persisted on the head's in-flight entry before its
+ * verdict can land, so a restart leaves it for the next loop to adopt; an `adopted` run answers in place of a launch.
+ * Reads without a launcher (a substituted trial) trial in this process.
  */
 function mergeFlightTrials(reads: MergeWriterReads, state: DaemonState, persist: () => Promise<void>, adopted?: Map<string, TrialRunHandle>, log?: (line: string) => void): MergePorts {
   const launch = reads.launchTrialRun;
@@ -777,11 +775,9 @@ function mergeFlightTrials(reads: MergeWriterReads, state: DaemonState, persist:
 }
 
 /**
- * GY-3120/GY-3159: starts one merge flight beside the cycle for `heads`, in queue order: the
- * persisted in-flight entries first — each carrying its detached trial run's directory (GY-3159),
- * so a restart before the flight settles adopts the run again — then the merge itself, each head
- * trialled alone on the current tip. `adopted` names the trial runs a restart left running, each
- * answered in place of a fresh launch.
+ * GY-3120/GY-3159: starts one merge flight beside the cycle for `heads`, in queue order: their in-flight entries persisted
+ * first (a restart adopts their detached runs), then each head trialled alone on the current tip. `adopted` names the
+ * runs a restart left, each answered in place of a fresh launch.
  */
 async function startMergeFlight(cycle: Pick<Cycle, 'state' | 'effects' | 'now'> & Partial<Pick<Cycle, 'log'>>, reads: MergeWriterReads, heads: readonly Work[], options: { adopted?: Map<string, TrialRunHandle> } = {}) {
   const { state, effects, now } = cycle;
@@ -800,10 +796,7 @@ async function startMergeFlight(cycle: Pick<Cycle, 'state' | 'effects' | 'now'> 
   // GY-1852: the attempt id is on the persisted state before the attempt's first write; the flight is published only once it is, so a failed persist leaves nothing new in flight and a later cycle starts afresh.
   const attempt = previous?.attempt ?? (previous ? writer.inFlight?.attempt : undefined) ?? randomUUID();
   const entry: Flight = { key: first.key, id: first.id, head: first.candidate!.sha.toLowerCase(), startedAt: previous?.startedAt ?? at(), settled: null, trials: new Set(), keys: heads.map(work => work.key), attempt, slots: mergeBatches(heads).length };
-  // Every head in flight, in queue order, its detached trial run with it (GY-3159): the flights already
-  // running keep their entries (GY-3182), and this flight's heads join them. GY-2963: each head's first
-  // step is its wait — the fetch, the trial merge and the intent record before the trial's checkout
-  // begins — so even a slow start is named from the first instant.
+  // Running flights keep their entries (GY-3182) and this flight's heads join them; GY-2963: each head's first step is its wait.
   const before = { inFlight: writer.inFlight, inFlights: writer.inFlights };
   writer.inFlights = [...(writer.inFlights ?? []).filter(position => running.has(position.key) || (options.adopted && !heads.some(work => work.key === position.key))),
     ...heads.map(work => { const head = work.candidate!.sha.toLowerCase(); return carried.get(work.key) ?? { key: work.key, id: work.id, head, attempt, startedAt: entry.startedAt, step: 'queue wait', stepStartedAt: entry.startedAt }; })];
@@ -816,8 +809,7 @@ async function startMergeFlight(cycle: Pick<Cycle, 'state' | 'effects' | 'now'> 
   }
   // Write receipts belong to this watcher; the trial's attempt identity survives adoption.
   const recorder = attemptRecorder(writer, reads.record, previous ? randomUUID() : attempt, at);
-  // Each step a trial reports is where its head is: on the in-flight entries master status reads, persisted at once, and on the item's ledger the pipeline and Work page read.
-  // GY-3599: the same step sent again as each test shard ends carries what the trial printed so far and its counts so far, under the step's own start, so the Task page shows a running trial.
+  // Each step a trial reports goes on the in-flight entries (persisted) and the item's ledger; GY-3599: a repeated step carries output so far under its own start.
   const onStep = (index: number, step: string, report?: TrialStepReport) => {
     // By key, not index: a stale entry may have been dropped from the list (GY-3148).
     const reporting = heads[index]!, place = writer.inFlights?.findIndex(candidate => candidate.key === reporting.key) ?? -1, position = writer.inFlights?.[place];
@@ -837,12 +829,9 @@ async function startMergeFlight(cycle: Pick<Cycle, 'state' | 'effects' | 'now'> 
 }
 
 /**
- * GY-3159: the trials a restart left running are adopted before any open intent is settled as
- * refused. Each in-flight entry whose trial run the reads can still watch — alive, or its verdict
- * recorded — becomes a flight again, its adopted trial answering in place of a fresh launch, so
- * the trial reaches its own verdict (merged, or refused for its own failure) and the restart never
- * settles it as refused. An entry whose run is gone falls through to the reconcile, which refuses
- * the intent unpushed and queues the head afresh. Answers whether a flight started.
+ * GY-3159: the trials a restart left running (alive, or their verdict recorded) become flights again before any open intent
+ * is settled as refused, so each reaches its own verdict; an entry whose run is gone falls through to the reconcile.
+ * Answers whether a flight started.
  */
 async function adoptRestartedTrials(cycle: Pick<Cycle, 'state' | 'effects' | 'now' | 'snapshot' | 'performed'>, reads: MergeWriterReads, ledger: Readonly<Record<string, MergeLedgerState>>, held?: (key: string) => boolean): Promise<boolean> {
   const { state, snapshot, performed, now } = cycle;
@@ -865,12 +854,7 @@ async function adoptRestartedTrials(cycle: Pick<Cycle, 'state' | 'effects' | 'no
   return true;
 }
 
-/**
- * GY-4070: once a minute, the remaining limit is read again from GitHub's response headers, so status
- * shows what the token still allows whoever shares it. GitHub is asked at most once a minute whether
- * or not it answers, so a missing login or an outage costs one attempt a minute, never one a cycle; a
- * GitHub that does not answer keeps the last reading.
- */
+/** GY-4070: GitHub's remaining limit, asked at most once a minute whether or not it answers; no answer keeps the last reading. */
 async function refreshGithubRateLimit(cycle: Pick<Cycle, 'state' | 'now'>, reads: Pick<MergeWriterReads, 'githubRateLimit'>) {
   const calls = cycle.state.github, now = cycle.now();
   if (!reads.githubRateLimit || (calls.limitAskedAt && Date.parse(calls.limitAskedAt) + 60_000 > now)) return;
@@ -880,11 +864,9 @@ async function refreshGithubRateLimit(cycle: Pick<Cycle, 'state' | 'now'>, reads
 }
 
 /**
- * Reports a trial-host fault where it is owned: GY-3328 a trial image the host lacks and could not
- * provision raises one attention line until a trial runs again; GY-3275 a repository trial image
- * that could not build, GY-3316 a trial network Docker refused for spent address pools, and GY-3339
- * a nested sandbox AppArmor denied are reported upstream once; GY-3249 a host the build could not
- * reach is reported once per host (GY-3332: a container that gave up waiting on load reports nothing).
+ * Reports a trial-host fault where it is owned: a missing trial image raises one attention line (GY-3328); an unbuildable
+ * repository image (GY-3275), spent network pools (GY-3316) and a denied nested sandbox (GY-3339) go upstream once; an
+ * unreachable host once per host (GY-3249; GY-3332: a container that gave up waiting on load reports nothing).
  */
 async function reportHostFault(cycle: Cycle, error: unknown) {
   const missingImage = trialImageMissingFault(error), network = trialNetworkPoolFault(error), host = trialHostFaultHost(error);
@@ -896,12 +878,9 @@ async function reportHostFault(cycle: Cycle, error: unknown) {
 }
 
 /**
- * Cycle step 6b' (right after the merge step). Without `effects.mergeWriter` it does nothing. Each cycle: the merge that settled since the last one is recorded
- * (delivered, refused, re-queued or failed), and every rework a trial failure grounds is requested
- * until the server confirms it (AC-3); then, with nothing in flight, every intent a crash left open is reconciled
- * against the base (AC-5) before anything new; then the queue is read from the snapshot and its
- * first `parallel` heads are merged beside the cycle, each trialled alone on the current tip and landed as soon as it passes (GY-3120). A timed-out head keeps
- * its queue place (GY-3353), and one that times out repeatedly while other heads pass or wait is refused to rework (GY-2079).
+ * Cycle step 6b' (needs `effects.mergeWriter`): records the merges settled since last cycle, requests every owed rework
+ * (AC-3), reconciles intents a crash left open (AC-5), then merges the queue's first `parallel` heads beside the cycle,
+ * each trialled alone on the current tip (GY-3120). Repeated timeouts while others pass refuse a head (GY-2079).
  */
 export async function mergeWriterStep(cycle: Cycle) {
   const { state, effects, now, snapshot, performed } = cycle;
@@ -911,15 +890,13 @@ export async function mergeWriterStep(cycle: Cycle) {
   await refreshGithubRateLimit(cycle, reads);
   // GY-1902: item previews start, settle and end beside the cycle under any merger; a failure here never holds a merge.
   if (reads.itemPreviews) {
-    let live = itemPreviews.get(state);
-    if (!live) itemPreviews.set(state, live = new Map());
-    try { await itemPreviewStep(live, snapshot.work, reads.itemPreviews); } catch (error) { console.error(`The item preview step failed: ${error instanceof Error ? error.message : String(error)}`); }
+    const live = itemPreviews.get(state) ?? new Map<string, LivePreview>();
+    itemPreviews.set(state, live);
+    try { await itemPreviewStep(live, snapshot.work, reads.itemPreviews); } catch (error) { console.error(`The item preview step failed: ${errorText(error)}`); }
   }
   const writer = state.mergeWriter;
-  // Ledger outcomes survive a cursor archive; legacy cursor receipts migrate before becoming a cache.
+  // Ledger outcomes survive a cursor archive: cursor-only receipts are recorded before the cache can be discarded, a failed write keeping them.
   const revertCache = serveRevertState(state);
-  // Upgrade cursor-only receipts before any cache can be discarded. A failed write leaves
-  // the original receipt (including an owed re-land) available for the next process.
   for (const done of revertCache.reverts.filter(entry => !entry.recorded)) {
     const culprit = snapshot.work.find(item => item.key === done.culprit);
     if (!culprit) continue;
@@ -977,9 +954,7 @@ export async function mergeWriterStep(cycle: Cycle) {
     changed = true;
     const settledAs = flight.settled!;
     if (flight.revert) {
-      // GY-2990: a serve-revert flight settles its pushed revert, holds
-      // it, or owes its retrial. A trial that threw settles as an owed retrial too — never as a
-      // merge of the culprit's key under the revert sha, which would dirty the culprit's records.
+      // GY-2990: a serve-revert flight settles pushed, held or owed a retrial; one that threw is owed a retrial, never a merge of the culprit.
       const revert: RevertSettled = 'revert' in settledAs ? settledAs.revert
         : { ok: false, reason: `the revert trial failed before it was recorded: ${message('error' in settledAs ? settledAs.error : 'no verdict')}`, retry: true };
       await settleServeRevertFlight(cycle, reads, { key: flight.key, head: flight.head, revert: flight.revert }, revert);
@@ -993,8 +968,7 @@ export async function mergeWriterStep(cycle: Cycle) {
         if ('error' in result) {
           const error = result.error;
           if (error instanceof TrialTimeoutError) {
-            // GY-2079: a timeout measures the host, not the merge: the head stays queued in its place, and
-            // repeated timeouts where another head's trial passed are a ground, not noise.
+            // GY-2079: a timeout measures the host: the head keeps its place, though repeated ones while another head passed are a ground.
             const counted = countTrialTimeout(writer, { key: itemKey, id, head }, at(), timeoutFiles(error), writer.queue.some(entry => entry.key !== itemKey));
             action('failed', counted.reason ? `Merge of ${itemKey} head ${head} timed out its trial ${counted.count} times while other heads passed or waited (${error.message}); the head is refused once this cycle has settled the intent its trial left open, and returns to a worker`
               : `Merge of ${itemKey} head ${head} timed out in its trial (${error.message}); a timeout measures the host, not the merge, so the head stays queued in its place and is tried again`);
@@ -1014,7 +988,7 @@ export async function mergeWriterStep(cycle: Cycle) {
             await reportHostFault(cycle, error);
           } else if (error instanceof TrialCancelledError) action('failed', `Merge of ${itemKey} head ${head} stopped: its trial was cancelled because ${error.reason}; the head is not refused to rework and, while it is still queued, is trialled again on the current base`);
           else action('failed', keyReusedRefusal(error) ? `Merge of ${itemKey} head ${head} was refused a record key reused with different input; that key is never sent again: the item's merge ledger is adopted and the head is tried again under a new attempt id`
-            : `Merge of ${itemKey} head ${head} failed before it was recorded, so the head stays queued and is tried again: ${error instanceof Error ? error.message : String(error)}`);
+            : `Merge of ${itemKey} head ${head} failed before it was recorded, so the head stays queued and is tried again: ${errorText(error)}`);
           continue;
         }
         const { outcome } = result;
@@ -1028,15 +1002,13 @@ export async function mergeWriterStep(cycle: Cycle) {
           action('done', outcome.outcome === 'merged' ? `Merged ${itemKey} head ${head} as ${outcome.mergeSha} onto ${outcome.baseTip} with ${outcome.pushes} push(es); ${reads.baseBranch} observed at ${outcome.observedTip} and the item delivered`
             : `Reconciled ${itemKey} head ${head}: ${reads.baseBranch} already held ${outcome.mergeSha} (observed at ${outcome.observedTip}), so it was delivered without a second push`);
         } else {
-          noteRefusal(writer, { key: itemKey, head, reason: outcome.reason.slice(0, 2000), cause: outcome.cause, at: at() });
-          // GY-3164: a settle whose marker keeps the passing trial for the head's review is a head
-          // waiting for approval, not one held in the queue: its result lands once the same head is approved.
+          // The trial failed the head (AC-3): its rework is owed until the server confirms it, and asked for below.
+          keepRefusal(writer, { key: itemKey, id, head, reason: outcome.reason, cause: outcome.cause }, at(), outcome.outcome === 'refused');
+          // GY-3164: a settle keeping the passing trial for the head's review waits for approval; it lands once the same head is approved.
           action('failed', outcome.outcome === 'requeued' && outcome.cause === 'ahead-of-review'
             ? `Merge of ${itemKey} head ${head} settled ahead of review: ${outcome.reason}; the trial's result is kept and the head lands once the same head is approved`
             : outcome.outcome === 'requeued' ? `Merge of ${itemKey} head ${head} refused: ${outcome.reason} (${outcome.pushes} leased pushes rejected); the head stays queued`
             : `Merge of ${itemKey} head ${head} refused: ${outcome.reason}; the refusal is recorded on the ledger and the rework it grounds is requested`);
-          // The trial failed the head (AC-3): the rework is owed until the server confirms it, and asked for below.
-          if (outcome.outcome === 'refused') oweRework(writer, { key: itemKey, id, head, reason: outcome.reason.slice(0, 2000), cause: outcome.cause, refusedAt: at() });
         }
       }
     }
@@ -1047,13 +1019,8 @@ export async function mergeWriterStep(cycle: Cycle) {
     if (writer.inFlights) writer.inFlights = writer.inFlights.filter(position => !done.has(position.key));
     nameFlight(state);
   }
-  // GY-3148: an in-flight entry whose item got a new head or no longer awaits a merge names a trial
-  // that will never report again: a restart left it behind, or its trial was cancelled above while
-  // the flight's other heads run on. It is dropped here instead of aging into a stall — and its
-  // detached trial run (GY-3159), whose verdict nobody will read, is stopped. An entry whose item
-  // still awaits its merge stays: after a restart the next loop adopts its run (GY-3159) or, when
-  // the run is gone, settles the open intent and queues the head afresh. A live flight's last entry
-  // names the flight until it settles.
+  // GY-3148: an in-flight entry whose item got a new head or no longer awaits a merge will never report again: it is dropped,
+  // its detached run (GY-3159) stopped. One still awaiting its merge stays for adoption; a live flight's last entry stays.
   if (!writer.inFlight?.revert && (writer.inFlight || writer.inFlights?.length)) {
     const ledger = snapshotLedger(snapshot.work);
     const staleWhy = (entry: { key: string; head: string }) => {
@@ -1074,9 +1041,8 @@ export async function mergeWriterStep(cycle: Cycle) {
     }
   }
   if (await requestPendingReworks(cycle, reads)) changed = true;
-  // GY-2990: a served commit that fails live verification reverts only the item that broke it.
-  // The attempt runs beside the cycle like a merge (its trial and leased push), so once one is
-  // in flight the merges below wait; one owed behind running flights holds new ones until they settle (GY-3182).
+  // GY-2990: a served commit failing live verification reverts only the item that broke it, beside the cycle like a merge;
+  // while one is in flight, or owed behind running flights (GY-3182), no new merge starts.
   if (await reconcileServeRevert(cycle, reads)) changed = true;
   if (await fileOwedRelands(cycle, reads)) changed = true;
   revertWaiting.delete(state);
@@ -1087,18 +1053,12 @@ export async function mergeWriterStep(cycle: Cycle) {
   const replayed = await replayUnconfirmed(cycle, reads.record);
   if (replayed) changed = true;
   const heldByUnconfirmed = (key: string) => unconfirmedBefore.has(key) || (writer.unconfirmed ?? []).some(entry => entry.key === key);
-  // GY-3159: the merge trials a restart left running are adopted before the reconcile below can
-  // settle their open intents as refused: each becomes a flight again whose adopted trial answers
-  // in place of a fresh launch, so it reaches its own verdict (merged, or refused for its own
-  // failure) and the restart never discards it. GY-3965: a merge landing this cycle holds neither
-  // an adoption nor a new trial: trials run detached and the next loop adopts them.
+  // GY-3159: trials a restart left running are adopted before the reconcile below could settle their intents as refused.
+  // GY-3965: a merge landing this cycle holds neither an adoption nor a new trial.
   if (!flying(state) && !writer.inFlight?.revert && reads.adoptTrialRun
     && await adoptRestartedTrials(cycle, reads, snapshotLedger(snapshot.work), heldByUnconfirmed)) changed = true;
-  // GY-3182: a slot free beside running flights starts the next due head now, without waiting for them
-  // to settle; the heads they carry are out of the queue and their open intents out of the reconcile.
-  // GY-3401: at the CPU temperature limit, half the cap; the figures ride the CPU reading to master status and the Workers page.
-  // GY-3446: a temporary trialCap the master set lowers it until it expires.
-  // GY-3531: the batch gate's run takes a host slot (CPU and memory) but never one of trialCap, which counts the merge writer's own trials.
+  // GY-3182: a slot free beside running flights starts the next due head now. GY-3401: at the CPU temperature limit, half the
+  // cap (shown in status); GY-3446: a temporary trialCap lowers it; GY-3531: the batch gate takes a host slot, never a trialCap one.
   const localCap = trialSlotCount(reads.cores ?? availableParallelism(), reads.parallel ?? 1, await trialAffordableFiles(reads.memory));
   const remoteCap = remoteTrialSlots(heavyJobsDirectory());
   const hostCap = localCap + remoteCap;
@@ -1109,13 +1069,15 @@ export async function mergeWriterStep(cycle: Cycle) {
   // GY-4166: while a release check runs, merge trials keep at least half of the trial slots (when the host has at least two).
   const mergeFloor = hostNow >= 2 ? Math.ceil(nowCap / 2) : 0;
   const parallel = Math.min(nowCap, Math.max(mergeFloor, hostNow - batchGateBusySlots(state)));
-  // GY-4159: when the batch gate failed naming no failing test, keep one slot open for hotfixes and
-  // batch-gate-repaired items so a busy gate/diagnostics slot cannot starve the repair.
+  // GY-4159: a gate failed naming no failing test keeps one slot for hotfixes and batch-gate-repaired items.
   const gateRedBypass = !!gateRedRecord(reads) && trialCapNow(state, fullCap) >= 1 && snapshot.work.some(item => isHotfix(item) || isGateRepair(item));
   const admitSlots = gateRedBypass ? Math.max(parallel, 1) : parallel;
   const busy = new Set([...live].flatMap(flight => flight.keys ?? [flight.key])), busySlots = flightSlots(state);
+  const revertHolds = [...live].some(flight => flight.revert) || revertWaiting.has(state) || !!writer.inFlight?.revert;
+  // A write whose reply was lost persists before the step throws, so its replay survives.
+  const persistUnconfirmed = async (error: unknown) => { if (writer.unconfirmed?.length) await effects.persist(state); throw error; };
   // Pushing a completed trial takes no trial slot, even while every slot is occupied.
-  if (![...live].some(flight => flight.revert) && !revertWaiting.has(state) && !writer.inFlight?.revert) {
+  if (!revertHolds) {
     const ledger = snapshotLedger(snapshot.work);
     for (const item of snapshot.work) {
       if (busy.has(item.key) || settledNow.has(item.key) || heldByUnconfirmed(item.key) || !awaitsMerge(item, ledger, now())) continue;
@@ -1126,27 +1088,22 @@ export async function mergeWriterStep(cycle: Cycle) {
         const landed = await pushPassedTrial({ ...reads, record }, item);
         if (!landed) continue;
         if (landed.untrialled) writer.untrialledLandings = (writer.untrialledLandings ?? 0) + 1;
-      } catch (error) { if (writer.unconfirmed?.length) await effects.persist(state); throw error; }
+      } catch (error) { await persistUnconfirmed(error); }
       writer.lastMergeAt = at();
       writer.queue = writer.queue.filter(entry => entry.key !== item.key);
       performed.push(writerAction(state, mergeWriterActionKey(item.key, item.candidate!.sha), item.key, 'done', `Merged ${item.key} on its completed trial`, at(), 1));
       changed = true; settledNow.add(item.key);
     }
   }
-  // GY-3437, GY-3501: pressure above the ceiling alone stops new trials; heat never does — the cap
-  // still reads half, so status shows what returns once it cools, and the trial container guard
-  // waits on its own limit once the flight launches.
-  if (busySlots < admitSlots && !cpuPressureHeld(state) && ![...live].some(flight => flight.revert) && !revertWaiting.has(state)
-    && !writer.inFlight?.revert) {
+  // GY-3437, GY-3501: pressure above the ceiling alone stops new trials; heat only halves the cap, the container guard waiting on its own limit.
+  if (busySlots < admitSlots && !cpuPressureHeld(state) && !revertHolds) {
     const free = snapshot.work.filter(item => !busy.has(item.key) && !settledNow.has(item.key) && !heldByUnconfirmed(item.key));
     const ledger = snapshotLedger(free);
     // Intents a crash left open are settled against the base before any new merge (AC-5); the next cycle reads the snapshot they changed.
     // Each item's reconcile is its own attempt (GY-1852), so a pushed or reconciled record retried later never reuses a key with a new instant or tip.
     const attempts = new Map<string, MergePorts['record']>();
     const record: MergePorts['record'] = (item, event) => { const recorder = attempts.get(item.id) ?? attemptRecorder(writer, reads.record, randomUUID(), at); attempts.set(item.id, recorder); return recorder(item, event); };
-    let reconciled: Awaited<ReturnType<typeof reconcileIntents>>;
-    try { reconciled = await reconcileIntents({ ...reads, record }, free, ledger); }
-    catch (error) { if (writer.unconfirmed?.length) await effects.persist(state); throw error; }
+    const reconciled = await reconcileIntents({ ...reads, record }, free, ledger).catch(persistUnconfirmed);
     for (const entry of reconciled) {
       if (entry.outcome === 'reconciled') writer.lastMergeAt = at();
       performed.push(writerAction(state, `merge-writer-reconcile:${entry.key}:${entry.mergeSha}`, entry.key, entry.outcome === 'held' ? 'failed' : 'done', entry.outcome === 'held' ? `Recovery of ${entry.key} for ${entry.mergeSha} remains held: ${entry.reason}; original intent and trial retained, head excluded from fresh merges`
@@ -1154,7 +1111,7 @@ export async function mergeWriterStep(cycle: Cycle) {
           : `Settled an open intent of ${entry.key} for ${entry.mergeSha}: it is refused and the current head queued again`, at(), 1));
       changed = true;
     }
-    // GY-2079: with the cycle's open intents settled, a head whose timeout record reached the bound is refused: the refusal is the ledger's last word for the head, so the queue drops it, and the rework it grounds is requested next cycle. A write whose reply was lost is replayed (GY-1852); the record keeps its reason and is asked for again.
+    // GY-2079: with open intents settled, a head whose timeouts reached the bound is refused (the queue drops it) and owed its rework; a lost reply keeps the reason for next cycle.
     for (const counted of writer.timeouts) {
       if (!counted.reason || heldByUnconfirmed(counted.key)) continue;
       const item = snapshot.work.find(entry => entry.id === counted.id);
@@ -1162,8 +1119,7 @@ export async function mergeWriterStep(cycle: Cycle) {
       try { await record(item, { kind: 'refused', head: counted.head, reason: counted.reason, cause: 'trial-failed' }); }
       catch { continue; }
       const key = mergeWriterActionKey(counted.key, counted.head);
-      noteRefusal(writer, { key: counted.key, head: counted.head, reason: counted.reason.slice(0, 2000), cause: 'trial-failed', at: at() });
-      oweRework(writer, { key: counted.key, id: counted.id, head: counted.head, reason: counted.reason.slice(0, 2000), cause: 'trial-failed', refusedAt: at() });
+      keepRefusal(writer, { key: counted.key, id: counted.id, head: counted.head, reason: counted.reason, cause: 'trial-failed' }, at(), true);
       performed.push(writerAction(state, key, counted.key, 'failed', `Merge of ${counted.key} head ${counted.head} timed out its trial ${counted.count} times while other heads passed or waited: refused (${counted.reason}); the refusal is recorded on the ledger and the rework it grounds is requested`, at()));
       counted.reason = null;
       changed = true;
@@ -1173,7 +1129,7 @@ export async function mergeWriterStep(cycle: Cycle) {
       const queue = mergeQueue(free.filter(item => !held.has(item.key)), ledger, now());
       // GY-3353: every head keeps its oldest-first place, a timed-out one included: moved behind each newer arrival, it never came round again.
       const ordered = queue.queue;
-      // GY-3140, GY-3451, GY-3563: while a base failure stands on main, a head that is neither a hotfix nor a base repair starts no trial: it is refused with the base failure at once and stays queued, shown waiting for a green base, and is trialled once main changes what fails.
+      // GY-3140, GY-3451, GY-3563: while a base failure stands, heads other than hotfixes and base repairs are refused with it and stay queued until main changes what fails.
       const holding = await baseFailureHolds(reads, ledger, queue.due);
       const gateHolding = await gateFailureHolds(reads, queue.due);
       const summary = ordered.slice(0, mergeWriterKeptQueue).map(entry =>
@@ -1195,12 +1151,9 @@ export async function mergeWriterStep(cycle: Cycle) {
       // At the cap of unconfirmed reworks nothing new starts: the plane is not taking the writer's decisions.
       const owed = queue.blockedBy ? null : snapshot.work.find(entry => entry.id === runnable[0]?.id) ?? null;
       const next = writer.reworks.length >= mergeWriterKeptReworks ? null : owed;
-      // GY-3122: below the disk floor no new trial starts; one in flight settles. A saturated or hot
-      // CPU lowers `parallel` above instead (GY-3348, GY-3401).
-      // GY-3304: nor while the host's heavy work is drained; the queue keeps every head and its gates.
+      // GY-3122, GY-3304: below the disk floor or while heavy work is drained no new trial starts (a busy CPU lowers `parallel` instead).
       const due = next?.candidate && !state.diskHeadroom && !reads.drain?.() && (reads.admit?.() ?? true) ? next : null;
-      // GY-3120, GY-3625: the first `parallel` batches in queue order are trialled at once, each batch one trial on the current tip; the flight is named by the first head.
-      // GY-3182: a new flight fills only the slots the running flights leave free.
+      // GY-3120, GY-3625, GY-3182: the first free-slot batches in queue order trial at once, each one trial on the current tip.
       const freeSlots = Math.max(0, (gateHolding.red ? admitSlots : parallel) - busySlots);
       const heads = mergeBatches(runnable.map(entry => queue.due.find(work => work.id === entry.id)).filter((work): work is Work => !!work)).slice(0, freeSlots).flat();
       if (due?.candidate && heads.length) await startMergeFlight(cycle, reads, heads);
