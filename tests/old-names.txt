@@ -118,6 +118,7 @@ path tests/fixtures/deploy-predecessor/
 \bgraphyardBaseBranch\b
 path tests/fixtures/gy-1557-stalled-gate.json
 path tests/fixtures/gy-1907-slow-tick-receipt/
+path tests/fixtures/graphyard-host-shim-gy-3879.sh
 \.config\[/\]graphyard
 graphyard\\\.trial\\\.Dockerfile
 --base-branch graphyard\b
