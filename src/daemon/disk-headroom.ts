@@ -99,8 +99,11 @@ export function diskHeadroomSummary(shortage: DaemonState['diskHeadroom'], use: 
  */
 /** The launcher key under which the hourly disk-use-by-kind reading runs beside the cycle (GY-3980). */
 const diskUseKey = 'disk-headroom:use';
+/** GY-4347: how long the close step waits on low-disk reclaim before letting it finish beside the cycle. */
+export const reclaimWaitMs = 10_000;
+const reclaiming = new WeakSet<DaemonState>();
 
-export async function diskHeadroomStep(cycle: { config: Pick<MasterConfig, 'run'>; state: DaemonState; effects: DaemonEffects; now: () => number; performed: DaemonAction[]; launcher?: { submit: (key: string, holds: string[], body: (sink: DaemonAction[]) => Promise<void>) => boolean }; afterReclaim?: Promise<void> }) {
+export async function diskHeadroomStep(cycle: { config: Pick<MasterConfig, 'run'>; state: DaemonState; effects: DaemonEffects; now: () => number; performed: DaemonAction[]; launcher?: { submit: (key: string, holds: string[], body: (sink: DaemonAction[]) => Promise<void>) => boolean }; afterReclaim?: Promise<void>; log?: (line: string) => void }) {
   const { config, state, effects, now, performed } = cycle;
   if (!effects.diskVolumes) return;
   const floor = diskFloorBytes(config);
@@ -124,38 +127,63 @@ export async function diskHeadroomStep(cycle: { config: Pick<MasterConfig, 'run'
     });
     else save(await effects.diskUseByKind().catch(() => [] as DiskKind[]));
   }
+  const applyHeadroom = async (currentLow: (Volume & { freeBytes: number })[], sink: DaemonAction[]) => {
+    if (!currentLow.length) {
+      state.diskHeadroom = null;
+      if (state.actions[diskHeadroomKey]?.state === 'failed') sink.push(await record(state, diskHeadroomKey, { kind: 'attention', work: null, principal: null, state: 'done', attempts: 1, cycle: state.cycle, detail: `Free space is back above the ${gb(floor)} floor; merge trials and workers start again` }, now(), effects.persist));
+      return;
+    }
+    const at = new Date(now()).toISOString();
+    state.diskHeadroom = { at, floorBytes: floor, volumes: currentLow.map(volume => ({ path: volume.path, freeBytes: volume.freeBytes })),
+      shortage: `${currentLow.map(volume => `${volume.path} has ${gb(volume.freeBytes)} free`).join('; ')}, below the ${gb(floor)} floor after reclaiming Mainworks's own leftovers: no new merge trial or worker starts until space is freed` };
+    const detail = `Disk headroom: ${currentLow.map(volume => volume.path).join(', ')} below the ${gb(floor)} free-space floor after reclaiming Mainworks's own leftovers; no new merge trial or worker starts. Free space outside Mainworks (or raise the volume) — Mainworks never deletes what it did not create`;
+    const standing = state.actions[diskHeadroomKey];
+    if (standing?.state === 'failed' && standing.detail === detail) { standing.at = at; return; }
+    sink.push(await record(state, diskHeadroomKey, { kind: 'attention', work: null, principal: null, state: 'failed', attempts: (standing?.attempts ?? 0) + 1, cycle: state.cycle, detail }, now(), effects.persist));
+  };
   let low = short(volumes, floor);
   const dockerVolume = volumes.find(volume => volume.docker);
   const dockerLow = dockerVolume?.freeBytes != null && dockerVolume.totalBytes !== undefined && dockerVolume.freeBytes < dockerVolume.totalBytes * 0.15;
   if (!low.length && !dockerLow && !state.diskHeadroom) return;
-  if ((low.length || dockerLow) && effects.reclaimDisk) {
-    const removed = await effects.reclaimDisk();
-    tallyLeftovers(state, 'reclaimed', removed.length);
-    const skip = await noteReclaimSkip(state, 'disk-reclaim:skipped', removed, now(), effects.persist);
-    if (skip) performed.push(skip);
-    const after = await effects.diskVolumes();
-    const beforeVolume = dockerVolume ?? low[0];
-    const afterVolume = after.find(volume => volume.path === beforeVolume?.path);
-    if (beforeVolume?.freeBytes != null && afterVolume?.freeBytes != null) {
-      const reclaimed = { at: new Date(now()).toISOString(), bytes: Math.max(0, afterVolume.freeBytes - beforeVolume.freeBytes), freeBytes: afterVolume.freeBytes, removed };
-      state.diskUse = { at: reclaimed.at, readings: [], top: [], ...state.diskUse, freeBytes: afterVolume.freeBytes, reclaimed: removed.length || !state.diskUse?.reclaimed ? reclaimed : state.diskUse.reclaimed };
-      if (removed.length) performed.push(await record(state, `disk-reclaim:${state.cycle}`, { kind: 'reclaim', work: null, principal: null, state: 'done', attempts: 1, cycle: state.cycle,
-        detail: `Freed ${gb(reclaimed.bytes)}; ${gb(reclaimed.freeBytes)} free after removing ${removed.join(', ')}` }, now(), effects.persist));
-    }
-    low = short(after, floor);
+  if ((low.length || dockerLow) && effects.reclaimDisk && !reclaiming.has(state)) {
+    const cycleNumber = state.cycle;
+    let inCycle = true, timer: NodeJS.Timeout | undefined;
+    const work = (async () => {
+      try {
+        const removed = await effects.reclaimDisk!();
+        tallyLeftovers(state, 'reclaimed', removed.length);
+        const skip = await noteReclaimSkip(state, 'disk-reclaim:skipped', removed, now(), effects.persist);
+        if (skip && inCycle) performed.push(skip);
+        const after = await effects.diskVolumes!();
+        const beforeVolume = dockerVolume ?? low[0];
+        const afterVolume = after.find(volume => volume.path === beforeVolume?.path);
+        if (beforeVolume?.freeBytes != null && afterVolume?.freeBytes != null) {
+          const reclaimed = { at: new Date(now()).toISOString(), bytes: Math.max(0, afterVolume.freeBytes - beforeVolume.freeBytes), freeBytes: afterVolume.freeBytes, removed };
+          state.diskUse = { at: reclaimed.at, readings: [], top: [], ...state.diskUse, freeBytes: afterVolume.freeBytes, reclaimed: removed.length || !state.diskUse?.reclaimed ? reclaimed : state.diskUse.reclaimed };
+          if (removed.length) {
+            const action = await record(state, `disk-reclaim:${cycleNumber}`, { kind: 'reclaim', work: null, principal: null, state: 'done', attempts: 1, cycle: cycleNumber,
+              detail: `Freed ${gb(reclaimed.bytes)}; ${gb(reclaimed.freeBytes)} free after removing ${removed.join(', ')}` }, now(), effects.persist);
+            if (inCycle) performed.push(action);
+          } else if (!inCycle) {
+            await effects.persist(state);
+          }
+        }
+        low = short(after, floor);
+        if (!inCycle) await applyHeadroom(low, []);
+      } finally {
+        reclaiming.delete(state);
+      }
+    })();
+    reclaiming.add(state);
+    work.catch(error => { if (!inCycle) cycle.log?.(`[mainworks-master] the disk headroom reclaim failed: ${error instanceof Error ? error.message : String(error)}`); });
+    try {
+      await Promise.race([
+        work,
+        new Promise<void>(resolve => { timer = setTimeout(() => { inCycle = false; resolve(); }, reclaimWaitMs); timer.unref?.(); }),
+      ]);
+    } finally { clearTimeout(timer); }
   }
-  if (!low.length) {
-    state.diskHeadroom = null;
-    if (state.actions[diskHeadroomKey]?.state === 'failed') performed.push(await record(state, diskHeadroomKey, { kind: 'attention', work: null, principal: null, state: 'done', attempts: 1, cycle: state.cycle, detail: `Free space is back above the ${gb(floor)} floor; merge trials and workers start again` }, now(), effects.persist));
-    return;
-  }
-  const at = new Date(now()).toISOString();
-  state.diskHeadroom = { at, floorBytes: floor, volumes: low.map(volume => ({ path: volume.path, freeBytes: volume.freeBytes })),
-    shortage: `${low.map(volume => `${volume.path} has ${gb(volume.freeBytes)} free`).join('; ')}, below the ${gb(floor)} floor after reclaiming Mainworks's own leftovers: no new merge trial or worker starts until space is freed` };
-  const detail = `Disk headroom: ${low.map(volume => volume.path).join(', ')} below the ${gb(floor)} free-space floor after reclaiming Mainworks's own leftovers; no new merge trial or worker starts. Free space outside Mainworks (or raise the volume) — Mainworks never deletes what it did not create`;
-  const standing = state.actions[diskHeadroomKey];
-  if (standing?.state === 'failed' && standing.detail === detail) { standing.at = at; return; }
-  performed.push(await record(state, diskHeadroomKey, { kind: 'attention', work: null, principal: null, state: 'failed', attempts: (standing?.attempts ?? 0) + 1, cycle: state.cycle, detail }, now(), effects.persist));
+  await applyHeadroom(low, performed);
 }
 
 /** GY-4026: a skipped image reclaim stands as a waiting row, written once per holder set, and is closed by the next pass that runs. */
