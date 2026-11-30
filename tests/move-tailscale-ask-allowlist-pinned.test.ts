@@ -8,8 +8,8 @@ const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const target = fileURLToPath(new URL('./owner-asks-only-for-passwords-money-credentials.test.ts', import.meta.url));
 
 // GY-4331: src/install/move.ts's Tailscale install-and-sign-in ask must be allowlisted as
-// needs: 'credential' so unit:owner-asks-only-for-passwords-money-credentials passes on main.
-test('unit:owner-asks-only-for-passwords-money-credentials-pinned — move.ts Tailscale sign-in ask is allowlisted and the rule passes', async () => {
+// needs: 'credential' so the owner-asks rule passes on main.
+test('unit:move-tailscale-ask-allowlist-pinned — move.ts Tailscale sign-in ask is allowlisted and the owner-asks rule passes', async () => {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'NODE_TEST_CONTEXT'));
   const result = await promisify(execFile)(
     process.execPath,
