@@ -1,5 +1,5 @@
 import { sessionInventory } from '../session-inventory.js';
-import { readHostReadings, refreshHostHelper, syncClusterHosts, type HostReading } from '../hosts.js';
+import { isSshKeyRefusal, readHostReadings, refreshHostHelper, syncClusterHosts, type HostReading } from '../hosts.js';
 import { defaultLoginHomeTokenFile } from '../login-home.js';
 import { setting } from '../setting.js';
 // Concern: the production wiring of the cycle's effects — every read, launch and write the loop runs, bound to one coordinator process.
@@ -100,6 +100,7 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
   const run = deps.run ?? childRunner({ timeoutMs: 90_000 });
   let leftoversSweptAt = 0, releasesSweptAt = 0, clusterSyncedAt = 0;
   let hostsReading: Promise<void> | null = null, hostsLatest: HostReading[] | null = null;
+  const loggedKeyRefusals = new Map<string, string>();
   const fetcher = deps.fetcher ?? fetch;
   const mutate = deps.mutate;
   // GY-3101: one plain-text message POSTed to the operator's alert webhook (run.alertUrl) — any receiver that takes a body, such as an ntfy topic; GY-3529: a Slack incoming webhook gets {"text": ...}.
@@ -289,6 +290,16 @@ export function daemonEffects(root: string, source: MasterConfig | (() => Master
           console.error(`cluster host sync failed: ${error instanceof Error ? error.message : String(error)}`);
         }
         const readings = await readHostReadings(previous, { run, update: true, factory: current().repository });
+        for (const reading of readings) {
+          if (reading.away && reading.reason && isSshKeyRefusal(reading.reason)) {
+            if (loggedKeyRefusals.get(reading.host) !== reading.reason) {
+              loggedKeyRefusals.set(reading.host, reading.reason);
+              console.error(`[hosts] ${reading.reason}`);
+            }
+          } else if (!reading.away) {
+            loggedKeyRefusals.delete(reading.host);
+          }
+        }
         hostsLatest = readings;
         // GY-3528: every install on this machine budgets heavy jobs from these readings.
         writeMachines(heavyJobsDirectory(), readings.map(reading => ({ name: reading.host, local: reading.local, away: reading.away, cores: reading.cores, busy: reading.busy ?? null, celsius: reading.celsius, ...(reading.limit !== undefined ? { limit: reading.limit } : {}), ...(reading.sensor ? { sensor: reading.sensor } : {}), ...(reading.share ? { share: reading.share } : {}), ...(reading.factories?.length ? { factories: reading.factories } : {}) })));
