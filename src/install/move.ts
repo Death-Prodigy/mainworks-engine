@@ -286,7 +286,6 @@ async function probeTargetPrerequisites(
     ['sh', ['-c', 'command -v rsync >/dev/null 2>&1'], () => `${to} is missing rsync; install rsync on ${to} (e.g. apt install rsync) and rerun`],
     ['docker', ['info'], d => `${to} cannot run Docker${d}; install Docker and ensure this user can run \`docker info\` on ${to}, then rerun`],
     ...(requireCompose ? [['docker', ['compose', 'version'], (d: string) => `${to} is missing the Docker Compose plugin${d}; install the Docker Compose plugin on ${to} (e.g. apt install docker-compose-plugin) and rerun`] as [string, string[], (detail: string) => string]] : []),
-    ['systemctl', ['--user', 'show-environment'], d => `${to} has no reachable user systemd${d}; enable user systemd on ${to} (e.g. \`sudo loginctl enable-linger $USER\` and verify \`systemctl --user show-environment\`) and rerun`],
     ['sh', ['-c', writableCheck], () => `${to} cannot write the install directory ${targetDirectory}; create or grant write permission on ${targetDirectory} (or its parent) on ${to}, then rerun`],
     ['sh', ['-c', 'command -v git >/dev/null 2>&1'], () => `${to} is missing git; install git on ${to} (e.g. apt install git) and rerun`],
   ];
@@ -294,6 +293,17 @@ async function probeTargetPrerequisites(
   for (const [program, args, message] of checks) {
     const result = await remoteExec(program, args);
     if (result.code !== 0) refusals.push(message(detailOf(result)));
+  }
+  const systemdResult = await remoteExec('systemctl', ['--user', 'show-environment']);
+  if (systemdResult.code !== 0) {
+    refusals.push(`${to} has no reachable user systemd${detailOf(systemdResult)}; enable user systemd on ${to} (e.g. \`sudo loginctl enable-linger $USER\` and verify \`systemctl --user show-environment\`) and rerun`);
+  } else {
+    const lingerResult = await remoteExec('sh', ['-c', 'loginctl show-user "${USER:-$(id -un)}" -p Linger']);
+    const lingerLine = lingerResult.stdout.split(/\r?\n/).map(line => line.trim()).find(line => line.startsWith('Linger=')) ?? firstLine(lingerResult.stdout);
+    if (lingerResult.code !== 0 || lingerLine !== 'Linger=yes') {
+      const detail = lingerResult.code !== 0 ? detailOf(lingerResult) : lingerLine ? ` (${lingerLine})` : '';
+      refusals.push(`${to} has user systemd linger off${detail}; enable linger on ${to} with \`loginctl enable-linger $USER\` (or \`sudo loginctl enable-linger $USER\`) and rerun`);
+    }
   }
   const nodeResult = await remoteExec('node', ['-v']);
   if (nodeResult.code !== 0) {
