@@ -31,6 +31,7 @@ const OWNER_COMMAND_ASK_ALLOWLIST: readonly AllowlistEntry[] = [
   // Tailscale installation and personal account sign-in
   { file: 'src/up.ts', match: /install Tailscale .*rerun mainworks up/, needs: 'credential', reason: 'Installing and signing into Tailscale requires the owner account credentials' },
   { file: 'src/team-access.ts', match: /Tailscale is not serving .*rerun mainworks up/, needs: 'credential', reason: 'Installing and signing into Tailscale requires the owner account credentials' },
+  { file: 'src/install/move.ts', match: /install Tailscale there, sign in, and run mainworks up there/, needs: 'credential', reason: 'Installing and signing into Tailscale requires the owner account credentials' },
   // Initial `mainworks up` / `mainworks install` prerequisites, admin credentials, provider tokens
   { file: 'src/up.ts', match: /Preflight needs a person on this machine/, needs: 'credential', reason: 'Initial machine preflight requires personal CLI logins or system prerequisites' },
   { file: 'src/up.ts', match: /Still waiting on .*rerun mainworks up/, needs: 'credential', reason: 'Waiting on owner sign-in or credential setup during initial mainworks up' },
