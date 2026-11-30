@@ -191,8 +191,8 @@ export const reportedModel = (kind: string | null | undefined, output: string) =
 const builtInAdapters = {
   claude: {
     modelFlag: '--model',
-    // `--output-format json`: the run ends with one `result` object carrying its reply and the tokens it used by model (GY-3289).
-    headless: { before: [], flags: ['-p', '--output-format', 'json'], stdin: [] },
+    // `--verbose --output-format stream-json`: emits each tool call and step as JSONL as it happens, ending with the `result` object carrying its reply and tokens by model (GY-3289, GY-4406).
+    headless: { before: [], flags: ['-p', '--verbose', '--output-format', 'stream-json'], stdin: [] },
     continue: session => ['--resume', session],
     recipe: { args: ['--permission-mode', 'bypassPermissions'], environment: {}, equivalents: ['--dangerously-skip-permissions'], trust: trustClaudeFolder, verify: verifyClaudeTrust, prompts: 'tool-approval prompts on first use of each command class, and the folder-trust dialog in a folder it has not been trusted in',
       tradeoff: 'Claude Code stops classifying commands for this session and trusts its working directory without asking wherever that loads none of the repository\'s own Claude settings; everything the agent proposes runs without asking.' },

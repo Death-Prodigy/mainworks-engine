@@ -23,7 +23,7 @@ export const expiringRetentionMs = 7 * 24 * 60 * 60 * 1000;
 export const boundedKinds = ['github.observed', 'github.queue', 'heartbeat', 'merge-writer.trial-step'] as const;
 
 export const compactionStatementTimeoutMs = 4_500;
-const moveBasesChunkWorkIds = 25;
+const maxDependents = 500;
 const ledgerCompactionBudgetMs = 60_000;
 const ledgerCompactionBatches = 20;
 const ledgerCompactionPauseMs = 100;
@@ -102,7 +102,7 @@ export function compactionLine(run: CompactionRun | null, now = Date.now(), fail
   return `Compaction ran ${ago(run.at)}: removed ${run.rows} rows, ${size(run.bytes)}${top.length ? ` (${top.join(', ')})` : ''}${failed ? `. ${failed}` : ''}`;
 }
 
-type DependentDelta = { work_id: string; base_seq: string; seq: string; payload: Record<string, unknown>; doc: Work | null };
+type DependentDelta = { base_seq: string; seq: string; payload: Record<string, unknown>; doc: Work | null };
 type CompactionProgress = { kind: string; afterAt: string | null; keptAtSame: string[]; retentionMs: number };
 type CompactionOptions = { retentionMs?: number; batch?: number; batches?: number; budgetMs?: number; actor?: string; pauseMs?: number };
 type DeletedRow = { seq?: string; kind: string; bytes: number };
@@ -151,47 +151,45 @@ const deleteEvents = async (db: pg.PoolClient, seqs: string[], unowned = false) 
 const writeAudit = (db: pg.PoolClient, actor: string, details: Record<string, unknown>) =>
   db.query('INSERT INTO events(work_id,actor,kind,payload) VALUES(NULL,$1,$2,$3)', [actor, ledgerCompactedKind, JSON.stringify({ details })]);
 
-/** Promote/rebase surviving deltas off `wholeRows` in small chunks without detoasting old whole rows. */
+/**
+ * Promote/rebase surviving deltas off `wholeRows`. A save extends the item's newest whole row and a promotion
+ * re-bases every later delta, so a whole row's dependents all lie before the item's next whole row (GY-4407):
+ * a whole row with more than `maxDependents` rows in that span is kept, so no statement grows past the batch.
+ */
 async function moveBasesForward(db: pg.PoolClient, wholeRows: { seq: string; work_id: string }[]): Promise<string[]> {
   if (!wholeRows.length) return [];
-  const workGroups = [...groupBy(wholeRows, r => r.work_id).values()];
+  const spans = (await db.query(
+    `SELECT w.seq, w.work_id, nxt.seq AS next_seq FROM unnest($1::uuid[], $2::bigint[]) AS w(work_id, seq)
+     LEFT JOIN LATERAL (SELECT n.seq FROM events n WHERE n.work_id = w.work_id AND n.seq > w.seq AND n.payload ? 'work' ORDER BY n.seq LIMIT 1) nxt ON true
+     WHERE (SELECT count(*) FROM (SELECT 1 FROM events d WHERE d.work_id = w.work_id AND d.seq > w.seq AND (nxt.seq IS NULL OR d.seq < nxt.seq) LIMIT $3) span) < $3`,
+    [wholeRows.map(w => w.work_id), wholeRows.map(w => w.seq), maxDependents + 1],
+  )).rows as { seq: string; work_id: string; next_seq: string | null }[];
+  const dependents = (await db.query(
+    `SELECT w.seq::text AS base_seq, e.seq, e.payload, graphyard_event_work(e.work_id, e.payload) AS doc
+     FROM unnest($1::uuid[], $2::bigint[], $3::bigint[]) AS w(work_id, seq, next_seq)
+     JOIN events e ON e.work_id = w.work_id AND e.seq > w.seq AND (w.next_seq IS NULL OR e.seq < w.next_seq)
+     WHERE e.payload ? 'delta' AND e.payload->'delta'->>'base' = w.seq::text
+     ORDER BY e.seq`,
+    [spans.map(w => w.work_id), spans.map(w => w.seq), spans.map(w => w.next_seq)],
+  )).rows as DependentDelta[];
+  const byBase = groupBy(dependents, d => d.base_seq);
   const promoteSeqs: string[] = [], promoteDocs: string[] = [], rebaseSeqs: string[] = [], rebasePayloads: string[] = [], deletable: string[] = [];
-
-  for (let i = 0; i < workGroups.length; i += moveBasesChunkWorkIds) {
-    const chunk = workGroups.slice(i, i + moveBasesChunkWorkIds).flat();
-    const wholeSeqs = chunk.map(w => w.seq);
-    const dependents = (await db.query(
-      `WITH items AS MATERIALIZED (SELECT work_id, min(seq) AS min_seq FROM unnest($1::uuid[], $2::bigint[]) AS w(work_id, seq) GROUP BY work_id),
-       non_whole AS MATERIALIZED (
-         SELECT e.seq FROM items lo JOIN events e ON e.work_id = lo.work_id AND e.seq > lo.min_seq
-         EXCEPT
-         SELECT w.seq FROM items lo JOIN events w ON w.work_id = lo.work_id AND w.seq > lo.min_seq AND w.payload ? 'work'
-       )
-       SELECT e.work_id, e.payload->'delta'->>'base' AS base_seq, e.seq, e.payload, graphyard_event_work(e.work_id, e.payload) AS doc
-       FROM non_whole nw JOIN events e ON e.seq = nw.seq
-       WHERE e.stage IS NULL AND e.payload ? 'delta' AND e.payload->'delta'->>'base' = ANY($3::text[])
-       ORDER BY e.work_id, e.seq`,
-      [chunk.map(w => w.work_id), wholeSeqs, wholeSeqs],
-    )).rows as DependentDelta[];
-    const byBase = groupBy(dependents, d => d.base_seq);
-
-    for (const w of chunk) {
-      const deps = byBase.get(w.seq);
-      if (!deps?.length) { deletable.push(w.seq); continue; }
-      const first = deps[0];
-      if (!first.doc || deps.some(d => !d.doc)) continue;
-      promoteSeqs.push(first.seq);
-      promoteDocs.push(JSON.stringify(first.doc));
-      for (const dep of deps.slice(1)) {
-        const { delta: _old, ...rest } = dep.payload;
-        rebaseSeqs.push(dep.seq);
-        rebasePayloads.push(JSON.stringify({
-          ...rest,
-          delta: { base: Number(first.seq), revision: dep.doc!.revision, updatedAt: dep.doc!.updatedAt, lease: dep.doc!.lease ?? null, submission: dep.doc!.submission ?? null, ops: workDiff(first.doc, dep.doc!) },
-        }));
-      }
-      deletable.push(w.seq);
+  for (const w of spans) {
+    const deps = byBase.get(String(w.seq));
+    if (!deps?.length) { deletable.push(w.seq); continue; }
+    const first = deps[0];
+    if (!first.doc || deps.some(d => !d.doc)) continue;
+    promoteSeqs.push(first.seq);
+    promoteDocs.push(JSON.stringify(first.doc));
+    for (const dep of deps.slice(1)) {
+      const { delta: _old, ...rest } = dep.payload;
+      rebaseSeqs.push(dep.seq);
+      rebasePayloads.push(JSON.stringify({
+        ...rest,
+        delta: { base: Number(first.seq), revision: dep.doc!.revision, updatedAt: dep.doc!.updatedAt, lease: dep.doc!.lease ?? null, submission: dep.doc!.submission ?? null, ops: workDiff(first.doc, dep.doc!) },
+      }));
     }
+    deletable.push(w.seq);
   }
   if (promoteSeqs.length) {
     await db.query(`UPDATE events e SET payload = (e.payload - 'delta' - 'stage') || jsonb_build_object('work', u.doc), stage = u.doc->>'stage' FROM unnest($1::bigint[], $2::jsonb[]) AS u(seq, doc) WHERE e.seq = u.seq`, [promoteSeqs, promoteDocs]);

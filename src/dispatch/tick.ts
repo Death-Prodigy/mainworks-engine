@@ -120,7 +120,11 @@ export async function runDispatchTick(config: MasterConfig, cursor: DispatchCurs
   // Registration (GY-172 AC-2): the recorder every launch below registers through, and the
   // coordinates a launcher's result carries once its runtime has started.
   const record = (item: Work) => effects.recordSession ? (handle: SessionHandleInput) => effects.recordSession!(item, handle) : undefined;
-  const coordinates = (profile: { agentName: string; concurrency?: number }, request: DispatchRequest, result: unknown) => ({ pane: (result as { pane?: string | null } | undefined)?.pane ?? null, agentName: launchedName(profile, request, result) });
+  const coordinates = (profile: { agentName: string; concurrency?: number }, request: DispatchRequest, result: unknown) => ({
+    pane: (result as { pane?: string | null } | undefined)?.pane ?? null,
+    agentName: launchedName(profile, request, result),
+    transcript: (result as { transcript?: string | null } | undefined)?.transcript ?? null,
+  });
   const attachTo = (pane: string) => `herdr pane attach ${pane}${config.herdrWorkspace ? ` --workspace ${config.herdrWorkspace}` : ''}`;
   // Each launch is bounded on its own (GY-1373): one its runtime never acknowledges fails as that
   // request's refusal naming the runtime, and the launches step — and with it the tick — goes on.

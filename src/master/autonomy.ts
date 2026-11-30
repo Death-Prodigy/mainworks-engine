@@ -128,7 +128,7 @@ export async function registeredReview<T>(config: MasterConfig, args: string[], 
     ...(config.herdrWorkspace ? { workspace: config.herdrWorkspace } : {}), subject: `${work.key}: review ${sha.slice(0, 12)} (PR #${work.candidate.pr})`, state: 'running' };
   // The coordinates carry the runtime the launch started, not the profile's (GY-1306).
   return registeredLaunch(handle => mutate(`work/${work.id}/session`, handle), handle,
-    withLaunchedRuntime(handle, launch), launched => launched as { pane?: string | null; agentName?: string | null }, pane => herdrAttach(pane, config.herdrWorkspace));
+    withLaunchedRuntime(handle, launch), launched => launched as { pane?: string | null; agentName?: string | null; transcript?: string | null }, pane => herdrAttach(pane, config.herdrWorkspace));
 }
 
 export const autonomySubcommands = ['autonomy', 'create', 'release', 'hold', 'message', 'unblock', 'defer', 'requirements', 'rework', 'attest', 'restart', 'environments'] as const;

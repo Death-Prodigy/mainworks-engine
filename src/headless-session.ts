@@ -30,7 +30,7 @@ import { remoteFallbackExit, remoteRuntimes } from './remote-session.js';
 import type { LoginHomeHandover } from './fleet.js';
 
 /** One child run: command line, cwd/env and run directory on disk; returns stdout or throws why it failed. */
-export type HeadlessExec = (command: string, args: string[], options: { cwd: string; env: Record<string, string>; timeoutMs: number; signal: AbortSignal; run: string; detached: AbortSignal; stdin?: string }) => Promise<string>;
+export type HeadlessExec = (command: string, args: string[], options: { cwd: string; env: Record<string, string>; timeoutMs: number; signal: AbortSignal; run: string; detached: AbortSignal; stdin?: string; transcript?: string }) => Promise<string>;
 
 const outputLimit = 1024 * 1024;
 const readText = (file: string) => { try { return readFileSync(file, 'utf8'); } catch { return null; } };
@@ -57,7 +57,7 @@ export const spawnHeadless: HeadlessExec = async (command, args, options) => {
   rmSync(files.exit, { force: true });
   const stdinFile = options.stdin !== undefined ? files.stdin : undefined;
   if (stdinFile) writeFileSync(stdinFile, options.stdin!, { mode: 0o600 }); else rmSync(files.stdin, { force: true });
-  const id = basename(options.run), containment = runContainment(), launch = sessionLaunch(options.run, id, command, args, containment, [], stdinFile);
+  const id = basename(options.run), containment = runContainment(), launch = sessionLaunch(options.run, id, command, args, containment, [], stdinFile, options.transcript);
   let failure: string | null = null, wake: (() => void) | null = null;
   const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: options.env, stdio: ['ignore', 'ignore', 'ignore'], detached: true });
   child.on('error', error => { failure = `${command} could not be started: ${error.message}`; wake?.(); });
@@ -213,7 +213,7 @@ function registerHeadlessRun(run: {
 }
 
 /** Start a headless review session, listed in the registry while running; `settled` resolves to its posted answer. */
-export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promise<{ settled: Promise<T> }> {
+export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promise<{ settled: Promise<T>; transcript: string }> {
   let currentPrompt = input.prompt;
   const prepareAccount = async (initial: HeadlessAccountLaunch) => {
     for (let on = initial; ;) {
@@ -226,9 +226,13 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
   };
   let launch = await prepareAccount(input);
   const controller = new AbortController(), detached = new AbortController(), startedAt = new Date().toISOString();
-  const id = randomUUID(), runDirectory = resolve(headlessRunsDirectory(input.root), id);
+  const id = randomUUID(), runDirectory = resolve(headlessRunsDirectory(input.root), id), transcript = runFiles(runDirectory).transcript;
   mkdirSync(runDirectory, { recursive: true, mode: 0o700 });
-  const persist = (host?: string) => writeFileSync(join(runDirectory, sessionFile), JSON.stringify({ id, name: input.name, work: input.work, subject: input.subject, kind: launch.kind, account: launch.account, route: input.route, context: input.context, startedAt, ...(host ? { host } : {}) } satisfies HeadlessSessionRecord), { mode: 0o600 });
+  let currentRecord: HeadlessSessionRecord = { id, name: input.name, work: input.work, subject: input.subject, kind: launch.kind, account: launch.account, route: input.route, context: input.context, startedAt };
+  const persist = (host?: string) => {
+    currentRecord = { id, name: input.name, work: input.work, subject: input.subject, kind: launch.kind, account: launch.account, route: input.route, context: input.context, startedAt, ...(host ? { host } : {}) };
+    writeFileSync(join(runDirectory, sessionFile), JSON.stringify(currentRecord), { mode: 0o600 });
+  };
   persist();
   let settled!: Promise<T>, ready!: () => void;
   registerHeadlessRun({ id, name: input.name, role: 'reviewer', work: input.work, subject: input.subject, agent: input.kind, directory: runDirectory, cancel: controller, detach: detached, outcome: () => settled });
@@ -266,7 +270,7 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
       persist(host);
       let output: string | null = null, startup: NodeJS.Timeout | undefined;
       try {
-        const running = input.exec(argv[0]!, argv.slice(1), { cwd: input.directory, env, timeoutMs: headlessRunMs, signal: controller.signal, run: runDirectory, detached: detached.signal, ...(delivery.stdin !== undefined ? { stdin: delivery.stdin } : {}) });
+        const running = input.exec(argv[0]!, argv.slice(1), { cwd: input.directory, env, timeoutMs: headlessRunMs, signal: controller.signal, run: runDirectory, detached: detached.signal, ...(delivery.stdin !== undefined ? { stdin: delivery.stdin } : {}), transcript });
         startup = setTimeout(ready, input.startupMs ?? headlessStartupMs);
         output = await running.finally(() => clearTimeout(startup));
         noteUsage();
@@ -297,9 +301,9 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
       }
     }
   })().finally(ready);
-  void settled.catch(() => {}).finally(() => { endRun(input.name, emptyRunRecord(launch.kind, startedAt)); rmSync(runDirectory, { recursive: true, force: true }); });
+  void settled.catch(() => {}).finally(() => { endRun(input.name, emptyRunRecord(launch.kind, startedAt)); settleHeadlessRun(input.root, runDirectory, currentRecord); });
   await started;
-  return { settled };
+  return { settled, transcript };
 }
 
 /** GY-3405, GY-4131: `mainworks host session` words that run a session on an added host with optional local fallback. */
@@ -319,8 +323,10 @@ export const workerRunsDirectory = (root: string) => resolve(stateDirectory(root
 const sessionFile = 'session.json';
 const runLogName = 'log.jsonl';
 export type HeadlessRoute = 'review';
+const headlessReviewRetention = 50;
 const sessionRecordSchema = z.object({ id: z.string().optional(), name: z.string().min(1).max(200), work: z.string().min(1).max(200), subject: z.string().min(1).max(200), kind: z.string().min(1).max(40),
   account: z.string().max(200).nullable().optional(), route: z.enum(['review']), context: z.record(z.string(), z.string()), startedAt: z.string().max(40),
+  settledAt: z.string().max(40).optional(),
   host: z.string().max(300).optional() });
 export type HeadlessSessionRecord = z.infer<typeof sessionRecordSchema>;
 const workerRecordSchema = z.object({ id: z.string().uuid(), name: z.string().min(1).max(200), work: z.string().min(1).max(200), epoch: z.number().int().positive(),
@@ -346,10 +352,19 @@ function scanRuns<T>(runsRoot: string, schema: z.ZodType<T>, pruneInvalid = fals
   });
 }
 
-/** Adopt every headless review run a stopped loop left behind, post its answer, settle it, and remove its directory. */
+/** Mark a settled review run directory on disk and keep the newest `headlessReviewRetention` settled runs for diagnostics (GY-4406). */
+function settleHeadlessRun(root: string, directory: string, record: HeadlessSessionRecord): void {
+  try { writeFileSync(join(directory, sessionFile), JSON.stringify({ ...record, settledAt: new Date().toISOString() } satisfies HeadlessSessionRecord), { mode: 0o600 }); } catch { /* directory may already be gone */ }
+  const settled = scanRuns(headlessRunsDirectory(root), sessionRecordSchema)
+    .filter(entry => !entry.running && !!entry.record.settledAt)
+    .sort((a, b) => Date.parse(b.record.settledAt ?? b.record.startedAt) - Date.parse(a.record.settledAt ?? a.record.startedAt) || b.name.localeCompare(a.name));
+  for (const stale of settled.slice(headlessReviewRetention)) rmSync(stale.directory, { recursive: true, force: true });
+}
+
+/** Adopt every headless review run a stopped loop left behind, post its answer, settle it, and retain its transcript. */
 export function adoptHeadlessSessions(root: string, adopters: Record<HeadlessRoute, HeadlessAdopter>): AdoptedRun[] {
   return scanRuns(headlessRunsDirectory(root), sessionRecordSchema, true).flatMap(({ name, directory, record: session, meta }) => {
-    if (liveRun(session.name)) return [];
+    if (session.settledAt || liveRun(session.name)) return [];
     const route = adopters[session.route](session), controller = new AbortController(), detached = new AbortController();
     let answered!: Promise<unknown>;
     registerHeadlessRun({ id: session.id ?? name, name: session.name, role: 'reviewer', work: session.work, subject: session.subject, agent: session.kind, directory, cancel: controller, detach: detached, outcome: () => answered });
@@ -360,7 +375,7 @@ export function adoptHeadlessSessions(root: string, adopters: Record<HeadlessRou
     const settled = answered.then(() => null, firstLine).then(failure => route.settle(failure)).catch(() => {}).then(() => {
       const record = emptyRunRecord(session.kind, session.startedAt);
       endRun(session.name, record);
-      rmSync(directory, { recursive: true, force: true });
+      settleHeadlessRun(root, directory, session);
       return record;
     });
     return [{ name: session.name, role: 'reviewer' as const, work: session.work, subject: session.subject, directory, live: !!meta && runAlive(meta), settled }];
