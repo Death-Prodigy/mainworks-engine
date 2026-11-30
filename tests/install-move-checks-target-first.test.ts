@@ -57,6 +57,7 @@ async function createTargetBin(dir: string, options: { rsync?: boolean; docker?:
   }
   await writeFile(join(dir, 'git'), '#!/bin/sh\necho "git version 2.43.0"\nexit 0\n', { mode: 0o755 });
   await writeFile(join(dir, 'node'), '#!/bin/sh\n[ "$1" = "-v" ] && { echo "v24.0.0"; exit 0; }\nexit 1\n', { mode: 0o755 });
+  await writeFile(join(dir, 'loginctl'), '#!/bin/sh\n[ "$1" = "show-user" ] && { echo "Linger=yes"; exit 0; }\nexit 1\n', { mode: 0o755 });
 }
 
 /** Stand-in `ssh` on PATH that runs remote commands under `FAKE_TARGET_BIN` or fails when `FAKE_SSH_FAIL=1`. */
