@@ -82,11 +82,13 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
       if (!live) return;
       const terminal = new Terminal({ cols: columns, rows, scrollback: 5000, convertEol: false, cursorBlink: true, fontSize: 13 });
       terminal.open(host.current!);
-      let socket: WebSocket, reconnect: ReturnType<typeof setTimeout>, delay = 250;
+      let socket: WebSocket, reconnect: ReturnType<typeof setTimeout> | undefined, delay = 250;
       let writable = false, doubted = false, viewOnly = false, gone = false;
-      // GY-4207: after a pane change or dropped terminal, hold any scrollback and reset via RIS
-      // (\x1bc) inside the same FIFO write as the new pane's first live frame so old pane history
-      // cannot linger or outrace xterm's async write buffer under load.
+      // GY-4207 / GY-4357: after a pane change or dropped terminal, hold any scrollback and reset
+      // in-place via CSI (\x1b[r\x1b[3J\x1b[2J\x1b[H\x1b[0m\x1b[?2004l) inside the same FIFO write
+      // as the new pane's first live frame. Unlike RIS (\x1bc), this clears scrollback, viewport,
+      // scroll region and attributes without firing xterm's onBufferActivate -> DomRenderer.clear(),
+      // so .xterm-rows never wipes to "" before the next animation frame paints.
       let activePane: string | null = null, pendingReset = false, pendingScrollback: string | null = null;
       const encoder = new TextEncoder();
       // Images attached while the pane (re)connects wait for it rather than being dropped.
@@ -159,7 +161,7 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
           }
           const frame = bytesWithoutAlternateScreen(new Uint8Array(event.data));
           if (pendingReset) {
-            const prefix = encoder.encode(`\x1bc${pendingScrollback ?? ''}`);
+            const prefix = encoder.encode(`\x1b[r\x1b[3J\x1b[2J\x1b[H\x1b[0m\x1b[?2004l${pendingScrollback ?? ''}`);
             pendingReset = false; pendingScrollback = null;
             const combined = new Uint8Array(prefix.length + frame.length);
             combined.set(prefix); combined.set(frame, prefix.length);
@@ -183,7 +185,7 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
             }
           }
           setState('reconnecting');
-          reconnect = setTimeout(connect, delay); delay = Math.min(2000, delay * 2);
+          reconnect = setTimeout(() => { reconnect = undefined; connect(); }, delay); delay = Math.min(2000, delay * 2);
         };
       };
       // Text goes in as one bracketed paste, never a raw ^V; a file or image is uploaded and its saved path pasted.
@@ -255,10 +257,11 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
       const observer = new ResizeObserver(fit); observer.observe(section.current!);
       // Back on the page after another tab or app sized the pane, the pane is fitted to this page again (GY-3313).
       const visible = () => { if (document.visibilityState === 'visible') fit(); };
-      window.addEventListener('resize', fit); document.addEventListener('visibilitychange', visible);
+      const onOnline = () => { if (!live || !reconnect) return; clearTimeout(reconnect); reconnect = undefined; delay = 250; connect(); };
+      window.addEventListener('resize', fit); document.addEventListener('visibilitychange', visible); window.addEventListener('online', onOnline);
       fit(); connect();
       stop = () => {
-        release(false); clearTimeout(reconnect); observer.disconnect(); window.removeEventListener('resize', fit); document.removeEventListener('visibilitychange', visible);
+        release(false); clearTimeout(reconnect); reconnect = undefined; observer.disconnect(); window.removeEventListener('resize', fit); document.removeEventListener('visibilitychange', visible); window.removeEventListener('online', onOnline);
         element.removeEventListener('paste', paste, true); element.removeEventListener('drop', drop); element.removeEventListener('dragover', over); element.removeEventListener('contextmenu', context);
         element.removeEventListener('touchstart', touchStart); element.removeEventListener('touchmove', touchMove);
         typing.dispose(); socket.close(); terminal.dispose(); sendKey.current = () => {}; handleRef.current = noHandle; handle?.(null);
