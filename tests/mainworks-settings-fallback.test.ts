@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmod, cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -12,6 +12,8 @@ import { setting } from '../src/setting.js';
 import { listen } from './helpers/http-server.js';
 import type { ChildRun } from '../src/child-runner.js';
 import { readHostReadings, readTailnetPeers, tailnetPeersFile } from '../src/hosts.js';
+import { templateCluster } from '../src/e2e/warm-postgres.js';
+import { reserveTestPorts } from '../src/cli/test-isolation.js';
 import { withEnv } from './helpers/env.js';
 
 // GY-3573: every setting reads MAINWORKS_X before GRAPHYARD_X through one helper.
@@ -185,4 +187,46 @@ test(`unit:mainworks-settings-fallback-pinned — readHostReadings reads CONFINE
     assert.deepEqual(refreshes(), [], `a session marked ${Object.keys(env).join(' and ')} does not refresh tailnet-peers.json`);
     assert.equal(existsSync(tailnetPeersFile(config)), false, 'nothing was written');
   }
+});
+
+test('unit:mainworks-settings-fallback-pinned — templateCluster reads POSTGRES_TEMPLATE_ROOT through setting(): MAINWORKS_* works, wins over GRAPHYARD_*, and GRAPHYARD_* falls back', async () => {
+  const mainworksRoot = await temporaryDirectory('template-root-mainworks');
+  const legacyRoot = await temporaryDirectory('template-root-legacy');
+  const fallbackRoot = await temporaryDirectory('template-root-fallback');
+  const reservation = await reserveTestPorts();
+  try {
+    // Only MAINWORKS_POSTGRES_TEMPLATE_ROOT set: builds the template cluster under mainworksRoot.
+    const byNew = await withEnv(
+      { MAINWORKS_POSTGRES_TEMPLATE_ROOT: mainworksRoot, GRAPHYARD_POSTGRES_TEMPLATE_ROOT: undefined },
+      () => templateCluster(reservation.base),
+    );
+    assert.equal(dirname(byNew), mainworksRoot, 'MAINWORKS_POSTGRES_TEMPLATE_ROOT selects the template root');
+    assert.equal(existsSync(join(byNew, 'PG_VERSION')), true, 'template cluster was initialized');
+
+    // Seed the same built template into legacyRoot and fallbackRoot so subsequent lookups hit the warm path.
+    const templateName = basename(byNew);
+    await cp(byNew, join(legacyRoot, templateName), { recursive: true });
+    await cp(byNew, join(fallbackRoot, templateName), { recursive: true });
+
+    // Only GRAPHYARD_POSTGRES_TEMPLATE_ROOT set: legacy fallback still works.
+    const byOld = await withEnv(
+      { MAINWORKS_POSTGRES_TEMPLATE_ROOT: undefined, GRAPHYARD_POSTGRES_TEMPLATE_ROOT: legacyRoot },
+      () => templateCluster(reservation.base),
+    );
+    assert.equal(byOld, join(legacyRoot, templateName), 'GRAPHYARD_POSTGRES_TEMPLATE_ROOT fallback works');
+
+    // Both set: MAINWORKS_POSTGRES_TEMPLATE_ROOT wins over GRAPHYARD_POSTGRES_TEMPLATE_ROOT.
+    const byBoth = await withEnv(
+      { MAINWORKS_POSTGRES_TEMPLATE_ROOT: mainworksRoot, GRAPHYARD_POSTGRES_TEMPLATE_ROOT: legacyRoot },
+      () => templateCluster(reservation.base),
+    );
+    assert.equal(byBoth, byNew, 'MAINWORKS_POSTGRES_TEMPLATE_ROOT wins when both are set');
+
+    // Explicit empty MAINWORKS_POSTGRES_TEMPLATE_ROOT shadows GRAPHYARD_POSTGRES_TEMPLATE_ROOT via setting() (??) and falls back to tmpdir().
+    const byEmptyOverride = await withEnv(
+      { TMPDIR: fallbackRoot, MAINWORKS_POSTGRES_TEMPLATE_ROOT: '', GRAPHYARD_POSTGRES_TEMPLATE_ROOT: legacyRoot },
+      () => templateCluster(reservation.base),
+    );
+    assert.equal(byEmptyOverride, join(fallbackRoot, templateName), 'empty MAINWORKS_POSTGRES_TEMPLATE_ROOT shadows GRAPHYARD_POSTGRES_TEMPLATE_ROOT through setting()');
+  } finally { reservation.release(); }
 });

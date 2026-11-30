@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { postgresBinaries, startCluster, type LocalPaths } from '../install/local-runtime.js';
+import { setting } from '../setting.js';
 import { currentSchemaCode, runStartupMigration, schemaGenerationDigest, type SchemaCode } from '../store/migration-locks.js';
 
 /** The role and password every warm cluster carries, as the suite's clusters always have. */
@@ -48,7 +49,7 @@ function run(program: string, args: string[]) {
  * the first rename wins.
  */
 export async function templateCluster(port: number, options: { code?: SchemaCode; root?: string } = {}): Promise<string> {
-  const code = options.code ?? currentSchemaCode(), root = options.root ?? (process.env.MAINWORKS_POSTGRES_TEMPLATE_ROOT || process.env.GRAPHYARD_POSTGRES_TEMPLATE_ROOT || tmpdir());
+  const code = options.code ?? currentSchemaCode(), root = options.root ?? (setting('POSTGRES_TEMPLATE_ROOT') || tmpdir());
   const binaries = await postgresBinaries();
   const version = execFileSync(binaries.postgres, ['--version'], { encoding: 'utf8' }).trim();
   const directory = join(root, `${prefix}${createHash('sha256').update(`${version}\n${code.generation}\n${schemaGenerationDigest(code)}\n${throwawayClusterConf}`).digest('hex').slice(0, 16)}`);
