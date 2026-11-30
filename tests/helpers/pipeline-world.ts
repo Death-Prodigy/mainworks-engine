@@ -21,6 +21,7 @@ import { emptyDaemonState, type DaemonState } from '../../src/daemon/state.js';
 import { deployOnce, deployRecordPath, type DeployWatchPorts } from '../../src/deploy-watch.js';
 import { Engine } from '../../src/engine.js';
 import { mergeCandidateHoldCause, mergeOpeningHold, openFlakyItem, runMergeTrial } from '../../src/merge-writer/executor.js';
+import { runTrialE2eGroup } from '../../src/merge-writer/e2e-trial.js';
 import { gitRunnerFor } from '../../src/merge-writer/local-observation.js';
 import { masterConfigSchema, type MasterConfig } from '../../src/master/profiles.js';
 import type { Principal, Work } from '../../src/model.js';
@@ -49,12 +50,12 @@ export const commandCase = (id: string, run: string) => JSON.stringify({ id, tit
  */
 function fixtureFiles(extra: Record<string, string>, port: number): Record<string, string> {
   return {
-    'package.json': JSON.stringify({ name: 'pipeline-fixture', scripts: { build: 'node --eval 0', test: 'node --test --test-reporter=tap proof.cjs' } }),
+    'package.json': JSON.stringify({ name: 'pipeline-fixture', scripts: { build: 'true', test: 'node --test --test-reporter=tap proof.cjs' } }),
     'proof.cjs': `const { test } = require('node:test');\ntest('unit:declared', () => {});\n`,
     'graphyard.json': JSON.stringify({ e2e: { pendingOutcomes: 'non-blocking', serve: { command: `node -e "require('http').createServer((q,r)=>r.end(require('fs').readFileSync('site/index.html'))).listen(${port},'127.0.0.1')"`, url: `http://127.0.0.1:${port}/`, readySeconds: 30 } }, featureMap: [{ name: 'Home', url: '/', traps: [] }], gate: { core: ['smoke'] }, delivery: { mode: 'local', cases: Object.fromEntries(['fixture', 'smoke', ...Object.keys(extra).filter(file => file.startsWith('e2e/cases/')).map(file => file.slice('e2e/cases/'.length, -5))].map(id => [id, 'site'])), applications: [{ id: 'site', kind: 'static', directory: 'site', build: null }] } }),
     'site/index.html': '<!doctype html><title>fixture</title>\n',
-    'e2e/cases/fixture.json': commandCase('fixture', 'node --eval 0'),
-    'e2e/cases/smoke.json': commandCase('smoke', `node --eval "process.exit(require('fs').existsSync('broken') ? 1 : 0)"`),
+    'e2e/cases/fixture.json': commandCase('fixture', 'true'),
+    'e2e/cases/smoke.json': commandCase('smoke', 'test ! -e broken'),
     ...extra,
   };
 }
@@ -87,11 +88,13 @@ async function writeFiles(root: string, files: Record<string, string | null>) {
 export async function pipelineWorld(label: string, extra: Record<string, string> = {}, repo: string = repository): Promise<World> {
   const root = await temporaryDirectory(label);
   const checkout = join(root, 'checkout'), trials = join(root, 'trials');
-  const store = await withDatabase(label); await store.init();
+  const [store, { origin }] = await Promise.all([
+    withDatabase(label).then(async s => { await s.init(); return s; }),
+    freePort().then(port => gitRepo({ root: checkout, label, origin: true, files: { '.gitignore': '.graphyard/\n', ...fixtureFiles(extra, port) } })),
+  ]);
   const database = store.pool.options.connectionString!;
   const engine = new Engine(store, 120, repo);
   const { url, close: closeHttp } = await listen(server(engine, [{ id: 'coordinator', role: 'coordinator', token: coordinatorToken }, { ...operator, token: adminToken }]));
-  const { origin } = await gitRepo({ root: checkout, label, origin: true, files: { '.gitignore': '.graphyard/\n', ...fixtureFiles(extra, await freePort()) } });
   const base = git(origin, 'rev-parse', 'main');
   git(checkout, 'checkout', '-q', '--detach');
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
@@ -135,12 +138,45 @@ export async function pipelineWorld(label: string, extra: Record<string, string>
  * resolves to this checkout.
  */
 const harnessLoader = '/mainworks-harness/node_modules/tsx/dist/loader.mjs';
+const e2eCallPrefix = 'const cases = await runTrialE2eGroup(';
+const e2eDataSuffix = ', proofs: [], holds: async () => true, log: console.log }, ';
+const trialVerdictPrefix = 'mainworks-verdict:';
+
+async function runHarnessInProcess(source: string, nonce: string): Promise<string | null> {
+  const lines = source.split('\n');
+  const callLine = lines.find(line => line.startsWith(e2eCallPrefix) && line.endsWith(','));
+  const dataLine = lines.find(line => line.startsWith('  { ...') && line.includes(e2eDataSuffix) && line.endsWith(');'));
+  if (!callLine || !dataLine) return null;
+  const [target, proofs] = JSON.parse(`[${callLine.slice(e2eCallPrefix.length, -1)}]`);
+  const split = dataLine.indexOf(e2eDataSuffix);
+  const data = JSON.parse(dataLine.slice('  { ...'.length, split));
+  const originRaw = dataLine.slice(split + e2eDataSuffix.length, -2);
+  const origin = originRaw === 'undefined' ? undefined : JSON.parse(originRaw);
+  const logs: string[] = [];
+  const cases = await runTrialE2eGroup(target, proofs, { ...data, proofs: [], holds: async () => true, log: line => { logs.push(line); } }, origin);
+  return `${logs.join('\n')}\n${trialVerdictPrefix}${nonce} ${JSON.stringify(cases)}\n`;
+}
+
 const fixtureRun: ChildRun = async (command, args, options) => {
   if (args.includes(harnessLoader)) {
     const script = args.at(-1)!;
+    const source = await readFile(script, 'utf8');
+    const nonce = typeof options?.input === 'string' ? options.input.trim() : '';
+    if (nonce) {
+      const output = await runHarnessInProcess(source, nonce);
+      if (output !== null) return output;
+    }
     const harness = fileURLToPath(new URL('../../', import.meta.url)).replace(/\/$/, '');
-    await writeFile(script, (await readFile(script, 'utf8')).replaceAll('/mainworks-harness', harness));
+    await writeFile(script, source.replaceAll('/mainworks-harness', harness));
     args = args.map(arg => arg === harnessLoader ? fileURLToPath(new URL(import.meta.resolve('tsx'))) : arg);
+  }
+  if (command === 'npm' && options?.cwd && ((args.length === 1 && args[0] === 'test') || (args.length === 2 && args[0] === 'run'))) {
+    const name = args[0] === 'test' ? 'test' : args[1]!;
+    try {
+      const pkg = JSON.parse(await readFile(join(options.cwd, 'package.json'), 'utf8')) as { scripts?: Record<string, string> };
+      const script = pkg.scripts?.[name];
+      if (script) return defaultChildRun('/bin/sh', ['-c', script], { ...options, wrapper: [] });
+    } catch { /* fall back to npm */ }
   }
   if (command === 'git') return defaultChildRun(command, args, { ...options, env: { ...process.env, ...identity, ...options?.env } });
   return defaultChildRun(command, args, { ...options, wrapper: [] });
@@ -207,7 +243,7 @@ export async function cycleUntil(loop: Omit<ReturnType<typeof pipelineLoop>, 're
     const refused = loop.lastSnapshot.find(item => item.mergeLedger?.state === 'refused' && item.mergeLedger.refusal?.cause !== 'ahead-of-review');
     if (refused) throw new Error(`${what}: ${refused.key} was refused: ${refused.mergeLedger!.refusal?.reason}`);
     return false;
-  }, what, deadlineMs, 50);
+  }, what, deadlineMs, 20);
 }
 
 /**

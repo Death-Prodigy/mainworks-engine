@@ -21,7 +21,7 @@ test('e2e:pipeline-gate-restart — a gate run in flight when the loop process i
   // Smoke holds only while the first loop is alive so it is replaced mid-gate; once the first loop is killed, the hold file is removed and later runs finish immediately.
   const hold = join(await temporaryDirectory('pipeline-gate-restart-hold'), 'hold');
   await writeFile(hold, '1');
-  const smokeWait = `node --eval ${JSON.stringify(`const fs = require('node:fs'); const end = Date.now() + 4000; (function wait() { if (fs.existsSync(${JSON.stringify(hold)}) && Date.now() < end) setTimeout(wait, 25); })();`)}`;
+  const smokeWait = `sh -c 'i=0; while [ -e "$1" ] && [ "$i" -lt 200 ]; do sleep 0.02; i=$((i+1)); done' _ ${JSON.stringify(hold)}`;
   const world = await pipelineWorld('pipeline-gate-restart', { 'e2e/cases/smoke.json': commandCase('smoke', smokeWait) });
   const gate = () => readGateRecord(gateRecordPath(world.checkout));
   const { checkout, trials, url, database, config } = world;
