@@ -41,6 +41,7 @@ export interface MoveDependencies {
   transport?: Transport;
   healthTimeoutMs?: number;
   healthIntervalMs?: number;
+  unitSettleMs?: number;
 }
 
 type Exec = (program: string, args: string[]) => Promise<void>;
@@ -370,6 +371,20 @@ async function waitForTargetHealth(remoteExec: RemoteExec, healthUrl: string, ex
   }
 }
 
+async function verifyTargetUnitsActive(remoteExec: RemoteExec, units: string[], settleMs: number) {
+  if (settleMs > 0) await new Promise(wait => setTimeout(wait, settleMs));
+  const inactive: string[] = [];
+  for (const unit of units) {
+    const status = await remoteExec('systemctl', ['--user', 'is-active', unit], { timeout: 15_000 });
+    const state = firstLine(status.stdout) || firstLine(status.stderr) || `exited with ${status.code}`;
+    if (status.code === 0 && state === 'active') continue;
+    const journal = await remoteExec('journalctl', ['--user', '-u', unit, '-n', '1', '--no-pager'], { timeout: 15_000 });
+    const lastLine = journal.code === 0 ? journal.stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean).at(-1) ?? '' : '';
+    inactive.push(`${unit} is ${state}${lastLine ? ` (last journal line: ${lastLine})` : ''}`);
+  }
+  if (inactive.length) throw new Error(`step "verify target units" failed: ${inactive.join('; ')}`);
+}
+
 /** The move of the install whose checkout is ROOT to host TO; `into` writes the target's files under that directory instead of `TO:` over SSH. */
 /** GY-4317: serve the moved install on the target's tailnet with the same tailnet-only `tailscale serve` its setup runs (never a funnel); one line either way. */
 async function serveOnTargetTailnet(remoteExec: RemoteExec, to: string, url: string, socket: string): Promise<string> {
@@ -618,6 +633,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
         await runTargetStep('start units on target', 'systemctl', ['--user', 'start', ...unitNames], { timeout: 60_000 });
       }
       await waitForTargetHealth(remoteExec, `${config.url.replace(/\/+$/, '')}/healthz`, expectedCommit, dependencies.healthTimeoutMs ?? 60_000, dependencies.healthIntervalMs ?? 1_000);
+      if (unitNames.length) await verifyTargetUnitsActive(remoteExec, unitNames, dependencies.unitSettleMs ?? 2_000);
       if (unitNames.length) await runTargetStep('enable units on target', 'systemctl', ['--user', 'enable', ...unitNames], { timeout: 60_000 });
     }
   } catch (error) {

@@ -57,6 +57,14 @@ case "$cmd" in
     done
     exit 0
     ;;
+  is-active)
+    if [ -f "$${runningVar}" ] && grep -qxF "$1" "$${runningVar}"; then
+      echo "active"
+      exit 0
+    fi
+    echo "inactive"
+    exit 3
+    ;;
   stop)
     for u in "$@"; do
       if [ -f "$${runningVar}" ]; then

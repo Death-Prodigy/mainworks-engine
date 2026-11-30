@@ -77,6 +77,14 @@ case "$cmd" in
     done
     exit 0
     ;;
+  is-active)
+    if [ -f "$FAKE_TARGET_RUNNING" ] && grep -qxF "$1" "$FAKE_TARGET_RUNNING"; then
+      echo "active"
+      exit 0
+    fi
+    echo "inactive"
+    exit 3
+    ;;
   enable)
     for u in "$@"; do
       if [ "$u" = "--now" ]; then
