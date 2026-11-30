@@ -739,4 +739,15 @@ test('unit:e2e-cases-pinned — a case whose <case>.d/ step files take it past t
   assert.deepEqual(await syncCases(apiAs(operator), cases), [{ id: 'long', revision: 1, change: 'created' }]);
   const registered = (await apiAs(operator)('scenarios')).find((scenario: any) => scenario.id === 'long');
   assert.equal(registered.steps.length, 52, 'every step the case runs is registered');
+  // Its runs record too: a pass that executed all 52 steps, and a failure at step 52.
+  const passed = await recordRuns(apiAs(operator), cases, await runCases(cases, { url, token: tokens.get(operator.id)! }));
+  assert.deepEqual(passed.cases[0].recorded, { revision: 1 });
+  await writeFile(join(dir, caseDirectory, 'long.d', 'GY-4435.json'), JSON.stringify([step(50), { ...step(51), status: 418 }]));
+  const failing = await loadCases(dir);
+  await syncCases(apiAs(operator), failing);
+  const failed = await recordRuns(apiAs(operator), failing, await runCases(failing, { url, token: tokens.get(operator.id)! }));
+  assert.equal(failed.cases[0].failingStep?.index, 51);
+  assert.deepEqual(failed.cases[0].recorded, { revision: 2 });
+  const runs = (await call('tests/long/runs', operator)).body.runs as CaseRun[];
+  assert.deepEqual(runs.map(run => [run.result, run.executed, run.e2e?.failingStep?.index ?? null]).sort(), [['fail', 52, 51], ['pass', 52, null]]);
 });
