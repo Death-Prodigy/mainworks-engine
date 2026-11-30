@@ -170,6 +170,12 @@
       "name": "Confined Lead session adds a stand-in machine via tailnet fallback with no TTY, updates pre-GY-3879 and GY-3891+ helpers with no sudo while GY-3879..GY-3890 without AcceptEnv raises one host add ask, and owner asks are limited to passwords, money and credentials (GY-4302)",
       "run": "node --import tsx tests/helpers/run-tests.ts tests/owner-asks-only-for-passwords-money-credentials.test.ts tests/lead-adds-and-updates-hosts-without-owner.test.ts",
       "timeoutSeconds": 300
+    },
+    {
+      "kind": "command",
+      "name": "Trial containers on build machines and Lead carry no --memory cap (keeping cpus and pids limits), a 2 GiB trial step passes on a host fixture, high memory pressure holds new trials with a one-line status notice, and older helpers stay ready and report still memory-capped (GY-4348)",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/trial-container-no-memory-cap.test.ts",
+      "timeoutSeconds": 120
     }
   ]
 }

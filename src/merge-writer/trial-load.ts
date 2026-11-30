@@ -69,7 +69,7 @@ export const trialStartOrder = { gate: 0, merge: 1, verification: 2 } as const;
 export const trialPressureBoundSeconds = 10 * 60;
 
 /** What the launcher reads to admit a container. `slots` is per machine, not per install: any install's containers load the same CPUs. */
-export interface TrialLoad { slots: string; cap: number; order: number; /** GY-3444: Docker --cpu-shares, set for the gate alone. */ cpuShares?: number; /** GY-3444: the gate's cap while the CPU is hot: it starts within it instead of waiting on heat. */ hotCap?: number; /** GY-3474: whose start this is — the install root and commit — written into its wait marker, so the gate counts its own check's wait alone. */ owner?: string; hotCelsius: number; /** GY-4255: explicit per-host heat limit override from the host list; overrides the per-CPU limit. */ hotCelsiusOverride?: number; floorBytes: number; hwmon: string; pressureBoundSeconds: number; /** Retry interval in seconds while waiting; defaults to 0.2 (GY-4333: a start waiting on the cap began up to 1 s after a slot freed). */ pollSeconds?: number }
+export interface TrialLoad { slots: string; cap: number; order: number; /** GY-3444: Docker --cpu-shares, set for the gate alone. */ cpuShares?: number; /** GY-3444: the gate's cap while the CPU is hot: it starts within it instead of waiting on heat. */ hotCap?: number; /** GY-3474: whose start this is — the install root and commit — written into its wait marker, so the gate counts its own check's wait alone. */ owner?: string; hotCelsius: number; /** GY-4255: explicit per-host heat limit override from the host list; overrides the per-CPU limit. */ hotCelsiusOverride?: number; floorBytes: number; hwmon: string; /** GY-4348: /proc/meminfo path override for tests. */ meminfo?: string; /** GY-4348: /proc/pressure/memory path override for tests. */ memoryPressure?: string; pressureBoundSeconds: number; /** Retry interval in seconds while waiting; defaults to 0.2 (GY-4333: a start waiting on the cap began up to 1 s after a slot freed). */ pollSeconds?: number }
 
 /** The load of one start for `root`'s install; `run.diskFloorGb` is the one setting it reads. */
 const hostCpu = trialCpuMonitor();
@@ -142,15 +142,32 @@ def gb(size):
 def cap():
     # GY-3444: a hot CPU never holds the batch gate's start: it starts within half the cap instead.
     return load['hotCap'] if load.get('hotCap') and hottest() else load['cap']
+def memory_pressure():
+    psi = read(load.get('memoryPressure') or '/proc/pressure/memory')
+    match = re.search(r'^some\b[^\n]*\bavg60=([0-9]+(?:\.[0-9]+)?)', psi, re.M)
+    if match and float(match.group(1)) >= 50:
+        return 'memory is ' + str(round(float(match.group(1)))) + '% busy'
+    meminfo = read(load.get('meminfo') or '/proc/meminfo')
+    total = re.search(r'^MemTotal:\s+(\d+)\s+kB', meminfo, re.M)
+    avail = re.search(r'^MemAvailable:\s+(\d+)\s+kB', meminfo, re.M)
+    if total and avail:
+        total_b, avail_b = int(total.group(1)) * 1024, int(avail.group(1)) * 1024
+        floor_b = min(max(total_b // 10, 2 << 30), total_b // 2)
+        if avail_b < floor_b:
+            return 'only ' + gb(avail_b) + ' memory free of ' + gb(floor_b) + ' kept free'
+    return None
 def pressure():
     hot = hottest()
     if hot and not load.get('hotCap'):
-        return 'a CPU sensor reads ' + str(hot[0]) + 'C, at or over its ' + str(hot[1]) + 'C limit (' + hot[2] + ')', False
+        return 'a CPU sensor reads ' + str(hot[0]) + 'C, at or over its ' + str(hot[1]) + 'C limit (' + hot[2] + ')', None
     for source, target, readonly in spec['mounts']:
         space = None if readonly else free(source)
         if space is not None and space < load['floorBytes']:
-            return source + ' is under the disk floor: ' + gb(space) + ' free of the ' + gb(load['floorBytes']) + ' kept free', True
-    return None, False
+            return source + ' is under the disk floor: ' + gb(space) + ' free of the ' + gb(load['floorBytes']) + ' kept free', 'floor'
+    mem = memory_pressure()
+    if mem:
+        return mem, 'memory'
+    return None, None
 def locked(name, flags):
     fd = os.open(os.path.join(load['slots'], name), os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -215,8 +232,9 @@ def take_slot():
 def admit():
     # The kernel drops a flock with its last holder, so a killed launcher leaves no slot and no place in the queue.
     os.makedirs(load['slots'], exist_ok=True)
-    # A start waiting on the disk floor says so here, for master status; a killed launcher's note names a dead pid.
+    # A start waiting on the disk floor or memory pressure says so here, for master status; a killed launcher's note names a dead pid.
     note = os.path.join(load['slots'], 'floor-' + str(os.getpid()))
+    mem_note = os.path.join(load['slots'], 'memory-' + str(os.getpid()))
     # GY-3444: any wait says so too, by start order, so the batch gate's bound leaves the wait out.
     waiting = os.path.join(load['slots'], 'wait-' + str(load['order']) + '-' + str(os.getpid()))
     queued = None
@@ -225,7 +243,7 @@ def admit():
     hot_since = None
     try:
         while True:
-            why, floor = pressure()
+            why, kind = pressure()
             # GY-3535: a heat wait says how long it held the start when it ends and every 30s, so a trial killed mid-wait can still tell heat from the head.
             hot = why is not None and why.startswith('a CPU sensor')
             if hot and hot_since is None:
@@ -234,11 +252,16 @@ def admit():
                 print('${heatLine}' + str(int(time.time() - hot_since)) + 's', file=sys.stderr, flush=True)
                 hot_since = time.time() if hot else None
             slot = None if why else take_slot()
-            if floor and why != said:
+            if kind == 'floor' and why != said:
                 with open(note, 'w') as file:
                     file.write(why)
-            elif not floor and os.path.exists(note):
+            elif kind != 'floor' and os.path.exists(note):
                 os.remove(note)
+            if kind == 'memory' and why != said:
+                with open(mem_note, 'w') as file:
+                    file.write(why)
+            elif kind != 'memory' and os.path.exists(mem_note):
+                os.remove(mem_note)
             if slot is not None:
                 if queued is not None:
                     os.close(queued)
@@ -269,7 +292,7 @@ def admit():
                 sys.exit(75)
             time.sleep(load.get('pollSeconds', 0.2))
     finally:
-        for path in (note, waiting):
+        for path in (note, mem_note, waiting):
             if os.path.exists(path):
                 os.remove(path)
 `;
@@ -294,12 +317,13 @@ export function missingImageFault(output: string): { image: string | null; reaso
   const match = /^Trial-host fault: (missing image ([^\s]+)(?: \(pull access denied\))?)$/.exec(fault);
   return match ? { image: match[2]!, reason: match[1]! } : null;
 }
-/** GY-3332: the disk-floor readings live launchers on this machine wait on now, one per start. */
-function trialFloorWaits(slots = trialSlots()): string[] {
+/** GY-3332, GY-4348: the pressure readings live launchers on this machine wait on now, one per start. */
+function trialPressureNotes(prefix: 'floor' | 'memory', slots = trialSlots()): string[] {
   let names: string[];
   try { names = readdirSync(slots); } catch { return []; }
+  const pattern = new RegExp(`^${prefix}-(\\d+)$`);
   return names.flatMap(name => {
-    const pid = /^floor-(\d+)$/.exec(name)?.[1];
+    const pid = pattern.exec(name)?.[1];
     if (!pid) return [];
     try { process.kill(Number(pid), 0); return [readFileSync(join(slots, name), 'utf8')]; }
     catch { try { unlinkSync(join(slots, name)); } catch { /* another reader took it */ } return []; } // a killed launcher's note
@@ -324,7 +348,13 @@ export function trialStartWaiting(who: keyof typeof trialStartOrder, slots = tri
 export const trialContainerWaiting = (output: string) => output.lastIndexOf(waitingLine) > output.lastIndexOf(startingLine);
 /** The one master status attention line while any trial start on this machine waits on the disk floor; none otherwise. */
 export function trialFloorAttention(slots = trialSlots()) {
-  const waits = trialFloorWaits(slots);
+  const waits = trialPressureNotes('floor', slots);
   return waits.length ? [{ subject: 'trial disk floor', text: `${waits.length} trial start(s) wait on the disk floor: ${waits[0]}`,
     next: `Free space on that volume, or lower run.diskFloorGb in .graphyard/master.json; a start that waits ${trialPressureBoundSeconds / 60} minutes fails as a trial-host fault` }] : [];
+}
+/** GY-4348: the one master status attention line while any trial start on this machine waits on memory pressure; none otherwise. */
+export function trialMemoryAttention(slots = trialSlots()) {
+  const waits = trialPressureNotes('memory', slots);
+  return waits.length ? [{ subject: 'trial memory pressure', text: `${waits.length} trial start${waits.length === 1 ? ' waits' : 's wait'}: ${waits[0]}`,
+    next: `Wait for running trials to free memory; a start that waits ${trialPressureBoundSeconds / 60} minutes fails as a trial-host fault` }] : [];
 }

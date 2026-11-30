@@ -317,13 +317,17 @@ export const fixtureShim = (script: string, root: string) => {
   // Fixture hosts own their sensors and load too: physical CI heat or CPU load must not remove
   // a ready fixture host from placement, skip rereadHotHosts, or hold its launcher.
   // Tests can seed hwmon/, loadavg or stat in root to exercise any state.
-  const loadavg = join(root, 'loadavg'), stat = join(root, 'stat');
+  const loadavg = join(root, 'loadavg'), stat = join(root, 'stat'), meminfo = join(root, 'meminfo'), memoryPressure = join(root, 'memory-pressure');
   if (!existsSync(loadavg)) writeFileSync(loadavg, '0.00 0.00 0.00 1/100 1\n');
   if (!existsSync(stat)) writeFileSync(stat, 'cpu  100 0 50 900 0 0 0 0 0 0\n');
+  if (!existsSync(meminfo)) writeFileSync(meminfo, 'MemTotal:       32768000 kB\nMemAvailable:   24576000 kB\n');
+  if (!existsSync(memoryPressure)) writeFileSync(memoryPressure, 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n');
   return script.replaceAll('/etc/ssh/graphyard_helper_signers', join(root, 'mainworks-helper-signers'))
     .replaceAll('/sys/class/hwmon', join(root, 'hwmon'))
     .replaceAll('/proc/loadavg', loadavg)
-    .replaceAll('/proc/stat', stat);
+    .replaceAll('/proc/stat', stat)
+    .replaceAll('/proc/meminfo', meminfo)
+    .replaceAll('/proc/pressure/memory', memoryPressure);
 };
 
 /** The helper verb sets installed on the live test machines (2026-11-27): vish-msi's, and omarchypc's oldest. */

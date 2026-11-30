@@ -840,8 +840,8 @@ export function remoteShardSummary(runs: readonly RemoteShardRun[], probes?: rea
   };
 }
 
-/** Attention lines for hosts with outdated, errored, per-install-pool, or rootless-migrated shims. */
-export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 'away' | 'update' | 'updateError' | 'older' | 'perInstallPool' | 'e2eLocal' | 'migrated' | 'login'>[], listed?: ReadonlySet<string>) => {
+/** Attention lines for hosts with outdated, errored, per-install-pool, memory-capped, or rootless-migrated shims. */
+export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 'away' | 'update' | 'updateError' | 'older' | 'perInstallPool' | 'memoryCapped' | 'e2eLocal' | 'migrated' | 'login'>[], listed?: ReadonlySet<string>) => {
   const seen = new Set<string>();
   return probes.flatMap(probe => {
     const key = machineName(probe.host);
@@ -854,10 +854,12 @@ export const outdatedShimAttention = (probes: readonly Pick<HostProbe, 'host' | 
     if (!probe.away && probe.updateError) {
       const next = isMissingSignersUpdateError(probe.updateError) ? `Run mainworks host add ${hostLoginTarget(probe.host, probe.login)} once (sudo asked once)`
         : isListed ? `Fix the helper update error on ${key}; the loop retries hourly` : `Run ${add}`;
-      return [{ subject, text: `${probe.host} keeps taking shards${probe.perInstallPool ? ' with the old per-install trial-slots pool' : ''} but did not take this release's helper: ${probe.updateError}`, next }];
+      const caveats = [probe.perInstallPool ? 'with the old per-install trial-slots pool' : '', probe.memoryCapped ? 'still memory-capped' : ''].filter(Boolean).join(', ');
+      return [{ subject, text: `${probe.host} keeps taking shards${caveats ? ` (${caveats})` : ''} but did not take this release's helper: ${probe.updateError}`, next }];
     }
-    if (!probe.away && (probe.older || probe.perInstallPool)) {
-      const detail = `${probe.host} runs an older helper${probe.perInstallPool ? ' (per-install trial-slots pool)' : ''}${probe.e2eLocal ? ', so its e2e cases run on this machine' : ''}`;
+    if (!probe.away && (probe.older || probe.perInstallPool || probe.memoryCapped)) {
+      const notes = [probe.perInstallPool ? 'per-install trial-slots pool' : '', probe.memoryCapped ? 'still memory-capped' : ''].filter(Boolean).join(', ');
+      const detail = `${probe.host} runs an older helper${notes ? ` (${notes})` : ''}${probe.e2eLocal ? ', so its e2e cases run on this machine' : ''}`;
       return [{ subject, text: isListed ? detail : `${detail}: run ${add} to update it`, next: isListed ? `The loop updates the helper on ${key} automatically when supported` : `Run ${add}` }];
     }
     if (!probe.away && probe.migrated && !isListed) {
