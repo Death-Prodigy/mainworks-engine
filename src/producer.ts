@@ -18,9 +18,9 @@ import { autonomousSession, destructivePromptGuidance } from './master/dispatch.
 import { closeHerdrPane, stopCreatedHerdrTab, type HerdrAgent } from './master/herdr.js';
 import { credentialMaskFor } from './master/confinement.js';
 import { holdRepeatedLimitAccount } from './master/launch-account.js';
-import { prepareSessionHarness } from './master/harness.js';
+import { prepareSessionHarness, sessionVerificationEnvironment } from './master/harness.js';
 import { runtimeLoginHomes, sessionAgentName, type MasterConfig, type ProducerProfile } from './master/profiles.js';
-import type { FleetProbe, selectFleetSession } from './fleet.js';
+import type { FleetProbe } from './fleet.js';
 import { implementerIdentities, type Work } from './model.js';
 import type { DispatchRequest } from './model/dispatch.js';
 import { evidenceProves } from './model/mechanical-proofs.js';
@@ -28,10 +28,8 @@ import { removeSessionCheckout, removeUnownedCheckouts, sessionCheckout, worktre
 import { anchorSessionCheckout, sessionCoordinatorRoot, sessionWritable, verifySessionSandbox, type SessionSandboxProbe, retainSessionRecords, readReviewLedger, releaseClosedRequests, unrecordedPaneStopped, type SessionLedgerSpec } from './reviewer.js';
 import { closedQuestionFor } from './model/closed-question.js';
 import { paneAlreadyGone, withPaneGone } from './request-settlement.js';
-import { narrowRoleRuntime, piRuntimeSchema } from './runner/payloads.js';
+import { narrowRoleRuntime, piRuntimeSchema, type EvidencePayload } from './runner/payloads.js';
 import { liveRun, liveRuns, registeredRun, unendedRunOnDisk, type RunAdopter } from './runner/registry.js';
-import type { EvidencePayload } from './runner/payloads.js';
-import { sessionVerificationEnvironment } from './master/harness.js';
 import { withVerificationPath } from './master/verification-slots.js';
 import { liveInstallGuidance, liveInstallProof, liveInstallRequiredEnv, liveInstallSshKeyEnv, narrowRunner, producerRunOptions, registryRunner, runOutcome, startNarrowRun, submitEvidence } from './runner/roles.js';
 import { runRecordSchema, type RunRecord, type Runner } from './runner/types.js';
@@ -40,26 +38,13 @@ import { readProjectMemory } from './project-memory.js';
 import { clearContainedStepFailure, postContainedStepFailure } from './contained-failure-client.js';
 import { containedStepOf } from './model/contained-step.js';
 
-/**
- * The local secrets a live-install proof producer may receive from the repo-root .env
- * (operator-approved for GY-49's live installs, GY-73; the SSH key name since GY-1170). Nothing
- * else in .env leaves it, and none of these names can shadow a control-plane variable.
- */
+/** Allowlisted .env secrets for live-install proof producers; nothing else leaves .env. */
 const producerEnvNames = [...liveInstallRequiredEnv, liveInstallSshKeyEnv] as const;
-/**
- * The proofs that provision real servers, and the .env names each cannot run without (GY-1071): a
- * launch for one of them on a host whose .env lacks a name is refused before any session exists,
- * as a host-configuration fault naming what is missing, rather than started into a proof that
- * would fail for want of a credential. Which proofs those are is liveInstallProof's one match
- * (GY-1170); the SSH key name is passed when set and never required.
- */
+/** Required .env names missing for a live-install proof launch. */
 export function missingProducerEnv(proofs: readonly string[], env: Record<string, string>) {
   return needsProducerEnv(proofs) ? liveInstallRequiredEnv.filter(name => !env[name]) : [];
 }
-/**
- * Only a launch whose proofs need the .env secrets reads .env (GY-1071): a unit, integration or
- * other proof gets none of them, so a malformed .env line never refuses a launch that needs no secret.
- */
+/** True only when a proof needs live-install .env secrets. */
 export const needsProducerEnv = (proofs: readonly string[]) => proofs.some(liveInstallProof);
 
 /** Read the producer-approved environment variables from the repo-root .env file. */
@@ -89,21 +74,11 @@ export async function readProducerEnvironment(root: string): Promise<Record<stri
 }
 
 /**
- * The producer secrets a Herdr session receives, kept off every command line (GY-1071): they are
- * written to a 0600 file in the session's own directory, and the runtime is started under `sh`,
- * which exports that file's assignments and execs the runtime. `herdr tab create --env NAME=VALUE`
- * would put each value in the host's process list while the command runs.
- *
- * The directory is the session directory, beside its git checkout (`checkout/`), never inside it,
- * so no `git add -A` or `git stash -u` in the checkout can stage the file; it is removed with the
- * session. The file is always created new (O_EXCL), so its first byte is written under 0600: a
- * file already there is removed first rather than rewritten under whatever mode it had. A value
- * holding a line break is refused before anything is written: the file is sourced one assignment
- * per line, so such a value would end its quote on a later line the shell reads as a command.
+ * Writes producer secrets to a 0600 file (O_EXCL) in the session directory beside `checkout/`
+ * and returns a `sh` wrapper that sources it before exec, keeping secret values off argv.
  */
 export async function producerSecretsPrefix(directory: string, env: Record<string, string>): Promise<string[]> {
   if (!Object.keys(env).length) return [];
-  // The value is never named: the refusal says which variable, not what it holds.
   for (const [name, value] of Object.entries(env)) if (/[\r\n\0]/.test(value)) throw new Error(`producer secret ${name} contains a line break or NUL; a producer secret must be a single line`);
   const file = resolve(directory, 'producer.env');
   await rm(file, { force: true });
@@ -111,51 +86,26 @@ export async function producerSecretsPrefix(directory: string, env: Record<strin
   return ['sh', '-c', 'set -a; . "$1"; set +a; shift 2; exec "$@"', 'sh', file, '--'];
 }
 
-/**
- * Producer sessions launched for the control plane's producer requests (model/dispatch.ts).
- *
- * A producer session is the proof counterpart of a reviewer session: one exact head, one proof
- * group, one principal whose evidence the control plane trusts by its grants and never by what
- * the session says. The session holds the producer's own credential file (a path in its
- * environment, never a value on a command line), works in a detached worktree it creates in the
- * session directory Mainworks allocated for it under the managed worktree root — on durable
- * storage, outside every Mainworks worktree, removed when the session resolves — and submits
- * each proof with the exact head, base and policy revision it was launched for. The ledger here
- * records launch, completion and outcome per session, which is what `master status` reports as
- * running per candidate and since when.
- */
-
 const sha40 = z.string().regex(/^[0-9a-f]{40}$/i);
-/** `unexercised`: the pass was recorded as not exercising its criterion (GY-135, model/evidence.ts exerciseRefusal). */
 const producerOutcomes = ['pass', 'fail', 'unexercised', 'untrusted', 'missing'] as const;
 export type ProducerOutcome = typeof producerOutcomes[number];
 export const producerRecordSchema = z.object({
   id: z.string().uuid(),
-  /** The control-plane producer request this session answers; one live session per request id. */
   requestId: z.string().min(1).max(64),
-  /** Which launch for the request this is: a failed or expired session is relaunched as the next attempt. */
   attempt: z.number().int().min(1).max(50).default(1),
-  /** When the loop saw the control plane no longer request `requestId`; until then the record is pinned (reviewer.ts retainSessionRecords). */
   requestClosedAt: z.string().min(1).max(40).optional(),
-  /** The agent registry session the launch was chosen under (GY-205): ended once this record settles, so the role's slot frees with it. */
   session: z.string().min(1).max(200).optional(),
   key: z.string().min(1).max(40), pr: z.number().int().positive(),
   sha: sha40, baseSha: sha40, policyRevision: z.number().int().nonnegative(),
   group: z.string().min(1).max(40), proofs: z.array(z.string().min(1).max(200)).min(1).max(50),
-  /** `agentName` is the Herdr session name: the profile's fixed agent name, or one derived per request when the profile runs several sessions (GY-107, sessionAgentName). */
   profile: z.string().min(1).max(80), principal: z.string().min(1).max(200), agentName: z.string().min(1).max(120),
   pane: z.string().min(1).max(200).nullable(),
   requestedAt: z.string().min(1).max(40), expiresAt: z.string().min(1).max(40),
   state: z.enum(['pending', 'completed', 'cancelled', 'expired', 'failed']),
-  /** What the control plane holds for each proof of the group, as last reconciled. */
   outcome: z.record(z.string(), z.enum(producerOutcomes)).default({}),
-  /** When the session was first seen finished by Herdr without every proof submitted. */
   idleSince: z.string().min(1).max(40).optional(),
-  /** How the request reached the session: on its command line, or as a paste for a runtime without that contract (GY-93). */
   delivery: z.enum(['request', 'paste']).optional(),
-  /** The first-run consent prompts the launcher answered before the session took its request, with the option it chose (GY-130). */
   consent: z.array(consentAnswerSchema).max(8).optional(),
-  /** Acknowledgement of the request, judged by the loop (acknowledgeLaunch): when sustained activity was seen, when it was re-prompted once, and the observation window. */
   acknowledgedAt: z.string().min(1).max(40).optional(),
   repromptedAt: z.string().min(1).max(40).optional(),
   activeSince: z.string().min(1).max(40).optional(),
@@ -163,15 +113,10 @@ export const producerRecordSchema = z.object({
   resolution: z.string().min(1).max(900).optional(),
   closedAt: z.string().min(1).max(40).optional(),
   closeFailure: z.string().min(1).max(500).optional(),
-  /** The session directory under the managed worktree root; removed when the session resolves. */
   checkout: z.string().min(1).max(1200).optional(),
-  /** Why the checkout could not be removed at settlement. */
   checkoutFailure: z.string().min(1).max(500).optional(),
-  /** `pi`: a headless run (GY-169), with no pane; absent is a Herdr session. */
   runtime: z.enum(['herdr', 'pi']).optional(),
-  /** The process that launched a headless run: when it is gone the run went with it (GY-496, `lostRun`). */
   launcherPid: z.number().int().positive().optional(),
-  /** A headless run's record: its last events, its result, and what became of each submission. */
   run: runRecordSchema.optional(),
 }).strict();
 export type ProducerRecord = z.infer<typeof producerRecordSchema>;
@@ -190,25 +135,7 @@ export const saveProducerLedger = async (root: string, ledger: ProducerLedger) =
 /** A finished session that submitted nothing for a proof is given this long to finish submitting before it is recorded as failed. */
 export const producerIdleGraceMs = producerLedgerSpec.idleGraceMs;
 
-/**
- * A session recorded failed or expired does not end its request: the loop relaunches it for the
- * same request, up to `sessionRetryLimit` sessions in all, each after a wider wait than the last
- * (1, 4 and 16 minutes, never more than 30). Any other recorded state — pending, completed,
- * cancelled — means the request has its session, and nothing is launched for it again.
- *
- * A session that never started (GY-93: it took up neither its request nor the re-prompt) is a
- * launch that failed, not work that failed, and it does not spend that budget: it neither counts
- * toward the limit nor widens the wait, and the request is launched again after the base wait.
- * Such sessions have a bound of their own, `unstartedRetryLimit`, because a request whose
- * sessions keep not starting has a launcher problem that more launches will not fix.
- *
- * A run that was lost (GY-496, `lostRun`) — killed on exit 143 or 137, gone from Herdr, or stopped
- * with the supervisor that launched it — reached no verdict at all, so it neither counts toward
- * the limit nor waits: the request is launched again on the next tick. Only runs that produced
- * failing or unexercised evidence, ended without it on their own, or ran past their timeout count.
- * Every session a request had, however it ended, stays bounded by `requestAttemptLimit`.
- */
-/** Every session one request may have in all, however each ended: the dispatch failure limit (dispatch/cursor.ts). */
+/** Retry policy: up to `sessionRetryLimit` started failures with exponential backoff; unstarted, lost, and review runtime-start faults do not spend that budget but all sessions stay bounded by `requestAttemptLimit`. */
 export const requestAttemptLimit = 12;
 export const sessionRetryLimit = 4;
 export const sessionRetryBaseMs = 60_000;
@@ -216,26 +143,11 @@ const sessionRetryMaxMs = 30 * 60_000;
 export const unstartedRetryLimit = 3;
 const sessionRetryDelay = (attempts: number) => Math.min(sessionRetryBaseMs * 4 ** Math.max(0, attempts - 1), sessionRetryMaxMs);
 const retriedStates = ['failed', 'expired'];
-/**
- * GY-496. The prefix of a settled session's resolution when the run ended without a verdict
- * because its process was killed or lost, rather than because it did the work and failed. On
- * 2026-09-25 GY-421's four unit-producer runs were all killed by loop restarts (exit 143), spent
- * every attempt, and the request was stranded with nothing asking for another.
- */
+/** Prefix of a settled session's resolution when killed/lost without reaching a verdict. */
 export const lostRunReason = 'lost';
 export const lostRun = (record: { state: string; resolution?: string | null }) => retriedStates.includes(record.state) && !!record.resolution?.startsWith(`${lostRunReason}: `);
-/** A headless run that exited on a kill signal (143 is SIGTERM, 137 is SIGKILL) rather than on its own. */
 const killedRun = (result: RunRecord['result'] | null | undefined) => !!result && !result.ok && result.reason === 'exit' && /\b(?:on SIG(?:TERM|KILL)|with code (?:143|137))\b/.test(result.detail);
-/** Whether a process is alive: signal 0 probes it, and a probe refused for permission means it exists. */
 const processAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error: any) { return error?.code === 'EPERM'; } };
-/**
- * GY-3428. A session that failed because its runtime could not start judged nothing: the runtime
- * could not be spawned or rejected its own command line, its sandbox would not start, or it
- * exited at once on its provider's quota. Such a failure is the runtime's, not the request's: it
- * neither counts toward `sessionRetryLimit` nor widens the wait, so a runtime broken for everyone
- * cannot spend a request's attempts; `requestAttemptLimit` still bounds every session the request
- * has. Read from the failure the session recorded, never from a session's quoted last words.
- */
 const runtimeStartFault = /could not (?:be )?start|never confirmed its runtime started|refused before it started|failed before it started|launch refused|exited (?:at launch|within seconds of its launch)|\bbwrap\b|unknown (?:option|flag|argument)|usage limit|session limit|rate limit|quota/i;
 const runtimeStartFailure = (record: { state: string; resolution?: string | null }) =>
   record.state === 'failed' && !neverStarted(record) && !lostRun(record) && runtimeStartFault.test((record.resolution ?? '').split(' Its last words:')[0]!);
@@ -313,21 +225,7 @@ export class ClosedQuestionsDecided extends Error {
   constructor(readonly work: string, readonly proofs: string[]) { super(`No producer session launched for ${work}: ${proofs.join(', ')} ${proofs.length === 1 ? 'was' : 'were'} decided by a closed-question answer recorded as evidence`); }
 }
 
-/**
- * Thrown instead of launching when a session for the item's proof group is already pending
- * (GY-415). The loop's own tick and the control-plane executors both launch producers for one
- * request; whichever claims it second finds the other's session in the ledger. A session pending on
- * the requested head is that request being answered, and the executor settles its row on it
- * (`answeredByPendingSession`) rather than failing it for as long as the session runs — which read
- * as a stalled dispatch. A session pending on another head is still a refusal: it must be
- * reconciled before the group is launched again.
- *
- * Recognised by its brand, never by `instanceof` (GY-1090): the executor process loads this module
- * once for its effects and once more through `executor.ts`, each `tsImport` its own module
- * instance, so the class the launch threw was never the class the handler tested for. Every proof
- * dispatch an executor claimed while the loop's session ran failed for that reason until the row
- * stalled — the same refusal this class exists to settle.
- */
+/** Thrown when a session for the item's proof group is already pending; branded because executor.ts may load a separate module instance. */
 export class ProducerSessionPending extends Error {
   readonly producerSessionPending = true;
   constructor(readonly work: string, readonly group: string, readonly pending: Pick<ProducerRecord, 'id' | 'sha' | 'requestId' | 'agentName'>) {
@@ -388,22 +286,55 @@ export function producerRequest(config: { repository: string; cliPath?: string }
     + autonomousSession('submit pass or fail evidence for every proof of the group', `submit that proof as result fail with executed as the cases that ran, putting the blocked command and its error in environment`);
 }
 
+async function prepareProducerCheckout(root: string, config: MasterConfig, binding: Pick<ProducerBinding, 'key' | 'sha'>, id: string, filesystem?: FilesystemProbe) {
+  const checkout = await allocateManagedCheckout(root, config, 'proof', binding.key, binding.sha, id, filesystem);
+  await anchorSessionCheckout(root, checkout.directory);
+  return checkout;
+}
+
+function producerEnvironment(config: MasterConfig, profile: ProducerProfile, binding: ProducerBinding, base: Record<string, string>, extra: Record<string, string> = {}) {
+  return {
+    ...base, ...extra, GRAPHYARD_URL: config.url, GRAPHYARD_TOKEN_FILE: profile.credentialFile, GRAPHYARD_HOST_ID: config.hostId,
+    GRAPHYARD_PRODUCER: `${binding.key}@${binding.sha}`, GRAPHYARD_PRODUCER_BINDING: `${binding.key}@${binding.sha}@${binding.baseSha}@${binding.policyRevision}`,
+  };
+}
+
+async function cleanupFailedProducerLaunch(root: string, config: MasterConfig, work: Work, binding: ProducerBinding, checkout: SessionCheckout, error: unknown, options: {
+  fetcher?: typeof fetch;
+  recordId?: string;
+  pane?: string;
+  tabId?: string;
+  run?: ChildRun;
+}): Promise<never> {
+  const failedStep = containedStepOf(error);
+  if (failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'proof', sha: binding.sha }, options.fetcher).catch(() => {});
+  if (options.recordId) {
+    await updateProducerRecord(root, options.recordId, entry => ({
+      ...entry, state: 'failed', resolution: `the headless run could not start: ${error instanceof Error ? error.message : String(error)}`.slice(0, 900), closedAt: new Date().toISOString(),
+    }));
+  }
+  await removeSessionCheckout(root, dirname(checkout.directory), checkout.directory).catch(() => {});
+  const malformedTab = (error as any)?.herdrTab as string | undefined;
+  let closed: string | null = null;
+  if (options.pane || options.tabId || malformedTab) {
+    try { closed = await closeFailedLaunch(options.pane, options.tabId ?? malformedTab, options.run); }
+    catch { throw new Error(`${error instanceof Error ? error.message : 'Producer launch failed'}; Herdr could not confirm cleanup of the created tab`); }
+  }
+  const failure = writeFailure(error, `Launching the ${binding.key} producer session (${String((error as Error)?.message ?? error).split('\n')[0]})`, checkout.directory);
+  if (closed) { if (failure === error) withLaunchClose(failure, closed); else Object.assign(failure, { paneClosed: closed }); }
+  throw failure;
+}
+
 export async function launchProducer(root: string, work: Work, request: DispatchRequest, profile: ProducerProfile, agents: { name?: string }[], observedAt: string, dependencies: {
   run?: ChildRun;
   coordinatorRoot?: string;
   now?: () => Date;
-  /** How the profile's agent accounts are checked before the launch, and how its prompt is confirmed. */
   probe?: FleetProbe;
   prompt?: PromptDelivery;
-  /** The start bound: how long the pane is read for the runtime before the launch is refused (master.ts awaitRuntimeStart). */
   start?: StartBounds;
-  /** How the managed worktree root's volume is read; the kernel's own answer by default. */
   filesystem?: FilesystemProbe;
-  /** How closed-question proofs are judged before the launch (GY-109); the control plane's route by default. */
   judge?: ClosedQuestionJudge;
-  /** How the runtime's sandbox probe runs before the session starts (GY-1507); on the host by default. */
   sandbox?: SessionSandboxProbe;
-  /** The headless runner a `pi` producer runs on (GY-169); the configured Pi runner by default. */
   runner?: Runner;
   fetcher?: typeof fetch;
 } = {}) {
@@ -416,193 +347,116 @@ export async function launchProducer(root: string, work: Work, request: Dispatch
   const ledger = await readProducerLedger(root);
   const pending = ledger.producers.find(record => record.state === 'pending' && record.key === work.key && record.group === binding.group);
   if (pending) throw new ProducerSessionPending(work.key, binding.group, pending);
-  // One live session per request: a request whose sessions all failed or expired may be launched
-  // again, as its next attempt, until the retry limit. A session that settled any other way while
-  // the request still stands answered nothing, and the dispatcher attempts it again (GY-193), up to
-  // `requestAttemptLimit` sessions for the request in all. A lost run is not a failed one (GY-496).
   const prior = ledger.producers.filter(record => record.requestId === request.id);
   if (prior.some(record => record.state === 'pending')) throw new Error(`Request ${request.id} was already launched for ${work.key}; one session per request`);
   const failedRuns = prior.filter(record => retriedStates.includes(record.state) && !lostRun(record)).length;
   if (retriedStates.includes(prior.at(-1)?.state ?? '') && failedRuns >= sessionRetryLimit) throw new Error(`Request ${request.id} for ${work.key} already had ${failedRuns} sessions fail or expire; no further automatic attempt`);
   if (prior.length >= requestAttemptLimit) throw new Error(`Request ${request.id} for ${work.key} already had ${prior.length} sessions; no further automatic attempt`);
-  // The profile's room (GY-107): one session per name, and no more sessions than it declares.
-  // A name this session would take that Herdr already shows is the same launch twice.
-  const id = randomUUID();
-  const agentName = sessionAgentName(profile, { id, requestId: request.id, attempt: prior.length + 1 });
+  const id = randomUUID(), attempt = prior.length + 1;
+  const agentName = sessionAgentName(profile, { id, requestId: request.id, attempt });
   if (agents.some(agent => agent.name === agentName)) throw new Error(`Producer agent ${agentName} is already visible in Herdr`);
 
   const credential = await readProducerCredential(root, profile.credentialFile);
-  // A closed question answers in seconds what a session takes most of an hour to; the session is
-  // launched only for the proofs no confident answer decided.
   if (binding.proofs.some(proof => closedQuestionFor(work, proof))) {
     const judged = await judgeClosedQuestions(work, binding, dependencies.judge ?? httpClosedQuestionJudge(config.url, credential, binding));
     if (!judged.remaining.length) throw new ClosedQuestionsDecided(work.key, judged.decided);
     binding = { ...binding, proofs: judged.remaining };
   }
-  // A live-install proof left for a session on a host whose .env was never provisioned is a
-  // host-configuration fault, refused before any account or session is taken; one a closed question
-  // decided needs no session and so no credential (GY-1071). The dispatcher records
-  // the refusal against the request and retries it on its widening backoff, up to its attempt limit
-  // (dispatch/tick.ts), so it surfaces once per attempt and launches once .env is provisioned.
   const producerEnv = needsProducerEnv(binding.proofs) ? await readProducerEnvironment(root) : {};
   const missingEnv = missingProducerEnv(binding.proofs, producerEnv);
   if (missingEnv.length) throw new Error(`${PRODUCT_NAME} refuses to launch the ${binding.key} ${binding.group} proofs (${binding.proofs.join(', ')}): ${missingEnv.join(' and ')} ${missingEnv.length > 1 ? 'are' : 'is'} not set in ${resolve(root, '.env')} on this coordinator; add ${missingEnv.length > 1 ? 'them' : 'it'} there and the request is launched again`);
-  // The group is part of the request: a producer session answers one proof group of one item, so a
-  // relaunch for that group replaces its own predecessor instead of being refused by it.
-  // GY-1705: re-hold a producer account this item's last two sessions each spent, before registry /
-  // selectAccount — auto-dispatch and manual launches call this path directly, not only failover.
   await holdRepeatedLimitAccount(config, work, now().getTime(), { registry: dependencies.probe?.registry }, 'producer').catch((error: unknown) => {
     throw new Error(`${work.key}'s last producer sessions each ended on one account's limit notice, and the hold that keeps the next launch off it could not be placed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 500), { cause: error });
   });
-  // GY-170: when the registry defines the producer role its choice decides the runtime: a unit-group
-  // session on a `pi` account runs headless on that account, and any other group on one is refused
-  // below; `run.runtimes` covers only a producer role the registry does not define.
   const registry = await selectRegistryAccount(config, 'producer', profile, { ...dependencies.probe, work: work.key, group: binding.group });
-  if (registry ? registry.account.kind === 'pi' && binding.group === 'unit' : narrowRoleRuntime(config.run, 'producer', binding.group) === 'pi')
-    return launchHeadlessProducer(root, config, work, binding, request, profile, { id, agentName, credential, attempt: prior.length + 1 }, { ...dependencies, now, registry, producerEnv });
-  // Pi runs a producer headless for the unit group only; a Pi account chosen for any other group is
-  // refused, its session given back, rather than started as a Herdr terminal session no launch path
-  // supervises for Pi (GY-397).
-  if (registry?.account.kind === 'pi') {
+  const headless = registry ? registry.account.kind === 'pi' && binding.group === 'unit' : narrowRoleRuntime(config.run, 'producer', binding.group) === 'pi';
+  if (!headless && registry?.account.kind === 'pi') {
     const reason = `${PRODUCT_NAME} refuses to launch account ${registry.account.name} for ${work.key} ${binding.group} proofs: runtime ${registry.account.fleet.runtime} runs producer sessions headless for the unit group only. Name an account of a terminal runtime ahead of it in the producer role (master registry role set producer ACCOUNT[,ACCOUNT…] --reason R).`;
     await registry.release(reason.slice(0, 400));
     throw new LaunchRefusedError('pi', reason);
   }
-  const selected = registry ?? await selectAccount(config, 'producer', profile, { ...dependencies.probe, work: work.key, group: binding.group });
-  // Everything past the choice can fail; the session it chose is given back at once when it does.
+  const selected = headless ? (registry ?? { account: null, health: null, skipped: [] }) : (registry ?? await selectAccount(config, 'producer', profile, { ...dependencies.probe, work: work.key, group: binding.group }));
+  const timeoutMs = config.run.producerTimeoutMinutes * 60_000;
+  const accountSummary = selected.account ? { environment: selected.account.name, kind: selected.account.kind, quota: selected.health?.quota ?? null, skipped: selected.skipped } : null;
+  const buildRecord = (checkout: SessionCheckout, requestedAt: Date, extra: Partial<ProducerRecord>): ProducerRecord => producerRecordSchema.parse({
+    id, requestId: request.id, attempt, key: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision,
+    group: binding.group, proofs: binding.proofs, profile: profile.name, principal: profile.principal, agentName, pane: null,
+    requestedAt: requestedAt.toISOString(), expiresAt: new Date(requestedAt.getTime() + timeoutMs).toISOString(), state: 'pending',
+    outcome: Object.fromEntries(binding.proofs.map(proof => [proof, 'missing'])), checkout: checkout.directory,
+    ...(registrySessionOf(selected) ? { session: registrySessionOf(selected) } : {}), ...extra,
+  });
+  const launchSummary = (record: ProducerRecord, checkout: SessionCheckout) => ({
+    producer: record.id, requestId: request.id, attempt: record.attempt, work: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision,
+    group: binding.group, proofs: binding.proofs, profile: profile.name, principal: profile.principal, agentName, pane: record.pane, checkout: checkout.directory, expiresAt: record.expiresAt,
+    account: accountSummary,
+  });
+
   return onSelectedSession(selected, `producer launch for ${work.key} ${binding.group} proofs failed`, async () => {
-    // A producer builds in a detached worktree that commits into the repository's Git directory. Its
-    // session directory is allocated under the managed worktree root — durable storage with room
-    // left, outside every worktree — and is the only place beside the Git directory it may write.
-    const checkout = await allocateManagedCheckout(root, config, 'proof', binding.key, binding.sha, id, dependencies.filesystem);
-    await anchorSessionCheckout(root, checkout.directory);
+    if (headless) {
+      const pi = piRuntimeSchema.parse(config.run.pi ?? {});
+      const credentialMask = credentialMaskFor(config, { credentialFile: profile.credentialFile, runtimeHomes: registry?.account.home ? [registry.account.home] : [] });
+      const runner = dependencies.runner ?? (registry ? registryRunner(registry.account, [], credentialMask, dependencies.coordinatorRoot) : narrowRunner(pi, credentialMask, dependencies.coordinatorRoot));
+      const via = registry ? `${registry.account.fleet.runtime} ${registry.account.fleet.modelId ?? registry.account.fleet.model} on ${registry.account.name}` : `pi ${pi.model} via ${pi.command}`;
+      const checkout = await prepareProducerCheckout(root, config, binding, id, dependencies.filesystem);
+      const requestedAt = now();
+      const record = buildRecord(checkout, requestedAt, { delivery: 'request', acknowledgedAt: requestedAt.toISOString(), runtime: 'pi', launcherPid: process.pid });
+      try { await saveProducerLedger(root, { ...ledger, producers: [...ledger.producers, record] }); }
+      catch (error) { await removeSessionCheckout(root, dirname(checkout.directory), checkout.directory).catch(() => {}); throw error; }
+      const memory = await readProjectMemory(root).catch(() => null);
+      const environment = producerEnvironment(config, profile, binding, sessionVerificationEnvironment(config), producerEnv);
+      let started: ReturnType<typeof startNarrowRun>;
+      try {
+        started = startNarrowRun({ runner, name: agentName, role: 'producer', work: binding.key, subject: id, root,
+          context: { url: config.url, credentialFile: profile.credentialFile, workId: binding.id, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, proofs: binding.proofs, via, timeoutMs, checkout: checkout.directory, account: registry?.account.name ?? null },
+          prompt: piProducerPrompt(config, binding, work.criteria, checkout, memory, profile.principal),
+          options: producerRunOptions(checkout.directory, binding, environment, timeoutMs),
+          apply: async result => { const applied = []; for (const payload of result.payloads) applied.push(await submitEvidence(config.url, credential, { id: binding.id }, payload, via, dependencies.fetcher)); return applied; } });
+      } catch (error) {
+        await cleanupFailedProducerLaunch(root, config, work, binding, checkout, error, { fetcher: dependencies.fetcher, recordId: id });
+      }
+      const settled = started!.settled.then(async run => {
+        if (run.result && !run.result.ok && run.result.reason !== 'cancelled' && started!.run.containedStep) {
+          await postContainedStepFailure(config, work, { ...started!.run.containedStep, step: 'proof', sha: binding.sha, error: run.result.detail }, dependencies.fetcher).catch(() => {});
+        } else if (run.result?.ok && work.containedFailures?.some(entry => entry.step === 'proof')) {
+          await clearContainedStepFailure(config, work, 'proof', dependencies.fetcher).catch(() => {});
+        }
+        await registry?.release(`the headless producer run for ${binding.key} ended`, runOutcome(run));
+        return run;
+      }, async error => {
+        const failedStep = containedStepOf(error) ?? (started!.run.containedStep ? { ...started!.run.containedStep, step: 'proof' as const, error: error instanceof Error ? error.message : String(error) } : null);
+        if (failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'proof', sha: binding.sha }, dependencies.fetcher).catch(() => {});
+        await registry?.release(`the headless producer run for ${binding.key} ended`, 'no-result');
+        throw error;
+      }).then(run => updateProducerRecord(root, id, entry => ({ ...entry, run })).then(() => run));
+      settled.catch(() => { /* reconciliation settles the record on its expiry */ });
+      return { ...launchSummary(record, checkout), pane: null, runtime: 'pi' as const, delivery: 'request' as const, approvals: null,
+        run: started!.record, settled, recorded: 'the headless run is recorded; its evidence is submitted as it arrives and master status reconciles it' };
+    }
+
+    const checkout = await prepareProducerCheckout(root, config, binding, id, dependencies.filesystem);
     const writable = await sessionWritable(root, config, checkout.directory);
     const launch = accountLaunch(profile, selected.account, { writable });
-    // The producer loads its own role rules, never the master's. The harness follows the account's
-    // runtime, so a cross-runtime failover keeps its role rules.
     let pane: string | undefined, tabId: string | undefined, delivery: RequestDelivery | undefined, consent: z.infer<typeof consentAnswerSchema>[] = [];
     try {
       const harness = await prepareSessionHarness(root, config, { role: 'producer', kind: launch.kind, profile: profile.name, credentialFiles: [profile.credentialFile] });
-      // The install's credential locations are hidden from this session (GY-1856); the producer's
-      // own credential file — often under the operator config home — and its runtime login stay.
       const credentialMask = credentialMaskFor(config, { credentialFile: profile.credentialFile, runtimeHomes: runtimeLoginHomes(launch.environment, launch.contract?.homeVariable, launch.kind) });
       await verifySessionSandbox('producer', { ...launch, args: [...launch.args, ...harness.args] }, checkout.directory, writable, dependencies.sandbox, false, credentialMask, dependencies.coordinatorRoot);
-      // The producer secrets never reach Herdr's argv: they are exported from a 0600 file as the runtime starts.
-      const environment = { ...withVerificationPath(harness.environment, launch.environment), GRAPHYARD_URL: config.url, GRAPHYARD_TOKEN_FILE: profile.credentialFile, GRAPHYARD_HOST_ID: config.hostId, GRAPHYARD_PRODUCER: `${binding.key}@${binding.sha}`,
-        GRAPHYARD_PRODUCER_BINDING: `${binding.key}@${binding.sha}@${binding.baseSha}@${binding.policyRevision}` };
+      const environment = producerEnvironment(config, profile, binding, withVerificationPath(harness.environment, launch.environment));
       const prefix = await producerSecretsPrefix(checkout.directory, producerEnv);
-
       const memory = await readProjectMemory(root).catch(() => null);
-      // The request is the session's own first message, on the runtime's command line (GY-93), read
-      // from the request file in the session's checkout so the typed line stays short (GY-121).
       ({ delivery, consent } = await launchSession({ name: agentName, kind: launch.kind!, args: [...launch.args, ...harness.args], text: producerPrompt(config, binding, profile, checkout, memory), workspace: config.herdrWorkspace, label: `${binding.key} ${binding.group} proofs · ${agentName}`, run: dependencies.run, onPane: (nextPane, nextTab) => { pane = nextPane; tabId = nextTab; }, start: { ...dependencies.prompt, ...dependencies.start, timeoutMs: dependencies.start?.timeoutMs ?? launchStartMs(config), directory: checkout.directory, cwd: checkout.directory, environment, prefix, role: harness.role, contract: launch.contract, coordinatorRoot: dependencies.coordinatorRoot, credentialMask } }));
     } catch (error) {
-      const failedStep = containedStepOf(error);
-      if (failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'proof', sha: binding.sha }, dependencies.fetcher).catch(() => {});
-      // A launch that never became a session leaves no checkout behind.
-      await removeSessionCheckout(root, dirname(checkout.directory), checkout.directory).catch(() => {});
-      const malformedTab = (error as any)?.herdrTab as string | undefined;
-      // Closed through the loop's own close path, and recorded in the failure (GY-413).
-      let closed: string | null = null;
-      if (pane || tabId || malformedTab) try { closed = await closeFailedLaunch(pane, tabId ?? malformedTab, dependencies.run); }
-        catch { throw new Error(`${error instanceof Error ? error.message : 'Producer launch failed'}; Herdr could not confirm cleanup of the created tab`); }
-      // A launch that failed for want of room says so, with the path and the reclaim command.
-      const failure = writeFailure(error, `Launching the ${binding.key} producer session (${String((error as Error)?.message ?? error).split('\n')[0]})`, checkout.directory);
-      // A disk-exhaustion report keeps its advice last; the close rides on it as `paneClosed` (GY-413).
-      if (closed) { if (failure === error) withLaunchClose(failure, closed); else Object.assign(failure, { paneClosed: closed }); }
-      throw failure;
+      await cleanupFailedProducerLaunch(root, config, work, binding, checkout, error, { fetcher: dependencies.fetcher, pane, tabId, run: dependencies.run });
     }
-    const requestedAt = now();
-    const record: ProducerRecord = producerRecordSchema.parse({ id, requestId: request.id, attempt: prior.length + 1, key: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision,
-      group: binding.group, proofs: binding.proofs, profile: profile.name, principal: profile.principal, agentName, pane: pane ?? null,
-      requestedAt: requestedAt.toISOString(), expiresAt: new Date(requestedAt.getTime() + config.run.producerTimeoutMinutes * 60_000).toISOString(), state: 'pending', outcome: Object.fromEntries(binding.proofs.map(proof => [proof, 'missing'])), delivery, ...(consent.length ? { consent } : {}), checkout: checkout.directory,
-      ...(registrySessionOf(selected) ? { session: registrySessionOf(selected) } : {}) });
-    // A record that cannot be written leaves no session behind.
+    const record = buildRecord(checkout, now(), { pane: pane ?? null, delivery, ...(consent.length ? { consent } : {}) });
     try { await saveProducerLedger(root, { ...ledger, producers: [...ledger.producers, record] }); }
     catch (error) {
-      // A pane Herdr could not confirm closed keeps its checkout and is named in the refusal, so it is not lost with the record.
       if (!await unrecordedPaneStopped(error, pane, tabId, agentName, () => stopCreatedHerdrTab(pane, tabId, dependencies.run))) throw error;
       await removeSessionCheckout(root, dirname(checkout.directory), checkout.directory).catch(() => {}); throw error;
     }
-    return { producer: record.id, requestId: request.id, attempt: record.attempt, work: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, group: binding.group, proofs: binding.proofs,
-      profile: profile.name, principal: profile.principal, agentName, pane: record.pane, checkout: checkout.directory, expiresAt: record.expiresAt, approvals: launch.plan.approvals, delivery,
-      account: selected.account ? { environment: selected.account.name, kind: selected.account.kind, quota: selected.health?.quota ?? null, skipped: selected.skipped } : null,
+    return { ...launchSummary(record, checkout), approvals: launch.plan.approvals, delivery,
       recorded: 'the launch is recorded; master status reconciles the evidence and closes the session' };
   });
-}
-
-/**
- * The unit proof producer on the headless runner (GY-169). The same request, binding, profile and
- * principal as a Herdr session, and the same ledger record, but no pane: the run is registered
- * under the session name, each proof comes back as a validated graphyard_submit_evidence call, and
- * the loop submits it as the producer principal on the route `mainworks evidence` uses, so the
- * server trusts it by the producer's grants and the exercise rule exactly as it does today. When
- * the run ends its record is kept on the session record, and reconciliation settles it as usual.
- */
-async function launchHeadlessProducer(root: string, config: MasterConfig, work: Work, binding: ProducerBinding, request: DispatchRequest, profile: ProducerProfile,
-  session: { id: string; agentName: string; credential: string; attempt: number }, dependencies: { now: () => Date; coordinatorRoot?: string; runner?: Runner; fetcher?: typeof fetch; filesystem?: FilesystemProbe; registry?: Awaited<ReturnType<typeof selectFleetSession>>; producerEnv: Record<string, string> }) {
-  const pi = piRuntimeSchema.parse(config.run.pi ?? {}), registry = dependencies.registry ?? null;
-  // The runner and the name evidence is attributed to come from the registry's choice when it made one.
-  // A launch the registry's contract refuses (a tools allowlist with no tools flag) gives its session back.
-  let runner: Runner;
-  // The install's credential locations are hidden from this run too (GY-1856); the run's own
-  // credential file — the one its environment names — and a registry account's login home stay.
-  const credentialMask = credentialMaskFor(config, { credentialFile: profile.credentialFile, runtimeHomes: registry?.account.home ? [registry.account.home] : [] });
-  try { runner = dependencies.runner ?? (registry ? registryRunner(registry.account, [], credentialMask, dependencies.coordinatorRoot) : narrowRunner(pi, credentialMask, dependencies.coordinatorRoot)); }
-  catch (error) { await registry?.release(`producer run for ${binding.key} was refused before it started: ${error instanceof Error ? error.message : String(error)}`.slice(0, 400)); throw error; }
-  const via = registry ? `${registry.account.fleet.runtime} ${registry.account.fleet.modelId ?? registry.account.fleet.model} on ${registry.account.name}` : `pi ${pi.model} via ${pi.command}`;
-  let checkout: Awaited<ReturnType<typeof allocateManagedCheckout>>;
-  try { checkout = await allocateManagedCheckout(root, config, 'proof', binding.key, binding.sha, session.id, dependencies.filesystem); await anchorSessionCheckout(root, checkout.directory); }
-  catch (error) { await registry?.release(`producer run for ${binding.key} failed before it started: ${error instanceof Error ? error.message : String(error)}`.slice(0, 400)); throw error; }
-  const requestedAt = dependencies.now();
-  const timeoutMs = config.run.producerTimeoutMinutes * 60_000;
-  const record: ProducerRecord = producerRecordSchema.parse({ id: session.id, requestId: request.id, attempt: session.attempt, key: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision,
-    group: binding.group, proofs: binding.proofs, profile: profile.name, principal: profile.principal, agentName: session.agentName, pane: null,
-    // A run holds its request on its command line from its first instant: there is nothing to re-prompt.
-    requestedAt: requestedAt.toISOString(), expiresAt: new Date(requestedAt.getTime() + timeoutMs).toISOString(), state: 'pending', outcome: Object.fromEntries(binding.proofs.map(proof => [proof, 'missing'])),
-    delivery: 'request', acknowledgedAt: requestedAt.toISOString(), checkout: checkout.directory, runtime: 'pi', launcherPid: process.pid, ...(registry ? { session: registry.account.fleet.session } : {}) });
-  const ledger = await readProducerLedger(root);
-  try { await saveProducerLedger(root, { ...ledger, producers: [...ledger.producers, record] }); }
-  catch (error) { await removeSessionCheckout(root, dirname(checkout.directory), checkout.directory).catch(() => {}); await registry?.release('the producer record could not be written'); throw error; }
-  const memory = await readProjectMemory(root).catch(() => null);
-  // The headless run's child receives them in its own environment, never on a command line.
-  const environment = { ...sessionVerificationEnvironment(config), GRAPHYARD_URL: config.url, GRAPHYARD_TOKEN_FILE: profile.credentialFile, GRAPHYARD_HOST_ID: config.hostId, GRAPHYARD_PRODUCER: `${binding.key}@${binding.sha}`, ...dependencies.producerEnv };
-  let started: ReturnType<typeof startNarrowRun>;
-  try {
-    started = startNarrowRun({ runner, name: session.agentName, role: 'producer', work: binding.key, subject: session.id, root,
-      // What an adoption after a restart needs to judge and submit the run's evidence (producerRunAdopter); the credential is read from its file then.
-      context: { url: config.url, credentialFile: profile.credentialFile, workId: binding.id, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, proofs: binding.proofs, via, timeoutMs, checkout: checkout.directory, account: registry?.account.name ?? null },
-      prompt: piProducerPrompt(config, binding, work.criteria, checkout, memory, profile.principal),
-      options: producerRunOptions(checkout.directory, binding, environment, timeoutMs),
-      apply: async result => { const applied = []; for (const payload of result.payloads) applied.push(await submitEvidence(config.url, session.credential, { id: binding.id }, payload, via, dependencies.fetcher)); return applied; } });
-  } catch (error) {
-    const failedStep = containedStepOf(error);
-    if (failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'proof', sha: binding.sha }, dependencies.fetcher).catch(() => {});
-    await updateProducerRecord(root, session.id, entry => ({ ...entry, state: 'failed', resolution: `the headless run could not start: ${error instanceof Error ? error.message : String(error)}`.slice(0, 900), closedAt: new Date().toISOString() }));
-    await removeSessionCheckout(root, dirname(checkout.directory), checkout.directory).catch(() => {});
-    await registry?.release(`producer run for ${binding.key} failed to start`);
-    throw error;
-  }
-  // A registry session is the run: its slot is given back the moment the run ends.
-  const settled = started.settled.then(async run => {
-    if (run.result && !run.result.ok && run.result.reason !== 'cancelled' && started.run.containedStep) {
-      await postContainedStepFailure(config, work, { ...started.run.containedStep, step: 'proof', sha: binding.sha, error: run.result.detail }, dependencies.fetcher).catch(() => {});
-    } else if (run.result?.ok && work.containedFailures?.some(entry => entry.step === 'proof')) {
-      await clearContainedStepFailure(config, work, 'proof', dependencies.fetcher).catch(() => {});
-    }
-    await registry?.release(`the headless producer run for ${binding.key} ended`, runOutcome(run));
-    return run;
-  }, async error => {
-    const failedStep = containedStepOf(error) ?? (started.run.containedStep ? { ...started.run.containedStep, step: 'proof' as const, error: error instanceof Error ? error.message : String(error) } : null);
-    if (failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'proof', sha: binding.sha }, dependencies.fetcher).catch(() => {});
-    await registry?.release(`the headless producer run for ${binding.key} ended`, 'no-result');
-    throw error;
-  }).then(run => updateProducerRecord(root, session.id, entry => ({ ...entry, run })).then(() => run));
-  settled.catch(() => { /* reconciliation settles the record on its expiry */ });
-  return { producer: record.id, requestId: request.id, attempt: record.attempt, work: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, group: binding.group, proofs: binding.proofs,
-    profile: profile.name, principal: profile.principal, agentName: session.agentName, pane: null, checkout: checkout.directory, expiresAt: record.expiresAt, runtime: 'pi' as const, delivery: 'request' as const,
-    account: registry ? { environment: registry.account.name, kind: registry.account.kind, quota: registry.health?.quota ?? null, skipped: registry.skipped } : null, approvals: null,
-    run: started.record, settled, recorded: 'the headless run is recorded; its evidence is submitted as it arrives and master status reconciles it' };
 }
 const producerRunContextSchema = z.object({ url: z.string(), credentialFile: z.string(), workId: z.string(), sha: sha40, baseSha: sha40, policyRevision: z.number().int().nonnegative(),
   proofs: z.array(z.string()).min(1), via: z.string(), timeoutMs: z.number().int().positive(), checkout: z.string() }).passthrough();
