@@ -1,0 +1,18 @@
+{
+  "id": "compute-host-keeps-authorized-key",
+  "title": "A compute host authorized only with the machine default SSH key stays ready when helper-signing-key exists",
+  "description": "Probes and reads host status against a compute host whose authorized_keys holds only the machine default SSH key (as authorized before GY-4302) while helper-signing-key also exists, alongside a host authorized only with helper-signing-key and an unauthorized host. Verifies real OpenSSH identity resolution and stand-in SSH authentication keep both authorized hosts ready while refusing the unauthorized host.",
+  "tags": [
+    "hosts"
+  ],
+  "target": "any",
+  "required": false,
+  "steps": [
+    {
+      "kind": "command",
+      "name": "probe a pre-GY-4302 compute host with helper-signing-key present and verify it authenticates and reads ready",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/host-probe-keeps-machine-key-with-helper-key-present.test.ts",
+      "timeoutSeconds": 120
+    }
+  ]
+}
