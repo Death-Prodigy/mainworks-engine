@@ -190,7 +190,8 @@ test(`${proof} — on an empty board with free slots the planner runs again at 3
   assert.ok(f.prompts[0]!.includes('GY-4100: Delivered yesterday'), 'first prompt includes recently delivered work');
   assert.ok(f.prompts[0]!.includes('GY-4101: Closed planner draft'), 'first prompt includes recently closed planner drafts');
 
-  // At 29 minutes: still inside the 30-minute hold.
+  // Lead closes one draft so fewer than 3 await criteria (GY-4396); at 29 minutes still inside the 30-minute hold.
+  f.setWork(f.work().map(item => (item.key === 'GY-4301' ? { ...item, stage: 'done' as const } : item)));
   f.advance(29);
   await f.cycle();
   assert.equal(f.prompts.length, 1, 'no second run before 30 minutes');
@@ -211,6 +212,7 @@ test(`${proof} — with ready work the 2-hour cooldown is unchanged`, async () =
   assert.equal(f.prompts.length, 1, 'planner runs initially under low-water with one ready item');
   assert.equal(f.createdPayloads.length, 3, 'files at most 3 drafts');
 
+  f.setWork(f.work().map(item => (item.key === 'GY-4301' ? { ...item, stage: 'done' as const } : item)));
   f.advance(30);
   await f.cycle();
   f.advance(89);
@@ -233,6 +235,7 @@ test(`${proof} — with releasable backlog work or no free builder slots the 2-h
   await withReleasable.cycle();
   assert.equal(withReleasable.prompts.length, 1, 'planner runs initially when readyCount is 0 and slots are free');
 
+  withReleasable.setWork(withReleasable.work().map(item => (item.key === 'GY-4301' ? { ...item, stage: 'done' as const } : item)));
   withReleasable.advance(30);
   await withReleasable.cycle();
   withReleasable.advance(89);

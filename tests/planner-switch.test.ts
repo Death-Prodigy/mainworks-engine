@@ -190,7 +190,7 @@ test(`${proof} — planner launches when on, does not launch when off under any 
 
   // 1. Default (on): master status shows planner on, and planner launches on low-water board.
   const statusOn = await readStatus(currentConfig);
-  assert.deepEqual((statusOn as any).planner, { on: true }, 'master status shows planner on by default');
+  assert.deepEqual((statusOn as any).planner, { on: true, draftsAwaitingCriteria: 0 }, 'master status shows planner on by default');
   await runCycle(currentConfig, state, effects, () => now);
   assert.equal(launches, 1, 'planner launches when on (default)');
   assert.equal(createdPayloads.length, 1, 'draft filed when on');
@@ -231,7 +231,7 @@ test(`${proof} — planner launches when on, does not launch when off under any 
   await runConfig(['planner=on'], currentConfig);
   currentConfig = await loadStoredMasterConfig(root);
   const statusRestored = await readStatus(currentConfig);
-  assert.deepEqual((statusRestored as any).planner, { on: true }, 'planner=on restores planner in master status');
+  assert.deepEqual((statusRestored as any).planner, { on: true, draftsAwaitingCriteria: 0 }, 'planner=on restores planner in master status');
   await runCycle(currentConfig, state, effects, () => now);
   assert.equal(launches, 2, 'planner launches again after planner=on');
   assert.equal(createdPayloads.length, 2, 'draft filed again after planner=on');
@@ -242,5 +242,5 @@ test(`${proof} — planner launches when on, does not launch when off under any 
   assert.equal((await readStatus(currentConfig) as any).planner?.on, false);
   await runConfig(['planner='], currentConfig);
   currentConfig = await loadStoredMasterConfig(root);
-  assert.deepEqual((await readStatus(currentConfig) as any).planner, { on: true }, 'planner= also restores planner to on');
+  assert.deepEqual((await readStatus(currentConfig) as any).planner, { on: true, draftsAwaitingCriteria: 0 }, 'planner= also restores planner to on');
 });

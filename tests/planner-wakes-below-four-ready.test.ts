@@ -159,6 +159,7 @@ async function fixture(options: { work?: Work[]; workers?: number } = {}) {
     prompts,
     createdPayloads,
     work: () => work,
+    setWork: (next: Work[]) => { work = next; },
     cycle: () => runCycle(config, state, effects, () => now),
     advance: (minutes: number) => { now += minutes * minute; },
   };
@@ -191,7 +192,8 @@ test(`${proof} — wakes with three ready items and free slots, skips with four 
   assert.ok(threeReady.prompts[0]!.includes('GY-4100: Delivered yesterday'), 'includes recently delivered work in do-not-redraft list');
   assert.ok(threeReady.prompts[0]!.includes('GY-4101: Closed planner draft'), 'includes recently closed planner drafts in do-not-redraft list');
 
-  // 2-hour cooldown with ready work is unchanged.
+  // 2-hour cooldown with ready work is unchanged (close one draft so fewer than 3 await criteria under GY-4396).
+  threeReady.setWork(threeReady.work().map(item => (item.key === 'GY-4401' ? { ...item, stage: 'done' as const } : item)));
   threeReady.advance(30);
   await threeReady.cycle();
   threeReady.advance(89);
@@ -256,6 +258,7 @@ test(`${proof} — GY-4292 30-minute pacing on an empty board with free slots is
   assert.equal(f.prompts.length, 1, 'runs immediately on an empty board with free slots');
   assert.equal(f.createdPayloads.length, 3, 'caps first run at 3 drafts');
 
+  f.setWork(f.work().map(item => (item.key === 'GY-4401' ? { ...item, stage: 'done' as const } : item)));
   f.advance(29);
   await f.cycle();
   assert.equal(f.prompts.length, 1, 'does not re-run before 30 minutes');

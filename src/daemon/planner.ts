@@ -31,12 +31,15 @@ export type PlannerOutcome = { skipped: string } | { filed: string[]; result: st
 
 const isPlannerDraft = (item: Pick<Work, 'origin'>) => item.origin === 'planner';
 
+const isPlannerDraftAwaitingCriteria = (item: Pick<Work, 'stage' | 'origin' | 'ready' | 'criteria'>) =>
+  item.stage !== 'done' && isPlannerDraft(item) && !item.ready && !item.criteria.length;
+
 const isRunningBuild = (session: NonNullable<Work['sessions']>[number]) => session.kind === 'implementation' && session.state === 'running';
 
 /** GY-3835: open unreleased planner drafts awaiting criteria from the Lead. */
 export function plannerDraftAttention(open: readonly Work[]) {
   return open
-    .filter(item => item.stage !== 'done' && isPlannerDraft(item) && !item.ready && !item.criteria.length)
+    .filter(isPlannerDraftAwaitingCriteria)
     .map(item => ({
       subject: item.key,
       text: `Planner draft awaiting Lead review (${item.key}): ${item.title}`,
@@ -227,6 +230,8 @@ export function plannerStep(
   const start = effects.planner;
   if (!start || config.forPerson || config.run.planner?.enabled === false || launcher.busy(plannerKey)) return;
   const work = snapshot.work, alarmSince = emptyBoardAlarmSince(state);
+  // GY-4396: count open planner drafts awaiting criteria as supply; draft no more while three or more wait.
+  if (work.filter(isPlannerDraftAwaitingCriteria).length >= maxPlannerDrafts) return;
   const freeSlots = options?.freeSlots ?? (config.workers.length - work.flatMap(item => item.sessions ?? []).filter(isRunningBuild).length);
   const readyCount = work.filter(item => isReadyOrReleasedUnclaimed(item, clock)).length;
   const releasableCount = options?.releasableCount ?? work.filter(item => item.criteria.length > 0 && isOpenUnheld(item) && !item.ready
