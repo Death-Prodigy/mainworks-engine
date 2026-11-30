@@ -12,6 +12,7 @@ import { briefSection } from '../model/project-memory.js';
 import { percent, reworkCauses, type FlowNumbers } from '../flow-numbers.js';
 import { readTestSelections, testSelectionSummary } from '../merge-writer/test-selection.js';
 import { readTrialTimings, trialCriticalPath, type TrialCriticalPath } from '../merge-writer/trial-timings.js';
+import { isOpenUnheld, isReadyOrReleasedUnclaimed, supplyLowWater } from './supply-history.js';
 
 const plannerHoldMs = 30 * 60_000;
 const plannerCooldownMs = 2 * 60 * 60_000;
@@ -20,7 +21,7 @@ const plannerMaxBackoffMs = 24 * 60 * 60_000;
 const deliveredWindowMs = 7 * 24 * 60 * 60 * 1000;
 const plannerKey = 'planner';
 const maxPlannerDrafts = 3;
-const plannerLowWater = 4;
+const plannerLowWater = supplyLowWater;
 
 export interface PlannerDraft { title: string; why: string; simplest: string; goal?: string; type?: 'feature' | 'bug' | 'chore'; priority?: number }
 
@@ -31,10 +32,6 @@ export type PlannerOutcome = { skipped: string } | { filed: string[]; result: st
 const isPlannerDraft = (item: Pick<Work, 'origin'>) => item.origin === 'planner';
 
 const isRunningBuild = (session: NonNullable<Work['sessions']>[number]) => session.kind === 'implementation' && session.state === 'running';
-const isOpenUnheld = (item: Work) => item.stage !== 'done' && (item.owner ?? null) === null && !item.blocker && !item.hold;
-
-const isReadyOrReleasedUnclaimed = (item: Work, now: number) => isOpenUnheld(item) && (item.stage === 'ready' || item.ready)
-  && !(item.submission && !item.reworkRequested) && !(item.lease && Date.parse(item.lease.expiresAt) > now) && !(item.sessions ?? []).some(isRunningBuild);
 
 /** GY-3835: open unreleased planner drafts awaiting criteria from the Lead. */
 export function plannerDraftAttention(open: readonly Work[]) {

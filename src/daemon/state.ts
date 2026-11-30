@@ -207,6 +207,14 @@ const githubCallsSchema = z.object({
   slowed: z.object({ since: z.string(), waited: z.number().int().min(0) }).strict().nullable().default(null),
 }).strict().default({ minutes: [], rateLimit: null, limitAskedAt: null, slowed: null });
 
+/** GY-4334: one per-minute board-supply reading — ready/released-and-unclaimed count and free builder slots, kept for 24 h. */
+export const supplyReadingSchema = z.object({
+  at: z.string().max(64),
+  ready: z.number().int().min(0),
+  freeSlots: z.number().int().min(0),
+}).strict();
+export type SupplyReading = z.infer<typeof supplyReadingSchema>;
+
 export const daemonStateSchema = z.object({
   version: z.literal(1), url: z.string(), repository: z.string(),
   /** `pidNamespace` (GY-1370): the PID namespace the pid was taken in, absent on a lock written before it was recorded. */
@@ -299,6 +307,8 @@ export const daemonStateSchema = z.object({
   projectMemory: projectMemorySchema.default(() => emptyProjectMemory(new Date().toISOString())),
   /** GY-4070: the GitHub API calls the loop made in the last hour, by source, and the share its observation polling stays under. */
   github: githubCallsSchema,
+  /** GY-4334: per-minute board-supply readings (ready/released-and-unclaimed count and free builder slots) kept for 24 h. */
+  supplyHistory: z.array(supplyReadingSchema).max(1500).default([]),
 }).strip();
 export type DaemonState = z.infer<typeof daemonStateSchema>;
 
@@ -457,6 +467,7 @@ export function boundDaemonState(state: DaemonState): DaemonState {
     state.projectMemory.changes = (state.projectMemory.changes ?? []).slice(0, 50);
   }
   if (state.mergeWriter) boundMergeWriterState(state.mergeWriter);
+  if (state.supplyHistory) state.supplyHistory = state.supplyHistory.slice(-1500);
   return state;
 }
 /**

@@ -41,6 +41,7 @@ import { reworkCapCause, reworkCapHeld } from '../model/rework-ground.js';
 import { alertMinutesOf } from '../daemon/yard-alerts.js';
 import { formatHeldLines, formatNotMovingLines, isHeldWithReason, stallAlarmKey, type HeldItem, type NotMovingItem } from '../daemon/stall-alarm.js';
 import { plannerDraftAttention } from '../daemon/planner.js';
+import { starvedShare } from '../daemon/supply-history.js';
 import { stoppedRoles, type StoppedRole } from '../master/stopped-roles.js';
 import { deliverySpeed, type MergedItem, type SpeedEvent } from '../pipeline-speed.js';
 import type { FlowReport } from '../server/flow.js';
@@ -421,7 +422,12 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     delivery: stalled.length ? { state: 'stalled', reason: stalled.map(cause => cause.detail).join('\n'), nextAction: stalledDeliveryAction }
       : { state: state?.mergeWriter.inFlight ? 'validating' : 'no shared base failure', reason: null, nextAction: null },
     deliverySpeed: deliverySpeed(merged, open, now),
-    flow: flow ? { '6h': flow['6h'], '24h': flow['24h'], '7d': flow['7d'], onboarding: flow.onboarding } : null,
+    flow: flow ? {
+      '6h': { ...flow['6h'], starvedShare: starvedShare(state?.supplyHistory ?? [], 6, now) },
+      '24h': { ...flow['24h'], starvedShare: starvedShare(state?.supplyHistory ?? [], 24, now) },
+      '7d': flow['7d'],
+      onboarding: flow.onboarding,
+    } : null,
     flowError: 'error' in flowAnswer ? flowAnswer.error : null,
     // GY-3763: the server computes flow at most once a minute; this is how old the numbers above are.
     flowAgeSeconds: flow?.ageSeconds ?? null,
