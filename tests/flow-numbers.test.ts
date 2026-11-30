@@ -42,7 +42,7 @@ test('unit:flow-numbers — a first-time merge, a twice-reworked merge, an aband
   assert.equal(flow.merges, 3);
   assert.equal(flow.mergesPerHour, 0.5);
   assert.equal(flow.firstPassYield, 0.5);
-  assert.deepEqual(flow.rework, { review: 1, 'product review': 0, 'merge trial': 1, acceptance: 0, 'base moved': 0, 'red base': 0 });
+  assert.deepEqual(flow.rework, { review: 1, 'product review': 0, 'merge trial': 1, acceptance: 0, 'base moved': 0, 'red base': 0, lead: 0 });
   assert.deepEqual({ trials: flow.trials, flaky: flow.flaky, flakyRate: flow.flakyRate }, { trials: 4, flaky: 1, flakyRate: 0.25 });
   assert.deepEqual({ reverts: flow.reverts, revertRate: flow.revertRate }, { reverts: 1, revertRate: 1 / 3 });
   // Review: GY-1 20 min, GY-2 10 min, GY-5 120 min and still there, so it is the oldest.
@@ -85,13 +85,14 @@ test("unit:flow-numbers — attempts come from each item's timeline, read beside
 test('unit:flow-numbers — rework causes are read from the rework reason and its ground', () => {
   const rework = (reason: string, binding: string | null) => ({ kind: 'rework', at: at(10), reason, binding });
   const item: FlowItem = { key: 'GY-6', title: 'Causes', stage: 'build', stageEnteredAt: at(5), mergedAt: null, attempts: [], events: [
+    rework('GY-6: reviewer requested changes on abc: BLOCKING: missing test', 'abc:verdict:reviewer'),
     rework('GY-6: the product review requested changes on abc: findings', 'abc:verdict:product-reviewer'),
     rework('GY-6: unit:x failed', 'abc:proof:unit:x'),
     rework('GY-6: GitHub reports that candidate abc conflicts. The base moved: run sync', 'abc:sync:def'),
     rework("GY-6: the merge writer's trial of candidate abc failed: trial failed: the merge conflicts in a.ts. The base moved", 'abc:merge-writer-trial-failed'),
     rework('GY-6: tests fail on the base tip too: base failure', null),
     rework('Please redo the layout', null)] };
-  assert.deepEqual(flowNumbers([item], 24, now).rework, { review: 1, 'product review': 1, 'merge trial': 0, acceptance: 1, 'base moved': 2, 'red base': 1 });
+  assert.deepEqual(flowNumbers([item], 24, now).rework, { review: 1, 'product review': 1, 'merge trial': 0, acceptance: 1, 'base moved': 2, 'red base': 1, lead: 1 });
 });
 
 test('unit:flow-numbers — an empty window has no rates, no stations and no attention', () => {
