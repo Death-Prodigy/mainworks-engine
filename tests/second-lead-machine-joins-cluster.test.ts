@@ -1,4 +1,4 @@
-import { before, test } from 'node:test';
+import { before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -29,15 +29,29 @@ const blobB = keyB.split(' ')[1]!;
 const basePath = process.env.PATH;
 
 let dir: string;
-before(async () => { dir = await temporaryDirectory('second-lead-joins'); });
+let configA1: string;
+let hosts1: Awaited<ReturnType<typeof fakeHosts>>;
+before(async () => {
+  dir = await temporaryDirectory('second-lead-joins');
+  // Prepare Test 1's fake host before both tests run concurrently so neither mutates GRAPHYARD_CONFIG_HOME during the other.
+  configA1 = join(dir, 'lead-a-config');
+  const restore = patchEnv({ GRAPHYARD_CONFIG_HOME: configA1, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' });
+  try {
+    helperSigner(configA1);
+    hosts1 = await fakeHosts('second-lead-fake', [{ name: 'box', hwmon: false }]);
+  } finally {
+    restore();
+  }
+});
 
 const asKey = <T>(key: string | undefined, act: () => Promise<T>) => withEnv({ FAKE_SSH_KEY: key }, act);
 
 const signWith = (text: string, keyFile: string) =>
   execFileSync('ssh-keygen', ['-Y', 'sign', '-q', '-f', keyFile, '-n', 'mainworks-helper'], { input: text, encoding: 'utf8' });
 
-test(`${proof} — second Lead machine discovers prepared build machines and adds its key via one signed helper request with no sudo`, async t => {
-  const configA = join(dir, 'lead-a-config');
+describe(proof, { concurrency: true }, () => {
+test(`${proof} — second Lead machine discovers prepared build machines and adds its key via one signed helper request with no sudo`, async () => {
+  const configA = configA1;
   const configB = join(dir, 'lead-b-config');
   const hostsFileA = join(configA, 'machine', 'hosts.json');
   const knownHostsA = join(configA, 'machine', 'known_hosts');
@@ -46,17 +60,14 @@ test(`${proof} — second Lead machine discovers prepared build machines and add
   const loginHomeDir = join(dir, 'lead-a-logins');
   await mkdir(loginHomeDir, { recursive: true, mode: 0o700 });
 
-  // Prepare the build machine once from Lead machine A (recording A's helper signing key).
-  patchEnv({ GRAPHYARD_CONFIG_HOME: configA }, t);
-  helperSigner(configA);
-  const hosts = await fakeHosts('second-lead-fake', [{ name: 'box' }]);
+  const hosts = hosts1;
   const runA: ChildRun = (command, args, options) => defaultChildRun(command, args, {
     ...options,
-    env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${basePath}`, GRAPHYARD_CONFIG_HOME: configA },
+    env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${basePath}`, GRAPHYARD_CONFIG_HOME: configA, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0', FAKE_SSH_KEY: undefined },
   });
   const runB: ChildRun = (command, args, options) => defaultChildRun(command, args, {
     ...options,
-    env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${basePath}`, GRAPHYARD_CONFIG_HOME: configB, FAKE_SSH_KEY: keyB },
+    env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${basePath}`, GRAPHYARD_CONFIG_HOME: configB, FAKE_SSH_KEY: keyB, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' },
   });
 
   // Lead A records box and opens it to 2 sessions.
@@ -74,7 +85,7 @@ test(`${proof} — second Lead machine discovers prepared build machines and add
   const callBox = (verb: string, input: string, key?: string) => spawnSync(join(hosts.bin, 'ssh'), ['gy-compute@box', verb], {
     input,
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${hosts.bin}:${basePath}`, ...(key ? { FAKE_SSH_KEY: key } : {}) },
+    env: { ...process.env, PATH: `${hosts.bin}:${basePath}`, FAKE_SSH_KEY: key },
   });
   const unsigned = callBox('share-key', `${keyB}\n`);
   assert.equal(unsigned.status, 1, 'unsigned share-key is refused');
@@ -262,7 +273,8 @@ test(`${proof} — after joining, Lead B runs both trial shards and a Builder se
     });
     assert.deepEqual(joined.joined, [{ target, added: true }]);
 
-    // 1. Lead B runs a merge trial on the discovered build machine.
+    // Prepare the repository and Builder worktree, then run Lead B's trial shards and Builder
+    // session on the discovered build machine concurrently.
     const runtime = `#!/bin/sh
 set -e
 test -s "$CLAUDE_CONFIG_DIR/.credentials.json"
@@ -281,90 +293,104 @@ git add work.txt && git commit -qm "lead B builder work"
       PATH: `${shards.bin}:${basePath}`,
       GRAPHYARD_CONFIG_HOME: configB,
       GRAPHYARD_TRIAL_IMAGE: image,
+      GRAPHYARD_PROBE_SAMPLE_SECONDS: '0',
       [slotsDirectoryVariable]: join(shards.root, 'slots'),
     });
     const runB: ChildRun = async (command, args, options) => {
       if (command === 'npm') return '';
       if (command === 'node' && args[0] === 'scripts/select.mjs') return files.join('\n');
-      return defaultChildRun(command, args, {
+      const effectiveArgs = command === 'sh' && args[0] === '-c' && args[1]?.includes('/sys/class/hwmon')
+        ? ['-c', args[1].replaceAll('/sys/class/hwmon', join(shards.root, 'hwmon')), ...args.slice(2)]
+        : args;
+      return defaultChildRun(command, effectiveArgs, {
         ...options,
-        env: { ...process.env, ...options?.env, PATH: `${shards.bin}:${basePath}`, GRAPHYARD_CONFIG_HOME: configB, FAKE_SSH_KEY: keyB },
+        env: { ...process.env, ...options?.env, PATH: `${shards.bin}:${basePath}`, GRAPHYARD_CONFIG_HOME: configB, FAKE_SSH_KEY: keyB, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' },
         ...(command === 'node' ? { wrapper: undefined } : {}),
       });
     };
 
     const discoveredTargets = (await readHosts(hostsFileB)).map(entry => entry.target);
     assert.deepEqual(discoveredTargets, [target]);
-    const base = await temporaryDirectory('second-lead-trial-base');
-    const trial = await asKey(keyB, () => runTrial({
-      root: repository.root,
-      base,
-      mergeSha: headSha,
-      changedFiles: files,
-      timeoutMs: 240_000,
-      cores: 2,
-      run: runB,
-      retries: 0,
-      remote: {
-        hosts: discoveredTargets,
-        read: async named => (await readShardHosts(named, runB, 2)).map(reading => ({ ...reading, cores: reading.away ? 0 : 2, busy: 0, steal: 0, celsius: null })),
-      },
-    }));
+    const [base, worktreeRoot, cliDir] = await Promise.all([
+      temporaryDirectory('second-lead-trial-base'),
+      temporaryDirectory('second-lead-worktrees'),
+      temporaryDirectory('second-lead-cli'),
+    ]);
+    const worktree = join(worktreeRoot, 'GY-4244-builder');
+    git(repository.root, 'worktree', 'add', '-q', '-b', 'graphyard/builder-b', worktree);
+    const fakeCli = join(cliDir, 'graphyard.mjs');
+    await writeFile(fakeCli, 'console.log("ok");\n');
+
+    const idleRunB: ChildRun = async (command, args, options) =>
+      String(await runB(command, args, options)).replace(/^cores \d+$/m, 'cores 8').replace(/^load \S+$/m, 'load 0.00').replace(/^temp.*$/gm, '');
+    const lhClient = createLoginHomeClient({ url: server.url, host: 'lead-a', token });
+    let fellBackLocally = false;
+
+    const [trial, { chosenHost, exitCode }] = await asKey(keyB, () => Promise.all([
+      runTrial({
+        root: repository.root,
+        base,
+        mergeSha: headSha,
+        changedFiles: files,
+        timeoutMs: 240_000,
+        cores: 2,
+        run: runB,
+        retries: 0,
+        remote: {
+          hosts: discoveredTargets,
+          read: async (named, transport) => (await readShardHosts(named, runB, 2, transport)).map(reading => ({ ...reading, cores: reading.away ? 0 : 2, busy: 0, steal: 0, celsius: null })),
+        },
+      }),
+      (async () => {
+        const chosenHost = await remoteSessionHost('claude', () => [], idleRunB, hostsFileB);
+        assert.equal(chosenHost, target, 'Lead B places Builder session on box');
+        const exitCode = await runRemoteSession({
+          target: chosenHost!,
+          worktree,
+          hostsFile: hostsFileB,
+          homes: [],
+          onLocal: () => { fellBackLocally = true; },
+          loginHome: {
+            client: lhClient,
+            account: 'claude-a',
+            home: loginHomeDir,
+            sessionId: 'lead-b-session-1',
+            holder: 'lead-b',
+            factory: 'owner/project-b',
+            homeVariable: 'CLAUDE_CONFIG_DIR',
+          },
+          cli: fakeCli,
+          argv: ['claude'],
+          env: {
+            PATH: `${worktree}/bin:/usr/bin:/bin`,
+            CLAUDE_CONFIG_DIR: loginHomeDir,
+            GIT_AUTHOR_NAME: 'Builder',
+            GIT_AUTHOR_EMAIL: 'builder@example.com',
+            GIT_COMMITTER_NAME: 'Builder',
+            GIT_COMMITTER_EMAIL: 'builder@example.com',
+          },
+          run: runB,
+          image,
+        });
+        return { chosenHost, exitCode };
+      })(),
+    ]));
+
     assert.equal(trial.build, 'pass', trial.logTail);
-    assert.ok((await dockerCreates(shards.state('box'))).length > 0, 'Lead B trial shards ran on box');
+    const creates = await dockerCreates(shards.state('box'));
+    assert.ok(creates.some(argv => argv.some(arg => arg.startsWith('mainworks-trial-'))), 'Lead B trial shards ran on box');
     const installsDir = join(shards.home('box'), '.graphyard', 'installs');
     const [ownInstall] = existsSync(installsDir) ? await readdir(installsDir) : [];
     assert.ok(ownInstall && existsSync(join(installsDir, ownInstall, '.graphyard', 'mirrors')), 'Lead B state lives in its own install dir');
 
-    // 2. Lead B places and runs a Builder session on the discovered build machine.
-    const idleRunB: ChildRun = async (command, args, options) =>
-      String(await runB(command, args, options)).replace(/^cores \d+$/m, 'cores 8').replace(/^load \S+$/m, 'load 0.00').replace(/^temp.*$/gm, '');
-    const chosenHost = await remoteSessionHost('claude', () => [], idleRunB, hostsFileB);
     assert.equal(chosenHost, target, 'Lead B places Builder session on box');
-
-    const worktree = join(await temporaryDirectory('second-lead-worktrees'), 'GY-4244-builder');
-    git(repository.root, 'worktree', 'add', '-q', '-b', 'graphyard/builder-b', worktree);
-    const cliDir = await temporaryDirectory('second-lead-cli');
-    const fakeCli = join(cliDir, 'graphyard.mjs');
-    await writeFile(fakeCli, 'console.log("ok");\n');
-
-    const createsBeforeBuilder = (await dockerCreates(shards.state('box'))).length;
-    let fellBackLocally = false;
-    const lhClient = createLoginHomeClient({ url: server.url, host: 'lead-a', token });
-    const exitCode = await asKey(keyB, () => runRemoteSession({
-      target: chosenHost!,
-      worktree,
-      hostsFile: hostsFileB,
-      homes: [],
-      onLocal: () => { fellBackLocally = true; },
-      loginHome: {
-        client: lhClient,
-        account: 'claude-a',
-        home: loginHomeDir,
-        sessionId: 'lead-b-session-1',
-        holder: 'lead-b',
-        factory: 'owner/project-b',
-        homeVariable: 'CLAUDE_CONFIG_DIR',
-      },
-      cli: fakeCli,
-      argv: ['claude'],
-      env: {
-        PATH: `${worktree}/bin:/usr/bin:/bin`,
-        CLAUDE_CONFIG_DIR: loginHomeDir,
-        GIT_AUTHOR_NAME: 'Builder',
-        GIT_AUTHOR_EMAIL: 'builder@example.com',
-        GIT_COMMITTER_NAME: 'Builder',
-        GIT_COMMITTER_EMAIL: 'builder@example.com',
-      },
-      run: runB,
-      image,
-    }));
     assert.equal(fellBackLocally, false, 'Builder session ran on box and did not fall back locally');
     assert.equal(exitCode, 0, 'Lead B Builder session exited 0 on box');
-    assert.ok((await dockerCreates(shards.state('box'))).length > createsBeforeBuilder, 'Builder container ran on box');
+    assert.ok(creates.some(argv => argv.some(arg => arg.startsWith('mainworks-session-'))), 'Builder container ran on box');
     assert.equal(git(worktree, 'log', '-1', '--format=%s'), 'lead B builder work', 'Builder commit from box landed in Lead B worktree');
   } finally {
     restoreEnv?.();
     await server.close();
   }
+});
 });
