@@ -651,9 +651,10 @@ export async function runUpgradeCommand(context: Parameters<import('./registry.j
       // force from the next pass, not from the next reboot. The deploy record was written before
       // the handover, so the successor continues from it and nothing redeploys.
       const runningRoot = fileURLToPath(new URL('../../', import.meta.url));
-      const handover = releaseHandover(() => {
-        try { return git(runningRoot, 'rev-parse', 'HEAD'); } catch { return null; } // a tree with no git history names no running commit
-      }, () => stopping.abort(), // the serve half stops after the pass it is in; nothing is torn mid-flight
+      const runningCommit = () => {
+        try { return git(runningRoot, 'rev-parse', 'HEAD'); } catch { return recordedCommit(runningRoot) ?? null; } // a tree with no git history falls back to its recorded release commit
+      };
+      const handover = releaseHandover(runningCommit, () => stopping.abort(), // the serve half stops after the pass it is in; nothing is torn mid-flight
       // GY-3756: the unit this watch runs under is pointed at the served release before the restart.
       async () => {
         let unit: string | undefined;
@@ -665,7 +666,7 @@ export async function runUpgradeCommand(context: Parameters<import('./registry.j
       // by the same unit's pass; a repository that declares none gives the serve pass nothing to do.
       const intervalMs = master.run.intervalSeconds * 1000, once = flags.includes('--once');
       return Promise.all([
-        watchMain(deployRecordPath(repoRoot), ports, { intervalMs, once, signal: stopping.signal, repository: servedRepository(cliRoot), handover }),
+        watchMain(deployRecordPath(repoRoot), ports, { intervalMs, once, signal: stopping.signal, repository: servedRepository(cliRoot), handover, release: runningCommit() }),
         watchServe(serveRecordPath(repoRoot), managedServePorts({ root: repoRoot, baseBranch: master.baseBranch, run: defaultChildRun }), { intervalMs, once, signal: stopping.signal }),
       ]).then(() => undefined);
     }
