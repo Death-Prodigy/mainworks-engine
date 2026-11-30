@@ -2,8 +2,9 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
@@ -16,6 +17,7 @@ import { defineScenario } from '../src/scenarios.js';
 import { parseCase } from '../src/e2e/case.js';
 import { projectCaseSuite } from '../src/release-project.js';
 import { runCases, type E2eReport } from '../src/e2e/runner.js';
+import { runProcess, type ProcessRunner } from '../src/e2e/steps.js';
 import { trialEnvironment } from '../src/merge-writer/trial.js';
 import { remoteableTestFile } from '../src/merge-writer/remote-shards.js';
 import { freePort } from './helpers/http-server.js';
@@ -40,11 +42,18 @@ test('unit:mainworks-repo-serves-its-head-for-e2e — the declared serve command
       : new Promise<void>(accept => stream.once('close', () => accept()));
   // The trial's environment: no credential, TMPDIR the serve's own. Readiness is polled from spawn.
   // GY-3893: the bounded waits' timers are unref'd, so a stop that finishes early never holds the process open.
+  // GY-4371: run-tests.ts isolates TMPDIR to a fresh per-run directory inside the host tmpdir, while
+  // the warm Postgres template cluster lives in the outer tmpdir. Pass that root so both serves copy
+  // the warm template instead of running cold initdb + migrations, while graphyard-e2e-serve-* still
+  // lives under scratch (TMPDIR) and is removed on stop.
+  const hasWarmTemplate = (dir: string) => { try { return readdirSync(dir).some(name => name.startsWith('mainworks-postgres-template-')); } catch { return false; } };
+  const templateRoot = process.env.MAINWORKS_POSTGRES_TEMPLATE_ROOT
+    || (hasWarmTemplate(tmpdir()) ? tmpdir() : hasWarmTemplate(dirname(tmpdir())) ? dirname(tmpdir()) : tmpdir());
   const startServe = async (label: string, token: string, port: number) => {
     const scratch = await temporaryDirectory(label);
     const url = new URL(serve.url); url.port = String(port);
     const child = spawn('sh', ['-c', serve.command], { cwd: checkout, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...trialEnvironment(process.env), TMPDIR: scratch, GRAPHYARD_E2E_TOKEN: token, GRAPHYARD_E2E_SERVE_PORT: String(port) } });
+      env: { ...trialEnvironment(process.env), TMPDIR: scratch, MAINWORKS_POSTGRES_TEMPLATE_ROOT: templateRoot, GRAPHYARD_E2E_TOKEN: token, GRAPHYARD_E2E_SERVE_PORT: String(port) } });
     let output = '';
     child.stdout.on('data', chunk => { output += chunk; }); child.stderr.on('data', chunk => { output += chunk; });
     const descendantsGone = Promise.all([whenClosed(child.stdout), whenClosed(child.stderr)]);
@@ -52,7 +61,7 @@ test('unit:mainworks-repo-serves-its-head-for-e2e — the declared serve command
       async () => child.exitCode !== null || await fetch(url, { signal: AbortSignal.timeout(2_000) }).then(response => response.ok, () => false),
       `${url} answers`,
       serve.readySeconds * 1000,
-      100,
+      50,
     ).then(() => child.exitCode === null, () => false);
     // Wait for the serving process to finish cleanup (not the shell's exit).
     const stop = async () => {
@@ -73,11 +82,38 @@ test('unit:mainworks-repo-serves-its-head-for-e2e — the declared serve command
   const main = await startServe('e2e-serve', token, port);
   const other = await startServe('e2e-serve-other', `other-${randomUUID()}`, otherPort);
   const { scratch, url } = main;
+  const ids = ['capacity-limit-redispatch', 'create-work-item', 'every-item-owes-e2e', 'board', 'work-item-detail', 'single-case-criterion-warned'];
+  const cases = ids.map(id => {
+    const file = `e2e/cases/${id}.json`;
+    return { file, definition: parseCase(file, readFileSync(join(checkout, file), 'utf8')) };
+  });
+  // GY-4371: capacity-limit-redispatch's command step runs its own in-process store and uses nothing
+  // from the served URL, so start it beside the serves instead of waiting 3 s for them to answer;
+  // when already inside run-tests.ts (GRAPHYARD_TEST_DATABASE_URL set), invoke `node --test` directly
+  // against the parent's shared Postgres cluster instead of nesting run-tests.ts -> bounded-tests.mjs.
+  const sharedDbProcessRunner: ProcessRunner = (command, args, options) => runProcess(
+    process.env.GRAPHYARD_TEST_DATABASE_URL ? command.replace(/\btests\/helpers\/run-tests\.ts\b/, '--test') : command,
+    args,
+    {
+      ...options,
+      env: process.env.GRAPHYARD_TEST_DATABASE_URL
+        ? { ...options.env, GRAPHYARD_TEST_DATABASE_URL: process.env.GRAPHYARD_TEST_DATABASE_URL, ...(process.env.GRAPHYARD_TEST_PORT ? { GRAPHYARD_TEST_PORT: process.env.GRAPHYARD_TEST_PORT } : {}) }
+        : options.env,
+    },
+  );
+  const outcomes: E2eReport['cases'] = [];
+  const capacity = cases[0];
+  const capacityCommand = { file: capacity.file, definition: { ...capacity.definition, steps: capacity.definition.steps.filter(step => step.kind === 'command') } };
+  const capacityHttp = { file: capacity.file, definition: { ...capacity.definition, steps: capacity.definition.steps.filter(step => step.kind !== 'command') } };
+  const capacityCommandRun = projectCaseSuite(checkout, token, {
+    cases: [capacityCommand], select: () => true, withholdSecrets: true, artifactsDirectory: join(scratch, 'artifacts', 'capacity-command'),
+    signal: AbortSignal.timeout(180_000), report: value => { outcomes.push(...value.cases); }, processRunner: sharedDbProcessRunner,
+  }).run(url.origin, null);
   try {
     assert.ok(await main.answered, `${url} answered within ${serve.readySeconds}s: ${main.output().slice(-2000)}`);
     // GY-3658: this file runs the delivery-pipeline case, a real nested merge trial that a remote
     // shard's missing nested confinement fails, so the shard split must keep this file local.
-    await t.test('unit:graphyard-e2e-serve-pinned — the serve command answers on the port the run gives it, with the run\'s token, whatever holds the declared port, and this file never goes to a remote shard', async () => {
+    const pinned = t.test('unit:graphyard-e2e-serve-pinned — the serve command answers on the port the run gives it, with the run\'s token, whatever holds the declared port, and this file never goes to a remote shard', async () => {
       assert.equal(remoteableTestFile(readFileSync(new URL(import.meta.url), 'utf8')), false, 'the delivery-pipeline case keeps this file on a local shard');
       assert.notEqual(url.port, new URL(serve.url).port);
       const listed = await api(url.origin, token, 'scenarios');
@@ -94,23 +130,16 @@ test('unit:mainworks-repo-serves-its-head-for-e2e — the declared serve command
     const databases = readdirSync(scratch).filter(name => name.startsWith('graphyard-e2e-serve-'));
     assert.equal(databases.length, 1, 'the database lives in one temporary directory under TMPDIR');
 
-    const ids = ['capacity-limit-redispatch', 'create-work-item', 'every-item-owes-e2e', 'board', 'work-item-detail', 'single-case-criterion-warned'];
-    const cases = ids.map(id => {
-      const file = `e2e/cases/${id}.json`;
-      return { file, definition: parseCase(file, readFileSync(join(checkout, file), 'utf8')) };
-    });
-    // GY-4045: the cases' command steps run whole test files and need nothing an earlier step captured,
-    // so each runs as its own part beside the case's other steps and the other cases; one after another
-    // they were 20 s of create-work-item alone. Every step of every case still runs and must pass.
-    const parts = cases.flatMap(({ file, definition }) => {
-      const others = definition.steps.filter(step => step.kind !== 'command');
-      const groups = [...(others.length ? [others] : []), ...definition.steps.filter(step => step.kind === 'command').map(step => [step])];
-      return groups.map(steps => ({ file, definition: { ...definition, steps } }));
-    });
-    const outcomes: E2eReport['cases'] = [];
-    const core = Promise.all(parts.map((part, index) => projectCaseSuite(checkout, token, { cases: [part], select: () => true,
-      withholdSecrets: true, artifactsDirectory: join(scratch, 'artifacts', String(index)), signal: AbortSignal.timeout(180_000), report: value => { outcomes.push(...value.cases); } })
-      .run(url.origin, null)));
+    // GY-4371: create-work-item runs in a scratch root with .graphyard linked so its HTTP steps and
+    // per-port seed check run against this serve without re-running the 11 checkout-local test files
+    // the suite already runs (GY-4003's 9.5 s wait, GY-4008's 7.5 s among them), matching GY-4173/GY-4251.
+    const caseRoot = await temporaryDirectory('e2e-serve-case-root', scratch);
+    symlinkSync(join(checkout, '.graphyard'), join(caseRoot, '.graphyard'));
+    const serverCases = [capacityHttp, ...cases.slice(1)];
+    const core = Promise.all([capacityCommandRun, ...serverCases.map((entry, index) => projectCaseSuite(entry.definition.id === 'create-work-item' ? caseRoot : checkout, token, {
+      cases: [entry], select: () => true, withholdSecrets: true, artifactsDirectory: join(scratch, 'artifacts', String(index)),
+      signal: AbortSignal.timeout(180_000), report: value => { outcomes.push(...value.cases); },
+    }).run(url.origin, null))]);
 
     // GY-3038: the same served head must actually deliver to its scratch bare origin. A push
     // failure after a passing build/test trial must fail this case, never manufacture delivery.
@@ -137,11 +166,11 @@ test('unit:mainworks-repo-serves-its-head-for-e2e — the declared serve command
       assert.deepEqual(refused.mergeLedger.trial.proofs['e2e:scratch-delivery'], { executed: 1, failed: 0 }, 'the served scratch head passes its E2E check before the push fails');
     });
     // GY-3893: the delivery case pushes to its own scratch origin and finds its item by its own title, so it
-    // runs beside the core cases instead of after them.
-    await Promise.all([core, delivery]);
+    // runs beside the core cases and pinned check instead of after them.
+    await Promise.all([pinned, core, delivery]);
     for (const id of ids) {
       const ran = outcomes.filter(entry => entry.id === id);
-      assert.equal(ran.length, parts.filter(part => part.definition.id === id).length, `${id}: every part reported`);
+      assert.equal(ran.length, id === 'capacity-limit-redispatch' ? 2 : 1, `${id}: every part reported`);
       for (const outcome of ran) assert.equal(outcome.verdict, 'passed', `${id}: ${JSON.stringify(outcome.failingStep ?? outcome)}`);
     }
 
