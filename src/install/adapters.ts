@@ -39,6 +39,7 @@ export interface AdapterContext {
   transport: Transport;
   fetch: typeof fetch;
   vault: Vault;
+  log?: (line: string) => void;
 }
 
 export interface AdapterObservation {
@@ -317,6 +318,27 @@ export function publishedSourceImages(sourceRoot: string, dirty = sourceTreeDirt
   return release && /^[0-9a-f]{40}$/.test(release.revision) && release.version === `unreleased ${release.revision.slice(0, 12)}` ? publishedImages(release.revision) : null;
 }
 
+/** GY-4388: builds or pulls a compose install's server image (and trial image) under the host image lock, logging each sub-step. */
+export async function provisionComposeImage(ctx: Pick<AdapterContext, 'image' | 'sourceRoot' | 'transport' | 'log'>, options: { noCache?: boolean; timeoutMs?: number } = {}) {
+  const log = ctx.log ?? (() => {});
+  log(`Checking image ${ctx.image}`);
+  if (/:[0-9a-f]{12}$/.test(ctx.image) && (await ctx.transport.exec('docker', ['image', 'inspect', ctx.image], { allowFailure: true })).code === 0) return;
+  const published = publishedSourceImages(ctx.sourceRoot);
+  log('Provisioning trial image');
+  await provisionTrialImage(ctx, published?.trial ?? null);
+  if (published) {
+    log(`Pulling image ${published.server}`);
+    if (await timedPull(ctx.transport, published.server)) {
+      // The install keeps naming, pruning and rolling back its own tag; the registry's name is dropped, the layers stay.
+      await ctx.transport.exec('docker', ['tag', published.server, ctx.image]);
+      await ctx.transport.exec('docker', ['image', 'rm', published.server], { allowFailure: true });
+      return;
+    }
+  }
+  log(`Building image ${ctx.image}`);
+  await retryImagePipe(() => ctx.transport.exec('docker', ['build', ...((options.noCache || process.env.MAINWORKS_BUILD_NO_CACHE === '1') ? ['--no-cache'] : []), ...imageBuildArgs(ctx.sourceRoot), '--tag', ctx.image, ctx.sourceRoot], { timeout: options.timeoutMs ?? 600_000 }));
+}
+
 export const composeAdapter: ProviderAdapter = {
   provider: 'compose',
   async preflight(ctx) {
@@ -349,20 +371,20 @@ export const composeAdapter: ProviderAdapter = {
       ...composeActions(ctx, observation),
     ];
   },
-  // GY-3710/GY-3718: installs on one host provision under one image lock, which old-image removal also takes; a commit's image (tagged with its 12-hex sha) that already exists is reused and nothing is built.
-  provision: ctx => withHostLock(imageLock, async () => {
+  // GY-3710/GY-3718/GY-4388: AppArmor and already-built commit images skip the host image lock; builds hold it only for image work and log each sub-step.
+  async provision(ctx) {
+    const log = ctx.log ?? (() => {});
+    log('Provisioning trial AppArmor profile');
     await provisionTrialAppArmor(ctx);
-    if (/:[0-9a-f]{12}$/.test(ctx.image) && (await ctx.transport.exec('docker', ['image', 'inspect', ctx.image], { allowFailure: true })).code === 0) return;
-    const published = publishedSourceImages(ctx.sourceRoot);
-    await provisionTrialImage(ctx, published?.trial ?? null);
-    if (published && await timedPull(ctx.transport, published.server)) {
-      // The install keeps naming, pruning and rolling back its own tag; the registry's name is dropped, the layers stay.
-      await ctx.transport.exec('docker', ['tag', published.server, ctx.image]);
-      await ctx.transport.exec('docker', ['image', 'rm', published.server], { allowFailure: true });
+    if (/:[0-9a-f]{12}$/.test(ctx.image) && (await ctx.transport.exec('docker', ['image', 'inspect', ctx.image], { allowFailure: true })).code === 0) {
+      log(`Image ${ctx.image} already present`);
       return;
     }
-    await retryImagePipe(() => ctx.transport.exec('docker', ['build', ...(process.env.MAINWORKS_BUILD_NO_CACHE === '1' ? ['--no-cache'] : []), ...imageBuildArgs(ctx.sourceRoot), '--tag', ctx.image, ctx.sourceRoot], { timeout: 1_800_000 }));
-  }),
+    await withHostLock(imageLock, () => provisionComposeImage(ctx), {
+      holder: `${ctx.repository}'s image build`,
+      onWait: holder => log(`Waits for ${holder} to finish`),
+    });
+  },
   async setEnv(ctx, values) {
     for (const file of composeBundle(ctx, values)) await ctx.transport.putFile(file.path, file.content, file.mode, file.owner);
   },

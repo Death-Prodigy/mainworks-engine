@@ -118,6 +118,12 @@ export const controlPlaneRetryMs = 60 * 60_000;
 const deployRetryBackoffMs = [5 * 60_000, 15 * 60_000, 30 * 60_000, controlPlaneRetryMs];
 const controlPlaneStaleAfterMs = 24 * 60 * 60_000;
 export const deployWatchStaleAfterMs = 10 * 60_000;
+export const deployRestartTimeoutMs = 10 * 60_000;
+
+const formatBound = (ms: number) =>
+  ms >= 60_000 && ms % 60_000 === 0 ? `${ms / 60_000}m`
+    : ms >= 1_000 && ms % 1_000 === 0 ? `${ms / 1_000}s`
+      : `${ms}ms`;
 
 /** GY-4332: one plain status line for the deploy watch's last pass time and outcome, calling it stale after 10 minutes. */
 export function deployWatchStatus(record: ControlPlaneRecord | null, now: number): string {
@@ -199,7 +205,9 @@ export interface DeployWatchPorts {
   head(): Promise<string>;
   checkout(commit: string): Promise<void>;
   build(commit: string): Promise<void>;
-  restart(commit: string, options?: { noCache?: boolean }): Promise<void>;
+  restart(commit: string, options?: { noCache?: boolean; signal?: AbortSignal; onOutput?: (chunk: string) => void }): Promise<void>;
+  /** GY-4388: true when `restart` acquires and releases `imageLock` around image work itself. */
+  managesImageLock?: boolean;
   health(commit: string): Promise<void>;
   serves?(commit: string): Promise<boolean>;
   contains?(ancestor: string, commit: string): Promise<boolean>;
@@ -212,6 +220,7 @@ export interface DeployWatchPorts {
   waitForLock?: boolean;
   install?: string;
   retryBackoffMs?: readonly number[];
+  restartTimeoutMs?: number;
 }
 
 export interface StoppedPlanePorts {
@@ -315,26 +324,81 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
   };
 
   let retried: string | null = null;
-  const restartInTurn = (commit: string, noCache = false) => withHostLock(imageLock, async () => {
-    await noteControl({ waiting: null });
-    return ports.restart(commit, { noCache });
-  }, {
-    holder: `${ports.install ?? owner ?? 'another install'}'s image build`,
-    onWait: holder => {
-      log(`[mainworks-deploy] waits for ${holder} to finish`);
-      return noteControl({ waiting: { tip: commit, reason: `Waits for ${holder} to finish`, since: new Date().toISOString() } });
-    },
-  }).finally(() => noteControl({ waiting: null }));
-
   const restartStep = async (commit: string) => {
-    try { await restartInTurn(commit); } catch (error) {
-      if (!/lease does not exist|failed to ingest/i.test(message(error))) throw error;
-      const failure = /lease does not exist/i.test(message(error)) ? 'lease' : 'ingest';
-      const blob = message(error).match(/sha256:[a-f0-9]{64}/i)?.[0];
-      retried = `The image build of ${short(commit)} was retried once without build cache after a BuildKit ${failure} error${blob ? ` on blob ${blob}` : ''}`;
-      log(`[mainworks-deploy] ${retried}; retrying: ${message(error)}`);
-      await noteControl({ retried });
-      await restartInTurn(commit, true);
+    const timeoutMs = ports.restartTimeoutMs ?? deployRestartTimeoutMs;
+    const deadline = Date.now() + timeoutMs;
+    const controller = new AbortController();
+    let lastOutput = '';
+    let waitingForLock = false;
+    const onOutput = (chunk: string) => {
+      for (const line of chunk.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        lastOutput = trimmed.slice(0, 200);
+        if (ports.managesImageLock) {
+          if (/^Waits for .+ to finish$/.test(trimmed)) {
+            waitingForLock = true;
+            log(`[mainworks-deploy] ${trimmed[0]!.toLowerCase()}${trimmed.slice(1)}`);
+            void noteControl({ waiting: { tip: commit, reason: trimmed, since: new Date().toISOString() } });
+          } else if (waitingForLock) {
+            waitingForLock = false;
+            void noteControl({ waiting: null });
+          }
+        }
+      }
+    };
+    const bounded = async (fn: (options: { signal: AbortSignal; onOutput: (chunk: string) => void }) => Promise<void>) => {
+      const remaining = Math.max(1, deadline - Date.now());
+      const work = Promise.resolve().then(() => fn({ signal: controller.signal, onOutput }));
+      // Prevent an unhandled rejection if the timeout wins and the aborted work rejects later.
+      work.catch(() => {});
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          work,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              controller.abort();
+              reject(Object.assign(new Error(`timed out after ${formatBound(timeoutMs)}${lastOutput ? `; last output: ${lastOutput}` : '; no output'}`), { timedOut: true }));
+            }, remaining);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const withImageLock = (fn: (options: { signal: AbortSignal; onOutput: (chunk: string) => void }) => Promise<void>) => withHostLock(imageLock, async () => {
+      await noteControl({ waiting: null });
+      return bounded(fn);
+    }, {
+      holder: `${ports.install ?? owner ?? 'another install'}'s image build`,
+      onWait: holder => {
+        log(`[mainworks-deploy] waits for ${holder} to finish`);
+        return noteControl({ waiting: { tip: commit, reason: `Waits for ${holder} to finish`, since: new Date().toISOString() } });
+      },
+    }).finally(() => noteControl({ waiting: null }));
+
+    const runWithCacheRetry = async (target: (noCache: boolean) => Promise<void>) => {
+      try { await target(false); } catch (error) {
+        if ((error as { timedOut?: boolean }).timedOut || !/lease does not exist|failed to ingest/i.test(message(error))) throw error;
+        const failure = /lease does not exist/i.test(message(error)) ? 'lease' : 'ingest';
+        const blob = message(error).match(/sha256:[a-f0-9]{64}/i)?.[0];
+        retried = `The image build of ${short(commit)} was retried once without build cache after a BuildKit ${failure} error${blob ? ` on blob ${blob}` : ''}`;
+        log(`[mainworks-deploy] ${retried}; retrying: ${message(error)}`);
+        await noteControl({ retried });
+        await target(true);
+      }
+    };
+
+    if (ports.managesImageLock) {
+      try {
+        await runWithCacheRetry(noCache => bounded(opts => ports.restart(commit, { noCache, ...opts })));
+      } finally {
+        if (waitingForLock) await noteControl({ waiting: null });
+      }
+    } else {
+      await runWithCacheRetry(noCache => withImageLock(opts => ports.restart(commit, { noCache, ...opts })));
     }
   };
 
@@ -346,7 +410,7 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
           log(`[mainworks-deploy] restart failed but ${short(commit)} already serves healthy: ${message(error)}`);
           continue;
         }
-        throw Object.assign(new Error(`${step} failed: ${message(error)}`), { step });
+        throw Object.assign(new Error(`${step} failed: ${message(error)}`), { step, ...((error as { timedOut?: boolean })?.timedOut ? { timedOut: true } : {}) });
       }
     }
   }, { reserved: true });
@@ -441,6 +505,10 @@ async function deployPass(file: string, ports: DeployWatchPorts, log: (line: str
           deploy: { tip, failed: null, reason: `${reason}; kept because ${why}` },
         });
       }
+    }
+    if (step === 'restart' && (error as { timedOut?: boolean }).timedOut && await probeHealth(() => ports.health(previous))) {
+      const outcome = `restart of ${short(tip)} failed; keeping ${short(previous)}`;
+      return finish('rolled-back', outcome, { logLine: `${outcome}: ${reason}`, control: failedPatch, deploy: { tip: previous, failed: tip, reason }, deployFirst: true });
     }
     log(`[mainworks-deploy] ${short(tip)} ${reason}; rolling back to ${short(previous)}`);
     const outcome = await restore(previous, tip, reason, 1);
