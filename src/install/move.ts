@@ -23,7 +23,7 @@ import { localUnit } from './local.js';
 import { provisionTrialImage, trialImagePlan, trialImageStartCommand } from './trial-image.js';
 import { commandFailure, shellQuote, type CommandResult, type RunOptions, type Transport } from './transport.js';
 import { persistLoopStateScope } from '../loop-state.js';
-import { deduplicateHostRecords, ownerMachineDirectory, parseHostRecords } from '../hosts.js';
+import { deduplicateHostRecords, hostAddCommand, ownerMachineDirectory, parseHostRecords, sshTarget } from '../hosts.js';
 import { standardConfigPair, stateDirectory } from './layout.js';
 import { recordedCommit } from '../release.js';
 import { cliCommit } from '../protocol-version.js';
@@ -276,6 +276,22 @@ async function probeTargetPrerequisites(
   return refusals;
 }
 
+/** GY-4427: each build machine in hosts.json the target cannot reach over SSH with the loop's keys (its own default identities and the helper key); a warning line each, never a refusal. */
+async function unreachableBuildMachines(to: string, sourceMachineDir: string, targetMachineDir: string, remoteExec: RemoteExec): Promise<string[]> {
+  const hosts = parseHostRecords(await readFile(join(sourceMachineDir, 'hosts.json'), 'utf8').catch(() => '[]'));
+  const keys = [...['id_ed25519', 'id_ecdsa', 'id_rsa', 'id_ed25519_sk', 'id_ecdsa_sk'].map(name => `"$HOME/.ssh/${name}"`), shellQuote(join(targetMachineDir, 'helper-signing-key'))];
+  const warnings: string[] = [];
+  for (const host of hosts) {
+    const ssh = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '"$@"', '-o', `UserKnownHostsFile=${join(targetMachineDir, 'known_hosts')}`, '-o', 'StrictHostKeyChecking=accept-new', ...sshTarget(host.target), 'true'];
+    const script = `set --; for f in ${keys.join(' ')}; do [ -f "$f" ] && set -- "$@" -i "$f"; done; ssh ${ssh.map(word => word === '"$@"' ? word : shellQuote(word)).join(' ')}`;
+    const result = await remoteExec('sh', ['-c', script], { timeout: 20_000 });
+    if (result.code !== 255) continue;
+    const detail = (result.stderr || result.stdout).trim().split(/\r?\n/).filter(Boolean).at(-1);
+    warnings.push(`${to} cannot reach build machine ${host.target} over SSH${detail ? ` (${detail})` : ''}, so its trials would run on ${to} alone; run \`${hostAddCommand(host.target, host.login)}\` on ${to}`);
+  }
+  return warnings;
+}
+
 async function waitForTargetHealth(remoteExec: RemoteExec, healthUrl: string, expectedCommit: string | null, timeoutMs: number, intervalMs: number) {
   const quoted = shellQuote(healthUrl), deadline = Date.now() + timeoutMs;
   const script = `if command -v curl >/dev/null 2>&1; then curl -sS --max-time 5 -w '\\n%{http_code}' ${quoted}; elif command -v node >/dev/null 2>&1; then node -e 'fetch(process.argv[1],{signal:AbortSignal.timeout(5000)}).then(async r=>{process.stdout.write(await r.text()+"\\n"+r.status)}).catch(e=>{process.stderr.write((e&&e.message)||String(e));process.exit(1)})' ${quoted}; else echo "neither curl nor node is available on target to probe health" >&2; exit 127; fi`;
@@ -400,6 +416,8 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     const useLegacy = targetConfigHome === pair.mainworks && await target.hasAnyFile([join(legacyMachine!, 'hosts.json'), join(legacyMachine!, 'helper-signing-key')]);
     targetMachineDir = useLegacy ? legacyMachine! : join(targetConfigHome, 'machine');
   }
+  const warnings = !options.into && sshOk && hasMachineDir ? await unreachableBuildMachines(to, sourceMachineDir, targetMachineDir, remoteExec) : [];
+  const summary = (next: string) => [next, ...warnings].join('\n');
 
   const mapPath = (path: string) => path === directory ? targetDirectory : path.startsWith(`${directory}/`) ? join(targetDirectory, relative(directory, path)) : path;
   const serverImage = local ? null : (composeServerImage(composeFile) ?? existingRecord?.deployment?.image ?? `mainworks-local:${installId}`);
@@ -459,13 +477,13 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     ...(unitNames.length ? ['systemctl --user daemon-reload', `systemctl --user enable --now ${unitNames.join(' ')}`] : []),
     `cd ${root} && mainworks master status`,
   ];
-  const plan = { from, to, target: options.into ? resolve(options.into) : `${to} over SSH`, database, files, worktrees, credentials, accounts, refusals, unreadable, skipped,
+  const plan = { from, to, target: options.into ? resolve(options.into) : `${to} over SSH`, database, files, worktrees, credentials, accounts, refusals, warnings, unreadable, skipped,
     trialImage: { title: trialImage.title, command: trialImage.command }, stop: stop.map(command => command.join(' ')), start };
   const onlyWorkRefusals = workRefusals.length > 0 && !signingKeyConflict && !targetRefusals.length;
   if (options.plan) {
     const next = !refusals.length ? (options.start ? `Rerun without --plan to move and start the install on ${to}` : 'Rerun without --plan to move the install')
       : onlyWorkRefusals ? 'Wait until nothing is leased, trialled or queued, then rerun without --plan' : `Resolve the refusals above on ${to}, then rerun without --plan`;
-    return { ...plan, applied: false, started: false, next };
+    return { ...plan, applied: false, started: false, next: summary(next) };
   }
   if (refusals.length) {
     if (onlyWorkRefusals) throw new Error(`The install cannot move while work is in flight: ${refusals.join('; ')}`);
@@ -598,7 +616,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     if (!local) for (const side of ['source', 'target'] as const) { const r = await removeArchive(side); (r.ok ? removed : removeFailed).push(r.label); }
     const tailnet = await serveOnTargetTailnet(remoteExec, to, config.url, join(targetDirectory, 'compose', 'serve', 'serve.sock'));
     const next = `The install is running on ${to}${disabled.length ? `; disabled on ${from}: ${disabled.join(', ')}` : ''}${removed.length ? `; removed ${removed.join(' and ')}` : ''}${removeFailed.length ? `; could not remove ${removeFailed.join(' and ')}` : ''}. ${tailnet}${sourceServe.note ? ` ${sourceServe.note}` : ''}`;
-    return { ...plan, applied: true, started: true, disabled, removed, ...(expectedCommit ? { commit: expectedCommit } : {}), next };
+    return { ...plan, applied: true, started: true, disabled, removed, ...(expectedCommit ? { commit: expectedCommit } : {}), next: summary(next) };
   }
-  return { ...plan, applied: true, started: false, next: `On ${to}, run: ${start.join(' && ')}` };
+  return { ...plan, applied: true, started: false, next: summary(`On ${to}, run: ${start.join(' && ')}`) };
 }
