@@ -11,6 +11,7 @@ const syntheticUuid = (tag: number, n: number, index: number) =>
   `${tag.toString(16).padStart(8, '0')}-${(n & 0xffff).toString(16).padStart(4, '0')}-4000-8000-${index.toString(16).padStart(12, '0')}`;
 export const stamp = (minutes: number) => new Date(Date.parse('2026-09-01T00:00:00Z') + minutes * 60_000).toISOString();
 const paths = (n: number, count: number) => Array.from({ length: count }, (_, index) => `src/area-${n % 37}/module-${index}.ts`);
+const sharedScopeFiles = Array.from({ length: 300 }, (_, index) => ({ path: `src/area-${index}/file.ts`, digest: sha(index, 'f') }));
 const cloneTemplate = (template: Work): Work => ({ ...template, criteria: template.criteria.map(criterion => ({ ...criterion, proofs: [...criterion.proofs] })) });
 
 /**
@@ -46,7 +47,7 @@ export function delivered(template: Work, n: number): Work {
       deployment: { sha: sha(n, 'm'), mergeSha: sha(n, 'm'), source: 'endpoint', observedAt: at, covers: 'exact', at, observer: 'graphyard' } } as Work['delivery'],
     observation: { candidate: { sha: sha(n), baseSha: sha(n, 'b'), pr: 1000 + n, branch: `graphyard/done-${n}-2`, author: 'engineer-a' }, merged: true, mergeSha: sha(n, 'm'), mergedAt: at, mergeable: true, protected: true,
       checks: [{ name: 'test', result: 'success', appId: 15368 }, { name: 'typecheck', result: 'success', appId: 15368 }], reviews: [{ author: 'reviewer', state: 'APPROVED', commitId: sha(n), submittedAt: at }],
-      files: paths(n, 40), scopeFiles: Array.from({ length: 300 }, (_, index) => ({ path: `src/area-${index}/file.ts`, digest: sha(index, 'f') })), baseTip: sha(n, 'b'), at } as unknown as Work['observation'],
+      files: paths(n, 40), scopeFiles: sharedScopeFiles, baseTip: sha(n, 'b'), at } as unknown as Work['observation'],
     ...histories(n, at, 1),
   } as Work;
 }

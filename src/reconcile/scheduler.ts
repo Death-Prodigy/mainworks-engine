@@ -8,7 +8,7 @@ import type { Work } from '../model.js';
 import { settleDelivered } from '../model-boundary/actions.js';
 import { livenessOf, livenessRepairEntry } from '../model-boundary/liveness.js';
 import { endLapsedAttempt } from '../pipeline-speed.js';
-import { isSettledSummary, isStandIn, lockedRows, rememberSaved, savedVersions, warmLockedReads } from '../store/locked-read.js';
+import { clusterId, isSettledSummary, isStandIn, lockedRows, rememberSaved, savedVersions, warmLockedReads } from '../store/locked-read.js';
 import type { Engine } from '../engine.js';
 import { recordDispatch } from '../engine/evaluate.js';
 import { preserveAssignment, renewalGrace, recordPlaneLiveness } from '../engine/leases.js';
@@ -132,6 +132,7 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
   // every row it has not cached — every open document on a process's first pass (GY-1042), and on
   // each later pass every row another process wrote since (GY-1939): warm it, outside the lock.
   await warmLockedReads(engine.store.pool);
+  const cluster = await clusterId(engine.store.pool);
   const fleet = engine.reconcileView;
   let all: Work[] = [], indexById = new Map<string, number>(), candidates: string[] = [], next = 0, documentsRead = 0, full = false;
   const tick: ReconcileTick = { at: new Date().toISOString(), candidates: 0, evaluated: 0, deferred: 0, maxAttempts: 0, ms: 0, writes: 0, lockWaitMs: 0, due: 0, full: null, faces: [], readers: 0, lagMs: null };
@@ -140,9 +141,19 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
     indexById = new Map(all.map((work, index) => [work.id, index]));
   };
   const replace = (work: Work) => { const idx = indexById.get(work.id); if (idx !== undefined) all[idx] = work; else view(); };
-  // Only the pass's candidates and the rows not settled now are versioned: a settled delivery that stays settled is never visited.
-  const versionsOf = async (db: PoolClient) => new Map<string, string>((await db.query(reconcileVersionsSql, [candidates])).rows.map(row => [row.id, row.version]));
-  const moved = (versions: Map<string, string>) => [...versions].filter(([id, version]) => fleet.get(id)?.version !== version).map(([id]) => id);
+  // Only unsettled rows plus any `done` candidates (which may settle mid-pass) are versioned:
+  // a settled delivery that stays settled is never visited.
+  let doneCandidates: string[] = [];
+  const versionsOf = async (db: PoolClient) => {
+    const map = new Map<string, string>();
+    for (const row of (await db.query(reconcileVersionsSql, [doneCandidates])).rows as { id: string; version: string }[]) map.set(row.id, row.version);
+    return map;
+  };
+  const moved = (versions: Map<string, string>) => {
+    const changedIds: string[] = [];
+    for (const [id, version] of versions) if (fleet.get(id)?.version !== version) changedIds.push(id);
+    return changedIds;
+  };
   // Read moved rows again into the view. Every face the read finds moved is noted for the next
   // decision with the face the view held and the document read (GY-1898), whichever writer moved it.
   const reread = async (db: PoolClient, ids: string[]): Promise<FaceMove[]> => {
@@ -164,7 +175,7 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
   // The live items whose recorded due instant has passed (GY-1873), kept beside the pass's other
   // candidate sets so the batches can say what an evaluation was woken by.
   let clockDue = new Set<string>();
-  const pass: ReconcilePass = { fleet, all: () => all, view, replace, versionsOf, moved, reread, lockWait: ms => { tick.lockWaitMs = Math.max(tick.lockWaitMs, Math.round(ms)); } };
+  const pass: ReconcilePass = { fleet, all: () => all, view, replace, cluster: () => cluster, versionsOf, moved, reread, lockWait: ms => { tick.lockWaitMs = Math.max(tick.lockWaitMs, Math.round(ms)); } };
   try {
     for (;;) {
       const opening = !opened, evaluating: string[] = [], plans: ReconcilePlan[] = [];
@@ -214,10 +225,10 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
           // A face any writer moved is decided the way the pass's own moved faces are (GY-1777):
           // only the moved item and the items whose evaluation reads it are due. Only the kept
           // view, the merge configuration and the full-evaluation interval make the pass full.
-          const faceReaches = external.map(note => faceReach(note, all));
-          const ownReaches = [...engine.reconcileOwnMoves.values()].map(own => faceReach(own, all));
+          const faceReaches = full ? [] : external.map(note => faceReach(note, all));
+          const ownReaches = full ? [] : [...engine.reconcileOwnMoves.values()].map(own => faceReach(own, all));
           engine.reconcileOwnMoves.clear();
-          const reaches = [...faceReaches, ...ownReaches];
+          const reaches = full ? [] : [...faceReaches, ...ownReaches];
           const live = [...fleet].filter(([, entry]) => !entry.settled).sort(([, a], [, b]) => a.number - b.number).map(([id]) => id);
           const moved = external.map(({ move }) => move).sort((a, b) => (fleet.get(a.id)?.number ?? Infinity) - (fleet.get(b.id)?.number ?? Infinity) || a.key.localeCompare(b.key));
           if (full) tick.full = { cause: fullCause!, moved };
@@ -243,6 +254,7 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
           if (!full) tick.readers = live.filter(id => due.has(id) && (moved.some(move => move.id === id) || externalFaceReaders.has(id))).length;
           if (full) engine.reconcileConfig = config;
           candidates = live.filter(id => due.has(id)); tick.candidates = candidates.length;
+          doneCandidates = candidates.filter(id => fleet.get(id)?.work.stage === 'done');
           engine.reconcileOwed.clear();
           for (const id of candidates) engine.reconcileOwed.add(id);
           decided = true;
@@ -250,24 +262,37 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
         // Evaluation, holding no lock: each item on a copy of its current document, writing nothing.
         await reread(db, moved(await versionsOf(db)));
         const started = performance.now(), batch = next;
+        let lastYield = started;
         // Each item is evaluated against the fleet as the batch's earlier writes will leave it, as if each had been written in turn.
-        const planned = new Map<string, Work>();
+        let evalFleet: Work[] | null = null, evalFleetSource = all;
         while (next < candidates.length) {
           if (next > batch && (plans.length >= engine.reconcileBatchWrites || performance.now() - started >= engine.reconcileBatchMs)) return false;
-          // The dry run awaits no I/O: between evaluations a renewal runs first (`yieldToRenewals`).
-          await engine.yieldToRenewals();
+          // The dry run awaits no I/O: yield to timers and renewals immediately when a renewal is in
+          // flight, every 4 items, or once 1 ms has elapsed since the last yield (GY-1867, GY-4306).
+          if (engine.renewing || (next > batch && (next - batch) % 4 === 0) || performance.now() - lastYield >= 1) {
+            await engine.yieldToRenewals();
+            lastYield = performance.now();
+          }
           const id = candidates[next++];
           // Deleted since the pass opened, nothing is left to evaluate; a stand-in from the opening
           // read is read whole as the batch reaches it (GY-1027).
           if (!fleet.has(id)) { gone++; continue; } else if (isStandIn(fleet.get(id)!.work)) await reread(db, [id]);
+          if (evalFleet && evalFleetSource !== all) {
+            evalFleetSource = all;
+            evalFleet = all.slice();
+            for (const plan of plans) { const idx = indexById.get(plan.id); if (idx !== undefined) evalFleet[idx] = plan.work; }
+          }
           evaluating.push(id);
-          const entry = fleet.get(id)!, copy = structuredClone(entry.work);
-          const outcome = await engine.reconcileItem(db, copy, planned.size ? all.map(work => planned.get(work.id) ?? work) : all, now, { dryRun: true });
+          const entry = fleet.get(id)!, before = JSON.stringify(entry.work), copy = JSON.parse(before) as Work;
+          const outcome = await engine.reconcileItem(db, copy, evalFleet ?? all, now, { dryRun: true, before });
           // The evaluation read the document as it stands: its due instant stands whatever it wrote (GY-1873).
           entry.due = outcome.due;
           if (!tick.full && clockDue.has(id)) tick.due++;
           if (outcome.wrote) {
-            planned.set(id, copy); plans.push({ id, work: copy, version: entry.version, now, due: outcome.due });
+            if (!evalFleet) { evalFleetSource = all; evalFleet = all.slice(); }
+            const idx = indexById.get(id);
+            if (idx !== undefined) evalFleet[idx] = copy;
+            plans.push({ id, work: copy, version: entry.version, now, due: outcome.due });
           }
         }
         return true;
@@ -327,8 +352,8 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
 /**
  * Write one item a reconciliation batch planned, in a transaction of its own (GY-1290). It waits
  * in line for the coordination lock holding no row, so no fleet command can move what the item
- * reads while it writes; reads again whatever moved since the batch evaluated; and only then
- * takes the item's row lock, which nothing but a lease renewal can hold now, for its own write.
+ * reads while it writes; then pipelines the version check with taking the item's row lock (which
+ * nothing but a lease renewal can hold now) and rereads whatever moved since the batch evaluated.
  * When neither the item's row nor any item's face moved since the evaluation (`stale` carries an
  * earlier write that came out other than evaluated), the evaluation stands and is written as it
  * is; otherwise the item is evaluated again, on its current document against the current fleet.
@@ -337,13 +362,14 @@ async function reconcilePass(engine: Engine, tickStarted: number) {
  */
 export async function reconcileWrite(engine: Engine, plan: ReconcilePlan, stale: boolean, pass: ReconcilePass): Promise<ReconcileWritten> {
   // Before its transaction, so the write holds no lock while a renewal runs.
-  await engine.yieldToRenewals();
+  if (engine.renewing) await engine.yieldToRenewals();
   const committed = await engine.store.transaction(async (db, now) => {
     const waitStarted = performance.now(), locked = await engine.coordinationLockWithin(db, engine.reconcileCommitLockWaitMs);
     pass.lockWait(performance.now() - waitStarted);
     if (!locked) throw new ReconcileContended();
-    if ((await pass.reread(db, pass.moved(await pass.versionsOf(db)))).length) stale = true;
-    const row = (await db.query(reconcileRowLockSql, [plan.id])).rows[0] as { version: string } | undefined;
+    const [versions, rowResult] = await Promise.all([pass.versionsOf(db), db.query(reconcileRowLockSql, [plan.id])]);
+    if ((await pass.reread(db, pass.moved(versions))).length) stale = true;
+    const row = rowResult.rows[0] as { version: string } | undefined;
     if (!row || !pass.fleet.has(plan.id)) return { wrote: false as const, stale, faceMoved: null, saved: [], apply: () => {} };
     if (row.version !== pass.fleet.get(plan.id)!.version) await pass.reread(db, [plan.id]);
     const entry = pass.fleet.get(plan.id)!;
@@ -363,7 +389,7 @@ export async function reconcileWrite(engine: Engine, plan: ReconcilePlan, stale:
       if (fleetFace(work) !== fleetFace(plan.work)) stale = true;
       if (!outcome.wrote) return { wrote: false as const, stale, faceMoved: null, saved: [], apply: () => {} };
     }
-    const saved = await savedVersions(db, [work]);
+    const saved = await savedVersions(db, [work], pass.cluster());
     const version = saved[0]?.rowVersion ?? ((await db.query('SELECT xmin::text AS version FROM work_items WHERE id = $1', [plan.id])).rows[0] as { version: string }).version;
     return { wrote: true as const, stale, entry, work, before, version, due, saved };
   }, { lane: 'background', coordinationLock: false, retryStaleWrites: false });
@@ -385,9 +411,12 @@ export async function reconcileWrite(engine: Engine, plan: ReconcilePlan, stale:
 export async function coordinationLockWithin(db: PoolClient, ms: number) {
   const { blocking, deadlock_ms: deadlockMs } = (await db.query(reconcileCommitBlockingSql, [advisoryLocks.coordination])).rows[0];
   if (blocking) return false;
-  await db.query(`SET LOCAL lock_timeout = '${commitLockWaitMs(ms, Number(deadlockMs))}ms'`);
-  try { await db.query('SELECT pg_advisory_xact_lock($1)', [advisoryLocks.coordination]); }
-  catch (error) { if (['55P03', '40P01'].includes((error as { code?: string }).code ?? '')) return false; throw error; }
+  try {
+    await Promise.all([
+      db.query(`SET LOCAL lock_timeout = '${commitLockWaitMs(ms, Number(deadlockMs))}ms'`),
+      db.query('SELECT pg_advisory_xact_lock($1)', [advisoryLocks.coordination]),
+    ]);
+  } catch (error) { if (['55P03', '40P01'].includes((error as { code?: string }).code ?? '')) return false; throw error; }
   await db.query('SET LOCAL lock_timeout TO DEFAULT');
   return true;
 }
@@ -400,7 +429,7 @@ export async function coordinationLockWithin(db: PoolClient, ms: number) {
  * writes nothing: `wrote` says the evaluation would write, which is all the batch's lock-free
  * phase asks.
  */
-export async function reconcileItem(engine: Engine, db: PoolClient, work: Work, all: Work[], now: Date, { dryRun = false }: { dryRun?: boolean } = {}): Promise<{ wrote: boolean; due: number | null }> {
+export async function reconcileItem(engine: Engine, db: PoolClient, work: Work, all: Work[], now: Date, { dryRun = false, before: preSerialized }: { dryRun?: boolean; before?: string } = {}): Promise<{ wrote: boolean; due: number | null }> {
   // A delivered item is not re-evaluated, but one still holding rows, a merge-queue entry (stored
   // before GY-1236) or an action from before its delivery — every item delivered before GY-185 —
   // is settled here once, and the check that finds nothing to settle costs no evaluation. A
@@ -412,7 +441,7 @@ export async function reconcileItem(engine: Engine, db: PoolClient, work: Work, 
     if (!dryRun) await writeReconciled(engine, db, work, all, now);
     return { wrote: true, due: null };
   }
-  const before = JSON.stringify(work);
+  const before = preSerialized ?? JSON.stringify(work);
   // The liveness invariant (GY-201) is judged on the record as it stood, before this tick
   // touched it, so a violation the tick repairs is recorded rather than silently absorbed.
   const stranded = livenessOf(work, all, now).violation;
