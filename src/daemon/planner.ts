@@ -251,7 +251,7 @@ export function plannerPrompt(context: {
     'You are a headless planner session. Ready work is low or empty while builder slots are free.',
     'Draft at most 3 small, high-leverage work items from the product brief\'s current bets and open questions, growing source files, latest daily-diagnostics failures, 6-hour and 24-hour flow numbers, rework causes and trial critical-path test files for the Lead to sharpen and release.',
     'Draft at most one test-speed or flake item per pass; tie every other draft by name to a current bet, an open question or a growing source file.',
-    'Respond with ONLY a JSON array of 1 to 3 objects. Each object must have:',
+    'Respond with ONLY a JSON array of 0 to 3 objects. When there is no buildable work to propose, answer [] (an empty array) instead of a placeholder draft. Each object must have:',
     '- "title": short imperative title (max 200 chars)',
     '- "why": one sentence on how it helps users (max 300 chars)',
     '- "simplest": one sentence on why it is the simplest thing that works (max 300 chars)',
@@ -277,7 +277,13 @@ export function plannerPrompt(context: {
 
 const cleanText = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 
-/** Parses at most three valid drafts (title, why, simplest; no criteria) from the planner session's output. */
+const placeholderDraftPattern =
+  /\b(?:no buildable (?:work|items?)|nothing buildable|nothing to (?:build|propose|draft)|no (?:work|items?) to (?:build|propose|draft)|close this(?: draft| item)?|(?:please|just) close(?: this| it)?|(?:draft|item) (?:should|can) be closed|placeholder draft)\b/i;
+
+const isPlaceholderDraft = (title: string, why: string) =>
+  placeholderDraftPattern.test(title) || placeholderDraftPattern.test(why);
+
+/** Parses at most three valid drafts (title, why, simplest; no criteria) from the planner session's output, dropping placeholder drafts. */
 export function parsePlannerDrafts(output: string): PlannerDraft[] {
   const trimmed = output.trim();
   if (!trimmed) return [];
@@ -306,7 +312,7 @@ export function parsePlannerDrafts(output: string): PlannerDraft[] {
     const title = cleanText(entry.title, 200);
     const why = cleanText(entry.why, 300);
     const simplest = cleanText(entry.simplest, 300);
-    if (!title || !why || !simplest) continue;
+    if (!title || !why || !simplest || isPlaceholderDraft(title, why)) continue;
     const goal = cleanText(entry.goal, 120);
     const type = entry.type === 'feature' || entry.type === 'bug' || entry.type === 'chore' ? entry.type : undefined;
     const priority = typeof entry.priority === 'number' && Number.isInteger(entry.priority) && entry.priority >= 0 && entry.priority <= 4 ? entry.priority : undefined;
