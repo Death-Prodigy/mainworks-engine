@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
@@ -23,12 +23,6 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 const proof = 'integration:second-install-joins-a-host-without-root';
 const keyB = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHTV6f52ARa/vlYRkS8yKc4Chbk2xf06bI6Tny1m2lZq install-b';
 const blob = keyB.split(' ')[1]!;
-let hosts: Awaited<ReturnType<typeof fakeHosts>>, restoreEnv: (() => void) | undefined;
-before(async () => {
-  hosts = await fakeHosts('second-install-joins', [{ name: 'box' }]);
-  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: join(hosts.root, 'config') });
-});
-after(() => restoreEnv?.());
 
 const as = <T>(key: string | undefined, act: () => Promise<T>) => withEnv({ FAKE_SSH_KEY: key }, act);
 const output = async (argv: string[]) => {
@@ -37,6 +31,15 @@ const output = async (argv: string[]) => {
   try { await main(argv); } finally { console.log = log; }
   return lines.join('\n');
 };
+
+describe('second-install-joins-a-host-without-root', { concurrency: true }, () => {
+describe('share and unshare', () => {
+let hosts: Awaited<ReturnType<typeof fakeHosts>>, restoreEnv: (() => void) | undefined;
+before(async () => {
+  hosts = await fakeHosts('second-install-joins', [{ name: 'box' }]);
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: join(hosts.root, 'config') });
+});
+after(() => restoreEnv?.());
 
 test(`${proof} — share binds the key to the same helper with its own state directory, the second install adds the host, a malformed key is refused and unshare removes the line`, async () => {
   const keys = join(hosts.home('box'), '.ssh', 'authorized_keys');
@@ -70,6 +73,7 @@ test(`${proof} — share binds the key to the same helper with its own state dir
   for (const verb of ['probe:1', 'receive-pack:1', 'receive-image:3', 'prepare-run:2', 'run-shard:3', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1']) assert.ok(hostShimVerbs.includes(verb), verb);
   assert.ok(!trialVerbs.includes('share:1'), 'share is no trial verb: older hosts keep taking shards');
 });
+});
 
 test(`${proof} — a shard run by the second install lands in its own state directory`, { timeout: 300_000 }, async t => {
   const image = 'mainworks-trial:second-install', target = 'gy-compute@box';
@@ -77,19 +81,26 @@ test(`${proof} — a shard run by the second install lands in its own state dire
   const shards = await shardHosts('second-install-shard', ['box'], { [image]: `sha256:${'3834'.repeat(16)}` });
   const repository = await shardRepository('second-install-shard-repo', files, Object.fromEntries(files.map(name => [name, 'test("adds", () => {})\n'])));
   patchEnv({ GRAPHYARD_TRIAL_IMAGE: image, [slotsDirectoryVariable]: join(shards.root, 'slots') }, t);
-  const run: ChildRun = async (command, args, options) => {
+  const runWith = (extraEnv: Record<string, string | undefined>): ChildRun => async (command, args, options) => {
     if (command === 'npm') return '';
     if (command === 'node' && args[0] === 'scripts/select.mjs') return files.join('\n');
-    return defaultChildRun(command, args, { ...options, env: { ...process.env, ...options?.env, PATH: `${shards.bin}:${process.env.PATH}` }, ...(command === 'node' ? { wrapper: undefined } : {}) });
+    const rewritten = command === 'sh' && args[0] === '-c' && args[1]?.includes('/sys/class/hwmon')
+      ? ['-c', args[1].replaceAll('/sys/class/hwmon', join(shards.root, 'hwmon')), ...args.slice(2)]
+      : args;
+    const env: NodeJS.ProcessEnv = { ...process.env, ...options?.env, PATH: `${shards.bin}:${process.env.PATH}`, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0', ...extraEnv };
+    if (extraEnv.FAKE_SSH_KEY === undefined) delete env.FAKE_SSH_KEY;
+    return defaultChildRun(command, rewritten, { ...options, env, ...(command === 'node' ? { wrapper: undefined } : {}) });
   };
-  await shareHost(target, keyB, { run });
+  const runA = runWith({ FAKE_SSH_KEY: undefined }), runB = runWith({ FAKE_SSH_KEY: keyB });
+  await shareHost(target, keyB, { run: runA });
   const base = await temporaryDirectory('second-install-base');
-  const result = await as(keyB, () => runTrial({ root: repository.root, base, mergeSha: repository.sha, changedFiles: files, timeoutMs: 240_000, cores: 2, run, retries: 0,
-    remote: { hosts: [target], read: async named => (await readShardHosts(named, run, 2)).map(reading => ({ ...reading, cores: reading.away ? 0 : 2, busy: 0, steal: 0, celsius: null })) } }));
+  const result = await runTrial({ root: repository.root, base, mergeSha: repository.sha, changedFiles: files, timeoutMs: 240_000, cores: 2, run: runB, retries: 0, secretScan: false,
+    remote: { hosts: [target], read: async named => (await readShardHosts(named, runB, 2)).map(reading => ({ ...reading, cores: reading.away ? 0 : 2, busy: 0, steal: 0, celsius: null })) } });
   assert.equal(result.build, 'pass', result.logTail);
   assert.ok((await dockerCreates(shards.state('box'))).length > 0, 'the second install ran shards on the host');
   const installs = join(shards.home('box'), '.graphyard', 'installs');
   const [own] = existsSync(installs) ? await readdir(installs) : [];
   assert.ok(own && existsSync(join(installs, own, '.graphyard', 'mirrors')), "the second install's state lives in its own directory");
   assert.equal(existsSync(join(shards.home('box'), '.graphyard', 'mirrors')), false, "nothing in the first install's");
+});
 });

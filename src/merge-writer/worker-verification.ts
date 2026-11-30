@@ -91,7 +91,7 @@ async function verifyOnHost(root: string, work: Work, input: WorkerVerificationI
     const result = join(allocation, 'result.json'), script = join(allocation, 'verify.mjs');
     await writeFile(script, `
 import { verifyWorkingTree } from '${trialHarness}/src/cli/verify.ts';
-import { completionRerun } from '${trialHarness}/src/cli/complete.ts';
+${input.mode === 'complete' ? `import { completionRerun } from '${trialHarness}/src/cli/complete.ts';` : ''}
 import { writeFileSync } from 'node:fs';
 const work = ${JSON.stringify({ key: work.key, criteria: work.criteria, mergeLedger: work.mergeLedger })};
 const record = await verifyWorkingTree(work, ${JSON.stringify(tree)}, undefined, ${JSON.stringify({ baseBranch, preserves: input.preserves })});

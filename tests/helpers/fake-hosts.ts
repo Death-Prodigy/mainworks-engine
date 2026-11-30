@@ -299,7 +299,8 @@ async function setupHostRoot(host: FakeHost, dir: string) {
 
 /** The one rewrite of a prepare script: the test is not root, so the shim's /usr/local/bin and the files it writes under /etc/ssh and /etc/systemd/system land inside the fixture. */
 const fixturePaths = (script: string, dir: string) => script.replaceAll('/usr/local/bin/graphyard-host-shim', join(dir, 'usr-local-bin', 'graphyard-host-shim'))
-  .replaceAll('/etc/ssh/', `${dir}/etc/ssh/`).replaceAll('/etc/systemd/system/', `${dir}/etc/systemd/system/`);
+  .replaceAll('/etc/ssh/', `${dir}/etc/ssh/`).replaceAll('/etc/systemd/system/', `${dir}/etc/systemd/system/`)
+  .replaceAll('/sys/class/hwmon', join(dir, 'hwmon'));
 
 /** Run the printed script itself against the stand-in host: gy-compute, linger, subuid, shim, key, rootless Docker. */
 async function runPrepareScript(host: FakeHost, dir: string, install: PrepareInstall = {}) {
