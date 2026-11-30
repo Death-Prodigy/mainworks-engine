@@ -138,7 +138,7 @@ export const reconcileRereadSql = 'SELECT w.id, w.number, w.xmin::text AS versio
  * never visited, so a batch's check grows with the live items, not with the history (GY-727).
  */
 export const reconcileVersionsSql = `SELECT w.id, w.xmin::text AS version FROM work_items w
-  JOIN (SELECT unnest($1::uuid[]) AS id UNION SELECT i.id FROM work_index i WHERE NOT i.settled) live ON live.id = w.id`;
+  JOIN work_index i ON i.id = w.id WHERE NOT i.settled OR i.id = ANY($1::uuid[])`;
 /**
  * The row lock of an item a reconciliation batch writes (GY-1290), with the version of the row it
  * locked. Taken only once the batch holds the coordination lock, so the only writer it can wait

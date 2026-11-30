@@ -19,7 +19,7 @@ interface TestStoreOptions {
   principals?: Principal[];
   credentials?: Parameters<typeof server>[1];
   serverOptions?: Parameters<typeof server>[2];
-  storeOptions?: ConstructorParameters<typeof Store>[1];
+  storeOptions?: ConstructorParameters<typeof Store>[1] & { migrated?: boolean };
 }
 
 /**

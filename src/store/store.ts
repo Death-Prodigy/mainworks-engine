@@ -2,10 +2,10 @@ import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import type { Work } from '../model.js';
 import type { IntegrationJob } from '../coordination.js';
-import { appendSave, resolvedPayloadSql } from './snapshot-delta.js';
+import { appendSave, resolvedPayloadSql, type SnapshotBase } from './snapshot-delta.js';
 import { advisoryLocks } from './locks.js';
 import { StaleWrite, lockItem, staleWriteAttempts, type StoreTransactionOptions } from './item-lock.js';
-import { saveDocument } from './document-write.js';
+import { assertSavable, noteSaved } from './locked-read.js';
 import { workDocument } from './bounded-snapshot.js';
 ;
 import { runStartupMigration } from './migration-locks.js';
@@ -127,8 +127,8 @@ export class Store {
     try {
       let rows: { now: Date }[];
       if (!fleetLock && (itemLock === undefined || itemLock === null)) {
-        const [, clock] = await Promise.all([db.query('BEGIN'), db.query('SELECT clock_timestamp() AS now')]);
-        rows = clock.rows;
+        const res = await db.query('BEGIN; SELECT clock_timestamp() AS now') as unknown as [{ rows: [] }, { rows: { now: Date }[] }];
+        rows = res[1].rows;
       } else {
         await db.query('BEGIN');
         // Serializes coordination decisions: fleet lock first, then per-item lock in fixed order so no deadlock is possible (GY-1124).
@@ -281,8 +281,55 @@ function guardDeferredWakes(db: pg.PoolClient, query: pg.PoolClient['query']): p
   }) as pg.PoolClient['query'];
 }
 
+/**
+ * Single-statement save + base snapshot lookup + first-snapshot event insert (GY-4390):
+ * updates `work_items`, fetches the item's latest full snapshot in `events`, and when none exists
+ * yet inserts the new full snapshot event directly from the updated `document` JSONB — avoiding a
+ * second round-trip and avoiding sending and re-parsing the full document JSON a second time.
+ */
+const saveWithBaseSql = `WITH updated AS (
+  UPDATE work_items SET document = $2
+  WHERE id = $1 AND (document->>'revision')::numeric IS NOT DISTINCT FROM $3::numeric
+  RETURNING id, xmin::text AS wx, document
+),
+base AS (
+  SELECT b.seq, b.payload->'work' AS work,
+         (SELECT count(*)::int FROM events n WHERE n.work_id = $1 AND n.seq > b.seq) AS since
+  FROM events b
+  WHERE b.work_id = $1 AND b.payload ? 'work'
+  ORDER BY b.seq DESC LIMIT 1
+),
+inserted AS (
+  INSERT INTO events(work_id, actor, kind, payload)
+  SELECT u.id, $4, $5,
+    CASE WHEN $6::jsonb IS NULL THEN jsonb_build_object('work', u.document)
+         ELSE jsonb_build_object('work', u.document, 'details', $6::jsonb) END
+  FROM updated u
+  WHERE NOT EXISTS (SELECT 1 FROM base)
+  RETURNING seq
+)
+SELECT u.wx, (SELECT seq FROM inserted) AS inserted_seq,
+       b.seq AS base_seq, b.work AS base_work, b.since AS base_since
+FROM updated u LEFT JOIN base b ON true`;
+
 export async function save(db: pg.PoolClient, work: Work, actor: string, kind: string, now: Date, details?: unknown) {
-  const text = await saveDocument(db, work, now);
+  assertSavable(work);
+  const read = work.revision;
+  work.revision++;
+  work.updatedAt = now.toISOString();
+  const text = JSON.stringify(work);
+  const detailText = details === undefined ? null : (JSON.stringify(details) ?? null);
+  const result = await db.query(saveWithBaseSql, [work.id, text, read ?? null, actor, kind, detailText]);
+  if (!result.rowCount) {
+    if ((await db.query('SELECT 1 FROM work_items WHERE id=$1', [work.id])).rowCount) throw new StaleWrite(work.id, read as number);
+    noteSaved(work, text, undefined);
+    await appendSave(db, work, actor, kind, details, text);
+    return;
+  }
+  const row = result.rows[0] as { wx?: string; inserted_seq: string | null; base_seq: string | null; base_work: Work | null; base_since: number | null };
+  noteSaved(work, text, row.wx);
+  if (row.inserted_seq !== null) return;
   // Stored as a delta on the item's last full snapshot when that is small (snapshot-delta.ts).
-  await appendSave(db, work, actor, kind, details, text);
+  const base: SnapshotBase | null = row.base_seq !== null && row.base_work ? { seq: row.base_seq, work: row.base_work, since: row.base_since ?? 0 } : null;
+  await appendSave(db, work, actor, kind, details, text, base);
 }

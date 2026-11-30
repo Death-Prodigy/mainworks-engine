@@ -85,22 +85,54 @@ async function held<T>(name: string, run: () => Promise<T>): Promise<{ result: T
 }
 
 let seedTemplate: Work | null = null;
-const deliveredDocCache: Work[] = [];
-const openDocCache: Work[] = [];
+type SeedJsonParts = {
+  kind: 'delivered' | 'open';
+  parts: string[];
+  slots: ('id' | 'key' | 'title' | 'ready')[];
+};
+const seedJsonTemplate: Partial<Record<'delivered' | 'open', SeedJsonParts>> = {};
 const chunkJsonCache = new Map<string, string>();
+function buildSeedTemplate(kind: 'delivered' | 'open', template: Work): SeedJsonParts {
+  const sample = kind === 'delivered' ? delivered(template, 100) : open(template, 100);
+  const json = JSON.stringify(sample);
+  const markers: { slot: 'id' | 'key' | 'title' | 'ready'; token: string }[] = kind === 'delivered'
+    ? [{ slot: 'id', token: `"id":"${sample.id}"` }, { slot: 'key', token: '"key":"DONE-100"' }, { slot: 'title', token: '"title":"Delivered change 100"' }]
+    : [{ slot: 'id', token: `"id":"${sample.id}"` }, { slot: 'key', token: '"key":"OPEN-100"' }, { slot: 'title', token: '"title":"Open change 100"' }, { slot: 'ready', token: '"ready":true' }];
+  const located = markers.map(m => ({ ...m, index: json.indexOf(m.token) })).sort((a, b) => a.index - b.index);
+  const parts: string[] = [];
+  const slots: ('id' | 'key' | 'title' | 'ready')[] = [];
+  let cursor = 0;
+  for (const m of located) {
+    parts.push(json.slice(cursor, m.index));
+    slots.push(m.slot);
+    cursor = m.index + m.token.length;
+  }
+  parts.push(json.slice(cursor));
+  return { kind, parts, slots };
+}
 function cachedChunksJson(kind: 'delivered' | 'open', template: Work, from: number, count: number): string[] {
   seedTemplate ??= template;
-  const pool = kind === 'delivered' ? deliveredDocCache : openDocCache;
-  while (pool.length < from + count) {
-    pool.push(kind === 'delivered' ? delivered(seedTemplate, pool.length) : open(seedTemplate, pool.length));
-  }
+  const base = (seedJsonTemplate[kind] ??= buildSeedTemplate(kind, seedTemplate));
   const chunks: string[] = [];
   for (let offset = from; offset < from + count; offset += 50) {
     const end = Math.min(offset + 50, from + count);
     const key = `${kind}:${offset}:${end}`;
     let json = chunkJsonCache.get(key);
     if (!json) {
-      json = JSON.stringify(pool.slice(offset, end));
+      const items: string[] = [];
+      for (let n = offset; n < end; n++) {
+        let doc = base.parts[0];
+        for (let i = 0; i < base.slots.length; i++) {
+          const slot = base.slots[i];
+          if (slot === 'id') doc += `"id":"${randomUUID()}"`;
+          else if (slot === 'key') doc += kind === 'delivered' ? `"key":"DONE-${n}"` : `"key":"OPEN-${n}"`;
+          else if (slot === 'title') doc += kind === 'delivered' ? `"title":"Delivered change ${n}"` : `"title":"Open change ${n}"`;
+          else doc += n % 2 === 0 ? '"ready":true' : '"ready":false';
+          doc += base.parts[i + 1];
+        }
+        items.push(doc);
+      }
+      json = `[${items.join(',')}]`;
       chunkJsonCache.set(key, json);
     }
     chunks.push(json);
@@ -110,7 +142,7 @@ function cachedChunksJson(kind: 'delivered' | 'open', template: Work, from: numb
 async function insert(documents: Work[]) { return insertInto(store, documents); }
 
 async function createBench(name: string) {
-  const benchStore = await withDatabase(name);
+  const benchStore = await withDatabase(name, { migrated: true });
   await benchStore.init();
   const benchEngine = new Engine(benchStore, 120, 'owner/locked');
   benchEngine.principals = [operator, coordinator, worker];
@@ -190,14 +222,15 @@ async function measure(round: string) {
 }
 
 const execFileAsync = promisify(execFile);
-const isCoreChild = process.env.GRAPHYARD_LOCKED_READ_CORE_CHILD === '1';
+const coreChildGroup = process.env.GRAPHYARD_LOCKED_READ_CORE_CHILD;
+const isCoreChild = Boolean(coreChildGroup);
 const hasTestNamePattern = [...process.execArgv, ...process.argv].some(arg => arg.startsWith('--test-name-pattern'));
 const thisFile = fileURLToPath(import.meta.url);
 const coreMarker = '__LOCKED_READ_CORE__:';
 type CoreResult = { id: string; ok: boolean; error?: string; logs: string[] };
 type CoreRun = { results: Map<string, CoreResult>; output: string; abnormalExit: string | null };
 
-async function runCoreChild(): Promise<CoreRun> {
+async function runCoreChild(group: 'a' | 'b'): Promise<CoreRun> {
   const { NODE_TEST_CONTEXT: _ctx, GRAPHYARD_TEST_DATABASE_URL: _db, ...childEnv } = process.env;
   type ChildError = Error & { code?: number | string | null; signal?: NodeJS.Signals | null; stdout?: string; stderr?: string };
   let stdout = '', stderr = '';
@@ -206,7 +239,7 @@ async function runCoreChild(): Promise<CoreRun> {
     ({ stdout, stderr } = await execFileAsync(
       process.execPath,
       ['--import', 'tsx', '--test', thisFile],
-      { env: { ...childEnv, GRAPHYARD_LOCKED_READ_CORE_CHILD: '1' }, maxBuffer: 10 * 1024 * 1024 },
+      { env: { ...childEnv, GRAPHYARD_LOCKED_READ_CORE_CHILD: group }, maxBuffer: 10 * 1024 * 1024 },
     ));
   } catch (error) {
     childError = error as ChildError;
@@ -232,14 +265,23 @@ async function runCoreChild(): Promise<CoreRun> {
   return { results, output, abnormalExit };
 }
 
-// GY-4289 / GY-4306 / GY-4309: keep `describe('locked-read', { concurrency: false })` so no
+async function runCoreChildren(): Promise<CoreRun> {
+  const [a, b] = await Promise.all([runCoreChild('a'), runCoreChild('b')]);
+  const results = new Map<string, CoreResult>([...a.results, ...b.results]);
+  const output = [a.output, b.output].filter(Boolean).join('\n');
+  const abnormalExit = [a.abnormalExit && `child a: ${a.abnormalExit}`, b.abnormalExit && `child b: ${b.abnormalExit}`].filter(Boolean).join('; ') || null;
+  return { results, output, abnormalExit };
+}
+
+// GY-4289 / GY-4306 / GY-4309 / GY-4390: keep `describe('locked-read', { concurrency: false })` so no
 // sibling test ever runs concurrently in-process while lock holds are measured. For full-file
-// runs (no `--test-name-pattern`), `locked-read:core` runs in an isolated child process on its
-// own Postgres cluster, sharing neither a V8 event loop nor a Postgres cluster with
-// `unit:locked-read-relative-bound`.
+// runs (no `--test-name-pattern`), `locked-read:core` runs across two isolated child processes
+// (`a`: bounded-reads, lock-hold-open, saved-projection; `b`: reconcile-per-batch, opening-stand-in),
+// each on its own Postgres cluster, sharing neither a V8 event loop nor a Postgres cluster with
+// `unit:locked-read-relative-bound` or each other.
 describe('locked-read', { concurrency: false }, () => {
 let coreRunPromise: Promise<CoreRun> | undefined;
-const startCoreChild = () => (coreRunPromise ??= runCoreChild());
+const startCoreChild = () => (coreRunPromise ??= runCoreChildren());
 if (!isCoreChild) {
   before(() => {
     if (!hasTestNamePattern) startCoreChild();
@@ -332,13 +374,14 @@ if (!isCoreChild) {
       assert.fail(`locked-read:core child exited abnormally (${run.abnormalExit}):\n${coreOutput}`);
     }
   });
-} else {
-  useTestStore('locked-read', { repository: 'owner/locked', principals: [operator, coordinator, worker] }, ctx => {
+} else if (coreChildGroup === 'a') {
+  useTestStore('locked-read', { repository: 'owner/locked', principals: [operator, coordinator, worker], storeOptions: { migrated: true } }, ctx => {
     ({ store, engine } = ctx);
     registry = new AgentRegistry(store);
   });
 }
-function coreTest(id: string, name: string, fn: (log: (line: string) => void) => Promise<void>) {
+function coreTest(group: 'a' | 'b', id: string, name: string, fn: (log: (line: string) => void) => Promise<void>) {
+  if (isCoreChild && coreChildGroup !== group) return;
   test(name, async () => {
     if (!isCoreChild) {
       const result = coreResults?.get(id);
@@ -359,7 +402,7 @@ function coreTest(id: string, name: string, fn: (log: (line: string) => void) =>
     }
   });
 }
-coreTest('bounded-reads', 'unit:locked-transactions-read-bounded — no transaction client reads every work item\'s document; each former call site reads whole only the item, its overlapping open items and its dependencies', async () => {
+coreTest('a', 'bounded-reads', 'unit:locked-transactions-read-bounded — no transaction client reads every work item\'s document; each former call site reads whole only the item, its overlapping open items and its dependencies', async () => {
   const offenders: string[] = [];
   for (const file of sources(src)) {
     const text = readFileSync(file, 'utf8');
@@ -425,7 +468,7 @@ coreTest('bounded-reads', 'unit:locked-transactions-read-bounded — no transact
   await assert.rejects(store.transaction(async (db, now) => save(db, board.find(entry => entry.key === unrelated[0].key)!, 'test', 'test', now)), /compact projection/);
 });
 
-coreTest('lock-hold-open', 'unit:lock-hold-bounded-by-open-items — with 1000 items (600 delivered) claim, renew, submit and registry select each hold the lock under 500 ms, and the hold does not grow with the delivered history', async (log) => {
+coreTest('a', 'lock-hold-open', 'unit:lock-hold-bounded-by-open-items — with 1000 items (600 delivered) claim, renew, submit and registry select each hold the lock under 500 ms, and the hold does not grow with the delivered history', async (log) => {
   await ensureTemplate();
   timeTransactions();
   await seed(400, 60);
@@ -466,7 +509,7 @@ coreTest('lock-hold-open', 'unit:lock-hold-bounded-by-open-items — with 1000 i
   await assert.rejects(store.transaction(async (db, now) => save(db, summary, 'test', 'test', now)), /settled summary/);
 });
 
-coreTest('reconcile-per-batch', 'unit:reconcile-lock-hold-bounded — a full reconciliation pass over 1000 items (600 delivered) holds the coordination lock within a per-batch budget, the opening read bounded on its own, every locked batch beyond a single transient outlier within the batch budget', async (log) => {
+coreTest('b', 'reconcile-per-batch', 'unit:reconcile-lock-hold-bounded — a full reconciliation pass over 1000 items (600 delivered) holds the coordination lock within a per-batch budget, the opening read bounded on its own, every locked batch beyond a single transient outlier within the batch budget', async (log) => {
   // This test seeds its own unreconciled rows and starts from a reset view: its pass is a full,
   // writing pass — every seeded row reprojected, as a restarted server's first pass over an
   // unprojected ledger is (GY-1124) — whatever ran before it. The seed is small enough that the
@@ -549,7 +592,7 @@ coreTest('reconcile-per-batch', 'unit:reconcile-lock-hold-bounded — a full rec
   } finally { await bench.close(); }
 });
 
-coreTest('opening-stand-in', 'unit:reconcile-opening-builds-no-stand-in — rows another process wrote after this one warmed its cache are projected before a pass takes the coordination lock, never under it', async () => {
+coreTest('b', 'opening-stand-in', 'unit:reconcile-opening-builds-no-stand-in — rows another process wrote after this one warmed its cache are projected before a pass takes the coordination lock, never under it', async () => {
   // GY-1939: the engine warmed the stand-in cache once per process, so every row another writer
   // inserted or rewrote since was projected inside the pass's opening read, under the lock — on
   // main's CI on 2026-10-17 100 freshly seeded open rows held it 517 ms against a 500 ms bound.
@@ -567,7 +610,7 @@ coreTest('opening-stand-in', 'unit:reconcile-opening-builds-no-stand-in — rows
   } finally { await bench.close(); }
 });
 
-coreTest('saved-projection', 'a row a reconciliation batch saved stands in as exactly the projection the database would build from it', async () => {
+coreTest('a', 'saved-projection', 'a row a reconciliation batch saved stands in as exactly the projection the database would build from it', async () => {
   const bench = await createBench('locked-read-saved');
   try {
   const { store, engine, template, insert } = bench;
