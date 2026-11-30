@@ -71,15 +71,19 @@ test('integration:locked-read-holds-under-db-load — reconciliation holds every
       pipeline: { attempts: Array.from({ length: 10 }, (_, i) => ({ epoch: i, owner: 'a', claimedAt: '2026-09-01T00:00:00Z', endedAt: '2026-09-01T00:01:00Z', end: 'submitted' })) },
     };
     const batch = JSON.stringify(Array.from({ length: 10 }, () => doc));
+    let markWriterActive!: () => void;
+    const writerActive = new Promise<void>(resolve => { markWriterActive = resolve; });
     const activeWriter = writerStore;
     writers = Array.from({ length: 2 }, async () => {
       while (!stop) {
         await activeWriter.pool.query("INSERT INTO work_items(id, document) SELECT gen_random_uuid(), d FROM jsonb_array_elements($1::jsonb) AS d", [batch]);
         await activeWriter.pool.query('DELETE FROM work_items');
         writerOps++;
+        markWriterActive();
         await new Promise(resolve => setImmediate(resolve));
       }
     });
+    await Promise.race([writerActive, Promise.all(writers)]);
 
     // Measured lock-hold window: pass 1 writes the 25 newly seeded open items across ~25 locked
     // commit batches; pass 2 runs a warm steady-state pass across the full ledger.
