@@ -22,35 +22,19 @@ const plannerKey = 'planner';
 const maxPlannerDrafts = 3;
 const plannerLowWater = 4;
 
-export interface PlannerDraft {
-  title: string;
-  why: string;
-  simplest: string;
-  goal?: string;
-  type?: 'feature' | 'bug' | 'chore';
-  priority?: number;
-}
+export interface PlannerDraft { title: string; why: string; simplest: string; goal?: string; type?: 'feature' | 'bug' | 'chore'; priority?: number }
 
-export interface PlannerInput {
-  brief: string | null;
-  openTitles: string[];
-  deliveredTitles?: string[];
-  closedDrafts?: string[];
-}
+export interface PlannerInput { brief: string | null; openTitles: string[]; deliveredTitles?: string[]; closedDrafts?: string[] }
 
 export type PlannerOutcome = { skipped: string } | { filed: string[]; result: string };
 
 const isPlannerDraft = (item: Pick<Work, 'origin'>) => item.origin === 'planner';
 
-const isReadyOrReleasedUnclaimed = (item: Work, now: number) =>
-  item.stage !== 'done'
-  && (item.owner ?? null) === null
-  && (item.stage === 'ready' || item.ready)
-  && !item.blocker
-  && !item.hold
-  && !(item.submission && !item.reworkRequested)
-  && !(item.lease && Date.parse(item.lease.expiresAt) > now)
-  && !(item.sessions ?? []).some(session => session.kind === 'implementation' && session.state === 'running');
+const isRunningBuild = (session: NonNullable<Work['sessions']>[number]) => session.kind === 'implementation' && session.state === 'running';
+const isOpenUnheld = (item: Work) => item.stage !== 'done' && (item.owner ?? null) === null && !item.blocker && !item.hold;
+
+const isReadyOrReleasedUnclaimed = (item: Work, now: number) => isOpenUnheld(item) && (item.stage === 'ready' || item.ready)
+  && !(item.submission && !item.reworkRequested) && !(item.lease && Date.parse(item.lease.expiresAt) > now) && !(item.sessions ?? []).some(isRunningBuild);
 
 /** GY-3835: open unreleased planner drafts awaiting criteria from the Lead. */
 export function plannerDraftAttention(open: readonly Work[]) {
@@ -73,38 +57,21 @@ export type PlannerTestSelection = ReturnType<typeof testSelectionSummary>;
 export const plannerTestSelection = (root: string): PlannerTestSelection =>
   testSelectionSummary(readTestSelections(root));
 
-const deliveredAt = (item: Pick<Work, 'delivery' | 'observation' | 'stageEnteredAt' | 'updatedAt'>) =>
-  Date.parse(item.delivery?.mergedAt ?? item.observation?.mergedAt ?? item.stageEnteredAt ?? item.updatedAt);
+/** Done items matching `keep` whose `at` falls in the last seven days, newest first, rendered by `line`. */
+const recentDone = (work: readonly Work[], now: number, keep: (item: Work) => boolean, at: (item: Work) => number, line: (item: Work, at: number) => string) =>
+  work.filter(item => item.stage === 'done' && keep(item)).map(item => ({ item, at: at(item) }))
+    .filter(entry => Number.isFinite(entry.at) && now - entry.at <= deliveredWindowMs)
+    .sort((a, b) => b.at - a.at).map(entry => line(entry.item, entry.at));
 
 /** GY-3845: keys and titles of items delivered in the last seven days with how long ago each merged (GY-4069), newest first. */
-export function recentlyDeliveredTitles(work: readonly Work[], now: number): string[] {
-  return work
-    .filter(item => {
-      if (item.stage !== 'done' || item.closure) return false;
-      const at = deliveredAt(item);
-      return Number.isFinite(at) && now - at <= deliveredWindowMs;
-    })
-    .sort((a, b) => deliveredAt(b) - deliveredAt(a))
-    .map(item => `${item.key}: ${item.title} (merged ${formatAge(deliveredAt(item), now)} ago)`);
-}
-
-const closedAt = (item: Pick<Work, 'closure' | 'stageEnteredAt' | 'updatedAt'>) =>
-  Date.parse(item.closure?.at ?? item.stageEnteredAt ?? item.updatedAt);
+export const recentlyDeliveredTitles = (work: readonly Work[], now: number): string[] => recentDone(work, now, item => !item.closure,
+  item => Date.parse(item.delivery?.mergedAt ?? item.observation?.mergedAt ?? item.stageEnteredAt ?? item.updatedAt),
+  (item, at) => `${item.key}: ${item.title} (merged ${formatAge(at, now)} ago)`);
 
 /** GY-3911: planner-origin drafts closed in the last seven days with their close reasons, newest first. */
-export function recentlyClosedDrafts(work: readonly Work[], now: number): string[] {
-  return work
-    .filter(item => {
-      if (!isPlannerDraft(item) || item.stage !== 'done' || !item.closure) return false;
-      const at = closedAt(item);
-      return Number.isFinite(at) && now - at <= deliveredWindowMs;
-    })
-    .sort((a, b) => closedAt(b) - closedAt(a))
-    .map(item => {
-      const reason = item.closure!.reason.trim();
-      return reason ? `${item.key}: ${item.title} — ${reason}` : `${item.key}: ${item.title}`;
-    });
-}
+export const recentlyClosedDrafts = (work: readonly Work[], now: number): string[] => recentDone(work, now, item => isPlannerDraft(item) && !!item.closure,
+  item => Date.parse(item.closure?.at ?? item.stageEnteredAt ?? item.updatedAt),
+  item => [`${item.key}: ${item.title}`, item.closure!.reason.trim()].filter(Boolean).join(' — '));
 
 /** Recorded main outcomes only; an affected run's absent file is not a pass. */
 function mainCheck(check: string, main: GateRecord | null | undefined) {
@@ -133,43 +100,33 @@ const flowLines = (hours: number, flow: FlowNumbers | null, now: number, main?: 
     ]
   : [`${hours}-hour flow: unavailable.`, `Rework causes (${hours}h): unavailable.`];
 
-export interface GrowingSourceFile {
-  file: string;
-  netLines: number;
-}
+export interface GrowingSourceFile { file: string; netLines: number }
 
 /** GY-4288: top five source files by net line growth from `git log --no-renames --numstat --format= -- src`. */
 export function parseGrowingSourceFiles(numstat: string): GrowingSourceFile[] {
   const totals = new Map<string, number>();
   for (const raw of numstat.split('\n')) {
-    if (!raw.trim()) continue;
-    const parts = raw.split('\t');
-    if (parts.length < 3) continue;
-    const [addedRaw, deletedRaw, ...rest] = parts;
-    if (addedRaw === '-' || deletedRaw === '-') continue;
-    const file = rest.join('\t').trim();
-    const added = Number(addedRaw), deleted = Number(deletedRaw);
-    if (!file || !Number.isFinite(added) || !Number.isFinite(deleted)) continue;
+    const [addedRaw, deletedRaw, ...rest] = raw.split('\t');
+    const file = rest.join('\t').trim(), added = Number(addedRaw), deleted = Number(deletedRaw);
+    if (!raw.trim() || !rest.length || addedRaw === '-' || deletedRaw === '-' || !file || !Number.isFinite(added) || !Number.isFinite(deleted)) continue;
     totals.set(file, (totals.get(file) ?? 0) + (added - deleted));
   }
-  return [...totals.entries()]
-    .filter(([, netLines]) => netLines > 0)
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, 5)
-    .map(([file, netLines]) => ({ file, netLines }));
+  return [...totals.entries()].filter(([, netLines]) => netLines > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 5).map(([file, netLines]) => ({ file, netLines }));
 }
 
 function diagnosticFailureLines(main: GateRecord | null | undefined, now: number): string[] {
   const entries = Object.entries(main?.diagnosticFailures ?? {}).sort((a, b) => a[0].localeCompare(b[0]));
-  if (entries.length) {
-    return entries.map(([check, failure]) =>
-      `- ${check} (${failure.commit.slice(0, 12)}, ${formatAge(failure.at, now)} ago)${failure.detail ? `: ${failure.detail}` : ''}`);
-  }
-  if (main?.diagnosticsRun?.outcome === 'threw') {
-    return [`- diagnostics run threw (${formatAge(main.diagnosticsRun.at, now)} ago)${main.diagnosticsRun.reason ? `: ${main.diagnosticsRun.reason}` : ''}`];
-  }
-  return [];
+  if (entries.length) return entries.map(([check, failure]) => `- ${check} (${failure.commit.slice(0, 12)}, ${formatAge(failure.at, now)} ago)${failure.detail ? `: ${failure.detail}` : ''}`);
+  const run = main?.diagnosticsRun;
+  return run?.outcome === 'threw' ? [`- diagnostics run threw (${formatAge(run.at, now)} ago)${run.reason ? `: ${run.reason}` : ''}`] : [];
 }
+
+/** A prompt section: a blank line, its heading and its non-empty lines; nothing when no line remains. */
+const section = (heading: string, lines: readonly (string | null | undefined)[]): string[] => {
+  const kept = lines.filter((line): line is string => !!line);
+  return kept.length ? ['', heading, ...kept] : [];
+};
 
 /** Builds the headless planner prompt from the product brief (including its current bets and open questions), 6-hour and 24-hour flow numbers, rework causes, testSelection shares, top growing source files, latest daily-diagnostics failures, trial critical-path test files, open items, recently delivered items and recently closed planner drafts. */
 export function plannerPrompt(context: {
@@ -191,62 +148,13 @@ export function plannerPrompt(context: {
   main?: GateRecord | null;
 }): string {
   const now = context.now ?? Date.now();
-  const flow = [...flowLines(6, context.flow6h, now, context.main), ...flowLines(24, context.flow24h ?? null, now, context.main)];
-
-  const bets = context.brief ? briefSection(context.brief, 'Current bets') : null;
-  const openQuestions = context.brief ? briefSection(context.brief, 'Open questions') : null;
-  const betsSection = bets ? ['', 'Current bets from the product brief:', bets] : [];
-  const openQuestionsSection = openQuestions ? ['', 'Open questions from the product brief:', openQuestions] : [];
-
-  const selectionLine = context.testSelection
-    ? `Test selection (last ${context.testSelection.trials} trials): median ${context.testSelection.medianShareSelected} of reachable, ${context.testSelection.medianShareOfAllSelected ?? 'unavailable'} of all tests.`
-    : 'Test selection: unavailable (median share of reachable and of all tests).';
-
-  const growingSection = context.growingSourceFiles?.length
-    ? [
-        '',
-        'Five source files that grew most in 7 days:',
-        ...context.growingSourceFiles.slice(0, 5).map((entry, index) => `${index + 1}. ${entry.file} (+${entry.netLines} lines)`),
-      ]
-    : [];
-
-  const diagLines = diagnosticFailureLines(context.main, now);
-  const diagnosticsSection = diagLines.length
-    ? ['', 'Latest daily-diagnostics failures:', ...diagLines]
-    : [];
-
-  const criticalPathSection = context.trialCriticalPath?.files.length
-    ? [
-        '',
-        `Trial critical-path test files (most often on the last shard over the last ${context.trialCriticalPath.trials} trials):`,
-        ...context.trialCriticalPath.files.slice(0, 5).map(
-          (entry, index) => `${index + 1}. ${entry.file} (${entry.trials}/${context.trialCriticalPath!.trials} trials, median ${entry.medianSeconds}s)`,
-        ),
-      ]
-    : context.slowestTrialFiles?.length
-      ? [
-          '',
-          'Five slowest trial test files:',
-          ...context.slowestTrialFiles.slice(0, 5).map((entry, index) => `${index + 1}. ${entry.file} (${entry.seconds}s)`),
-        ]
-      : [
-          '',
-          'Trial critical-path test files:',
-          '(no trial critical-path data available)',
-        ];
-
-  const openSection = context.openTitles.length
-    ? ['', 'Currently open items (do not duplicate):', ...context.openTitles.slice(0, 20).map(title => `- ${title}`)]
-    : [];
-
-  const deliveredSection = context.deliveredTitles?.length
-    ? ['', 'Delivered in the last 7 days (do not redraft):', ...context.deliveredTitles.map(title => `- ${title}`)]
-    : [];
-
-  const closedSection = context.closedDrafts?.length
-    ? ['', 'Planner drafts closed in the last 7 days (do not re-propose):', ...context.closedDrafts.map(entry => `- ${entry}`)]
-    : [];
-
+  const { brief, testSelection: selection, trialCriticalPath: path, slowestTrialFiles: slowest } = context;
+  const fromBrief = (heading: string) => section(`${heading} from the product brief:`, [brief && briefSection(brief, heading)]);
+  const top5 = <T>(entries: readonly T[] | undefined, line: (entry: T) => string) => (entries ?? []).slice(0, 5).map((entry, index) => `${index + 1}. ${line(entry)}`);
+  const bulleted = (entries: readonly string[] | undefined) => (entries ?? []).map(entry => `- ${entry}`);
+  const criticalPath = path?.files.length
+    ? section(`Trial critical-path test files (most often on the last shard over the last ${path.trials} trials):`, top5(path.files, entry => `${entry.file} (${entry.trials}/${path.trials} trials, median ${entry.medianSeconds}s)`))
+    : section('Five slowest trial test files:', top5(slowest, entry => `${entry.file} (${entry.seconds}s)`));
   return [
     'You are a headless planner session. Ready work is low or empty while builder slots are free.',
     'Draft at most 3 small, high-leverage work items from the product brief\'s current bets and open questions, growing source files, latest daily-diagnostics failures, 6-hour and 24-hour flow numbers, rework causes and trial critical-path test files for the Lead to sharpen and release.',
@@ -260,18 +168,21 @@ export function plannerPrompt(context: {
     'For any deploy item, its criteria must prove the served SHA from the project\'s health or version route, not a merged config.',
     '',
     'Product brief:',
-    context.brief?.trim() || '(no product brief recorded)',
-    ...betsSection,
-    ...openQuestionsSection,
+    brief?.trim() || '(no product brief recorded)',
+    ...fromBrief('Current bets'),
+    ...fromBrief('Open questions'),
     '',
-    ...flow,
-    selectionLine,
-    ...growingSection,
-    ...diagnosticsSection,
-    ...criticalPathSection,
-    ...openSection,
-    ...deliveredSection,
-    ...closedSection,
+    ...flowLines(6, context.flow6h, now, context.main),
+    ...flowLines(24, context.flow24h ?? null, now, context.main),
+    selection
+      ? `Test selection (last ${selection.trials} trials): median ${selection.medianShareSelected} of reachable, ${selection.medianShareOfAllSelected ?? 'unavailable'} of all tests.`
+      : 'Test selection: unavailable (median share of reachable and of all tests).',
+    ...section('Five source files that grew most in 7 days:', top5(context.growingSourceFiles, entry => `${entry.file} (+${entry.netLines} lines)`)),
+    ...section('Latest daily-diagnostics failures:', diagnosticFailureLines(context.main, now)),
+    ...(criticalPath.length ? criticalPath : ['', 'Trial critical-path test files:', '(no trial critical-path data available)']),
+    ...section('Currently open items (do not duplicate):', bulleted(context.openTitles.slice(0, 20))),
+    ...section('Delivered in the last 7 days (do not redraft):', bulleted(context.deliveredTitles)),
+    ...section('Planner drafts closed in the last 7 days (do not re-propose):', bulleted(context.closedDrafts)),
   ].join('\n');
 }
 
@@ -280,41 +191,25 @@ const cleanText = (value: unknown, max: number) => typeof value === 'string' ? v
 const placeholderDraftPattern =
   /\b(?:no buildable (?:work|items?)|nothing buildable|nothing to (?:build|propose|draft)|no (?:work|items?) to (?:build|propose|draft)|close this(?: draft| item)?|(?:please|just) close(?: this| it)?|(?:draft|item) (?:should|can) be closed|placeholder draft)\b/i;
 
-const isPlaceholderDraft = (title: string, why: string) =>
-  placeholderDraftPattern.test(title) || placeholderDraftPattern.test(why);
-
 /** Parses at most three valid drafts (title, why, simplest; no criteria) from the planner session's output, dropping placeholder drafts. */
 export function parsePlannerDrafts(output: string): PlannerDraft[] {
   const trimmed = output.trim();
   if (!trimmed) return [];
-  const candidates: string[] = [trimmed];
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
-  if (fenced?.[1]) candidates.unshift(fenced[1].trim());
-  const bracketStart = trimmed.indexOf('[');
-  const bracketEnd = trimmed.lastIndexOf(']');
-  if (bracketStart >= 0 && bracketEnd > bracketStart) candidates.push(trimmed.slice(bracketStart, bracketEnd + 1));
-
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed)?.[1]?.trim();
+  const start = trimmed.indexOf('['), end = trimmed.lastIndexOf(']');
   let parsed: unknown = null;
-  for (const text of candidates) {
+  for (const text of [fenced, trimmed, start >= 0 && end > start ? trimmed.slice(start, end + 1) : '']) {
+    if (!text) continue;
     try { parsed = JSON.parse(text); break; } catch { /* try next candidate */ }
   }
-  const rows = Array.isArray(parsed)
-    ? parsed
-    : parsed && typeof parsed === 'object' && Array.isArray((parsed as { drafts?: unknown }).drafts)
-      ? (parsed as { drafts: unknown[] }).drafts
-      : [];
-
   const drafts: PlannerDraft[] = [];
-  for (const row of rows) {
+  const listed = Array.isArray(parsed) ? parsed : (parsed as { drafts?: unknown } | null)?.drafts;
+  for (const row of Array.isArray(listed) ? listed : []) {
     if (drafts.length >= maxPlannerDrafts) break;
-    if (!row || typeof row !== 'object') continue;
-    const entry = row as Record<string, unknown>;
-    const title = cleanText(entry.title, 200);
-    const why = cleanText(entry.why, 300);
-    const simplest = cleanText(entry.simplest, 300);
-    if (!title || !why || !simplest || isPlaceholderDraft(title, why)) continue;
-    const goal = cleanText(entry.goal, 120);
-    const type = entry.type === 'feature' || entry.type === 'bug' || entry.type === 'chore' ? entry.type : undefined;
+    const entry = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>;
+    const [title, why, simplest, goal] = [cleanText(entry.title, 200), cleanText(entry.why, 300), cleanText(entry.simplest, 300), cleanText(entry.goal, 120)];
+    if (!title || !why || !simplest || placeholderDraftPattern.test(title) || placeholderDraftPattern.test(why)) continue;
+    const type = (['feature', 'bug', 'chore'] as const).find(kind => kind === entry.type);
     const priority = typeof entry.priority === 'number' && Number.isInteger(entry.priority) && entry.priority >= 0 && entry.priority <= 4 ? entry.priority : undefined;
     drafts.push({ title, why, simplest, ...(goal ? { goal } : {}), ...(type ? { type } : {}), ...(priority !== undefined ? { priority } : {}) });
   }
@@ -334,54 +229,40 @@ export function plannerStep(
   const { config, state, effects, snapshot, clock, launcher, log } = cycle;
   const start = effects.planner;
   if (!start || config.forPerson || config.run.planner?.enabled === false || launcher.busy(plannerKey)) return;
-  const alarmSince = emptyBoardAlarmSince(state);
-  const emptyBoardDue = alarmSince !== null && clock - alarmSince >= plannerHoldMs;
-  const running = snapshot.work.flatMap(item => item.sessions ?? []).filter(session => session.kind === 'implementation' && session.state === 'running').length;
-  const freeSlots = options?.freeSlots ?? (config.workers.length - running);
-  const readyCount = snapshot.work.filter(item => isReadyOrReleasedUnclaimed(item, clock)).length;
-  const releasableCount = options?.releasableCount ?? snapshot.work.filter(item =>
-    item.criteria.length > 0 && item.stage !== 'done' && !item.ready && !item.hold && !item.blocker && (item.owner ?? null) === null
-    && item.dependencies.every(dep => snapshot.work.find(entry => entry.id === dep)?.stage === 'done')).length;
-  const lowWaterDue = freeSlots > 0 && readyCount < plannerLowWater;
-  if (!emptyBoardDue && !lowWaterDue) return;
+  const work = snapshot.work, alarmSince = emptyBoardAlarmSince(state);
+  const freeSlots = options?.freeSlots ?? (config.workers.length - work.flatMap(item => item.sessions ?? []).filter(isRunningBuild).length);
+  const readyCount = work.filter(item => isReadyOrReleasedUnclaimed(item, clock)).length;
+  const releasableCount = options?.releasableCount ?? work.filter(item => item.criteria.length > 0 && isOpenUnheld(item) && !item.ready
+    && item.dependencies.every(dep => work.find(entry => entry.id === dep)?.stage === 'done')).length;
+  if (!(alarmSince !== null && clock - alarmSince >= plannerHoldMs) && !(freeSlots > 0 && readyCount < plannerLowWater)) return;
 
   // GY-4292: on an empty board (nothing ready or releasable) with idle builders, shorten the cooldown
   // to the 30-minute hold so drafts keep pace with the line; keep the 2-hour cooldown otherwise.
   const cooldownMs = freeSlots > 0 && readyCount === 0 && releasableCount === 0 ? plannerHoldMs : plannerCooldownMs;
-  const recentDraft = snapshot.work.some(item => {
-    if (!isPlannerDraft(item)) return false;
-    const created = Date.parse(item.createdAt);
-    return Number.isFinite(created) && clock - created < cooldownMs;
-  });
-  if (recentDraft) return;
-  if (state.planner?.filedAt && clock - Date.parse(state.planner.filedAt) < cooldownMs) return;
-  if (state.planner?.nextAt && clock < Date.parse(state.planner.nextAt)) return;
-  if (state.planner?.at && clock - Date.parse(state.planner.at) < plannerRetryMs) return;
+  const prior = state.planner, since = (when: string | null | undefined) => when ? clock - Date.parse(when) : Infinity;
+  if (work.some(item => isPlannerDraft(item) && since(item.createdAt) < cooldownMs)) return;
+  if (since(prior?.filedAt) < cooldownMs || since(prior?.nextAt) < 0 || since(prior?.at) < plannerRetryMs) return;
 
   const at = new Date(clock).toISOString();
-  const brief = state.projectMemory.brief?.markdown ?? null;
-  const openTitles = snapshot.work.filter(item => item.stage !== 'done').map(item => `${item.key}: ${item.title}`);
-  const deliveredTitles = recentlyDeliveredTitles(snapshot.work, clock);
-  const closedDrafts = recentlyClosedDrafts(snapshot.work, clock);
-  const priorFiledAt = state.planner?.filedAt ?? null;
-  const priorFailures = state.planner?.failures ?? 0;
-  state.planner = { at, filedAt: priorFiledAt, result: 'Running', failures: priorFailures, nextAt: state.planner?.nextAt ?? null };
+  const input: PlannerInput = {
+    brief: state.projectMemory.brief?.markdown ?? null,
+    openTitles: work.filter(item => item.stage !== 'done').map(item => `${item.key}: ${item.title}`),
+    deliveredTitles: recentlyDeliveredTitles(work, clock),
+    closedDrafts: recentlyClosedDrafts(work, clock),
+  };
+  const priorFiledAt = prior?.filedAt ?? null, priorFailures = prior?.failures ?? 0;
+  state.planner = { at, filedAt: priorFiledAt, result: 'Running', failures: priorFailures, nextAt: prior?.nextAt ?? null };
 
   launcher.submit(plannerKey, [], async () => {
     let failed = false;
-    const outcome = await start({ brief, openTitles, deliveredTitles, closedDrafts }).catch((error: unknown): PlannerOutcome => {
+    const outcome = await start(input).catch((error: unknown): PlannerOutcome => {
       failed = true;
-      return {
-        filed: [],
-        result: `Failed: ${error instanceof Error ? error.message : String(error)}`,
-      };
+      return { filed: [], result: `Failed: ${error instanceof Error ? error.message : String(error)}` };
     });
-    const filed = 'filed' in outcome ? outcome.filed : [];
     const result = ('skipped' in outcome ? `Skipped: ${outcome.skipped}` : outcome.result).slice(0, 500);
     const failures = failed ? priorFailures + 1 : 0;
-    const backoffMs = failed ? Math.min(plannerMaxBackoffMs, plannerCooldownMs * 2 ** Math.min(failures - 1, 10)) : 0;
-    const nextAt = failed ? new Date(clock + backoffMs).toISOString() : null;
-    state.planner = { at, filedAt: filed.length ? at : priorFiledAt, result, failures, nextAt };
+    const nextAt = failed ? new Date(clock + Math.min(plannerMaxBackoffMs, plannerCooldownMs * 2 ** Math.min(failures - 1, 10))).toISOString() : null;
+    state.planner = { at, filedAt: 'filed' in outcome && outcome.filed.length ? at : priorFiledAt, result, failures, nextAt };
     log(`[mainworks-master] cycle ${state.cycle}: planner ${result}`);
     await effects.persist(state).catch(() => {});
   });
