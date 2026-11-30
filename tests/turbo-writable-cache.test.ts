@@ -2,7 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
@@ -32,11 +32,26 @@ const identity = {
 };
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { ...process.env, ...identity } }).trim();
 const sharedCache = process.env.npm_config_cache || join(homedir(), '.npm');
+// GY-4397: trials give every run a fresh empty npm_config_cache, so seed it from the trial image's
+// pre-warmed pnpm + turbo cache when present instead of re-fetching ~30 MB from the registry.
+const prewarmedCache = '/opt/graphyard-pnpm-cache';
+if ((!existsSync(join(sharedCache, 'pnpm-store')) || !existsSync(join(sharedCache, '_npx')))
+  && existsSync(join(prewarmedCache, 'pnpm-store')) && existsSync(join(prewarmedCache, '_npx'))) {
+  mkdirSync(sharedCache, { recursive: true });
+  if (!existsSync(join(sharedCache, '_npx'))) cpSync(join(prewarmedCache, '_npx'), join(sharedCache, '_npx'), { recursive: true });
+  if (!existsSync(join(sharedCache, 'pnpm-store'))) cpSync(join(prewarmedCache, 'pnpm-store'), join(sharedCache, 'pnpm-store'), { recursive: true });
+}
 // The trial's children run here directly, not in the trial container, with the host's npm cache and
 // a pnpm store beside it, both preferred over the registry: only a host's first run fetches pnpm and turbo.
-const hostCache = { npm_config_cache: sharedCache, npm_config_store_dir: join(sharedCache, 'pnpm-store'), npm_config_prefer_offline: 'true' };
-const runWith = (extra: Record<string, string> = {}): ChildRun => (command, args, { wrapper: _wrapper, ...options } = {}) =>
-  defaultChildRun(command, args, { ...options, ...(options.env ? { env: { ...options.env, ...hostCache, ...extra } } : {}) });
+const hostCache = {
+  npm_config_cache: sharedCache, npm_config_store_dir: join(sharedCache, 'pnpm-store'), npm_config_prefer_offline: 'true',
+  npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false', TURBO_TELEMETRY_DISABLED: '1',
+};
+const runWith = (extra: Record<string, string> = {}, onInstallDone?: () => void): ChildRun => async (command, args, { wrapper: _wrapper, ...options } = {}) => {
+  const result = await defaultChildRun(command, args, { ...options, ...(options.env ? { env: { ...options.env, ...hostCache, ...extra } } : {}) });
+  if (onInstallDone && args.includes('install')) onInstallDone();
+  return result;
+};
 const run = runWith();
 
 const build = `import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('dist', { recursive: true });\nwriteFileSync('dist/index.txt', 'built');\n`;
@@ -125,15 +140,20 @@ const trialOf = async (root: string, base: string, head: string, retries = 0, ch
   return runTrial({
     root, base: await temporaryDirectory('turbo-writable-cache-root', tmpdir()), mergeSha: merged.mergeSha, baseTip: base,
     changedFiles: git(root, 'diff', '--name-only', base, head).split('\n').filter(Boolean),
-    timeoutMs: 300_000, environment: { PATH: process.env.PATH! }, run: childRun, retries, secretScan: false, remote: { hosts: [] },
+    timeoutMs: 300_000, environment: { PATH: process.env.PATH!, npm_config_cache: sharedCache }, run: childRun, retries, secretScan: false, remote: { hosts: [] },
   });
 };
 
 const cacheWarm = existsSync(join(sharedCache, 'pnpm-store')) && existsSync(join(sharedCache, '_npx'));
 let warmed = cacheWarm;
+let warming = false;
+let resolveCacheReady: (() => void) | undefined;
+const cacheReady = cacheWarm ? Promise.resolve() : new Promise<void>(resolve => { resolveCacheReady = resolve; });
+const markCacheReady = () => { warmed = true; resolveCacheReady?.(); };
 
-describe('turbo-writable-cache', { concurrency: cacheWarm }, () => {
+describe('turbo-writable-cache', { concurrency: true }, () => {
 test('integration:turbo-writable-cache — a turbo workspace whose checkout root is read-only builds in the merge trial with turbo\'s cache under the run\'s scratch, leaving no .turbo in the checkout', async () => {
+  warming = true;
   // Worker verification and the local complete rerun take the same variables for their scratch.
   assert.equal(trialTemporaryVariables('/scratch/t').TURBO_CACHE_DIR, '/scratch/t/turbo');
   const root = await temporaryDirectory('turbo-writable-cache', tmpdir());
@@ -141,12 +161,15 @@ test('integration:turbo-writable-cache — a turbo workspace whose checkout root
   // The checkout root is read-only, as the trial container mounts it; its .git stays writable for the trial's worktree.
   await chmod(root, 0o555);
   try {
-    const trial = await trialOf(root, base, head);
+    const trial = await trialOf(root, base, head, 0, runWith({}, markCacheReady));
     assert.equal(trial.build, 'pass', trial.logTail);
-    warmed = true;
+    markCacheReady();
     assert.match(trial.logTail, /turbo run build/);
     assert.equal(existsSync(join(root, '.turbo')), false, 'turbo wrote no cache into the read-only checkout');
-  } finally { await chmod(root, 0o755); }
+  } finally {
+    resolveCacheReady?.();
+    await chmod(root, 0o755);
+  }
 });
 
 test('unit:turbo-writable-cache-pinned — once a host has fetched pnpm and turbo, the case builds again with the registry unreachable', async () => {
@@ -154,6 +177,7 @@ test('unit:turbo-writable-cache-pinned — once a host has fetched pnpm and turb
   // registry and a slow fetch on a loaded host failed the case. The store now lives in the host's cache.
   const root = await temporaryDirectory('turbo-writable-cache-offline', tmpdir());
   const { base, head } = await repository(root, { 'apps/one/build.mjs': `// changed\n${build}` });
+  if (warming) await cacheReady;
   if (!warmed) {
     const warm = await trialOf(root, base, head);
     assert.equal(warm.build, 'pass', warm.logTail);
@@ -176,12 +200,13 @@ test('integration:turbo-writable-cache — a read-only failure writing past the 
   assert.match(verdict.logTail, /read-only file system/);
 });
 
+describe('read-only blocker', () => {
 const operator: Principal = { id: 'operator', role: 'admin' };
 const worker: Principal = { id: 'worker', role: 'worker' };
 const coordinator: Principal = { id: 'coordinator', role: 'coordinator' };
 const token = 'fixture-coordinator-' + 'x'.repeat(32);
 let store: Store, engine: Engine, url = '';
-useTestStore('turbo-writable-cache', { repository: 'owner/proofs', credentials: [{ ...coordinator, token }] }, ctx => { ({ store, engine, url } = ctx); });
+useTestStore('turbo-writable-cache', { repository: 'owner/proofs', credentials: [{ ...coordinator, token }], storeOptions: { migrated: true } }, ctx => { ({ store, engine, url } = ctx); });
 
 test('integration:turbo-writable-cache — a build step failing with \'Read-only file system\' records one blocker naming the path and does not send the item back for a new head', { timeout: 600_000 }, async () => {
   // Turbo's own report wraps the path across lines; the blocker names it whole.
@@ -222,5 +247,6 @@ test('integration:turbo-writable-cache — a build step failing with \'Read-only
   current = (await store.workDocument(work.id))!;
   assert.equal(current.blocker, blocker);
   assert.equal(current.reworkRequested, false);
+});
 });
 });
