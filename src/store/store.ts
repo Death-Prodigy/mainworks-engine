@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import type { Work } from '../model.js';
 import type { IntegrationJob } from '../coordination.js';
 import { appendSave, resolvedPayloadSql } from './snapshot-delta.js';
-import { noteSaved } from './locked-read.js';
 import { advisoryLocks } from './locks.js';
 import { StaleWrite, lockItem, staleWriteAttempts, type StoreTransactionOptions } from './item-lock.js';
 import { saveDocument } from './document-write.js';
@@ -126,11 +125,17 @@ export class Store {
     const permit = lane === 'background' ? await this.background.acquire() : null;
     const db = await (lane === 'lease' ? this.leasePool : this.pool).connect().catch(error => { permit?.(); throw error; });
     try {
-      await db.query('BEGIN');
-      // Serializes coordination decisions: fleet lock first, then per-item lock in fixed order so no deadlock is possible (GY-1124).
-      if (fleetLock) await db.query('SELECT pg_advisory_xact_lock($1)', [coordinationLock]);
-      if (itemLock !== undefined && itemLock !== null) await lockItem(db, itemLock);
-      const { rows } = await db.query('SELECT clock_timestamp() AS now');
+      let rows: { now: Date }[];
+      if (!fleetLock && (itemLock === undefined || itemLock === null)) {
+        const [, clock] = await Promise.all([db.query('BEGIN'), db.query('SELECT clock_timestamp() AS now')]);
+        rows = clock.rows;
+      } else {
+        await db.query('BEGIN');
+        // Serializes coordination decisions: fleet lock first, then per-item lock in fixed order so no deadlock is possible (GY-1124).
+        if (fleetLock) await db.query('SELECT pg_advisory_xact_lock($1)', [coordinationLock]);
+        if (itemLock !== undefined && itemLock !== null) await lockItem(db, itemLock);
+        rows = (await db.query('SELECT clock_timestamp() AS now')).rows;
+      }
       // Job wakes are taken last, in work-id order (GY-1115): see `wakeJob`.
       pendingWakes.set(db, new Map());
       const query = db.query; db.query = guardDeferredWakes(db, query);
@@ -278,7 +283,6 @@ function guardDeferredWakes(db: pg.PoolClient, query: pg.PoolClient['query']): p
 
 export async function save(db: pg.PoolClient, work: Work, actor: string, kind: string, now: Date, details?: unknown) {
   const text = await saveDocument(db, work, now);
-  noteSaved(work, text);
   // Stored as a delta on the item's last full snapshot when that is small (snapshot-delta.ts).
   await appendSave(db, work, actor, kind, details, text);
 }
