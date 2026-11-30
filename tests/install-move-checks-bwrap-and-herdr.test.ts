@@ -48,6 +48,7 @@ async function createTargetBin(
   await writeFile(join(dir, 'loginctl'), '#!/bin/sh\n[ "$1" = "show-user" ] && { echo "Linger=yes"; exit 0; }\nexit 1\n', { mode: 0o755 });
   await writeFile(join(dir, 'git'), '#!/bin/sh\necho "git version 2.43.0"\nexit 0\n', { mode: 0o755 });
   await writeFile(join(dir, 'node'), '#!/bin/sh\n[ "$1" = "-v" ] && { echo "v24.0.0"; exit 0; }\nexit 1\n', { mode: 0o755 });
+  await writeFile(join(dir, 'claude'), '#!/bin/sh\n[ "$1" = "--version" ] && { echo "claude 1.0.0"; exit 0; }\nexit 1\n', { mode: 0o755 });
   if (options.bwrap === 'ok') {
     await writeFile(join(dir, 'bwrap'), '#!/bin/sh\ncase "$*" in */bin/true*) exit 0 ;; *) exit 1 ;; esac\n', { mode: 0o755 });
   } else if (options.bwrap === 'fail') {

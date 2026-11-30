@@ -6,8 +6,10 @@
 // or recently done item with the same faultKey instead of filing a duplicate), and otherwise raised
 // as one attention line — never filed again per cycle. Once a day it reports the staleness the record shows.
 import { randomUUID } from 'node:crypto';
+import { cpus, hostname, loadavg } from 'node:os';
 import { controlPlaneRecordPath, controlPlaneStaleLines, readControlPlaneRecord, type ControlPlaneRecord } from '../deploy-watch.js';
 import type { Work } from '../model.js';
+import { flakeBurstFiling, type FlakeBurstMachine } from '../model/flake-burst.js';
 import { readCredentialFile } from '../private-file.js';
 import { serverOrigin } from '../repository-setup.js';
 import { mainworksRepository } from '../scenarios.js';
@@ -420,5 +422,29 @@ export const fileFlakyCheck = async (
     { work, now: reads.now(), createWork: reads.createWork, note: reads.note },
     gateFiledItem(input, reads.baseBranch, repository, capabilities),
     input.description,
+  );
+};
+
+const localFlakeBurstMachine = (): FlakeBurstMachine => ({
+  host: hostname(), local: true, away: false, cores: cpus().length, busy: loadavg()[0] ?? null, celsius: null,
+});
+
+/** GY-4436: three or more checks cleared together on one trial's rerun file (or deduplicate into) one burst item naming the trial, checks, and machine load/reachability. */
+export const fileFlakeBurst = async (
+  reads: { createWork?: Parameters<typeof fileLoopFault>[0]['createWork']; note?: Parameters<typeof fileLoopFault>[0]['note']; git?: (args: string[]) => Promise<string>; baseBranch: string; now(): number },
+  repository: string,
+  work: readonly Work[],
+  input: { trial: string; checks: readonly string[]; machines?: readonly FlakeBurstMachine[] },
+) => {
+  const capabilities = reads.git ? await readProjectCapabilities(reads.git, `refs/remotes/origin/${reads.baseBranch}`).catch(() => undefined) : undefined;
+  const filing = flakeBurstFiling({
+    trial: input.trial,
+    checks: input.checks,
+    machines: input.machines?.length ? input.machines : [localFlakeBurstMachine()],
+  });
+  return fileLoopFault(
+    { work, now: reads.now(), createWork: reads.createWork, note: reads.note },
+    gateFiledItem(filing, reads.baseBranch, repository, capabilities),
+    filing.description,
   );
 };

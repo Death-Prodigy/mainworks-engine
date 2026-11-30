@@ -1,6 +1,7 @@
 // Concern: the control-plane merge executor (GY-1524) — the queue, one merge's steps against the ledger, the leased deploy-key push and the reconcile of intents a crash left open.
 import { dirname, join } from 'node:path';
 import type { Work } from '../model.js';
+import { flakeBurstThreshold, type FlakeBurstMachine } from '../model/flake-burst.js';
 import { batchLimit } from '../master/merge-writer-settings.js';
 import { evaluate } from '../model-boundary/gates.js';
 import { riskOf } from '../model-boundary/risk-class.js';
@@ -339,11 +340,19 @@ function knownRed(ports: Pick<MergePorts, 'note'>, run: MergeTrialRun): string[]
  * GY-3735: each test file that failed a trial and passed its rerun on the same tree is flaky: the open
  * "Flaky check on main: test:FILE" item gains a note, else the batch gate's item is filed. A filing that
  * fails never touches the trial's verdict. GY-3759: a file the merge adds (`added`) is absent at the base
- * tip, so it is the item's own test and nothing is filed for it.
+ * tip, so it is the item's own test and nothing is filed for it. GY-4436: three or more eligible files
+ * cleared together on one trial's rerun file (or deduplicate into) one burst item for that trial.
  */
-async function fileFlakes(ports: Pick<MergePorts, 'flaky' | 'note' | 'fileFlaky'>, run: MergeTrialRun, key: string, mergeSha: string, added: readonly string[]) {
-  for (const file of run.flaked?.files ?? []) {
-    if (added.includes(file)) continue;
+async function fileFlakes(ports: Pick<MergePorts, 'flaky' | 'note' | 'fileFlaky' | 'fileFlakeBurst' | 'machines'>, run: MergeTrialRun, key: string, mergeSha: string, added: readonly string[]) {
+  const eligible = (run.flaked?.files ?? []).filter(file => !added.includes(file));
+  if (!eligible.length) return;
+  if (eligible.length >= flakeBurstThreshold && ports.fileFlakeBurst) {
+    const trial = `${key}'s merge trial on ${mergeSha.slice(0, 12)}`;
+    const checks = eligible.map(file => `test:${file}`);
+    await ports.fileFlakeBurst(trial, checks, ports.machines?.()).catch(() => null);
+    return;
+  }
+  for (const file of eligible) {
     const check = `test:${file}`, text = `${file} failed in ${key}'s merge trial on ${mergeSha.slice(0, 12)} and passed on its rerun of the same tree. Make it deterministic.`;
     const open = await ports.flaky?.(check).catch(() => null);
     await (open ? ports.note?.(open, text, `trial-flaky:${open.key}:${mergeSha}:${file}`) : ports.fileFlaky?.(check, text))?.catch(() => null);
@@ -754,6 +763,10 @@ export interface MergePorts {
   withTrialSlot?<T>(key: string, run: () => Promise<T>, onStep?: (step: string) => void, heads?: { key: string; head: string }[], signal?: AbortSignal): Promise<T>;
   /** GY-3735: files the batch gate's "Flaky check on main: CHECK" item, or notes the one the fault key already has; absent, a trial's flake is only recorded on its trial. */
   fileFlaky?(check: string, text: string): Promise<unknown>;
+  /** GY-4436: files (or deduplicates into) one burst item when a trial's rerun clears three or more failed checks together. */
+  fileFlakeBurst?(trial: string, checks: readonly string[], machines?: readonly FlakeBurstMachine[]): Promise<unknown>;
+  /** GY-4436: current machine load and reachability readings for flake-burst reporting. */
+  machines?(): readonly FlakeBurstMachine[];
   /** GY-3545: records `text` as a note on `item` under `idempotencyKey`; absent, nothing is noted and a base-tip failure holds the head as before (GY-1834). */
   note?(item: Pick<Work, 'id' | 'key'>, text: string, idempotencyKey: string): Promise<unknown>;
 }
