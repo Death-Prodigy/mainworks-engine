@@ -91,7 +91,7 @@ function mainCheck(check: string, main: GateRecord | null | undefined) {
 const flowLines = (hours: number, flow: FlowNumbers | null, now: number, main?: GateRecord | null): string[] => flow
   ? [
       `${hours}-hour flow: ${flow.mergesPerHour.toFixed(1)} merges/h (${flow.merges} merges), ${flow.attemptsPerHour.toFixed(1)} attempts/h (${flow.attempts} attempts), first-pass yield ${percent(flow.firstPassYield)}, trials ${flow.trials}, flaky ${flow.flaky} (${percent(flow.flakyRate)}), reverts ${flow.reverts}.`,
-      `Rework causes (${hours}h): ${reworkCauses.map(cause => `${cause}: ${flow.rework[cause] ?? 0}`).join(', ')}.`,
+      `Rework causes (${hours}h): ${reworkCauses.map(cause => `${cause}: ${flow.rework[cause] ?? 0}`).join(', ')}; top review reasons: ${flow.reviewReasons?.length ? flow.reviewReasons.map(reason => `${reason.label} (${reason.count})`).join(', ') : 'none'}.`,
       ...(flow.trialFailures?.length ? [`Failing checks (${hours}h): ${flow.trialFailures.map(failing => {
         const mainResult = mainCheck(failing.check, main);
         return `${failing.check} ${failing.count}, last failed ${formatAge(failing.lastFailedAt, now)} ago, ${mainResult.scope}; newest ${failing.newest?.key ?? 'unavailable'} head ${failing.newest?.head ?? 'unavailable'} base ${failing.newest?.base ?? 'unavailable'}; latest main ${mainResult.latest}${failing.assertion ? ` (${failing.assertion})` : ''}`;
