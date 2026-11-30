@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -13,6 +13,7 @@ import { applyInstall, buildPlan, prepareInstall } from '../src/install/index.js
 import { fingerprint, importPrincipalToken, plannedPrincipals, reconcileRoster, rosterEntry, tokenFile } from '../src/install/secrets.js';
 import { externalRunsImportGrant } from '../src/server/principals.js';
 import { catFrom, deployedRoster, harness, REPOSITORY, type Harness, type HarnessOptions } from './install-harness.js';
+import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { api } from './helpers/api.js';
 
 // GY-1879: an installation keeps its principal roster in install.json as a durable record and every
@@ -43,6 +44,24 @@ const githubReleaseReads = [
 ];
 const principal = (fixture: Harness, args: string[]) => principalCommand(args, { ...fixture.deps, cwd: fixture.root });
 
+describe('install-principal-roster', { concurrency: true }, () => {
+// Stamp the harness's fixed source release so roster tests do not run 20 synchronous git status / git tag scans
+// of the Mainworks checkout, and isolate fake-transport imageLock from sibling shard files (GY-4401).
+const previousVersion = process.env.GRAPHYARD_VERSION, previousRevision = process.env.GRAPHYARD_BUILD_REVISION, previousLockRoot = process.env.MAINWORKS_LOCK_ROOT;
+before(async () => {
+  process.env.GRAPHYARD_VERSION = `unreleased ${'c'.repeat(12)}`;
+  process.env.GRAPHYARD_BUILD_REVISION = 'c'.repeat(40);
+  process.env.MAINWORKS_LOCK_ROOT = await temporaryDirectory('principal-roster-locks');
+});
+after(() => {
+  if (previousVersion === undefined) delete process.env.GRAPHYARD_VERSION; else process.env.GRAPHYARD_VERSION = previousVersion;
+  if (previousRevision === undefined) delete process.env.GRAPHYARD_BUILD_REVISION; else process.env.GRAPHYARD_BUILD_REVISION = previousRevision;
+  if (previousLockRoot === undefined) delete process.env.MAINWORKS_LOCK_ROOT; else process.env.MAINWORKS_LOCK_ROOT = previousLockRoot;
+});
+
+// Keep the compose-install tests sequential against each other so they never contend on imageLock's
+// exponential backoff, while overlapping them with the Postgres and CLI tests (GY-4401).
+describe('compose-roster', { concurrency: false }, () => {
 test('unit:principal-upsert-remove-single-entry-readback — principal add writes exactly one roster entry to GRAPHYARD_PRINCIPALS and install.json, changes no other variable, entry or token, reads the principal back from the control plane with its role and grant, and is a no-op when repeated; principal remove removes only that entry, with readback, and is a no-op when repeated', async () => {
   const fixture = await composeHarness();
   try {
@@ -238,6 +257,7 @@ test('unit:installer-roster-keeps-named-external-producer-across-apply — an ap
     assert.equal(variableWrites(first).length, writes);
   } finally { await first.cleanup(); }
 });
+});
 
 // --- The import route: the grant admits a run, its absence is refused by name, and it authorizes nothing else. ---
 
@@ -256,6 +276,7 @@ const github = {
     throw new Error(`unexpected GitHub read ${path}`);
   },
 };
+describe('unit:external-import-requires-grant', () => {
 let url: string;
 
 useTestStore('install-principal-roster', { repository: REPOSITORY, credentials: [operator, granted, ungranted].map(entry => ({ ...entry, token: tokens.get(entry.id)! })), serverOptions: github as any }, async ctx => {
@@ -292,7 +313,9 @@ test('unit:external-import-requires-grant — a producer without external-runs:i
   // A custom coordinator gets the reading authority the loop's readings need from its roster patterns (GY-2876).
   assert.deepEqual(rosterEntry({ id: 'custom-master', role: 'coordinator', proofs: ['manual:*'] }), { id: 'custom-master', role: 'coordinator', sessionKind: 'ai', proofs: ['manual:*'], source: 'principal' });
 });
+});
 
+describe('compose-roster-readback', { concurrency: false }, () => {
 test('unit:principal-upsert-remove-single-entry-readback — on a bundle provider (Compose) principal add rewrites the bundle with every deployed value as it stands, an unrelated setting kept and a pull-request-era App\'s variables dropped (GY-2010), and changes only GRAPHYARD_PRINCIPALS', async () => {
   let fixture: Harness | undefined;
   // `cat` reads back what the installer wrote, as a real machine would.
@@ -398,6 +421,7 @@ test('unit:principal-upsert-remove-single-entry-readback — principal add reach
     assert.doesNotMatch(bundle(), /127\.0\.0\.1:4310:/);
   } finally { await compose.cleanup(); }
 });
+});
 
 test('unit:install-principal-roster — init --scan --apply without an install writes no second roster or credentials', async () => {
   const fixture = await harness({ provider: 'compose' });
@@ -417,4 +441,5 @@ test('unit:install-principal-roster — init --scan --apply without an install w
     const proposal = JSON.parse(await readFile(join(fixture.root, '.graphyard/setup-proposal.json'), 'utf8'));
     for (const profile of proposal.profiles.workers) await assert.rejects(stat(profile.credentialFile), { code: 'ENOENT' });
   } finally { await fixture.cleanup(); }
+});
 });
