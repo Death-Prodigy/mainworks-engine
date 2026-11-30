@@ -169,8 +169,9 @@ function standIn(kind: WeakSet<object>, text: string) {
   return document;
 }
 function deepFreeze(value: unknown): unknown {
-  if (value && typeof value === 'object') {
-    for (const child of Object.values(value)) deepFreeze(child);
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    if (Array.isArray(value)) { for (let i = 0; i < value.length; i++) deepFreeze(value[i]); }
+    else { for (const key in value) deepFreeze((value as Record<string, unknown>)[key]); }
     Object.freeze(value);
   }
   return value;
@@ -191,13 +192,18 @@ function remember(version: string, document: Work) {
   }
 }
 
-/** The text `save` wrote for each document object, with the revision it wrote it at (`noteSaved`). */
-const savedTexts = new WeakMap<Work, { revision: number; text: string }>();
+/** The text `save` wrote for each document object, with the revision and row xmin it wrote it at (`noteSaved`). */
+const savedTexts = new WeakMap<Work, { revision: number; text: string; wx?: string }>();
 /**
  * Record the exact text `save` wrote for `work` (GY-1042): a stand-in cached from a save is built from
  * it, never from the object, which the rest of the batch may still change without saving again.
  */
-export function noteSaved(work: Work, text: string) { savedTexts.set(work, { revision: work.revision, text }); }
+export function noteSaved(work: Work, text: string, wx?: string) { savedTexts.set(work, { revision: work.revision, text, wx }); }
+
+/** The cluster identifier scoping row versions (`current_database() || ':' || pg_postmaster_start_time()`). */
+export async function clusterId(db: Queryable): Promise<string> {
+  return (await db.query(`SELECT ${clusterSql} AS cluster`)).rows[0].cluster as string;
+}
 
 /**
  * The rows this coordination transaction saved and still holds at the revision its save left
@@ -207,8 +213,19 @@ export function noteSaved(work: Work, text: string) { savedTexts.set(work, { rev
  * row versions it wrote itself (`xmin` its own transaction id) and the work index's revision, so a
  * row it did not write last is never mistaken for the document it saved.
  */
-export async function savedVersions(db: Queryable, works: readonly Work[]): Promise<SavedVersion[]> {
+export async function savedVersions(db: Queryable, works: readonly Work[], cluster?: string): Promise<SavedVersion[]> {
   if (!works.length) return [];
+  if (cluster && works.every(work => work.stage !== 'done')) {
+    const fast: SavedVersion[] = [];
+    let allFast = true;
+    for (const work of works) {
+      const written = savedTexts.get(work);
+      if (written && written.wx && written.revision === work.revision) {
+        fast.push({ version: `${cluster}/w/${work.id}:${written.wx}@${work.revision}`, rowVersion: written.wx, text: written.text });
+      } else { allFast = false; break; }
+    }
+    if (allFast) return fast;
+  }
   const rows = (await db.query(`SELECT w.id::text AS id, w.xmin::text AS wx, ${revisionSql} AS rev, ${clusterSql} AS cluster
     FROM work_items w JOIN work_index i ON i.id = w.id WHERE w.id::text = ANY($1::text[]) AND w.xmin::text = (pg_current_xact_id()::xid)::text AND COALESCE(i.settled AND i.summary IS NOT NULL, false) = false`, [works.map(work => work.id)])).rows;
   const versions = new Map<string, { version: string; rowVersion: string; revision: number }>(rows.map(row => [row.id, { version: `${row.cluster}/w/${row.id}:${row.wx}@${row.rev}`, rowVersion: row.wx as string, revision: Number(row.rev) }]));

@@ -130,7 +130,7 @@ test(`${proof} — loop migrates an update-shim:1 host without sudo, migrated co
   const [migratedLine] = outdatedShimAttention([reading]);
   assert.ok(migratedLine, 'migrated host carries one low-priority status line');
   assert.ok(
-    migratedLine.text.includes('updated without sudo; run mainworks host add vish@box when convenient to replace the installed helper'),
+    migratedLine.text.includes('updated without sudo (running current helper)'),
     `expected migrated wording, got: ${migratedLine.text}`,
   );
 
@@ -185,7 +185,7 @@ test(`${proof} — host with neither form shows the 'run mainworks host add' ins
   assert.equal(neither.older, true);
   const [neitherLine] = outdatedShimAttention([neither]);
   assert.ok(neitherLine, 'host with neither form shows host add instruction');
-  assert.match(neitherLine.text, /run mainworks host add vish@box in a terminal/);
+  assert.match(neitherLine.text, /run mainworks host add vish@box/);
 
   // GY-3896: a failed update keeps the host ready, is tried once a cycle at most, and shows the reason in one line.
   await rm(shimsDir(), { recursive: true, force: true });
@@ -202,5 +202,5 @@ test(`${proof} — host with neither form shows the 'run mainworks host add' ins
   const [failedLine] = outdatedShimAttention([failed]);
   assert.ok(failedLine);
   assert.match(failedLine.text, /Disk quota exceeded/);
-  assert.match(failedLine.next, /Run mainworks host add vish@box in a terminal/);
+  assert.match(failedLine.next, /Run mainworks host add vish@box/);
 });

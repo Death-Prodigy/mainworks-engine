@@ -241,6 +241,7 @@ test(`${proof} — prepare once from factory A, then factory B runs trials, Buil
   // Listed machine whose helper is too old for update-shim must NOT silently succeed; it falls through to prepare.
   const tooOldRun: ChildRun = async (command, args) => {
     if (command === 'ssh' && args.includes('-G')) return `user ${ownerLogin}\nhostname box\nport 22\n`;
+    if (command === 'ssh' && args.some(arg => arg.includes('sudo'))) throw Object.assign(new Error('sudo: a password is required'), { stderr: 'sudo: a password is required', status: 1 });
     if (command === 'ssh') {
       return [
         `shim ${'c'.repeat(64)}`,
@@ -257,7 +258,7 @@ test(`${proof} — prepare once from factory A, then factory B runs trials, Buil
   };
   await assert.rejects(
     withConfig(mainworksConfig, () => addHost(`${ownerLogin}@box`, { run: tooOldRun, terminal: false })),
-    { message: `Run this in a terminal: mainworks host add ${ownerLogin}@box` },
+    new RegExp(`${ownerLogin}@box needs a sudo password once`),
     'host add on a listed machine whose helper lacks update-shim falls through to prepare',
   );
 
@@ -265,11 +266,12 @@ test(`${proof} — prepare once from factory A, then factory B runs trials, Buil
   const unreachableRun: ChildRun = async (command, args) => {
     if (command === 'ssh' && args.includes('-G')) return `user ${ownerLogin}\nhostname box\nport 22\n`;
     if (command === 'ssh') throw Object.assign(new Error('unreachable'), { status: 255 });
+    if (command === 'tailscale') throw new Error('no tailscale');
     throw new Error(`unexpected command: ${command} ${args.join(' ')}`);
   };
   await assert.rejects(
     withConfig(mainworksConfig, () => addHost(`${ownerLogin}@box`, { run: unreachableRun, terminal: false })),
-    { message: `Run this in a terminal: mainworks host add ${ownerLogin}@box` },
+    new RegExp(`${ownerLogin}@box was not prepared:`),
     'host add on an unreachable listed machine falls through to prepare',
   );
 

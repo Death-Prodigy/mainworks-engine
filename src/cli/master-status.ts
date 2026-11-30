@@ -50,7 +50,8 @@ import { appRelease } from '../app-url.js';
 import { applicationAttention, reworkAttention } from '../master/attention.js';
 import { lastPublic, publicLinkOffLine } from '../model/incidents.js';
 import { trialFloorAttention } from '../merge-writer/trial-load.js';
-import { openHumanRequests, parkedOnHuman } from '../model/human-request.js';
+import { humanDecisionLabel, openHumanRequests, parkedOnHuman } from '../model/human-request.js';
+import { hostsNeedingOwnerAdd } from '../model/loop-presence.js';
 import { humanAsk } from '../model/human-ask.js';
 import { blockerSince } from '../model/work.js';
 import { formatAge } from '../model/duration.js';
@@ -359,6 +360,15 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     planner: master.run.planner?.enabled === false
       ? { on: false, by: master.run.planner.by, at: master.run.planner.at }
       : { on: true },
+    // GY-4302: every remaining owner ask in one line with the reason it needs a person.
+    ownerAsks: ownerAskLines({
+      openHumanRequests: openHumanRequests(open, now),
+      loggedOutAccounts: (fleet?.accounts ?? []).filter(account => account.enabled && account.roles.length && account.loggedIn === false && account.ineligible),
+      missingCommitOwner: ownerAttention.length > 0,
+      hostOwnerAdds: hostsNeedingOwnerAdd(stateHosts),
+      appArmorNeeded: [...trialImageFault, ...stepFailureAttention].some(entry => /mainworks-trial|apparmor_parser/i.test(entry.text)),
+      tailscaleSignIn: Boolean(linkOff && /tailscale/i.test(linkOff.doing)),
+    }),
     // GY-3095: the pipeline has stopped where a role cannot launch; each line names the role, the refusal, how long it has lasted and the next command.
     // GY-3204: and each application whose versionUrl lags main or fails to answer.
     attention: [...signoffAttention(open, now), ...plannerDraftAttention(open), ...humanAttention, ...reworkCaps, ...leaseLosses, ...blockerAttention, ...drained, ...fixedLimitAttention, ...imbalanceAttention, ...growth, ...trialImageFault, ...leadRepairAttention(state), ...unconfirmedWriteAttention(state?.mergeWriter, now), ...trialFloorAttention(), ...stopped, ...launchFailures, ...reworked, ...couldNotRunReviews, ...containedFailureAttention, ...(cursor ? reviewLaunchAttention(open, cursor, now, reviews) : []), ...(cursor ? hostCauseAttention(cursor) : []), ...backedOff, ...unlaunchableWorkerAttention(fleet), ...unspecifiedModelAttention(fleet), ...loggedOutAttention(fleet), ...wrongModelAttention(fleet), ...checkFaultAttention(fleet), ...allowanceAttention(fleet, now), ...applicationAttention(observed), ...(declarationError ? [{ subject: 'delivery.applications', text: `Applications not observed: ${declarationError}`, next: `Fix graphyard.json delivery on ${master.baseBranch}` }] : []), ...stepFailureAttention, ...messageAttention, ...fetchRefused, ...launchBackoff, ...heldGateAttention, ...outdatedShimAttention(stateHosts, listedMachines), ...benchedHostAttention(stateHosts), ...connectionResetAttention(remoteRuns), ...zeroRemoteShareAttention(remoteRuns, stateHosts), ...gateStalled, ...deployReleaseAttention(state, now), ...controlPlaneUpdateAttention(controlRecord), ...overloadAttention, ...flowAttention, ...databaseAttention, ...slowQueryAttention(slowest, now), ...lockHoldAttention(slowRead.lockHold ?? null, now), ...linkAttention, ...ownerAttention, ...(bench?.attention ? [bench.attention] : []), ...slowPullAttention(readImagePulls()), ...repeatedFailureAttention(snapshot.work, now),
@@ -520,6 +530,40 @@ export const wrongModelAttention = (fleet: Pick<FleetView, 'accounts'> | null) =
 /** GY-3788: each enabled account whose live check hit its own environment fault, recorded once as attention while leaving the account usable. */
 export const checkFaultAttention = (fleet: Pick<FleetView, 'accounts'> | null) => (fleet?.accounts ?? []).filter(account => account.enabled && account.fault).map(account =>
   ({ subject: `account ${account.name}`, text: `${account.name}: ${account.fault}`, next: `Fix the live check environment for ${account.name}; the account stays usable and its next passing check clears this` }));
+/** GY-4302: every remaining owner ask in one plain line with the reason it needs a person. */
+export function ownerAskLines(input: {
+  openHumanRequests: readonly { work: string; request: { kind: string; ask?: string | null; needed: string } }[];
+  loggedOutAccounts: readonly { name: string; roles: readonly { role: string }[] }[];
+  missingCommitOwner: boolean;
+  hostOwnerAdds?: readonly { host: string; machine: string; command: string }[];
+  appArmorNeeded?: boolean;
+  tailscaleSignIn?: boolean;
+}): string[] {
+  const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+  const lines: string[] = [];
+  for (const row of input.openHumanRequests) {
+    const reason = (humanDecisionLabel as Record<string, string>)[row.request.kind] ?? row.request.kind;
+    lines.push(oneLine(`${row.work}: ${humanAsk(row.request)} (needs a person: ${reason})`));
+  }
+  for (const account of input.loggedOutAccounts) {
+    const roles = account.roles.map(entry => entry.role).join(', ');
+    lines.push(oneLine(`${account.name}: log in again${roles ? ` for ${roles}` : ''} (needs a person: account credential)`));
+  }
+  if (input.missingCommitOwner) {
+    lines.push(oneLine(`Commit author: ${ownerAttentionLine} (needs a person: owner identity)`));
+  }
+  for (const entry of input.hostOwnerAdds ?? []) {
+    lines.push(oneLine(`${entry.machine}: run ${entry.command} once to update its old helper (needs a person: sudo password once)`));
+  }
+  if (input.appArmorNeeded) {
+    lines.push(oneLine(`Trial AppArmor profile: rerun mainworks up to load mainworks-trial (needs a person: sudo password once)`));
+  }
+  if (input.tailscaleSignIn) {
+    lines.push(oneLine(`Team access: sign in to Tailscale on this machine so the public link serves (needs a person: Tailscale account credential)`));
+  }
+  return lines;
+}
+
 /** GY-3302: each enabled account serving a role whose model names no concrete id runs its runtime's default, perhaps a free model. */
 export const unspecifiedModelAttention = (fleet: Pick<FleetView, 'accounts'> | null) => (fleet?.accounts ?? []).filter(account => account.enabled && account.roles.length).flatMap(account => {
   const text = unspecifiedModel(account);

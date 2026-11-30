@@ -164,12 +164,12 @@ test(`${proof} — two ready items with free builder slots launches one planner 
   assert.equal(f.prompts.length, 1, 'does not launch a second planner session within the two-hour cooldown');
 });
 
-test(`${proof} — three ready items with free builder slots does not launch the planner`, async () => {
-  const f = await fixture({ work: [makeWork('GY-501'), makeWork('GY-502'), makeWork('GY-503')], workers: 4 });
+test(`${proof} — four ready items with free builder slots does not launch the planner`, async () => {
+  const f = await fixture({ work: [makeWork('GY-501'), makeWork('GY-502'), makeWork('GY-503'), makeWork('GY-504')], workers: 4 });
 
   await f.cycle();
-  assert.equal(f.prompts.length, 0, 'no planner launch when three ready items exist');
-  assert.equal(f.createdPayloads.length, 0, 'no draft filed when three ready items exist');
+  assert.equal(f.prompts.length, 0, 'no planner launch when four ready items exist');
+  assert.equal(f.createdPayloads.length, 0, 'no draft filed when four ready items exist');
 });
 
 function runningSession(id: string): NonNullable<Work['sessions']>[number] {
@@ -203,24 +203,24 @@ test(`${proof} — two ready items with no free builder slots does not launch th
 });
 
 test(`${proof} — counts released-and-unclaimed items and excludes actively claimed items`, async () => {
-  const releasedUnclaimed = makeWork('GY-503', { stage: 'build', ready: true, lease: null, sessions: [] });
-  const threeUnclaimed = await fixture({
+  const releasedUnclaimed = makeWork('GY-504', { stage: 'build', ready: true, lease: null, sessions: [] });
+  const fourUnclaimed = await fixture({
     workers: 4,
-    work: [makeWork('GY-501'), makeWork('GY-502'), releasedUnclaimed],
+    work: [makeWork('GY-501'), makeWork('GY-502'), makeWork('GY-503'), releasedUnclaimed],
   });
-  await threeUnclaimed.cycle();
-  assert.equal(threeUnclaimed.prompts.length, 0, 'three ready/released-and-unclaimed items stay above the low-water mark');
+  await fourUnclaimed.cycle();
+  assert.equal(fourUnclaimed.prompts.length, 0, 'four ready/released-and-unclaimed items stay at or above the low-water mark');
 
-  const claimed = makeWork('GY-503', {
+  const claimed = makeWork('GY-504', {
     stage: 'build',
     ready: true,
     lease: { owner: 'worker-1', epoch: 1, expiresAt: new Date(start + 30 * minute).toISOString() },
     sessions: [runningSession('w1:1')],
   });
-  const twoUnclaimed = await fixture({
+  const threeUnclaimed = await fixture({
     workers: 4,
-    work: [makeWork('GY-501'), makeWork('GY-502'), claimed],
+    work: [makeWork('GY-501'), makeWork('GY-502'), makeWork('GY-503'), claimed],
   });
-  await twoUnclaimed.cycle();
-  assert.equal(twoUnclaimed.prompts.length, 1, 'claimed item does not count toward the ready low-water mark');
+  await threeUnclaimed.cycle();
+  assert.equal(threeUnclaimed.prompts.length, 1, 'claimed item does not count toward the ready low-water mark');
 });

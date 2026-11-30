@@ -243,7 +243,7 @@ export async function resolveInstallPaths(options: ResolveInstallPathsOptions = 
       } else {
         const available = discoverInstalls(homes).map(entry => entry.name);
         if (!available.length && confined) {
-          throw new Error(`The install record for ${options.install} is hidden from this session (checked ${homes.join(' and ')}); run mainworks paths on the host outside a confined session`);
+          throw new Error(`The install record for ${options.install} is hidden from this session (checked ${homes.join(' and ')}); read it from an unconfined host process or pass a readable config home`);
         }
         throw new Error(`No install named ${options.install} found under ${homes.join(' or ')}${available.length ? ` (available: ${available.join(', ')})` : '; run mainworks up --repo OWNER/NAME'}`);
       }
@@ -278,7 +278,7 @@ export async function resolveInstallPaths(options: ResolveInstallPathsOptions = 
           target = fromCheckout;
           checkout = cwdCheckout;
         } else if (confined) {
-          throw new Error(`The install record is hidden from this session (checked ${homes.join(' and ')}); run mainworks paths on the host outside a confined session`);
+          throw new Error(`The install record is hidden from this session (checked ${homes.join(' and ')}); read it from an unconfined host process or pass a readable config home`);
         } else {
           throw new Error(`No install found under ${homes.join(' or ')}; run mainworks up --repo OWNER/NAME`);
         }
