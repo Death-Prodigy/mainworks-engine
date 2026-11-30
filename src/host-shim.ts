@@ -36,7 +36,7 @@ const warmImagePattern = /^graphyard-warm:[0-9a-f]{12}-(?:[0-9a-f]{12}|none)(?:-
 /** GY-3405: no agent session runs longer on a host; Mainworks ends every session well before. */
 const sessionHours = 8;
 /** GY-3517: the verbs this shim speaks, each with a revision; bump only when a release changes behaviour a trial relies on. */
-export const hostShimVerbs = ['probe:1', 'probe:2', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'run-shard:4', 'run-e2e:1', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1', 'share:2', 'shares:1'];
+export const hostShimVerbs = ['probe:1', 'probe:2', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'run-shard:4', 'run-shard:5', 'run-e2e:1', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1', 'share:2', 'shares:1'];
 /** The verbs a merge trial uses: a host whose shim lacks any of them (and every older form the coordinator still speaks) takes no shards until prepare runs again there. */
 export const trialVerbs = hostShimVerbs.filter(verb => !/^(?:run-session|update-shim|shares?|run-e2e):/.test(verb));
 /** GY-3804: older verb revisions the coordinator still speaks beside the current one in `hostShimVerbs`. */
@@ -47,6 +47,7 @@ const olderTrialVerbs: Readonly<Record<string, readonly string[]>> = {
   'prepare-run:2': ['prepare-run:1'],
   'run-shard:3': ['run-shard:2'],
   'run-shard:4': ['run-shard:3', 'run-shard:2'],
+  'run-shard:5': ['run-shard:4', 'run-shard:3', 'run-shard:2'],
 };
 /** Shims released before the probe listed its verbs, by digest: the verbs each speaks (GY-3549's shim). */
 export const legacyShimVerbs: Record<string, readonly string[]> = {
@@ -66,6 +67,9 @@ export const supportsRunShardNonce = supportsVerb('run-shard:3');
 /** GY-4150: whether a probed helper counts trial slots in gy-compute's shared pool rather than per install. */
 export const hasSharedTrialSlots = (probe: { shim: string | null; verbs: string[] | null }) =>
   probeShimVerbs(probe).includes('run-shard:4');
+/** GY-4348: whether a probed helper runs trial containers without a fixed --memory cap. */
+export const hasUncappedTrialMemory = (probe: { shim: string | null; verbs: string[] | null }) =>
+  probeShimVerbs(probe).includes('run-shard:5');
 /** GY-4140: whether a host's probed verbs run e2e cases on the bridge network (absent verbs default to current); a host without it runs none, and readiness never depends on it. */
 export const supportsNetworkedE2e = supportsVerb('run-e2e:1');
 /** GY-4255: whether a host's probed verbs report per-CPU heat limits and accept per-host hotCelsius overrides (absent verbs default to current). */
@@ -636,7 +640,7 @@ else:
             load_spec['hotCelsiusOverride'] = hot_override
         spec = {'image': run_image, 'mounts': [[run, run, False]], 'network': network,
                 'deadline': min(deadline, int(time.time() * 1000) + 3 * 3600 * 1000), 'docker': os.environ['DOCKER_HOST'], 'user': '1000:0',
-                'limits': {'cpus': max(1, min(cpus, cores)), 'memory': '%dm' % max(512, mem_total_mb() // cap), 'pids': 4096},
+                'limits': {'cpus': max(1, min(cpus, cores)), 'pids': 4096},
                 'apparmor': '${trialAppArmorProfile}' if has_apparmor() else None, 'load': load_spec}
         prelude = (
             'umask 0002; '

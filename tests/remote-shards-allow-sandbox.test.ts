@@ -38,7 +38,7 @@ test('integration:remote-shards-allow-sandbox — the remote launcher lets a sha
   for (const flag of ['--security-opt=seccomp=unconfined', '--security-opt=systempaths=unconfined',
     '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--network=none', '--pids-limit=4096']) assert.ok(words.includes(flag), `${flag}: ${words}`);
   assert.match(words, /--cpus=\d+ /);
-  assert.match(words, /--memory=\d+m /);
+  assert.doesNotMatch(words, /--memory(?:=|\s)/, 'GY-4348: no fixed per-container memory cap on trial containers');
   assert.match(words, new RegExp(`--host unix:///run/user/${process.getuid!()}/docker\\.sock`), 'the user\'s rootless Docker');
   assert.doesNotMatch(words, /privileged|docker\.sock,|apparmor=unconfined|--cap-add/);
 

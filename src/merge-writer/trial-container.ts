@@ -43,13 +43,13 @@ ${trialAdmission}
 slot = admit() if load else None
 docker = ['docker', '--host', spec.get('docker', 'unix:///var/run/docker.sock')]
 # Tests start nested sandboxes, so seccomp and system paths are unconfined, here and on a remote shard (GY-3549),
-# which also runs under CPU, memory and process limits.
+# which also runs under CPU and process limits (GY-4348: no fixed per-container memory cap).
 limits = spec.get('limits')
 args = docker + ['create', '--name', container_name, '-i', '--init',
         *(['--cpuset-cpus=' + spec['allowedCpus']] if spec.get('allowedCpus') else []),
         '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges',
         '--security-opt=seccomp=unconfined', '--security-opt=systempaths=unconfined',
-        *(['--cpus=' + str(limits['cpus']), '--memory=' + str(limits['memory']), '--pids-limit=' + str(limits['pids'])] if limits else []), '--network=' + spec['network'],
+        *(['--cpus=' + str(limits['cpus']), '--pids-limit=' + str(limits['pids'])] if limits else []), '--network=' + spec['network'],
         *(['--security-opt=apparmor=' + spec['apparmor']] if spec.get('apparmor') else []),
         *(['--cpu-shares=' + str(load['cpuShares'])] if load and load.get('cpuShares') else []),
         '--ulimit', 'core=0', '--user', spec.get('user') or str(os.getuid()) + ':' + str(os.getgid()),

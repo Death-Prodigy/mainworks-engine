@@ -71,7 +71,7 @@ socket.on('error', error => done(error.code)); socket.on('timeout', () => done('
     for (const flag of ['--network=none', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--read-only', '--pids-limit=4096', '--user 1000:0']) assert.ok(words.includes(flag), `${flag}: ${words}`);
     assert.match(words, /--cpus=\d+ /);
     assert.ok(Number(/--cpus=(\d+)/.exec(words)![1]) <= Number(/^cores (\d+)$/m.exec(shim('probe').stdout)![1]), 'CPUs are clamped to the host\'s cores');
-    assert.match(words, /--memory=\d+m /);
+    assert.doesNotMatch(words, /--memory(?:=|\s)/, 'GY-4348: no fixed per-container memory cap on trial containers');
     assert.doesNotMatch(words, /apparmor=unconfined|docker\.sock,|privileged|--network=(?!none)/, 'never AppArmor unconfined, never the Docker socket or a network');
     for (const flag of ['--security-opt=seccomp=unconfined', '--security-opt=systempaths=unconfined']) assert.ok(words.includes(flag), `GY-3549 nested sandboxes: ${flag}`);
     assert.match(words, new RegExp(`--host unix:///run/user/${process.getuid!()}/docker\\.sock`), 'the user\'s rootless Docker');
