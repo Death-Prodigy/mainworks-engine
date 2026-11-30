@@ -128,23 +128,25 @@ export const installCommands = defineCommands([
       '                                --plan prints every action with secrets redacted and',
       '                                changes nothing; --apply executes the same plan. UAT and',
       '                                production resources that cost money are created only with --create-environments.',
-      '  install move --to HOST [--into DIR] [--plan]',
+      '  install move --to HOST [--into DIR] [--plan] [--start]',
       '                                Move this install to HOST: refuses while an item is leased, trialled or queued',
       '                                to merge or a file to copy is unreadable; stops the loop, copies the install files,',
       '                                the credential directory, every credential file the lead\'s config names (0600) and the',
       '                                main Git repository the checkout and its CLI releases are worktrees of, provisions',
       '                                the merge-trial image on HOST and sets hostId there; then re-points the registry',
       '                                accounts on this host, stops the control plane, copies the database and prints',
-      '                                what to start. A failure starts the install again. --plan changes nothing.',
+      '                                what to start. With --start, starts the moved install on HOST over SSH and waits',
+      '                                for its /healthz to report the moved commit, stopping HOST and restarting this',
+      '                                host on failure. A failure starts the install again. --plan changes nothing.',
     ],
     // The installer creates the connection file; it must never read a stale one.
     readsConnection: () => false,
     async run(context) {
       if (context.id === 'move') {
-        const { values } = parseArgs({ args: context.args, options: { to: { type: 'string' }, into: { type: 'string' }, plan: { type: 'boolean' } }, allowPositionals: false });
-        if (!values.to) throw new Error('Use install move --to HOST [--into DIR] [--plan]');
+        const { values } = parseArgs({ args: context.args, options: { to: { type: 'string' }, into: { type: 'string' }, plan: { type: 'boolean' }, start: { type: 'boolean' } }, allowPositionals: false });
+        if (!values.to) throw new Error('Use install move --to HOST [--into DIR] [--plan] [--start]');
         const { moveInstall } = await import('../install/move.js');
-        return context.print(await moveInstall(context.repositoryRoot(), { to: values.to, ...(values.into ? { into: values.into } : {}), plan: !!values.plan }));
+        return context.print(await moveInstall(context.repositoryRoot(), { to: values.to, ...(values.into ? { into: values.into } : {}), plan: !!values.plan, start: !!values.start }));
       }
       const [{ applyInstall, buildPlan, installRequestFromArgs, prepareInstall }, { readSecretFromStdin }, { chooseInstallLayout }] = await Promise.all([
         import('../install/index.js'), import('./context.js'), import('../install/layout.js'),

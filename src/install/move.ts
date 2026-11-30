@@ -30,6 +30,8 @@ import { commandFailure, shellQuote, type CommandResult, type RunOptions, type T
 import { persistLoopStateScope } from '../loop-state.js';
 import { deduplicateHostRecords, ownerMachineDirectory, parseHostRecords } from '../hosts.js';
 import { standardConfigPair, stateDirectory } from './layout.js';
+import { recordedCommit } from '../release.js';
+import { cliCommit } from '../protocol-version.js';
 
 export interface MoveApi { read(path: string): Promise<any>; write(path: string, data: unknown): Promise<any> }
 export interface MoveDependencies {
@@ -46,6 +48,10 @@ export interface MoveDependencies {
   run?: (program: string, args: string[]) => Promise<void>;
   /** Docker for the trial image; default runs it on the target — over SSH, deferred to first start for a stand-in directory. */
   transport?: Transport;
+  /** How long `--start` waits for the target's `/healthz` to report the moved commit (default 60_000 ms). */
+  healthTimeoutMs?: number;
+  /** How often `--start` polls the target's `/healthz` (default 1_000 ms). */
+  healthIntervalMs?: number;
 }
 
 const run = (program: string, args: string[]) => new Promise<void>((accept, reject) => {
@@ -164,14 +170,55 @@ function composeServerImage(composeFile: string): string | null {
 
 const firstLine = (text: string) => text.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? '';
 
+/** The 40-char commit a `/healthz` body reports serving: `commit`, else `revision`. */
+const healthCommit = (body: unknown): string | null => {
+  if (!body || typeof body !== 'object') return null;
+  const record = body as Record<string, unknown>;
+  for (const value of [record.commit, record.revision]) {
+    const sha = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    if (/^[0-9a-f]{40}$/.test(sha)) return sha;
+  }
+  return null;
+};
+
+/** Probes `healthUrl` on the target over SSH using curl (falling back to node). */
+async function probeTargetHealth(
+  remoteExec: (program: string, args: string[], options?: RunOptions) => Promise<CommandResult>,
+  healthUrl: string,
+  timeoutMs: number,
+): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; output: string }> {
+  const quoted = shellQuote(healthUrl);
+  const script = `if command -v curl >/dev/null 2>&1; then curl -sS --max-time 5 -w '\\n%{http_code}' ${quoted}; elif command -v node >/dev/null 2>&1; then node -e 'fetch(process.argv[1],{signal:AbortSignal.timeout(5000)}).then(async r=>{process.stdout.write(await r.text()+"\\n"+r.status)}).catch(e=>{process.stderr.write((e&&e.message)||String(e));process.exit(1)})' ${quoted}; else echo "neither curl nor node is available on target to probe health" >&2; exit 127; fi`;
+  const result = await remoteExec('sh', ['-c', script], { timeout: Math.max(timeoutMs, 10_000) });
+  if (result.code !== 0) {
+    const output = [result.stderr, result.stdout].map(s => s.trim()).filter(Boolean).join('\n') || `exited with ${result.code}`;
+    return { ok: false, output };
+  }
+  const trimmed = result.stdout.trimEnd();
+  const splitAt = trimmed.lastIndexOf('\n');
+  const rawBody = splitAt >= 0 ? trimmed.slice(0, splitAt) : '';
+  const status = Number(splitAt >= 0 ? trimmed.slice(splitAt + 1).trim() : trimmed);
+  if (status !== 200) {
+    return { ok: false, output: `HTTP ${Number.isFinite(status) ? status : 'unknown'}${rawBody ? `: ${firstLine(rawBody)}` : ''}` };
+  }
+  try {
+    const parsed = JSON.parse(rawBody);
+    if (!parsed || typeof parsed !== 'object') return { ok: false, output: `invalid JSON from /healthz: ${firstLine(rawBody)}` };
+    return { ok: true, body: parsed as Record<string, unknown> };
+  } catch {
+    return { ok: false, output: `invalid JSON from /healthz: ${firstLine(rawBody)}` };
+  }
+}
+
 /** The move of the install whose checkout is ROOT to host TO; `into` writes the target's files under that directory instead of `TO:` over SSH. */
-export async function moveInstall(root: string, options: { to: string; into?: string; plan?: boolean }, dependencies: MoveDependencies = {}) {
+export async function moveInstall(root: string, options: { to: string; into?: string; plan?: boolean; start?: boolean }, dependencies: MoveDependencies = {}) {
   root = resolve(root);
   const masterFile = join(stateDirectory(root), 'master.json'), connectionFile = join(stateDirectory(root), 'connection.json');
   const stored = JSON.parse(await readFile(masterFile, 'utf8'));
   const config = masterConfigSchema.parse(stored);
   const from = config.hostId, to = options.to.trim();
-  if (!to) throw new Error('Use install move --to HOST [--into DIR] [--plan]');
+  if (!to) throw new Error('Use install move --to HOST [--into DIR] [--plan] [--start]');
+  if (options.start && options.into) throw new Error('--start starts the install on the target host over SSH and cannot be used with --into');
   if (to === from) throw new Error(`This install is already on ${to}`);
   const installId = installIdFor(config.repository), directory = installDirectory(installId, dependencies.configHome);
   const remoteExec = (program: string, args: string[], runOptions: RunOptions = {}): Promise<CommandResult> =>
@@ -332,11 +379,11 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     trialImage: { title: trialImage.title, command: trialImage.command }, stop: stop.map(command => command.join(' ')), start };
   if (options.plan) {
     const next = !refusals.length
-      ? 'Rerun without --plan to move the install'
+      ? (options.start ? `Rerun without --plan to move and start the install on ${to}` : 'Rerun without --plan to move the install')
       : workRefusals.length && !signingKeyConflict && !targetRefusals.length
         ? 'Wait until nothing is leased, trialled or queued, then rerun without --plan'
         : `Resolve the refusals above on ${to}, then rerun without --plan`;
-    return { ...plan, applied: false, next };
+    return { ...plan, applied: false, started: false, next };
   }
   if (refusals.length) {
     if (workRefusals.length && !signingKeyConflict && !targetRefusals.length) {
@@ -379,10 +426,29 @@ export async function moveInstall(root: string, options: { to: string; into?: st
       } finally { await rm(scratch, { recursive: true, force: true }); }
     }
   };
+  // GY-4296: capture the moved commit before stopping the source control plane so --start can verify target /healthz reports it.
+  let expectedCommit: string | null = null;
+  if (options.start) {
+    try {
+      const response = await fetch(`${config.url.replace(/\/+$/, '')}/healthz`, { signal: AbortSignal.timeout(10_000) });
+      if (response.ok) expectedCommit = healthCommit(await response.json());
+    } catch { /* fall back to the moved checkout's commit */ }
+    expectedCommit ??= recordedCommit(root) ?? cliCommit(root);
+  }
+
   // The loop stops first and the control plane last: the accounts are re-pointed through the
   // control plane once every file is on the target, and only then is the database stopped and copied.
   const stopped = new Set<string[][]>(), repointed: string[] = [];
+  let targetPlaneStarted = false, targetUnitsStarted = false;
   const stopNow = async (commands: string[][]) => { if (!commands.length) return; stopped.add(commands); await stopping(commands); };
+  const runTargetStep = async (step: string, program: string, args: string[], runOptions: RunOptions = {}) => {
+    const result = await remoteExec(program, args, runOptions);
+    if (result.code !== 0) {
+      const output = [result.stderr, result.stdout].map(text => text.trim()).filter(Boolean).join('\n') || `exited with ${result.code}`;
+      throw new Error(`step "${step}" failed: ${output}`);
+    }
+    return result;
+  };
   try {
     await stopNow(loopStop);
     for (const path of directories) {
@@ -480,9 +546,69 @@ export async function moveInstall(root: string, options: { to: string; into?: st
       await copy(volumeArchive, { dest: join(targetDirectory, basename(volumeArchive)) });
     }
     if (options.into) await writeFile(join(resolve(options.into), 'start.sh'), `#!/bin/sh\nset -e\n${start.join('\n')}\n`, { mode: 0o700 });
+    if (options.start) {
+      if (!local) {
+        await runTargetStep('create database volume on target', 'docker', ['volume', 'create', volume], { timeout: 60_000 });
+        await runTargetStep('restore database volume on target', 'docker', ['run', '--rm', '-v', `${volume}:/data`, '-v', `${targetDirectory}:/in`, 'postgres:17-alpine', 'tar', '-C', '/data', '-xf', '/in/graphyard-data.tar'], { timeout: 300_000 });
+        await runTargetStep('prepare server image on target', 'sh', ['-c', `docker image inspect ${shellQuote(serverImage!)} >/dev/null 2>&1 || docker build --tag ${shellQuote(serverImage!)} ${shellQuote(serverImageSource)}`], { timeout: 300_000 });
+        targetPlaneStarted = true;
+        await runTargetStep('start control plane on target', 'docker', ['compose', '--project-directory', join(targetDirectory, 'compose'), 'up', '-d'], { timeout: 120_000 });
+      }
+      if (unitNames.length) {
+        await runTargetStep('reload user systemd on target', 'systemctl', ['--user', 'daemon-reload'], { timeout: 60_000 });
+        targetUnitsStarted = true;
+        await runTargetStep('start units on target', 'systemctl', ['--user', 'start', ...unitNames], { timeout: 60_000 });
+      }
+      const healthUrl = `${config.url.replace(/\/+$/, '')}/healthz`;
+      const timeoutMs = dependencies.healthTimeoutMs ?? 60_000;
+      const intervalMs = dependencies.healthIntervalMs ?? 1_000;
+      const deadline = Date.now() + timeoutMs;
+      let healthy = false, lastOutput = '';
+      while (true) {
+        const probe = await probeTargetHealth(remoteExec, healthUrl, Math.min(10_000, Math.max(1_000, deadline - Date.now())));
+        if (probe.ok) {
+          const body = probe.body;
+          if (body.ok !== true || body.healthy === false) {
+            const causes = Array.isArray(body.causes) && body.causes.length ? `: ${body.causes.join('; ')}` : '';
+            lastOutput = `target /healthz reported unhealthy${causes}`;
+          } else if (expectedCommit) {
+            const got = healthCommit(body);
+            if (got === expectedCommit) { healthy = true; break; }
+            lastOutput = got
+              ? `target /healthz reported commit ${got.slice(0, 12)}, expected ${expectedCommit.slice(0, 12)}`
+              : `target /healthz did not report commit ${expectedCommit.slice(0, 12)}`;
+          } else {
+            healthy = true;
+            break;
+          }
+        } else {
+          lastOutput = probe.output;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await new Promise(wait => setTimeout(wait, Math.min(intervalMs, remaining)));
+      }
+      if (!healthy) {
+        throw new Error(`step "wait for target health" failed: ${lastOutput || 'no answer within bound'}`);
+      }
+      if (unitNames.length) {
+        await runTargetStep('enable units on target', 'systemctl', ['--user', 'enable', ...unitNames], { timeout: 60_000 });
+      }
+    }
   } catch (error) {
     const undone: string[] = [];
     try {
+      // Stop anything started on the target before restarting the source, so only one host runs at a time.
+      if (targetUnitsStarted && unitNames.length) {
+        const stopRes = await remoteExec('systemctl', ['--user', 'stop', ...unitNames], { timeout: 60_000 });
+        if (stopRes.code !== 0) throw commandFailure('systemctl', stopRes);
+        undone.push(`stopped ${unitNames.join(', ')} on ${to}`);
+      }
+      if (targetPlaneStarted && !local) {
+        const stopRes = await remoteExec('docker', ['compose', '--project-directory', join(targetDirectory, 'compose'), 'stop'], { timeout: 60_000 });
+        if (stopRes.code !== 0) throw commandFailure('docker', stopRes);
+        undone.push(`stopped the control plane on ${to}`);
+      }
       // The control plane first, so the accounts can be pointed back before the loop dispatches again.
       const restart = async (commands: string[][], what: string) => {
         if (!stopped.has(commands)) return;
@@ -504,5 +630,8 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     }
     throw new Error(`The move to ${to} failed: ${(error as Error).message}. Undone: ${undone.length ? undone.join('; ') : 'nothing had changed'}; the install still runs on ${from}`);
   }
-  return { ...plan, applied: true, next: `On ${to}, run: ${start.join(' && ')}` };
+  if (options.start) {
+    return { ...plan, applied: true, started: true, ...(expectedCommit ? { commit: expectedCommit } : {}), next: `The install is running on ${to}` };
+  }
+  return { ...plan, applied: true, started: false, next: `On ${to}, run: ${start.join(' && ')}` };
 }
