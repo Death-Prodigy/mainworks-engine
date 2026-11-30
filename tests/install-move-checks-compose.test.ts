@@ -43,6 +43,7 @@ async function createTargetBin(dir: string, options: { compose: boolean }) {
   await writeFile(join(dir, 'systemctl'), '#!/bin/sh\n[ "$1" = "--user" ] && [ "$2" = "show-environment" ] && exit 0\nexit 1\n', { mode: 0o755 });
   await writeFile(join(dir, 'git'), '#!/bin/sh\necho "git version 2.43.0"\nexit 0\n', { mode: 0o755 });
   await writeFile(join(dir, 'node'), '#!/bin/sh\n[ "$1" = "-v" ] && { echo "v24.0.0"; exit 0; }\nexit 1\n', { mode: 0o755 });
+  await writeFile(join(dir, 'loginctl'), '#!/bin/sh\n[ "$1" = "show-user" ] && { echo "Linger=yes"; exit 0; }\nexit 1\n', { mode: 0o755 });
   const dockerScript = options.compose
     ? '#!/bin/sh\n[ "$1" = "info" ] && exit 0\n[ "$1" = "compose" ] && [ "$2" = "version" ] && { echo "Docker Compose version v2.29.7"; exit 0; }\nexit 1\n'
     : '#!/bin/sh\n[ "$1" = "info" ] && exit 0\nif [ "$1" = "compose" ]; then echo "docker: \'compose\' is not a docker command." >&2; exit 1; fi\nexit 1\n';
