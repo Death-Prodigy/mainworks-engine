@@ -22,7 +22,7 @@ interface SharedServer {
   context: BrowserContext;
   page: Page;
   reset(logFile: string): Promise<void>;
-  child: { send(message: string): void };
+  child: { send(message: string): void | Promise<void> };
 }
 const test = base.extend<{}, { server: SharedServer }>({
   server: [async ({ browser }, use, workerInfo) => {
@@ -30,7 +30,7 @@ const test = base.extend<{}, { server: SharedServer }>({
     let url: string;
     let forked: ChildProcess | undefined;
     let reset: (logFile: string) => Promise<void>;
-    let child: { send(message: string): void };
+    let child: { send(message: string): void | Promise<void> };
 
     const sharedEnv = process.env.MASTER_UX_SHARED_SERVERS;
     if (sharedEnv) {
@@ -42,8 +42,11 @@ const test = base.extend<{}, { server: SharedServer }>({
         if (!res.ok) throw new Error(`slot ${slotIndex} reset failed: ${res.status}`);
       };
       child = {
-        send: (message: string) => {
-          if (message === 'drop-terminals') void fetch(`${parsed.controlUrl}/slot/${slotIndex}/drop-terminals`, { method: 'POST' });
+        send: async (message: string) => {
+          if (message === 'drop-terminals') {
+            const res = await fetch(`${parsed.controlUrl}/slot/${slotIndex}/drop-terminals`, { method: 'POST' });
+            if (!res.ok) throw new Error(`slot ${slotIndex} drop-terminals failed: ${res.status}`);
+          }
         },
       };
     } else {
@@ -208,7 +211,8 @@ test(`e2e:master-page-ux — history, fitting, native input, clipboard, reconnec
     await expect(page.locator('.terminal-session')).toHaveAttribute('title', 'second-account · codex · w1:replacement');
     f.current.master.pane = null; f.current.master.agentName = ''; await f.save();
     await expect(page.getByRole('status')).toContainText('Lead is restarting…');
-    f.child.send('drop-terminals');
+    await f.child.send('drop-terminals');
+    await expect.poll(f.reconnects, settled).toBe(3);
     await expect(page.locator('.live-terminal')).toHaveAttribute('data-terminal', 'control');
     await expect(page.getByRole('status')).toContainText('Lead is restarting…');
     await expect(page.locator('.terminal-session')).toHaveAttribute('title', 'second-account · codex · No pane');

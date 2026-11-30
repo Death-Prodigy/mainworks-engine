@@ -69,7 +69,7 @@ async function startSharedMasterUxServers(count: number) {
     const startBridge = async () => {
       bridgeStopping?.abort();
       bridgeStopping = new AbortController();
-      await new Promise<void>(done => bridgeTerminals(url, 'test-coordinator', bridgeStopping!.signal, done, readSession, undefined, 50, streams.open));
+      await new Promise<void>(done => bridgeTerminals(url, 'test-coordinator', bridgeStopping!.signal, done, readSession, undefined, 20, streams.open));
     };
     await startBridge();
     slots.push({

@@ -102,18 +102,20 @@ export function boundedMasterUxWorkers(options: {
 export function createInProcessHerdrStream(
   stateFile: string,
   getLogFile: () => string,
-  options: { skipScrollbackPanes?: ReadonlySet<string> } = {},
+  options: { skipScrollbackPanes?: ReadonlySet<string>; delayFirstFrameMs?: (pane: string, attachCount: number) => number } = {},
 ): {
   open: typeof terminalStream;
   endAll: () => Promise<void>;
 } {
   const active = new Set<TerminalStream>();
+  const attachCounts = new Map<string, number>();
   const open: typeof terminalStream = (request, handlers, session, _instance, refreshMs = 1_000): TerminalStream => {
     let stopped = false, previous = '', pane: string | null | undefined, activePane: string | null = null;
     let cols = Number(request.cols) || 80, rows = Number(request.rows) || 24;
     const mode = request.control ? 'control' : 'observe';
     const pendingInput: unknown[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let frameTimer: ReturnType<typeof setTimeout> | undefined;
     const log = (entry: unknown) => { const file = getLogFile(); if (file) appendFileSync(file, `${JSON.stringify(entry)}\n`); };
     const emit = (value: unknown) => { if (!stopped) handlers.line(JSON.stringify(value)); };
     const frame = (text: string) => emit({ type: 'terminal.frame', seq: 0, encoding: 'ansi', width: cols, height: rows, full: false, bytes: Buffer.from(text).toString('base64') });
@@ -145,9 +147,17 @@ export function createInProcessHerdrStream(
             activePane = pane;
             log({ args: ['terminal', 'session', mode, pane, '--cols', String(cols), '--rows', String(rows)] });
             const master = state.master ?? { account: 'master-agent', runtime: 'claude', agentName: 'master' };
-            emit({ type: 'session', session: { pane, account: master.account ?? null, runtime: master.runtime ?? null, state: state.status ?? 'working', since: state.since ?? null } });
-            frame(`\x1b[?2004hscreen of ${pane}\r\n`);
-            for (const command of pendingInput.splice(0)) handleCommand(command);
+            const attachCount = (attachCounts.get(pane) ?? 0) + 1;
+            attachCounts.set(pane, attachCount);
+            const emitOpening = () => {
+              if (stopped || activePane !== pane) return;
+              emit({ type: 'session', session: { pane, account: master.account ?? null, runtime: master.runtime ?? null, state: state.status ?? 'working', since: state.since ?? null } });
+              frame(`\x1b[?2004hscreen of ${pane}\r\n`);
+              for (const command of pendingInput.splice(0)) handleCommand(command);
+            };
+            const delayMs = options.delayFirstFrameMs?.(pane, attachCount) ?? 0;
+            if (delayMs > 0) frameTimer = setTimeout(emitOpening, delayMs);
+            else emitOpening();
           }
         }
       } catch (error) { if (!stopped) handlers.exit(error instanceof Error ? error.message : String(error)); }
@@ -163,6 +173,7 @@ export function createInProcessHerdrStream(
         active.delete(stream);
         stopped = true;
         clearTimeout(timer);
+        clearTimeout(frameTimer);
         if (activePane) { log({ mode, pane: activePane, detached: true }); activePane = null; }
         return Promise.resolve();
       },
