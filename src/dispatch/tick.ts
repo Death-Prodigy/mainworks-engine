@@ -25,33 +25,9 @@ import { postMergeWaitReason, reviewedAfterMerge, postMergeRequest, filePostMerg
 import type { DispatchEffects } from './effects.js';
 
 /**
- * The launch side of automatic dispatch at submit. The control plane records what each exact
- * head still needs (model/dispatch.ts); this loop reads those requests every few seconds and
- * launches the configured reviewer profile and one producer session per proof group for them,
- * within the 30-second bound and without a keystroke. It launches at most one session per
- * request id — the reviewer and producer ledgers say which requests already have one — so a
- * restart, a second tick, or a re-read snapshot never doubles a session. A head change is the
- * control plane's cancellation: the ledgers close the sessions for the old head on the next
- * tick, and the new head's requests launch afresh unless a carried binding covers them. The
- * master handles findings, reworks and merges; it never launches these by hand.
- *
- * A session that started and then failed or expired does not strand its request until the head
- * changes: the request is launched again as its next attempt after a widening wait (producer.ts
- * `sessionRetry`), up to a bound, and master status reports the attempts and the next one.
- *
- * Each reviewer and producer profile runs as many sessions at once as its `concurrency` declares
- * (GY-107; master.ts profileSessions): a launch takes the first profile with a slot left, a request
- * with none waits and the tick says which limit it waits on. The limit is read from the live
- * configuration on every tick, so raising it starts more sessions on the next tick and lowering it
- * launches nothing new until the running sessions drain — none is stopped.
- *
- * This interval is also what reconciles session liveness (GY-113; model/sessions.ts). A session
- * recorded as running is otherwise believed until something ends it, and a session that died reports
- * nothing — so every tick sweeps the graph's running handles against what the runtime reports,
- * closes the ones that vanished, ended, were superseded by a head or a candidate moving on, or hold
- * a slot a newer session already holds, and counts a role slot as taken only while the reconciled
- * record says a live session has it. Closing finished sessions is therefore no longer a duty
- * anybody performs by hand.
+ * The launch side of automatic dispatch at submit (model/dispatch.ts): reconciles session liveness
+ * against the runtime (GY-113) and launches reviewer and producer sessions for open requests within
+ * their profile concurrency limits (GY-107).
  */
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const retryDelay = (attempts: number) => Math.min(dispatchRetryMinMs * 2 ** Math.max(0, attempts - 1), dispatchRetryMaxMs);
@@ -69,13 +45,8 @@ export interface DispatchTick { at: string; launched: DispatchLaunch[]; refused:
   /** Items whose observation this tick woke because a reviewer had answered their request (GY-1429). */
   woken?: string[] }
 
-
 /** One tick: settle the sessions the ledgers hold against the snapshot, then launch a session for every open request that has none. */
 export async function runDispatchTick(config: MasterConfig, cursor: DispatchCursor, effects: DispatchEffects, now: () => number = Date.now, readTimeoutMs = dispatchReadTimeoutMs, launchBound = launchBoundMs(config), held?: string): Promise<DispatchTick> {
-  return dispatchTick(config, cursor, effects, now, readTimeoutMs, launchBound, held);
-}
-
-async function dispatchTick(config: MasterConfig, cursor: DispatchCursor, effects: DispatchEffects, now: () => number, readTimeoutMs: number, launchBound: number, held?: string): Promise<DispatchTick> {
   const snapshot = await boundedRead(() => effects.snapshot(readTimeoutMs), readTimeoutMs);
   const observedAt = snapshot.now;
   const clock = Number.isFinite(Date.parse(observedAt)) ? Date.parse(observedAt) : now();
@@ -164,7 +135,7 @@ async function dispatchTick(config: MasterConfig, cursor: DispatchCursor, effect
    * settled (GY-1716): its request is still open, so no fact closes the handle, and only a
    * replacement launched into the slot it held can answer that request.
    */
-  const wait = (kind: 'review' | 'producer', item: Work, request: DispatchRequest, reason: string, answeredAt?: string) => tick.waiting.push({ kind, work: item.key, requestId: request.id, sha: request.sha, reason, requestedAt: request.requestedAt, ...(request.group ? { group: request.group } : {}), ...(answeredAt ? { answeredAt } : {}) });
+  const wait = (kind: 'review' | 'producer', item: Work, request: DispatchRequest, reason: string, answeredAt?: string): void => { tick.waiting.push({ kind, work: item.key, requestId: request.id, sha: request.sha, reason, requestedAt: request.requestedAt, ...(request.group ? { group: request.group } : {}), ...(answeredAt ? { answeredAt } : {}) }); };
   /**
    * GY-1429: a review request a reviewer already answered settles only once the item's observation
    * reads the verdict, and that reading rode the scheduler's thirty-minute review band, so a verdict
@@ -354,102 +325,61 @@ async function dispatchTick(config: MasterConfig, cursor: DispatchCursor, effect
     }), exhausted);
   };
   const reviewerProfile = () => { const s = selectReviewerProfile(config), profile = s.profile ?? (registry?.roles.some(r => r.name === 'reviewer') ? defaultReviewerProfile : null); return { profile, reason: profile ? null : s.reason }; };
-  const dispatchReview = async (item: Work, review: DispatchRequest) => {
-    // A product review (GY-2989) launches like a review on the same reviewer lanes — one session per
-    // head, reviewer concurrency and capacity.
-    if (review.kind === 'product') return dispatchProductReview(item, review);
+  const dispatchReview = async (item: Work, request: DispatchRequest, mode: 'code' | 'product' | 'post-merge'): Promise<void> => {
+    const product = mode === 'product', postMerge = mode === 'post-merge';
     // A normal-risk control-plane head merges on its trial (model/gates.ts, GY-1525): its review comes after the merge.
-    if (reviewedAfterMerge(item)) wait('review', item, review, postMergeWaitReason);
-    else if (!session('review', item, review, reviews)) { /* settled, or waiting to relaunch */ }
-    else if (spent('review')) wait('review', item, review, capacityWait('review'));
-    else if (!retryable(review)) wait('review', item, review, refusedWait(review, 'no further automatic attempt, launch it with master review once the cause is fixed'));
-    else {
-      // Every review is a control-plane review (GY-1525): it posts through the API under a one-time token, so a profile answers it with no reviewer App.
-      const { profile, reason } = reviewerProfile();
-      // The selected profile answers; the other reviewer profiles are its failover when none of
-      // its accounts can launch. A profile with no slot left is passed over for one with room,
-      // and a request no profile has room for waits on the limit it names.
-      const candidates = profile ? [profile, ...withReviewerDefaults(config).reviewers.filter(other => other.name !== profile.name)] : [];
-      const withRoom = () => preferFreshProfiles(candidates, reviews, review.id);
-      const busy = () => wait('review', item, review, `${launchWaitWording.busy}: registry slots are occupied; set concurrency on the registry reviewer role`);
-      if (!profile) wait('review', item, review, reason!);
-      else if (!withRoom().length) busy();
-      else {
-        try {
-          // The session is registered before its runtime starts and its coordinates written once it
-          // has (GY-172), where every Mainworks reader looks — so watching this reviewer never means
-          // reading this host's local ledger, and the session report observes it from the start.
-          const launched = await launchInTurns(review, withRoom(), candidate => {
-            const handle = launchedSessionHandle('review', review, `${item.key}: review ${review.sha.slice(0, 12)} (PR #${review.pr})`, config.hostId, undefined, candidate.kind, config.herdrWorkspace);
-            return registeredLaunch(record(item), handle, withinBound(handle, withLaunchedRuntime(handle, () => effects.launchReview(item, review, candidate, inventory(), observedAt))), result => coordinates(candidate, review, result), attachTo);
-          }, effects.holdAccount ? exhaustedAtLaunch('review', item, review) : undefined);
-          if (!launched) busy();
-          else {
-            delete cursor.failures[review.id]; delete cursor.capacity.review;
-            tick.launched.push({ kind: 'review', work: item.key, requestId: review.id, sha: review.sha, profile: launched.profile.name, ...(launched.failover.length ? { failover: launched.failover } : {}), ...(launched.relaunched ? { relaunched: true } : {}) });
-          }
-        } catch (error) {
-          // A request a settled session already answered waits on the control plane reading that
-          // verdict (GY-1083): no launch was refused, so no failure counts against the request.
-          const answered = answeredByPendingReview(error, review);
-          if (answered?.answered) {
-            wakeSettlement(item, answered.answered.at);
-            wait('review', item, review, `reviewer session ${answered.agentName} already answered with ${answered.answered.state} (review ${answered.answered.reviewId}); ${launchWaitWording.settles}`, answered.answered.at);
-          }
-          // A live reviewer session already answering this head is a wait, never a counted refusal; one gone from Herdr still refuses.
-          else if (answered && inventory().some(agent => agent.name === answered.agentName)) { delete cursor.failures[review.id]; wait('review', item, review, `reviewer session ${answered.agentName} is already pending on ${review.sha.slice(0, 12)}; ${launchWaitWording.settles}`); }
-          // An unknown reviewer profile is a configuration wait (GY-1850): the launch boundary spaces its own attempts and master status names the fix, so nothing is counted and the request resumes once the profiles change.
-          else if (error instanceof UnknownReviewerProfileError) { delete cursor.failures[review.id]; wait('review', item, review, message(error)); }
-          // GY-2995: a launch whose sandbox cannot reach its own CLI is configuration attention, never a counted failure.
-          else if (error instanceof LauncherUnavailableError) { delete cursor.failures[review.id]; wait('review', item, review, message(error)); }
-          else if (!outOfCapacity('review', item, review, error)) refuse('review', item, review, error);
-        }
-        await persist();
-      }
+    if (mode === 'code' && reviewedAfterMerge(item)) return wait('review', item, request, postMergeWaitReason);
+    if (!session('review', item, request, reviews)) return;
+    if (spent('review')) return wait('review', item, request, capacityWait('review'));
+    if (product && !effects.launchProductReview) return wait('review', item, request, 'this dispatcher launches no product reviews');
+    // A post-merge request the attempt limit stranded is probed again one hour after its last refusal (GY-2075).
+    if (!retryable(request) && (!postMerge || heldByHost(cursor, request.id) || !launchRefusalProbeDue(cursor.failures[request.id], dispatchFailureLimit, now()))) {
+      const tail = postMerge
+        ? `probed again every ${postMergeRefusalProbeMs / 60_000} minutes (next at ${new Date(Date.parse(cursor.failures[request.id].at) + postMergeRefusalProbeMs).toISOString()}): the request launches once the refusal's cause is gone`
+        : 'no further automatic attempt, launch it with master review once the cause is fixed';
+      return wait('review', item, request, refusedWait(request, tail));
     }
-  };
-  /** The product reviewer's launch: the same session machinery as a code review, with the product prompt and a product launch registration. */
-  const dispatchProductReview = async (item: Work, request: DispatchRequest) => {
-    if (!session('review', item, request, reviews)) { /* settled, or waiting to relaunch */ }
-    else if (spent('review')) wait('review', item, request, capacityWait('review'));
-    else if (!effects.launchProductReview) wait('review', item, request, 'this dispatcher launches no product reviews');
-    else if (!retryable(request)) wait('review', item, request, refusedWait(request, 'no further automatic attempt, launch it with master review once the cause is fixed'));
-    else {
-      const { profile, reason } = reviewerProfile();
-      const candidates = profile ? [profile, ...withReviewerDefaults(config).reviewers.filter(other => other.name !== profile.name)] : [];
-      const withRoom = () => preferFreshProfiles(candidates, reviews, request.id);
-      const busy = () => wait('review', item, request, `product review: ${launchWaitWording.busy}: registry slots are occupied`);
-      if (!profile) wait('review', item, request, `product review: ${reason!}`);
-      else if (!withRoom().length) busy();
+    const { profile, reason } = reviewerProfile();
+    const candidates = profile ? [profile, ...withReviewerDefaults(config).reviewers.filter(other => other.name !== profile.name)] : [];
+    const withRoom = () => preferFreshProfiles(candidates, reviews, request.id);
+    const busy = () => wait('review', item, request, product
+      ? `product review: ${launchWaitWording.busy}: registry slots are occupied`
+      : `${launchWaitWording.busy}: registry slots are occupied; set concurrency on the registry reviewer role`);
+    if (!profile) return wait('review', item, request, product ? `product review: ${reason!}` : reason!);
+    if (!withRoom().length) return busy();
+    const subject = product ? `${item.key}: product review ${request.sha.slice(0, 12)}`
+      : postMerge ? `${item.key}: post-merge review ${request.sha.slice(0, 12)}`
+      : `${item.key}: review ${request.sha.slice(0, 12)} (PR #${request.pr})`;
+    const launch = product ? effects.launchProductReview! : postMerge ? effects.launchPostMergeReview! : effects.launchReview;
+    const launchReason = product ? 'product review' : postMerge ? 'post-merge review of the delivered merge commit' : undefined;
+    try {
+      // Register before starting the runtime and write coordinates once started (GY-172); post-merge items carry no live request handle.
+      const launched = await launchInTurns(request, withRoom(), candidate => {
+        const handle = launchedSessionHandle('review', request, subject, config.hostId, undefined, candidate.kind, config.herdrWorkspace);
+        return registeredLaunch(postMerge ? undefined : record(item), handle, withinBound(handle, withLaunchedRuntime(handle, () => launch(item, request, candidate, inventory(), observedAt))), result => coordinates(candidate, request, result), attachTo);
+      }, effects.holdAccount ? exhaustedAtLaunch('review', item, request) : undefined);
+      if (!launched) busy();
       else {
-        try {
-          const launched = await launchInTurns(request, withRoom(), candidate => {
-            const handle = launchedSessionHandle('review', request, `${item.key}: product review ${request.sha.slice(0, 12)}`, config.hostId, undefined, candidate.kind, config.herdrWorkspace);
-            return registeredLaunch(record(item), handle, withinBound(handle, withLaunchedRuntime(handle, () => effects.launchProductReview!(item, request, candidate, inventory(), observedAt))), result => coordinates(candidate, request, result), attachTo);
-          }, effects.holdAccount ? exhaustedAtLaunch('review', item, request) : undefined);
-          if (!launched) busy();
-          else {
-            delete cursor.failures[request.id]; delete cursor.capacity.review;
-            tick.launched.push({ kind: 'review', work: item.key, requestId: request.id, sha: request.sha, profile: launched.profile.name, ...(launched.failover.length ? { failover: launched.failover } : {}), ...(launched.relaunched ? { relaunched: true } : {}), reason: 'product review' });
-          }
-        } catch (error) {
-          const answered = answeredByPendingReview(error, request);
-          // A fixed declared port another product review serves on (GY-3963): this one takes its turn.
-          if (error instanceof ServeTurnTakenError) { delete cursor.failures[request.id]; wait('review', item, request, `the product review of ${item.key} takes its turn: ${message(error)}`); }
-          else if (answered) {
-            // A product review session on this head met between the guard and the launch, or one that
-            // already answered: neither is a refusal — the request settles with that session's verdict.
-            if (answered.answered) wakeSettlement(item, answered.answered.at);
-            wait('review', item, request, answered.answered
-              ? `product reviewer session ${answered.agentName} already answered with ${answered.answered.state}; ${launchWaitWording.settles}`
-              : `product reviewer session ${answered.agentName} is already pending on ${request.sha.slice(0, 12)}; ${launchWaitWording.settles}`, answered.answered?.at);
-          }
-          else if (error instanceof UnknownReviewerProfileError || error instanceof LauncherUnavailableError) { delete cursor.failures[request.id]; wait('review', item, request, message(error)); }
-          else if (!outOfCapacity('review', item, request, error)) refuse('review', item, request, error);
-        }
-        await persist();
+        delete cursor.failures[request.id]; delete cursor.capacity.review;
+        tick.launched.push({ kind: 'review', work: item.key, requestId: request.id, sha: request.sha, profile: launched.profile.name, ...(launchReason ? { reason: launchReason } : {}), ...(launched.failover.length ? { failover: launched.failover } : {}), ...(launched.relaunched ? { relaunched: true } : {}) });
       }
+    } catch (error) {
+      const answered = answeredByPendingReview(error, request);
+      if (product && error instanceof ServeTurnTakenError) { delete cursor.failures[request.id]; wait('review', item, request, `the product review of ${item.key} takes its turn: ${message(error)}`); }
+      else if (answered?.answered && !postMerge) {
+        wakeSettlement(item, answered.answered.at);
+        wait('review', item, request, product
+          ? `product reviewer session ${answered.agentName} already answered with ${answered.answered.state}; ${launchWaitWording.settles}`
+          : `reviewer session ${answered.agentName} already answered with ${answered.answered.state} (review ${answered.answered.reviewId}); ${launchWaitWording.settles}`, answered.answered.at);
+      }
+      else if (answered && (mode !== 'code' || inventory().some(agent => agent.name === answered.agentName))) {
+        if (mode === 'code') delete cursor.failures[request.id];
+        wait('review', item, request, `${product ? 'product ' : ''}reviewer session ${answered.agentName} is already pending on ${request.sha.slice(0, 12)}; ${launchWaitWording.settles}`);
+      }
+      else if (error instanceof UnknownReviewerProfileError || error instanceof LauncherUnavailableError) { delete cursor.failures[request.id]; wait('review', item, request, message(error)); }
+      else if (!outOfCapacity('review', item, request, error)) refuse('review', item, request, error);
     }
+    await persist();
   };
   // Review, product review and producer launches run side by side (GY-377, GY-3642, GY-3963),
   // bounded by the profiles' concurrency (reserveSlot); only fixed-port product serves take turns.
@@ -461,7 +391,7 @@ async function dispatchTick(config: MasterConfig, cursor: DispatchCursor, effect
       const productLaunches: { item: Work; product: DispatchRequest }[] = [];
       for (const item of snapshot.work.filter(work => work.stage !== 'done' && work.autoDispatch)) {
         const review = item.autoDispatch!.review, product = item.autoDispatch!.product;
-        if (review?.state === 'requested' && review.provider === 'github') sideBySide(() => dispatchReview(item, review));
+        if (review?.state === 'requested' && review.provider === 'github') sideBySide(() => dispatchReview(item, review, review.kind === 'product' ? 'product' : 'code'));
         if (product?.state === 'requested' && product.kind === 'product') productLaunches.push({ item, product });
         for (const request of item.autoDispatch!.producers.filter(entry => entry.state === 'requested')) {
           // Evidence recorded as not exercising its criterion goes back to the worker as a rework the
@@ -511,67 +441,24 @@ async function dispatchTick(config: MasterConfig, cursor: DispatchCursor, effect
       // GY-3684: launch owed product reviews oldest request first so long-waiting heads are never starved.
       const requestedAt = (r: DispatchRequest) => { const t = Date.parse(r.requestedAt); return Number.isNaN(t) ? -Infinity : t; };
       for (const { item, product } of productLaunches.sort((a, b) => requestedAt(a.product) - requestedAt(b.product) || (a.product.id < b.product.id ? -1 : a.product.id > b.product.id ? 1 : 0))) {
-        sideBySide(() => dispatchReview(item, product));
+        sideBySide(() => dispatchReview(item, product, 'product'));
       }
     } finally { outcomes = await Promise.all(launches); }
   })();
   for (const outcome of outcomes) if (outcome) throw outcome.error;
   // Review by risk (GY-1525 AC-4): a normal-risk delta the merge writer delivered owes one review of
-  // its merge delta. It launches through the same ledger, retry and capacity rules as a pre-merge
-  // review, under a request of its own per merge commit; its verdict's BLOCKING findings become
-  // follow-up items and the rest project memory, once per record.
+  // its merge delta; side by side like pre-merge launches (GY-3848).
   const owed = effects.launchPostMergeReview ? owedPostMergeReviews(snapshot.work) : [];
-  await (async () => {
-    const postMergeLaunches: Promise<void>[] = []; // side by side like the pre-merge launches, not one startup observation after another (GY-3848)
-    for (const item of owed) {
-      const request = postMergeRequest(item);
-      if (!session('review', item, request, reviews)) continue;
-      if (spent('review')) { wait('review', item, request, capacityWait('review')); continue; }
-      // A post-merge request the attempt limit stranded is probed again one hour after its last
-      // refusal (GY-2075): nothing else recovers it — the item is delivered, so no pre-merge
-      // request stands for `master review` to answer, and a system-driven item refuses the command
-      // — while its refusal's cause usually lives in the served control plane the loop cannot fix
-      // from here. The probe is one attempt per standstill hour; the first one past the cause's
-      // repair launches, and the launch that succeeds clears the record.
-      if (!retryable(request) && (heldByHost(cursor, request.id) || !launchRefusalProbeDue(cursor.failures[request.id], dispatchFailureLimit, now()))) {
-        const failure = cursor.failures[request.id];
-        wait('review', item, request, refusedWait(request, `probed again every ${postMergeRefusalProbeMs / 60_000} minutes (next at ${new Date(Date.parse(failure.at) + postMergeRefusalProbeMs).toISOString()}): the request launches once the refusal's cause is gone`));
-        continue;
-      }
-      const { profile, reason } = reviewerProfile();
-      const candidates = profile ? [profile, ...withReviewerDefaults(config).reviewers.filter(other => other.name !== profile.name)] : [];
-      const withRoom = () => preferFreshProfiles(candidates, reviews, request.id);
-      const busy = () => wait('review', item, request, `${launchWaitWording.busy}: registry slots are occupied; set concurrency on the registry reviewer role`);
-      if (!profile) { wait('review', item, request, reason!); continue; }
-      if (!withRoom().length) { busy(); continue; }
-      // The delivered item names no live request, so no session handle is recorded on it: the ledger holds the session.
-      postMergeLaunches.push(launchInTurns(request, withRoom(), candidate => {
-        const handle = launchedSessionHandle('review', request, `${item.key}: post-merge review ${request.sha.slice(0, 12)}`, config.hostId, undefined, candidate.kind, config.herdrWorkspace);
-        return registeredLaunch(undefined, handle, withinBound(handle, withLaunchedRuntime(handle, () => effects.launchPostMergeReview!(item, request, candidate, inventory(), observedAt))), result => coordinates(candidate, request, result), attachTo);
-      }, effects.holdAccount ? exhaustedAtLaunch('review', item, request) : undefined).then(launched => {
-        if (!launched) busy();
-        else {
-          delete cursor.failures[request.id]; delete cursor.capacity.review;
-          tick.launched.push({ kind: 'review', work: item.key, requestId: request.id, sha: request.sha, profile: launched.profile.name, reason: 'post-merge review of the delivered merge commit', ...(launched.failover.length ? { failover: launched.failover } : {}), ...(launched.relaunched ? { relaunched: true } : {}) });
-        }
-      }, error => {
-        const answered = answeredByPendingReview(error, request);
-        if (answered) wait('review', item, request, `reviewer session ${answered.agentName} is already pending on ${request.sha.slice(0, 12)}; ${launchWaitWording.settles}`);
-        else if (error instanceof UnknownReviewerProfileError || error instanceof LauncherUnavailableError) { delete cursor.failures[request.id]; wait('review', item, request, message(error)); }
-        else if (!outOfCapacity('review', item, request, error)) refuse('review', item, request, error);
-      }).then(persist));
-    }
-    for (const outcome of await Promise.allSettled(postMergeLaunches)) if (outcome.status === 'rejected') throw outcome.reason;
-    for (const record of reviews) {
-      if (!record.postMerge || !record.verdict || (record.postMergeFollowUps && !record.postMergeFollowUps.failure && !record.postMergeFollowUps.pending)) continue;
-      const item = snapshot.work.find(work => work.key === record.key);
-      if (!item) continue;
-      const outcome = await filePostMergeFollowUps(item, record, effects, new Date(now()));
-      if (!outcome) continue;
-      await effects.settlePostMerge?.(record, outcome);
-      (tick.followUps ??= []).push({ work: item.key, sha: record.sha, filed: outcome.filed.map(entry => entry.key), memory: outcome.memory ?? 0, ...(outcome.failure ? { failure: outcome.failure } : {}) });
-    }
-  })();
+  for (const outcome of await Promise.allSettled(owed.map(item => dispatchReview(item, postMergeRequest(item), 'post-merge')))) if (outcome.status === 'rejected') throw outcome.reason;
+  for (const record of reviews) {
+    if (!record.postMerge || !record.verdict || (record.postMergeFollowUps && !record.postMergeFollowUps.failure && !record.postMergeFollowUps.pending)) continue;
+    const item = snapshot.work.find(work => work.key === record.key);
+    if (!item) continue;
+    const outcome = await filePostMergeFollowUps(item, record, effects, new Date(now()));
+    if (!outcome) continue;
+    await effects.settlePostMerge?.(record, outcome);
+    (tick.followUps ??= []).push({ work: item.key, sha: record.sha, filed: outcome.filed.map(entry => entry.key), memory: outcome.memory ?? 0, ...(outcome.failure ? { failure: outcome.failure } : {}) });
+  }
   for (const { key, wake } of settlementWakes.values()) {
     const failed = await wake;
     if (!failed) { (tick.woken ??= []).push(key); continue; }
