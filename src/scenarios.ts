@@ -151,7 +151,8 @@ const scenarioSchema = z.object({
   title: z.string().min(1).max(200),
   purpose: z.string().min(1).max(5000),
   setup: z.array(z.string().min(1).max(2000)).max(30).default([]),
-  steps: z.array(z.string().min(1).max(2000)).min(1).max(50),
+  // GY-4435: a repository case appends its <case>.d/ step files (GY-4138) to the 50 its own file holds, so the registry takes more.
+  steps: z.array(z.string().min(1).max(2000)).min(1).max(500),
   expected: z.array(z.string().min(1).max(2000)).min(1).max(50),
   environment: z.string().regex(/^[a-zA-Z0-9._-]+$/).max(100),
   runner: z.string().min(1).max(100),
