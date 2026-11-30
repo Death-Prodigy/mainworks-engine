@@ -1,6 +1,6 @@
 // `mainworks upgrade` (GY-1962): one command moves the CLI checkout, the server, the loop and
 // executors, and the managed repository's generated files to one dated release, in order.
-import { heldLocksVariable, imageLock, withHostLock } from '../host-lock.js';
+import { imageLock, withHostLock } from '../host-lock.js';
 import { createRequire } from 'node:module';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
@@ -18,7 +18,7 @@ import { loopUnitDirectory, loopUnitOf, repointDeployUnit, testSuiteHomeGuard, t
 import { localDatabaseUrl, localPaths, readLocalEnvironment } from '../install/local-runtime.js';
 import { redeployArguments } from '../install/index.js';
 import { defaultChildRun, type ChildRun } from '../child-runner.js';
-import { deployRecordPath, releaseHandover, watchMain, type DeployWatchPorts, type StoppedPlanePorts } from '../deploy-watch.js';
+import { deployRecordPath, deployRestartTimeoutMs, releaseHandover, watchMain, type DeployWatchPorts, type StoppedPlanePorts } from '../deploy-watch.js';
 import { checkServedApp } from '../app-feature-check.js';
 import { installCommand, readServeRecord, serveBaselineCheckoutPath, serveCheckoutPath, servedApplication, serveEnvironment, serveRecordPath, watchServe, type ServeDeclaration, type ServePorts } from '../serve-app.js';
 import { migrateHerdr } from '../herdr-migration.js';
@@ -439,7 +439,15 @@ export async function watchPorts(input: { cliRoot: string; repoRoot: string; rep
   const recorded = await readInstallRecord(directory).catch(() => null);
   const install = recorded && input.herdrInstance ? { ...recorded, herdrInstance: true } : recorded;
   if (install?.provider !== 'compose' && install?.provider !== 'local') return `the deploy unit needs a compose or local install; ${install ? `this one runs on ${install.provider}` : 'no install record names this repository'}, so releases reach it only through mainworks upgrade`;
-  const run = (command: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv) => Promise.resolve(input.run(command, args, { cwd, timeoutMs: 1_800_000, ...(env ? { env } : {}) })).then(String);
+  const run = (command: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv, extra?: { timeoutMs?: number; signal?: AbortSignal; group?: boolean; onOutput?: (chunk: string) => void }) =>
+    Promise.resolve(input.run(command, args, {
+      cwd,
+      timeoutMs: extra?.timeoutMs ?? 1_800_000,
+      ...(env ? { env } : {}),
+      ...(extra?.signal ? { signal: extra.signal } : {}),
+      ...(extra?.group ? { group: true } : {}),
+      ...(extra?.onOutput ? { onStdout: extra.onOutput, onStderr: extra.onOutput } : {}),
+    })).then(String);
   const buildFor = (commit: string) => cliReleasePath(directory, commit);
   const gitIn = gitRunner(input.run, cliRoot, 120_000);
   return {
@@ -448,15 +456,30 @@ export async function watchPorts(input: { cliRoot: string; repoRoot: string; rep
     busy: () => installInFlight(repoRoot, input.repository),
     hotfix: async (from, to) => /\bhotfix:/i.test(await gitIn('log', '--first-parent', '--format=%s', `${from}..${to}`)),
     build: async commit => { await withHeavyJob(`deploy build ${commit.slice(0, 12)}`, () => prepareCliRelease(directory, cliRoot, commit, input.run), { reserved: true }); },
+    // GY-4388: install --apply takes imageLock only around image provisioning, never around compose up or health waits.
+    managesImageLock: true,
     restart: (commit, options) => withHeavyJob(`deploy restart ${commit.slice(0, 12)}`, async () => {
       const backupFile = join(directory, 'backups', `before-${commit.slice(0, 12)}-${Date.now()}.json`);
       if (process.env.DATABASE_URL) await withStore(process.env.DATABASE_URL, async store => { await mkdir(resolve(backupFile, '..'), { recursive: true }); await writeBackupFile(store.pool, backupFile); });
+      if (options?.signal?.aborted) throw new Error('aborted');
       const stamp = releaseOfCommit(cliRoot, commit), build = buildFor(commit);
       const image = install.provider === 'compose' ? `mainworks-local:${commit.slice(0, 12)}` : install.deployment?.image ?? `mainworks-local:${install.installId}`;
       const loader = createRequire(join(build, 'package.json')).resolve('tsx');
       const args = redeployArguments(install, image, build);
-      const invoke = (flags: string[]) => run(process.execPath, ['--import', loader, join(build, 'src', 'cli.ts'), 'install', ...flags], repoRoot, { ...process.env, GRAPHYARD_VERSION: stamp.version, GRAPHYARD_BUILD_REVISION: stamp.revision, [heldLocksVariable]: imageLock, MAINWORKS_BUILD_NO_CACHE: options?.noCache ? '1' : '' });
+      const invoke = (flags: string[]) => run(
+        process.execPath,
+        ['--import', loader, join(build, 'src', 'cli.ts'), 'install', ...flags],
+        repoRoot,
+        {
+          ...process.env,
+          GRAPHYARD_VERSION: stamp.version,
+          GRAPHYARD_BUILD_REVISION: stamp.revision,
+          MAINWORKS_BUILD_NO_CACHE: options?.noCache ? '1' : '',
+        },
+        { timeoutMs: deployRestartTimeoutMs, signal: options?.signal, group: true, onOutput: options?.onOutput },
+      );
       await invoke([...args.slice(0, -1), '--plan']);
+      if (options?.signal?.aborted) throw new Error('aborted');
       const started = Date.now();
       await invoke(args);
       const pulled = pullLine(readImagePulls(), started);
