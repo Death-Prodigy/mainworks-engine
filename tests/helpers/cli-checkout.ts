@@ -69,7 +69,7 @@ export function checkoutServer(port: number) {
       env: { ...host, DATABASE_URL: dbUrl, HOST: '127.0.0.1', PORT: String(port), GRAPHYARD_VERSION: `unreleased ${commit.slice(0, 12)}`, GRAPHYARD_BUILD_REVISION: commit,
         GRAPHYARD_PRINCIPALS: JSON.stringify([{ id: 'admin', role: 'admin', token: 'a'.repeat(32) }]) } });
     await until(async () => {
-      try { const body = await (await fetch(`http://127.0.0.1:${port}/healthz`)).json() as { commit?: string }; return body.commit === commit; } catch { return false; }
+      try { const body = await (await fetch(`http://127.0.0.1:${port}/healthz`, { headers: { connection: 'close' } })).json() as { commit?: string }; return body.commit === commit; } catch { return false; }
     }, `the server answers /healthz at ${commit}`, 60_000, 100);
   };
   return { serve, stop, pid: () => server?.pid };
