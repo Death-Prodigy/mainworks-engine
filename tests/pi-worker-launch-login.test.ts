@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -8,24 +8,24 @@ import { accountLaunch } from '../src/master/environments.js';
 import { headlessArgs } from '../src/headless-argv.js';
 import { credentialMaskFor, readOnlyMountWrapper } from '../src/master/confinement.js';
 import { runtimeLoginHomes } from '../src/master/profiles.js';
-import { proposedRuntimes, emptyRegistry, type AgentRegistry } from '../src/model/registry.js';
 import { registryCommand } from '../src/cli/master-registry.js';
 import type { FleetLaunchAccount } from '../src/fleet.js';
 import { withEnv } from './helpers/env.js';
+import { piHome, piRegistry, piRuntime, writePiStub } from './helpers/pi-fixture.js';
 
 // GY-3721: a Pi account in the worker role builds on its own Z.AI login. The worker's launch sets
 // PI_CODING_AGENT_DIR to the account's registry home, keeps that home readable inside the worker
 // sandbox, and names the provider and model from the registry model id, as the connect smoke does.
 // Role set refuses a Pi worker whose worker-shaped smoke cannot authenticate.
 
-const pi = proposedRuntimes.find(runtime => runtime.name === 'pi')!;
+const pi = piRuntime();
 
 test('unit:pi-worker-launch-carries-its-login — a Pi worker launch carries its home, keeps it readable in the sandbox and names provider and model; role set refuses a Pi worker that cannot authenticate', async () => {
   const holder = await temporaryDirectory('pi-worker-login');
   // The home sits under the operator config home, which the worker mask hides wholesale: only the session's own login comes back.
-  const config = join(holder, 'config'), home = join(config, 'environments', 'pi-a'), root = join(holder, 'repository'), worktree = join(root, 'assigned');
-  await mkdir(home, { recursive: true }); await mkdir(worktree, { recursive: true });
-  await writeFile(join(home, 'auth.json'), JSON.stringify({ zai: { type: 'api_key', key: 'fixture-key' } }), { mode: 0o600 });
+  const config = join(holder, 'config'), root = join(holder, 'repository'), worktree = join(root, 'assigned');
+  const home = await piHome({ dir: join(config, 'environments', 'pi-a'), authKey: 'fixture-key' });
+  await mkdir(worktree, { recursive: true });
   await gitRepo({ root });
   const account: FleetLaunchAccount = { name: 'pi-a', kind: 'pi', home, fleet: { runtime: 'pi', contract: pi.launch, model: 'glm', modelId: 'zai/glm-5.3', session: 's-1', reason: 'fixture', role: 'worker' } };
   const launch = accountLaunch({ kind: 'pi', approvals: 'auto', agentArgs: [], environment: {} }, account, { headless: true });
@@ -45,8 +45,7 @@ test('unit:pi-worker-launch-carries-its-login — a Pi worker launch carries its
   assert.ok(bound > masked, 'the account home is bound back after the mask, so the login is readable inside the sandbox');
 
   // Role set worker runs the worker-shaped smoke on a newly named Pi account and refuses it on failure.
-  const registry: AgentRegistry = { ...emptyRegistry(), runtimes: [pi], models: [{ name: 'glm', id: 'zai/glm-5.3' } as never],
-    accounts: [{ name: 'pi-a', runtime: 'pi', model: 'glm', credential: { host: 'host-1', home } } as never], roles: [{ name: 'worker', accounts: [], concurrency: 2 } as never] };
+  const registry = piRegistry({ host: 'host-1', model: { name: 'glm', id: 'zai/glm-5.3' }, accounts: [{ name: 'pi-a', home }], roleAccounts: [], concurrency: 2 });
   const writes: unknown[] = [];
   const api = { read: async () => registry, write: async (_path: string, data: unknown) => { writes.push(data); return data; } };
   const smoked: FleetLaunchAccount[] = [];
@@ -64,13 +63,7 @@ test('unit:pi-worker-launch-carries-its-login — a Pi worker launch carries its
   assert.equal(writes.length, 1, 'a Pi account whose smoke passes joins the worker role');
 
   // The default smoke is the real one: a stub Pi that answers only with the provider flags and a login under its home.
-  const bin = await temporaryDirectory('pi-worker-login-bin');
-  await writeFile(join(bin, 'pi'), `#!/bin/sh
-case " $* " in *" --provider zai --model glm-5.3 "*) ;; *) echo "unknown model" >&2; exit 1;; esac
-[ -f "$PI_CODING_AGENT_DIR/auth.json" ] || { echo "No API key found for zai" >&2; exit 1; }
-echo '{"type":"message_end","message":{"role":"assistant","content":"OK","model":"glm-5.3"}}'
-`);
-  await chmod(join(bin, 'pi'), 0o755);
+  const { binDir: bin } = await writePiStub({ providerModel: ['zai', 'glm-5.3'], model: 'glm-5.3' });
   await withEnv({ PATH: `${bin}:${process.env.PATH}` }, async () => {
     await registryCommand({ hostId: 'host-1' }, ['role', 'set', 'worker', 'pi-a', '--reason', 'build'], api);
     assert.equal(writes.length, 2, 'the real smoke authenticates with the home\'s login');
