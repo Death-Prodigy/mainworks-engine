@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { type Work } from '../src/model';
 import { isBoard, type Board } from './groups';
@@ -71,10 +71,11 @@ function App() {
   const [editingRequirements, setEditingRequirements] = useState(false);
   const [query, setQuery] = useState('');
   const [palette, setPalette] = useState(false);
-  async function api(path: string, data?: unknown) {
+  // Keep api stable per token so page load effects (Fleet, Slack, Setup) do not restart and discard in-flight reads on every 5 s poll (GY-4482).
+  const api = useCallback(async (path: string, data?: unknown) => {
     const response = await fetch(`/api/${path}`, { method: data === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey() }, body: data === undefined ? undefined : JSON.stringify(data) });
     const body = await response.json(); if (!response.ok) throw new Error(!token && response.status === 401 ? SIGN_IN_NEEDED : body.error + (body.issues ? `: ${body.issues.map((i: any) => i.message).join(', ')}` : '')); return body;
-  }
+  }, [token]);
   async function signOut() {
     if (token.startsWith('gyh_')) {
       try {
