@@ -16,7 +16,8 @@ const commandCase = (id: string, run: string) => JSON.stringify({ id, title: id,
 
 async function fixture(config: object) {
   const yard = await gateWorld('feature-map-fault', { files: {
-    'graphyard.json': JSON.stringify(config),
+    'graphyard.json': JSON.stringify({ gate: { core: ['write', 'remove'] }, ...config }),
+    'app/app.cjs': "require('http').createServer((q,r)=>r.end('ok')).listen(Number(process.env.PORT),'127.0.0.1')",
     'e2e/cases/write.json': commandCase('write', 'echo executed >> written'),
     'e2e/cases/remove.json': commandCase('remove', 'echo executed >> removed; touch temporary; rm temporary; test ! -e temporary'),
   } });
@@ -39,7 +40,8 @@ async function fixture(config: object) {
 }
 
 test('integration:feature-map-fault-fails-only-its-case — a command repository gates without serve; placeholder onboarding still holds', async () => {
-  const yard = await fixture({});
+  // Like Huck: no e2e.serve, but a delivery application serves the command cases.
+  const yard = await fixture({ delivery: { mode: 'local', applications: [{ id: 'app', kind: 'node', directory: 'app', start: 'node app.cjs' }], cases: { write: 'app' } } });
   const record = yard.bootstrap();
   const result = await runGate(yard.ports, record);
   assert.equal(result.outcome, 'verified', JSON.stringify(result));
