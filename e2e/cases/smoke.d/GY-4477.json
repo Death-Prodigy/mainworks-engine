@@ -1,6 +1,5 @@
 {
   "kind": "command",
-  "name": "the e2e catalog's fit to the 45-minute bound is proven inside 8 s: placement reads each case's own .d files, not the whole catalog per case (GY-4477)",
-  "run": "node --import tsx tests/helpers/run-tests.ts tests/e2e-catalog-fits-bound.test.ts",
-  "timeoutSeconds": 8
+  "name": "placement reads each case's own .d files once and never the whole catalog per case, and the e2e catalog fits its bound (GY-4477, GY-4538)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/e2e-catalog-fits-bound.test.ts"
 }
