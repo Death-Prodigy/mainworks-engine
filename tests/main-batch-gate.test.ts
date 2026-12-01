@@ -34,7 +34,7 @@ function item(key: string, proofs: string[]): Work {
 async function fixture(label: string, broken: string | null = null, deleteEarlierCase = false) {
   const base = await temporaryDirectory(label);
   const coordinator = join(base, 'coordinator');
-  const { root: pusher, origin, head: verified } = await gitRepo({ root: join(base, 'pusher'), origin: true, files: { 'graphyard.json': JSON.stringify({ gate: { core: ['create-work-item', 'smoke'] } }), 'e2e/cases/create-work-item.json': '{}', 'e2e/cases/smoke.json': '{}', 'e2e/cases/other.json': '{}', 'e2e/cases/case-1.json': '{}', 'e2e/cases/case-2.json': '{}', 'e2e/cases/case-3.json': '{}' } });
+  const { root: pusher, origin, head: verified } = await gitRepo({ root: join(base, 'pusher'), origin: true, files: { 'graphyard.json': JSON.stringify({ featureMap: [], gate: { core: ['create-work-item', 'smoke'] } }), 'e2e/cases/create-work-item.json': '{}', 'e2e/cases/smoke.json': '{}', 'e2e/cases/other.json': '{}', 'e2e/cases/case-1.json': '{}', 'e2e/cases/case-2.json': '{}', 'e2e/cases/case-3.json': '{}' } });
   const write = async (files: Record<string, string>) => {
     for (const [name, text] of Object.entries(files)) { await mkdir(join(pusher, name, '..'), { recursive: true }); await writeFile(join(pusher, name), text); }
     git(pusher, 'add', '.');

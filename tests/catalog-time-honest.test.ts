@@ -52,7 +52,7 @@ const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT
 
 test('e2e:catalog-time-honest — a test install persists a catalog timeout and verifies its next release check with the affected subset', async () => {
   const base = await temporaryDirectory('catalog-time-honest');
-  const { root: checkout, head: before } = await gitRepo({ root: join(base, 'install'), origin: true, files: { 'graphyard.json': '{}',
+  const { root: checkout, head: before } = await gitRepo({ root: join(base, 'install'), origin: true, files: { 'graphyard.json': '{"featureMap":[]}',
     ...Object.fromEntries(['smoke', 'unrelated'].map(id => [`e2e/cases/${id}.json`, JSON.stringify({ id, steps: [] })])) } });
   await writeFile(join(checkout, 'app.ts'), 'export const works = true;\n');
   git(checkout, 'add', '.'); git(checkout, 'commit', '-qm', 'change'); git(checkout, 'push', '-q', 'origin', 'HEAD:main');

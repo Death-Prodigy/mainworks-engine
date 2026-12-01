@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "an onboarding fault fails only the feature map, and a no-serve app runs its command cases (GY-4528)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/feature-map-fault-fails-only-its-case.test.ts",
+  "timeoutSeconds": 60
+}

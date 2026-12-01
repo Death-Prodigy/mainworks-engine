@@ -39,7 +39,7 @@ const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT
 
 test('e2e:release-check-timeout-recovers — on a running test install a release check that timed out on the whole catalog runs the affected subset next and verifies a commit', async () => {
   const { root: checkout, head: before } = await gitRepo({ label: 'release-check-timeout-recovers', origin: true,
-    files: { 'graphyard.json': '{}', ...Object.fromEntries(['smoke', 'unrelated'].map(id => [`e2e/cases/${id}.json`, JSON.stringify({ id, steps: [] })])) } });
+    files: { 'graphyard.json': '{"featureMap":[]}', ...Object.fromEntries(['smoke', 'unrelated'].map(id => [`e2e/cases/${id}.json`, JSON.stringify({ id, steps: [] })])) } });
   await writeFile(join(checkout, 'app.ts'), 'export const recovered = true;\n');
   git(checkout, 'add', '.'); git(checkout, 'commit', '-qm', 'fix release check'); git(checkout, 'push', '-q', 'origin', 'HEAD:main');
   const head = git(checkout, 'rev-parse', 'HEAD'), file = gateRecordPath(checkout);

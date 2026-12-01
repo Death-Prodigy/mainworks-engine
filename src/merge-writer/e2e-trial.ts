@@ -126,7 +126,10 @@ export async function runTrialE2eCases(input: {
   const declared = declaredServe(input.worktree);
   if (pending.includes(`e2e:${featureMapCaseId}`)) {
     const app = readAppOnboarding(input.worktree);
-    if (app.fault) return [...cases, ...pending.map(proof => ({ proof, case: proof.slice(4), executed: 0, failed: 1, failingStep: app.fault }))];
+    if (app.fault) {
+      cases.push({ proof: `e2e:${featureMapCaseId}`, case: featureMapCaseId, executed: 0, failed: 1, failingStep: app.fault });
+      pending.splice(pending.indexOf(`e2e:${featureMapCaseId}`), 1);
+    }
   }
   // GY-3145: a case delivery.cases binds to an application runs against it; every other case runs
   // against `e2e.serve`, or, with no serve declared, against the only application.
