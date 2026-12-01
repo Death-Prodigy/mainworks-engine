@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "macOS session confinement translates bwrap words into a Seatbelt profile with denied paths and no off switch (GY-4523)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/seatbelt-profile-from-bwrap-words.test.ts",
+  "timeoutSeconds": 60
+}

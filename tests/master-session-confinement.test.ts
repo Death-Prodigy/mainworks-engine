@@ -113,7 +113,7 @@ test('unit:master-session-peer-grant — a recorded peer\'s token directory is g
 test('unit:master-session-confinement-refusal — a master launch that cannot carry the confinement is refused, never started unconfined', async () => {
   const base = await temporaryDirectory('master-refusal');
   const { root } = await coordinator(base);
-  for (const probe of [{ bwrap: null, platform: 'linux' }, { bwrap: 'bwrap', platform: 'darwin' }, { bwrap: 'bwrap', platform: 'linux', mountNamespaceWorks: false }])
+  for (const probe of [{ bwrap: null, platform: 'linux' }, { bwrap: null, platform: 'darwin' }, { bwrap: 'bwrap', platform: 'win32' }, { bwrap: 'bwrap', platform: 'linux', mountNamespaceWorks: false }])
     await assert.rejects(masterSessionConfinement('claude', root, probe), /Mainworks never starts a session unconfined.*The master session is refused rather than started with the checkout writable/s, `refused on ${JSON.stringify(probe)}`);
   // Through the launcher: the refusal comes before anything is typed into the pane.
   const typed: string[][] = [];

@@ -96,7 +96,7 @@ test('unit:coordinator-write-blocked-for-shell — every runtime kind launches c
   assert.equal(addDirGitAdmin?.mechanism, 'read-only-mount', 'a codex --add-dir of the coordinator Git admin gives up the sandbox claim');
   const addDirForeignAdmin = await build('codex', ['--sandbox', 'workspace-write', '--add-dir', join(root, '.git', 'worktrees')]);
   assert.equal(addDirForeignAdmin?.mechanism, 'read-only-mount', 'a codex --add-dir covering every assignment\'s admin directory gives up the sandbox claim');
-  assert.ok(await coordinatorConfinementRefusal({ kind: 'codex', args: ['--sandbox', 'workspace-write'], coordinatorRoot: root, sessionDirectory: root, platform: 'darwin', bwrap: 'bwrap' }), 'a codex workspace holding the checkout is refused where no mount namespace can be built');
+  assert.ok(await coordinatorConfinementRefusal({ kind: 'codex', args: ['--sandbox', 'workspace-write'], coordinatorRoot: root, sessionDirectory: root, platform: 'win32', bwrap: 'bwrap' }), 'a codex workspace holding the checkout is refused where no mount namespace can be built');
   // A session directory that is not itself a linked worktree (a headless producer's checkout)
   // keeps the whole worktrees area writable, because it creates worktrees of its own.
   const producerDirectory = join(root, '.graphyard', 'producer-checkout');
@@ -554,7 +554,7 @@ test('unit:allocated-checkout-re-exposed — a reviewer or producer launched fro
   mkdirSync(allocated, { recursive: true });
   const options = { directory: allocated, cwd: root };
   const bwrap = bwrapOnPath();
-  const namespacesWork = process.platform === 'linux' && !!bwrap && await sessionMountNamespaceWorks(bwrap);
+  const namespacesWork = (process.platform === 'linux' || process.platform === 'darwin') && !!bwrap && await sessionMountNamespaceWorks(bwrap);
   if (!namespacesWork) {
     await assert.rejects(() => sessionConfinement('claude', [], options, root), /never starts a session unconfined/, 'a host that cannot confine refuses the launch');
     return;
@@ -598,11 +598,11 @@ test('unit:unconfined-launch-refused — a launch that cannot apply the confinem
   assert.ok(missing !== null, 'a missing checkout root must be refused');
   assert.match(missing!, /not a git repository/, 'refusal message names the missing repository');
   assert.match(missing!, /never starts a session unconfined/, 'refusal message includes confinement requirement');
-  // No mount namespace without Linux, without bubblewrap, or on a host that refuses the namespaces.
-  const darwin = await coordinatorConfinementRefusal({ ...confined, platform: 'darwin' });
-  assert.ok(darwin !== null, 'darwin platform must be refused');
-  assert.match(darwin!, /never starts a session unconfined/, 'refusal message includes confinement requirement');
-  assert.match(darwin!, /darwin/, 'refusal message identifies platform');
+  // macOS confines with Seatbelt (bin/seatbelt.mjs); a platform with neither is refused.
+  const windows = await coordinatorConfinementRefusal({ ...confined, platform: 'win32' });
+  assert.ok(windows !== null, 'win32 platform must be refused');
+  assert.match(windows!, /never starts a session unconfined/, 'refusal message includes confinement requirement');
+  assert.match(windows!, /win32/, 'refusal message identifies platform');
 
   const noBwrap = await coordinatorConfinementRefusal({ ...confined, platform: 'linux', bwrap: null });
   assert.ok(noBwrap !== null, 'missing bubblewrap must be refused');
@@ -617,10 +617,10 @@ test('unit:unconfined-launch-refused — a launch that cannot apply the confinem
   assert.match(refusedNamespaces!, /refuses/, 'refusal message indicates the host refuses namespaces');
 
   // The builder carries the same refusal: it never returns an unconfined launch.
-  await assert.rejects(() => coordinatorConfinement({ ...confined, platform: 'darwin', mountNamespaceWorks: true }), /never starts a session unconfined/);
+  await assert.rejects(() => coordinatorConfinement({ ...confined, platform: 'win32', mountNamespaceWorks: true }), /never starts a session unconfined/);
 
   // A runtime with a workspace-write sandbox of its own needs neither Linux nor bubblewrap.
-  const sandboxedCodex = await coordinatorConfinementRefusal({ kind: 'codex', args: ['--sandbox', 'workspace-write'], coordinatorRoot: checkout, sessionDirectory: join(checkout, 'wt'), platform: 'darwin' });
+  const sandboxedCodex = await coordinatorConfinementRefusal({ kind: 'codex', args: ['--sandbox', 'workspace-write'], coordinatorRoot: checkout, sessionDirectory: join(checkout, 'wt'), platform: 'win32' });
   assert.match(sandboxedCodex!, /needs Linux/, 'codex also needs the outer filesystem and socket boundary');
 
   // A worker profile that would turn its runtime's own confinement off is still refused at the launch (GY-857).
@@ -665,7 +665,7 @@ test('integration:launch-carries-confinement — a session launch types the conf
   const base = await temporaryDirectory('confinement-launch');
   const { root, worktree } = await coordinatorFixture(base);
   const bwrap = bwrapOnPath();
-  const namespacesWork = process.platform === 'linux' && !!bwrap && await sessionMountNamespaceWorks(bwrap);
+  const namespacesWork = (process.platform === 'linux' || process.platform === 'darwin') && !!bwrap && await sessionMountNamespaceWorks(bwrap);
   // sessionConfinement, the exact call startAgentSession makes, builds the wrapper and keeps the
   // launch record's detail — or refuses the launch where the host cannot confine it.
   if (!namespacesWork) {
