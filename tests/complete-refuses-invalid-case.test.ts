@@ -1,12 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
 import { completeCommand } from '../src/cli/complete.js';
-import type { CliContext } from '../src/cli/context.js';
 import { parseCase } from '../src/e2e/case.js';
 import { trialFailureReason } from '../src/merge-writer/executor.js';
-import { git, gitRepo } from './helpers/git-repo.js';
+import { commitFiles, preflightRepo, stubContext } from './helpers/complete-preflight.js';
 
 // GY-4524: complete's preflight refuses an added or modified e2e case in the merged tree that the
 // trial's case schema would reject (such as smoke.json grown to 51 steps), naming the file and the
@@ -27,27 +24,6 @@ function smokeJson(stepLines: readonly string[]): string {
     '}',
     '',
   ].join('\n');
-}
-
-async function writeFiles(root: string, files: Record<string, string>) {
-  for (const [path, content] of Object.entries(files)) {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), content);
-  }
-}
-
-function stubContext(root: string, head: string) {
-  const calls: { path: string; body: unknown }[] = [];
-  const context = {
-    args: ['1', '--head', head],
-    repositoryRoot: () => root,
-    print: () => {},
-    api: async (path: string, body: unknown) => {
-      if (path !== 'status') calls.push({ path, body });
-      return { submitted: true };
-    },
-  } as unknown as CliContext;
-  return { context, calls };
 }
 
 function expectedTrialMessage(caseName: string, file: string, source: string): string {
@@ -75,16 +51,13 @@ test('integration:complete-refuses-invalid-case — complete refuses smoke.json 
   {
     const fifty = Array.from({ length: 50 }, (_, index) => stepLine(index + 1));
     const fiftyOne = smokeJson([stepLine(0), ...fifty]);
-    const { root, head: baseSha } = await gitRepo({
+    const { root, head: badHead } = await preflightRepo({
       label: 'complete-invalid-case-51',
-      files: { '.gitignore': '.graphyard/\n', 'e2e/cases/smoke.json': smokeJson(fifty) },
+      baseFiles: { 'e2e/cases/smoke.json': smokeJson(fifty) },
+      branch: 'graphyard/gy-4524-1',
+      headFiles: { 'e2e/cases/smoke.json': fiftyOne },
+      headMessage: 'grow smoke to 51 steps\n\nAC-1 — met: updated smoke',
     });
-    git(root, 'update-ref', 'refs/remotes/origin/main', baseSha);
-    git(root, 'checkout', '--quiet', '-b', 'graphyard/gy-4524-1');
-    await writeFiles(root, { 'e2e/cases/smoke.json': fiftyOne });
-    git(root, 'add', 'e2e/cases/smoke.json');
-    git(root, 'commit', '--quiet', '-m', 'grow smoke to 51 steps\n\nAC-1 — met: updated smoke');
-    const badHead = git(root, 'rev-parse', 'HEAD');
 
     const { context, calls } = stubContext(root, badHead);
     const expected = expectedTrialMessage('smoke', 'e2e/cases/smoke.json', fiftyOne);
@@ -99,13 +72,10 @@ test('integration:complete-refuses-invalid-case — complete refuses smoke.json 
     assert.equal(calls.length, 0, 'no submission recorded when smoke.json has 51 steps');
 
     // Moving the extra step to smoke.d/ and keeping smoke.json at 50 steps succeeds.
-    await writeFiles(root, {
+    const goodHead = await commitFiles(root, {
       'e2e/cases/smoke.json': smokeJson(fifty),
       'e2e/cases/smoke.d/GY-4524.json': JSON.stringify({ kind: 'command', name: 'extra step', run: 'true', timeoutSeconds: 60 }) + '\n',
-    });
-    git(root, 'add', 'e2e/cases/smoke.json', 'e2e/cases/smoke.d/GY-4524.json');
-    git(root, 'commit', '--quiet', '-m', 'move extra step into smoke.d\n\nAC-1 — met: smoke back to 50 steps');
-    const goodHead = git(root, 'rev-parse', 'HEAD');
+    }, 'move extra step into smoke.d\n\nAC-1 — met: smoke back to 50 steps');
 
     const ok = stubContext(root, goodHead);
     await completeCommand.run(ok.context, work as never);
@@ -116,25 +86,17 @@ test('integration:complete-refuses-invalid-case — complete refuses smoke.json 
   //    but their clean merge produces 51 steps in e2e/cases/smoke.json -> refused.
   {
     const fortyNine = Array.from({ length: 49 }, (_, index) => stepLine(index + 2));
-    const { root, head: baseSha } = await gitRepo({
+    // Branch adds step 51 at the end (50 steps on head — valid on head alone);
+    // main independently adds step 1 at the start (50 steps on main — merges cleanly to 51 steps).
+    const { root, baseSha, head } = await preflightRepo({
       label: 'complete-invalid-case-merged',
-      files: { '.gitignore': '.graphyard/\n', 'e2e/cases/smoke.json': smokeJson(fortyNine) },
+      baseFiles: { 'e2e/cases/smoke.json': smokeJson(fortyNine) },
+      branch: 'graphyard/gy-4524-merged',
+      headFiles: { 'e2e/cases/smoke.json': smokeJson([...fortyNine, stepLine(51)]) },
+      headMessage: 'add step at end\n\ne2e/cases/smoke.json:55 — kept meaning: added trailing comma for new step\nAC-1 — met: added step',
+      mainAdvance: { 'e2e/cases/smoke.json': smokeJson([stepLine(1), ...fortyNine]) },
+      mainAdvanceMessage: 'main adds step at start',
     });
-
-    // Branch adds step 51 at the end (50 steps on head — valid on head alone).
-    git(root, 'checkout', '--quiet', '-b', 'graphyard/gy-4524-merged');
-    await writeFiles(root, { 'e2e/cases/smoke.json': smokeJson([...fortyNine, stepLine(51)]) });
-    git(root, 'add', 'e2e/cases/smoke.json');
-    git(root, 'commit', '--quiet', '-m', 'add step at end\n\ne2e/cases/smoke.json:55 — kept meaning: added trailing comma for new step\nAC-1 — met: added step');
-    const head = git(root, 'rev-parse', 'HEAD');
-
-    // Main independently adds step 1 at the start (50 steps on main — merges cleanly to 51 steps).
-    git(root, 'checkout', '--quiet', 'main');
-    await writeFiles(root, { 'e2e/cases/smoke.json': smokeJson([stepLine(1), ...fortyNine]) });
-    git(root, 'add', 'e2e/cases/smoke.json');
-    git(root, 'commit', '--quiet', '-m', 'main adds step at start');
-    git(root, 'update-ref', 'refs/remotes/origin/main', git(root, 'rev-parse', 'HEAD'));
-    git(root, 'checkout', '--quiet', 'graphyard/gy-4524-merged');
 
     const mergedSource = smokeJson([stepLine(1), ...fortyNine, stepLine(51)]);
     const { context, calls } = stubContext(root, head);
@@ -152,31 +114,21 @@ test('integration:complete-refuses-invalid-case — complete refuses smoke.json 
   // 3. Invalid added case file and invalid added step file under <case>.d/ are both refused,
   //    while an untouched invalid case already on base does not block unrelated changes.
   {
-    const { root, head: baseSha } = await gitRepo({
+    const { root } = await preflightRepo({
       label: 'complete-invalid-case-added',
-      files: {
-        '.gitignore': '.graphyard/\n',
-        'e2e/cases/preexisting-broken.json': '{"id":"preexisting-broken"}\n',
-      },
+      baseFiles: { 'e2e/cases/preexisting-broken.json': '{"id":"preexisting-broken"}\n' },
+      branch: 'graphyard/gy-4524-added',
     });
-    git(root, 'update-ref', 'refs/remotes/origin/main', baseSha);
-    git(root, 'checkout', '--quiet', '-b', 'graphyard/gy-4524-added');
 
     // Unrelated change passes despite preexisting-broken.json on base.
-    await writeFiles(root, { 'src/ok.ts': 'export const ok = 1;\n' });
-    git(root, 'add', 'src/ok.ts');
-    git(root, 'commit', '--quiet', '-m', 'unrelated change\n\nAC-1 — met: untouched case ignored');
-    const cleanHead = git(root, 'rev-parse', 'HEAD');
+    const cleanHead = await commitFiles(root, { 'src/ok.ts': 'export const ok = 1;\n' }, 'unrelated change\n\nAC-1 — met: untouched case ignored');
     const ok = stubContext(root, cleanHead);
     await completeCommand.run(ok.context, work as never);
     assert.equal(ok.calls.length, 1);
 
     // Added case with mismatched id is refused with the trial's exact message.
     const wrongId = JSON.stringify({ id: 'other', title: 'Wrong', target: 'any', steps: [{ kind: 'command', run: 'true' }] }) + '\n';
-    await writeFiles(root, { 'e2e/cases/new-case.json': wrongId });
-    git(root, 'add', 'e2e/cases/new-case.json');
-    git(root, 'commit', '--quiet', '-m', 'add case with wrong id');
-    const wrongIdHead = git(root, 'rev-parse', 'HEAD');
+    const wrongIdHead = await commitFiles(root, { 'e2e/cases/new-case.json': wrongId }, 'add case with wrong id');
     const refusedWrongId = stubContext(root, wrongIdHead);
     await assert.rejects(
       completeCommand.run(refusedWrongId.context, work as never),
@@ -188,13 +140,10 @@ test('integration:complete-refuses-invalid-case — complete refuses smoke.json 
     assert.equal(refusedWrongId.calls.length, 0);
 
     // Fixing the added case and adding a malformed step under smoke.d/ refuses naming the step file.
-    await writeFiles(root, {
+    const badStepHead = await commitFiles(root, {
       'e2e/cases/new-case.json': JSON.stringify({ id: 'new-case', title: 'Right', target: 'any', steps: [{ kind: 'command', run: 'true' }] }) + '\n',
       'e2e/cases/smoke.d/bad.json': '{"kind":"command"}\n',
-    });
-    git(root, 'add', 'e2e/cases/new-case.json', 'e2e/cases/smoke.d/bad.json');
-    git(root, 'commit', '--quiet', '-m', 'fix case, add bad step file');
-    const badStepHead = git(root, 'rev-parse', 'HEAD');
+    }, 'fix case, add bad step file');
     const refusedStep = stubContext(root, badStepHead);
     await assert.rejects(
       completeCommand.run(refusedStep.context, work as never),
