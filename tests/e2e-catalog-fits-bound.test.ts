@@ -14,6 +14,7 @@ import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { localOnlyTestPattern, type HostReading } from '../src/merge-writer/remote-shards.js';
 import { trialRunsDirectory, type TrialRunHandle, type TrialRunRequest } from '../src/merge-writer/trial-run.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
 
 // GY-3974: the 04:23Z diagnostics on b325b3da timed out in this machine's shard after 2700 s. It held
@@ -45,12 +46,17 @@ const passing = (proofs: readonly string[]) => ({ build: 'pass', tests: { passed
   e2e: proofs.map(proof => ({ proof, case: proof.slice(4), executed: 1, failed: 0 })) }) as unknown as MergeTrialRun;
 const reading = (name: string, cores: number, busy: number): HostReading => ({ name, cores, busy, steal: 0, celsius: null, limit: 90, away: false });
 
+const extras = (directory: string) => { try { return readdirSync(join(root, directory)).map(name => directory + name).join('\n'); } catch { return ''; } };
+
 /** The head's catalog diagnosed over `hosts`: each shard as it ran, with the bound this machine's trials were given. */
 async function placed(hosts: readonly HostReading[]) {
   const ran: { host: string; cases: string[]; timeout?: number }[] = [];
   const reads = {
     baseBranch: 'main', now: Date.now, fetch: async () => 'a'.repeat(40),
-    git: async (args: string[]) => args[0] === 'ls-tree' ? catalog.map(id => `${id}.json`).join('\n') : text(args[1]!.slice(args[1]!.indexOf(':') + 1)),
+    // GY-4477: ls-tree answers as git does — the catalog for `COMMIT:e2e/cases`, a case's own `.d/` files for `-- e2e/cases/ID.d/`.
+    // Answering the second with the whole catalog had placement read 548 missing files per case: 21 s of this file's time in trials.
+    git: async (args: string[]) => args[0] !== 'ls-tree' ? text(args[1]!.slice(args[1]!.indexOf(':') + 1))
+      : args[2]!.endsWith(':e2e/cases') ? catalog.map(id => `${id}.json`).join('\n') : extras(args[4]!),
     trial: async (_commit: string, _files: readonly string[], item: { criteria: { proofs: string[] }[] }, ...rest: unknown[]) => {
       const proofs = item.criteria.flatMap(criterion => criterion.proofs);
       if (proofs.length) ran.push({ host: 'local', cases: proofs, timeout: rest[6] as number | undefined });
@@ -180,9 +186,10 @@ test('integration:e2e-catalog-fits-bound — after a loop restart each of this m
 });
 
 test('integration:e2e-catalog-fits-bound — the shards a test machine runs at once each work in their own checkout, so neither overwrites what the other writes', { timeout: 120_000 }, async () => {
-  // A step that writes its served address into its checkout, as the serve writes its seed file (GY-3666), waits for
-  // the other shard to write too, and must still read its own.
-  const step = "const fs = require('fs'); fs.mkdirSync('.graphyard', { recursive: true }); fs.writeFileSync('.graphyard/serve.json', process.env.TARGET_URL); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); if (fs.readFileSync('.graphyard/serve.json', 'utf8') !== process.env.TARGET_URL) process.exit(1);";
+  // A step that writes its served address into its checkout, as the serve writes its seed file (GY-3666), waits until the
+  // other shard has written too (GY-4477: a mark each leaves beside the checkouts, not a fixed 3 s), and must still read its own.
+  const marks = await temporaryDirectory('e2e-catalog-own-checkouts-marks');
+  const step = `const fs = require('fs'); fs.mkdirSync('.graphyard', { recursive: true }); fs.writeFileSync('.graphyard/serve.json', process.env.TARGET_URL); fs.writeFileSync(${JSON.stringify(marks)} + '/' + process.pid, ''); const until = Date.now() + 20000; while (fs.readdirSync(${JSON.stringify(marks)}).length < 2 && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); if (fs.readdirSync(${JSON.stringify(marks)}).length < 2 || fs.readFileSync('.graphyard/serve.json', 'utf8') !== process.env.TARGET_URL) process.exit(1);`;
   const { root } = await gitRepo({ label: 'e2e-catalog-own-checkouts', files: {
     'graphyard.json': JSON.stringify({ delivery: { mode: 'local', applications: [{ id: 'site', kind: 'static', directory: 'site' }], cases: { 'own-checkout': 'site' } } }),
     'site/index.html': '<h1>fixture</h1>\n',

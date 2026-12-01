@@ -10,6 +10,7 @@ import { detectRuntimeExhaustion } from '../src/master/runtime-prompt.js';
 import { runtimeAdapter } from '../src/master/runtimes.js';
 import { runRecord, runRecordSchema, type RunEvent } from '../src/runner/types.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { piHome, writePiScenarioStub } from './helpers/pi-fixture.js';
 
 // A tool and payload of the test's own: the runner validates whatever schema its caller hands it.
 const testTool = 'graphyard_decompose';
@@ -19,20 +20,6 @@ const testPayloadSchema = z.object({ reason: z.string().min(1), children: z.arra
 // GY-169 AC-1, proof unit:runner-pi-events. The Pi runner is driven against a fake Pi: a node
 // process that prints recorded Pi JSONL (the records `pi --mode json` emits) and then exits,
 // hangs, or exits non-zero, and records the command line and environment it was started with.
-
-const fakePi = `import { readFileSync, writeFileSync } from 'node:fs';
-const [scenarioFile, ...args] = process.argv.slice(2);
-const scenario = JSON.parse(readFileSync(scenarioFile, 'utf8'));
-if (scenario.argsFile) writeFileSync(scenario.argsFile, JSON.stringify({ args, cwd: process.cwd(), stdinTTY: !!process.stdin.isTTY, env: Object.keys(process.env).filter(name => /^(GRAPHYARD_|HERDR_|FAKE_)/.test(name)) }));
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-for (const step of scenario.steps) {
-  if (step.delay) await sleep(step.delay);
-  if (step.line !== undefined) process.stdout.write((typeof step.line === 'string' ? step.line : JSON.stringify(step.line)) + '\\n');
-  if (step.stderr) process.stderr.write(step.stderr);
-  if (step.hang) { setInterval(() => {}, 1000); await new Promise(() => {}); }
-  if (step.exit !== undefined) process.exit(step.exit);
-}
-`;
 
 const decompose = (details: unknown, isError = false) => ({ line: { type: 'tool_execution_end', toolCallId: 'call-1', toolName: testTool, result: { content: [{ type: 'text', text: isError ? 'graphyard_decompose was not recorded: input.children is required' : 'recorded' }], details }, isError } });
 const recorded = [
@@ -46,8 +33,7 @@ const settled = [{ line: { type: 'agent_end', messages: [], willRetry: false } }
 
 async function fixture() {
   const directory = await temporaryDirectory('pi-runner');
-  const script = join(directory, 'fake-pi.mjs');
-  await writeFile(script, fakePi);
+  const script = await writePiScenarioStub(directory);
   let count = 0;
   const scenario = async (steps: unknown[]) => { const file = join(directory, `scenario-${++count}.json`), argsFile = join(directory, `args-${count}.json`); await writeFile(file, JSON.stringify({ steps, argsFile })); return { file, argsFile }; };
   const runner = (file: string, exitGraceMs = 2_000) => piRunner({ command: process.execPath, commandArgs: [script, file], model: 'zai/glm-5.3-flash', extension: '/extensions/graphyard.ts', exitGraceMs });
@@ -162,11 +148,11 @@ test('unit:pi-runner — pi launches and reports usage through its adapter', asy
   const signal = detectRuntimeExhaustion('Error: 429: {"code":"1310","message":"Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-10-17 08:27:35"}', 'pi', at);
   assert.equal(signal?.resetsAt, '2026-10-17T00:27:35.000Z', 'the adapter limit notice and its zone-less Beijing-time reset report the account spent');
 
-  const home = await temporaryDirectory('pi-adapter-home');
+  const home = await piHome({ label: 'pi-adapter-home' });
   assert.equal(adapter.sharedPlan, true, 'pi accounts read the shared Z.AI plan');
   const out = await adapter.usage!({ name: 'pi-a', kind: 'pi', home }, { quota: false }, { plan: 'zai-a', now: at });
   assert.equal(out.loggedIn, false, 'a home with no key is not logged in');
-  await writeFile(join(home, 'auth.json'), JSON.stringify({ zai: { type: 'api_key', key: 'zai-key' } }));
+  await piHome({ dir: home, authKey: 'zai-key' });
   const read = await adapter.usage!({ name: 'pi-a', kind: 'pi', home }, { quota: false }, { plan: 'zai-a', now: at });
   assert.deepEqual([read.loggedIn, read.note], [true, 'quota not read'], 'the adapter usage reader reads pi\'s own login');
 });
