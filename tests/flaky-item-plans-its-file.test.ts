@@ -7,7 +7,8 @@ import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { gateFiledItem } from '../src/daemon/control-plane.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import type { MasterConfig, WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import type { Principal, Work } from '../src/model.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
@@ -34,10 +35,9 @@ const update = (id: string, patch: Record<string, unknown>) =>
 
 const profile = (name: string, principal: string): WorkerProfile =>
   ({ name, principal, agentName: `agent-${name}`, mode: 'launch', kind: 'claude', credentialFile: `/srv/credentials/${name}.token`, agentArgs: [], approvals: 'auto', environment: {} } as WorkerProfile);
-const masterConfig = (): MasterConfig => masterConfigSchema.parse({
-  version: 1, url, credentialFile: '/outside/coordinator.token', cliPath: '/outside/bin/graphyard.mjs',
-  repository, baseBranch: 'main', githubAppId: 1234, hostId: 'loop-host', masterAgentName: 'graphyard-master-flaky-plan', autoMerge: true, mergeMethod: 'merge',
-  workers: workers.map((worker, index) => profile(`p${index}`, worker.id)),
+const masterConfig = (): MasterConfig => loopConfig({
+  url, cliPath: '/outside/bin/graphyard.mjs', repository, hostId: 'loop-host', masterAgentName: 'graphyard-master-flaky-plan',
+  autoMerge: true, mergeMethod: 'merge', workers: workers.map((worker, index) => profile(`p${index}`, worker.id)),
 });
 
 useTestStore('flaky-item-plans-its-file', { leaseSeconds: 300, repository: repository, credentials: credentials }, ctx => { ({ store, url } = ctx); });

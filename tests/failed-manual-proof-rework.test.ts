@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { neededRework, proofRework } from '../src/daemon/rework.js';
 import { piProducerPrompt, producerPrompt } from '../src/producer.js';
 import { guideText } from '../src/guide.js';
@@ -75,9 +75,8 @@ test('unit:producer-manual-proof-never-escalated — a judged manual failure rew
   // The shepherd never parks the producer-runnable proof as operator-witnessed. Since GY-1235 proofs
   // gate nothing and the shepherd raises no proof escalation at all (only exhausted producers), so
   // the proof no producer may run is no longer escalated either.
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/tmp/coordinator.token', cliPath: '/bin/graphyard.mjs',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true,
-    mergeMethod: 'merge', workers: [], run: { intervalSeconds: 20, proofWorkflow: 'acceptance.yml', deploymentShaField: 'commit' } }) as MasterConfig;
+  const config = loopConfig({ credentialFile: '/tmp/coordinator.token', cliPath: '/bin/graphyard.mjs', autoMerge: true, mergeMethod: 'merge',
+    run: { intervalSeconds: 20, proofWorkflow: 'acceptance.yml', deploymentShaField: 'commit' } });
   const candidate = { sha: head, baseSha: base, pr: 901, branch: 'graphyard/gy-901-1', author: 'worker' };
   const outstanding = item([{ trusted: false }], {
     id: 'acc-1', stage: 'merge', submission: { epoch: 1, pr: 901 }, candidate,

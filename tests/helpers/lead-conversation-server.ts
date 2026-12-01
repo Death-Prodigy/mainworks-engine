@@ -19,8 +19,7 @@ import { listen } from './http-server.js';
  * holds two typed messages, an open spend approval, a priority decision, a worker-role pause, a
  * message to a builder, two filed items and an open deployment incident. Credentials: the human
  * operator (test-human-operator), a worker (test-worker), the loop's coordinator
- * (test-coordinator), another install's reporter (test-install-a), a Watch-role viewer (test-watch)
- * and a Steer-role maintainer (test-steer).
+ * (test-coordinator), another install's reporter (test-install-a) and a Watch-role reader (test-watch).
  */
 const [database, site] = process.argv.slice(2) as [string, string];
 const operator: Principal = { id: 'operator', role: 'admin', sessionKind: 'human' };
@@ -32,8 +31,7 @@ engine.gitRunner = null;
 const watch = new ProductionWatch(store, { provider: null, build: { commit: 'leadconversationbuild', protocol: 1, source: null }, baseBranch: 'main' });
 const credentials = [
   { ...operator, token: 'test-human-operator' } as any,
-  { id: 'watcher', role: 'reader', team: 'viewer', displayName: 'Watcher', token: 'test-watch' },
-  { id: 'steerer', role: 'reader', team: 'maintainer', displayName: 'Steerer', token: 'test-steer' },
+  { id: 'watcher', role: 'reader', displayName: 'Watcher', token: 'test-watch' },
   { ...worker, token: 'test-worker' } as any,
   { ...coordinator, token: 'test-coordinator' } as any,
   { id: 'install-a', role: 'reporter', token: 'test-install-a' },
@@ -54,8 +52,8 @@ await engine.execute(worker, 'claim', watchItem.id, {}, randomUUID());
 
 // The conversation's own records, in the order the feed must show them: a typed message from the
 // operator, the open deployment incident, then (by their own instants) the filed items, the spend
-// approval, the priority decision, the pause, the Lead's message to a builder, and a typed message
-// from the maintainer.
+// approval, the priority decision, the pause, the Lead's message to a builder, and a second typed
+// message from the operator.
 const insert = async (actor: string, kind: string, payload: unknown, at: number, workId: string | null = null) =>
   store.pool.query('INSERT INTO events(work_id,actor,kind,payload,created_at) VALUES($1,$2,$3,$4,$5)', [workId, actor, kind, JSON.stringify(payload), iso(at)]);
 await insert('operator', terminalInputEvent, { pane: 'w1:master', line: 'Why has nothing gone live since this afternoon?' }, start - 90_000);
@@ -73,9 +71,8 @@ await engine.execute(operator, 'priority', fixItem.id, { priority: 0, reason: 't
 await services.agentRegistry.mutate(operator, 'apply', { runtimes: [proposedRuntimes.find(runtime => runtime.name === 'claude')!], models: [{ name: 'opus', id: 'claude-opus-5' }], accounts: [{ name: 'claude-a', runtime: 'claude', model: 'opus', credential: { host: 'host-1', home: '/home/agent/.claude' } }], roles: [{ name: 'worker', accounts: ['claude-a'], concurrency: 2 }], reason: 'The fleet at the start of the run' }, randomUUID());
 await services.agentRegistry.mutate(operator, 'role.set', { role: { name: 'worker', accounts: ['claude-a'], concurrency: 0 }, reason: 'No new builders until the spend approval is answered' }, randomUUID());
 await engine.execute(operator, 'message', watchItem.id, { text: 'Priority stays on the release fix until it is live.' }, randomUUID());
-await insert('steerer', terminalInputEvent, { pane: 'w1:master', line: 'The staging deploy looks fine from here.' }, Date.now() + 1_500);
+await insert('operator', terminalInputEvent, { pane: 'w1:master', line: 'The staging deploy looks fine from here.' }, Date.now() + 1_500);
 await insert('install-a', 'master.message', { text: 'Cross-install note for the Lead conversation.', thread: 'from-install-a' }, Date.now());
-await store.pool.query("INSERT INTO team_members(name, team, invited_by, invited_at) VALUES('steerer','maintainer','operator',now())");
 
 // The Lead pane's stub state: working for the last four minutes (the status line's words and age).
 await writeFile(join(site, 'master.daemon.json'), JSON.stringify({

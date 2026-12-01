@@ -7,9 +7,10 @@ import { readDaemonState, writeDaemonState, type DaemonState } from '../src/daem
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { deliveryAlertStep, postAlert } from '../src/daemon/delivery-alerts.js';
 import { bootstrapGate, gateRecordPath, writeGateRecord } from '../src/batch-gate.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3529: beside the stalled-yard alert, the loop tells run.alertUrl which items the delivery watch
@@ -23,8 +24,7 @@ const done = (key: string, title: string, mergeSha: string) => ({ id: key, key, 
 async function world(alertUrl: string) {
   const { root } = await gitRepo({ label: 'deploy-alerts-repo' });
   const home = await temporaryDirectory('deploy-alerts-home');
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: join(home, 'coordinator.token'), cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { alertUrl } }) as MasterConfig;
+  const config = loopConfig({ credentialFile: join(home, 'coordinator.token'), cliPath: '/bin/graphyard', run: { alertUrl } });
   return { root, config };
 }
 

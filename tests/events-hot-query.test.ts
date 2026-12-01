@@ -12,7 +12,7 @@ import { apiOk } from './helpers/api.js';
 /**
  * GY-3402: the core database ran at 87% CPU. The reads of the install-wide records — the agent
  * registry (every registry operation reads it: dispatch, session settles, observations, the Agents
- * and Costs pages), connect requests and team access (each master loop pass) — asked for
+ * and Costs pages) and connect requests — asked for
  * `work_id IS NULL AND kind LIKE 'family.%'`. A LIKE cannot use a btree under the database's
  * en_US collation, so each one was a sequential scan of the whole ledger. On a ledger of 200,000
  * loop bookkeeping rows these reads must go through an index, return the same rows the LIKE did,
@@ -20,7 +20,7 @@ import { apiOk } from './helpers/api.js';
  */
 const token = 'operator-' + 'a'.repeat(32);
 let store: Store, base: string, itemId: string;
-const families = ['agent-registry.', 'connect-account.', 'team-access.'];
+const families = ['agent-registry.', 'connect-account.'];
 // Every events statement the reads under test send, as the database receives it. Installed before
 // the store connects: each connection's query wrapper (store/statements.ts) binds the prototype's.
 const seen: { text: string; values: unknown[] }[] = [];
@@ -33,12 +33,11 @@ pg.Client.prototype.query = function (this: pg.Client, config: any, values?: any
 } as typeof query;
 
 const call = (path: string, body?: unknown) => apiOk(base, token, path, { body });
-/** What the Agents page, connect list, team access and the item's history show. */
+/** What the Agents page, connect list and the item's history show. */
 const pages = async () => ({
   registry: await call('agent-registry/document'),
   registryHistory: await call('agent-registry/history'),
   connects: await call('agent-registry/connect'),
-  teamAccess: await call('team-access/host'),
   history: await call(`events?work=${itemId}&routine=include&limit=500`),
 });
 
@@ -62,7 +61,7 @@ useTestStore('events-hot-query', { credentials: [{ id: 'operator', role: 'admin'
       await save(db, work, 'graphyard', 'heartbeat', new Date());
     }
   } finally { db.release(); }
-  // The install-wide records, through their real routes: a registry, a connect request, a host's team-access report.
+  // The install-wide records, through their real routes: a registry and a connect request.
   await call('agent-registry/apply', {
     runtimes: [{ name: 'claude', launch: { kind: 'claude', args: [], environment: {}, homeVariable: 'CLAUDE_CONFIG_DIR', modelFlag: null, login: null, loginFile: '.credentials.json' } }],
     models: [{ name: 'claude-default', id: null, cost: { inputPerMTok: null, outputPerMTok: null }, capability: { tier: 'strong', contextTokens: null } }],
@@ -71,23 +70,21 @@ useTestStore('events-hot-query', { credentials: [{ id: 'operator', role: 'admin'
     reason: 'fixture: one worker account',
   });
   await call('agent-registry/connect', { host: 'host-a', provider: 'claude', reason: 'fixture: a second Claude account' });
-  await call('team-access/host', { dnsName: 'yard.tail-test.ts.net', ip: '100.64.0.7', applied: { team: null } });
   // Newer bookkeeping after them, as the loop keeps writing.
   await store.pool.query(`INSERT INTO events(actor, kind, payload) SELECT 'fixture-coordinator', 'loop-state.saved', '{"ids":["x"]}' FROM generate_series(1, 2000)`);
   await store.pool.query('ANALYZE events');
 });
 
 
-test('integration:events-hot-query — the install-wide record reads (agent registry, connect requests, team access) go through an index, never a sequential scan of events, and return the rows the kind LIKE returned', async () => {
+test('integration:events-hot-query — the install-wide record reads (agent registry, connect requests) go through an index, never a sequential scan of events, and return the rows the kind LIKE returned', async () => {
   recording = true;
   try {
     await readRegistry(store.pool);
     await call('agent-registry/history');
     await call('agent-registry/connect');
-    await call('team-access/host');
   } finally { recording = false; }
   const family = seen.filter(statement => /work_id IS NULL/.test(statement.text));
-  assert.ok(family.length >= 3, `each read sent its install-wide statement: ${family.map(s => s.text).join('\n')}`);
+  assert.ok(family.length >= 2, `each read sent its install-wide statement: ${family.map(s => s.text).join('\n')}`);
   for (const statement of family) {
     const plan = (await store.pool.query(`EXPLAIN ${statement.text}`, statement.values)).rows.map(row => row['QUERY PLAN']).join('\n');
     assert.doesNotMatch(plan, /Seq Scan on events/, `no sequential scan of events for:\n${statement.text}\n${plan}`);
@@ -104,7 +101,7 @@ test('integration:events-hot-query — the install-wide record reads (agent regi
   }
 });
 
-test('e2e:events-after-trim — item history, the Agents page registry, connect requests and team access show the same before and after a retention pass', async () => {
+test('e2e:events-after-trim — item history, the Agents page registry and connect requests show the same before and after a retention pass', async () => {
   const before = await pages();
   assert.equal(before.registry.registry?.accounts?.[0]?.name ?? before.registry.accounts?.[0]?.name, 'claude-q', 'the registry shows its account');
   assert.ok(before.registryHistory.length >= 1, 'the registry history shows its change');

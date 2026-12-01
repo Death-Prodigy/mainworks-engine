@@ -70,7 +70,7 @@ function activeHost(state: AskState, preferred?: string): string | null {
 
 /** Delegate an investigator ask to an active unconfined host coordinator when one is polling; else return `{ delegated: false }` so standalone callers fall back locally. */
 export async function dispatchInvestigatorAsk(services: Services, actor: Principal, id: string, body: unknown) {
-  demand(!['reader', 'reporter'].includes(actor.role) || actor.team === 'maintainer', 'A viewer reads items; ask a maintainer, a worker or the master to ask', 403);
+  demand(!['reader', 'reporter'].includes(actor.role), 'A viewer reads items; ask a worker or the master to ask', 403);
   const input = askSchema.parse(body);
   const work = (await services.engine.store.pool.query(
     `SELECT w.id, i.key, COALESCE(w.document->>'title', i.key) AS title FROM work_items w JOIN work_index i ON i.id = w.id WHERE w.id = ${workIdByRef('$1')}`,

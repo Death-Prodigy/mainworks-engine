@@ -148,7 +148,7 @@ export class AgentRegistry {
    * the launch environment and login-home reference needed to resolve the runtime like a worker launch.
    */
   async investigatorCandidates(actor: Principal, host: string | null = null) {
-    demand(!['reader', 'reporter'].includes(actor.role) || actor.team === 'maintainer', 'A viewer reads items; ask a maintainer, a worker or the master to ask', 403);
+    demand(!['reader', 'reporter'].includes(actor.role), 'A viewer reads items; ask a worker or the master to ask', 403);
     const { registry, at } = await this.settled();
     const now = Date.parse(at);
     const investigatorKinds = new Set(['claude', 'codex', 'opencode', 'cursor']);

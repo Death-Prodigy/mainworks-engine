@@ -3,13 +3,12 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { daemonEffects, type DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { workerPrompt } from '../src/master/dispatch.js';
 import type { Principal, Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -75,11 +74,10 @@ test('integration:expired-worker-partial-work-handoff — a worker attempt ended
   await ok(workerA, 'POST', `work/${filed.id}/session`, { id: 'worker-a:1', kind: 'implementation', principal: workerA.id, epoch: claimed.epoch, runtime: 'codex', host: HOST, pane: 'pane-gy-90', agentName: 'agent-builder', subject: `${filed.key}: ${filed.title}`, state: 'running' });
   await ok(workerA, 'POST', `work/${filed.id}/workspace`, { epoch: claimed.epoch, host: HOST, path: worktree, branch });
 
-  const config = masterConfigSchema.parse({
-    version: 1, url, credentialFile: join(install, 'coordinator.token'), cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)),
-    repository: 'owner/expired-work', baseBranch: 'main', githubAppId: 1234, hostId: HOST, masterAgentName: 'graphyard-master-expired',
+  const config = loopConfig({
+    url, credentialFile: join(install, 'coordinator.token'), repository: 'owner/expired-work', hostId: HOST, masterAgentName: 'graphyard-master-expired',
     workers: [{ name: 'builder', principal: workerB.id, agentName: 'agent-builder', mode: 'launch', kind: 'codex', credentialFile: join(install, 'builder.token'), agentArgs: [], approvals: 'auto', environment: {} }],
-  }) as MasterConfig;
+  });
 
   // The loop's own effects, with only the world beyond the control plane replaced: Herdr is empty,
   // the dispatch is the next worker's claim, and the coordination read is the server's own clock.

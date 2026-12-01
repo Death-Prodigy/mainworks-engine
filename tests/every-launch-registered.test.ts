@@ -4,14 +4,14 @@ import { gitRepo } from './helpers/git-repo.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
 import type { SessionHandleInput } from '../src/model/sessions.js';
 import { registeredLaunch } from '../src/model/session-state.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { registeredReview } from '../src/master/autonomy.js';
 import { dispatchEffects } from '../src/dispatch/effects.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
@@ -31,7 +31,6 @@ setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocki
 
 const operator: Principal = { id: 'operator', role: 'admin', sessionKind: 'human' };
 const coordinator: Principal = { id: 'executor-a', role: 'coordinator' };
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 
 let store: Store, engine: Engine;
 useTestStore('every-launch-registered', { principals: [operator, coordinator] }, ctx => { ({ store, engine } = ctx); });
@@ -43,8 +42,7 @@ const mutate = async (path: string, body: unknown) => { const [, id, command] = 
 async function host() {
   const { root } = await gitRepo({ label: 'launch-root' }), secrets = await temporaryDirectory('launch-secrets');
   const credential = async (name: string) => { const file = join(secrets, `${name}.token`); await writeFile(file, `${name}-token-`.padEnd(48, 'x'), { mode: 0o600 }); return file; };
-  const master: MasterConfig = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: await credential('coordinator'), cliPath: launcher,
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', herdrWorkspace: 'wA',
+  const master: MasterConfig = loopConfig({ credentialFile: await credential('coordinator'), herdrWorkspace: 'wA',
     operatorAgent: { id: 'graphyard-master-operator', credentialFile: await credential('operator') },
     reviewer: { appId: 4242, installationId: 99, slug: 'graphyard-reviewer', credentialFile: '/outside/reviewer.json', boundAt: '2026-09-01T00:00:00.000Z' },
     reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude', kind: 'claude', approvals: 'auto' }], run: { reviewerProfile: 'claude-reviewer' } });
@@ -66,7 +64,7 @@ await t.test('integration:every-launch-registered — the loop\'s reviewer launc
 
   // The loop's own reviewer launch, on a dispatch tick.
   order.length = 0;
-  const config = masterConfigSchema.parse({ ...master });
+  const config = loopConfig({ ...master });
   const loopTick = await runDispatchTick(config, emptyDispatchCursor(config), { ...dispatchEffects(root, () => config, { snapshot: async () => ({ work: [withReview(await reload(item.id))], now: new Date().toISOString() }), mutate, run: () => '' }),
     inventory: undefined, agents: () => [], credentials: async () => ({}), reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: [] }), persist: async () => {},
     launchReview: async () => { order.push('start:loop-review'); return { pane: 'wA:p71' }; }, recordSession: record });

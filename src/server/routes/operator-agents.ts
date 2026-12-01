@@ -43,6 +43,5 @@ export const operatorAgentRoutes = defineRoutes('operator-agents', [
   } },
   // The operator's own sign-in link (GY-738): only their configured admin credential asks for one.
   { method: 'POST', path: '/api/sign-in-links', handle: async ({ actor, services }) => humanSignIn(services).issue(actor, services.principals.some(entry => entry.actor.id === actor.id && entry.actor.role === 'admin')) },
-  // GY-3215: inviting and revoking a teammate are team-access.ts's (GY-3294, GY-3486), with the machine's Tailscale roster.
 ]);
 
