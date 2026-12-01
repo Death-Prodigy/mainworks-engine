@@ -1,26 +1,21 @@
 // Concern: GY-4152, GY-4153, GY-4154 — typed host repairs the Lead may queue for the loop (fixed list of kinds, no arbitrary shell arguments).
 import { containedStepKinds, type ContainedStepKind } from './contained-step.js';
 
-/** The fixed list of repair kinds the Lead may request. */
 export const repairKinds = ['docker-builder-prune', 'toolchain', 'loop-env'] as const;
 export type RepairKind = typeof repairKinds[number];
 
 /** The failed host steps `docker-builder-prune` and `loop-env` may rerun. */
 const hostRepairSteps = ['deploy-restart', 'trial-image'] as const;
 
-/** The fixed list of environment variables `loop-env` may set on the loop unit. */
 export const loopEnvVars = ['PATH', 'MISE_DATA_DIR'] as const;
 export type LoopEnvVar = typeof loopEnvVars[number];
 
-/** The failed steps a repair may rerun. */
 export const repairSteps = [...hostRepairSteps, ...containedStepKinds] as const;
 export type RepairStep = typeof repairSteps[number] | `${ContainedStepKind}:${string}`;
 
-/** Ledger event kinds for queueing and recording a completed repair. */
 export const leadRepairRequestEvent = 'lead.repair.requested';
 export const leadRepairEvent = 'lead.repair';
 
-/** The files on `main` that may declare toolchain versions for `lead repair toolchain`. */
 export const toolchainDeclarationFiles = ['mise.toml', '.tool-versions', '.node-version'] as const;
 export type ToolchainDeclarationFile = typeof toolchainDeclarationFiles[number];
 
@@ -37,18 +32,12 @@ export interface RepairCommandSpec {
   readonly text: string;
 }
 
-const commands: Record<'docker-builder-prune', RepairCommandSpec> = {
-  // Never prune images, containers or volumes — build cache only.
-  'docker-builder-prune': { bin: 'docker', args: ['builder', 'prune', '--force'], text: 'docker builder prune --force' },
-};
-
 const containedStepPattern = new RegExp(`^(${containedStepKinds.join('|')})(?::([A-Za-z][A-Za-z0-9_-]*-\\d+))?$`);
 
 /** Parse a toolchain repair STEP (`review` or `review:GY-42`), or null if it is not a contained step. */
 export function parseContainedRepairStep(value: string): { step: ContainedStepKind; workKey: string | null } | null {
   const match = containedStepPattern.exec(value);
-  if (!match) return null;
-  return { step: match[1] as ContainedStepKind, workKey: match[2] ?? null };
+  return match ? { step: match[1] as ContainedStepKind, workKey: match[2] ?? null } : null;
 }
 
 export const isRepairKind = (value: string): value is RepairKind => (repairKinds as readonly string[]).includes(value);
@@ -63,11 +52,9 @@ export const isValidLoopEnvTool = (value: string): boolean => /^[A-Za-z0-9][A-Za
 export const unknownRepairKindMessage = (kind: string) =>
   `Unknown repair kind "${kind}". Allowed kinds: ${repairKinds.join(', ')}`;
 
-export const unknownRepairStepMessage = (step: string, kind?: RepairKind) => {
-  if (kind === 'docker-builder-prune' || kind === 'loop-env') return `Unknown repair step "${step}" for ${kind}. Supported steps: ${hostRepairSteps.join(', ')}`;
-  if (kind === 'toolchain') return `Unknown repair step "${step}" for ${kind}. Supported steps: ${containedStepKinds.join(', ')} (or STEP:KEY)`;
-  return `Unknown repair step "${step}". Supported steps: ${repairSteps.join(', ')}`;
-};
+const supportedSteps = (kind?: RepairKind) => kind === 'toolchain' ? `${containedStepKinds.join(', ')} (or STEP:KEY)` : (kind ? hostRepairSteps : repairSteps).join(', ');
+export const unknownRepairStepMessage = (step: string, kind?: RepairKind) =>
+  `Unknown repair step "${step}"${kind ? ` for ${kind}` : ''}. Supported steps: ${supportedSteps(kind)}`;
 
 export const missingToolchainDeclarationMessage =
   'Refused: main declares no tool versions in .node-version, .tool-versions, or mise.toml';
@@ -81,7 +68,9 @@ export const disallowedLoopEnvVarMessage = (envVar: string) =>
 export const invalidLoopEnvToolMessage = (tool: string) =>
   `Invalid tool name "${tool}" for loop-env`;
 
-export const repairCommand = (kind: 'docker-builder-prune'): RepairCommandSpec => commands[kind];
+// Never prune images, containers or volumes — build cache only.
+export const repairCommand = (_kind: 'docker-builder-prune'): RepairCommandSpec =>
+  ({ bin: 'docker', args: ['builder', 'prune', '--force'], text: 'docker builder prune --force' });
 
 export type ParsedRepairArgs =
   | { kind: 'docker-builder-prune' | 'toolchain'; step: RepairStep; reason: string }
@@ -92,38 +81,28 @@ export function parseRepairArgs(args: readonly string[]): ParsedRepairArgs {
   const [kind, ...rest] = args;
   if (!kind) throw new Error(`Use mainworks lead repair KIND STEP REASON (kinds: ${repairKinds.join(', ')}; steps: ${repairSteps.join(', ')})`);
   if (!isRepairKind(kind)) throw new Error(unknownRepairKindMessage(kind));
+  const supported = supportedSteps(kind);
+  let target: { kind: 'docker-builder-prune' | 'toolchain' } | { kind: 'loop-env'; envVar: LoopEnvVar; tool: string };
+  let usage = kind as string;
   if (kind === 'loop-env') {
-    const [envVar, tool, step, ...reasonParts] = rest;
-    if (!envVar) throw new Error(`Use mainworks lead repair loop-env VAR TOOL STEP REASON (vars: ${loopEnvVars.join(', ')}; steps: ${hostRepairSteps.join(', ')})`);
+    const envVar = rest.shift(), tool = rest.shift();
+    if (!envVar) throw new Error(`Use mainworks lead repair loop-env VAR TOOL STEP REASON (vars: ${loopEnvVars.join(', ')}; steps: ${supported})`);
     if (!isLoopEnvVar(envVar)) throw new Error(disallowedLoopEnvVarMessage(envVar));
-    if (!tool) throw new Error(`Use mainworks lead repair loop-env ${envVar} TOOL STEP REASON (steps: ${hostRepairSteps.join(', ')})`);
+    if (!tool) throw new Error(`Use mainworks lead repair loop-env ${envVar} TOOL STEP REASON (steps: ${supported})`);
     if (!isValidLoopEnvTool(tool)) throw new Error(invalidLoopEnvToolMessage(tool));
-    if (!step) throw new Error(`Use mainworks lead repair loop-env ${envVar} ${tool} STEP REASON (steps: ${hostRepairSteps.join(', ')})`);
-    if (!isRepairStepFor(kind, step)) throw new Error(unknownRepairStepMessage(step, kind));
-    const reason = reasonParts.join(' ').trim();
-    if (!reason) throw new Error('lead repair needs a REASON; every agent decision is attributable');
-    return { kind, envVar, tool, step, reason };
-  }
+    target = { kind, envVar, tool };
+    usage += ` ${envVar} ${tool}`;
+  } else target = { kind };
   const [step, ...reasonParts] = rest;
-  const supported = kind === 'toolchain' ? `${containedStepKinds.join(', ')} (or STEP:KEY)` : hostRepairSteps.join(', ');
-  if (!step) throw new Error(`Use mainworks lead repair ${kind} STEP REASON (steps: ${supported})`);
+  if (!step) throw new Error(`Use mainworks lead repair ${usage} STEP REASON (steps: ${supported})`);
   if (!isRepairStepFor(kind, step)) throw new Error(unknownRepairStepMessage(step, kind));
   const reason = reasonParts.join(' ').trim();
   if (!reason) throw new Error('lead repair needs a REASON; every agent decision is attributable');
-  return { kind, step, reason };
+  return { ...target, step, reason };
 }
 
 const validToolName = /^[A-Za-z0-9][A-Za-z0-9_.:/-]*$/;
 const validToolVersion = /^[A-Za-z0-9][A-Za-z0-9_.+:/-]*$/;
-
-function canonicalTool(tool: string): string {
-  return tool === 'nodejs' ? 'node' : tool;
-}
-
-function normalizeVersion(tool: string, raw: string): string {
-  const trimmed = raw.trim();
-  return tool === 'node' ? trimmed.replace(/^v(?=\d)/, '') : trimmed;
-}
 
 function stripTomlComment(line: string): string {
   let quote: '"' | "'" | null = null;
@@ -155,38 +134,26 @@ function parseMiseTomlTools(text: string): { tool: string; version: string }[] {
     const rawTool = (assign[1] ?? assign[2] ?? assign[3] ?? '').trim();
     const rhs = assign[4]!.trim();
     if (!rawTool) continue;
-    const single = /^["']([^"']+)["']$/.exec(rhs);
-    if (single) { entries.push({ tool: rawTool, version: single[1]! }); continue; }
-    const obj = /^\{.*\bversion\s*=\s*["']([^"']+)["'].*\}$/.exec(rhs);
-    if (obj) { entries.push({ tool: rawTool, version: obj[1]! }); continue; }
+    const single = /^["']([^"']+)["']$/.exec(rhs)
+      ?? /^\{.*\bversion\s*=\s*["']([^"']+)["'].*\}$/.exec(rhs);
     const arr = /^\[(.+)\]$/.exec(rhs);
-    if (arr) {
-      for (const match of arr[1]!.matchAll(/["']([^"']+)["']/g)) {
-        entries.push({ tool: rawTool, version: match[1]! });
-      }
-    }
+    const versions = single ? [single[1]!] : arr ? [...arr[1]!.matchAll(/["']([^"']+)["']/g)].map(m => m[1]!) : [];
+    for (const version of versions) entries.push({ tool: rawTool, version });
   }
   return entries;
 }
 
-function parseToolVersionsFile(text: string): { tool: string; version: string }[] {
+/** Both plain declaration formats ignore comments; .node-version takes its first value only. */
+function parsePlainTools(text: string, nodeOnly = false): { tool: string; version: string }[] {
   const entries: { tool: string; version: string }[] = [];
   for (const rawLine of text.split('\n')) {
     const line = rawLine.replace(/#.*$/, '').trim();
     if (!line) continue;
+    if (nodeOnly) return [{ tool: 'node', version: line }];
     const [tool, ...versions] = line.split(/\s+/);
-    if (!tool || !versions.length) continue;
-    for (const version of versions) entries.push({ tool, version });
+    for (const version of versions) entries.push({ tool: tool!, version });
   }
   return entries;
-}
-
-function parseNodeVersionFile(text: string): { tool: string; version: string }[] {
-  for (const rawLine of text.split('\n')) {
-    const line = rawLine.replace(/#.*$/, '').trim();
-    if (line) return [{ tool: 'node', version: line }];
-  }
-  return [];
 }
 
 /**
@@ -201,18 +168,18 @@ export function parseToolchainDeclarations(files: {
 }): ToolVersionSpec[] {
   const sources: { source: ToolchainDeclarationFile; items: { tool: string; version: string }[] }[] = [
     { source: 'mise.toml', items: files.miseToml ? parseMiseTomlTools(files.miseToml) : [] },
-    { source: '.tool-versions', items: files.toolVersions ? parseToolVersionsFile(files.toolVersions) : [] },
-    { source: '.node-version', items: files.nodeVersion ? parseNodeVersionFile(files.nodeVersion) : [] },
+    { source: '.tool-versions', items: files.toolVersions ? parsePlainTools(files.toolVersions) : [] },
+    { source: '.node-version', items: files.nodeVersion ? parsePlainTools(files.nodeVersion, true) : [] },
   ];
   const seenTools = new Set<string>();
   const specs: ToolVersionSpec[] = [];
   for (const { source, items } of sources) {
     const declaredInThisFile = new Set<string>();
     for (const item of items) {
-      const tool = canonicalTool(item.tool.trim());
-      const version = normalizeVersion(tool, item.version);
-      if (!validToolName.test(tool) || !validToolVersion.test(version)) continue;
-      if (seenTools.has(tool)) continue;
+      const name = item.tool.trim(), rawVersion = item.version.trim();
+      const tool = name === 'nodejs' ? 'node' : name;
+      const version = tool === 'node' ? rawVersion.replace(/^v(?=\d)/, '') : rawVersion;
+      if (!validToolName.test(tool) || !validToolVersion.test(version) || seenTools.has(tool)) continue;
       declaredInThisFile.add(tool);
       specs.push({ tool, version, spec: `${tool}@${version}`, source });
     }
@@ -270,14 +237,7 @@ export interface LeadRepairCompletion {
   escalation?: string | null;
 }
 
-export interface LeadRepairEventDetails extends LeadRepairCompletion {
-  id: string;
-  kind: RepairKind;
-  step: RepairStep;
-  reason: string;
-  requestedBy: string;
+export interface LeadRepairEventDetails extends LeadRepairCompletion, Omit<QueuedLeadRepair, 'requestedAt' | 'faultFingerprint'> {
   completedBy: string;
   completedAt: string;
-  envVar?: LoopEnvVar | null;
-  tool?: string | null;
 }
