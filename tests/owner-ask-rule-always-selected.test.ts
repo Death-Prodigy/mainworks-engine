@@ -78,6 +78,11 @@ test('integration:owner-ask-rule-always-selected — an item trial and complete 
 
   // 2. Real repository dependency map: editing a real src/ file not named in the allowlist still
   // selects tests/owner-asks-only-for-passwords-money-credentials.test.ts in an item trial.
+  // GY-4462: mapping every repository test was ~95% of this file's time (14.9 s median in trials).
+  // The map is built for the rule test alone, from the real repository (its real reach, listing
+  // src/, which an item trial skips): a map of fewer tests only drops files from the selection, so
+  // the rule can be selected here only if the full map selects it too. The selection still runs
+  // over every repository test.
   const unlistedSrc = 'src/setting.ts';
   const settingSource = readFileSync(join(repositoryRoot, unlistedSrc), 'utf8');
   const { root: repoChangeRoot, head: repoChangeBase } = await gitRepo({
@@ -88,7 +93,7 @@ test('integration:owner-ask-rule-always-selected — an item trial and complete 
   const repoTests = listTestFiles(repositoryRoot);
   const repoTrial = selectAffected(
     [unlistedSrc],
-    dependencyMap(repositoryRoot, repoTests),
+    dependencyMap(repositoryRoot, [ownerAskRule]),
     repoTests,
     changedDeclarations([unlistedSrc], repoChangeBase, repoChangeRoot),
     changedExports([unlistedSrc], repoChangeBase, repoChangeRoot),

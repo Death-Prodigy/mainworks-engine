@@ -19,9 +19,9 @@ const digestB = 'b'.repeat(64);
 let hosts: Awaited<ReturnType<typeof fakeHosts>>, restoreEnv: (() => void) | undefined;
 
 before(async () => {
-  hosts = await fakeHosts('two-installs-share-a-host', [{ name: 'box' }]);
+  hosts = await fakeHosts('two-installs-share-a-host', [{ name: 'box', hwmon: false }]);
   await hosts.prepare('box', { publicKey: keyB, shim: { script: hostShimScript.replace(hostShimDigest, digestB), digest: digestB } });
-  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}` });
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' });
 });
 after(() => restoreEnv?.());
 
