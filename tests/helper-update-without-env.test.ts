@@ -17,10 +17,11 @@ import { apiOk } from './helpers/api.js';
 const proof = 'integration:helper-update-without-env e2e:helper-update-without-env';
 const loopToken = 'helper-update-loop-token-xxxxxxxxxxxxxxxx';
 let serverUrl = '';
-useTestStore('helper-update-without-env', { repository: 'fixture/helpers', credentials: [{ id: 'loop', role: 'coordinator', sessionKind: 'ai', token: loopToken }] }, ctx => { ctx.engine.gitRunner = null; serverUrl = ctx.url; });
+useTestStore('helper-update-without-env', { repository: 'fixture/helpers', credentials: [{ id: 'loop', role: 'coordinator', sessionKind: 'ai', token: loopToken }], storeOptions: { migrated: true } }, ctx => { ctx.engine.gitRunner = null; serverUrl = ctx.url; });
 
 test(`${proof} — the shipped helper under the previous launcher updates without optional settings and remains signed-only`, async t => {
-  patchEnv({ GRAPHYARD_CONFIG_HOME: await temporaryDirectory('missing-signers-config') }, t);
+  // GY-4333: sample heat once per probe instead of five 0.5 s samples (~2.5 s each on hosts with CPU sensors).
+  patchEnv({ GRAPHYARD_CONFIG_HOME: await temporaryDirectory('missing-signers-config'), GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' }, t);
   const hosts = await shardHosts('missing-signers', ['box'], {});
     const target = 'gy-compute@box';
     const file = join(hosts.root, 'hosts.json');
@@ -32,10 +33,15 @@ test(`${proof} — the shipped helper under the previous launcher updates withou
     const installed = hostShimScript.replaceAll('/etc/ssh/graphyard_helper_signers', join(hosts.root, 'mainworks-helper-signers'));
     await writeFile(own, installed);
     await writeFile(hosts.shim, `#!/bin/sh
+if [ "$SSH_ORIGINAL_COMMAND" = probe ]; then
+  exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" SSH_ORIGINAL_COMMAND="$SSH_ORIGINAL_COMMAND" MAINWORKS_SHIM="$HOME/.graphyard/shims/graphyard-host-shim-" GRAPHYARD_PROBE_SAMPLE_SECONDS=0 /bin/sh "$HOME/.graphyard/shims/graphyard-host-shim-" "$@"
+fi
 exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" SSH_ORIGINAL_COMMAND="$SSH_ORIGINAL_COMMAND" MAINWORKS_SHIM="$HOME/.graphyard/shims/graphyard-host-shim-" /bin/sh "$HOME/.graphyard/shims/graphyard-host-shim-" "$@"
 `);
     const run: ChildRun = (command, args, options) => {
       assert.notEqual(command, 'sudo');
+      // GY-4328: skip tailscale status --json (2 s timeout when tailscaled is unreachable in trials).
+      if (command === 'tailscale') throw new Error('no tailscale');
       return defaultChildRun(command, args, { ...options, env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}` } });
     };
     const call = (verb: string, input = '') => spawnSync(join(hosts.bin, 'ssh'), [target, verb], {
