@@ -36,6 +36,7 @@ test('integration:master-page-ux-load-bounded — master-page-ux load tests boun
 
   const harnessSource = await readFile(join(process.cwd(), 'tests/helpers/master-ux-harness.ts'), 'utf8');
   assert.match(harnessSource, /taskset/, 'master-ux-harness pins CPU affinity with taskset');
+  assert.match(harnessSource, /streams\.endAll\(\)/, 'master-ux-harness stops active in-process herdr streams synchronously on slot reset');
 
   for (const file of files) {
     const source = await readFile(join(process.cwd(), file), 'utf8');
@@ -58,7 +59,6 @@ test('integration:master-page-ux-load-bounded — master-page-ux load tests boun
     assert.match(source, /boundedMasterUxWorkers/, `${file} bounds workers and CPU affinity to its own cores`);
     assert.match(source, /PLAYWRIGHT_WORKERS:/, `${file} passes bounded PLAYWRIGHT_WORKERS to Playwright`);
     assert.match(source, /GRAPHYARD_BROWSER_DIST:/, `${file} reuses the built dashboard bundle`);
-    assert.match(source, /streams\.endAll\(\)/, `${file} stops active in-process herdr streams synchronously on slot reset`);
   }
 
   const harness = await import('./helpers/master-ux-harness.js') as Record<string, any>;
