@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "all 18 reclaim, release, registry, review, rework, repeated, reproduce and resubmit fixtures use loopConfig and keep passing their full assertions (GY-4545)",
+  "run": "node --input-type=module -e \"import{readFileSync as read}from'node:fs';import{execFileSync}from'node:child_process';import assert from'node:assert/strict';const files='reclaim-readonly-worktree reclaim-spares-reused-worktree reclaim-unregistered-worktree reclaim-waits-for-builds registry-drives-launch registry-slot-authority registry-slot-followups release-follows-the-test-queue release-names-a-remaining-blocker release-recorded-hold-edit release-waits-for-the-test-queue repeated-failure-incident repeated-failure-requires-diagnosis reproduce-round-only resubmit-without-verify review-rework-reasons review-time-split rework-yields-to-fresh'.split(' ').map(n=>'tests/'+n+'.test.ts');let lines=0;for(const f of files){const s=read(f,'utf8');assert.ok(!s.includes('masterConfigSchema.parse')&&s.includes('./helpers/loop-fixture.js'),f);lines+=s.split(String.fromCharCode(10)).length-1;}assert.ok(lines<=1954);execFileSync(process.execPath,['--import','tsx','tests/helpers/run-tests.ts',...files],{stdio:'inherit'});\"",
+  "timeoutSeconds": 120
+}
