@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { keptBaseBuild, keptBaseBuildMarker, runTrialAttempt } from '../src/merge-writer/trial.js';
-import { gitRepo } from './helpers/git-repo.js';
+import { git as gitIn, gitRepo } from './helpers/git-repo.js';
+import { gitIdentity, trialPolicy } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-4374 AC-1: in GY-4370's merge trial on 37ad1d0e39b4, tests/trial-reuses-base-build.test.ts
@@ -17,29 +17,12 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 // use before checking keptTreeReady(), fell back to a fresh unkept checkout, and built a second time.
 const proof = 'unit:trial-reuses-base-build-pinned';
 
-const identity = {
-  GIT_AUTHOR_NAME: 'Someone',
-  GIT_AUTHOR_EMAIL: 'someone@example.com',
-  GIT_COMMITTER_NAME: 'Someone',
-  GIT_COMMITTER_EMAIL: 'someone@example.com',
-  GIT_CONFIG_GLOBAL: '/dev/null',
-  GIT_CONFIG_NOSYSTEM: '1',
-};
-const gitIn = (cwd: string, ...args: string[]) =>
-  execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { ...process.env, ...identity } }).trim();
-const policy = {
-  mode: 'local',
-  mergeGate: { preMerge: [{ check: 'test', command: 'npm run test', source: 'script', reason: 'fixture' }], perCandidate: [] },
-  candidateSchedule: null,
-  deploy: { adapter: 'command', project: null, uat: null, production: null },
-};
-
 test(`${proof} — a waiting pass that acquires the kept-tree lock right after the builder releases it reuses the built tree instead of rebuilding`, { timeout: 60_000 }, async () => {
   const { root } = await gitRepo({
     label: 'base-build-race-pinned',
     files: {
       'package.json': JSON.stringify({ name: 'fixture', scripts: { build: 'true', test: 'node test.js' } }),
-      'graphyard.json': JSON.stringify({ delivery: policy }),
+      'graphyard.json': JSON.stringify({ delivery: trialPolicy }),
       'test.js': `console.log('ok 1 - pass');\n`,
     },
   });
@@ -63,7 +46,7 @@ test(`${proof} — a waiting pass that acquires the kept-tree lock right after t
 
   const run: ChildRun = async (command, args, options) => {
     options = { ...options, wrapper: undefined };
-    if (command === 'git') return defaultChildRun(command, args, { ...options, env: { ...process.env, ...identity, ...options?.env } });
+    if (command === 'git') return defaultChildRun(command, args, { ...options, env: { ...process.env, ...gitIdentity, ...options?.env } });
     if (command === 'npm' && args[0] === 'run' && args[1] === 'build') {
       const count = ++builds;
       if (count === 1) {

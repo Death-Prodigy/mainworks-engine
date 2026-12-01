@@ -5,9 +5,9 @@ import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { defaultChildRun } from '../src/child-runner.js';
-import { runTrial, trialMerge, trialSandboxFault, TrialSandboxFaultError } from '../src/merge-writer/trial.js';
+import { runTrial, trialSandboxFault, TrialSandboxFaultError } from '../src/merge-writer/trial.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { trialAppArmorProfile, trialAppArmorProfilePath } from '../src/merge-writer/trial-apparmor.js';
 import { provisionTrialAppArmor, trialAppArmorPlan } from '../src/install/trial-image.js';
@@ -19,15 +19,13 @@ import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { reportTrialSandboxFault } from '../src/daemon/control-plane.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { git, gitRepo } from './helpers/git-repo.js';
+import { cycleConfig, trialFaultPorts, trialFixtureRepo } from './helpers/merge-writer-cycle.js';
 import type { Store } from '../src/store.js';
 import type { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
-import { apiOk } from './helpers/api.js';
 
 // GY-3339: on an AppArmor host (Ubuntu 26.04) Docker's docker-default profile denied the nested
 // bubblewrap sandbox trial tests start ("Failed to make / slave"), and apparmor=unconfined is denied a
@@ -122,50 +120,28 @@ test('e2e:trial-container-apparmor — doctor prints a FAIL line naming AppArmor
   assert.deepEqual(await doctorLines(plain.root), [], 'no AppArmor, no line');
 });
 
-const write = async (root: string, files: Record<string, string>) => {
-  for (const [path, content] of Object.entries(files)) { await mkdir(dirname(join(root, path)), { recursive: true }); await writeFile(join(root, path), content); }
-};
 const operator: Principal = { id: 'operator', role: 'admin' };
 const worker: Principal = { id: 'worker', role: 'worker' };
 const coordinator: Principal = { id: 'coordinator', role: 'coordinator' };
 const token = 'fixture-coordinator-' + 'x'.repeat(32);
 let store: Store, engine: Engine, url = '';
 useTestStore('trial-apparmor-fault', { repository: 'owner/proofs', credentials: [{ ...coordinator, token }] }, ctx => { ({ store, engine, url } = ctx); });
-const config = (repository: string) => masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository, baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-game', workers: [], upstream: { url: 'https://upstream.example', credentialFile: '/outside/upstream.token' } });
+const config = (repository: string) => cycleConfig({ repository, masterAgentName: 'graphyard-master-game', upstream: { url: 'https://upstream.example', credentialFile: '/outside/upstream.token' } });
 
 test('e2e:trial-container-apparmor — a trial whose nested sandbox AppArmor denies is a trial-host fault: no verdict on the head, no base failure, reported upstream once', { timeout: 300_000 }, async () => {
   const root = await temporaryDirectory('trial-apparmor-fault', tmpdir());
-  const { head: base } = await gitRepo({ root, files: { 'package.json': JSON.stringify({ name: 'site', private: true, scripts: { build: 'node build.mjs', test: 'node -e 0' } }), 'build.mjs': 'console.log("built");\n',
-    'e2e/cases/fixture.json': JSON.stringify({ id: 'fixture', title: 'Fixture', target: 'any', required: false, steps: [{ kind: 'command', name: 'builds', run: 'node --eval 0' }] }) } });
-  git(root, 'checkout', '-q', '-b', 'graphyard/gy-1-1');
   // The head's build starts a nested sandbox, which the trial host's AppArmor denies.
-  await write(root, { 'build.mjs': `console.error(${JSON.stringify(slave)});\nprocess.exit(1);\n` });
-  git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'sandbox');
-  const head = git(root, 'rev-parse', 'HEAD');
-  git(root, 'checkout', '-q', '--detach', base);
+  const { base, head } = await trialFixtureRepo('trial-apparmor-fault', { 'build.mjs': `console.error(${JSON.stringify(slave)});\nprocess.exit(1);\n` }, { root, message: 'sandbox' });
   let attempts = 0;
   const trials: Parameters<MergePorts['record']>[1][] = [];
   engine.gitRunner = gitRunnerFor(root); engine.baseBranch = 'main';
   let work = await lifecycle(engine, operator, { type: 'chore', title: 'sandbox', criteria: [{ id: 'AC-1', text: 'Builds', proofs: ['unit:builds', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'fixture', path: root, branch: 'graphyard/gy-1-1' }, submit: { head } });
-  const ports: MergePorts = {
-    baseBranch: 'main', now: Date.now,
-    fetch: async () => base,
-    merge: async headSha => {
-      const merged = await trialMerge(async args => git(root, ...args), { head: headSha, baseTip: base });
-      assert.ok('mergeSha' in merged);
-      return { mergeSha: merged.mergeSha, files: ['build.mjs'] };
-    },
+  const ports = trialFaultPorts({
+    root, base, files: ['build.mjs'], url, token, trials,
     // The trial's children run here directly, not in the trial container.
     trial: async mergeSha => runTrial({ root, base: await temporaryDirectory('trial-apparmor-root', tmpdir()), mergeSha, baseTip: base, changedFiles: ['build.mjs'],
       timeoutMs: 120_000, environment: { PATH: process.env.PATH! }, run: (command, args, { wrapper: _wrapper, ...options } = {}) => defaultChildRun(command, args, options), onAttempt: () => { attempts++; } }) as never,
-    push: async () => { throw new Error('a trial-host fault never pushes'); },
-    holds: async () => false,
-    record: async (item, event) => {
-      if (event.kind === 'trial') trials.push(event);
-      await apiOk(url, token, `work/${item.id}/merge-record`, { body: event });
-    },
-  };
+  });
   const failed = await mergeOne(ports, work).then(() => null, (error: unknown) => error);
   assert.ok(failed instanceof TrialSandboxFaultError, `a trial-host fault, not a red verdict: ${String(failed)}`);
   assert.ok(trialSandboxFault(new Error(failed.message)), 'the fault survives the detached run\'s process boundary as its message');

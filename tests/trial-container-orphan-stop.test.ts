@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { stubDocker } from './helpers/merge-writer-cycle.js';
 import { until } from './helpers/until.js';
 import type { ChildRun } from '../src/child-runner.js';
 import { stopOrphanTrialContainers } from '../src/daemon/disk-headroom.js';
@@ -32,20 +33,10 @@ test('unit:tests/trial-container-orphan-stop.test.ts — the sweep stops a runni
   assert.ok(calls[0]!.includes('status=running'), 'running trial containers are what it judges');
 });
 
-// A stand-in docker CLI: it logs each call; `start` holds the attached client until `rm` ends it, as Docker does.
-const fakeDocker = (log: string) => `#!/bin/sh
-echo "$*" >> ${JSON.stringify(log)}
-case "$3" in
-  start) echo $$ > ${JSON.stringify(log + '.client')}; exec sleep 60 ;;
-  rm) kill "$(cat ${JSON.stringify(log + '.client')})" 2>/dev/null; exit 0 ;;
-esac
-exit 0
-`;
-
 async function launched(base: string, deadline?: number) {
   const bin = join(base, 'bin'), log = join(base, 'docker.log');
   await mkdir(bin);
-  await writeFile(join(bin, 'docker'), fakeDocker(log));
+  await writeFile(join(bin, 'docker'), stubDocker(log));
   await chmod(join(bin, 'docker'), 0o755);
   const [program, ...words] = trialContainerLaunch({ image: 'mainworks-trial:local', mounts: [], network: 'none', deadline });
   const child = spawn(program!, [...words, 'sleep', '600'], { cwd: base, env: { PATH: `${bin}:/usr/bin:/bin` }, stdio: 'ignore' });

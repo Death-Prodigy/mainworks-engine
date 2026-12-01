@@ -7,8 +7,7 @@ import { existsSync, readFileSync, symlinkSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
+import { timingsFixtureRepo } from './helpers/merge-writer-cycle.js';
 import { until } from './helpers/until.js';
 import { othersDeclaredFiles, slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { runTrial, trialAffordableFiles, trialShardBreadth } from '../src/merge-writer/trial.js';
@@ -23,19 +22,9 @@ const installedModules = resolve(dirname(createRequire(import.meta.url).resolve(
 
 /** A repository whose pre-merge test check selects its changed test files and runs them in shards with a stand-in runner. */
 async function repository() {
-  const root = await temporaryDirectory('trial-lanes-repo'), base = await temporaryDirectory('trial-lanes-base');
-  const files: Record<string, string> = {
-    '.gitignore': 'node_modules\n',
-    'package.json': JSON.stringify({ name: 'fixture', scripts: { build: 'node -e ""' } }),
-    'package-lock.json': '{"lockfileVersion":3}\n',
-    'graphyard.json': JSON.stringify({ delivery: { mergeGate: { perCandidate: [], preMerge: [{ check: 'test', command: 'node scripts/run-tests.mjs', source: 'script', reason: 'fixture',
-      selection: { command: 'node scripts/select.mjs', pattern: '^tests/[\\w./-]+\\.test\\.ts$' } }] } } }),
-    'scripts/select.mjs': "for (const file of process.argv.slice(2)) if (file.startsWith('tests/')) console.log(file);\n",
-    'scripts/run-tests.mjs': "import { readFileSync, writeFileSync } from 'node:fs'; const at = process.argv.indexOf('--files-from'); const files = readFileSync(process.argv[at + 1], 'utf8').split('\\n').filter(Boolean);\n"
-      + "for (const file of files) console.log('ok - ' + file); const records = process.argv.indexOf('--durations'); writeFileSync(process.argv[records + 1], files.map(file => JSON.stringify({ file, durationMs: 1, passed: true })).join('\\n') + '\\n');\n",
-    ...Object.fromEntries(testFiles.map(file => [file, 'x\n'])),
-  };
-  const { head: mergeSha } = await gitRepo({ root, files });
+  const { root, base, mergeSha } = await timingsFixtureRepo('trial-lanes', testFiles, {
+    selectScript: "for (const file of process.argv.slice(2)) if (file.startsWith('tests/')) console.log(file);\n",
+  });
   symlinkSync(installedModules, join(root, 'node_modules'));
   return { root, base, mergeSha };
 }

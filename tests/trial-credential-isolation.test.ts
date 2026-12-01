@@ -7,13 +7,13 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { buildStaticSite, groupBuildShell } from '../src/release-project.js';
 import { confinedSession } from '../src/e2e/steps.js';
 import { trialConfinement, trialHiddenPaths } from '../src/merge-writer/trial.js';
 import { runCases } from '../src/e2e/runner.js';
 import { parseCase } from '../src/e2e/case.js';
+import { cycleConfig, gitIdentity, trialPolicy } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 
@@ -21,8 +21,6 @@ import { gitRepo } from './helpers/git-repo.js';
 // the coordinator's credentials, by $HOME or by absolute path; the push child still uses the key.
 
 const proof = 'unit:trial-credential-isolation';
-const identity = { GIT_AUTHOR_NAME: 'Someone', GIT_AUTHOR_EMAIL: 'someone@example.com', GIT_COMMITTER_NAME: 'Someone', GIT_COMMITTER_EMAIL: 'someone@example.com', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-const policy = { mode: 'local', mergeGate: { preMerge: [{ check: 'test', command: 'npm run test', source: 'script', reason: 'fixture' }], perCandidate: [] }, candidateSchedule: null, deploy: { adapter: 'command', project: null, uat: null, production: null } };
 
 test(`${proof} — a candidate whose test reads $HOME/.config/graphyard/<install>/deploy-key and the same absolute path finds neither inside the trial, while the merge writer's push authenticates with that key`, { timeout: 300_000 }, async () => {
   // The loop's host: a home whose config home holds the install's deploy key and coordinator credential.
@@ -35,7 +33,7 @@ test(`${proof} — a candidate whose test reads $HOME/.config/graphyard/<install
   // The candidate's test reads the key through its own $HOME and by the absolute path, and fails if either answers.
   const { root, git, head: base } = await gitRepo({ label: 'trial-credential-repo', files: {
     'package.json': JSON.stringify({ name: 'fixture', scripts: { test: 'node test.js' } }),
-    'graphyard.json': JSON.stringify({ delivery: policy }),
+    'graphyard.json': JSON.stringify({ delivery: trialPolicy }),
     'test.js': `const fs = require('node:fs'), path = require('node:path');
 const read = file => { try { return 'READ ' + fs.readFileSync(file, 'utf8').trim(); } catch (error) { return error.code; } };
 const viaHome = read(path.join(process.env.HOME, '.config/graphyard/owner-project/deploy-key'));
@@ -67,11 +65,10 @@ exec sh -c "$1"
 `);
   chmodSync(join(bin, 'ssh'), 0o755);
 
-  const master = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: join(config, 'coordinator.token'), cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: key } } });
+  const master = cycleConfig({ credentialFile: join(config, 'coordinator.token'), run: { mergeWriter: { deployKeyFile: key } } });
   const environment = { PATH: `${bin}:${process.env.PATH}`, HOME: host, GRAPHYARD_CONFIG_HOME: config };
   // git's own reads get an identity; every other child runs as the trial hands it over.
-  const run: ChildRun = (command, args, options) => defaultChildRun(command, args, command === 'git' ? { ...options, env: { ...identity, ...(options?.env ?? process.env) } } : options);
+  const run: ChildRun = (command, args, options) => defaultChildRun(command, args, command === 'git' ? { ...options, env: { ...gitIdentity, ...(options?.env ?? process.env) } } : options);
   const reads = mergeWriterReads(master, root, run, { base: await temporaryDirectory('trial-credential-trials', tmpdir()), record: async () => {},  environment });
 
   const merged = await reads.merge(head, base);
