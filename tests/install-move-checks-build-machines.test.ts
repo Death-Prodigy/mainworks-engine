@@ -4,26 +4,18 @@
 // (never a refusal) in the plan and repeated in the move's summary; no build machines checks nothing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
-import { apiOk } from './helpers/api.js';
 import { withEnv } from './helpers/env.js';
-import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { proposedRuntimes } from '../src/model/registry.js';
-import { installDirectory } from '../src/install/secrets.js';
-import { installIdFor } from '../src/install/types.js';
+import { launcher, moveFixture, standInSource, standInTarget } from './helpers/install-move.js';
 
 const proof = 'integration:install-move-checks-build-machines';
 const execFileAsync = promisify(execFile);
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const admin = 'move-build-machines-admin-'.padEnd(40, 'a');
 const token = 'move-build-machines-coordinator-'.padEnd(40, 'x');
 let url = '';
@@ -34,11 +26,8 @@ useTestStore('move_checks_build_machines', {
   ],
 }, ctx => { url = ctx.url; });
 
-const which = (name: string) => execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-
 test(`${proof} — plan and move warn once per build machine the target cannot reach over SSH, before stopping anything, and never refuse`, async () => {
   const scratch = await temporaryDirectory('move-checks-build-machines');
-  const root = join(scratch, 'checkout');
   const xdgConfig = join(scratch, 'xdg');
   const configHome = join(xdgConfig, 'graphyard');
   const machineDir = join(configHome, 'machine');
@@ -46,11 +35,8 @@ test(`${proof} — plan and move warn once per build machine the target cannot r
   const targetBin = join(scratch, 'target-bin');
   const buildLog = join(scratch, 'build-ssh.log');
   const stopLog = join(scratch, 'stop.log');
-  const directory = installDirectory(installIdFor('owner/project'), configHome);
-  const sh = which('sh');
+  const { root, directory } = await moveFixture(scratch, { url, admin, token, configHome });
 
-  await gitRepo({ root, files: { 'README.md': 'fixture\n' } });
-  await mkdir(join(root, '.graphyard'), { recursive: true });
   await mkdir(join(directory, 'postgres'), { recursive: true });
   await mkdir(machineDir, { recursive: true });
   const signingKey = join(machineDir, 'helper-signing-key');
@@ -62,27 +48,16 @@ test(`${proof} — plan and move warn once per build machine the target cannot r
 
   // Source: ssh runs each command on the stand-in target (PATH = target bin); rsync copies nothing;
   // systemctl records each stop together with how many build machines the target had been asked about by then.
-  await mkdir(sourceBin, { recursive: true });
-  await writeFile(join(sourceBin, 'ssh'), `#!${sh}
-while [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
-shift
-PATH="$FAKE_TARGET_BIN" exec ${sh} -c "$*"
-`, { mode: 0o755 });
-  await writeFile(join(sourceBin, 'rsync'), `#!${sh}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(sourceBin, 'docker'), `#!${sh}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(sourceBin, 'systemctl'), `#!${sh}
-case "$*" in *" stop "*) echo "$* after $(cat "$FAKE_BUILD_LOG" 2>/dev/null | wc -l) build checks" >> "$FAKE_STOP_LOG" ;; esac
-exit 0
-`, { mode: 0o755 });
+  await standInSource(sourceBin, {
+    rsync: 'exit 0', docker: 'exit 0',
+    systemctl: `case "$*" in *" stop "*) echo "$* after $(cat "$FAKE_BUILD_LOG" 2>/dev/null | wc -l) build checks" >> "$FAKE_STOP_LOG" ;; esac
+exit 0`,
+  });
 
   // Target: every prerequisite answers; its ssh reaches build-a (whose helper refuses the no-op command,
   // as the real shim does) and is refused by build-b, as OpenSSH words a key the machine does not authorize.
-  await mkdir(targetBin, { recursive: true });
-  for (const tool of ['sh', 'true', 'test', '[', 'dirname', 'cat', 'mkdir', 'ln', 'rm', 'cp', 'mv', 'touch', 'grep', 'sed', 'mktemp', 'df', 'wc', 'chmod', 'tar']) {
-    try { await symlink(which(tool), join(targetBin, tool)); } catch { /* builtin */ }
-  }
-  for (const [name, body] of Object.entries({
-    rsync: 'exit 0', git: 'echo "git version 2.43.0"', bwrap: 'exit 0', herdr: 'exit 0',
+  await standInTarget(targetBin, {
+    git: 'echo "git version 2.43.0"', herdr: 'exit 0',
     node: '[ "$1" = "-v" ] && { echo "v24.0.0"; exit 0; }; exit 1',
     claude: '[ "$1" = "--version" ] && { echo "claude 1.0.0"; exit 0; }; exit 1',
     loginctl: 'echo "Linger=yes"',
@@ -94,23 +69,7 @@ case "$*" in
   *gy-compute@build-b*) echo "gy-compute@build-b: Permission denied (publickey)." >&2; exit 255 ;;
 esac
 exit 255`,
-  })) await writeFile(join(targetBin, name), `#!${sh}\n${body}\n`, { mode: 0o755 });
-
-  const credentialFile = join(configHome, 'coordinator.token');
-  await atomicPrivateText(credentialFile, token);
-  await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), masterConfigSchema.parse({
-    version: 1, url, credentialFile, repository: 'owner/project', baseBranch: 'main',
-    cliPath: launcher, hostId: 'old-host', masterAgentName: 'master', workers: [],
-  }));
-  await apiOk(url, admin, 'agent-registry/apply', {
-    body: {
-      runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'),
-      models: [{ name: 'default', id: null }],
-      accounts: [{ name: 'claude-a', runtime: 'claude', model: 'default', credential: { host: 'old-host', home: null } }],
-      roles: [{ name: 'worker', accounts: ['claude-a'], concurrency: 1 }],
-      reason: 'fixture',
-    },
-  });
+  }, ['rm', 'cp', 'mv', 'touch', 'grep', 'sed', 'mktemp', 'df', 'wc', 'chmod', 'tar']);
 
   const env = {
     PATH: `${sourceBin}:${process.env.PATH ?? ''}`, XDG_CONFIG_HOME: xdgConfig, MAINWORKS_CONFIG_HOME: configHome, GRAPHYARD_CONFIG_HOME: configHome,

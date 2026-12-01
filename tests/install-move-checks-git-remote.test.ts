@@ -6,24 +6,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
-import { apiOk } from './helpers/api.js';
 import { withEnv } from './helpers/env.js';
-import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { proposedRuntimes } from '../src/model/registry.js';
-import { installDirectory } from '../src/install/secrets.js';
-import { installIdFor } from '../src/install/types.js';
+import { launcher, moveFixture, standInSource, standInTarget } from './helpers/install-move.js';
 
 const proof = 'integration:install-move-checks-git-remote';
 const execFileAsync = promisify(execFile);
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const admin = 'move-git-remote-admin-'.padEnd(40, 'a');
 const token = 'move-git-remote-coordinator-'.padEnd(40, 'x');
 let url = '';
@@ -34,11 +26,8 @@ useTestStore('move_checks_git_remote', {
   ],
 }, ctx => { url = ctx.url; });
 
-const which = (name: string) => execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-
 test(`${proof} — plan and move refuse before stopping anything when target git ls-remote fails with the deploy key`, async () => {
   const scratch = await temporaryDirectory('move-checks-git-remote');
-  const root = join(scratch, 'checkout');
   const xdgConfig = join(scratch, 'xdg');
   const configHome = join(xdgConfig, 'graphyard');
   const sourceBin = join(scratch, 'source-bin');
@@ -48,50 +37,31 @@ test(`${proof} — plan and move refuse before stopping anything when target git
   const keyPathLog = join(scratch, 'key-path.log');
   const keyCopyLog = join(scratch, 'key-copy.log');
   const stopLog = join(scratch, 'stop.log');
-  const directory = installDirectory(installIdFor('owner/project'), configHome);
+  const { root, directory, accountHost } = await moveFixture(scratch, { url, admin, token, configHome });
   const deployKeyFile = join(directory, 'deploy-key');
   const deployKeyBody = '-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-deploy-key-body\n-----END OPENSSH PRIVATE KEY-----\n';
   const remoteUrl = 'git@github.com:owner/project.git';
-  const sh = which('sh');
 
-  await gitRepo({ root, files: { 'README.md': 'fixture\n' } });
   execFileSync('git', ['-C', root, 'remote', 'add', 'origin', remoteUrl]);
-  await mkdir(join(root, '.graphyard'), { recursive: true });
   await mkdir(join(directory, 'postgres'), { recursive: true });
   await writeFile(deployKeyFile, deployKeyBody, { mode: 0o600 });
 
   // Source: ssh executes commands on the stand-in target (preserving stdin for the deploy key);
   // systemctl records every stop together with how many git ls-remote checks ran beforehand.
-  await mkdir(sourceBin, { recursive: true });
-  await writeFile(join(sourceBin, 'ssh'), `#!${sh}
-while [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
-shift
-PATH="$FAKE_TARGET_BIN" exec ${sh} -c "$*"
-`, { mode: 0o755 });
-  await writeFile(join(sourceBin, 'rsync'), `#!${sh}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(sourceBin, 'docker'), `#!${sh}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(sourceBin, 'systemctl'), `#!${sh}
-case "$*" in *" stop "*) echo "$* after $(cat "$FAKE_GIT_LOG" 2>/dev/null | wc -l) remote checks" >> "$FAKE_STOP_LOG" ;; esac
-exit 0
-`, { mode: 0o755 });
+  await standInSource(sourceBin, {
+    rsync: 'exit 0', docker: 'exit 0',
+    systemctl: `case "$*" in *" stop "*) echo "$* after $(cat "$FAKE_GIT_LOG" 2>/dev/null | wc -l) remote checks" >> "$FAKE_STOP_LOG" ;; esac
+exit 0`,
+  });
 
-  const populateTargetBin = async (dir: string, includeGit: boolean) => {
-    await mkdir(dir, { recursive: true });
-    for (const tool of ['sh', 'true', 'test', '[', 'dirname', 'cat', 'mkdir', 'ln', 'rm', 'cp', 'mv', 'touch', 'grep', 'sed', 'mktemp', 'df', 'wc', 'chmod', 'tar']) {
-      try { await symlink(which(tool), join(dir, tool)); } catch { /* builtin */ }
-    }
-    const tools: Record<string, string> = {
-      rsync: 'exit 0',
-      bwrap: 'exit 0',
-      herdr: 'exit 0',
-      node: '[ "$1" = "-v" ] && { echo "v24.0.0"; exit 0; }; exit 1',
-      claude: '[ "$1" = "--version" ] && { echo "claude 1.0.0"; exit 0; }; exit 1',
-      loginctl: 'echo "Linger=yes"',
-      docker: '[ "$1" = "volume" ] && [ "$2" = "inspect" ] && exit 1; exit 0',
-      systemctl: '[ "$2" = "show-environment" ] && exit 0; [ "$2" = "is-active" ] && { echo inactive; exit 3; }; exit 0',
-    };
-    if (includeGit) {
-      tools.git = `if [ "$1" = "ls-remote" ]; then
+  const populateTargetBin = (dir: string, includeGit: boolean) => standInTarget(dir, {
+    herdr: 'exit 0',
+    node: '[ "$1" = "-v" ] && { echo "v24.0.0"; exit 0; }; exit 1',
+    claude: '[ "$1" = "--version" ] && { echo "claude 1.0.0"; exit 0; }; exit 1',
+    loginctl: 'echo "Linger=yes"',
+    docker: '[ "$1" = "volume" ] && [ "$2" = "inspect" ] && exit 1; exit 0',
+    systemctl: '[ "$2" = "show-environment" ] && exit 0; [ "$2" = "is-active" ] && { echo inactive; exit 3; }; exit 0',
+    git: includeGit ? `if [ "$1" = "ls-remote" ]; then
   echo "$* | $GIT_SSH_COMMAND" >> "$FAKE_GIT_LOG"
   key_path=$(printf '%s' "$GIT_SSH_COMMAND" | sed -n "s/.*-i '\\([^']*\\)'.*/\\1/p")
   if [ -z "$key_path" ]; then
@@ -110,35 +80,10 @@ exit 0
   exit 0
 fi
 echo "git version 2.43.0"
-exit 0`;
-    }
-    for (const [name, body] of Object.entries(tools)) {
-      await writeFile(join(dir, name), `#!${sh}\n${body}\n`, { mode: 0o755 });
-    }
-  };
+exit 0` : null,
+  }, ['rm', 'cp', 'mv', 'touch', 'grep', 'sed', 'mktemp', 'df', 'wc', 'chmod', 'tar']);
   await populateTargetBin(targetBin, true);
   await populateTargetBin(targetNoGitBin, false);
-
-  const credentialFile = join(configHome, 'coordinator.token');
-  await atomicPrivateText(credentialFile, token);
-  const writeMaster = async (extra: Record<string, unknown> = {}) => {
-    await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), masterConfigSchema.parse({
-      version: 1, url, credentialFile, repository: 'owner/project', baseBranch: 'main',
-      cliPath: launcher, hostId: 'old-host', masterAgentName: 'master', workers: [],
-      ...extra,
-    }));
-  };
-  await writeMaster();
-  await apiOk(url, admin, 'agent-registry/apply', {
-    body: {
-      runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'),
-      models: [{ name: 'default', id: null }],
-      accounts: [{ name: 'claude-a', runtime: 'claude', model: 'default', credential: { host: 'old-host', home: null } }],
-      roles: [{ name: 'worker', accounts: ['claude-a'], concurrency: 1 }],
-      reason: 'fixture',
-    },
-  });
-  const accountHost = async () => (await apiOk(url, token, 'agent-registry/document')).accounts[0].credential.host as string;
 
   const baseEnv = {
     PATH: `${sourceBin}:${process.env.PATH ?? ''}`, XDG_CONFIG_HOME: xdgConfig, MAINWORKS_CONFIG_HOME: configHome, GRAPHYARD_CONFIG_HOME: configHome,

@@ -6,25 +6,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { chmod, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { apiOk } from './helpers/api.js';
 import { withEnv } from './helpers/env.js';
-import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { proposedRuntimes } from '../src/model/registry.js';
-import { installDirectory } from '../src/install/secrets.js';
-import { installIdFor } from '../src/install/types.js';
-import { deployUnitOf, proposedInstallUnits, recordInstallUnits } from '../src/install/units.js';
+import { launcher, moveFixture, standInSource, standInTarget } from './helpers/install-move.js';
 
 const proof = 'integration:install-move-checks-writable-paths';
 const execFileAsync = promisify(execFile);
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const admin = 'move-writable-admin-'.padEnd(40, 'a');
 const token = 'move-writable-coordinator-'.padEnd(40, 'x');
 let url = '';
@@ -35,56 +27,15 @@ useTestStore('move_checks_writable_paths', {
   ],
 }, ctx => { url = ctx.url; });
 
-const which = (name: string) => execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-
-async function createTargetBin(dir: string, options: { rsync?: boolean } = {}) {
-  await mkdir(dir, { recursive: true });
-  const sh = which('sh');
-  for (const tool of ['sh', 'true', 'test', '[', 'dirname', 'cat', 'mkdir', 'ln', 'rm', 'df']) {
-    try { await symlink(which(tool), join(dir, tool)); } catch { /* builtin or absent */ }
-  }
-  const tools: Record<string, string> = {
-    bwrap: 'exit 0',
-    git: 'echo "git version 2.43.0"; exit 0',
-    node: '[ "$1" = "-v" ] && { echo "v24.0.0"; exit 0; }; exit 1',
-    claude: '[ "$1" = "--version" ] && { echo "claude 1.0.0"; exit 0; }; exit 1',
-    loginctl: 'echo "Linger=yes"',
-    docker: '[ "$1" = "info" ] && exit 0; exit 1',
-    systemctl: '[ "$2" = "show-environment" ] && exit 0; [ "$2" = "is-active" ] && { echo inactive; exit 3; }; exit 1',
-  };
-  if (options.rsync !== false) tools.rsync = 'exit 0';
-  for (const [name, body] of Object.entries(tools)) {
-    await writeFile(join(dir, name), `#!${sh}\n${body}\n`, { mode: 0o755 });
-  }
-}
-
-async function createSourceBin(dir: string) {
-  await mkdir(dir, { recursive: true });
-  const sh = which('sh');
-  await writeFile(join(dir, 'ssh'), `#!${sh}
-while [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
-shift
-PATH="$FAKE_TARGET_BIN" exec ${sh} -c "$*"
-`, { mode: 0o755 });
-  await writeFile(join(dir, 'rsync'), `#!${sh}
-if [ -n "$FAKE_COPY_LOG" ]; then echo "rsync $*" >> "$FAKE_COPY_LOG"; fi
-exit 0
-`, { mode: 0o755 });
-  await writeFile(join(dir, 'tailscale'), `#!${sh}\nexit 1\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'docker'), `#!${sh}
-if [ -n "$FAKE_STOP_LOG" ]; then echo "docker $*" >> "$FAKE_STOP_LOG"; fi
-exit 0
-`, { mode: 0o755 });
-  await writeFile(join(dir, 'systemctl'), `#!${sh}
-if [ -n "$FAKE_STOP_LOG" ]; then echo "systemctl $*" >> "$FAKE_STOP_LOG"; fi
-exit 0
-`, { mode: 0o755 });
-}
+const writableTarget = (dir: string, rsync: boolean) => standInTarget(dir, {
+  systemctl: '[ "$2" = "show-environment" ] && exit 0; [ "$2" = "is-active" ] && { echo inactive; exit 3; }; exit 1',
+  loginctl: 'echo "Linger=yes"',
+  ...rsync ? {} : { rsync: null },
+}, ['rm', 'df']);
 
 test(`${proof} — plan and move refuse before stopping anything when destination paths (unit dir, repo root, worktrees) are not writable`, async () => {
   const scratch = await temporaryDirectory('move-checks-writable-paths');
   const mainRepo = join(scratch, 'main-repo');
-  const root = join(scratch, 'checkout');
   const worktreeCommonDir = join(mainRepo, '.git');
   const xdgConfig = join(scratch, 'xdg');
   const configHome = join(xdgConfig, 'graphyard');
@@ -94,44 +45,23 @@ test(`${proof} — plan and move refuse before stopping anything when destinatio
   const noRsyncBin = join(scratch, 'target-no-rsync');
   const stopLog = join(scratch, 'stop.log');
   const copyLog = join(scratch, 'copy.log');
-  const directory = installDirectory(installIdFor('owner/project'), configHome);
 
-  await gitRepo({ root: mainRepo, files: { 'README.md': 'fixture\n' } });
-  execFileSync('git', ['-C', mainRepo, 'worktree', 'add', '-b', 'move-wt', root]);
-  await mkdir(join(root, '.graphyard'), { recursive: true });
-  await mkdir(join(directory, 'postgres'), { recursive: true });
-  await mkdir(units, { recursive: true });
-  await createSourceBin(sourceBin);
-  await createTargetBin(readyBin, { rsync: true });
-  await createTargetBin(noRsyncBin, { rsync: false });
-
-  const credentialFile = join(configHome, 'coordinator.token');
-  await atomicPrivateText(credentialFile, token);
-  await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), masterConfigSchema.parse({
-    version: 1,
-    url,
-    credentialFile,
-    repository: 'owner/project',
-    baseBranch: 'main',
-    cliPath: launcher,
-    hostId: 'old-host',
-    masterAgentName: 'master',
-    workers: [],
-  }));
-  const recorded = await recordInstallUnits(root, proposedInstallUnits(root, 'owner/project', units));
-  for (const name of [recorded.master, deployUnitOf(recorded)]) {
-    await writeFile(join(units, name), '[Service]\n');
-  }
-  await apiOk(url, admin, 'agent-registry/apply', {
-    body: {
-      runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'),
-      models: [{ name: 'default', id: null }],
-      accounts: [{ name: 'claude-a', runtime: 'claude', model: 'default', credential: { host: 'old-host', home: null } }],
-      roles: [{ name: 'worker', accounts: ['claude-a'], concurrency: 1 }],
-      reason: 'fixture',
+  const { root, directory, accountHost } = await moveFixture(scratch, {
+    url, admin, token, configHome, units,
+    checkout: async root => {
+      await gitRepo({ root: mainRepo, files: { 'README.md': 'fixture\n' } });
+      execFileSync('git', ['-C', mainRepo, 'worktree', 'add', '-b', 'move-wt', root]);
     },
   });
-  const accountHost = async () => (await apiOk(url, token, 'agent-registry/document')).accounts[0].credential.host as string;
+  await mkdir(join(directory, 'postgres'), { recursive: true });
+  await standInSource(sourceBin, {
+    rsync: 'if [ -n "$FAKE_COPY_LOG" ]; then echo "rsync $*" >> "$FAKE_COPY_LOG"; fi\nexit 0',
+    tailscale: 'exit 1',
+    docker: 'if [ -n "$FAKE_STOP_LOG" ]; then echo "docker $*" >> "$FAKE_STOP_LOG"; fi\nexit 0',
+    systemctl: 'if [ -n "$FAKE_STOP_LOG" ]; then echo "systemctl $*" >> "$FAKE_STOP_LOG"; fi\nexit 0',
+  });
+  await writableTarget(readyBin, true);
+  await writableTarget(noRsyncBin, false);
   const lines = async (file: string) => existsSync(file) ? (await readFile(file, 'utf8')).split('\n').filter(Boolean) : [];
 
   const baseEnv = {

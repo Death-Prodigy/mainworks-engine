@@ -3,26 +3,18 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
-import { apiOk } from './helpers/api.js';
 import { withEnv } from './helpers/env.js';
 import { fakeTailscale } from './helpers/fake-tailscale.js';
-import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { proposedRuntimes } from '../src/model/registry.js';
+import { healthCurl, launcher, moveFixture, standInSource, standInTarget, trackingSystemctl } from './helpers/install-move.js';
 import { moveInstall } from '../src/install/move.js';
-import { installDirectory } from '../src/install/secrets.js';
 import { installIdFor } from '../src/install/types.js';
-import { deployUnitOf, proposedInstallUnits, recordInstallUnits } from '../src/install/units.js';
 import { localUnit } from '../src/install/local.js';
 
 const execFileAsync = promisify(execFile);
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const admin = 'move-clear-serve-admin-'.padEnd(40, 'a');
 const token = 'move-clear-serve-coordinator-'.padEnd(40, 'x');
 let url = '';
@@ -33,164 +25,25 @@ useTestStore('move_clears_source_serve', {
   ],
 }, ctx => { url = ctx.url; });
 
-function which(name: string): string {
-  return execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-}
-
-async function createStandInTargetBin(dir: string) {
-  await mkdir(dir, { recursive: true });
-  for (const tool of ['sh', 'true', 'test', '[', 'dirname', 'cat', 'mkdir', 'ln', 'rm', 'cp', 'touch', 'grep', 'sed', 'mktemp', 'mv']) {
-    try {
-      await symlink(which(tool), join(dir, tool));
-    } catch { /* shell builtin or absent */ }
-  }
-  const shPath = which('sh');
-
-  await writeFile(join(dir, 'rsync'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'git'), `#!${shPath}\necho "git version 2.43.0"\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'bwrap'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'claude'), `#!${shPath}\n[ "$1" = "--version" ] && { echo "claude 1.0.0"; exit 0; }\nexit 1\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'node'), `#!${shPath}\n[ "$1" = "-v" ] && { echo "v24.0.0"; exit 0; }\nexit 1\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'loginctl'), `#!${shPath}\n[ "$1" = "show-user" ] && { echo "Linger=yes"; exit 0; }\nexit 1\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'docker'), `#!${shPath}
-echo "docker $*" >> "$FAKE_TARGET_LOG"
-[ "$1" = "info" ] && exit 0
-[ "$1" = "run" ] && exit 0
-[ "$1" = "image" ] && [ "$2" = "inspect" ] && exit 0
-exit 0
-`, { mode: 0o755 });
-
-  await writeFile(join(dir, 'systemctl'), `#!${shPath}
-echo "systemctl $*" >> "$FAKE_TARGET_LOG"
-if [ "$1" = "--user" ]; then
-  shift
-fi
-cmd="$1"
-shift
-case "$cmd" in
-  show-environment|daemon-reload)
-    exit 0
-    ;;
-  start)
-    for u in "$@"; do
-      echo "$u" >> "$FAKE_TARGET_RUNNING"
-    done
-    exit 0
-    ;;
-  is-active)
-    if [ -f "$FAKE_TARGET_RUNNING" ] && grep -qxF "$1" "$FAKE_TARGET_RUNNING"; then
-      echo "active"
-      exit 0
-    fi
-    echo "inactive"
-    exit 3
-    ;;
-  enable)
-    for u in "$@"; do
-      if [ "$u" = "--now" ]; then
-        now=1
-        continue
-      fi
-      echo "$u" >> "$FAKE_TARGET_ENABLED"
-      if [ "$now" = "1" ]; then
-        echo "$u" >> "$FAKE_TARGET_RUNNING"
-      fi
-    done
-    exit 0
-    ;;
-  stop)
-    for u in "$@"; do
-      if [ -f "$FAKE_TARGET_RUNNING" ]; then
-        grep -vxF "$u" "$FAKE_TARGET_RUNNING" > "$FAKE_TARGET_RUNNING.tmp" || true
-        mv "$FAKE_TARGET_RUNNING.tmp" "$FAKE_TARGET_RUNNING"
-      fi
-    done
-    exit 0
-    ;;
-  *)
-    exit 1
-    ;;
-esac
-`, { mode: 0o755 });
-
-  await writeFile(join(dir, 'curl'), `#!${shPath}
-echo "curl $*" >> "$FAKE_TARGET_LOG"
-count=0
-if [ -f "$FAKE_HEALTH_COUNT" ]; then
-  count=$(cat "$FAKE_HEALTH_COUNT")
-fi
-count=$((count + 1))
-echo "$count" > "$FAKE_HEALTH_COUNT"
-case "$FAKE_HEALTH_MODE" in
-  never)
-    echo "curl: (7) Failed to connect to 127.0.0.1: Connection refused" >&2
-    exit 7
-    ;;
-  second-try)
-    if [ "$count" -lt 2 ]; then
-      echo "curl: (7) Failed to connect to 127.0.0.1: Connection refused" >&2
-      exit 7
-    fi
-    printf '{"ok":true,"healthy":true,"commit":"%s"}\\n200\\n' "$FAKE_EXPECTED_COMMIT"
-    exit 0
-    ;;
-  *)
-    exit 1
-    ;;
-esac
-`, { mode: 0o755 });
-
-  await writeFile(join(dir, 'tailscale'), `#!${shPath}
-echo "tailscale $*" >> "$FAKE_TARGET_LOG"
-[ "$1" = "status" ] && { printf '{"Self":{"Online":true,"DNSName":"moved-box.tail-net.ts.net.","TailscaleIPs":["100.64.0.9"]}}\\n'; exit 0; }
-exit 0
-`, { mode: 0o755 });
-}
-
-async function createStandInSourceBin(binDir: string) {
-  await mkdir(binDir, { recursive: true });
-  const shPath = which('sh');
-  const sshScript = `#!${shPath}
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) shift 2 ;;
-    -*) shift ;;
-    *) break ;;
-  esac
-done
-host="$1"
-shift
-cmd="$*"
-PATH="$FAKE_TARGET_BIN" exec ${shPath} -c "$cmd"
-`;
-  await writeFile(join(binDir, 'ssh'), sshScript, { mode: 0o755 });
-  await writeFile(join(binDir, 'rsync'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(binDir, 'systemctl'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
-}
-
-async function readJson(file: string): Promise<Record<string, string>> {
-  try {
-    return JSON.parse(await readFile(file, 'utf8'));
-  } catch {
-    return {};
-  }
-}
+const readJson = async (file: string): Promise<Record<string, string>> => JSON.parse(await readFile(file, 'utf8').catch(() => '{}'));
 
 test('integration:install-move-clears-source-serve — successful install move --start turns off the source tailscale serve mapping and names it in the summary; rollback leaves it in place; other ports are untouched', async () => {
   const scratch = await temporaryDirectory('move-clears-source-serve');
-  const root = join(scratch, 'checkout');
   const configHome = join(scratch, 'config');
-  const units = join(scratch, 'units');
   const sourceBin = join(scratch, 'source-bin');
   const targetBin = join(scratch, 'target-bin');
   const sourceTailscaleDir = join(scratch, 'source-tailscale');
-  const directory = installDirectory(installIdFor('owner/project'), configHome);
-  const { head: movedCommit } = await gitRepo({ root, files: { 'README.md': 'fixture\n' } });
-  await mkdir(join(root, '.graphyard'), { recursive: true });
+  const { root, directory, units } = await moveFixture(scratch, { url, admin, token, configHome });
+  const movedCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   await mkdir(join(directory, 'postgres'), { recursive: true });
-  await mkdir(units, { recursive: true });
-  await createStandInSourceBin(sourceBin);
-  await createStandInTargetBin(targetBin);
+  await writeFile(join(units, localUnit(installIdFor('owner/project'), configHome)), '[Service]\n');
+  await standInSource(sourceBin, { rsync: 'exit 0', systemctl: 'exit 0' });
+  await standInTarget(targetBin, {
+    docker: 'echo "docker $*" >> "$FAKE_TARGET_LOG"\nexit 0', systemctl: trackingSystemctl('TARGET'), curl: healthCurl,
+    tailscale: `echo "tailscale $*" >> "$FAKE_TARGET_LOG"
+[ "$1" = "status" ] && { printf '{"Self":{"Online":true,"DNSName":"moved-box.tail-net.ts.net.","TailscaleIPs":["100.64.0.9"]}}\\n'; exit 0; }
+exit 0`,
+  }, ['rm', 'cp', 'touch', 'grep', 'sed', 'mktemp', 'mv']);
   const sourceTailscaleBin = await fakeTailscale(sourceTailscaleDir, {
     ID: 'nOLDHOST',
     DNSName: 'old-box.tail-net.ts.net.',
@@ -209,24 +62,6 @@ test('integration:install-move-clears-source-serve — successful install move -
     [otherHttpsPort]: `http://127.0.0.1:${otherPort}`,
   }));
 
-  const credentialFile = join(configHome, 'coordinator.token');
-  await atomicPrivateText(credentialFile, token);
-  await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), masterConfigSchema.parse({
-    version: 1, url, credentialFile, repository: 'owner/project', baseBranch: 'main', cliPath: launcher, hostId: 'old-host', masterAgentName: 'master', workers: [],
-  }));
-  const recorded = await recordInstallUnits(root, proposedInstallUnits(root, 'owner/project', units));
-  for (const name of [recorded.master, deployUnitOf(recorded), localUnit(installIdFor('owner/project'), configHome)]) {
-    await writeFile(join(units, name), '[Service]\n');
-  }
-  await apiOk(url, admin, 'agent-registry/apply', {
-    body: {
-      runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'),
-      models: [{ name: 'default', id: null }],
-      accounts: [{ name: 'claude-a', runtime: 'claude', model: 'default', credential: { host: 'old-host', home: null } }],
-      roles: [{ name: 'worker', accounts: ['claude-a'], concurrency: 1 }],
-      reason: 'fixture',
-    },
-  });
 
   const envPath = `${sourceBin}:${sourceTailscaleBin}:${process.env.PATH ?? ''}`;
 
