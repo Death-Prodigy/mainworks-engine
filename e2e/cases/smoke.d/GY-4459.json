@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "master-page-ux test files set up their server and terminal bridge only through tests/helpers/master-ux-harness.ts (GY-4459)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/master-ux-harness-consolidated.test.ts",
+  "timeoutSeconds": 60
+}

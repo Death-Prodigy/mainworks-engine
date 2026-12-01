@@ -1,10 +1,22 @@
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { availableParallelism } from 'node:os';
-import type { TerminalStream, terminalStream } from '../../src/master/terminal-session.js';
+import { join } from 'node:path';
+import type { Duplex } from 'node:stream';
+import type { Engine } from '../../src/engine.js';
+import { server } from '../../src/server.js';
+import { loopPanesRegistry } from '../../src/model/loop-presence.js';
+import { repositoryPolicy, setRepositoryPolicy } from '../../src/model-boundary/repository-policy.js';
+import { bridgeTerminals } from '../../src/master/terminal-bridge.js';
+import type { SessionReader, TerminalStream, terminalStream } from '../../src/master/terminal-session.js';
+import type { Principal } from '../../src/model.js';
+import { listen } from './http-server.js';
 import { cgroupBrowserWorkers } from './run-tests.js';
+import { temporaryDirectory } from './temp-dirs.js';
+import { lifecycle } from './work-lifecycle.js';
 
 const thousandLines = Array.from({ length: 1000 }, (_, i) => `earlier line ${String(i).padStart(4, '0')}\n`).join('');
 
@@ -230,5 +242,145 @@ export function createInProcessHerdrStream(
   return {
     open,
     endAll: async () => { for (const stream of [...active]) await stream.end(); },
+  };
+}
+
+export interface MasterUxSlotContext {
+  index: number;
+  site: string;
+  stateFile: string;
+  readPane: () => Promise<string | null>;
+}
+
+export interface MasterUxServerOptions {
+  count?: number;
+  tempPrefix?: string;
+  streamOptions?: Parameters<typeof createInProcessHerdrStream>[2];
+  onServer?: (http: Server, slot: MasterUxSlotContext) => void;
+  onTerminalUpgrade?: (slot: MasterUxSlotContext & { drops: number }) => void;
+  beforeDropTerminals?: (slot: MasterUxSlotContext & { drops: number }) => Promise<void> | void;
+}
+
+const initialMaster = () => ({
+  master: { agentName: 'master', pane: 'w1:master', account: 'test-account', runtime: 'codex' },
+  status: 'idle',
+  gap: '',
+});
+
+/**
+ * Starts one shared Engine-backed HTTP server + in-process terminal bridge per slot plus a
+ * control server for `/slot/:index/(reset|drop-terminals)` used by the master-page-ux tests.
+ */
+export async function startMasterUxServers(engine: Engine, options: MasterUxServerOptions = {}) {
+  const count = options.count ?? 1;
+  const tempPrefix = options.tempPrefix ?? 'master-ux';
+  setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
+  const operator: Principal = { id: 'operator', role: 'admin', sessionKind: 'human' };
+  const worker: Principal = { id: 'agent-a', role: 'worker', runtime: 'claude' };
+  const coordinator: Principal = { id: 'executor-a', role: 'coordinator' };
+  loopPanesRegistry(engine).observe({ configHome: null, session: null, host: 'host-1', running: true, master: 'w1:master' });
+  const item = await lifecycle(engine, operator, { type: 'chore', title: 'Watch a worker', criteria: [{ id: 'AC-1', text: 'Proven', proofs: ['e2e:fixture'] }] }, { claim: worker });
+  await engine.execute(coordinator, 'session', item.id, {
+    id: 'worker-1', kind: 'implementation', runtime: 'claude', host: 'host-1', workspace: 'w1', agentName: 'work-claude',
+    pane: 'w1:worker', attach: 'herdr pane attach w1:worker --workspace w1', subject: `${item.key}: Watch a worker`,
+    state: 'running', observed: 'working', observedAt: new Date().toISOString(),
+  }, randomUUID());
+
+  const principals = [
+    { ...operator, token: 'test-human-operator' } as any,
+    { id: 'watcher', role: 'reader', team: 'viewer', token: 'test-reader' } as any,
+    { ...worker, token: 'test-worker' } as any,
+    { ...coordinator, token: 'test-coordinator' } as any,
+    { id: 'install-a', role: 'reporter', token: 'test-install-a' },
+  ];
+
+  interface Slot {
+    site: string;
+    url: string;
+    ctx: MasterUxSlotContext;
+    close: () => Promise<void>;
+    stopBridge: () => void;
+    endStreams: () => Promise<void>;
+    dropTerminals: () => void;
+    reset: (nextLogFile: string) => Promise<void>;
+  }
+  const slots: Slot[] = [];
+  let boots = 0;
+  let drops = 0;
+
+  for (let index = 0; index < count; index++) {
+    const site = await temporaryDirectory(count === 1 ? tempPrefix : `${tempPrefix}-s${index}`);
+    const stateFile = join(site, 'master.daemon.json');
+    await writeFile(stateFile, JSON.stringify(initialMaster()));
+    let logFile = join(site, 'herdr-0.log');
+    const readPane = async (): Promise<string | null> => {
+      const state = JSON.parse(await readFile(stateFile, 'utf8'));
+      return state.master?.pane ?? null;
+    };
+    const ctx: MasterUxSlotContext = { index, site, stateFile, readPane };
+    const http = server(engine, principals);
+    options.onServer?.(http, ctx);
+    // GY-4450: each GET / is one boot of the whole dashboard in the slot's browser.
+    http.on('request', req => { if (req.method === 'GET' && (req.url === '/' || req.url?.startsWith('/?'))) boots++; });
+    const sockets = new Set<Duplex>();
+    http.on('upgrade', (req, socket) => {
+      if (!req.url?.startsWith('/api/terminal?')) return;
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+      options.onTerminalUpgrade?.({ ...ctx, drops });
+    });
+    const { url, close } = await listen(http);
+    const readSession: SessionReader = async () => {
+      const state = JSON.parse(await readFile(stateFile, 'utf8'));
+      const master = state.master ?? {};
+      return { account: master.account ?? null, runtime: master.runtime ?? null, pane: master.pane ?? null, state: master.pane ? (state.status ?? 'idle') : 'absent', since: master.startedAt ?? null };
+    };
+    const streams = createInProcessHerdrStream(stateFile, () => logFile, options.streamOptions);
+    const bridgeStopping = new AbortController();
+    await new Promise<void>(done => bridgeTerminals(url, 'test-coordinator', bridgeStopping.signal, done, readSession, undefined, 20, streams.open));
+    slots.push({
+      site, url, ctx, close,
+      stopBridge: () => { bridgeStopping.abort(); },
+      endStreams: () => streams.endAll(),
+      dropTerminals: () => { for (const socket of sockets) socket.destroy(); },
+      reset: async (nextLogFile: string) => {
+        await streams.endAll();
+        for (const socket of sockets) socket.destroy();
+        logFile = nextLogFile;
+      },
+    });
+  }
+
+  const { url: controlUrl, close: closeControl } = await listen(async (req, res) => {
+    const match = req.url?.match(/^\/slot\/(\d+)\/(reset|drop-terminals)$/);
+    const slot = match ? slots[Number(match[1])] : undefined;
+    if (!match || !slot || req.method !== 'POST') { res.writeHead(404); res.end(); return; }
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    if (match[2] === 'drop-terminals') {
+      drops++;
+      await options.beforeDropTerminals?.({ ...slot.ctx, drops });
+      slot.dropTerminals();
+    } else {
+      await slot.reset(String(JSON.parse(raw).logFile));
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}');
+  });
+
+  const slotInfo = slots.map(({ site, url }) => ({ site, url }));
+  return {
+    controlUrl,
+    slots: slotInfo,
+    config: JSON.stringify({ controlUrl, slots: slotInfo }),
+    boots: () => boots,
+    drops: () => drops,
+    close: async () => {
+      await closeControl();
+      for (const slot of slots) {
+        slot.stopBridge();
+        await slot.endStreams();
+        slot.dropTerminals();
+        await slot.close();
+      }
+    },
   };
 }
