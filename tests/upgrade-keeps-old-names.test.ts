@@ -1,8 +1,10 @@
+import { main } from '../src/cli/index.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -47,10 +49,13 @@ let root: string, url: string, runtimeHome: string;
 let skew = 0;
 let bin: string;
 
-useTestStore('upgrade-keeps-old-names', { leaseSeconds: 3600, credentials: [coordinator, worker].map(principal => ({ ...principal, token: token(principal) })) }, async ctx => {
+useTestStore('upgrade-keeps-old-names', { storeOptions: { migrated: true }, leaseSeconds: 3600, credentials: [coordinator, worker].map(principal => ({ ...principal, token: token(principal) })) }, async ctx => {
   ({ store, url } = ctx);
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
   const scratch = await temporaryDirectory('upgrade-keeps-old-names', join(process.cwd(), '.graphyard'));
+  // Let the old launcher load the built CLI directly, as the trial's warmed
+  // NODE_COMPILE_CACHE does, instead of spawning another Node process.
+  process.env.NODE_COMPILE_CACHE ??= await temporaryDirectory('compile-cache', scratch);
   root = await temporaryDirectory('coordinator', scratch);
   bin = await temporaryDirectory('bin', scratch); const home = await temporaryDirectory('home', scratch);
   ctx.engine.gitRunner = gitRunnerFor(root);
@@ -71,6 +76,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 const [, key, epoch] = /complete (GY-\\d+) (\\d+) --head/.exec(process.argv.slice(2).join(' ')) ?? [];
 (async () => {
+  fs.writeFileSync(process.env.RUNTIME_HOME + '/started-' + key, '');
   while (!fs.existsSync(process.env.RUNTIME_HOME + '/release-' + key)) await new Promise(resolve => setTimeout(resolve, 20));
   fs.writeFileSync('change.txt', 'done\\n');
   execFileSync('git', ['add', '-A']);
@@ -95,6 +101,19 @@ async function readyItem(key: string, priority: number) {
   await store.pool.query('INSERT INTO work_items(id, document) VALUES ($1,$2)', [work.id, JSON.stringify(work)]);
   return work.id;
 }
+// Keep the old launcher status check below as a subprocess. Claim/worktree setup calls
+// the same CLI entrypoint in-process, avoiding two more cold CLI starts.
+const fixtureCommand: typeof workerCommand = async (command, args, options = {}) => {
+  if (command === 'git' && args[0] === 'fetch') return '';
+  if (command !== process.execPath || args[0] !== launcher) return workerCommand(command, args, options);
+  const cwd = process.cwd(), log = console.log, lines: string[] = [];
+  process.chdir(options.cwd!);
+  console.log = (...values: unknown[]) => { lines.push(values.join(' ')); };
+  try { await withEnv(options.env!, () => main(args.slice(1))); }
+  finally { process.chdir(cwd); console.log = log; }
+  return lines.join('\n');
+};
+
 async function cycle(state: ReturnType<typeof emptyDaemonState>) {
   const config = await loadMasterConfig(root);
   const mutate = (path: string, data: unknown) => call('POST', path, data);
@@ -102,8 +121,12 @@ async function cycle(state: ReturnType<typeof emptyDaemonState>) {
   const effects: DaemonEffects = {
     snapshot, agents: () => [], herdr: production.herdr, credentials: production.credentials, closeSession: () => {}, recordSession: production.recordSession,
     cpuPressure: async () => ({ pressure: null, stat: null, celsius: null }), registry: production.registry, growWorkers: production.growWorkers, persist: async () => {},
-    dispatch: (work, profile, _agents, read, launch) => dispatchWork(root, work, profile, { allWork: read.work, observedAt: read.now, headless: spawnHeadless, startupMs: 500,
-      prepare: (at, key, name, _run, claimBy, keep, fetched) => prepareWorkerLaunch(at, key, name, (command, args, options) => command === 'git' && args[0] === 'fetch' ? '' : workerCommand(command, args, options), claimBy, keep, fetched),
+    dispatch: (work, profile, _agents, read, launch) => dispatchWork(root, work, profile, { allWork: read.work, observedAt: read.now, headless: spawnHeadless, startupMs: async () => {
+      // Startup is an observation window, as in production: reaching its end
+      // registers the live run. A slow supervisor must not reject and orphan it.
+      for (const deadline = Date.now() + 500; Date.now() < deadline && !existsSync(join(runtimeHome, 'started-' + work.key));) await sleep(5);
+    },
+      prepare: (at, key, name, _run, claimBy, keep, fetched) => prepareWorkerLaunch(at, key, name, fixtureCommand, claimBy, keep, fetched),
       capacity: event => mutate(`work/${work.id}/capacity`, event), ...launch }),
   };
   await runCycle(config, state, effects, () => Date.now() + skew);
@@ -166,5 +189,6 @@ esac
     await writeFile(join(runtimeHome, 'release-GY-9911'), '');
     await until(() => !running().length, 'all worker runs stop', 30_000, 50);
     assert.deepEqual(running(), []);
+    assert.ok(existsSync(join(runtimeHome, 'started-GY-9911')), 'the worker actually started');
   });
 });

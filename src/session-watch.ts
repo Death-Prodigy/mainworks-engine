@@ -6,7 +6,7 @@ import { appendFileSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
-import { unknownWorkCode } from './model/refusal.js';
+import { submittedEpochCode, unknownWorkCode } from './model/refusal.js';
 import { maskSecrets } from './redaction.js';
 import { reservedCpuPrefix, reservedCpuProperties } from './reserved-cpus.js';
 import { sessionNice, sessionScopeProperties } from './session-share.js';
@@ -221,6 +221,15 @@ export function definiteRenewalRefusal(error: unknown) {
   return confirmedRefusal === true;
 }
 
+/** Whether a definite renewal refusal says this epoch's lease ended when its submission landed (GY-4532). */
+export function submittedRenewalRefusal(error: unknown): boolean {
+  if (!definiteRenewalRefusal(error)) return false;
+  const payload = errorPayload(error as object);
+  if (payload?.code === submittedEpochCode) return true;
+  const text = typeof payload?.error === 'string' ? payload.error : error instanceof Error ? error.message : '';
+  return text.includes('ended when') && text.includes('was submitted');
+}
+
 /** Remaining server-recorded renewal fault grace in ms, or null for any other failure (GY-558). */
 export function renewalGraceMs(error: unknown): number | null {
   if (!error || typeof error !== 'object') return null;
@@ -367,7 +376,7 @@ export async function supervise(command: string, args: string[], epoch: number, 
       return null;
     };
 
-    async function renewWithRetry(): Promise<'renewed' | 'refused' | 'lapsing' | 'stopped' | { orphaned: string }> {
+    async function renewWithRetry(): Promise<'renewed' | 'submitted' | 'refused' | 'lapsing' | 'stopped' | { orphaned: string }> {
       for (let attempt = 0; ; attempt++) {
         if (attempt === 0 && effectiveDeadline() <= clock.now()) return 'lapsing';
         const started = clock.now();
@@ -380,6 +389,7 @@ export async function supervise(command: string, args: string[], epoch: number, 
           return 'renewed';
         } catch (error) {
           const reason = errorText(error);
+          if (submittedRenewalRefusal(error)) return 'submitted';
           if (definiteRenewalRefusal(error)) { console.error(`Mainworks refused the lease renewal: ${reason}`); return 'refused'; }
           if ((error as { unanswered?: boolean }).unanswered === true) attempts++;
           if (unreachableRenewalFailure(error) && unreachableUntil === 0 && unreachableRetryMs > 0) {
@@ -452,6 +462,7 @@ export async function supervise(command: string, args: string[], epoch: number, 
             const renewal = await renewWithRetry();
             if (typeof renewal === 'object') await surrenderOrphaned(renewal.orphaned);
             else if (renewal === 'renewed') { if (!stopping) armDeadline(); }
+            else if (renewal === 'submitted') stop(0);
             else if (renewal === 'refused') throw new Error('refused');
           } catch { console.error('Mainworks lease cannot be renewed. Stopping worker.'); stop(1); }
           finally { pending = false; }

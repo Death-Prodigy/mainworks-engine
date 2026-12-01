@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { createContext, isConfirmedCoordinationRefusal, resolveWork, type CliContext } from './cli/context.js';
-import { controlPlaneRestartWindowMs, restartTolerantApi, setupLine, supervise } from './session-watch.js';
+import { controlPlaneRestartWindowMs, restartTolerantApi, setupLine, submittedRenewalRefusal, supervise } from './session-watch.js';
 import { setting } from './setting.js';
 
 /** `watch GY-N EPOCH -- COMMAND`: supervise one worker process under its lease. */
@@ -45,7 +45,7 @@ export async function runWatch(context: CliContext) {
       }
       return body;
     } catch (error) {
-      if (error instanceof Error && error.message.includes('ended when') && error.message.includes('was submitted')) console.error(`${work.key} epoch ${epoch} was submitted; its implementation lease has ended and the worker session is being stopped.`);
+      if (submittedRenewalRefusal(error)) console.error(`${work.key} epoch ${epoch} was submitted; its implementation lease has ended and the worker session is being stopped.`);
       throw error;
     }
   };

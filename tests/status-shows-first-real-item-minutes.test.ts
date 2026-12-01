@@ -1,14 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useTestStore } from './helpers/test-store.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { Store } from '../src/store.js';
 import { forgetFlow } from '../src/server/flow.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { onboardingBranch, onboardingWorkRequest } from '../src/model/onboarding-work.js';
@@ -34,9 +32,7 @@ const call = (token: string, path: string, body?: unknown) => apiOk(url, token, 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 async function report() {
-  const directory = await temporaryDirectory('first-real-item-cfg');
-  const config = masterConfigSchema.parse({ version: 1, url, repository, credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main',
-    githubAppId: 1234, masterAgentName: 'master', workers: [], run: { masterHeartbeatMinutes: 240 } });
+  const { config } = await loopConfigWithToken('first-real-item-cfg', { url, repository, hostId: 'test-host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 } });
   return masterStatusReport(repoRoot, config, (path: string) => call(coordinatorToken, path), async (command, args) => isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : '') : `${git(repoRoot, 'rev-parse', 'HEAD')}\n`);
 }
 

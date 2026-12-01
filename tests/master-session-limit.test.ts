@@ -1,13 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
+import { type DaemonState, masterSummary, daemonStatePath } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
 import { daemonSummary } from '../src/daemon/run.js';
-import { masterSummary } from '../src/daemon/state.js';
 import { writeFile } from 'node:fs/promises';
-import { daemonStatePath } from '../src/daemon/state.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { readSessionScreen } from '../src/master/prompt-delivery.js';
@@ -16,7 +13,7 @@ import { recordObservedExhaustion } from '../src/master/environments.js';
 import { selectFleetSession, type FleetClient, type FleetSelection } from '../src/fleet.js';
 import { chooseSession, emptyRegistry, proposedRuntimes, unobservedQuota, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
 import { foldObservations } from '../src/model/registry-sessions.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 
 /**
  * GY-2949: a master session that stops on its runtime's usage or session limit used to sit adopted
@@ -34,11 +31,7 @@ const limitScreen = `✻ You've hit your session limit · resets 1:30am (America
 // The next 1:30am in the zone the notice names, read the way the notice's reader reads it.
 const nextHalfOneLA = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' });
 
-async function config(): Promise<MasterConfig> {
-  const directory = await temporaryDirectory('master-limit');
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: `${directory}/coordinator.token`, cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: HOST, masterAgentName: MASTER, workers: [] });
-}
+const config = async () => (await loopConfigWithToken('master-limit', { cliPath: '/bin/graphyard' })).config;
 
 /** The control plane's registry, in memory: a master role on claude-c and codex, concurrency 1, with the live session the spent pane runs under. */
 function registryFixture() {
@@ -76,11 +69,10 @@ interface Fixture {
 const fixture = (): Fixture => ({ closed: [], launched: [], exhausted: [], ended: [], screen: null, launchError: null, persisted: null });
 
 /** The loop's effects with a fixture Herdr showing the master pane, and the launch driven by the real account selection against the fixture registry. */
-async function effectsFor(config: MasterConfig, agents: { name?: string; pane_id?: string; agent_status?: string }[], observed: Fixture, registry: ReturnType<typeof registryFixture>): Promise<DaemonEffects> {
-  return {
+async function effectsFor(config: MasterConfig, agents: { name?: string; pane_id?: string; agent_status?: string }[], observed: Fixture, registry: ReturnType<typeof registryFixture>) {
+  return loopEffects({
     snapshot: async () => ({ work: [], now: iso(clock) }),
     agents: () => agents, herdr: () => ({ agents, available: true }),
-    credentials: async () => ({}),
     closeSession: pane => { observed.closed.push(pane); },
     dispatch: async () => { throw new Error('no worker dispatch in this test'); },
     sessionScreen: async ({ pane }) => observed.screen !== null && pane === agents[0]?.pane_id ? observed.screen : null,
@@ -99,14 +91,14 @@ async function effectsFor(config: MasterConfig, agents: { name?: string; pane_id
       end: async (session, reason) => { observed.ended.push({ session, reason }); await registry.client.end(session, reason); },
     },
     persist: async state => { observed.persisted = structuredClone(state); },
-  };
+  });
 }
 
 test('unit:master-session-limit-fails-over — a master pane showing its provider\'s session limit is treated as absent: the account is held until the next 1:30 local time, the pane closes, and the role\'s next account launches in the same cycle', async () => {
   const master = await config(), registry = registryFixture(), observed = fixture();
   observed.screen = limitScreen;
   const agents = [{ name: MASTER, pane_id: 'pM', agent_status: 'working' }];
-  const state = emptyDaemonState(master);
+  const state = loopState(master);
   state.master = { ...state.master, agentName: MASTER, pane: 'pM', runtime: 'claude', account: 'claude-c', session: 'session-claude-c', startedAt: iso(clock - 3_600_000) };
   await runCycle(master, state, await effectsFor(master, agents, observed, registry), () => clock);
 
@@ -135,7 +127,7 @@ test('unit:master-session-limit-fails-over — a pane with ordinary output is ad
   const master = await config(), registry = registryFixture(), observed = fixture();
   observed.screen = `● The master loop is cycling: GY-75's blocker is parked, next cycle dispatches GY-80.`;
   const agents = [{ name: MASTER, pane_id: 'pM', agent_status: 'working' }];
-  const state = emptyDaemonState(master);
+  const state = loopState(master);
   await runCycle(master, state, await effectsFor(master, agents, observed, registry), () => clock);
 
   assert.deepEqual(observed.exhausted, [], 'no account is held');
@@ -151,7 +143,7 @@ test('unit:master-session-limit-fails-over — a quoted limit leaves a live mast
   observed.screen = limitScreen;
   observed.passing = true;
   const agents = [{ name: MASTER, pane_id: 'pM', agent_status: 'working' }];
-  const state = emptyDaemonState(master);
+  const state = loopState(master);
   state.master = { ...state.master, agentName: MASTER, pane: 'pM', runtime: 'claude', account: 'claude-c', session: 'session-claude-c', startedAt: iso(clock - 3_600_000) };
   await runCycle(master, state, await effectsFor(master, agents, observed, registry), () => clock);
   assert.deepEqual(observed.closed, []);
@@ -165,7 +157,7 @@ test('unit:master-status-shows-master-session-state — master status reads the 
   observed.screen = limitScreen;
   observed.launchError = new Error('No healthy agent account for master profile master: claude-c quota is exhausted until 2026-10-24T08:30:00.000Z; codex quota is exhausted');
   const agents = [{ name: MASTER, pane_id: 'pM', agent_status: 'working' }];
-  const state = emptyDaemonState(master);
+  const state = loopState(master);
   state.master = { ...state.master, agentName: MASTER, pane: 'pM', runtime: 'claude', account: 'claude-c', session: 'session-claude-c', startedAt: iso(clock - 3_600_000) };
   await runCycle(master, state, await effectsFor(master, agents, observed, registry), () => clock);
 
@@ -191,7 +183,7 @@ for (const [name, screen] of [
   const master = await config(), registry = registryFixture(), observed = fixture();
   observed.screen = screen;
   const agents = [{ name: MASTER, pane_id: 'live-pane', agent_status: status }];
-  const state = emptyDaemonState(master);
+  const state = loopState(master);
   state.master = { ...state.master, agentName: MASTER, pane: 'gone-pane', runtime: 'claude', account: 'claude-c', session: 'session-claude-c' };
   await runCycle(master, state, await effectsFor(master, agents, observed, registry), () => clock);
   assert.equal(observed.exhausted.length, 1);
@@ -206,7 +198,7 @@ test('unit:master-status-reads-live-pane — a moved master refreshes its persis
   const master = await config(), registry = registryFixture(), observed = fixture();
   observed.screen = 'Continuing coordination.';
   const agents = [{ name: MASTER, pane_id: 'live-pane', agent_status: 'working' }];
-  const state = emptyDaemonState(master);
+  const state = loopState(master);
   state.master = { ...state.master, agentName: MASTER, pane: 'gone-pane' };
   await runCycle(master, state, await effectsFor(master, agents, observed, registry), () => clock);
   assert.equal(state.master.pane, 'live-pane');
@@ -273,7 +265,7 @@ for (const [name, visible, failsOver] of [
   const agents = [{ name: MASTER, pane_id: 'pM', agent_status: 'blocked' }];
   const effects = await effectsFor(master, agents, observed, registry);
   effects.sessionScreen = ({ pane }) => readSessionScreen(pane!, blockedHerdr(visible, reads));
-  const state = emptyDaemonState(master);
+  const state = loopState(master);
   state.master = { ...state.master, agentName: MASTER, pane: 'pM', runtime: 'claude', account: 'claude-c', session: 'session-claude-c', startedAt: iso(clock - 3_600_000) };
   await runCycle(master, state, effects, () => clock);
   assert.deepEqual(reads, [['agent', 'read'], ['pane', 'read']], 'the refused agent read falls back to the pane\'s visible screen');
