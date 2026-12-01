@@ -3,25 +3,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { apiOk } from './helpers/api.js';
 import { withEnv } from './helpers/env.js';
-import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { healthCurl, launcher, moveFixture, standInSource, standInTarget, trackingSystemctl } from './helpers/install-move.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { moveInstall } from '../src/install/move.js';
-import { installDirectory } from '../src/install/secrets.js';
 import { installIdFor } from '../src/install/types.js';
-import { deployUnitOf, proposedInstallUnits, recordInstallUnits } from '../src/install/units.js';
+import { deployUnitOf } from '../src/install/units.js';
 import { localUnit } from '../src/install/local.js';
 
 const execFileAsync = promisify(execFile);
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const admin = 'move-disable-admin-'.padEnd(40, 'a');
 const token = 'move-disable-coordinator-'.padEnd(40, 'x');
 let url = '';
@@ -32,205 +27,28 @@ useTestStore('move_disables_source', {
   ],
 }, ctx => { url = ctx.url; });
 
-function which(name: string): string {
-  return execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-}
-
-/** Fake systemctl script tracking running and enabled units in env-configured files. */
-function fakeSystemctlScript(shPath: string, logVar: string, runningVar: string, enabledVar: string): string {
-  return `#!${shPath}
-echo "systemctl $*" >> "$${logVar}"
-if [ "$1" = "--user" ]; then
-  shift
-fi
-cmd="$1"
-shift
-case "$cmd" in
-  show-environment|daemon-reload)
-    exit 0
-    ;;
-  start)
-    for u in "$@"; do
-      if [ ! -f "$${runningVar}" ] || ! grep -qxF "$u" "$${runningVar}"; then
-        echo "$u" >> "$${runningVar}"
-      fi
-    done
-    exit 0
-    ;;
-  is-active)
-    if [ -f "$${runningVar}" ] && grep -qxF "$1" "$${runningVar}"; then
-      echo "active"
-      exit 0
-    fi
-    echo "inactive"
-    exit 3
-    ;;
-  stop)
-    for u in "$@"; do
-      if [ -f "$${runningVar}" ]; then
-        grep -vxF "$u" "$${runningVar}" > "$${runningVar}.tmp" || true
-        mv "$${runningVar}.tmp" "$${runningVar}"
-      fi
-    done
-    exit 0
-    ;;
-  enable)
-    now=0
-    for u in "$@"; do
-      if [ "$u" = "--now" ]; then
-        now=1
-        continue
-      fi
-      if [ ! -f "$${enabledVar}" ] || ! grep -qxF "$u" "$${enabledVar}"; then
-        echo "$u" >> "$${enabledVar}"
-      fi
-      if [ "$now" = "1" ]; then
-        if [ ! -f "$${runningVar}" ] || ! grep -qxF "$u" "$${runningVar}"; then
-          echo "$u" >> "$${runningVar}"
-        fi
-      fi
-    done
-    exit 0
-    ;;
-  disable)
-    now=0
-    for u in "$@"; do
-      if [ "$u" = "--now" ]; then
-        now=1
-        continue
-      fi
-      if [ -f "$${enabledVar}" ]; then
-        grep -vxF "$u" "$${enabledVar}" > "$${enabledVar}.tmp" || true
-        mv "$${enabledVar}.tmp" "$${enabledVar}"
-      fi
-      if [ "$now" = "1" ] && [ -f "$${runningVar}" ]; then
-        grep -vxF "$u" "$${runningVar}" > "$${runningVar}.tmp" || true
-        mv "$${runningVar}.tmp" "$${runningVar}"
-      fi
-    done
-    exit 0
-    ;;
-  *)
-    exit 1
-    ;;
-esac
-`;
-}
-
-async function createStandInTargetBin(dir: string) {
-  await mkdir(dir, { recursive: true });
-  for (const tool of ['sh', 'true', 'test', '[', 'dirname', 'cat', 'mkdir', 'ln', 'rm', 'cp', 'touch', 'grep', 'sed', 'mktemp', 'mv']) {
-    try {
-      await symlink(which(tool), join(dir, tool));
-    } catch { /* shell builtin or absent */ }
-  }
-  const shPath = which('sh');
-
-  await writeFile(join(dir, 'rsync'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'git'), `#!${shPath}\necho "git version 2.43.0"\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'bwrap'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'claude'), `#!${shPath}\n[ "$1" = "--version" ] && { echo "claude 1.0.0"; exit 0; }\nexit 1\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'node'), `#!${shPath}\n[ "$1" = "-v" ] && { echo "v24.0.0"; exit 0; }\nexit 1\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'loginctl'), `#!${shPath}\n[ "$1" = "show-user" ] && { echo "Linger=yes"; exit 0; }\nexit 1\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'docker'), `#!${shPath}
-echo "docker $*" >> "$FAKE_TARGET_LOG"
-[ "$1" = "volume" ] && [ "$2" = "inspect" ] && exit 1
-exit 0
-`, { mode: 0o755 });
-  await writeFile(join(dir, 'systemctl'), fakeSystemctlScript(shPath, 'FAKE_TARGET_LOG', 'FAKE_TARGET_RUNNING', 'FAKE_TARGET_ENABLED'), { mode: 0o755 });
-  await writeFile(join(dir, 'curl'), `#!${shPath}
-echo "curl $*" >> "$FAKE_TARGET_LOG"
-case "$FAKE_HEALTH_MODE" in
-  never)
-    echo "curl: (7) Failed to connect to 127.0.0.1: Connection refused" >&2
-    exit 7
-    ;;
-  healthy)
-    printf '{"ok":true,"healthy":true,"commit":"%s"}\\n200\\n' "$FAKE_EXPECTED_COMMIT"
-    exit 0
-    ;;
-  *)
-    exit 1
-    ;;
-esac
-`, { mode: 0o755 });
-}
-
-async function createStandInSourceBin(binDir: string) {
-  await mkdir(binDir, { recursive: true });
-  const shPath = which('sh');
-  const sshScript = `#!${shPath}
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) shift 2 ;;
-    -*) shift ;;
-    *) break ;;
-  esac
-done
-host="$1"
-shift
-cmd="$*"
-PATH="$FAKE_TARGET_BIN" exec ${shPath} -c "$cmd"
-`;
-  await writeFile(join(binDir, 'ssh'), sshScript, { mode: 0o755 });
-  await writeFile(join(binDir, 'rsync'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(binDir, 'docker'), `#!${shPath}
-echo "docker $*" >> "$FAKE_SOURCE_LOG"
-exit 0
-`, { mode: 0o755 });
-  await writeFile(join(binDir, 'systemctl'), fakeSystemctlScript(shPath, 'FAKE_SOURCE_LOG', 'FAKE_SOURCE_RUNNING', 'FAKE_SOURCE_ENABLED'), { mode: 0o755 });
-}
-
-async function readLines(file: string): Promise<string[]> {
-  try {
-    return (await readFile(file, 'utf8')).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
-async function writeLines(file: string, lines: string[]): Promise<void> {
-  await writeFile(file, lines.length ? `${lines.join('\n')}\n` : '');
-}
+const readLines = async (file: string) => (await readFile(file, 'utf8').catch(() => '')).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+const writeLines = (file: string, lines: string[]) => writeFile(file, lines.length ? `${lines.join('\n')}\n` : '');
 
 test('integration:install-move-disables-source — successful --start disables source loop, deploy and control-plane units and names them; rolled-back move keeps them enabled and running', async () => {
   const scratch = await temporaryDirectory('move-disables-source');
-  const root = join(scratch, 'checkout');
   const xdgConfig = join(scratch, 'xdg');
   const configHome = join(xdgConfig, 'graphyard');
-  const units = join(xdgConfig, 'systemd', 'user');
   const sourceBin = join(scratch, 'source-bin');
   const targetBin = join(scratch, 'target-bin');
   const installId = installIdFor('owner/project');
-  const directory = installDirectory(installId, configHome);
-
-  const { head: movedCommit } = await gitRepo({ root, files: { 'README.md': 'fixture\n' } });
-  await mkdir(join(root, '.graphyard'), { recursive: true });
+  const { root, directory, units, recorded } = await moveFixture(scratch, { url, admin, token, configHome, units: join(xdgConfig, 'systemd', 'user') });
+  const movedCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   await mkdir(join(directory, 'postgres'), { recursive: true });
-  await mkdir(units, { recursive: true });
-  await createStandInSourceBin(sourceBin);
-  await createStandInTargetBin(targetBin);
-
-  const credentialFile = join(configHome, 'coordinator.token');
-  await atomicPrivateText(credentialFile, token);
-  await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), masterConfigSchema.parse({
-    version: 1,
-    url,
-    credentialFile,
-    repository: 'owner/project',
-    baseBranch: 'main',
-    cliPath: launcher,
-    hostId: 'old-host',
-    masterAgentName: 'master',
-    workers: [],
-  }));
-  const recorded = await recordInstallUnits(root, proposedInstallUnits(root, 'owner/project', units));
+  await standInSource(sourceBin, { rsync: 'exit 0', docker: 'echo "docker $*" >> "$FAKE_SOURCE_LOG"\nexit 0', systemctl: trackingSystemctl('SOURCE') });
+  await standInTarget(targetBin, {
+    docker: 'echo "docker $*" >> "$FAKE_TARGET_LOG"\n[ "$1" = "volume" ] && [ "$2" = "inspect" ] && exit 1\nexit 0',
+    systemctl: trackingSystemctl('TARGET'), curl: healthCurl,
+  }, ['rm', 'cp', 'touch', 'grep', 'sed', 'mktemp', 'mv']);
   const deploySvc = deployUnitOf(recorded);
   const localSvc = localUnit(installId, configHome);
   const localAllUnits = [recorded.master, deploySvc, localSvc];
-  for (const name of localAllUnits) {
-    await writeFile(join(units, name), '[Service]\n');
-  }
+  await writeFile(join(units, localSvc), '[Service]\n');
 
   const resetAccount = async () => {
     await apiOk(url, admin, 'agent-registry/apply', {
@@ -243,7 +61,6 @@ test('integration:install-move-disables-source — successful --start disables s
       },
     });
   };
-  await resetAccount();
 
   const basePath = process.env.PATH ?? '';
 
