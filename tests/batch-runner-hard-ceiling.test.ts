@@ -1,22 +1,15 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { bootstrapGate, gateBoundMs, gateCeilingMs, gateRecordPath, readGateRecord, writeGateRecord } from '../src/batch-gate.js';
+import { writeFile } from 'node:fs/promises';
+import { gateBoundMs, gateCeilingMs, writeGateRecord } from '../src/batch-gate.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
-import { mergeWriterReads, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
-import type { MergeTrialRun } from '../src/merge-writer/executor.js';
+import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { launchTrialRun, readTrialRunSpec, trialRunFiles, trialRunsDirectory } from '../src/merge-writer/trial-run.js';
 import { runFiles } from '../src/runner/pi.js';
-import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { git, gitRepo } from './helpers/git-repo.js';
+import { gateWorld, iso, passingTrial as passing } from './helpers/gate-world.js';
 import { until } from './helpers/until.js';
-import { patchEnv } from './helpers/env.js';
 
 // GY-3509: after GY-3507 bounded a gate run at 90 minutes, a new batch run's trial still received
 // hours: the gate handed its runner the time left plus two more bounds, and a host with busy trial
@@ -24,45 +17,23 @@ import { patchEnv } from './helpers/env.js';
 
 const repository = 'owner/project', minute = 60_000, ceilingMs = 5_400_000;
 const start = Date.parse('2026-11-18T08:00:00Z');
-const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
-const passing = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {}, e2e: [] } as unknown as MergeTrialRun;
 const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
   repository, baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 
 /** A main with one merge past its verified commit, a gate record whose history says hundreds of minutes, and a loop with two merge trials in flight beside the gate. */
 async function world(label: string, t: TestContext) {
-  const base = await temporaryDirectory(label);
-  const slots = join(base, 'heavy-jobs'), trialSlots = join(base, 'trial-slots');
-  await mkdir(slots, { recursive: true }); await mkdir(trialSlots, { recursive: true });
-  await writeFile(join(slots, 'limit'), '4\n');
-  patchEnv({ [slotsDirectoryVariable]: slots }, t);
-  const coordinator = join(base, 'coordinator');
-  const { root: pusher, origin } = await gitRepo({ root: join(base, 'pusher'), origin: true, files: { 'graphyard.json': '{}' } });
-  const verified = git(pusher, 'rev-parse', 'HEAD');
-  await writeFile(join(pusher, 'f1.ts'), 'ok\n');
-  git(pusher, 'add', '.'); git(pusher, 'commit', '-q', '-m', 'change 1'); git(pusher, 'push', '-q', 'origin', 'HEAD:main');
-  const tip = git(pusher, 'rev-parse', 'HEAD');
-  git(base, 'clone', '-q', origin, coordinator);
-  await mkdir(join(coordinator, '.graphyard'), { recursive: true });
+  const yard = await gateWorld(label, { start, slots: { t, limit: 4 } });
   // Inflated history: every verified run, the catalog and the selected tests' gate runs took hours.
-  const hours = [400, 420, 450, 480, 500].map(ms => ({ ms: ms * minute, at: new Date(start - minute).toISOString() }));
-  await writeGateRecord(gateRecordPath(coordinator), { ...bootstrapGate(repository, verified), diagnosticsAt: new Date(start).toISOString(), verifiedRuns: hours, gateRuns: hours, catalogMs: 1000 * minute });
-  const reads: MergeWriterReads = {
-    baseBranch: 'main', now: () => start, cores: 24, parallel: 3,
-    fetch: async () => { git(coordinator, 'fetch', '-q', 'origin', 'main'); return git(coordinator, 'rev-parse', 'origin/main'); },
-    git: async (args, extra) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', env: { ...env, ...extra } }),
-    merge: async () => { throw new Error('unused'); }, trial: async () => { throw new Error('unused'); },
-    push: async () => 'pushed', holds: async () => true, record: async () => undefined,
-    gate: { root: coordinator, repository, slots: trialSlots },
-  };
+  const hours = [400, 420, 450, 480, 500].map(ms => ({ ms: ms * minute, at: iso(start - minute) }));
+  await writeGateRecord(yard.file, { ...yard.record(), verifiedRuns: hours, gateRuns: hours, catalogMs: 1000 * minute });
+  const reads = yard.reads({ cores: 24, parallel: 3 });
   const loop = () => {
-    const state = emptyDaemonState({ url: 'http://127.0.0.1:1', repository } as any);
+    const cycle = yard.cycle(reads);
     // Two merge trials in flight: with the gate, a share of 3.
-    state.mergeWriter.inFlights = [{ key: 'GY-1' }, { key: 'GY-2' }] as any;
-    return { state, effects: { mergeWriter: reads } as any, snapshot: { work: [], now: new Date(start).toISOString() } as any, performed: [], now: () => start, log: () => {} };
+    cycle.state.mergeWriter.inFlights = [{ key: 'GY-1' }, { key: 'GY-2' }] as any;
+    return cycle;
   };
-  const record = () => readGateRecord(gateRecordPath(coordinator))!;
-  return { coordinator, tip, reads, loop, record };
+  return { ...yard, reads, loop };
 }
 
 test('integration:batch-runner-hard-ceiling — a batch over hours of recorded history, beside two busy trial slots, hands its runner at most 90 minutes: the bounded deadline is never multiplied', { timeout: 60_000 }, async t => {

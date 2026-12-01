@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { bootstrapGate, gateLimitMs, runGate, type GatePorts } from '../src/batch-gate.js';
+import { gateLimitMs, runGate, type GatePorts } from '../src/batch-gate.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { trialLoad } from '../src/merge-writer/trial-load.js';
+import { gateRecord } from './helpers/gate-world.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
 
@@ -63,7 +64,7 @@ test('integration:batch-gate-not-heat-blocked — a check\'s budget is the gate\
     waiting: () => waiting, revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }),
     run: (_commit, _checks, _files, _timeoutMs, stop) => { signal = stop; return new Promise<string[]>((_, reject) => stop!.addEventListener('abort', () => reject(new Error('stopped')))); },
   };
-  const gate = runGate(ports, bootstrapGate('owner/project', 'a'.repeat(40)));
+  const gate = runGate(ports, gateRecord('a'.repeat(40)));
   const sleep = () => new Promise(resolve => setTimeout(resolve, 1300));
   await until(() => signal, 'the gate starts its check', 1_300);
   waiting = true; clock.now += 50 * minute; await sleep();

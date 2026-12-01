@@ -44,7 +44,8 @@ export interface Land {
 export async function gateWorld(label: string, options: GateWorldOptions = {}) {
   const { repository = 'owner/project', start = Date.now(), change = land => land.commit('f1.ts', 'ok\n', 'change 1') } = options;
   const base = await temporaryDirectory(label);
-  const slots = join(base, 'heavy-jobs');
+  const slots = join(base, 'heavy-jobs'), trialSlots = join(base, 'trial-slots');
+  await mkdir(trialSlots, { recursive: true });
   if (options.slots) {
     await mkdir(slots, { recursive: true });
     await writeFile(join(slots, 'limit'), `${options.slots.limit}\n`);
@@ -76,7 +77,7 @@ export async function gateWorld(label: string, options: GateWorldOptions = {}) {
   let clock = start;
   const now = () => clock;
   const world = {
-    base, slots, pusher, origin, coordinator, verified, tip, file, repository, now, ...land,
+    base, slots, trialSlots, pusher, origin, coordinator, verified, tip, file, repository, now, ...land,
     advance: (ms: number) => { clock += ms; },
     /** main-gate.json as it stands on disk. */
     record: () => readGateRecord(file)!,
@@ -90,13 +91,13 @@ export async function gateWorld(label: string, options: GateWorldOptions = {}) {
       merge: async () => { throw new Error('unused'); },
       trial: async () => { throw new Error('unused'); },
       push: async () => 'pushed', holds: async () => true, record: async () => undefined,
-      gate: { root: coordinator, repository },
+      gate: { root: coordinator, repository, slots: trialSlots },
       ...overrides,
     }),
     /** One loop cycle (its own fresh state) over `reads`. */
     cycle: (reads: MergeWriterReads) => {
       const state = emptyDaemonState({ url: 'http://127.0.0.1:1', repository } as any);
-      return { state, effects: { mergeWriter: reads } as any, snapshot: { work: [], now: iso(start) } as any, performed: [], now, log: () => {} };
+      return { state, effects: { mergeWriter: reads } as any, snapshot: { work: [], now: iso(clock) } as any, performed: [], now, log: () => {} };
     },
   };
   return world;

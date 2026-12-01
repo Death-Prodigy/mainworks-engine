@@ -2,9 +2,8 @@ import { freePort } from '../src/cli/test-isolation.js';
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { databaseUrl as createDatabaseUrl } from './helpers/postgres.js';
 import { until } from './helpers/until.js';
 import { composeAdapter, type AdapterContext, type AdapterObservation } from '../src/install/adapters.js';
@@ -12,12 +11,12 @@ import type { InstallRecord } from '../src/install/secrets.js';
 import { cliChangesOf, liveEffects, resolveTarget, runUpgrade, upgradePlan, type UpgradeInputs } from '../src/cli/upgrade.js';
 import { checkoutRelease, imageRepository } from '../src/release.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { git as gitIn, gitRepo } from './helpers/git-repo.js';
+import { git as gitIn } from './helpers/git-repo.js';
+import { cliCheckout as sharedCliCheckout, repositoryRoot } from './helpers/cli-checkout.js';
 import { pulledTrialImageFile } from '../src/merge-writer/trial-container.js';
 
 const previousVersion = '2026.10.18.1', version = '2026.10.18.2';
 
-const repositoryRoot = new URL('..', import.meta.url).pathname;
 let databaseUrl: string;
 
 before(async () => {
@@ -29,14 +28,7 @@ before(async () => {
  * borrowed through its objects, detached at the previous release, with the candidate one commit on.
  */
 async function cliCheckout() {
-  const { root, git } = await gitRepo({ label: 'upgrade-stamped-cli' });
-  const objects = gitIn(repositoryRoot, 'rev-parse', '--path-format=absolute', '--git-common-dir');
-  await writeFile(join(root, '.git/objects/info/alternates'), `${join(objects, 'objects')}\n`);
-  git('checkout', '--quiet', '--detach', gitIn(repositoryRoot, 'rev-parse', 'HEAD'));
-  let modules = repositoryRoot;
-  while (!existsSync(join(modules, 'node_modules'))) modules = dirname(modules);
-  await symlink(join(modules, 'node_modules'), join(root, 'node_modules'));
-  await writeFile(join(root, '.git/info/exclude'), 'node_modules\n');
+  const { root, git } = await sharedCliCheckout(gitIn(repositoryRoot, 'rev-parse', 'HEAD'), 'upgrade-stamped-cli');
   git('tag', previousVersion);
   const previous = git('rev-parse', 'HEAD');
   git('commit', '--quiet', '--allow-empty', '-m', 'candidate');

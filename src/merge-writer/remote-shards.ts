@@ -229,7 +229,15 @@ export function shardSshSession(run: ChildRun, knownHosts = hostKnownHostsFile()
         }
         connection.sessions++;
         try { await connection.open; return await use(['-F', config, '-S', connection.path, '-o', 'ProxyCommand=false', ...sshTarget(target)]); }
-        catch (error) { if (attempt >= 50 || !/Session open refused by peer/.test(String((error as { stderr?: unknown }).stderr ?? ''))) throw error; }
+        catch (error) {
+          const detail = `${String((error as { stderr?: unknown }).stderr ?? '')}\n${String((error as { message?: unknown }).message ?? '')}`;
+          if (attempt < 3 && /Control socket connect\([^)]*\): (?:No such file or directory|Connection refused)/.test(detail)) {
+            const idx = entry.connections.indexOf(connection);
+            if (idx >= 0) entry.connections.splice(idx, 1);
+            continue;
+          }
+          if (attempt >= 50 || !/Session open refused by peer/.test(detail)) throw error;
+        }
         finally { connection.sessions--; entry.waiting.shift()?.(); }
         await sleepMs(100);
       }
