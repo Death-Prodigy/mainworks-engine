@@ -281,26 +281,6 @@ function carriedHeadStale(work: readonly Work[], key: string, head: string): str
 
 const cancelReason = (reason: unknown) => reason instanceof TrialCancelledError ? reason.reason : reason instanceof Error ? reason.message : String(reason);
 
-function trialMachineOf(entry: { host?: string; step?: string }): string | null {
-  const step = entry.step ?? '';
-  if (!step || step === 'queue wait' || step.startsWith('waiting for a host heavy-job slot')) return null;
-  const fromStep = / on (\S+)$/.exec(step)?.[1];
-  if (fromStep) return machineName(fromStep);
-  return entry.host && entry.host !== 'this machine' ? machineName(entry.host) : null;
-}
-
-function stalledOnIdleHost(writer: MergeWriterState, hosts: DaemonState['hosts'], key: string, now: number): { machine: string; step: string } | null {
-  const entry = (writer.inFlights ?? (writer.inFlight ? [writer.inFlight] : [])).find(item => item.key === key);
-  if (!entry) return null;
-  const at = Date.parse(entry.stepStartedAt ?? entry.startedAt);
-  if (!Number.isFinite(at) || now - at < mergeStallMs) return null;
-  const machine = trialMachineOf(entry);
-  if (!machine) return null;
-  const reading = hosts.find(host => !host.local && machineName(host.host) === machine);
-  if (!reading || reading.away || reading.runs !== 0) return null;
-  return { machine, step: entry.step ?? 'trial' };
-}
-
 const itemPreviews = new WeakMap<DaemonState, Map<string, LivePreview>>();
 export const mergeWriterInFlight = (state: DaemonState) => [...flights.get(state) ?? []].some(flight => !flight.settled);
 export const mergeWriterIdle = async (state: DaemonState) => { for (let waited = 0; mergeWriterInFlight(state) && waited < 600_000; waited += 5) await new Promise(resolve => setTimeout(resolve, 5)); };
@@ -933,11 +913,8 @@ export async function mergeWriterStep(cycle: Cycle) {
       if (staleFlight) for (const handle of flight.adopted.values()) handle.cancel(staleFlight);
     }
     for (const running of flight.trials ?? []) {
-      if (running.controller.signal.aborted) continue;
       const stale = running.heads.map(({ key, head }) => carriedHeadStale(snapshot.work, key, head)).find(Boolean);
-      if (stale) { running.controller.abort(new TrialCancelledError(stale)); continue; }
-      const idle = running.heads.map(({ key }) => ({ key, stalled: stalledOnIdleHost(writer, state.hosts, key, now()) })).find(entry => entry.stalled);
-      if (idle?.stalled) running.controller.abort(new Error(`${trialHostFaultPrefix}: ${idle.key}'s trial stalled at ${idle.stalled.step} while ${idle.stalled.machine} reported no running work`));
+      if (stale && !running.controller.signal.aborted) running.controller.abort(new TrialCancelledError(stale));
     }
   }
   for (const [directory, collect] of awaitedRuns.get(state) ?? []) {
