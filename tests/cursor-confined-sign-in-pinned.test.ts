@@ -60,3 +60,26 @@ test('unit:cursor-confined-sign-in-pinned — cursor login relay ignores a pre-e
   assert.ok(existsSync(join(home, 'cursor', 'auth.json')), 'the login child was not killed before writing cursor/auth.json');
   assert.equal((await checkAgentEnvironment({ name: 'cursor-c', kind: 'cursor', home }, { quota: false, cacheMs: 0 })).loggedIn, true, 'the account reads logged in once its sign-in exists');
 });
+
+// A poll can read the profile between truncation and the login child's final write.
+test('unit:cursor-confined-sign-in-pinned — cursor relay waits through a partial profile write', async () => {
+  const home = await temporaryDirectory('cursor-partial-profile');
+  const profile = join(home, 'cli-config.json');
+  const gate = join(home, 'finish-profile');
+  const stub = join(home, 'login.mjs');
+  writeFileSync(stub, [
+    "import { existsSync, writeFileSync } from 'node:fs';",
+    `writeFileSync(${JSON.stringify(profile)}, '{"a');`,
+    `setInterval(() => { if (existsSync(${JSON.stringify(gate)})) {`,
+    `writeFileSync(${JSON.stringify(profile)}, JSON.stringify({ authInfo: { userId: 'signed-in' } }));`,
+    'process.exit(0); } }, 10);',
+  ].join('\n'));
+  let polls = 0;
+  const login = await relaySubscriptionLogin(connectProvider('cursor')!, home, {
+    login: { command: process.execPath, args: [stub] }, pollMs: 10, loginTimeoutMs: 5_000,
+    isCancelled: async () => { if (existsSync(profile) && ++polls === 2) writeFileSync(gate, 'go'); return false; },
+  });
+  assert.equal(login.loggedIn, true, login.error ?? 'login completed');
+  assert.ok(polls >= 2, 'the partial profile did not finish the login');
+  assert.equal((await checkAgentEnvironment({ name: 'cursor-partial', kind: 'cursor', home }, { quota: false, cacheMs: 0 })).loggedIn, true);
+});
