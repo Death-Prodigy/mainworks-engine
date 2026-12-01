@@ -90,6 +90,12 @@ export async function hostAccountSessions(home: string): Promise<HostAccountSess
   for (const name of names) {
     if (!name.startsWith('session-') || name.includes('.')) continue;
     const path = join(accountDirectory(home), name);
+    // Sessions held by this process are already flock-locked on their open fd in `held`.
+    if (held.get(name.slice('session-'.length))?.path === path) {
+      const owner = ownerOf<HostAccountSession>(path);
+      if (owner) sessions.push(owner);
+      continue;
+    }
     let fd: number;
     try { fd = openSync(path, 'r+'); } catch { continue; } // removed since the listing
     try {

@@ -1,22 +1,26 @@
-import { launchReview } from './helpers/pending-review.js';
-import { after } from 'node:test';
-import { test } from './helpers/loop-state.js';
+import { after, afterEach, before, describe, test as nodeTest } from 'node:test';
+import { loopStateContext } from '../src/loop-state.js';
+import { storedLoopState } from '../src/server/loop-state.js';
 import assert from 'node:assert/strict';
 import { gitRepo } from './helpers/git-repo.js';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { useTestStore } from './helpers/test-store.js';
+import { listen } from './helpers/http-server.js';
+import { withDatabase } from './helpers/postgres.js';
+import { Engine } from '../src/engine.js';
 import type { Store } from '../src/store.js';
-import { apiRoutes } from '../src/server/index.js';
+import { apiRoutes, server } from '../src/server/index.js';
 import { ledgerTables } from '../src/store/schema.js';
 import { AgentRegistry, readRegistry } from '../src/agent-registry.js';
 import { discoverHostLogins, fleetRoleHealth, proposeFleet } from '../src/fleet.js';
 import { registryCommand } from '../src/cli/master-registry.js';
-import { saveReviewerProfile } from '../src/reviewer.js';
+import { launchReview as launchReviewBase, saveReviewerProfile } from '../src/reviewer.js';
+import { clearRuns } from '../src/runner/registry.js';
+import type { HeadlessExec } from '../src/headless-session.js';
 import { atomicPrivateWrite, loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { dispatchWork } from '../src/master/dispatch.js';
 import { selectAccount, type EnvironmentProbe } from '../src/master/environments.js';
@@ -48,24 +52,54 @@ const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url))
 const hour = 3_600_000, future = (ms = hour) => new Date(Date.now() + ms).toISOString();
 const HOST = 'build-host-1';
 
+const pendingHeadless: HeadlessExec = () => new Promise(() => {});
+const launchReview: typeof launchReviewBase = (root, work, profile, agents, observedAt, deps) =>
+  launchReviewBase(root, work, profile, agents, observedAt, { headless: pendingHeadless, headlessStartupMs: 0, ...deps });
+
+interface RegistryHarness {
+  store: Store;
+  url: string;
+  call: (path: string, actor: Principal, data?: unknown, key?: string) => ReturnType<typeof api>;
+  ok: (path: string, actor: Principal, data?: unknown) => ReturnType<typeof apiOk>;
+  reset: () => Promise<void>;
+  close: () => Promise<void>;
+}
+async function createHarness(label: string): Promise<RegistryHarness> {
+  const db = await withDatabase(label, { migrated: true });
+  await db.init();
+  const engine = new Engine(db, 120, 'owner/project');
+  const bound = await listen(server(engine, principals.map(p => ({ ...p, token: tokens.get(p.id)! }))));
+  const call = (path: string, actor: Principal, data?: unknown, key?: string) => api(bound.url, tokens.get(actor.id)!, path, { body: data, key });
+  const ok = (path: string, actor: Principal, data?: unknown) => apiOk(bound.url, tokens.get(actor.id)!, path, { body: data });
+  const reset = async () => {
+    await db.pool.query('INSERT INTO agent_registry(id,document) VALUES(true,$1) ON CONFLICT (id) DO UPDATE SET document = EXCLUDED.document', [JSON.stringify(emptyRegistry())]);
+  };
+  return { store: db, url: bound.url, call, ok, reset, close: async () => { await bound.close(); await db.close(); } };
+}
+
 let store: Store, url: string, scratch: string;
+let apiHarness: RegistryHarness, execHarness: RegistryHarness;
+const test: typeof nodeTest = ((...args: any[]) => {
+  const fn = args.at(-1);
+  if (typeof fn === 'function') args[args.length - 1] = (...context: any[]) => loopStateContext.run(scope => storedLoopState(store, { id: 'fixture-coordinator', role: 'coordinator' }, scope), () => fn(...context));
+  return (nodeTest as any)(...args);
+}) as typeof nodeTest;
 
 after(patchEnv({ CODEX_HOME: undefined }));
-useTestStore('agent-registry', { credentials: principals.map(p => ({ ...p, token: tokens.get(p.id)! })) }, async ctx => {
-  scratch = await temporaryDirectory('registry');
-  ({ store, url } = ctx);
+let baseRepo: { root: string; credentialDirectory: string };
+before(async () => {
+  const [execH, apiH, dir] = await Promise.all([createHarness('agent-registry-exec'), createHarness('agent-registry-api'), temporaryDirectory('registry')]);
+  execHarness = execH; apiHarness = apiH; store = execH.store; url = execH.url; scratch = dir;
+  const [root, credentialDirectory] = await Promise.all([temporaryDirectory('repo', scratch), temporaryDirectory('credentials', scratch)]);
+  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
+  baseRepo = { root, credentialDirectory };
 });
+after(async () => { await Promise.all([execHarness?.close(), apiHarness?.close()]); });
 
-const call = (path: string, actor: Principal, data?: unknown, key?: string) => api(url, tokens.get(actor.id)!, path, { body: data, key });
-const ok = (path: string, actor: Principal, data?: unknown) => apiOk(url, tokens.get(actor.id)!, path, { body: data });
-/** Every test starts from an empty fleet: whatever a previous test registered is removed through the API. */
-async function reset() {
-  const document: Registry = await ok('agent-registry/document', operator);
-  for (const role of document.roles) await ok(`agent-registry/roles/${role.name}/remove`, operator, { reason: 'test reset' });
-  for (const runtime of document.runtimes) await ok(`agent-registry/runtimes/${runtime.name}/remove`, operator, { reason: 'test reset' });
-  for (const model of document.models) await ok(`agent-registry/models/${model.name}/remove`, operator, { reason: 'test reset' });
-  for (const session of (await ok('agent-registry/document', operator) as Registry).sessions.filter(entry => !entry.endedAt)) await ok(`agent-registry/sessions/${session.id}/end`, operator, { reason: 'test reset' });
-}
+const call = (path: string, actor: Principal, data?: unknown, key?: string) => execHarness.call(path, actor, data, key);
+const ok = (path: string, actor: Principal, data?: unknown) => execHarness.ok(path, actor, data);
+/** Every test starts from an empty fleet: reset the stored registry document directly between tests. */
+const reset = () => execHarness.reset();
 const runtimeNamed = (name: string) => proposedRuntimes.find(runtime => runtime.name === name)!;
 
 /** A login home as each agent CLI leaves it; the token inside is what the registry must never hold. */
@@ -91,14 +125,20 @@ function network(byToken: Record<string, { five: number; seven: number; fiveRese
       : { ok: true, error: null };
   } };
 }
-/** A master installation bound to the test control plane; its master.json names no runtime account at all. */
+/** A master installation bound to the test control plane; setup runs once per file and each test writes only its worker profiles. */
+let baseMaster: Promise<{ root: string; credentialDirectory: string; config: any }> | undefined;
 async function master(workers: { name: string; principal: string; kind: string; agentArgs?: string[] }[] = []) {
-  const root = await temporaryDirectory('repo', scratch), credentialDirectory = await temporaryDirectory('credentials', scratch);
-  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  const bound = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(root, { url, token: tokens.get('master')!, cliPath: launcher, credentialDirectory, hostId: HOST, herdrWorkspace: 'workspace-mainworks' }, bound as typeof fetch);
-  await mkdir(join(credentialDirectory, 'workers'), { recursive: true, mode: 0o700 });
-  const config = await loadMasterConfig(root) as any;
+  baseMaster ??= (async () => {
+    const { root, credentialDirectory } = baseRepo;
+    const bound = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
+    await setupMaster(root, { url, token: tokens.get('master')!, cliPath: launcher, credentialDirectory, hostId: HOST, herdrWorkspace: 'workspace-mainworks' }, bound as typeof fetch);
+    await mkdir(join(credentialDirectory, 'workers'), { recursive: true, mode: 0o700 });
+    return { root, credentialDirectory, config: await loadMasterConfig(root) as any };
+  })();
+  const { root, credentialDirectory, config: base } = await baseMaster;
+  const config = structuredClone(base);
+  config.workers = []; config.reviewers = [];
+  await rm(join(root, '.graphyard/dispatch'), { recursive: true, force: true });
   for (const entry of workers) {
     const credentialFile = join(credentialDirectory, 'workers', `${entry.name}.token`); await writeFile(credentialFile, `${entry.name}-token-`.padEnd(40, 'x'), { mode: 0o600 });
     config.workers.push({ name: entry.name, principal: entry.principal, agentName: entry.name, mode: 'launch', kind: entry.kind, credentialFile, agentArgs: entry.agentArgs ?? [], approvals: 'auto', environment: {} });
@@ -127,10 +167,16 @@ const registerReviewerSession = async () => ({ launch: 'fixture-launch' });
 /** One executor action: a worker dispatch through the same code path `master run` and `master dispatch` take; its run stays live, holding its registry session. */
 async function dispatch(root: string, config: any, profile: string, probe: EnvironmentProbe, failure?: string) {
   const item = readyWork(), worker = recordedRuns({ running: true, fail: () => failure ?? null });
-  const result = await dispatchWork(root, item, config.workers.find((entry: any) => entry.name === profile), { allWork: [item], prepare: async () => ({ epoch: 1, path: join(root, 'assigned'), base: 'c'.repeat(40) }), release: async () => {}, headless: worker.exec, startupMs: worker.startupMs, probe })
+  const result = await dispatchWork(root, item, config.workers.find((entry: any) => entry.name === profile), { allWork: [item], prepare: async () => ({ epoch: 1, path: root, base: 'c'.repeat(40) }), release: async () => {}, headless: worker.exec, startupMs: 0, verificationMaps: async () => [], remoteHost: async () => null, probe })
     .finally(() => worker.forget());
   return Object.assign(result, { run: worker.runs[0] });
 }
+
+describe('agent-registry', { concurrency: true }, () => {
+describe('registry-api', { concurrency: 1 }, () => {
+  const call = (path: string, actor: Principal, data?: unknown, key?: string) => apiHarness.call(path, actor, data, key);
+  const ok = (path: string, actor: Principal, data?: unknown) => apiHarness.ok(path, actor, data);
+  const reset = () => apiHarness.reset();
 
 // ---------------------------------------------------------------------------
 // AC-1 — integration:agent-registry-model
@@ -225,19 +271,23 @@ test('integration:agent-registry-model — the control plane stores runtimes wit
 
   // It is control-plane state, not a file: a second replica over the same database answers the same, the login secret
   // never reached it, every change is attributable history on the ledger every backup carries, and a retry is safe.
-  const replica = await new AgentRegistry(store).document(coordinator);
+  const replica = await new AgentRegistry(apiHarness.store).document(coordinator);
   assert.deepEqual(replica, await ok('agent-registry/document', operator));
   assert.doesNotMatch(JSON.stringify(replica), /very-secret-oauth-token/);
   const history = await ok('agent-registry/history?limit=500', auditor);
   assert.ok(history.some((entry: any) => entry.kind === 'role.set' && entry.actor === 'operator' && entry.change.reason === 'Prefer Claude, then Codex, then the newcomer'));
   assert.ok(history.some((entry: any) => entry.kind === 'account.set' && entry.actor === 'master'), 'the CLI change is attributed to the coordinator identity it ran under');
   assert.ok(ledgerTables.includes('events'));
-  assert.ok(Number((await store.pool.query("SELECT count(*) FROM events WHERE work_id IS NULL AND kind LIKE 'agent-registry.%'")).rows[0].count) >= history.length);
+  assert.ok(Number((await apiHarness.store.pool.query("SELECT count(*) FROM events WHERE work_id IS NULL AND kind LIKE 'agent-registry.%'")).rows[0].count) >= history.length);
   const key = randomUUID(), body = { model: { name: 'haiku', id: 'claude-haiku-4-5' }, reason: 'Retry-safe' };
   const first = await call('agent-registry/models', operator, body, key), retried = await call('agent-registry/models', operator, body, key);
   assert.equal(first.body.revision, retried.body.revision);
   assert.equal((await call('agent-registry/models', operator, { ...body, reason: 'different' }, key)).status, 409);
 });
+});
+
+describe('registry-executor', { concurrency: 1 }, () => {
+  afterEach(() => clearRuns());
 
 // ---------------------------------------------------------------------------
 // AC-2 — integration:registry-driven-selection
@@ -247,15 +297,17 @@ test('integration:registry-driven-selection — an executor\'s action runs on th
   const homes = await temporaryDirectory('homes', scratch);
   const spent = await login(homes, 'claude-spent', 'claude'), out = await login(homes, 'claude-out', null), fresh = await login(homes, 'claude-fresh', 'claude');
   const probe = network({ 'claude-spent-oauth-token': { five: 20, seven: 100 }, 'claude-fresh-oauth-token': { five: 5, seven: 10 } });
-  for (const runtime of proposedRuntimes) await ok('agent-registry/runtimes', operator, { runtime, reason: 'register' });
-  await ok('agent-registry/models', operator, { model: { name: 'opus', id: 'claude-opus-5', capability: { tier: 'frontier' } }, reason: 'model' });
-  await ok('agent-registry/models', operator, { model: { name: 'muse-default' }, reason: 'model' });
-  for (const [name, home, host] of [['claude-spent', spent, HOST], ['claude-out', out, HOST], ['claude-remote', join(homes, 'elsewhere'), 'build-host-2'], ['claude-fresh', fresh, HOST]] as const)
-    await ok('agent-registry/accounts', operator, { account: { name, runtime: 'claude', model: 'opus', credential: { host, home }, maxSessions: name === 'claude-fresh' ? 1 : null }, reason: 'account' });
-  await ok('agent-registry/accounts', operator, { account: { name: 'claude-off', runtime: 'claude', model: 'opus', credential: { host: HOST, home: fresh }, enabled: false }, reason: 'account' });
-  await ok('agent-registry/accounts', operator, { account: { name: 'muse-a', runtime: 'muse', model: 'muse-default', credential: { host: HOST, home: null } }, reason: 'account' });
-  await ok('agent-registry/roles', operator, { role: { name: 'worker', accounts: ['claude-off', 'claude-spent', 'claude-out', 'claude-remote', 'claude-fresh'], concurrency: 2 }, reason: 'role' });
-  await ok('agent-registry/roles', operator, { role: { name: 'producer', accounts: ['muse-a'], concurrency: 1 }, reason: 'role' });
+  await ok('agent-registry/apply', operator, {
+    runtimes: proposedRuntimes,
+    models: [{ name: 'opus', id: 'claude-opus-5', capability: { tier: 'frontier' } }, { name: 'muse-default' }],
+    accounts: [
+      ...([['claude-spent', spent, HOST], ['claude-out', out, HOST], ['claude-remote', join(homes, 'elsewhere'), 'build-host-2'], ['claude-fresh', fresh, HOST]] as const).map(([name, home, host]) => ({ name, runtime: 'claude', model: 'opus', credential: { host, home }, maxSessions: name === 'claude-fresh' ? 1 : null })),
+      { name: 'claude-off', runtime: 'claude', model: 'opus', credential: { host: HOST, home: fresh }, enabled: false },
+      { name: 'muse-a', runtime: 'muse', model: 'muse-default', credential: { host: HOST, home: null } },
+    ],
+    roles: [{ name: 'worker', accounts: ['claude-off', 'claude-spent', 'claude-out', 'claude-remote', 'claude-fresh'], concurrency: 2 }, { name: 'producer', accounts: ['muse-a'], concurrency: 1 }],
+    reason: 'fixture',
+  });
 
   // The profile is a Mainworks identity and nothing else here: it says codex, with Codex-only
   // arguments, and names no account. The registry decides what actually runs.
@@ -323,22 +375,23 @@ test('integration:registry-driven-selection — an executor\'s action runs on th
   await ok('agent-registry/roles', operator, { role: { name: 'reviewer', accounts: ['claude-fresh'], concurrency: 1, policy: { args: ['--setting-sources', 'user'] } }, reason: 'one reviewer at a time' });
   await saveReviewerProfile(root, { name: 'reviewer-a', agentName: 'review-a', kind: 'claude' });
   const head = 'a'.repeat(40), reviewed = reviewWork('GY-960', head);
+  const reviewDeps = { probe, headlessStartupMs: 0, verificationMaps: async () => [], sessionHost: async () => null };
   await assert.rejects(launchReview(root, reviewed, 'reviewer-a', [], new Date().toISOString(),
-    { run: herdr([]), probe, registerLaunch: async () => { throw new Error('the review launch could not be registered'); } }), /could not be registered/);
+    { ...reviewDeps, run: herdr([]), registerLaunch: async () => { throw new Error('the review launch could not be registered'); } }), /could not be registered/);
   const givenBack = (await ok('agent-registry/document', coordinator) as Registry).sessions.at(-1)!;
   assert.equal(givenBack.role, 'reviewer'); assert.ok(givenBack.endedAt, 'the session the failed launch chose is ended');
   assert.match(givenBack.endReason!, /reviewer launch for GY-960 failed: the review launch could not be registered/);
 
   // So the next attempt of the same request is selected, at a concurrency of 1, rather than being
   // refused by the session of its own first attempt.
-  const relaunch = await launchReview(root, reviewed, 'reviewer-a', [], new Date().toISOString(), { run: herdr([]), probe, registerLaunch: registerReviewerSession });
+  const relaunch = await launchReview(root, reviewed, 'reviewer-a', [], new Date().toISOString(), { ...reviewDeps, run: herdr([]), registerLaunch: registerReviewerSession });
   assert.equal(relaunch.account!.environment, 'claude-fresh');
 
   // A new head cannot steal an active reservation. Reconciliation ends the old session first.
-  await assert.rejects(launchReview(root, reviewWork('GY-960', 'd'.repeat(40)), 'reviewer-a', [], new Date().toISOString(), { run: herdr([]), probe, registerLaunch: registerReviewerSession }), /concurrency limit/);
+  await assert.rejects(launchReview(root, reviewWork('GY-960', 'd'.repeat(40)), 'reviewer-a', [], new Date().toISOString(), { ...reviewDeps, run: herdr([]), registerLaunch: registerReviewerSession }), /concurrency limit/);
   const previousReview = (await ok('agent-registry/document', coordinator) as Registry).sessions.find(entry => entry.role === 'reviewer' && !entry.endedAt)!;
   await ok(`agent-registry/sessions/${previousReview.id}/end`, coordinator, { reason: 'the previous review ended' });
-  const next = await launchReview(root, reviewWork('GY-960', 'd'.repeat(40)), 'reviewer-a', [], new Date().toISOString(), { run: herdr([]), probe, registerLaunch: registerReviewerSession });
+  const next = await launchReview(root, reviewWork('GY-960', 'd'.repeat(40)), 'reviewer-a', [], new Date().toISOString(), { ...reviewDeps, run: herdr([]), registerLaunch: registerReviewerSession });
   assert.equal(next.account!.environment, 'claude-fresh');
 
   // Proof groups run independently, but a racing request cannot replace either group's slot.
@@ -436,8 +489,7 @@ test('e2e:single-account-exhaustion-keeps-pipeline-running — worker, reviewer,
   // The worker launch runs on the second account; with what it observed folded in, the loop's gate reads every role launchable through the fleet.
   const worker = await dispatch(root, config, 'worker-a', spent);
   assert.equal(worker.account!.environment, 'claude-two'); assert.equal(worker.run!.env.CLAUDE_CONFIG_DIR, homeB);
-  for (const role of fleetRoles) {
-    const health = (await fleetRoleHealth(config, role, spent))!;
+  for (const [role, health] of await Promise.all(fleetRoles.map(async role => [role, (await fleetRoleHealth(config, role, spent))!] as const))) {
     assert.deepEqual([health.available, health.failover], [true, 'claude-two'], `${role}: the role is launchable through the fleet`);
   }
   for (const [role, work] of [['reviewer', 'GY-3201'], ['producer', 'GY-3202'], ['master', undefined], ['caretaker', undefined]] as const) {
@@ -573,10 +625,13 @@ async function fullWorkerRole() {
   await reset();
   const homes = await temporaryDirectory('homes', scratch);
   const home = await login(homes, 'claude-w', 'claude');
-  await ok('agent-registry/runtimes', operator, { runtime: runtimeNamed('claude'), reason: 'register' });
-  await ok('agent-registry/models', operator, { model: { name: 'opus', id: 'claude-opus-5', capability: { tier: 'frontier' } }, reason: 'model' });
-  await ok('agent-registry/accounts', operator, { account: { name: 'claude-w', runtime: 'claude', model: 'opus', credential: { host: HOST, home } }, reason: 'account' });
-  await ok('agent-registry/roles', operator, { role: { name: 'worker', accounts: ['claude-w'], concurrency: 2 }, reason: 'role' });
+  await ok('agent-registry/apply', operator, {
+    runtimes: [runtimeNamed('claude')],
+    models: [{ name: 'opus', id: 'claude-opus-5', capability: { tier: 'frontier' } }],
+    accounts: [{ name: 'claude-w', runtime: 'claude', model: 'opus', credential: { host: HOST, home } }],
+    roles: [{ name: 'worker', accounts: ['claude-w'], concurrency: 2 }],
+    reason: 'fixture',
+  });
   const keys = [`GY-${++items + 900}`, `GY-${++items + 900}`];
   for (const key of keys)
     await store.pool.query('INSERT INTO work_items(id,document) VALUES($1,$2)', [randomUUID(), JSON.stringify({ ...readyWork(key), stage: 'build', epoch: 1, lease: { owner: 'implementer', epoch: 1, expiresAt: future() } })]);
@@ -642,13 +697,13 @@ test('unit:settled-sessions-end-without-a-launch — the loop\'s registry read s
 
 test('integration:reviewer-provider-diversity — the select route reads the implementer\'s provider from the retained worker session, else the ledger\'s selected events, and records the reviewer choice', async () => {
   await reset();
-  for (const name of ['claude', 'codex']) await ok('agent-registry/runtimes', operator, { runtime: runtimeNamed(name), reason: 'register' });
-  await ok('agent-registry/models', operator, { model: { name: 'opus', provider: 'anthropic' }, reason: 'model' });
-  await ok('agent-registry/models', operator, { model: { name: 'gpt', provider: 'openai' }, reason: 'model' });
-  await ok('agent-registry/accounts', operator, { account: { name: 'codex-r', runtime: 'codex', model: 'gpt', credential: { host: HOST, home: null } }, reason: 'account' });
-  await ok('agent-registry/accounts', operator, { account: { name: 'claude-r', runtime: 'claude', model: 'opus', credential: { host: HOST, home: null } }, reason: 'account' });
-  await ok('agent-registry/roles', operator, { role: { name: 'worker', accounts: ['codex-r'], concurrency: 5 }, reason: 'role' });
-  await ok('agent-registry/roles', operator, { role: { name: 'reviewer', accounts: ['codex-r', 'claude-r'], concurrency: 5 }, reason: 'role' });
+  await ok('agent-registry/apply', operator, {
+    runtimes: [runtimeNamed('claude'), runtimeNamed('codex')],
+    models: [{ name: 'opus', provider: 'anthropic' }, { name: 'gpt', provider: 'openai' }],
+    accounts: [{ name: 'codex-r', runtime: 'codex', model: 'gpt', credential: { host: HOST, home: null } }, { name: 'claude-r', runtime: 'claude', model: 'opus', credential: { host: HOST, home: null } }],
+    roles: [{ name: 'worker', accounts: ['codex-r'], concurrency: 5 }, { name: 'reviewer', accounts: ['codex-r', 'claude-r'], concurrency: 5 }],
+    reason: 'fixture',
+  });
   const select = (role: string, work: string) => ok('agent-registry/select', coordinator, { role, host: HOST, work, principal: role === 'worker' ? 'implementer' : null, observations: [] });
 
   // A retained worker session on openai: the reviewer passes over codex-r for claude-r.
@@ -674,10 +729,13 @@ for (const proof of ['integration:normal-capacity-wait', 'e2e:normal-capacity-wa
   await reset();
   const homes = await temporaryDirectory('normal-capacity', scratch);
   const home = await login(homes, 'capacity-worker', 'claude');
-  await ok('agent-registry/runtimes', operator, { runtime: runtimeNamed('claude'), reason: 'fixture' });
-  await ok('agent-registry/models', operator, { model: { name: 'opus', id: 'claude-opus-5' }, reason: 'fixture' });
-  await ok('agent-registry/accounts', operator, { account: { name: 'capacity-worker', runtime: 'claude', model: 'opus', credential: { host: HOST, home }, maxSessions: 5 }, reason: 'fixture' });
-  await ok('agent-registry/roles', operator, { role: { name: 'worker', accounts: ['capacity-worker'], concurrency: 2 }, reason: 'fixture' });
+  await ok('agent-registry/apply', operator, {
+    runtimes: [runtimeNamed('claude')],
+    models: [{ name: 'opus', id: 'claude-opus-5' }],
+    accounts: [{ name: 'capacity-worker', runtime: 'claude', model: 'opus', credential: { host: HOST, home }, maxSessions: 5 }],
+    roles: [{ name: 'worker', accounts: ['capacity-worker'], concurrency: 2 }],
+    reason: 'fixture',
+  });
   const { root, config } = await master([{ name: 'queued-worker', principal: 'implementer', kind: 'claude' }]);
   const probe = network({ 'capacity-worker-oauth-token': { five: 5, seven: 10 } });
   const occupied = [];
@@ -691,8 +749,8 @@ for (const proof of ['integration:normal-capacity-wait', 'e2e:normal-capacity-wa
     closeSession: () => {}, persist: async () => {},
     dispatch: async (work, profile, _agents, snapshot) => { const worker = recordedRuns({ running: true, fail: () => mode === 'launcher' ? 'the launcher could not start the run' : null }); return dispatchWork(root, work, profile, { allWork: [work], prepare: async () => {
       claims++;
-      return { epoch: 1, path: join(root, 'assigned'), base: 'c'.repeat(40) };
-    }, release: async () => {}, observedAt: snapshot.now, headless: worker.exec, startupMs: worker.startupMs, probe: mode === 'unreadable' ? { ...probe, fetch: async () => { throw new Error('registry unreadable'); } } : probe }).finally(() => worker.forget()); },
+      return { epoch: 1, path: root, base: 'c'.repeat(40) };
+    }, release: async () => {}, observedAt: snapshot.now, headless: worker.exec, startupMs: 0, verificationMaps: async () => [], remoteHost: async () => null, probe: mode === 'unreadable' ? { ...probe, fetch: async () => { throw new Error('registry unreadable'); } } : probe }).finally(() => worker.forget()); },
     masterSession: { launch: async () => { throw new Error('master already visible'); }, wake: async (_target, text) => { prompts.push(text); } },
   };
   const cycle = () => runCycle(config, state, effects, () => now);
@@ -731,10 +789,13 @@ for (const proof of ['integration:normal-capacity-wait', 'e2e:normal-capacity-wa
 
 test('integration:registry-unchanged-observation-no-receipt — AgentRegistry.observe writes no receipt when foldObservations reports unchanged, writes one for a real change, and replays a real change from its receipt', async () => {
   await reset();
-  await ok('agent-registry/runtimes', operator, { runtime: runtimeNamed('claude'), reason: 'register' });
-  await ok('agent-registry/models', operator, { model: { name: 'opus', id: 'claude-opus-5' }, reason: 'model' });
-  await ok('agent-registry/accounts', operator, { account: { name: 'claude-obs', runtime: 'claude', model: 'opus', credential: { host: HOST, home: null } }, reason: 'account' });
-  await ok('agent-registry/roles', operator, { role: { name: 'worker', accounts: ['claude-obs'], concurrency: 2 }, reason: 'role' });
+  await ok('agent-registry/apply', operator, {
+    runtimes: [runtimeNamed('claude')],
+    models: [{ name: 'opus', id: 'claude-opus-5' }],
+    accounts: [{ name: 'claude-obs', runtime: 'claude', model: 'opus', credential: { host: HOST, home: null } }],
+    roles: [{ name: 'worker', accounts: ['claude-obs'], concurrency: 2 }],
+    reason: 'fixture',
+  });
 
   const receiptCount = async () => Number((await store.pool.query('SELECT count(*) AS count FROM receipts')).rows[0].count);
   const available = { host: HOST, observations: [{ account: 'claude-obs', quota: { loggedIn: true, state: 'available' as const } }] };
@@ -777,4 +838,6 @@ test('integration:registry-unchanged-observation-no-receipt — AgentRegistry.ob
   assert.equal(replay2.status, 200);
   assert.deepEqual(replay2.body, second.body);
   assert.equal(await receiptCount(), before + 2);
+});
+});
 });
