@@ -263,7 +263,7 @@ async function gitRemoteCheck(root: string, directory: string, config: ReturnTyp
 }
 
 async function probeTargetPrerequisites(
-  to: string, targetDirectory: string, writableDestinations: string[], requiredNode: { raw: string; min: Semver } | null,
+  to: string, targetDirectory: string, writableDestinations: string[], requiredNode: { raw: string; min: Semver } | null, externalCliPath: string | null,
   requireCompose: boolean, requireHerdr: boolean, runtimeClis: string[], volume: string | null, port: number | null, units: string[], checkTargetTailscale: boolean, gitRemote: GitRemoteCheck | null, remoteExec: RemoteExec,
 ): Promise<{ refusals: string[]; warnings: string[] }> {
   const missingTool = (tool: string): TargetCheck => ['sh', ['-c', `command -v ${tool} >/dev/null 2>&1`], r => r.code ? [`is missing ${tool}`, `install ${tool} on ${to} (e.g. apt install ${tool}) and rerun`] : null];
@@ -305,6 +305,7 @@ async function probeTargetPrerequisites(
       return semverAtLeast(found, requiredNode.min) ? null : [`has node ${text} (needs ${requiredNode.raw})`, `upgrade Node to ${requiredNode.raw} on ${to} and rerun`];
     }],
     ['bwrap', ['--unshare-pid', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--', '/bin/true'], r => r.code ? [`cannot run bubblewrap (bwrap)${detailOf(r)}`, `install bubblewrap (e.g. apt install bubblewrap) and allow unprivileged user namespaces on ${to}, then rerun`] : null],
+    ...(externalCliPath ? [['test', ['-f', externalCliPath], r => r.code ? [`is missing CLI ${externalCliPath}`, `install or copy it to ${externalCliPath} on ${to}, or point cliPath inside the install, then rerun`] : null] as TargetCheck] : []),
     ...(requireHerdr ? [['herdr', ['--version'], r => r.code ? [`is missing herdr${detailOf(r)}`, `install herdr on ${to} (or ensure it is on PATH) and rerun`] : null] as TargetCheck] : []),
     ...runtimeClis.map((cli): TargetCheck => [cli, ['--version'], r => r.code ? [`is missing ${cli}${detailOf(r)}`, `install ${cli} on ${to} (or ensure it is on PATH) and rerun`] : null]),
     ...(volume ? [['docker', ['volume', 'inspect', volume], r => r.code === 0 ? [`already has Docker volume ${volume}`, `remove or rename it on ${to} (e.g. \`docker volume rm ${volume}\`) before moving, then rerun`] : null] as TargetCheck] : []),
@@ -485,6 +486,8 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const credentialDirectory = dirname(config.credentialFile);
   const carried = [root, directory, ...(credentialDirectory === directory || credentialDirectory.startsWith(`${directory}/`) ? [] : [credentialDirectory])];
   const worktrees = worktreeRepositories(root, carried), directories = [...carried, ...worktrees];
+  const resolvedCliPath = resolve(root, config.cliPath);
+  const externalCliPath = directories.some(base => resolvedCliPath === base || resolvedCliPath.startsWith(`${base}/`)) ? null : resolvedCliPath;
   const unitFiles = unitNames.map(name => join(unitDirectory, name)).filter(existsSync);
   const files = [...directories, ...(hasMachineDir && !directories.includes(sourceMachineDir) ? [sourceMachineDir] : []), ...unitFiles];
   const credentials = [...credentialFiles(stored)].sort();
@@ -498,7 +501,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   if (!options.into && sshOk) {
     const requireHerdr = Boolean(config.herdrWorkspace || config.herdrInstance || existingRecord?.herdrInstance);
     const probed = await probeTargetPrerequisites(
-      to, targetDirectory, writableDestinations, declaredNodeRequirement(config.cliPath), !local, requireHerdr,
+      to, targetDirectory, writableDestinations, declaredNodeRequirement(config.cliPath), externalCliPath, !local, requireHerdr,
       accountRuntimeClis(registry, from), local ? null : volume, serverPort, unitNames,
       await sourceServedOnTailscale(serverPort), await gitRemoteCheck(root, directory, config), remoteExec,
     );
