@@ -33,10 +33,11 @@ const text = (file: string) => {
   return content;
 };
 const catalog = readdirSync(join(root, 'e2e/cases')).filter(name => name.endsWith('.json')).map(name => name.slice(0, -5));
+const catalogExtraFiles = readdirSync(join(root, 'e2e/cases')).filter(name => name.endsWith('.d')).flatMap(dir =>
+  readdirSync(join(root, 'e2e/cases', dir)).filter(file => file.endsWith('.json')).map(file => `e2e/cases/${dir}/${file}`));
 const catalogTree = [
   ...catalog.map(id => `e2e/cases/${id}.json`),
-  ...readdirSync(join(root, 'e2e/cases')).filter(name => name.endsWith('.d')).flatMap(dir =>
-    readdirSync(join(root, 'e2e/cases', dir)).map(file => `e2e/cases/${dir}/${file}`)),
+  ...catalogExtraFiles,
 ].join('\n');
 const delivery = JSON.parse(text('graphyard.json')).delivery ?? {};
 const compose = new Set((delivery.applications ?? []).filter((application: { kind: string }) => application.kind === 'compose').map((application: { id: string }) => application.id));
@@ -60,15 +61,24 @@ const reading = (name: string, cores: number, busy: number): HostReading => ({ n
 
 const execFileAsync = promisify(execFile);
 
-/** The head's catalog diagnosed over `hosts`: each shard as it ran, with the bound this machine's trials were given. */
+/** The head's catalog diagnosed over `hosts`: each shard as it ran, with the bound this machine's trials were given, and the git reads counted through the seam. */
 async function placed(hosts: readonly HostReading[]) {
   const ran: { host: string; cases: string[]; timeout?: number }[] = [];
+  const lsTrees: string[][] = [];
+  const caseReads = new Map<string, number>();
   const reads = {
     baseBranch: 'main', now: Date.now, fetch: async () => 'a'.repeat(40),
     // GY-4477/GY-4458/GY-4480: ls-tree answers as git does — the catalog for `COMMIT:e2e/cases`, and the
     // recursive `e2e/cases/` tree for `-r --name-only COMMIT -- e2e/cases/`.
-    git: async (args: string[]) => args[0] !== 'ls-tree' ? text(args[1]!.slice(args[1]!.indexOf(':') + 1))
-      : args[2]!.endsWith(':e2e/cases') ? catalog.map(id => `${id}.json`).join('\n') : catalogTree,
+    git: async (args: string[]) => {
+      if (args[0] === 'ls-tree') {
+        lsTrees.push([...args]);
+        return args[2]!.endsWith(':e2e/cases') ? catalog.map(id => `${id}.json`).join('\n') : catalogTree;
+      }
+      const path = args[1]!.slice(args[1]!.indexOf(':') + 1);
+      if (args[0] === 'show' && path.startsWith('e2e/cases/')) caseReads.set(path, (caseReads.get(path) ?? 0) + 1);
+      return text(path);
+    },
     trial: async (_commit: string, _files: readonly string[], item: { criteria: { proofs: string[] }[] }, ...rest: unknown[]) => {
       const proofs = item.criteria.flatMap(criterion => criterion.proofs);
       if (proofs.length) ran.push({ host: 'local', cases: proofs, timeout: rest[6] as number | undefined });
@@ -78,7 +88,7 @@ async function placed(hosts: readonly HostReading[]) {
       catalogHosts: async () => ({ hosts: [...hosts], close: async () => {},
         run: async (host: string, _index: number, cases: readonly string[]) => { ran.push({ host, cases: [...cases] }); return passing(cases).e2e; } }) },
   } as unknown as MergeWriterReads;
-  return { ran, result: await batchGatePorts({ ...reads, git: reads.git! }, []).diagnose('b'.repeat(40)) };
+  return { ran, lsTrees, caseReads, result: await batchGatePorts({ ...reads, git: reads.git! }, []).diagnose('b'.repeat(40)) };
 }
 
 describe('e2e-catalog-fits-bound', { concurrency: true }, () => {
@@ -243,5 +253,73 @@ test('integration:e2e-catalog-fits-bound — a shard that cannot make its worktr
   const entries = (await readFile(join(root, 'records'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(entries.map(entry => [entry.proof, entry.executed, entry.failed]), [['e2e:first', 0, 1], ['e2e:second', 0, 1]], `every case fails, none as a pass: ${JSON.stringify(entries)}`);
   for (const entry of entries) assert.match(entry.failingStep, new RegExp(`^the shard's worktree of [0-9a-f]{12} failed: .*Could not read ${tree}`));
+});
+
+// GY-4538: prove the GY-4477 property directly through the git seam instead of an 8 s wall-clock smoke limit.
+test('integration:e2e-catalog-fits-bound — placement reads each case\'s own .d files once and never the whole catalog per case, counted through the git seam', async () => {
+  // 1. On the head's real catalog: one recursive ls-tree for .d discovery, and each case JSON and .d JSON read once.
+  assert.ok(catalogExtraFiles.length > 0, 'the real catalog holds .d files to count');
+  const { lsTrees, caseReads } = await placed([reading('gy-compute@vish-msi-compute', 24, 13.3)]);
+  const placementLsTrees = lsTrees.filter(args => !args[2]?.endsWith(':e2e/cases'));
+  assert.equal(placementLsTrees.length, 1, `placement lists e2e/cases/ once, not per case: got ${placementLsTrees.length}`);
+  const expectedFiles = [...catalog.map(id => `e2e/cases/${id}.json`), ...catalogExtraFiles].sort();
+  assert.deepEqual([...caseReads.keys()].sort(), expectedFiles, 'placement reads only existing case JSONs and their .d files');
+  for (const file of expectedFiles) assert.equal(caseReads.get(file), 1, `${file} is read exactly once, not once per case`);
+
+  // 2. Across multiple cases with their own .d directories, each case reads only its own .d file once and keeps its own placement.
+  const files: Record<string, string> = {
+    'graphyard.json': '{}',
+    'tests/helpers/timing-baseline.json': '{"files":{}}',
+    'e2e/cases/alpha.json': '{"id":"alpha","steps":[{"kind":"command","run":"true"}]}',
+    'e2e/cases/alpha.d/local.json': '{"kind":"command","run":"docker run"}',
+    'e2e/cases/beta.json': '{"id":"beta","steps":[{"kind":"command","run":"true"}]}',
+    'e2e/cases/beta.d/extra.json': '{"kind":"command","run":"true"}',
+  };
+  const syntheticLsTrees: string[][] = [];
+  const syntheticReads = new Map<string, number>();
+  const syntheticRan: { host: string; cases: string[] }[] = [];
+  const synthetic = {
+    baseBranch: 'main', now: Date.now, fetch: async () => 'a'.repeat(40),
+    git: async (args: string[]) => {
+      if (args[0] === 'ls-tree') {
+        syntheticLsTrees.push([...args]);
+        if (args[2]?.endsWith(':e2e/cases')) return 'alpha.json\nbeta.json';
+        return Object.keys(files).filter(file => file.startsWith('e2e/cases/')).join('\n');
+      }
+      if (args[0] !== 'show') throw new Error(`unexpected git ${args[0]}`);
+      const path = args[1]!.slice(args[1]!.indexOf(':') + 1);
+      if (path.startsWith('e2e/cases/')) syntheticReads.set(path, (syntheticReads.get(path) ?? 0) + 1);
+      if (!(path in files)) throw new Error(`missing ${path}`);
+      return files[path]!;
+    },
+    trial: async (_commit: string, _files: readonly string[], item: { criteria: { proofs: string[] }[] }) => {
+      const proofs = item.criteria.flatMap(criterion => criterion.proofs);
+      if (proofs.length) syntheticRan.push({ host: 'local', cases: proofs });
+      return passing(proofs);
+    },
+    gate: {
+      root, repository: 'o/r',
+      catalogHosts: async () => ({
+        hosts: [reading('gy-compute@remote', 24, 0)], close: async () => {},
+        run: async (host: string, _index: number, cases: readonly string[]) => { syntheticRan.push({ host, cases: [...cases] }); return passing(cases).e2e; },
+      }),
+    },
+  } as unknown as MergeWriterReads;
+  const syntheticResult = await batchGatePorts({ ...synthetic, git: synthetic.git! }, []).diagnose('b'.repeat(40));
+  assert.deepEqual(syntheticResult.failed, []);
+  assert.equal(syntheticLsTrees.filter(args => !args[2]?.endsWith(':e2e/cases')).length, 1, 'one recursive ls-tree for all .d files');
+  assert.deepEqual(Object.fromEntries([...syntheticReads.entries()].sort()), {
+    'e2e/cases/alpha.d/local.json': 1,
+    'e2e/cases/alpha.json': 1,
+    'e2e/cases/beta.d/extra.json': 1,
+    'e2e/cases/beta.json': 1,
+  }, 'each case and each .d file is read exactly once');
+  assert.deepEqual(syntheticRan.filter(shard => shard.host === 'local').flatMap(shard => shard.cases), ['e2e:alpha'], 'only alpha is pinned locally by its own .d file');
+  assert.deepEqual(syntheticRan.filter(shard => shard.host === 'gy-compute@remote').flatMap(shard => shard.cases), ['e2e:beta'], 'beta stays on the remote host');
+
+  // 3. The GY-4477 smoke step drops its 8 s timeoutSeconds to the default and names the property, not a time.
+  const step = JSON.parse(text('e2e/cases/smoke.d/GY-4477.json')) as { name?: string; timeoutSeconds?: number };
+  assert.equal(step.timeoutSeconds, undefined, 'GY-4477 smoke step carries no timeoutSeconds under the default');
+  assert.ok(step.name && !/\b\d+\s*(?:s|sec|seconds?|m|min|minutes?)\b/i.test(step.name), `GY-4477 smoke step name states the property, not a time: ${step.name}`);
 });
 });
