@@ -50,6 +50,8 @@ export interface FlowNumbers {
   trialFailures: CheckCount[];
   trials: number; flaky: number; flakyRate: number | null;
   reverts: number; revertRate: number | null;
+  /** GY-4334: share (0..1) of readings in the window with fewer than 4 ready items and free builder slots; null when no reading falls in the window. */
+  starvedShare?: number | null;
 }
 
 /** Which station sent the head back, read from the rework's reason and the ground it binds. */
