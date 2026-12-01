@@ -43,7 +43,7 @@ type Exec = (program: string, args: string[]) => Promise<void>;
 type RemoteExec = (program: string, args: string[], options?: RunOptions) => Promise<CommandResult>;
 type CopyOptions = { dest?: string; exclude?: string[]; mode?: number; contents?: boolean };
 type Semver = readonly [number, number, number];
-type TargetCheck = readonly [program: string, args: string[], check: (r: CommandResult) => [string, string] | null, needsSystemd?: boolean];
+type TargetCheck = readonly [program: string, args: string[], check: (r: CommandResult) => [string, string] | null, needsSystemd?: boolean, warn?: boolean];
 
 const firstLine = (text: string) => text.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? '';
 const detailOf = (result: CommandResult) => { const d = firstLine(result.stderr || result.stdout); return d ? ` (${d})` : ''; };
@@ -245,8 +245,8 @@ function accountRuntimeClis(registry: AgentRegistry, from: string): string[] {
 
 async function probeTargetPrerequisites(
   to: string, targetDirectory: string, requiredNode: { raw: string; min: Semver } | null,
-  requireCompose: boolean, requireHerdr: boolean, runtimeClis: string[], volume: string | null, port: number | null, units: string[], remoteExec: RemoteExec,
-): Promise<string[]> {
+  requireCompose: boolean, requireHerdr: boolean, runtimeClis: string[], volume: string | null, port: number | null, units: string[], checkTargetTailscale: boolean, remoteExec: RemoteExec,
+): Promise<{ refusals: string[]; warnings: string[] }> {
   const missingTool = (tool: string): TargetCheck => ['sh', ['-c', `command -v ${tool} >/dev/null 2>&1`], r => r.code ? [`is missing ${tool}`, `install ${tool} on ${to} (e.g. apt install ${tool}) and rerun`] : null];
   const portScript = "const net=require('node:net'),s=net.createServer();s.once('error',e=>{if(e&&e.code==='EADDRINUSE'){process.stdout.write('occupied\\n');process.exit(0);}process.exit(1);});s.listen(Number(process.argv[1]),'127.0.0.1',()=>s.close(()=>process.exit(1)));";
   const checks: TargetCheck[] = [
@@ -276,17 +276,24 @@ async function probeTargetPrerequisites(
     ...runtimeClis.map((cli): TargetCheck => [cli, ['--version'], r => r.code ? [`is missing ${cli}${detailOf(r)}`, `install ${cli} on ${to} (or ensure it is on PATH) and rerun`] : null]),
     ...(volume ? [['docker', ['volume', 'inspect', volume], r => r.code === 0 ? [`already has Docker volume ${volume}`, `remove or rename it on ${to} (e.g. \`docker volume rm ${volume}\`) before moving, then rerun`] : null] as TargetCheck] : []),
     ...(port !== null ? [['node', ['-e', portScript, String(port)], r => r.code === 0 && r.stdout.trim() === 'occupied' ? [`already has a process listening on 127.0.0.1:${port}`, `stop whatever uses port ${port} on ${to} or change this install's port before moving, then rerun`] : null] as TargetCheck] : []),
+    ...(checkTargetTailscale ? [['tailscale', ['status', '--json'], r => {
+      let self: any = null;
+      try { self = r.code === 0 ? JSON.parse(r.stdout)?.Self : null; } catch { /* missing or offline */ }
+      return self && self.Online !== false
+        ? null
+        : [`has Tailscale missing or offline${r.code ? detailOf(r) : ''}, so people reaching this install over Tailscale will lose access after the move`, `install Tailscale on ${to} and sign in (\`tailscale up\`) before moving`];
+    }, false, true] as TargetCheck] : []),
   ];
   let systemdOk = true;
-  const refusals: string[] = [];
-  for (const [program, args, check, needsSystemd] of checks) {
+  const refusals: string[] = [], warnings: string[] = [];
+  for (const [program, args, check, needsSystemd, warn] of checks) {
     if (needsSystemd && !systemdOk) continue;
     const result = await remoteExec(program, args);
     if (program === 'systemctl' && args[1] === 'show-environment') systemdOk = result.code === 0;
     const failure = check(result);
-    if (failure) refusals.push(`${to} ${failure[0]}; ${failure[1]}`);
+    if (failure) (warn ? warnings : refusals).push(`${to} ${failure[0]}; ${failure[1]}`);
   }
-  return refusals;
+  return { refusals, warnings };
 }
 
 /** GY-4427: each build machine in hosts.json the target cannot reach over SSH with the loop's keys (its own default identities and the helper key); a warning line each, never a refusal. */
@@ -344,13 +351,27 @@ async function verifyTargetUnitsActive(remoteExec: RemoteExec, units: string[], 
   if (inactive.length) throw new Error(`step "verify target units" failed: ${inactive.join('; ')}`);
 }
 
+async function readSourceTailnetServe(): Promise<ServeStatus | null> {
+  const statusResult = await capture('tailscale', ['serve', 'status', '--json'], { timeout: 15_000 });
+  try {
+    const status = statusResult.code === 0 ? JSON.parse(statusResult.stdout) as ServeStatus : null;
+    return status && typeof status === 'object' ? status : null;
+  } catch { return null; }
+}
+
+async function sourceServedOnTailscale(port: number | null): Promise<boolean> {
+  if (port === null) return false;
+  const status = await readSourceTailnetServe(), targetPort = String(port);
+  return Object.entries(status?.Web ?? {}).some(([address, web]) =>
+    Object.values(web?.Handlers ?? {}).some(handler => servesInstall(address, handler?.Proxy, targetPort)),
+  );
+}
+
 /** GY-4382: after a successful --start move, turn off the source host's tailscale serve (and funnel) mapping for this install's port alone. */
 async function clearSourceTailnetServe(port: number | null, from: string): Promise<{ disabled: string[]; note: string | null }> {
   if (port === null) return { disabled: [], note: null };
-  const statusResult = await capture('tailscale', ['serve', 'status', '--json'], { timeout: 15_000 });
-  let status: ServeStatus | null = null;
-  try { status = statusResult.code === 0 ? JSON.parse(statusResult.stdout) as ServeStatus : null; } catch { /* ignore */ }
-  if (!status || typeof status !== 'object') return { disabled: [], note: null };
+  const status = await readSourceTailnetServe();
+  if (!status) return { disabled: [], note: null };
   const targetPort = String(port), disabled: string[] = [], failed: string[] = [];
   for (const [address, web] of Object.entries(status.Web ?? {})) {
     const handlers = Object.values(web?.Handlers ?? {}), servedPort = address.slice(address.lastIndexOf(':') + 1);
@@ -393,7 +414,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
       : capture('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', to, [program, ...args].map(shellQuote).join(' ')], { timeout: 15_000, ...runOptions });
 
   let sshOk = true;
-  const target = createTarget(to, options.into, exec, remoteExec, () => sshOk), targetRefusals: string[] = [];
+  const target = createTarget(to, options.into, exec, remoteExec, () => sshOk), targetRefusals: string[] = [], targetWarnings: string[] = [];
   if (!options.into) {
     const sshProbe = await remoteExec('true', []);
     if (sshProbe.code !== 0) { sshOk = false; targetRefusals.push(`SSH to ${to} failed${detailOf(sshProbe)}; verify SSH access with \`ssh ${to} true\` and rerun`); }
@@ -420,7 +441,13 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const registry = await api.read('agent-registry/document') as AgentRegistry;
   if (!options.into && sshOk) {
     const requireHerdr = Boolean(config.herdrWorkspace || config.herdrInstance || existingRecord?.herdrInstance);
-    targetRefusals.push(...await probeTargetPrerequisites(to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, requireHerdr, accountRuntimeClis(registry, from), local ? null : volume, serverPort, unitNames, remoteExec));
+    const probed = await probeTargetPrerequisites(
+      to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, requireHerdr,
+      accountRuntimeClis(registry, from), local ? null : volume, serverPort, unitNames,
+      await sourceServedOnTailscale(serverPort), remoteExec,
+    );
+    targetRefusals.push(...probed.refusals);
+    targetWarnings.push(...probed.warnings);
   }
 
   const otherDirectory = pair ? join(targetConfigHome === pair.mainworks ? pair.legacy : pair.mainworks, installId) : null;
@@ -431,7 +458,10 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     const useLegacy = targetConfigHome === pair.mainworks && await target.hasAnyFile([join(legacyMachine!, 'hosts.json'), join(legacyMachine!, 'helper-signing-key')]);
     targetMachineDir = useLegacy ? legacyMachine! : join(targetConfigHome, 'machine');
   }
-  const warnings = !options.into && sshOk && hasMachineDir ? await unreachableBuildMachines(to, sourceMachineDir, targetMachineDir, remoteExec) : [];
+  const warnings = [
+    ...targetWarnings,
+    ...(!options.into && sshOk && hasMachineDir ? await unreachableBuildMachines(to, sourceMachineDir, targetMachineDir, remoteExec) : []),
+  ];
   const summary = (next: string) => [next, ...warnings].join('\n');
 
   const mapPath = (path: string) => path === directory ? targetDirectory : path.startsWith(`${directory}/`) ? join(targetDirectory, relative(directory, path)) : path;

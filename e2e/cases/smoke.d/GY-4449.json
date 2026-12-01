@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "install move warns, before stopping anything and without refusing, when a Tailscale-served source moves to a target with Tailscale missing or offline (GY-4449)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/install-move-warns-target-tailscale.test.ts",
+  "timeoutSeconds": 60
+}

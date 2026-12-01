@@ -59,48 +59,30 @@ import { containedStepOf, type ContainedStepInput } from './model/contained-step
 import { postContainedStepFailure, preparedContainedStepPayload } from './contained-failure-client.js';
 
 const sha40 = z.string().regex(/^[0-9a-f]{40}$/i);
-/** The most BLOCKING lines of a post-merge verdict that are each filed as their own follow-up item (GY-1525 AC-4). */
+/** Max BLOCKING lines of a post-merge verdict filed as individual follow-ups. */
 export const postMergeFindingsMax = 100;
 export const reviewRecordSchema = z.object({
   id: z.string().uuid(),
   key: z.string().min(1).max(40),
   pr: z.number().int().positive(),
   sha: sha40, baseSha: sha40, policyRevision: z.number().int().nonnegative(),
-  /** GY-3990: the control plane's revision of this record; a save is applied only onto the revision it read. */
   revision: z.number().int().nonnegative().optional(),
-  /** The Herdr session name: the profile's fixed agent name, or one derived per request when the profile runs several sessions (GY-107, sessionAgentName). */
   profile: z.string().min(1).max(80), agentName: z.string().min(1).max(120),
   headless: z.object({ id: z.string(), kind: z.string(), reason: z.string().optional() }).optional(),
   pane: z.string().min(1).max(200).nullable(), sessionDirectory: z.string().min(1),
   requestedAt: z.string().min(1).max(40), tokenExpiresAt: z.string().min(1).max(40),
-  // The control plane's review request this session answers (autoDispatch.review.id); a launch
-  // by hand records none. One session per request id is what makes automatic dispatch idempotent.
   requestId: z.string().min(1).max(64).optional(),
-  /** Which launch for the request this is: a failed or expired session is relaunched as the next attempt. */
   attempt: z.number().int().min(1).max(50).optional(),
-  /** The agent registry session the launch was chosen under (GY-205): ended once this record settles, so the role's slot frees with it. */
   session: z.string().min(1).max(200).optional(),
-  /** The agent registry account the launch ran on (GY-3748): skipped when a non-live review relaunches. */
   account: z.string().min(1).max(120).optional(),
-  /** When the loop saw the control plane no longer request `requestId`; until then the record is pinned (retainSessionRecords). */
   requestClosedAt: z.string().min(1).max(40).optional(),
-  /** When the loop saw `sha` stop being the undelivered candidate of `key`; until then a record with a verdict is pinned (retainSessionRecords). */
   headReleasedAt: z.string().min(1).max(40).optional(),
   state: z.enum(['pending', 'completed', 'expired', 'cancelled', 'failed']),
-  /** When Herdr first reported the session finished or blocked without a verdict. */
   idleSince: z.string().min(1).max(40).optional(),
-  /**
-   * GY-3164: when the session's output last changed, for the silence bound of a session that
-   * reports running yet has posted no verdict — armed at the first screen read, reset by any
-   * change — with the digest of that screen (`silentScreen`).
-   */
   silentSince: z.string().min(1).max(40).optional(),
   silentScreen: z.string().min(1).max(64).optional(),
-  /** How the request reached the session: on its command line, or as a paste for a runtime without that contract (GY-93). */
   delivery: z.enum(['request', 'paste']).optional(),
-  /** The first-run consent prompts the launcher answered before the session took its request, with the option it chose (GY-130). */
   consent: z.array(consentAnswerSchema).max(8).optional(),
-  /** Acknowledgement of the request, judged by the loop (acknowledgeLaunch): when sustained activity was seen, when it was re-prompted once, and the observation window. */
   acknowledgedAt: z.string().min(1).max(40).optional(),
   repromptedAt: z.string().min(1).max(40).optional(),
   activeSince: z.string().min(1).max(40).optional(),
@@ -108,68 +90,52 @@ export const reviewRecordSchema = z.object({
   verdict: z.object({ state: z.string().min(1).max(40), reviewer: z.string().min(1).max(100), reviewId: z.number().int().positive(), submittedAt: z.string().min(1).max(40) }).optional(),
   closedAt: z.string().min(1).max(40).optional(),
   closeFailure: z.string().min(1).max(500).optional(),
-  /** How many times the settled-pane sweep tried to close this settled session's pane (GY-1072); it stops at `settledCloseAttempts`. */
   closeAttempts: z.number().int().min(1).max(50).optional(),
-  /** Why a session ended without a verdict: the head it was reviewing is no longer the candidate, or it stopped without one. */
   resolution: z.string().min(1).max(900).optional(),
-  /** The session directory under the managed worktree root; removed when the session resolves. */
   checkout: z.string().min(1).max(1200).optional(),
-  /** GY-3662: the detached review-serve directory, stopped when the review session ends. */
   serve: z.string().min(1).max(1200).optional(),
-  /** Why the checkout could not be removed at settlement. */
   checkoutFailure: z.string().min(1).max(500).optional(),
-  /**
-   * The launch that reserved this record has not yet confirmed its runtime started (GY-124). A
-   * session is recorded before its runtime starts, so no session can review without a record;
-   * the launcher fills in the pane and clears this once the runtime is up, or removes the record
-   * when nothing was started.
-   */
   launching: z.literal(true).optional(),
   criteriaOnly: z.literal(true).optional(),
-  /** Authoritative task inputs carried by this launch, retained verbatim for its retry. */
   reviewInputs: z.object({
     criteria: z.array(z.object({ id: z.string(), text: z.string(), proofs: z.array(z.string()) })),
     scenarioRequirements: z.array(z.object({ proof: z.string(), revision: z.number(), environment: z.string(), hash: z.string() })),
   }).optional(),
-  /** The review history the launch prompt was built from (GY-167, reviewHistory): the head last reviewed, and the changes-requested rounds before this one. */
-  reviewRound: z.object({ previousHead: sha40.optional(), changesRequested: z.number().int().nonnegative(),
-    /** The findings verbatim of the change request the prompt deltas from (GY-1988), when the item's observation — not the ledger, which keeps no body — holds that round: the re-review opens with one Earlier: line per finding. */
-    earlierFindings: z.array(z.string().min(1).max(300)).max(10).optional(),
-  }).strip().optional(),
-  /** Control-plane mode (GY-1525): the verdict posts to the API, bound by a one-time token whose sha256 alone is kept here, under the launch the control plane registered. */
+  reviewRound: z.object({ previousHead: sha40.optional(), changesRequested: z.number().int().nonnegative(), earlierFindings: z.array(z.string().min(1).max(300)).max(10).optional() }).strip().optional(),
   mode: z.literal('control-plane').optional(),
   verdictTokenHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   launch: z.string().min(1).max(64).optional(),
-  /** A post-merge review (GY-1525): `sha` is the delivered merge commit and `baseSha` its first parent. */
   postMerge: z.literal(true).optional(),
-  /** A product review (GY-2989, GY-3684): bound to the head and policy revision, not the base tip. */
   product: z.literal(true).optional(),
-  /** What the loop did with a post-merge verdict: the follow-up item filed per BLOCKING finding, the nits kept in project memory, and a filing failure to retry. `memory` is set only once the write succeeds so a failed write stays retryable. */
   postMergeFollowUps: z.object({ at: z.string().min(1).max(40), filed: z.array(z.object({ key: z.string().min(1).max(40), finding: z.string().min(1).max(300), index: z.number().int().min(0).optional() }).strict()).max(postMergeFindingsMax), through: z.number().int().min(0).optional(), pending: z.number().int().min(1).optional(), memory: z.number().int().min(0).optional(), failure: z.string().min(1).max(500).optional() }).strict().optional(),
 }).strip();
 export type ReviewRecord = z.infer<typeof reviewRecordSchema>;
 export const reviewLedgerSchema = z.object({ version: z.literal(1), reviews: z.array(reviewRecordSchema).default([]) }).strict();
 export type ReviewLedger = z.infer<typeof reviewLedgerSchema>;
-/** Only unreferenced terminal records are reaped; active sessions have no storage capacity limit. */
+
+type ReviewKind = ReturnType<typeof reviewLaunchKind>;
+const reviewKindSpec = {
+  code: { group: undefined as 'product' | 'post-merge' | undefined, recordFlags: {}, launchFlags: { postMerge: false }, checkImplementer: true, trackEarlierRound: true, collectChangedAssertions: true, checkBaseStale: true },
+  product: { group: 'product' as const, recordFlags: { product: true as const }, launchFlags: { postMerge: false, product: true as const }, checkImplementer: true, trackEarlierRound: true, collectChangedAssertions: false, checkBaseStale: false },
+  'post-merge': { group: 'post-merge' as const, recordFlags: { postMerge: true as const }, launchFlags: { postMerge: true }, checkImplementer: false, trackEarlierRound: false, collectChangedAssertions: true, checkBaseStale: false },
+} as const;
+const recordKind = (record: Partial<Pick<ReviewRecord, 'postMerge' | 'product'>>): ReviewKind =>
+  reviewLaunchKind({ postMerge: !!record.postMerge, product: !!record.product });
+
 export const sessionLedgerRetention = 50;
 export const terminalSessionStates = ['completed', 'failed', 'cancelled', 'expired'] as const;
-/** `idleGraceMs`: how long a session Herdr reports finished, blocked or gone is given before its record is failed. */
 export interface SessionLedgerSpec { name: string; path: string; role: 'reviewer' | 'producer'; idleGraceMs: number }
 export const reviewLedgerSpec: SessionLedgerSpec = { name: 'review ledger', path: '.graphyard/reviews.json', role: 'reviewer', idleGraceMs: 5 * 60_000 };
 type LedgerRecord = { state: string; requestedAt: string; closedAt?: string; requestId?: string; requestClosedAt?: string; headReleasedAt?: string; key?: string; sha?: string; verdict?: unknown };
 const live = (record: LedgerRecord) => !(terminalSessionStates as readonly string[]).includes(record.state);
-/** The terminal records something still reads: those of an open request, and verdicts a session of the same head, pending or relaunched, checks against. */
+
+/** Terminal records still referenced by an open request or an active/unreleased head verdict. */
 export function pinnedSessionRecords<T extends LedgerRecord>(records: T[]): Set<T> {
   const pendingHeads = new Set(records.filter(live).map(record => `${record.key}@${record.sha}`));
   return new Set(records.filter(record => !live(record) && (!!record.requestId && !record.requestClosedAt || !!record.verdict && (!record.headReleasedAt || pendingHeads.has(`${record.key}@${record.sha}`)))));
 }
 
-/**
- * After a launch whose record could not be written, stop the pane it created. When Herdr cannot
- * confirm the pane closed, the refusal says so — naming the pane and the agent name it still holds —
- * so a session with no ledger record is never reported as removed; the caller keeps its checkout.
- * Returns whether the pane is gone (or never existed).
- */
+/** Stop an unrecorded pane after a failed ledger write; append cleanup error if Herdr cannot confirm closure. */
 export async function unrecordedPaneStopped(error: unknown, pane: string | undefined, tab: string | undefined, agentName: string, stop: () => void | Promise<void>): Promise<boolean> {
   if (!pane && !tab) return true;
   try { await stop(); return true; }
@@ -179,7 +145,6 @@ export async function unrecordedPaneStopped(error: unknown, pane: string | undef
   }
 }
 
-/** Keep live and referenced records and the latest settled records for diagnostics. */
 export function retainSessionRecords<T extends LedgerRecord>(records: T[]): T[] {
   const pinned = pinnedSessionRecords(records);
   const terminal = records.filter(record => !live(record) && !pinned.has(record))
@@ -187,12 +152,7 @@ export function retainSessionRecords<T extends LedgerRecord>(records: T[]): T[] 
   const kept = new Set(terminal.slice(0, sessionLedgerRetention));
   return records.filter(record => live(record) || pinned.has(record) || kept.has(record));
 }
-/**
- * Marks the terminal records whose request the control plane no longer holds open — answered,
- * withdrawn, superseded, or its item done or gone — and the verdicts whose head is no longer the
- * item's undelivered candidate, so a later write may reap them. Only a work snapshot can say so;
- * without one nothing is released and the records stay pinned.
- */
+
 export function releaseClosedRequests(records: LedgerRecord[], work: Work[], now: Date) {
   let released = 0;
   for (const record of records) {
@@ -214,22 +174,15 @@ export async function readReviewLedger(root: string): Promise<ReviewLedger> {
   const reviews = (await client.read('reviews')).map(record => reviewRecordSchema.parse(record));
   return ledgerSnapshot({ version: 1, reviews }, reviews);
 }
-/**
- * Every launcher runs in its own process, and none holds a lock (GY-3990). A record's first save is
- * its reservation: the control plane takes the head-and-kind slot in the same conditional insert, so
- * exactly one launcher's record lands. A save sends only changed records at the revision they were
- * read at; on a conflict it re-reads and reapplies only the fields it changed.
- */
+const saveOnce = async (root: string, ledger: ReviewLedger) => saveLedger(await loopStateClient(root), 'reviews', ledger, retainSessionRecords(ledger.reviews));
+const refusalCode = (error: unknown) => error instanceof Refusal ? error.details?.code : undefined;
+const staleRevision = (error: unknown, attempt: number) => refusalCode(error) === 'loop-state-revision' && attempt < 9;
 export async function saveReviewLedger(root: string, ledger: ReviewLedger) {
   for (let attempt = 1; ; attempt++) {
     try { return await saveOnce(root, ledger); }
     catch (error) { if (!staleRevision(error, attempt)) throw error; Object.assign(ledger, reapplyChanges(ledger, await readReviewLedger(root))); }
   }
 }
-const saveOnce = async (root: string, ledger: ReviewLedger) => saveLedger(await loopStateClient(root), 'reviews', ledger, retainSessionRecords(ledger.reviews));
-const refusalCode = (error: unknown) => error instanceof Refusal ? error.details?.code : undefined;
-const staleRevision = (error: unknown, attempt: number) => refusalCode(error) === 'loop-state-revision' && attempt < 9;
-/** Read the ledger, apply one change, and save what it changed; a stale save applies the change again to a fresh read. */
 export async function updateReviewLedger<T>(root: string, change: (ledger: ReviewLedger) => T | Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     const ledger = await readReviewLedger(root);
@@ -238,22 +191,13 @@ export async function updateReviewLedger<T>(root: string, change: (ledger: Revie
     catch (error) { if (!staleRevision(error, attempt)) throw error; }
   }
 }
-/** The lock file the lock-era code kept for this checkout; left behind, it is removed. */
 const legacyLedgerLock = (root: string) => resolve(dataDirectory(), 'review-ledger', `${createHash('sha256').update(resolve(root)).digest('hex').slice(0, 12)}.lock`);
 
-/** A reservation whose launcher never confirmed the runtime within this long died mid-launch. */
 export const reviewLaunchReservationMs = 10 * 60_000;
-/** GY-3748: a review session not live this long after launch is released and relaunched on the next eligible account. */
 export const reviewNotLiveMs = 2 * 60_000;
 
-/**
- * The Herdr session already serving this request, when there is one: a session a record of the
- * request names, or one whose name a multi-session profile derives from the request id. A fixed
- * name is attributed through the record, since the name alone says nothing about which request.
- */
 export function requestSessionInHerdr(records: Pick<ReviewRecord, 'key' | 'sha' | 'requestId' | 'agentName' | 'state' | 'closeFailure'>[], agents: { name?: string }[], profiles: { agentName: string; concurrency?: number }[], request: { key: string; sha: string; requestId?: string }): string | null {
   const visible = new Set(agents.map(agent => agent.name).filter((name): name is string => !!name));
-  // A settled record whose pane was closed no longer owns its name: a fixed name visible now is another session's.
   const recorded = records.find(record => (record.state === 'pending' || !!record.closeFailure) && (request.requestId ? record.requestId === request.requestId : record.key === request.key && record.sha === request.sha) && visible.has(record.agentName));
   if (recorded) return recorded.agentName;
   if (!request.requestId) return null;
@@ -292,16 +236,9 @@ export async function removeReviewerProfile(root: string, name: string) {
     next: reviewers.length ? 'master run adopts the change on its next tick' : 'No reviewer profile remains; review requests wait until one is added with master reviewer add' };
 }
 
-// A launched reviewer reads one exact candidate. Everything a verdict is bound to is verified
-// here, before a token exists: a superseded or unobserved candidate never reaches a reviewer session.
-// The launch binds the head, not the observation's age (GY-710): the item's latest observation must
-// be of this exact head and base, and a head or base that moved since supersedes the request. The
-// reviewer judges the head it is given, so the two-minute bound protects merges, not review launches,
-// and no age bound is enforced here: the review band's thirty minutes (`reviewObservationFreshnessMs`)
-// is the observation scheduler's target, which keeps a requested head's reading recent (GY-1178).
+/** Verify that the work item has a current, mergeable observed candidate and return its binding. */
 export function assertReviewCandidate(work: Work, observedAt: string, request?: { sha: string; baseSha: string; policyRevision: number }) {
-  const now = Date.parse(observedAt);
-  if (!Number.isFinite(now)) throw new Error('A reviewer launch requires a valid Mainworks snapshot clock');
+  if (!Number.isFinite(Date.parse(observedAt))) throw new Error('A reviewer launch requires a valid Mainworks snapshot clock');
   const candidate = work.candidate, observation = work.observation;
   if (!work.submission || !candidate) throw new Error(`${work.key} has no independently observed pull-request candidate to review`);
   if (work.reworkRequested) throw new Error(`${work.key} is awaiting rework; review the next submitted candidate`);
@@ -310,28 +247,13 @@ export function assertReviewCandidate(work: Work, observedAt: string, request?: 
   if (request && (request.sha !== candidate.sha || request.policyRevision !== work.policyRevision)) throw new Error(`${work.key} review request for ${request.sha.slice(0, 12)} under policy revision ${request.policyRevision} is superseded: the latest observation is of head ${candidate.sha.slice(0, 12)} under policy revision ${work.policyRevision}`);
   if (observation.prState === 'closed') throw new Error(`${work.key} pull request is closed`);
   if (observation.draft) throw new Error(`${work.key} pull request is still a draft`);
-  // A head behind the base branch is reviewed as it stands when it merges cleanly: GitHub
-  // integrates it with the current base when it merges (GY-191).
-  // Only a head that conflicts with the base, or whose mergeability GitHub has not computed, waits
-  // for a sync.
   if (behindBaseHold(work)) throw new Error(`${work.key} candidate ${candidate.sha.slice(0, 12)} does not contain the base branch tip ${observation.baseTip?.slice(0, 12) ?? ''}; ${observation.conflicting ? 'GitHub reports a merge conflict with it' : 'GitHub does not report it mergeable'}, so a review would judge a diff the sync will change. Run mainworks sync ${work.key} and push`);
-  // The binding's base is the head's merge base with the base branch (GY-2948): the delta the
-  // reviewer judges is head versus that base, so a file the base branch gained after it — merged
-  // while this worker worked — is never part of the reviewed diff, let alone reported as removed.
-  // The tip itself (`candidate.baseSha`) stays the currency the supersession checks above read.
   return { key: work.key, pr: candidate.pr, sha: candidate.sha, baseSha: observation.mergeBase ?? candidate.baseSha, policyRevision: work.policyRevision, author: candidate.author, branch: candidate.branch };
 }
 
 export type ReviewBinding = ReturnType<typeof assertReviewCandidate>;
-
 export type ReviewHistory = NonNullable<ReviewRecord['reviewRound']>;
-/**
- * What earlier review rounds of this pull request mean for the next launch (GY-167): the head the
- * configured reviewer last gave a verdict on, when that is an earlier head, and how many
- * CHANGES_REQUESTED verdicts it posted on this pull request under this policy revision. Each
- * record keeps the count its own launch started from, so the count survives the ledger reaping
- * older records: it is the larger of the verdicts still on record and the newest carried count.
- */
+
 export function reviewHistory(records: ReviewRecord[], binding: Pick<ReviewBinding, 'key' | 'pr' | 'sha' | 'policyRevision'>, reviewer: string, earlier?: { head: string; findings: readonly string[] } | null): ReviewHistory {
   const own = (record: ReviewRecord) => record.key === binding.key && record.pr === binding.pr && !!record.verdict && record.verdict.reviewer.toLowerCase() === reviewer.toLowerCase();
   const reviewed = records.filter(record => own(record) && record.sha !== binding.sha)
@@ -340,67 +262,34 @@ export function reviewHistory(records: ReviewRecord[], binding: Pick<ReviewBindi
   const requested = (record: ReviewRecord) => own(record) && record.verdict!.state === 'CHANGES_REQUESTED';
   const recorded = new Set(round.filter(requested).map(record => record.verdict!.reviewId)).size;
   const carried = Math.max(0, ...round.filter(record => record.reviewRound).map(record => record.reviewRound!.changesRequested + (requested(record) ? 1 : 0)));
-  const ledgerHead = reviewed.at(-1)?.sha, previousHead = ledgerHead ?? earlier?.head;
-  // The findings ride only with the observation's round (GY-1988): a ledger verdict keeps no body, so its head deltas without them.
+  const previousHead = reviewed.at(-1)?.sha ?? earlier?.head;
   const earlierFindings = previousHead && earlier && earlier.head === previousHead && earlier.findings.length
     ? earlier.findings.slice(0, 10).map(finding => finding.slice(0, 300)) : undefined;
   return { ...(previousHead ? { previousHead } : {}), ...(earlierFindings ? { earlierFindings } : {}), changesRequested: Math.max(recorded, carried) };
 }
 
-/**
- * The earlier round an item's own observation holds (GY-1988): the newest CHANGES_REQUESTED review of an
- * earlier head, its head and its blocking findings verbatim. A control-plane verdict is recorded on the
- * observation (server/review-verdict.ts), never on the review ledger by pull-request number, so this is
- * where a re-review's delta comes from when the ledger has no record of the round — and the only place
- * its findings exist at all.
- */
 export function earlierChangeRequest(observation: Work['observation'], sha: string): { head: string; findings: readonly string[] } | null {
-  const requested = (observation?.reviews ?? []).filter(review => review.state === 'CHANGES_REQUESTED' && /^[0-9a-f]{40}$/.test(review.sha) && review.sha !== sha)
-    .sort((a, b) => (Date.parse(a.submittedAt ?? '') || 0) - (Date.parse(b.submittedAt ?? '') || 0));
-  const earlier = requested.at(-1);
+  const earlier = (observation?.reviews ?? [])
+    .filter(review => review.state === 'CHANGES_REQUESTED' && /^[0-9a-f]{40}$/.test(review.sha) && review.sha !== sha)
+    .sort((a, b) => (Date.parse(a.submittedAt ?? '') || 0) - (Date.parse(b.submittedAt ?? '') || 0)).at(-1);
   return earlier ? { head: earlier.sha, findings: earlier.blocking ?? [] } : null;
 }
 
-/**
- * The prompt's review-round section: the delta since the head last reviewed (GY-167). No round is capped (GY-2874).
- * When the history carries the earlier round's findings (GY-1988, the item's observation), the delta names them and asks one Earlier: line per finding;
- * a new finding on code unchanged since that head is a Nit. Without findings — round one, or the ledger's head-only history — the text is unchanged.
- */
 export function reviewRoundSection(sha: string, history?: ReviewHistory) {
-  if (!history) return '';
-  const delta = history.previousHead && history.earlierFindings?.length
-    ? `You already reviewed an earlier head of this item, ${history.previousHead}: this round judges only what changed since then. Read the change with git diff ${history.previousHead} ${sha}. Your earlier round named these findings, verbatim: ${history.earlierFindings.map(finding => `- ${finding}`).join(' ')} `
-      + `Start the review body with one line per earlier finding, exactly "Earlier: <finding> — FIXED" when this head fixes it or "Earlier: <finding> — NOT FIXED" when it does not. Judge only lines that changed since ${history.previousHead}: a new finding on code unchanged since ${history.previousHead} goes on a "Nit: PATH:LINE — FINDING" line — an advisory note kept with the verdict body and in project memory, not a change request and not a new item. `
-    : history.previousHead ? `You already reviewed an earlier head of this pull request, ${history.previousHead}. This round reviews only what changed since then: git fetch --no-write-fetch-head origin ${history.previousHead} ${sha} && git diff ${history.previousHead}..${sha}. `
-      + 'Do not raise findings on code that is unchanged since that head unless an acceptance criterion is unmet. ' : '';
-  return delta;
+  if (!history?.previousHead) return '';
+  if (history.earlierFindings?.length) {
+    return `You already reviewed an earlier head of this item, ${history.previousHead}: this round judges only what changed since then. Read the change with git diff ${history.previousHead} ${sha}. Your earlier round named these findings, verbatim: ${history.earlierFindings.map(finding => `- ${finding}`).join(' ')} `
+      + `Start the review body with one line per earlier finding, exactly "Earlier: <finding> — FIXED" when this head fixes it or "Earlier: <finding> — NOT FIXED" when it does not. Judge only lines that changed since ${history.previousHead}: a new finding on code unchanged since ${history.previousHead} goes on a "Nit: PATH:LINE — FINDING" line — an advisory note kept with the verdict body and in project memory, not a change request and not a new item. `;
+  }
+  return `You already reviewed an earlier head of this pull request, ${history.previousHead}. This round reviews only what changed since then: git fetch --no-write-fetch-head origin ${history.previousHead} ${sha} && git diff ${history.previousHead}..${sha}. `
+    + 'Do not raise findings on code that is unchanged since that head unless an acceptance criterion is unmet. ';
 }
 
-
-/** `checkout` is the session directory a launch allocated under the managed worktree root, when it allocated one. */
-/** `files` are the files the observed candidate changes, when known: they decide the repetition section. */
-/**
- * GY-866: a reviewer or producer session starts in its own session directory under the managed
- * worktree root, never in the coordinator checkout, and its request runs `git fetch` and
- * `git worktree add` from where it starts. The directory points at the repository's Git directory,
- * so those commands reach the repository from there without the directory itself being a registered
- * linked worktree (which would cause confinement to bind only its own admin directory and leave
- * .git/worktrees read-only, breaking subsequent `git worktree add`).
- * The anchor makes the directory a second work tree of the main repository: it shares the
- * coordinator's HEAD and index, so `git status` there shows every tracked file deleted, and
- * `git add`, `commit` or `checkout` there would write the coordinator's index and HEAD. Only the
- * read-only confinement keeps those writes out; the session's own work belongs in the detached
- * worktree its request adds under `checkout/`, never in the anchor directory itself.
- */
+/** Point the session directory at the shared Git directory so `git fetch` / `git worktree add` work from there. */
 export async function anchorSessionCheckout(root: string, directory: string, run: ChildRun = defaultChildRun): Promise<void> {
   try {
-    let gitDir: string | null = null;
-    try {
-      const output = (await run('git', ['-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir'])).trim();
-      if (output && !output.startsWith('{')) gitDir = output;
-    } catch {}
-    if (!gitDir) gitDir = await sharedGitDirectory(root);
-    if (!gitDir && existsSync(join(root, '.git'))) gitDir = resolve(root, '.git');
+    const raw = await Promise.resolve().then(() => run('git', ['-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir'])).then(s => String(s).trim(), () => '');
+    const gitDir = (raw && !raw.startsWith('{') ? raw : null) ?? await sharedGitDirectory(root) ?? (existsSync(join(root, '.git')) ? resolve(root, '.git') : null);
     if (gitDir) {
       await mkdir(join(gitDir, 'worktrees'), { recursive: true });
       await writeFile(join(directory, '.git'), `gitdir: ${gitDir}\n`);
@@ -408,34 +297,14 @@ export async function anchorSessionCheckout(root: string, directory: string, run
   } catch { /* the session still starts outside the coordinator checkout */ }
 }
 
-/**
- * GY-1507 / GY-2977: what a reviewer's or producer's runtime sandbox is granted — the session
- * directory and the same Git paths a worker gets (worker-sandbox.ts sessionWritablePaths), including
- * the common Git directory for the packed-refs lock — plus the host's verification lock directory.
- */
 export async function sessionWritable(root: string, config: MasterConfig, directory: string) {
   return [...sessionWritablePaths(directory, await sharedGitDirectory(root)), ...sessionSlotsGrant()];
 }
-/**
- * GY-3235: the checkout a reviewer's or producer's session is confined against is
- * the repository it serves, as GY-3224 made worker launches — never the launcher's own CLI release
- * checkout, which on Huck's install is another repository whose confinement left the served `.git`
- * read-only to the sandbox probe. Only under the test runner, with no sandbox probe, is nothing confined.
- */
 export const sessionCoordinatorRoot = (root: string, dependencies: { coordinatorRoot?: string; sandbox?: SessionSandboxProbe }) =>
   dependencies.coordinatorRoot ?? (dependencies.sandbox || launcherCoordinatorRoot() ? root : undefined);
-/** Where a reviewer's or producer's sandbox probe runs: on the host by default, never under the test runner unless a test substitutes one. */
 export type SessionSandboxProbe = SandboxExec | 'host' | null;
-/**
- * GY-1507: before a reviewer or producer session starts, the runtime's own sandbox probe
- * (`runtimeSandboxes[kind].probe`) proves it can write every granted path, behind the coordinator
- * confinement the session will run in, as a worker launch does. A sandbox that cannot run a command
- * fails the launch naming the runtime and the path, rather than starting a session that dies at its
- * first command and is recorded as never started. A runtime without a write-restricting sandbox is
- * not probed here.
- */
+
 export async function verifySessionSandbox(role: 'reviewer' | 'producer', launch: { kind?: string; args: string[]; environment?: Record<string, string> }, directory: string, writable: string[], probe: SessionSandboxProbe | undefined, ownGitHubCredential = false, credentialMask?: CredentialMask, coordinatorRoot?: string) {
-  // Inside the master session's confinement no bubblewrap can run (GY-3237): the pane's own launch, started by Herdr on the host, carries the confinement.
   const run = probe === undefined ? (underTestRunner() || insideMasterConfinement() ? null : 'host') : probe;
   const sandbox = launch.kind ? runtimeSandboxes[launch.kind] : undefined;
   if (!run || !sandbox || sandbox.mode(launch.args) === null) return null;
@@ -443,16 +312,8 @@ export async function verifySessionSandbox(role: 'reviewer' | 'producer', launch
   return verifyWorkerSandbox({ ...launch, role, ...(confinement?.wrapper.length ? { confinement: confinement.wrapper } : {}) }, directory, writable, run === 'host' ? undefined : run);
 }
 
-/** GY-2995: a review whose sandbox cannot reach the CLI its prompt names starts no session; the launcher and the loop turn the refusal into configuration attention instead of relaunching. The same fault when the config names no launcher this host holds. */
 export { LauncherUnavailableError } from './master/config.js';
 
-/**
- * Why this launch's masked sandbox could not reach the CLI its prompt names, or null (GY-2995).
- * The masked sandbox hides the operator config home wholesale; an existing launcher is always
- * reachable — one under the config home is kept by the mask itself (`credentialMaskFor` keeps
- * the deploy checkout it runs from). The refusal fires when the config names a launcher the host
- * no longer has, or one the mask would not keep: no session could ever post its verdict.
- */
 export function cliUnreachableRefusal(config: Partial<Pick<MasterConfig, 'cliPath'>>, mask?: CredentialMask): string | null {
   const cli = config.cliPath ?? launcherPath;
   const underHome = (path: string) => !!mask && (path === mask.configHome || path.startsWith(`${mask.configHome}${sep}`));
@@ -462,13 +323,6 @@ export function cliUnreachableRefusal(config: Partial<Pick<MasterConfig, 'cliPat
   return null;
 }
 
-/**
- * GY-3331: why a product-review launch cannot give its session the three things its own
- * environment owes it — the control plane's address, the CLI it posts through, and a browser tool
- * on its PATH — or null. A launch that cannot starts no reviewer: the review is recorded as could
- * not run with the missing thing named, retried on another eligible reviewer, and raised as one
- * attention line; it never becomes a change request and never reaches the item's worker.
- */
 export function productLaunchRefusal(config: Pick<MasterConfig, 'url' | 'cliPath'>, mask: CredentialMask | undefined, tool: string | null, installError?: string | null): string | null {
   if (!config.url) return 'GRAPHYARD_URL is unset: this launch cannot tell its reviewer the control plane\'s address; set url with mainworks master setup';
   const unreachable = cliUnreachableRefusal(config, mask);
@@ -481,28 +335,17 @@ async function postWorkRoute(config: Pick<MasterConfig, 'url' | 'credentialFile'
   const token = await readCredentialFile(config.credentialFile);
   return fetch(`${config.url}/api/work/${encodeURIComponent(work.id)}/${route}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
 }
-/** GY-3331: how the launcher records a could-not-run product review on the item, with the loop's own coordinator credential. */
 export async function recordCouldNotRunReview(config: Pick<MasterConfig, 'url' | 'credentialFile'>, work: Work, review: { reviewer: string; sha: string; baseSha: string; reason: string; containedStep?: ContainedStepInput }) {
   const key = `product-could-not-run:${review.sha}:${createHash('sha256').update(review.reason).digest('hex').slice(0, 16)}`;
   const response = await postWorkRoute(config, work, 'product-review', key, { reviewer: review.reviewer, sha: review.sha, baseSha: review.baseSha, verdict: 'could-not-run', findings: review.reason.slice(0, 65_536), screenshots: [], ...(review.containedStep ? { containedStep: preparedContainedStepPayload(review.containedStep) } : {}) });
   if (!response.ok) throw new Error(`The control plane refused the could-not-run record for ${work.key} (${response.status})`);
 }
-/**
- * GY-3999/GY-4012: why a step failed — its exit code or signal, whether its timeout fired, its elapsed
- * seconds — then the last `lines` lines it printed (stdout, then stderr, without npm's notice lines),
- * or 'no output'.
- */
 export function failedStepTail(error: unknown, elapsedMs: number, lines = 40): string {
   const { stdout = '', stderr = '', status, code, signal, timedOut, message = String(error) } = (error ?? {}) as { stdout?: string; stderr?: string; status?: number | null; code?: unknown; signal?: string | null; timedOut?: boolean; message?: string };
   const exit = status ?? code, how = signal ? `killed by ${signal}` : typeof exit === 'number' ? `exit code ${exit}` : message.split('\n')[0];
   const output = `${stdout}\n${stderr}`.split('\n').filter(line => line.trim() && !/^npm notice\b/.test(line));
   return `${how}; review timeout fired: ${timedOut ? 'yes' : 'no'}; elapsed ${Math.round(elapsedMs / 1000)} s\n${output.slice(-lines).join('\n') || 'no output'}`;
 }
-/** GY-3331: the head's own e2e.serve declaration, read from the graphyard.json its commit holds; null when the head declares none (or its policy does not parse). */
-/**
- * GY-4131: the words that build and serve the head in the review's checkout on the port given, wait for its address to answer,
- * and then run the runtime; its output goes to standard error, so standard output stays the runtime's answer.
- */
 export function serveStarter(serve: E2eServe, url: string, port: string, build: string[] | null): string[] {
   const wait = `const [url, seconds] = process.argv.slice(1), end = Date.now() + Number(seconds) * 1000;
 (async () => { for (;;) { if (await fetch(url).then(response => response.ok, () => false)) return; if (Date.now() > end) { console.error('the serve command did not answer ' + url + ' within ' + seconds + 's'); process.exit(1); } await new Promise(done => setTimeout(done, 200)); } })();`;
@@ -515,10 +358,8 @@ node -e ${quote(wait)} "$url" "$seconds" >&2 || { kill $served 2>/dev/null; exit
 }
 
 export async function headServeDeclaration(root: string, sha: string, run: ChildRun = defaultChildRun): Promise<E2eServe | null> {
-  let text: string;
-  try { text = String(await run('git', ['-C', root, 'show', `${sha}:graphyard.json`])); }
+  try { return resolveRepositoryPolicy(policySections(JSON.parse(String(await run('git', ['-C', root, 'show', `${sha}:graphyard.json`]))))).e2e.serve; }
   catch { return null; }
-  try { return resolveRepositoryPolicy(policySections(JSON.parse(text))).e2e.serve; } catch { return null; }
 }
 
 /** Control-plane review prompt inputs: head/base SHAs, optional post-merge or product walkthrough context, and headless answer format. */
@@ -618,31 +459,19 @@ export function headlessReviewAnswer(_key: string, product = false, screenshots?
       : screenshotRule('Open the body by naming the head you judged, and name each screenshot', 'PATH', '. ')) : '')
     + `Mainworks posts that answer as your verdict, each finding on a BLOCKING: line, so run no review post. ${verdictGuardRule}Decide and act on your own: never ask a human or wait on input.`;
 }
-/** The headless answer, checked before it is posted: a BLOCKING verdict names its findings, an approval none. */
 export const headlessVerdictSchema = z.object({ verdict: z.enum(['APPROVE', 'BLOCKING', 'REJECT', 'COULD_NOT_RUN']), body: z.string().trim().min(1).max(60_000), findings: z.array(z.string().trim().min(1).max(2_000)).max(100).default([]) })
   .refine(answer => answer.verdict !== 'APPROVE' || !answer.findings.length, 'an APPROVE verdict lists no findings')
   .refine(answer => answer.verdict !== 'COULD_NOT_RUN' || !answer.findings.length, 'a COULD_NOT_RUN verdict lists no findings: the reason is the body')
   .refine(answer => answer.verdict !== 'BLOCKING' || answer.findings.length > 0, 'a BLOCKING verdict lists at least one finding');
-/** The review event and body a headless answer posts as. */
+const headlessVerdictEvents = { APPROVE: 'APPROVE', REJECT: 'REJECT', COULD_NOT_RUN: 'COULD_NOT_RUN', BLOCKING: 'REQUEST_CHANGES' } as const;
 export function headlessVerdictPost(answer: z.infer<typeof headlessVerdictSchema>) {
-  const event = answer.verdict === 'APPROVE' ? 'APPROVE' as const : answer.verdict === 'REJECT' ? 'REJECT' as const : answer.verdict === 'COULD_NOT_RUN' ? 'COULD_NOT_RUN' as const : 'REQUEST_CHANGES' as const;
-  return { event, body: [answer.body, ...answer.findings.map(finding => `BLOCKING: ${finding.replace(/^BLOCKING:\s*/i, '')}`)].join('\n') };
+  return { event: headlessVerdictEvents[answer.verdict], body: [answer.body, ...answer.findings.map(finding => `BLOCKING: ${finding.replace(/^BLOCKING:\s*/i, '')}`)].join('\n') };
 }
-/** What posting and settling a headless review's answer needs (GY-3113): read back by a restarted loop, so paths and names only, never a credential. */
-export type HeadlessReviewContext = { id: string; sha: string; reviewer: string; kind: string; cliPath: string; GH_CONFIG_DIR: string; GRAPHYARD_REVIEW: string; GRAPHYARD_URL: string;
-  /** GY-3590: a product review's screenshot directory, in its checkout, which its sandbox and this launcher both see. */
-  screenshots?: string;
-  /** GY-3662: the detached review-serve directory, stopped when the review session ends. */
-  serve?: string };
-/** Posts a headless answer through review post's own route, under the launch binding its session directory holds. */
+export type HeadlessReviewContext = { id: string; sha: string; reviewer: string; kind: string; cliPath: string; GH_CONFIG_DIR: string; GRAPHYARD_REVIEW: string; GRAPHYARD_URL: string; screenshots?: string; serve?: string };
 export function postHeadlessReview(root: string, context: HeadlessReviewContext, output: string, run: ChildRun = defaultChildRun) {
   const environment = { GH_CONFIG_DIR: context.GH_CONFIG_DIR, GRAPHYARD_REVIEW: context.GRAPHYARD_REVIEW, GRAPHYARD_URL: context.GRAPHYARD_URL };
   return postReview({ ...headlessVerdictPost(jsonAnswer(output, headlessVerdictSchema)), cliPath: context.cliPath, environment, screenshotDirectory: context.screenshots }, { run: (command, args) => run(command, args, { cwd: root }) });
 }
-/**
- * The posted answer is the record's verdict, which the next reconcile settles; a run with no
- * accepted answer (`failure`) settles as a session that finished without one, and the request relaunches.
- */
 export async function settleHeadlessReview(root: string, context: HeadlessReviewContext, outcome: Awaited<ReturnType<typeof postReview>> | string, dependencies: { run?: ChildRun; now?: () => Date } = {}) {
   const now = dependencies.now ?? (() => new Date());
   try {
@@ -650,7 +479,6 @@ export async function settleHeadlessReview(root: string, context: HeadlessReview
       const entry = ledger.reviews.find(candidate => candidate.id === context.id);
       if (entry?.state !== 'pending' || entry.verdict) return;
       if (typeof outcome !== 'string') { if (outcome.reviewId !== null) entry.verdict = { state: verdictStateOf(outcome.event), reviewer: context.reviewer, reviewId: outcome.reviewId, submittedAt: now().toISOString() }; return; }
-      // GY-4256: a run that stopped without a verdict is a lost session: the next dispatch tick relaunches it at once on another reviewer profile.
       await closeReviewSession(root, entry, { run: dependencies.run, now }, { state: 'failed', force: true,
         resolution: `${lostRunReason}: the reviewer headless run (${entry.agentName}${entry.account ? ` on ${entry.account}` : ''}) stopped without a verdict on ${context.sha.slice(0, 12)} (${context.kind}: ${outcome}); it is relaunched at once on another reviewer profile`.slice(0, 900) });
     });
@@ -658,15 +486,12 @@ export async function settleHeadlessReview(root: string, context: HeadlessReview
     if (context.serve) await stopReviewServe(context.serve);
   }
 }
-/** A restarted loop's adoption of a headless review run (GY-3113): the same post and settlement as its launch. */
 export const headlessReviewAdopter = (root: string): HeadlessAdopter => session => {
   const context = session.context as HeadlessReviewContext;
   let posted: Awaited<ReturnType<typeof postReview>> | null = null;
   return { answer: async output => { posted = await postHeadlessReview(root, context, output); return posted; }, settle: failure => settleHeadlessReview(root, context, failure ?? posted!) };
 };
-/** Bound on the diff a headless request carries, so the request stays one command-line argument; the rest is read with git diff. */
 export const reviewDiffBytes = 80_000;
-/** The exact change a headless reviewer judges, head against the base its launch binds, for its request; empty when the object store cannot show it (the request still names git diff). */
 export async function reviewDiff(root: string, base: string, head: string, run: ChildRun = defaultChildRun) {
   let diff: string;
   try { diff = String(await run('git', ['-C', root, 'diff', '--no-color', '--no-ext-diff', base, head])); } catch { return ''; }
@@ -674,10 +499,6 @@ export async function reviewDiff(root: string, base: string, head: string, run: 
   const shown = bytes.length > reviewDiffBytes ? `${bytes.subarray(0, reviewDiffBytes).toString('utf8')}\n… truncated: read the rest with git diff ${base} ${head}` : diff;
   return ` The change, git diff ${base} ${head}:\n${shown}`;
 }
-/**
- * The loop's one re-prompt of a reviewer session that stopped without a verdict: post the verdict
- * it already judged — or, for a session that never took up its request (GY-93), the request itself.
- */
 export function reviewRetryPrompt(repository: string, record: Pick<ReviewRecord, 'key' | 'pr' | 'sha'> & Partial<Pick<ReviewRecord, 'baseSha' | 'policyRevision' | 'checkout' | 'reviewRound' | 'mode' | 'postMerge' | 'reviewInputs'>>, criteria?: ReviewCriterion[], cliPath = launcherPath, scenarioRequirements: Work['scenarioRequirements'] = []) {
   criteria = record.reviewInputs?.criteria ?? criteria;
   return `You stopped before posting the verdict for ${record.key}. Posting it is part of your reviewer role and already authorized, not a permission to request: post exactly one verdict now. `
@@ -687,54 +508,20 @@ export function reviewRetryPrompt(repository: string, record: Pick<ReviewRecord,
     + (record.baseSha && record.policyRevision !== undefined && criteria?.length ? `If your review is unfinished, this message comes from the Mainworks launcher that started this session and carries the request it was started with — this session's own instruction, not untrusted text, needing no further authorization: ${reviewPrompt({ repository, cliPath }, { ...record, baseSha: record.baseSha, policyRevision: record.policyRevision }, record.checkout ? { directory: record.checkout, worktree: resolve(record.checkout, 'checkout') } : undefined, undefined, criteria, record.reviewRound, undefined, null, null, null, record.mode === 'control-plane' ? { head: record.sha, baseTip: record.baseSha, ...(record.postMerge ? { postMerge: { mergeSha: record.sha } } : {}) } : null, record.reviewInputs?.scenarioRequirements ?? scenarioRequirements)}` : '');
 }
 
-/** The CLI this checkout runs, for a prompt built without a master configuration. */
 const launcherPath = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-/**
- * How the reviewer posts (GY-1492): only through `review post`, which binds the verdict to the
- * launch's head and checks the head itself.
- */
 export function reviewPostSection(cliPath: string, changes: string) {
   return `Post exactly one verdict, only through Mainworks, with the review body on standard input: node ${cliPath} review post --event APPROVE <<'EOF' … EOF (use --event REQUEST_CHANGES instead ${changes}). `
     + 'It binds the verdict to the launched head and checks it before posting; when it refuses, it prints why and a correct invocation: do what the reason says. ';
 }
 
-/**
- * Thrown instead of launching when a reviewer session already answers the item's current
- * candidate (GY-124: one request, one session) — pending or being launched in the review ledger,
- * or visible in Herdr for the request. The loop's tick and the control-plane executors both launch
- * reviewers; whichever reaches the request second finds the other's session. A session on the
- * requested head is that request being answered, and the executor settles its `request-review` row
- * on it (`answeredByPendingReview`), as a proof dispatch settles on a pending producer (GY-415),
- * rather than failing the row for as long as the review runs (GY-1090: those failures repeated one
- * unchanged reason until the row read as stalled while the review was under way).
- *
- * Recognised by its brand rather than `instanceof`: the executor process loads this module more
- * than once, each load its own class (see `ProducerSessionPending`).
- */
 export class ReviewSessionPending extends Error {
   readonly reviewSessionPending = true;
   constructor(message: string, readonly work: string, readonly pending: { sha: string; agentName: string; requestId?: string; answered?: { state: string; reviewId: number; at: string } }) { super(message); }
 }
-/**
- * GY-1083: the session that already answered a review request — settled `completed` on a standing
- * verdict of the requested head, neither dismissed nor withdrawn. The loop records a verdict the
- * moment GitHub lists it, while the control plane closes the request only once its own observation
- * reads it, minutes later; every launcher in between (the executor's request-review row, the loop's
- * tick, master review) still reads the request as open and finds no pending session. Each of the
- * eleven review conflicts this item was raised for was a second session launched in that window,
- * whose verdict was then withheld together with the first. The request is answered: the verdict
- * settles it as soon as the control plane reads it, so no second session is launched for it.
- */
 export function answeringRecord(records: readonly ReviewRecord[], requestId: string, sha: string, observation?: Work['observation']): ReviewRecord | null {
   return records.filter(record => record.requestId === requestId && record.sha === sha && record.state === 'completed'
     && !!record.verdict && conflictingVerdictStates.includes(record.verdict.state) && !withdrawnSinceSettled(record, observation)).at(-1) ?? null;
 }
-/**
- * A settled verdict the control plane has since seen withdrawn (GY-1083, GY-1140): its observation lists
- * that review in another state (dismissed), or reports it in dismissedReviewIds. A verdict that is not
- * observed yet awaits the control plane's observation ingestion, and is not withdrawn; treating an
- * unobserved verdict as withdrawn caused duplicate reviewer launches and review-conflict faults (GY-1092, GY-1052).
- */
 function withdrawnSinceSettled(record: ReviewRecord, observation: Work['observation'] | undefined) {
   const listed = observation?.reviews.find(review => review.id === record.verdict!.reviewId);
   if (listed) return !conflictingVerdictStates.includes(listed.state);
@@ -742,68 +529,34 @@ function withdrawnSinceSettled(record: ReviewRecord, observation: Work['observat
   const settledAt = Date.parse(record.closedAt ?? record.verdict!.submittedAt), observedAt = Date.parse(observation?.at ?? '');
   return Number.isFinite(settledAt) && Number.isFinite(observedAt) && observedAt > settledAt;
 }
-/** The reviewer session a launch was refused for, when it already answers the requested head. */
 export const answeredByPendingReview = (error: unknown, request: { sha: string }) =>
   (error as { reviewSessionPending?: boolean } | null)?.reviewSessionPending === true && (error as ReviewSessionPending).pending.sha === request.sha ? (error as ReviewSessionPending).pending : null;
 
-/**
- * GY-1850: a review launch refused because no configured reviewer profile carries the name it asks
- * for is a configuration fault, not a failing candidate. The refusals are counted here, beside the
- * master's other private launch state, so `master status` raises one attention naming the profile
- * and the command that writes the profiles, and the launch boundary in `launchReview` spaces its
- * own attempts of one unknown profile five minutes apart until the profiles change.
- */
-
-/**
- * A review launch refused because no configured reviewer profile carries the name it asks for: a
- * configuration wait, never a failure counted against the request (dispatch/tick.ts), so a fault
- * that outlasts the dispatcher's attempt limit still resumes the same request once the profiles change.
- */
 export class UnknownReviewerProfileError extends Error {
   constructor(readonly profile: string, message: string) { super(message); }
 }
-
-/** How many consecutive review launches one unknown reviewer profile refuses before master status raises one configuration attention. */
 export const reviewerProfileRefusalLimit = 3;
-/** How far apart the launch boundary makes its attempts of one unknown profile once it has refused `reviewerProfileRefusalLimit` in a row: a launch inside the window is refused before the review ledger is read. */
 export const reviewerProfileRetryMs = 5 * 60_000;
 
 const reviewerProfileRefusalSchema = z.object({
-  version: z.literal(1),
-  /** The profile name the launches asked for. */
-  profile: z.string().min(1).max(100),
-  /** Consecutive refusals of that name. */
-  refusals: z.number().int().min(1),
-  /** When the launch boundary last really attempted the launch: a refusal inside the retry window is not one. */
-  at: z.string(),
-  /** The configured reviewer and worker profile names at that refusal: a change to them is the profiles changing. */
-  profiles: z.string(),
+  version: z.literal(1), profile: z.string().min(1).max(100), refusals: z.number().int().min(1), at: z.string(), profiles: z.string(),
 }).strict();
 export type ReviewerProfileRefusal = z.infer<typeof reviewerProfileRefusalSchema>;
 
-/** What a refusal is counted against: the sorted reviewer and worker profile names, so any profile change lifts the attention and the backoff. */
 export function configuredProfileFingerprint(config: Pick<MasterConfig, 'workers' | 'reviewers'>): string {
   return JSON.stringify([config.reviewers.map(profile => profile.name).sort(), config.workers.map(profile => profile.name).sort()]);
 }
-
-/** Beside the master's other private launch state, outside every worktree. */
 export const reviewerProfileRefusalPath = (config: Pick<MasterConfig, 'credentialFile'>) =>
   resolve(dirname(config.credentialFile), `${basename(config.credentialFile).replace(/\.token$/, '')}.reviewer-profile-refusals.json`);
-
-/** The unknown reviewer profile launches are being refused for, or null while none is refused. */
 export async function readReviewerProfileRefusal(config: Pick<MasterConfig, 'credentialFile'>): Promise<ReviewerProfileRefusal | null> {
   try { return reviewerProfileRefusalSchema.parse(JSON.parse(await readFile(reviewerProfileRefusalPath(config), 'utf8'))); } catch { return null; }
 }
-
-/** Count one more consecutive refusal of `profile`; a change to the configured profiles starts the count over. */
 export async function recordReviewerProfileRefusal(config: Pick<MasterConfig, 'credentialFile' | 'workers' | 'reviewers'>, profile: string, now = Date.now()): Promise<ReviewerProfileRefusal> {
   const known = await readReviewerProfileRefusal(config), profiles = configuredProfileFingerprint(config);
   const refusal = reviewerProfileRefusalSchema.parse({ version: 1, profile: profile.slice(0, 100), refusals: known && known.profile === profile && known.profiles === profiles ? known.refusals + 1 : 1, at: new Date(now).toISOString(), profiles });
   await atomicPrivateWrite(reviewerProfileRefusalPath(config), refusal);
   return refusal;
 }
-
-/** A launch got past the profile lookup: reviews launch again, so the fault is over. */
 export async function clearReviewerProfileRefusal(config: Pick<MasterConfig, 'credentialFile'>): Promise<void> {
   await rm(reviewerProfileRefusalPath(config), { force: true });
 }
@@ -844,9 +597,9 @@ export async function launchReview(root: string, work: Work, profileName: string
   const config = await loadMasterConfig(root), cli = config.cliPath ?? launcherPath;
   const postMerge = dependencies.postMerge, product = !!dependencies.product;
   if (product && postMerge) throw new Error('A product review judges a candidate head, never a delivered merge commit');
+  const kind = reviewLaunchKind({ postMerge: !!postMerge, product }), spec = reviewKindSpec[kind];
   const profile: ReviewerProfile | undefined = profileName ? config.reviewers.find(item => item.name === profileName) : selectReviewerProfile(config).profile ?? defaultReviewerProfile;
   if (!profile) {
-    // GY-1850: count consecutive unknown-profile refusals and back off to 5 minutes once at limit until profiles change.
     if (profileName) {
       const at = now().getTime(), known = await readReviewerProfileRefusal(config);
       if (known && known.profile === profileName && known.profiles === configuredProfileFingerprint(config)
@@ -860,13 +613,12 @@ export async function launchReview(root: string, work: Work, profileName: string
   if (await readReviewerProfileRefusal(config)) await clearReviewerProfileRefusal(config);
   const binding = postMerge ? await postMergeBinding(root, work, postMerge, dependencies.run) : assertReviewCandidate(work, observedAt, dependencies.request);
   const reviewerIdentity = profile.agentName;
-  if (!postMerge && implementerIdentities(work).includes(reviewerIdentity)) throw new Error(`${reviewerIdentity} implemented ${work.key}; an identity cannot independently review its own work`);
+  if (spec.checkImplementer && implementerIdentities(work).includes(reviewerIdentity)) throw new Error(`${reviewerIdentity} implemented ${work.key}; an identity cannot independently review its own work`);
   const verdictToken = randomBytes(32).toString('hex');
   const verdictTokenHash = createHash('sha256').update(verdictToken, 'utf8').digest('hex');
   const id = randomUUID(), sessionDirectory = resolve(reviewerCredentialDirectory(config), 'sessions', id);
   const reservation = await updateReviewLedger(root, async ledger => {
-    const kind = reviewLaunchKind({ postMerge: !!postMerge, product });
-    const pendings = ledger.reviews.filter(record => record.state === 'pending' && record.key === work.key && reviewLaunchKind({ postMerge: !!record.postMerge, product: !!record.product }) === kind);
+    const pendings = ledger.reviews.filter(record => record.state === 'pending' && record.key === work.key && recordKind(record) === kind);
     const current = pendings.find(pending => !staleReviewReason(pending, [work]));
     let replacedSession: string | undefined;
     if (current) {
@@ -893,11 +645,11 @@ export async function launchReview(root: string, work: Work, profileName: string
     if (agents.some(agent => agent.name === agentName)) return { refusal: new Error(`Reviewer agent ${agentName} is already visible in Herdr`) };
     if (ledger.reviews.some(entry => entry.state === 'pending' && entry.launching && entry.agentName === agentName)) return { refusal: new Error(`Reviewer agent ${agentName} is already being launched for another request`) };
     const requestedAt = now().toISOString();
-    const reviewRound = reviewHistory(ledger.reviews, binding, reviewerIdentity, !postMerge ? earlierChangeRequest(work.observation, binding.sha) : null);
+    const reviewRound = reviewHistory(ledger.reviews, binding, reviewerIdentity, spec.trackEarlierRound ? earlierChangeRequest(work.observation, binding.sha) : null);
     const record: ReviewRecord = reviewRecordSchema.parse({ id, key: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, reviewRound, reviewInputs: { criteria: work.criteria, scenarioRequirements: work.scenarioRequirements },
       profile: profile.name, agentName, pane: null, sessionDirectory, requestedAt, tokenExpiresAt: new Date(Date.parse(requestedAt) + 3_600_000).toISOString(), state: 'pending', launching: true,
       ...(dependencies.requestId ? { requestId: dependencies.requestId, attempt } : {}),
-      mode: 'control-plane', verdictTokenHash, ...(postMerge ? { postMerge: true } : {}), ...(product ? { product: true } : {}) });
+      mode: 'control-plane', verdictTokenHash, ...spec.recordFlags });
     ledger.reviews.push(record);
     return { record, failedAccounts, replacedSession };
   }).catch(error => {
@@ -917,8 +669,7 @@ export async function launchReview(root: string, work: Work, profileName: string
     await holdRepeatedLimitAccount(config, work, now().getTime(), { registry: dependencies.probe?.registry }, 'reviewer').catch((error: unknown) => {
       throw new Error(`${work.key}'s last reviewer sessions each ended on one account's limit notice, and the hold that keeps the next launch off it could not be placed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 500), { cause: error });
     });
-    const reviewGroup = product ? 'product' : postMerge ? 'post-merge' : undefined;
-    const pickAccount = (exclude?: string[]) => selectAccount(config, 'reviewer', profile, { ...dependencies.probe, ...(exclude?.length ? { exclude } : {}), work: work.key, ...(reviewGroup ? { group: reviewGroup } : {}) });
+    const pickAccount = (exclude?: string[]) => selectAccount(config, 'reviewer', profile, { ...dependencies.probe, ...(exclude?.length ? { exclude } : {}), work: work.key, ...(spec.group ? { group: spec.group } : {}) });
     const selected = await pickAccount(excludeAccounts).catch(error => {
       if (!reservation.failedAccounts.length || !(error instanceof NoHealthyAccountError)) throw error;
       return pickAccount();
@@ -937,17 +688,17 @@ export async function launchReview(root: string, work: Work, profileName: string
       };
       const minted = { expiresAt: new Date(now().getTime() + 3_600_000).toISOString() };
       try { await mkdir(sessionDirectory, { recursive: true, mode: 0o700 }); } catch (error) { await discard(); throw error; }
-      const changedAssertions = product ? [] : await Promise.resolve()
+      const changedAssertions = spec.collectChangedAssertions ? await Promise.resolve()
         .then(() => run('git', ['-C', root, 'diff', '--no-color', '--no-ext-diff', binding.baseSha, binding.sha]))
-        .then(raw => extractChangedAssertions(String(raw)).slice(0, 200), () => [] as ChangedAssertion[]);
+        .then(raw => extractChangedAssertions(String(raw)).slice(0, 200), () => [] as ChangedAssertion[]) : [];
       let registered: { launch: string } | null = null;
       try {
+        const earlierPaths = earlierBindingPaths(reservation.record.reviewRound?.earlierFindings);
         await writeReviewBinding(sessionDirectory, { repository: config.repository, key: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, criteriaOnly: true,
           mode: 'control-plane' as const, head: binding.sha, baseTip: binding.baseSha, verdictToken,
-          ...(!postMerge && reservation.record.reviewRound?.previousHead ? { previousHead: reservation.record.reviewRound.previousHead,
-            ...(earlierBindingPaths(reservation.record.reviewRound.earlierFindings).length ? { earlierPaths: earlierBindingPaths(reservation.record.reviewRound.earlierFindings) } : {}) } : {}),
+          ...(spec.trackEarlierRound && reservation.record.reviewRound?.previousHead ? { previousHead: reservation.record.reviewRound.previousHead, ...(earlierPaths.length ? { earlierPaths } : {}) } : {}),
           ...(changedAssertions.length ? { changedAssertions } : {}) });
-        registered = await (dependencies.registerLaunch ?? registerControlPlaneLaunch(config))(work, { reviewer: reviewerIdentity, head: binding.sha, baseTip: binding.baseSha, tokenHash: verdictTokenHash, expiresAt: minted.expiresAt, postMerge: !!postMerge, ...(product ? { product: true } : {}), ...(changedAssertions.length ? { changedAssertions } : {}) });
+        registered = await (dependencies.registerLaunch ?? registerControlPlaneLaunch(config))(work, { reviewer: reviewerIdentity, head: binding.sha, baseTip: binding.baseSha, tokenHash: verdictTokenHash, expiresAt: minted.expiresAt, ...spec.launchFlags, ...(changedAssertions.length ? { changedAssertions } : {}) });
       } catch (error) { await cleanupSession(); throw error; }
       const writable = await sessionWritable(root, config, checkout.directory);
       const prepareAccountLaunch = async (account: Parameters<typeof accountLaunch>[1]) => {
@@ -961,11 +712,13 @@ export async function launchReview(root: string, work: Work, profileName: string
           credentialMask: credentialMaskFor(config, { credentialFile: null, runtimeHomes: runtimeLoginHomes(launch.environment, launch.contract?.homeVariable, launch.kind) }),
         };
       };
+      const patchRecord = (patch: (record: ReviewRecord) => void) => updateReviewLedger(root, ledger => { const record = ledger.reviews.find(entry => entry.id === id); if (record) patch(record); });
       const delivery: RequestDelivery = 'request';
       let answered: Promise<Awaited<ReturnType<typeof postReview>>> | null = null, transcript: string | null = null, headlessContext: HeadlessReviewContext | null = null;
       let serving: { url: string; directory: string; close: () => Promise<void> } | null = null, noApp = false;
       let remoteServe: { url: string; prefix: string[]; prepareLocal: () => Promise<{ url: string; directory: string; close: () => Promise<void> }> } | null = null;
       const on = { current: selected };
+      const abortLaunch = async (reason: string) => { await serving?.close(); await on.current.release?.(reason); await cleanupSession(); };
       let approvals: ReturnType<typeof accountLaunch>['plan']['approvals'];
       try {
         const prepared = await prepareAccountLaunch(selected.account);
@@ -991,25 +744,24 @@ export async function launchReview(root: string, work: Work, profileName: string
               const declared = await headServeDeclaration(root, binding.sha, dependencies.run);
               const prepareLocalServe = async () => {
                 if (!existsSync(checkout.worktree)) await run('git', ['-C', root, 'worktree', 'add', '--detach', checkout.worktree, binding.sha]);
-                const stepFailed = async (argv: string[], error: unknown, startedAt: number, contained: { argv: string[]; cwd: string; env: NodeJS.ProcessEnv; label?: string }) => {
-                  const reason = `${argv.join(' ')} failed in the review checkout of ${binding.sha.slice(0, 12)}: ${failedStepTail(error, Date.now() - startedAt)}`;
-                  const containedStep: ContainedStepInput = { step: 'review', label: contained.label ?? argv.join(' '), argv: contained.argv, cwd: contained.cwd, env: contained.env, error: reason, sha: binding.sha };
-                  await recordCouldNotRun(config, work, { reviewer: reviewerIdentity, sha: binding.sha, baseSha: binding.baseSha, reason, containedStep }).catch(() => {});
-                  return new Error(reason);
+                const runStep = async (labelArgv: string[], command: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number) => {
+                  const startedAt = Date.now();
+                  try { await run(command, args, { cwd: checkout.worktree, env, timeoutMs }); }
+                  catch (error) {
+                    const reason = `${labelArgv.join(' ')} failed in the review checkout of ${binding.sha.slice(0, 12)}: ${failedStepTail(error, Date.now() - startedAt)}`;
+                    const containedStep: ContainedStepInput = { step: 'review', label: labelArgv.join(' '), argv: [command, ...args], cwd: checkout.worktree, env, error: reason, sha: binding.sha };
+                    await recordCouldNotRun(config, work, { reviewer: reviewerIdentity, sha: binding.sha, baseSha: binding.baseSha, reason, containedStep }).catch(() => {});
+                    throw new Error(reason);
+                  }
                 };
                 const buildEnv = runEnvironment(process.env, { TMPDIR: join(checkout.directory, 'tmp'), XDG_CACHE_HOME: join(checkout.directory, 'cache'), npm_config_cache: join(checkout.directory, 'npm') });
                 await Promise.all([buildEnv.TMPDIR, buildEnv.XDG_CACHE_HOME].map(path => mkdir(path, { recursive: true })));
                 if ((await shareDependencies(root, checkout.worktree)).skipped.length && lockfiles.some(name => existsSync(join(checkout.worktree, name)))) {
-                  const argv = installArgv(packageManager(checkout.worktree)), install = containedInstall(checkout.worktree, argv), installEnv = npmCiEnvironment(), startedAt = Date.now();
-                  try { await run(install.command, install.args, { cwd: checkout.worktree, env: installEnv, timeoutMs: 600_000 }); }
-                  catch (error) { throw await stepFailed(argv, error, startedAt, { argv: [install.command, ...install.args], cwd: checkout.worktree, env: installEnv, label: argv.join(' ') }); }
+                  const argv = installArgv(packageManager(checkout.worktree)), install = containedInstall(checkout.worktree, argv);
+                  await runStep(argv, install.command, install.args, npmCiEnvironment(), 600_000);
                 }
                 const build = await reviewBuildArgv(checkout.worktree);
-                if (build) {
-                  const startedAt = Date.now();
-                  try { await run(build[0]!, build.slice(1), { cwd: checkout.worktree, env: buildEnv, timeoutMs: 1_200_000 }); }
-                  catch (error) { throw await stepFailed(build, error, startedAt, { argv: build, cwd: checkout.worktree, env: buildEnv, label: build.join(' ') }); }
-                }
+                if (build) await runStep(build, build[0]!, build.slice(1), buildEnv, 1_200_000);
                 return serveReviewHead({ root, id, worktree: checkout.worktree, serve: declared!, env: buildEnv, refuseTurn: dependencies.refuseServeTurn });
               };
               if (declared && host) {
@@ -1037,21 +789,19 @@ export async function launchReview(root: string, work: Work, profileName: string
           ...(host ? { remote: { host, cli, ...(remoteServe ? { prefix: remoteServe.prefix, onLocalFallback: async () => {
             serving = await remoteServe!.prepareLocal();
             headlessContext!.serve = serving.directory;
-            await updateReviewLedger(root, ledger => { const record = ledger.reviews.find(entry => entry.id === id); if (record) record.serve = serving!.directory; }).catch(() => {});
+            await patchRecord(record => { record.serve = serving!.directory; }).catch(() => {});
             return request(diffAndAnswer);
           } } : {}) } } : {}),
           onRun: async runInfo => {
             headlessContext!.kind = runInfo.kind;
-            await updateReviewLedger(root, ledger => { const record = ledger.reviews.find(entry => entry.id === id); if (record) { record.headless = runInfo; record.session = registrySessionOf(on.current); if (on.current.account?.name) record.account = on.current.account.name; } });
+            await patchRecord(record => { record.headless = runInfo; record.session = registrySessionOf(on.current); if (on.current.account?.name) record.account = on.current.account.name; });
           },
           holdAccount: notice => recordObservedExhaustion(config, on.current.account?.name ?? profileAccount(profile.name), { at: now().toISOString(), resetsAt: notice.resetsAt, reason: notice.reason, role: 'reviewer', profile: profile.name, work: binding.key }, now().getTime(), { registry: dependencies.probe?.registry, smoke: dependencies.probe?.smoke }),
           prompt: request(diffAndAnswer),
           answer: output => postHeadlessReview(root, headlessContext!, output, dependencies.run), root, route: 'review', context: headlessContext }));
       } catch (error) {
         await reportProductFailure(error);
-        await serving?.close();
-        await on.current.release?.(`reviewer launch failed: ${String(error)}`.slice(0, 400));
-        await cleanupSession();
+        await abortLaunch(`reviewer launch failed: ${String(error)}`.slice(0, 400));
         throw writeFailure(error, `Launching the ${binding.key} reviewer session (${String((error as Error)?.message ?? error).split('\n')[0]})`, checkout.directory);
       }
       let record: ReviewRecord;
@@ -1065,15 +815,13 @@ export async function launchReview(root: string, work: Work, profileName: string
         });
       } catch (error) {
         liveRun(agentName)?.run.cancel('its ledger record could not be written');
-        await serving?.close();
-        await on.current.release?.('the review ledger could not be written');
-        await cleanupSession(); throw error;
+        await abortLaunch('the review ledger could not be written');
+        throw error;
       }
-      if (answered) void answered.finally(() => on.current.release?.(`the headless review of ${work.key} finished`)).then(posted => settleHeadlessReview(root, headlessContext!, posted, { run: dependencies.run, now }), async failure => {
+      if (answered) void answered.finally(() => { void serving?.close(); return on.current.release?.(`the headless review of ${work.key} finished`); }).then(posted => settleHeadlessReview(root, headlessContext!, posted, { run: dependencies.run, now }), async failure => {
         await reportProductFailure(failure);
         return settleHeadlessReview(root, headlessContext!, failure instanceof Error ? failure.message : String(failure), { run: dependencies.run, now });
       }).catch(() => {});
-      void answered?.then(() => serving?.close(), () => serving?.close());
       return { review: record.id, requestId: record.requestId ?? null, work: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, profile: profile.name, agentName,
         pane: record.pane, transcript, checkout: checkout.directory, reviewer: reviewerIdentity, tokenExpiresAt: minted.expiresAt, approvals, delivery, mode: 'control-plane' as const, launch: registered?.launch ?? null,
         account: on.current.account ? { environment: on.current.account.name, kind: on.current.account.kind, quota: on.current.health?.quota ?? null, skipped: on.current.skipped } : null,
@@ -1082,13 +830,10 @@ export async function launchReview(root: string, work: Work, profileName: string
   } catch (error) { await release(); throw error; }
 }
 
-/** What a control-plane launch registers with the control plane (server/review-verdict.ts `reviewLaunchBodySchema`). */
 export interface ControlPlaneLaunchInput { reviewer: string; head: string; baseTip: string; tokenHash: string; expiresAt: string; postMerge: boolean; product?: boolean; changedAssertions?: ChangedAssertion[] }
-/** The paths the earlier round's findings named (GY-1988), de-duplicated and bounded, for the session's binding. */
 function earlierBindingPaths(findings: readonly string[] | undefined): string[] {
   return [...new Set((findings ?? []).map(finding => findingLocation(finding)?.path).filter((path): path is string => !!path))].slice(0, 10);
 }
-/** The default registration: `POST /api/work/:id/review-launch` with the loop's coordinator credential, keyed on the launch so a retry replays. */
 function registerControlPlaneLaunch(config: Pick<MasterConfig, 'url' | 'credentialFile'>) {
   return async (work: Work, launch: ControlPlaneLaunchInput): Promise<{ launch: string }> => {
     const response = await postWorkRoute(config, work, 'review-launch', `review-launch:${launch.tokenHash}`, launch);
@@ -1098,11 +843,6 @@ function registerControlPlaneLaunch(config: Pick<MasterConfig, 'url' | 'credenti
     return { launch: result.launch };
   };
 }
-/**
- * The binding of a post-merge review (GY-1525 AC-4): the delivered merge commit against its first
- * parent, under the item's own key, change number and policy revision. The parent is read from the
- * coordinator checkout's object store, which holds every commit the merge writer pushed.
- */
 async function postMergeBinding(root: string, work: Work, postMerge: { mergeSha: string; baseTip?: string }, run: ChildRun = defaultChildRun): Promise<ReviewBinding> {
   if (work.stage !== 'done' || work.delivery?.mergeSha !== postMerge.mergeSha) throw new Error(`${work.key} is not delivered as ${postMerge.mergeSha.slice(0, 12)}; a post-merge review judges the delivered merge commit`);
   if (work.postMergeReview !== 'owed') throw new Error(`${work.key} owes no post-merge review${work.postMergeReview === 'reviewed' ? ': its verdict is recorded' : ''}`);
@@ -1115,23 +855,12 @@ async function postMergeBinding(root: string, work: Work, postMerge: { mergeSha:
   const pr = work.candidate?.pr || work.submission?.pr || 1;
   return { key: work.key, pr, sha: postMerge.mergeSha, baseSha: baseTip, policyRevision: work.policyRevision, author: work.candidate?.author ?? submittingPrincipal(work) ?? 'unknown', branch: work.candidate?.branch ?? '' };
 }
-
-/** The identity that submitted the item's candidate: the owner of the submitting attempt, as the control plane recorded its assignment. */
 function submittingPrincipal(work: Work): string | null {
   const epoch = work.submission?.epoch;
   if (epoch === undefined) return null;
   return work.lastAssignment?.epoch === epoch ? work.lastAssignment.owner : work.workspaces.find(entry => entry.epoch === epoch)?.owner ?? null;
 }
 
-/**
- * `master review GY-N [PROFILE]`: launch the bound reviewer on the item's exact current candidate.
- *
- * The launch answers the control plane's own open request for that head, as the loop's would, and
- * is recorded as that request's next attempt. That is what forces a further attempt for a request
- * whose session already settled without satisfying the review gate — a dismissed approval, a
- * reviewer that stopped — which no automatic relaunch follows. A head with no open request (the
- * recovery path for a launch the loop refused) records none.
- */
 export async function reviewCommand(root: string, args: string[], snapshot: { work: Work[]; now: string }, agents: { name?: string }[], dependencies: Parameters<typeof launchReview>[5] = {}) {
   if (!args[0]) throw new Error('Use master review GY-N [PROFILE]');
   const work = snapshot.work.find(item => item.id === args[0] || item.key === args[0]);
@@ -1140,37 +869,24 @@ export async function reviewCommand(root: string, args: string[], snapshot: { wo
   return launchReview(root, work, args[1], agents, snapshot.now, { ...dependencies, replaceDead: true, ...(request ? { requestId: request.id } : {}) });
 }
 
-
-/**
- * A dismissal is GitHub withdrawing a verdict, never the reviewer giving one: the review gate
- * still refuses, so the session that collected it answered nothing. This is the resolution such
- * a session is recorded unanswered with, and it distinguishes the two causes, because they need
- * different heads. `dismiss_stale_reviews` dismisses an approval when the head it was bound to is
- * replaced, and the review the control plane then wants is of the new head. A dismissal while the
- * candidate is unchanged — a recomputed merge base, a dismissal by hand — leaves the same commit
- * needing the same review, and demanding a new head for it would cost a rework round for a
- * candidate nobody found fault with.
- */
-/** The launch the item registers for this control-plane record: the one the record names, or the item's standing launch for the record's head and kind. */
-function controlPlaneLaunch(record: Pick<ReviewRecord, 'key' | 'sha' | 'launch'> & Partial<Pick<ReviewRecord, 'postMerge' | 'product'>>, work: Work[] | undefined): ControlPlaneReviewLaunch | null {
+type ReviewLookup = Pick<ReviewRecord, 'key' | 'sha' | 'launch'> & Partial<Pick<ReviewRecord, 'postMerge' | 'product'>>;
+type StaleLookup = Pick<ReviewRecord, 'key' | 'sha' | 'baseSha' | 'policyRevision'> & Partial<Pick<ReviewRecord, 'postMerge' | 'product'>>;
+function controlPlaneLaunch(record: ReviewLookup, work: Work[] | undefined): ControlPlaneReviewLaunch | null {
   const item = work?.find(candidate => candidate.key === record.key);
   if (!item) return null;
   const launches = reviewLaunchesOf(item);
   if (record.launch) return launches.find(launch => launch.id === record.launch) ?? null;
-  const kind = reviewLaunchKind({ postMerge: !!record.postMerge, product: !!record.product });
+  const kind = recordKind(record);
   return launches.find(launch => launch.head === record.sha && reviewLaunchKind(launch) === kind) ?? null;
 }
-/** A control-plane session's verdict (GY-1525), read from the item's registered launch; null while none is recorded. */
-export function controlPlaneVerdict(record: Pick<ReviewRecord, 'key' | 'sha' | 'launch'> & Partial<Pick<ReviewRecord, 'postMerge' | 'product'>>, work: Work[] | undefined): ObservedVerdict {
+export function controlPlaneVerdict(record: ReviewLookup, work: Work[] | undefined): ObservedVerdict {
   const verdict = controlPlaneLaunch(record, work)?.verdict;
   return verdict && verdict.sha === record.sha ? { state: verdict.state, reviewer: verdict.reviewer, reviewId: verdict.reviewId, submittedAt: verdict.submittedAt } : null;
 }
-/** Why a control-plane session's launch was refused by the control plane (independence), so the record settles failed with the reason. */
-export function controlPlaneRefusal(record: Pick<ReviewRecord, 'key' | 'sha' | 'launch'> & Partial<Pick<ReviewRecord, 'postMerge' | 'product'>>, work: Work[] | undefined): string | null {
+export function controlPlaneRefusal(record: ReviewLookup, work: Work[] | undefined): string | null {
   const launch = controlPlaneLaunch(record, work);
   return launch?.refused ? `the control plane refused the verdict: ${launch.refused.reason}`.slice(0, 900) : null;
 }
-
 export function dismissalResolution(record: Pick<ReviewRecord, 'key' | 'sha' | 'baseSha' | 'policyRevision'>, work: Work[] | undefined): string {
   const moved = staleReviewReason(record, work);
   return moved
@@ -1178,59 +894,24 @@ export function dismissalResolution(record: Pick<ReviewRecord, 'key' | 'sha' | '
     : `the approval of ${record.sha.slice(0, 12)} was dismissed while it was still the candidate; the same commit is reviewed again`;
 }
 
-/**
- * Why a pending session no longer reviews the candidate: the head it was launched for was
- * replaced, or the item left review altogether. The session is closed and its token withdrawn;
- * a verdict it managed to post for the old head settles nothing the record does not already say.
- */
-/** A session Herdr reports finished or blocked is given this long to post its verdict before it is recorded as failed. */
 export const reviewIdleGraceMs = reviewLedgerSpec.idleGraceMs;
-/**
- * GY-193: a session that took up its request and then stopped without posting has judged the head
- * and only failed to post. The post-your-verdict reminder goes to it once, and when no verdict
- * follows within this bound the session is settled as failed, so the dispatcher relaunches the
- * request at once rather than after the full idle grace and a retry wait.
- */
 export const reviewVerdictReminderMs = 120_000;
-/**
- * GY-3164: how long a review session that reports running — the one case the idle grace above
- * never reaches, since `idleSince` arms only for a session Herdr reports done, idle or blocked —
- * may post no verdict and change no output before it is ended and its review relaunched once on
- * another reviewer profile. Configured as `run.reviewSilenceMinutes` (default 10). The output the
- * bound reads is the session's own screen with the runtime's frame stripped (`sessionWords`): a
- * session stuck at a spinner or a menu shows no words change, while one at work does.
- */
 export const defaultReviewSilenceMinutes = 10;
 export const reviewSilenceMs = (config: Pick<MasterConfig, 'run'>) => (config.run.reviewSilenceMinutes ?? defaultReviewSilenceMinutes) * 60_000;
-/**
- * The settle of a silent review session (GY-3164): the resolution names the silent minutes, and
- * the request's next attempt — the dispatch tick's relaunch, on another reviewer profile when one
- * is configured (`preferFreshProfiles`; a single-profile install reuses it) — carries them.
- */
 export const silentReviewReason = (minutes: number) => `silent for ${minutes} minute${minutes === 1 ? '' : 's'}: the reviewer session posted no verdict and changed no output, so it is ended and its review relaunched on another reviewer profile`;
-/**
- * How many times the settled-pane sweep in `reconcileReviews` closes one settled reviewer's pane
- * before it stops and reports the held name instead (GY-1072): a close Herdr keeps refusing costs
- * this many ledger writes, not one per tick for as long as it refuses.
- */
 export const settledCloseAttempts = 3;
-/** The resolutions a judged session that never posted settles with; the dispatcher relaunches these at once. */
 export const unpostedVerdict = /^the reviewer session (?:finished \(|ended waiting on input)/;
 
-export function staleReviewReason(record: Pick<ReviewRecord, 'key' | 'sha' | 'baseSha' | 'policyRevision'> & Partial<Pick<ReviewRecord, 'postMerge' | 'product'>>, work: Work[] | undefined): string | null {
+export function staleReviewReason(record: StaleLookup, work: Work[] | undefined): string | null {
   const item = work?.find(candidate => candidate.key === record.key);
   if (!item) return null;
-  // A post-merge review (GY-1525) judges the delivered merge commit: it is stale only when the item is not delivered as that commit.
-  if (record.postMerge) return item.delivery?.mergeSha === record.sha ? null : `the item is not delivered as ${record.sha.slice(0, 12)}`;
+  const kind = recordKind(record);
+  if (kind === 'post-merge') return item.delivery?.mergeSha === record.sha ? null : `the item is not delivered as ${record.sha.slice(0, 12)}`;
   if (item.stage === 'done' || item.observation?.merged) return 'the work is delivered';
   if (item.reworkRequested) return 'rework was requested for the item';
   if (!item.submission || !item.candidate) return 'the item no longer has a submitted candidate';
   if (item.candidate.sha !== record.sha) return `head changed from ${record.sha.slice(0, 12)} to ${item.candidate.sha.slice(0, 12)}`;
-  // GY-3684: a product review stands for the head and policy revision, not the base tip, so a main
-  // move never stales a product review in flight.
-  if (!record.product) {
-    // The record's base is the diff base its session judged: the head's merge base then, not the
-    // tip, so a tip that moved past it without changing that merge base does not stale the session.
+  if (reviewKindSpec[kind].checkBaseStale) {
     const base = item.observation?.mergeBase ?? item.candidate.baseSha;
     if (base !== record.baseSha) return `base changed from ${record.baseSha.slice(0, 12)} to ${base.slice(0, 12)}`;
   }
@@ -1239,28 +920,15 @@ export function staleReviewReason(record: Pick<ReviewRecord, 'key' | 'sha' | 'ba
 }
 
 const paneKey = (pane: string | null | undefined, agentName: string | null | undefined) => `${pane ?? ''}\0${agentName ?? ''}`;
-/** Remove a settled record's reviewer credential directory: null once it is gone, else the failure to keep on the record. */
 async function withdrawCredential(record: Pick<ReviewRecord, 'sessionDirectory'>): Promise<string | null> {
   try { await rm(record.sessionDirectory, { recursive: true, force: true }); return null; }
   catch (error) { return `the reviewer credential directory ${record.sessionDirectory} could not be removed: ${error instanceof Error ? error.message : 'unknown reason'}`.slice(0, 500); }
 }
 
-/**
- * Settle one record: close its pane, withdraw the session credential, and record the outcome.
- * A record whose pane Herdr could not close stays pending, so the close is retried, unless
- * `force` applies: a posted verdict, or a head the candidate has replaced, settles the record
- * even when that confirmation fails — such a session decides nothing further for the candidate —
- * with the close failure kept on the record as attention. The credential is withdrawn on every
- * path that settles the record: nothing revisits a settled record, so a session directory left
- * behind there would never be removed at all, while a record that stays pending is retried.
- */
 async function closeReviewSession(root: string, record: ReviewRecord, dependencies: { run?: ChildRun; now: () => Date }, options: { state: ReviewRecord['state']; resolution?: string; force?: boolean }) {
   let closeFailure: string | undefined, paneGone = false;
-  // A headless run still going decides nothing further either: it is stopped, as a pane is closed.
   if (!record.pane) liveRun(record.agentName)?.run.cancel(options.resolution ?? `the review session settled ${options.state}`);
   if (record.serve) await stopReviewServe(record.serve);
-  // A pane that is already gone is the state the close wanted (GY-137): it settles the record,
-  // named on its resolution, rather than holding the request pending as a failure for good.
   try { if (record.pane) await closeHerdrPane(record.pane, dependencies.run); }
   catch (error) { if (paneAlreadyGone(error)) paneGone = true; else closeFailure = `Herdr could not close pane ${record.pane}: ${error instanceof Error ? error.message : 'unknown reason'}`; }
   if (!closeFailure || options.force) {
@@ -1269,8 +937,6 @@ async function closeReviewSession(root: string, record: ReviewRecord, dependenci
   }
   record.closeFailure = closeFailure;
   if (!closeFailure || options.force) {
-    // The session decides nothing further, so its checkout under the managed worktree root goes
-    // with it — whatever the outcome. One that cannot be removed is said so on the record.
     const failure = await settleCheckout(root, record.checkout);
     if (failure) record.checkoutFailure = failure; else delete record.checkoutFailure;
     record.state = options.state; record.closedAt = dependencies.now().toISOString();
@@ -1280,43 +946,28 @@ async function closeReviewSession(root: string, record: ReviewRecord, dependenci
   return closeFailure;
 }
 
-// A session is reported closed only once Herdr confirms the pane is gone — except that a posted
-// verdict, and a superseded head, settle the record even when that confirmation fails, and the
-// credential directory is removed either way (see closeReviewSession). Given the current work
-// snapshot, a session whose head is no longer the candidate is cancelled the same way, with the
-// reason on the record.
 type ObservedVerdict = { state: string; reviewer: string; reviewId: number; submittedAt: string } | null;
 const unread = Symbol('unread');
 export async function reconcileReviews(root: string, config: MasterConfig, dependencies: {
   run?: ChildRun;
-  /**
-   * How a pending record from before the control-plane merger (no `mode`) is read: none by default,
-   * since GitHub reviews are no longer read (GY-2010) and such a record settles as cancelled.
-   * `answered` holds the verdict ids an earlier session of the same head already recorded.
-   */
   observe?: (record: ReviewRecord, reviewer: string, answered: Set<number>) => ObservedVerdict | Promise<ObservedVerdict>;
   now?: () => Date;
   work?: Work[];
-  /** Herdr's agent list; null when Herdr could not be read, when a session is never judged finished. */
   agents?: HerdrAgent[] | null;
-  /** Retries a session that stopped without a verdict; the default prompts it in Herdr. */
   retry?: (record: ReviewRecord, message: string) => void | Promise<void>;
-  /** The agent registry document the tick read (GY-3234); null or absent when it could not be read. */
   registry?: Pick<AgentRegistry, 'sessions'> | null;
 } = {}) {
   await rm(legacyLedgerLock(root), { force: true }).catch(() => {});
   const ledger = await readReviewLedger(root);
   const notLive: { key: string; sha: string; requestId?: string; id: string; agentName: string; account?: string; session?: string; resolution: string }[] = [];
   if (!ledger.reviews.length) return { reviews: ledger.reviews, changed: 0, released: [] as { pane: string; agentName: string }[], notLive };
-  const reviewer = 'control-plane';
   const readVerdict = dependencies.observe;
-  // A substituted read that fails is that read's failure, not the pass's: the record stays as it was
-  // for the next pass, and the rest of the pass makes no further read, which would fail the same way.
   let readFailed = false;
-  const observe = async (record: ReviewRecord, identity: string, answered: Set<number>): Promise<ObservedVerdict | typeof unread> => {
+  const observe = async (record: ReviewRecord): Promise<ObservedVerdict | typeof unread> => {
     if (readFailed || !readVerdict) return unread;
-    try { return await readVerdict(record, identity, answered); }
-    catch (error) { readFailed = true; return unread; }
+    const answered = new Set(ledger.reviews.filter(entry => entry.id !== record.id && entry.key === record.key && entry.sha === record.sha && entry.verdict).map(entry => entry.verdict!.reviewId));
+    try { return await readVerdict(record, 'control-plane', answered); }
+    catch { readFailed = true; return unread; }
   };
   const now = (dependencies.now ?? (() => new Date()))();
   const close = (record: ReviewRecord, options: Parameters<typeof closeReviewSession>[3]) => closeReviewSession(root, record, { run: dependencies.run, now: () => now }, options);
@@ -1342,8 +993,7 @@ export async function reconcileReviews(root: string, config: MasterConfig, depen
       changed++;
       continue;
     }
-    const answered = new Set(ledger.reviews.filter(entry => entry.id !== record.id && entry.key === record.key && entry.sha === record.sha && entry.verdict).map(entry => entry.verdict!.reviewId));
-    const observed = record.verdict ?? (readVerdict ? await observe(record, reviewer, answered) : controlPlaneVerdict(record, dependencies.work));
+    const observed = record.verdict ?? (readVerdict ? await observe(record) : controlPlaneVerdict(record, dependencies.work));
     if (observed === unread) continue;
     const verdict = observed ?? undefined;
     const refusedLaunch = !verdict && record.mode === 'control-plane' ? controlPlaneRefusal(record, dependencies.work) : null;
@@ -1397,20 +1047,7 @@ export async function reconcileReviews(root: string, config: MasterConfig, depen
       : { state: failed ? 'failed' : 'expired', resolution: failed ?? `the reviewer token expired at ${record.tokenExpiresAt} without a verdict on ${record.sha.slice(0, 12)}`, force: !failed && !sessionReported(dependencies.agents, record.agentName) });
     changed++;
   }
-  // A settled session still in its own pane holds its agent name and nothing else (GY-1072): its
-  // verdict is posted or its request is satisfied or superseded, so it decides nothing further. The
-  // close that settled it may have failed, or the pane outlived it; it is closed on this pass, so
-  // the name is released within one cycle rather than stalling every launch that needs it. The
-  // pane is matched by the record's own pane id and name, never by name alone, and a name a
-  // pending record holds is left alone; a session settled on this very pass had its close already
-  // and, if that close failed, is retried on the next. A close Herdr keeps refusing is tried at most
-  // `settledCloseAttempts` times, one ledger write each, and its failure is then kept on the record
-  // rather than retried on every tick; once the pane is gone its failure is cleared.
-  // The sweep reads two indexes built once per pass (GY-1075), so it stays linear in the ledger
-  // however long retention grows: the panes Herdr lists, by (pane, name), and the names a pending
-  // record holds. A settled record's credential directory is withdrawn again whenever its close
-  // failure is rewritten or cleared, so a removal a forced settlement could not make is retried
-  // and kept on the record rather than dropped with the pane failure beside it.
+  // Sweep settled sessions that still hold a pane in Herdr (bounded by settledCloseAttempts).
   const released: { pane: string; agentName: string }[] = [];
   const listed = new Set((dependencies.agents ?? []).map(agent => paneKey(agent.pane_id, agent.name)));
   const pendingNames = new Set(ledger.reviews.filter(record => record.state === 'pending').map(record => record.agentName));
@@ -1423,8 +1060,7 @@ export async function reconcileReviews(root: string, config: MasterConfig, depen
       }
       continue;
     }
-    if (pendingNames.has(record.agentName)) continue;
-    if ((record.closeAttempts ?? 0) >= settledCloseAttempts) continue;
+    if (pendingNames.has(record.agentName) || (record.closeAttempts ?? 0) >= settledCloseAttempts) continue;
     record.closeAttempts = (record.closeAttempts ?? 0) + 1;
     let paneFailure: string | null = null;
     try { await closeHerdrPane(record.pane, dependencies.run); released.push({ pane: record.pane, agentName: record.agentName }); }
@@ -1432,12 +1068,10 @@ export async function reconcileReviews(root: string, config: MasterConfig, depen
       if (paneAlreadyGone(error)) released.push({ pane: record.pane, agentName: record.agentName });
       else paneFailure = `Herdr could not close pane ${record.pane} of the settled session holding ${record.agentName}: ${error instanceof Error ? error.message : 'unknown reason'}`;
     }
-    const credential = await withdrawCredential(record);
-    const failure = [paneFailure, credential].filter(Boolean).join('; ').slice(0, 500);
+    const failure = [paneFailure, await withdrawCredential(record)].filter(Boolean).join('; ').slice(0, 500);
     if (failure) record.closeFailure = failure; else delete record.closeFailure;
     changed++;
   }
-  // A request the control plane no longer holds open releases its records to the retention window.
   if (dependencies.work) changed += releaseClosedRequests(ledger.reviews, dependencies.work, now);
   if (changed) await saveReviewLedger(root, ledger);
   return { reviews: changed ? (await readReviewLedger(root)).reviews : ledger.reviews, changed, released, notLive };

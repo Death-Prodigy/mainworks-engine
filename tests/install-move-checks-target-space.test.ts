@@ -83,6 +83,7 @@ PATH="$FAKE_TARGET_BIN" exec ${shPath} -c "$cmd"
 if [ -n "$FAKE_COPY_LOG" ]; then echo "rsync $*" >> "$FAKE_COPY_LOG"; fi
 exit 0
 `, { mode: 0o755 });
+  await writeFile(join(binDir, 'tailscale'), `#!${shPath}\nexit 1\n`, { mode: 0o755 });
   await writeFile(join(binDir, 'systemctl'), `#!${shPath}
 if [ -n "$FAKE_STOP_LOG" ]; then echo "systemctl $*" >> "$FAKE_STOP_LOG"; fi
 exit 0

@@ -92,6 +92,7 @@ exit 0
 if [ -n "$FAKE_COPY_LOG" ]; then echo "rsync $*" >> "$FAKE_COPY_LOG"; fi
 exit 0
 `, { mode: 0o755 });
+  await writeFile(join(binDir, 'tailscale'), `#!${shPath}\nexit 1\n`, { mode: 0o755 });
 }
 
 test('integration:install-move-checks-linger — refuses before stopping anything when user systemd linger is disabled on target', async () => {
