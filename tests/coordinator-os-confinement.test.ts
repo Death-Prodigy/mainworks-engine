@@ -264,6 +264,7 @@ test('unit:own-credential-no-keyring — a session that carries its own GitHub c
     // its own; the keyring behind the proxy holds the operator's login, which neither may read.
     const runtime = join(base, 'run'), root = join(base, 'checkout'), session = join(root, '.graphyard', 'worktrees', 'GY-1-1');
     mkdirSync(runtime, { recursive: true }); mkdirSync(session, { recursive: true });
+    execFileSync('git', ['init', root], { stdio: 'ignore' });
     const bus = join(runtime, 'bus'), proxy = join(runtime, 'graphyard-secrets-bus');
     writeFileSync(bus, '');
     await new Promise<void>(done => server.listen(proxy, done));
