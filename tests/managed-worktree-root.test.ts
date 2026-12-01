@@ -1,3 +1,4 @@
+import { describe } from 'node:test';
 import { launchReview, launchLegacyReview, pendingHeadless } from './helpers/pending-review.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
@@ -439,6 +440,8 @@ test('unit:disk-exhaustion-message — a write that failed for want of room is r
 
 // ---- AC-1 --------------------------------------------------------------------------------------
 
+// Each slot workload owns its lock directory and child processes, so none waits for another fixture.
+describe('independent host-slot workloads', { concurrency: true }, () => {
 test('unit:host-verification-slots — heavy verification runs started by a session take a host-wide slot: more runs than slots never exceed the bound at once, the rest wait saying on what, and all complete', async () => {
   const scratch = await temporaryDirectory('slots');
   // GY-3447: a whole suite is a heavy job; a type check, a build and selected tests are not.
@@ -660,6 +663,8 @@ test('unit:host-verification-slots — a sandboxed session is granted the lock d
   assert.equal(tab.OTHER, 'x');
   assert.equal(withVerificationPath(harness, {}).PATH, harness.PATH);
   assert.equal(withVerificationPath({}, { PATH: '/account/bin' }).PATH, '/account/bin', 'no slots, no wrappers');
+});
+
 });
 
 const failedReview = (root: string, id: string) =>

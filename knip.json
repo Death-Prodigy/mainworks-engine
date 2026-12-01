@@ -7,7 +7,9 @@
     // Loaded by path through tsImport (scripts/build-publisher.mjs, scripts/graphyard-pull.mjs), which knip does not follow.
     "src/publish-verified.ts",
     "src/dispatch/worker-pull.ts",
-    "src/watch.ts"
+    "src/watch.ts",
+    // Built by bin/built-entry.mjs and loaded by bin/graphyard-verify.mjs.
+    "src/verify.ts"
   ],
   "project": ["src/**/*.{ts,tsx}", "web/**/*.{ts,tsx}", "bin/**/*.mjs", "scripts/**/*.{mjs,ts}"],
   // An export its own file uses is live code; knip reports only an export no file besides its own
