@@ -1,10 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import type { TrialRunHandle, TrialRunRequest } from '../src/merge-writer/trial-run.js';
-import { mergeRecordKinds, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
-import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
+import type { TrialRunHandle } from '../src/merge-writer/trial-run.js';
+import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { DaemonState } from '../src/daemon/state.js';
 import type { Work } from '../src/model.js';
@@ -14,8 +12,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { defaultChildRun } from '../src/child-runner.js';
 import { trialAffordableFiles, trialMerge } from '../src/merge-writer/trial.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { loopConfig, loopState } from './helpers/loop-fixture.js';
-import { workFixture } from './helpers/work-fixture.js';
+import { CycleWorld, TrialRun, cycleConfig, iso } from './helpers/merge-writer-cycle.js';
+import { loopState } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
 
 // GY-3159: a merge trial in progress when the loop restarts onto a new release reaches its own
@@ -26,76 +24,21 @@ import { until } from './helpers/until.js';
 // old settle-and-requeue, and the fallback is what keeps a hard crash from stalling the queue.
 
 const start = Date.parse('2030-09-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const config = loopConfig({ cliPath: '/bin/graphyard' });
-const base = sha('base');
-
-/** One detached trial run the loops share across a restart: alive until it reaches its verdict, and watched only by processes this restart left alive. */
-class Run {
-  private verdict: MergeTrialRun | null = null;
-  private watchers = new Set<(verdict: MergeTrialRun) => void>();
-  stopped = false;
-  constructor(readonly spec: TrialRunRequest, readonly directory: string) {}
-  /** Watches the run to its verdict; a process that dies waiting (the restart) never reports. */
-  watch(): Promise<MergeTrialRun> {
-    if (this.verdict) return Promise.resolve(this.verdict);
-    return new Promise(resolve => this.watchers.add(resolve));
-  }
-  /** The run's own process ends: whatever it reached is its verdict, reported to every watcher alive. */
-  finish(verdict: MergeTrialRun) { this.verdict = verdict; for (const watcher of this.watchers) watcher(verdict); this.watchers.clear(); }
-  /** The loop process that watched this run died at the restart: its watcher never reports. */
-  die() { this.watchers.clear(); }
-}
+const config = cycleConfig();
 
 /** The world a merge flight runs against: main's chain, the ledger, and the detached trial runs the loops share across the restart. */
-class World {
-  main = [base];
-  runs = new Map<string, Run>();
-  recorded = new Map<number, MergeRecordEvent[]>();
-  ledgerEvents: { kind: string; payload: unknown; work: string }[] = [];
+class World extends CycleWorld {
+  runs = new Map<string, TrialRun>();
   reworks: Work[] = [];
-  constructor(readonly count: number) {}
-  head(n: number) { return sha(`head${n}`); }
-  fold() { return foldMergeLedger(this.ledgerEvents as never); }
-  snapshot(): Work[] {
-    const folded = this.fold();
-    return Array.from({ length: this.count }, (_, index) => index + 1).map(n => {
-      const ledger = folded[`GY-${n}`] ?? null, delivered = ledger?.state === 'reconciled';
-      const candidate = { sha: this.head(n), baseSha: base, pr: n, branch: `graphyard/gy-${n}-1`, author: 'worker' };
-      return workFixture({
-        id: `w${n}`, key: `GY-${n}`, title: `Item ${n}`, priority: 1, epoch: 1, submission: { epoch: 1, pr: n }, candidate, mergeLedger: ledger,
-        criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }],
-        createdAt: iso(start + n * 1000), updatedAt: iso(start), stageEnteredAt: iso(start + n * 1000),
-        observation: { source: 'control-plane', candidate, files: ['src/app.ts'], checks: [], reviews: [], merged: delivered, mergeSha: delivered ? ledger!.mergeSha : null, mergeable: true, protected: false, baseTip: this.main[0], baseTipContained: true, at: iso(start) } as never,
-        gates: ['ready', 'build', 'review'].map(name => ({ name, passed: true, reasons: [] })),
-        ...(delivered ? { stage: 'done', delivery: { mergedAt: ledger!.pushedAt!, mergeSha: ledger!.mergeSha!, authorizationRevision: 1 } } : { stage: 'build' }),
-      });
-    });
-  }
-  ports(options: { adopt?: boolean } = {}): MergeWriterReads {
+  constructor(count: number) { super(count, start); }
+  reads(options: { adopt?: boolean } = {}): MergeWriterReads {
     const world = this;
-    const ports: MergePorts = {
-      baseBranch: 'main', now: () => start,
-      fetch: async () => world.main[0]!,
-      merge: async (head, tip) => ({ mergeSha: sha(`merge:${head}:${tip}`), files: ['src/item.ts'] }),
-      trial: async () => { throw new Error('these reads launch detached trial runs only'); },
-      push: async mergeSha => { world.main.unshift(mergeSha); return 'pushed'; },
-      holds: async commit => world.main.includes(commit),
-      record: async (item, event) => {
-        const n = Number(item.key.slice(3));
-        world.recorded.set(n, [...(world.recorded.get(n) ?? []), event]);
-        const { kind, ...fields } = event as typeof event & { kind: string };
-        const payload = kind === 'intent' ? { key: item.key, ...fields } : kind === 'refused' ? { ...fields, kind: 'merge' } : fields;
-        world.ledgerEvents.push({ kind: mergeRecordKinds[kind], payload, work: item.key });
-      },
-    };
-    const handle = (run: Run): TrialRunHandle => ({ directory: run.directory, mergeSha: run.spec.mergeSha,
+    const handle = (run: TrialRun): TrialRunHandle => ({ directory: run.directory, mergeSha: run.spec.mergeSha,
       trial: () => run.watch(), detach: () => {}, cancel: () => { run.stopped = true; world.runs.delete(run.spec.key); } });
     return {
-      ...ports,
+      ...this.ports(),
       parallel: 2, cores: 8, memory: async () => null,
-      launchTrialRun: spec => { const run = new Run(spec, `/runs/${spec.key}-${spec.head.slice(0, 8)}`); world.runs.set(spec.key, run); return handle(run); },
+      launchTrialRun: spec => { const run = new TrialRun(spec, `/runs/${spec.key}-${spec.head.slice(0, 8)}`); world.runs.set(spec.key, run); return handle(run); },
       ...(options.adopt ? { adoptTrialRun: async (ref: { key: string; head: string; mergeSha: string; directory: string }) => {
         const run = world.runs.get(ref.key);
         return run && run.spec.head === ref.head && run.spec.mergeSha === ref.mergeSha && run.directory === ref.directory ? handle(run) : null;
@@ -110,7 +53,7 @@ const ownFailure: MergeTrialRun = { build: 'pass', tests: { passed: 0, failed: [
 
 /** One loop process over the world: its own state — a restart carries nothing but the persisted one — and its own reads. */
 function loop(world: World, state: DaemonState, adopt: boolean, clock: number) {
-  const reads = world.ports({ adopt });
+  const reads = world.reads({ adopt });
   const effects = { mergeWriter: reads, persist: async () => {}, rework: async (work: Work) => { world.reworks.push(work); work.reworkRequested = true; } };
   return async () => { clock += 1000; await mergeWriterStep({ state, effects, now: () => clock, snapshot: { work: world.snapshot(), now: iso(clock) }, performed: [] } as unknown as Cycle); };
 }
@@ -118,7 +61,7 @@ function loop(world: World, state: DaemonState, adopt: boolean, clock: number) {
 // GY-3614: the merge writer caps its trials by the host's free memory unless its reads name the host,
 // so on a loaded gate host the cap fell to one trial and the wait for both heads' runs timed out.
 test('unit:trial-survives-loop-restart-pinned — the restart scenario names its own host memory, so a host short of memory never caps it to one trial', async () => {
-  const reads = new World(2).ports();
+  const reads = new World(2).reads();
   assert.equal(await trialAffordableFiles(reads.memory), null, 'the reads take no memory reading of the host running the test, so only parallel and cores cap the trials');
 });
 

@@ -30,7 +30,9 @@ import { livePostmasters, liveServersUnder, stopServersUnder } from '../../src/p
 // real heavy-job slot directory, and its fixture trials registered there as `test merge GY-1`. On
 // import, before any test, a test file leaves the host's budget and data home as the suite's runner
 // does; a fixture that wants slots names its own directory. A process a test starts keeps what it was handed.
-if (/\.test\.[cm]?[jt]s$/.test(process.argv[1] ?? '')) {
+const inTestFile = /\.test\.[cm]?[jt]s$/.test(process.argv[1] ?? '');
+
+if (inTestFile) {
   for (const prefix of ['MAINWORKS', 'GRAPHYARD'])
     for (const name of ['VERIFICATION_SLOTS_DIR', 'HEAVY_JOB_PROJECT', 'VERIFICATION_SLOT_HELD']) delete process.env[`${prefix}_${name}`];
   if (!process.env.MAINWORKS_DATA_HOME && !process.env.GRAPHYARD_DATA_HOME) process.env.GRAPHYARD_DATA_HOME = resolve(import.meta.dirname, '../../.graphyard/test-data');
@@ -64,9 +66,10 @@ async function disposeTemporaryDirectories(options: { force?: boolean } = {}): P
   return removed;
 }
 
-// One hook per process, installed when the helper is first imported and run after the file's
-// tests, pass or fail: a test that created a directory never leaves it behind for the next run.
-after(async () => { await disposeTemporaryDirectories(); });
+// One hook per process, installed when the helper is first imported in a test file and run after
+// the file's tests, pass or fail: a test that created a directory never leaves it behind for the
+// next run. Non-test child scripts skip the hook so node:test does not emit a summary on stdout.
+if (inTestFile) after(async () => { await disposeTemporaryDirectories(); });
 // What the hook left to a server's own teardown goes once every hook has run.
 process.on('exit', () => {
   for (const directory of created) {

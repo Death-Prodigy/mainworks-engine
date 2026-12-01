@@ -80,7 +80,7 @@ export async function shardedCatalog(reads: MergeWriterReads & { git: NonNullabl
     }
     for (const list of extrasByCase.values()) list.sort();
     const recorded = Object.values(durations).sort((a, b) => a - b), median = recorded[recorded.length >> 1] ?? 0;
-    // GY-4480: inspect cases with bounded concurrency instead of serial per-case git spawns.
+    // GY-4458/GY-4480: inspect cases with bounded concurrency using the single recursive ls-tree above.
     const inspected: { proof: string; weight: number; bucket: 'here' | 'sandboxed' | 'roaming'; provisioned: boolean }[] = new Array(cases.length);
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(16, cases.length) }, async () => {
@@ -95,6 +95,7 @@ export async function shardedCatalog(reads: MergeWriterReads & { git: NonNullabl
         const named = [...new Set(text.match(/tests\/[\w./-]+\.[cm]?[jt]s/g) ?? [])];
         const weight = 5_000 + named.reduce((sum, file) => sum + (durations[file] ?? median), 0);
         const environment = /"environment"/.test(base);
+        // GY-4111: a case tagged `sandbox` needs the confined runtime sandbox, so only a host whose probe says it works there takes it.
         const bucket = compose.has(proof) || environment || localOnlyTestPattern.test(text) || !await caseTestsRemoteable(named, file => reads.git(['show', `${commit}:${file}`]))
           ? 'here'
           : /"tags"\s*:\s*\[[^\]]*"sandbox"/.test(base) ? 'sandboxed' : 'roaming';
@@ -106,6 +107,7 @@ export async function shardedCatalog(reads: MergeWriterReads & { git: NonNullabl
       if (entry.bucket === 'here') here.push(entry.proof);
       else if (entry.bucket === 'sandboxed') sandboxed.push(entry.proof);
       else roaming.push(entry.proof);
+      // GY-3296: a named environment is provisioned around one trial, so its cases share a lane.
       if (entry.provisioned) provisioned.add(entry.proof);
     }
     // With no test machine every case runs here.

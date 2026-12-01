@@ -4,7 +4,7 @@ import { resolve, dirname, basename } from 'node:path';
 import { assertOutsideWorktrees } from '../private-file.js';
 import { writeFailure, diskExhaustionMessage, reclaimAdvice } from '../disk-space.js';
 import { forwardTolerant } from '../master/profiles.js';
-import { boundDetail, actionDetailMax } from './text.js';
+import { boundDetail, actionDetailMax, clampStrings } from './text.js';
 // Concern: the daemon cursor — its schema, persistence, bounds and single-writer lock.
 import { randomUUID } from 'node:crypto';
 import { readFile, rename } from 'node:fs/promises';
@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { type MasterConfig } from '../master/profiles.js';
 import { boundMemoryNotes, emptyProjectMemory } from '../model/project-memory.js';
 import { projectMemorySchema } from '../model-boundary/project-memory.js';
-import { boundMergeWriterState, emptyMergeWriterState, mergeWriterStateSchema } from './merge-writer-state.js';
+import { emptyMergeWriterState, mergeWriterStateSchema } from './merge-writer-state.js';
 import { continuitySchema } from '../master/conversation.js';
 
 // 'diagnosis' stays a kind a cursor may hold: the diagnostician's rows (GY-439, retired by GY-2186) still load, and nothing new records one.
@@ -438,35 +438,22 @@ export function touchStanding(state: DaemonState, key: string, at: string) {
   const row = state.actions[key];
   if (row && row.state === 'failed') row.at = at;
 }
-const cut = <T extends string | null | undefined>(value: T, max: number): T => (typeof value === 'string' && value.length > max ? boundDetail(value, max) : value) as T;
+/** Every bounded string anywhere in the cursor is cut to its schema bound in one place, by walking the schema (GY-4486); lists and counts keep their own bounds below. */
 export function boundDaemonState(state: DaemonState): DaemonState {
-  for (const action of Object.values(state.actions)) {
-    action.detail = boundDetail(action.detail);
-    action.attempts = clampCount(action.attempts, 1000);
-  }
-  for (const entry of Object.values(state.launchBackoff)) entry.reason = cut(entry.reason, 500);
-  for (const entry of Object.values(state.stepFailures)) entry.reason = cut(entry.reason, 1000);
-  if (state.config) state.config = { ...state.config, changed: state.config.changed.slice(0, 100).map(entry => cut(entry, 100)), refused: cut(state.config.refused, 1000) };
-  if (state.controlPlane) state.controlPlane = { ...state.controlPlane, error: cut(state.controlPlane.error, 1000), restart: cut(state.controlPlane.restart, 1000), exitReason: cut(state.controlPlane.exitReason, 1000), freeDisk: cut(state.controlPlane.freeDisk, 500) };
+  clampStrings(daemonStateSchema, state);
+  for (const action of Object.values(state.actions)) action.attempts = clampCount(action.attempts, 1000);
+  if (state.config) state.config = { ...state.config, changed: state.config.changed.slice(0, 100) };
   if (state.master) {
-    state.master.agentName = cut(state.master.agentName, 200);
-    state.master.pane = cut(state.master.pane, 200);
-    state.master.account = cut(state.master.account, 200);
-    state.master.session = cut(state.master.session, 200);
-    if (state.master.lastEnd) state.master.lastEnd = { ...state.master.lastEnd, cause: cut(state.master.lastEnd.cause, 40), detail: cut(state.master.lastEnd.detail, 500) };
-    if (state.master.lastWake) state.master.lastWake = { ...state.master.lastWake, causes: state.master.lastWake.causes.slice(-20).map(cause => cut(cause, 60)) };
-    state.master.heldIds = state.master.heldIds.slice(-200).map(id => cut(id, 100));
-    state.master.unreleased = state.master.unreleased.slice(-20).map(entry => ({ ...entry, session: cut(entry.session, 200), reason: cut(entry.reason, 300) }));
+    if (state.master.lastWake) state.master.lastWake = { ...state.master.lastWake, causes: state.master.lastWake.causes.slice(-20) };
+    state.master.heldIds = state.master.heldIds.slice(-200);
+    state.master.unreleased = state.master.unreleased.slice(-20);
   }
-  const failures = state.failures;
-  if (failures.last) Object.assign(failures.last, { call: cut(failures.last.call, 100), reason: cut(failures.last.reason, 1000) });
-  if (failures.lastUnhandled) failures.lastUnhandled.reason = cut(failures.lastUnhandled.reason, 1000);
   if (state.projectMemory) {
     // Each kind keeps its own retention (GY-3274): 40 master lessons beside 20 ordinary notes.
     state.projectMemory.notes = boundMemoryNotes(state.projectMemory.notes ?? []);
     state.projectMemory.changes = (state.projectMemory.changes ?? []).slice(0, 50);
   }
-  if (state.mergeWriter) boundMergeWriterState(state.mergeWriter);
+  if (state.mergeWriter?.pushHold) state.mergeWriter.pushHold.held = state.mergeWriter.pushHold.held.slice(0, 100);
   if (state.supplyHistory) state.supplyHistory = state.supplyHistory.slice(-1500);
   return state;
 }

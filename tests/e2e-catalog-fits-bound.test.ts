@@ -65,7 +65,7 @@ async function placed(hosts: readonly HostReading[]) {
   const ran: { host: string; cases: string[]; timeout?: number }[] = [];
   const reads = {
     baseBranch: 'main', now: Date.now, fetch: async () => 'a'.repeat(40),
-    // GY-4477/GY-4480: ls-tree answers as git does — the catalog for `COMMIT:e2e/cases`, and the
+    // GY-4477/GY-4458/GY-4480: ls-tree answers as git does — the catalog for `COMMIT:e2e/cases`, and the
     // recursive `e2e/cases/` tree for `-r --name-only COMMIT -- e2e/cases/`.
     git: async (args: string[]) => args[0] !== 'ls-tree' ? text(args[1]!.slice(args[1]!.indexOf(':') + 1))
       : args[2]!.endsWith(':e2e/cases') ? catalog.map(id => `${id}.json`).join('\n') : catalogTree,

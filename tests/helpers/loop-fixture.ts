@@ -5,6 +5,7 @@ import type { z } from 'zod';
 import { emptyDaemonState, type DaemonState } from '../../src/daemon/state.js';
 import type { DaemonEffects } from '../../src/daemon/effects.js';
 import { masterConfigSchema, type MasterConfig } from '../../src/master/profiles.js';
+import { temporaryDirectory } from './temp-dirs.js';
 
 const launcher = fileURLToPath(new URL('../../bin/graphyard.mjs', import.meta.url));
 export type LoopConfigOverrides = Partial<Omit<z.input<typeof masterConfigSchema>, 'run'>> & { run?: Record<string, unknown> };
@@ -35,7 +36,6 @@ export function loopFixture(options: { config?: LoopConfigOverrides; effects?: P
 }
 
 export async function loopConfigWithToken(label: string, overrides: LoopConfigOverrides = {}, token = 'coordinator-token-'.padEnd(40, 'x')) {
-  const { temporaryDirectory } = await import('./temp-dirs.js');
   const directory = await temporaryDirectory(label);
   const credentialFile = join(directory, 'coordinator.token');
   await writeFile(credentialFile, token, { mode: 0o600 });

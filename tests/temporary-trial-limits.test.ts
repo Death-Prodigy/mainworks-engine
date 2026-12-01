@@ -2,7 +2,6 @@ import { after, test } from 'node:test';
 import { patchEnv, withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -14,17 +13,15 @@ import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { cpuPressureStep, cpuWaiting, trialCapNow } from '../src/daemon/cpu-pressure.js';
 import type { TrialRunHandle } from '../src/merge-writer/trial-run.js';
-import type { MergePorts, MergeTrialRun } from '../src/merge-writer/executor.js';
-import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
+import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { masterSettingsFromArgs, saveMasterSettings } from '../src/master/config.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { fleetCommand } from '../src/cli/master/fleet.js';
 import { acquireVerificationSlot, heavyJobLimit, heldSlots, hostHeavyJobsDirectory, readStrictCap, setStrictCap, slotsDirectoryVariable, verificationEnvironment, withHeavyJob } from '../src/master/verification-slots.js';
 import type { Cycle } from '../src/daemon/cycle.js';
-import type { Work } from '../src/model.js';
-import { workFixture } from './helpers/work-fixture.js';
 import { until } from './helpers/until.js';
+import { CycleWorld, iso } from './helpers/merge-writer-cycle.js';
 
 // GY-3446: when another project on the host asks Mainworks to back off overnight (Huck: at most 2
 // trials, throttle at 80C), the master sets a temporary trial cap and heat limit for its install,
@@ -32,10 +29,7 @@ import { until } from './helpers/until.js';
 // GY-3501: the heat limit halves merge trials sooner; it holds no launch.
 
 const start = Date.parse('2030-09-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const sleep = (ms: number) => new Promise(done => setTimeout(done, ms));
-const base = sha('base');
 const masterInput = { version: 1, url: 'https://graphyard.example', cliPath: process.execPath, repository: 'acme/app', baseBranch: 'main', githubAppId: 1234, hostId: 'loop-host',
   masterAgentName: 'graphyard-master-app', workers: [], run: { mergeWriter: { parallel: 4 } } };
 
@@ -53,25 +47,9 @@ const status = (root: string, master: MasterConfig, now: number) =>
 
 /** Four due heads and the merge writer's detached trial runs, as tests/hot-trial-cap.test.ts drives them. */
 function world() {
-  const live = new Set<string>(), launches: string[] = [];
-  const snapshot = (): Work[] => [1, 2, 3, 4].map(n => {
-    const candidate = { sha: sha(`head${n}`), baseSha: base, pr: n, branch: `graphyard/gy-${n}-1`, author: 'worker' };
-    return workFixture({ id: `w${n}`, key: `GY-${n}`, title: `Item ${n}`, priority: 1, stage: 'build', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }],
-      createdAt: iso(start + n * 1000), updatedAt: iso(start), stageEnteredAt: iso(start + n * 1000), epoch: 1, submission: { epoch: 1, pr: n }, candidate,
-      mergeLedger: foldMergeLedger([])[`GY-${n}`] ?? null,
-      observation: { source: 'control-plane', candidate, files: ['src/app.ts'], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, baseTip: base, baseTipContained: true, at: iso(start) } as never,
-      gates: ['ready', 'build', 'review'].map(name => ({ name, passed: true, reasons: [] })),
-    });
-  });
-  const ports: MergePorts = {
-    baseBranch: 'main', now: () => start, fetch: async () => base,
-    merge: async (head, tip) => ({ mergeSha: sha(`merge:${head}:${tip}`), files: ['src/item.ts'] }),
-    trial: async () => { throw new Error('detached trial runs only'); },
-    push: async () => 'pushed', holds: async () => false,
-    record: async () => {},
-  };
+  const live = new Set<string>(), launches: string[] = [], yard = new CycleWorld(4, start);
   const reads: MergeWriterReads = {
-    ...ports, parallel: 4, cores: 24,
+    ...yard.ports(), record: async () => {}, parallel: 4, cores: 24,
     launchTrialRun: spec => {
       live.add(spec.key); launches.push(spec.key);
       return { directory: `/runs/${spec.key}`, mergeSha: spec.mergeSha, trial: () => new Promise<MergeTrialRun>(() => {}), detach: () => {}, cancel: () => { live.delete(spec.key); } } as TrialRunHandle;
@@ -79,7 +57,7 @@ function world() {
     stopTrialRun: () => {},
   };
   return { live, launches, cycle: (config: MasterConfig, state: DaemonState, now: number) =>
-    mergeWriterStep({ config, state, effects: { mergeWriter: reads, persist: async () => {}, rework: async () => {} }, now: () => now, snapshot: { work: snapshot(), now: iso(now) }, performed: [] } as unknown as Cycle) };
+    mergeWriterStep({ config, state, effects: { mergeWriter: reads, persist: async () => {}, rework: async () => {} }, now: () => now, snapshot: { work: yard.snapshot(), now: iso(now) }, performed: [] } as unknown as Cycle) };
 }
 
 /** The loop's CPU reading: a package average of `celsius` and calm pressure. */
