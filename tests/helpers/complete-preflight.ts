@@ -89,7 +89,7 @@ export interface RunCompleteOptions {
   legacy?: boolean;
 }
 
-/** Run `mainworks complete` (or legacy `graphyard complete`) in `root` with a clean control-plane env. */
+/** Run `mainworks complete` (or the legacy CLI alias) in `root` with a clean control-plane env. */
 export async function runComplete(options: RunCompleteOptions) {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const prefix of ['MAINWORKS', 'GRAPHYARD']) {
