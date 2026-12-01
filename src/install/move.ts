@@ -48,6 +48,7 @@ type CopyOptions = { dest?: string; exclude?: string[]; mode?: number; contents?
 type Semver = readonly [number, number, number];
 type TargetCheck = readonly [program: string | ((exec: RemoteExec) => Promise<CommandResult>), args: string[], check: (r: CommandResult) => [string, string] | null, requires?: 'systemd' | 'git', warn?: boolean];
 type GitRemoteCheck = { remote: string; repository: string; keyFile: string; deployKey: string };
+type LoginHomeCheck = { url: string; host: string | null };
 
 const firstLine = (text: string) => text.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? '';
 const detailOf = (result: CommandResult) => { const d = firstLine(result.stderr || result.stdout); return d ? ` (${d})` : ''; };
@@ -264,7 +265,7 @@ async function gitRemoteCheck(root: string, directory: string, config: ReturnTyp
 
 async function probeTargetPrerequisites(
   to: string, targetDirectory: string, writableDestinations: string[], requiredNode: { raw: string; min: Semver } | null, externalCliPath: string | null,
-  requireCompose: boolean, requireHerdr: boolean, runtimeClis: string[], volume: string | null, port: number | null, units: string[], checkTargetTailscale: boolean, gitRemote: GitRemoteCheck | null, remoteExec: RemoteExec,
+  requireCompose: boolean, requireHerdr: boolean, runtimeClis: string[], volume: string | null, port: number | null, units: string[], checkTargetTailscale: boolean, gitRemote: GitRemoteCheck | null, loginHome: LoginHomeCheck | null, remoteExec: RemoteExec,
 ): Promise<{ refusals: string[]; warnings: string[] }> {
   const missingTool = (tool: string): TargetCheck => ['sh', ['-c', `command -v ${tool} >/dev/null 2>&1`], r => r.code ? [`is missing ${tool}`, `install ${tool} on ${to} (e.g. apt install ${tool}) and rerun`] : null];
   const portScript = "const net=require('node:net'),s=net.createServer();s.once('error',e=>{if(e&&e.code==='EADDRINUSE'){process.stdout.write('occupied\\n');process.exit(0);}process.exit(1);});s.listen(Number(process.argv[1]),'127.0.0.1',()=>s.close(()=>process.exit(1)));";
@@ -317,6 +318,14 @@ async function probeTargetPrerequisites(
         ? null
         : [`has Tailscale missing or offline${r.code ? detailOf(r) : ''}, so people reaching this install over Tailscale will lose access after the move`, `install Tailscale on ${to} and sign in (\`tailscale up\`) before moving`];
     }, undefined, true] as TargetCheck] : []),
+    ...(loginHome ? (() => {
+      const healthUrl = `${loginHome.url.replace(/\/+$/, '')}/health`, quoted = shellQuote(healthUrl);
+      const service = loginHome.host ? `${loginHome.host} (${loginHome.url})` : loginHome.url;
+      const script = `if command -v curl >/dev/null 2>&1; then curl -fsS --max-time 5 ${quoted} >/dev/null; elif command -v node >/dev/null 2>&1; then node -e 'fetch(process.argv[1],{signal:AbortSignal.timeout(5000)}).then(r=>{if(!r.ok){process.stderr.write("HTTP "+r.status+"\\n");process.exit(1)}}).catch(e=>{process.stderr.write(((e&&e.message)||String(e))+"\\n");process.exit(1)})' ${quoted}; else echo "neither curl nor node is available on target" >&2; exit 127; fi`;
+      return [['sh', ['-c', script], r => r.code
+        ? [`cannot reach login-home service ${service}${detailOf(r)}, so sessions on ${to} will fail to borrow account logins`, `ensure ${to} can reach ${healthUrl} (e.g. start \`mainworks host login-home serve\`${loginHome.host ? ` on ${loginHome.host}` : ''} and check Tailscale/firewall access) before moving`]
+        : null, undefined, true] as TargetCheck];
+    })() : []),
   ];
   let systemdOk = true, gitOk = true;
   const refusals: string[] = [], warnings: string[] = [];
@@ -500,10 +509,12 @@ export async function moveInstall(root: string, options: { to: string; into?: st
 
   if (!options.into && sshOk) {
     const requireHerdr = Boolean(config.herdrWorkspace || config.herdrInstance || existingRecord?.herdrInstance);
+    const loginHomeUrl = config.loginHome?.url ?? (registry.loginHome?.host !== to ? registry.loginHome?.target : null) ?? null;
+    const loginHome: LoginHomeCheck | null = loginHomeUrl ? { url: loginHomeUrl, host: registry.loginHome?.host ?? null } : null;
     const probed = await probeTargetPrerequisites(
       to, targetDirectory, writableDestinations, declaredNodeRequirement(config.cliPath), externalCliPath, !local, requireHerdr,
       accountRuntimeClis(registry, from), local ? null : volume, serverPort, unitNames,
-      await sourceServedOnTailscale(serverPort), await gitRemoteCheck(root, directory, config), remoteExec,
+      await sourceServedOnTailscale(serverPort), await gitRemoteCheck(root, directory, config), loginHome, remoteExec,
     );
     targetRefusals.push(...probed.refusals);
     targetWarnings.push(...probed.warnings);

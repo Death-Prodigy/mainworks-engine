@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "install move warns, before stopping anything and without refusing, when a login-home service is configured and the target cannot reach it (GY-4470)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/install-move-warns-login-home.test.ts",
+  "timeoutSeconds": 60
+}
