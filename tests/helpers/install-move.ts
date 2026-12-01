@@ -130,10 +130,12 @@ export function stopRecorder() {
  */
 export async function moveFixture(scratch: string, options: {
   url: string; admin: string; token: string; configHome: string; units?: string; registry?: Record<string, unknown>;
+  /** Makes the checkout at ROOT; a fresh repository by default. */
+  checkout?: (root: string) => Promise<unknown>;
 }) {
   const { url, admin, token, configHome, units = join(scratch, 'units') } = options;
   const root = join(scratch, 'checkout'), directory = installDirectory(installIdFor('owner/project'), configHome);
-  await gitRepo({ root, files: { 'README.md': 'fixture\n' } });
+  await (options.checkout ?? (root => gitRepo({ root, files: { 'README.md': 'fixture\n' } })))(root);
   await mkdir(join(root, '.graphyard'), { recursive: true });
   await mkdir(units, { recursive: true });
   await mkdir(configHome, { recursive: true });
