@@ -1,4 +1,4 @@
-import { machineDirectory, readTailnet, recordMachineNode } from './team-access.js';
+import { readTailnet } from './tailnet.js';
 import { readSecretFromStdin } from './cli/context.js';
 import { archiveDaemonCursor, daemonStatePath } from './daemon/state.js';
 import { loadStoredMasterConfig, recordHerdrWorkspace, recordSupervision } from './master/config.js';
@@ -93,7 +93,6 @@ export interface UpDependencies {
   removeHeldCliPin?(): Promise<void>;
   tailnet?(): Promise<Tailnet | null>;
   applyTailnet?(command: string[]): Promise<{ ok: boolean; detail?: string }>;
-  machineDir?: string;
   herdr?: UpHerdr;
   gh?(args: string[], input?: string): Promise<CliResult>;
   git?(args: string[]): Promise<CliResult>;
@@ -313,7 +312,6 @@ export async function runUp(request: UpRequest, deps: UpDependencies): Promise<U
     const applied = await deps.applyTailnet(share.command).catch((error: any) => ({ ok: false, detail: String(error?.message ?? error) }));
     if (!applied.ok) { note(`${shell} did not finish${applied.detail ? ` (${firstLine(applied.detail, 300)})` : ''}; the dashboard stays on this machine only. Run it yourself once Tailscale allows serve, then open ${share.url}.`); return null; }
     await persist({ tailnetUrl: share.url });
-    if (deps.machineDir && tailnet) await recordMachineNode(deps.machineDir, { dnsName: tailnet.dnsName, ip: tailnet.ip, deviceId: tailnet.deviceId ?? null });
     note(`The dashboard is served on your tailnet only (${shell}): open ${share.url} from your other devices.`);
     return share.url;
   };
@@ -891,7 +889,7 @@ export function upDependencies(root: string, cliPath: string, request: UpRequest
     work: async () => (await planeCall('work-snapshot'))?.work ?? null,
     signIn: async (file, token) => { const url = await serverUrl(); return url ? mintSignIn(url, file, fetch, token) : null; },
     redeemClaim: redeemSignInClaim,
-    tailnet: readTailnet, applyTailnet: applyTailnetCommand, machineDir: machineDirectory(),
+    tailnet: readTailnet, applyTailnet: applyTailnetCommand,
     herdr: upHerdr(root, request.repository), operatorToken: readToken,
     sleep: ms => new Promise(accept => setTimeout(accept, ms)), now: () => Date.now(),
     cli: (args, options = {}) => new Promise((accept, reject) => {

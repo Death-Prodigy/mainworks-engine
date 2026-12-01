@@ -11,8 +11,8 @@ export async function open(c: Omit<Ctx, 'work'> & { work?: Work }): Promise<Work
   let work: Work | undefined;
   if (actor.role === 'operator-agent') {
     authorizeOperatorCommand(actor, command, data, undefined, engine.repository);
-  // GY-3215: an invited maintainer files work as themselves; a viewer does not. GY-3344: so does a reporter.
-  } else if (actor.team !== 'maintainer' && actor.role !== 'reporter' && actor.role !== 'caretaker') admin(actor);
+  // GY-3344: a reporter files work as itself.
+  } else if (actor.role !== 'reporter' && actor.role !== 'caretaker') admin(actor);
   const titleKey = data.title.trim().toLowerCase();
   const duplicate = all.find(w => w.stage !== 'done' && w.title.trim().toLowerCase() === titleKey);
   demand(!duplicate, `An open item already has this title: ${duplicate?.key}`, 409);
@@ -36,7 +36,7 @@ export async function open(c: Omit<Ctx, 'work'> & { work?: Work }): Promise<Work
     const scenario = await resolveScenario(db, proof.slice(4), { at: now, by: actor.id }, engine.repository);
     if (scenario) scenarioRequirements.push({ proof, revision: scenario.revision, environment: scenario.environment, hash: scenario.hash });
   }
-  await assertHumanOwner(engine, db, data.owner);
+  assertHumanOwner(engine, data.owner);
   const created = now.toISOString();
   const { reason: _reason, ...intent } = data;
   work = { ...intent, dependencies, criteria, id: randomUUID(), key: '', stage: 'backlog', revision: 0, policyRevision: 1, createdAt: created, updatedAt: created, stageEnteredAt: created,

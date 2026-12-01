@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { demand } from '../../model.js';
 import { once } from '../../store/mutations.js';
 import { Next, defineRoutes, parseJson } from '../routes.js';
+import { canViewMasterPane, terminalInputEvent } from '../terminal.js';
 
 /**
  * GY-3344: a reporter is another install's Master. With a URL and its token file it files items,
@@ -68,5 +69,12 @@ export const masterMessageRoutes = defineRoutes('master-messages', [
       await db.query('INSERT INTO events(work_id,actor,kind,payload) VALUES(NULL,$1,$2,$3)', [actor.id, replyKind, JSON.stringify({ message: Number(id), text: body })]);
       return { replied: Number(id) };
     }));
+  } },
+  // GY-3514: what the owner typed into the Lead's pane, newest first, for whoever may see that pane (GY-3880).
+  { method: 'GET', path: '/api/typed-input', async handle({ actor, services }) {
+    demand(canViewMasterPane(actor), 'Only the owner sees what was typed into the Lead', 403);
+    const { rows } = await services.engine.store.pool.query<{ actor: string; at: Date; payload: { line: string } }>(
+      'SELECT actor, created_at AS at, payload FROM events WHERE work_id IS NULL AND kind=$1 ORDER BY seq DESC LIMIT 500', [terminalInputEvent]);
+    return { typed: rows.map(row => ({ who: row.actor, at: new Date(row.at).toISOString(), text: row.payload.line })) };
   } },
 ]);

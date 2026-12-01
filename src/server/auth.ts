@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { demand, operatorScopeIncludes, Refusal, sessionExpiredCode, type Principal } from '../model.js';
-import { laneOnlyProducer, teamRoles, type Credential, type PrincipalGrant, type TeamRole } from './principals.js';
+import { laneOnlyProducer, type Credential, type PrincipalGrant } from './principals.js';
 import { readImports } from '../validation-import.js';
 import type { Store } from '../store.js';
 import type { Engine } from '../engine.js';
@@ -17,7 +17,6 @@ import { Next, type Route, type RouteContext, type RouteModule, type Services } 
 import { leaseCommandRequest } from './routes/work.js';
 import { launchTokenActor } from './review-verdict.js';
 import { signinClaimFromEnv } from './routes/signin.js';
-import { endTerminals } from './terminal.js';
 import { infraProviders } from '../infra-access.js';
 import { setting } from '../setting.js';
 
@@ -101,22 +100,6 @@ async function mintedCaretaker(services: Services, token: string): Promise<Princ
   const { rows } = await services.engine.store.pool.query('SELECT id FROM caretaker_identities WHERE token_hash=$1', [digest(token)]);
   return rows[0] ? { id: rows[0].id, role: 'caretaker', sessionKind: 'ai' } : null;
 }
-
-/**
- * GY-3486: the teammate tailscaled names on the serve socket (server/index.ts): the invite row for
- * that Tailscale login is the whole sign-in. Their first visit in this process is put on the history.
- */
-export async function tailscaleTeammate(services: Services, login: string): Promise<Principal> {
-  const { rows } = await services.engine.store.pool.query<{ team: TeamRole }>('SELECT team FROM team_members WHERE name=$1', [login]);
-  demand(rows[0], `You are not invited to this install. Ask the owner to invite ${login}.`, 403);
-  const seen = visited.get(services) ?? visited.set(services, new Set()).get(services)!;
-  if (!seen.has(login)) {
-    seen.add(login);
-    await services.engine.store.pool.query("INSERT INTO events(work_id,actor,kind,payload) VALUES(NULL,$1,'team.signed-in',$2)", [login, JSON.stringify({ via: 'tailscale', team: rows[0].team })]);
-  }
-  return { id: login, role: 'reader', team: rows[0].team, displayName: login, sessionKind: 'human' };
-}
-const visited = new WeakMap<Services, Set<string>>();
 
 /** Whoever reads the dashboard on this machine without signing in: a reader, so every action and human-only decision still needs a signed-in session. */
 const localViewer: Principal = { id: 'local-viewer', role: 'reader', displayName: 'Local viewer' };
@@ -226,15 +209,10 @@ export const laneProducerScope: RouteModule = { name: 'lane-producer-scope', rou
  */
 export const signInLinkTtlMs = 10 * 60_000;
 export const signInSessionTtlMs = 180 * 86_400_000;
-/** GY-3514: a teammate's session ends after this long unused; every request renews it. */
-export const teammateSessionTtlMs = 30 * 60_000;
-const sessionTtl = (actor: Principal) => actor.team ? teammateSessionTtlMs : signInSessionTtlMs;
-/** GY-3514: the one line a teammate's spent or stale invite link answers with. */
-export const inviteRefused = 'This invite link was already used or has expired. Ask the owner for a new one.';
 export const maxSignInLinks = 16;
 export const maxSignInSessions = 32;
 /**
- * Only a configured admin credential declared a human session issues a link or an invite: never an agent identity, a reader, or a worker, and
+ * Only a configured admin credential declared a human session issues a link: never an agent identity, a reader, or a worker, and
  * never an admin declared an AI session or declaring nothing, since redeeming the link declares the session human.
  */
 function operatorOnly(issuer: Principal, configured: boolean) {
@@ -255,63 +233,6 @@ export class HumanSignIn {
     return this.link({ id: issuer.id, role: 'admin', ...(displayName ? { displayName } : {}), ...(proofs ? { proofs: [...proofs] } : {}) });
   }
 
-  /**
-   * GY-3215: the operator invites a teammate. NAME is recorded as a human principal with its team role
-   * (inviting it again changes the role and ends their sessions, GY-3880), and the link opens that teammate's own session: role reader,
-   * so it reads everything; a maintainer also files work and types into the master. GY-3514: the link
-   * is kept in the database, opens once, and stays valid for the TTL the owner picked.
-   */
-  async invite(issuer: Principal, configured: string[], name: string, team: string, ttl: number) {
-    this.checkInvite(issuer, configured, name, team);
-    const now = this.clock(), code = randomBytes(32).toString('base64url'), expiresAt = new Date(now + ttl);
-    await this.admit(name, team, issuer.id);
-    await this.store.pool.query('DELETE FROM team_invites WHERE expires_at <= $1', [new Date(now)]);
-    await this.store.pool.query('INSERT INTO team_invites (code_hash, name, expires_at) VALUES ($1, $2, $3)', [digest(code), name, expiresAt]);
-    return { code, principal: name, expiresAt: expiresAt.toISOString() };
-  }
-
-  /** The checks an invite passes before anything is made for it (GY-3294: before a Tailscale device invite too). */
-  checkInvite(issuer: Principal, configured: string[], name: string, team: string) {
-    operatorOnly(issuer, configured.includes(issuer.id));
-    demand(typeof name === 'string' && /^[^\s\u0000-\u001f\u007f]{1,100}$/.test(name), 'NAME is a label of 1-100 characters without spaces, such as an email or GitHub login', 400);
-    demand((teamRoles as readonly string[]).includes(team), `--role is one of ${teamRoles.join(', ')}`, 400);
-    demand(!configured.includes(name), `${name} is a configured principal; invite a teammate under a name of their own`, 409);
-  }
-
-  /** GY-3294: only the operator's human session reads or changes the machine's team access. */
-  checkOperator(issuer: Principal, configured: string[]) { operatorOnly(issuer, configured.includes(issuer.id)); }
-
-  /** GY-3215: revoking a teammate removes them, their unopened links and every session they hold, at once. */
-  async revoke(issuer: Principal, configured: string[], name: string) {
-    operatorOnly(issuer, configured.includes(issuer.id));
-    const { removed, sessionsEnded } = await this.remove(name);
-    demand(removed, `${name} is not an invited teammate`, 404);
-    return { revoked: name, sessionsEnded };
-  }
-
-  /** GY-3486: the machine's roster admits a teammate on this install by their Tailscale login (team-access.ts). */
-  async admit(name: string, team: string, by: string) {
-    const { rows } = await this.store.pool.query<{ team: string }>('SELECT team FROM team_members WHERE name=$1', [name]);
-    await this.store.pool.query(`INSERT INTO team_members (name, team, invited_by, invited_at) VALUES ($1, $2, $3, $4)
-      ON CONFLICT (name) DO UPDATE SET team=EXCLUDED.team, invited_by=EXCLUDED.invited_by, invited_at=EXCLUDED.invited_at`, [name, team, by, new Date(this.clock())]);
-    // GY-3880: a changed role takes effect at once: their sessions and open terminals end, and signing in again gives the new role.
-    if (rows[0] && rows[0].team !== team) await this.endSessions(name);
-  }
-
-  /** Remove a teammate, their unopened links and every session they hold, closing their open master pane at once. */
-  async remove(name: string) {
-    await this.store.pool.query('DELETE FROM team_invites WHERE name=$1', [name]);
-    const { rowCount } = await this.store.pool.query('DELETE FROM team_members WHERE name=$1', [name]);
-    return { removed: !!rowCount, sessionsEnded: await this.endSessions(name) };
-  }
-
-  /** End every session teammate NAME holds and close their open master pane; the count of sessions ended. */
-  private async endSessions(name: string) {
-    const sessions = await this.store.pool.query(`DELETE FROM human_sign_in_sessions WHERE actor->>'id'=$1 AND actor ? 'team'`, [name]);
-    endTerminals(name);
-    return sessions.rowCount ?? 0;
-  }
-
   private link(principal: Principal) {
     const ttl = signInLinkTtlMs;
     const now = this.prune(), code = randomBytes(32).toString('base64url');
@@ -324,36 +245,27 @@ export class HumanSignIn {
   async redeem(code: string) {
     const now = this.prune(), key = digest(code), link = this.links.get(key);
     this.links.delete(key);
-    const principal = link && link.expiresAt > now ? link.principal : await this.teammateInvite(key, now);
+    demand(link && link.expiresAt > now, 'This sign-in link was already used or has expired.', 401);
     const token = `gyh_${randomBytes(32).toString('base64url')}`;
-    const actor: Principal = { ...principal, sessionKind: 'human' }, expiresAt = new Date(now + sessionTtl(actor));
+    const actor: Principal = { ...link.principal, sessionKind: 'human' }, expiresAt = new Date(now + signInSessionTtlMs);
     await this.store.transaction(async db => {
       // Serialize pruning and insertion across server instances to keep the global size bound.
       await db.query('LOCK TABLE human_sign_in_sessions IN EXCLUSIVE MODE');
       await db.query('DELETE FROM human_sign_in_sessions WHERE expires_at <= $1', [new Date(now)]);
       // Last use is expiry less the session's lifetime; the least recently used sessions make room.
-      await db.query(`DELETE FROM human_sign_in_sessions WHERE token_hash IN (SELECT token_hash FROM human_sign_in_sessions
-        ORDER BY expires_at - CASE WHEN actor ? 'team' THEN $1::interval ELSE $2::interval END DESC OFFSET $3)`, [`${teammateSessionTtlMs} milliseconds`, `${signInSessionTtlMs} milliseconds`, maxSignInSessions - 1]);
+      await db.query('DELETE FROM human_sign_in_sessions WHERE token_hash IN (SELECT token_hash FROM human_sign_in_sessions ORDER BY expires_at DESC OFFSET $1)', [maxSignInSessions - 1]);
       await db.query('INSERT INTO human_sign_in_sessions (token_hash, actor, expires_at) VALUES ($1, $2, $3)', [digest(token), actor, expiresAt]);
     }, { coordinationLock: false });
     return { token, actor, expiresAt: expiresAt.toISOString() };
   }
 
-  /** GY-3514: a teammate's invite opens once: the row is spent by the open that takes it, and a revoked teammate's link opens nothing. */
-  private async teammateInvite(key: string, now: number): Promise<Principal> {
-    const { rows } = await this.store.pool.query<{ name: string; team: TeamRole }>(`DELETE FROM team_invites i USING team_members m
-      WHERE i.code_hash=$1 AND m.name=i.name AND i.expires_at > $2 RETURNING m.name, m.team`, [key, new Date(now)]);
-    demand(rows[0], inviteRefused, 401);
-    return { id: rows[0].name, role: 'reader', team: rows[0].team, displayName: rows[0].name };
-  }
-
-  /** The principal a session token stands for, or null once it has expired or was never issued. Use renews it: its expiry is its last use plus the session lifetime (a teammate's is short, GY-3514). */
+  /** The principal a session token stands for, or null once it has expired or was never issued. Use renews it: its expiry is its last use plus the session lifetime. */
   async authenticate(token: string): Promise<Principal | null> {
     if (!token.startsWith('gyh_')) return null;
     const now = this.clock(), key = digest(token);
     const { rows } = await this.store.pool.query(
-      `UPDATE human_sign_in_sessions SET expires_at=GREATEST(expires_at, CASE WHEN actor ? 'team' THEN $4::timestamptz ELSE $3::timestamptz END) WHERE token_hash=$1 AND expires_at > $2 RETURNING actor`,
-      [key, new Date(now), new Date(now + signInSessionTtlMs), new Date(now + teammateSessionTtlMs)]);
+      'UPDATE human_sign_in_sessions SET expires_at=GREATEST(expires_at, $3) WHERE token_hash=$1 AND expires_at > $2 RETURNING actor',
+      [key, new Date(now), new Date(now + signInSessionTtlMs)]);
     return rows[0]?.actor ?? null;
   }
 
@@ -407,7 +319,5 @@ export function assembleServices(engine: Engine, credentials: Credential[], opti
   // Proof authority is the roster's: each principal may prove exactly the --proof patterns its entry carries.
   engine.principals = credentials.map(({ token, ...actor }) => actor);
   return { signinClaim: signinClaimFromEnv(env, credentials), engine, repository, principals, limits: delegationLimits.limits, delegationLimits, build: buildIdentity(env), production: options.production ?? null, validation, delivery, operatorAgents, agentRegistry: new AgentRegistry(engine.store), responder: options.responder !== undefined ? options.responder : responderFromEnv(env),
-    ...(options.clock ? { clock: options.clock } : {}),
-    // GY-3294: the port the dashboard is published on, which its tailnet address and invites name.
-    teamAccess: { port: setting('LOCAL_VIEW_PORT', env) || null }, infra: infraProviders(env) };
+    ...(options.clock ? { clock: options.clock } : {}), infra: infraProviders(env) };
 }

@@ -1,7 +1,7 @@
 {
   "id": "docs-shared-server-guide",
-  "title": "The shared-server guide covers the server, several installs, Tailscale sharing, the shared Herdr, per-install ports, sign-in and invites, and moving an install",
-  "description": "Reads docs/shared-server.md in the candidate checkout: the exact title and section list (the server with swap and the Landlock kernel, several installs, Tailscale machine sharing, one Herdr holding only Master sessions with headless workers and reviewers, one port per install, signing in and inviting people, the missing keyring, data outside Git, and moving an install by hand naming ~/.config/graphyard/masters/ and .git/worktrees), the links from README.md and docs/setup.md, no credential or address on the page and never Chief; and the README budget and docs-file contracts still pass.",
+  "title": "The shared-server guide covers the server, several installs, Tailscale on the owner's tailnet only, the shared Herdr, per-install ports, sign-in, and moving an install",
+  "description": "Reads docs/shared-server.md in the candidate checkout: the exact title and section list (the server with swap and the Landlock kernel, several installs, reaching the machine over Tailscale with nothing public, one Herdr holding only Master sessions with headless workers and reviewers, one port per install, signing in with no invites, the missing keyring, data outside Git, and moving an install by hand naming ~/.config/graphyard/masters/ and .git/worktrees), the links from README.md and docs/setup.md, no credential or address on the page and never Chief; and the README budget and docs-file contracts still pass.",
   "tags": ["docs", "regression"],
   "target": "any",
   "required": false,

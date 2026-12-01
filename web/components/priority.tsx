@@ -1,6 +1,6 @@
 import type { Principal, Work } from '../../src/model';
 
-export const mayChangePriority = (actor?: Principal) => actor?.role === 'admin' || actor?.role === 'operator-agent' || (actor?.role === 'reader' && actor.team === 'maintainer');
+export const mayChangePriority = (actor?: Principal) => actor?.role === 'admin' || actor?.role === 'operator-agent';
 
 export default function Priority({ item, disabled, onChange }: { item: Work; disabled?: boolean; onChange?: (priority: number) => void }) {
   if (!onChange || item.stage === 'done') return <span>Priority P{item.priority}</span>;

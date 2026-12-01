@@ -19,9 +19,9 @@ const crossInstall = 'Cross-install note for the Lead conversation.';
  * and the Lead's cards in time order, a status line, a message box, a side rail and the four tabs —
  * against the real control plane serving the built dashboard with a stub herdr Lead pane. The world
  * holds two typed messages, an open spend approval, a priority decision, a role pause, a filed item
- * and an open deployment incident, plus a Watch-role viewer and a Steer-role maintainer.
+ * and an open deployment incident, plus a Watch-role reader.
  */
-test('e2e:lead-conversation — the Lead is a conversation of messages and cards you can act on, at 1280 and 390 px, for the operator, a Watch viewer and a Steer maintainer', async ({ browser }) => {
+test('e2e:lead-conversation — the Lead is a conversation of messages and cards you can act on, at 1280 and 390 px, for the operator and a Watch reader', async ({ browser }) => {
   test.setTimeout(420_000);
   const database = await signInDatabase();
   const site = await temporaryDirectory('lead-conversation');
@@ -72,7 +72,7 @@ test('e2e:lead-conversation — the Lead is a conversation of messages and cards
     await expect(entries.nth(0)).toHaveAttribute('data-who', 'operator');
     await expect(entries.nth(0).locator('.lead-message')).toContainText(firstTyped);
     await expect(entries.nth(0).locator('.lead-name')).toHaveText('operator');
-    await expect(entries.nth(8)).toHaveAttribute('data-who', 'steerer');
+    await expect(entries.nth(8)).toHaveAttribute('data-who', 'operator');
     await expect(entries.nth(8).locator('.lead-message')).toContainText(secondTyped);
 
     // The status line: what the Lead is doing, and for how long.
@@ -82,7 +82,7 @@ test('e2e:lead-conversation — the Lead is a conversation of messages and cards
     // The side rail: goal order, what waits on you, who can steer.
     expect(await goalTitles(page)).toEqual(['Fix the flaky release check', 'Watch a worker']);
     await expect(rail.getByText('1 thing: spend approval')).toBeVisible();
-    await expect(rail.locator('div').filter({ hasText: 'Who can steer' })).toContainText('You, steerer');
+    await expect(rail.locator('div').filter({ hasText: 'Who can steer' })).toContainText('You');
 
     // AC-2, approvals: the question, the wait in a number, the request's own verb-and-object choices.
     const approvalCard = entries.nth(4);
@@ -108,7 +108,7 @@ test('e2e:lead-conversation — the Lead is a conversation of messages and cards
     await tablist.getByRole('tab', { name: 'Conversation' }).click();
     await expect(conversation).toBeVisible(settled);
 
-    // AC-3, the Watch role: the conversation and live session, no message box, disabled card buttons with the reason.
+    // AC-3, the Watch role: the conversation, no message box, disabled card buttons with the reason.
     const watcherPage = await openAs(browser, url, 'test-watch');
     await expect(watcherPage.getByRole('heading', { name: 'Lead', exact: true, level: 1 })).toBeVisible(settled);
     await expect(watcherPage.locator('#lead-message')).toHaveCount(0);
@@ -118,24 +118,7 @@ test('e2e:lead-conversation — the Lead is a conversation of messages and cards
     // A Watch viewer still opens a filed task or an incident's Task, as the Goal order rail lets them.
     await expect(watcherPage.locator('.lead-card.incident').getByRole('button', { name: 'Open the Task' })).toBeEnabled();
     await expect(watcherPage.locator('.lead-card.task').first().locator('.lead-what').getByRole('button')).toBeEnabled();
-    await watcherPage.getByRole('tab', { name: 'Live session' }).click();
-    await expect(watcherPage.getByRole('status')).toContainText('View only', settled);
-    await expect(watcherPage.locator('.xterm-rows')).toBeVisible(settled);
     await watcherPage.close();
-
-    // AC-3, the Steer role: can message, cannot approve spend.
-    const steerPage = await openAs(browser, url, 'test-steer');
-    await expect(steerPage.locator('#lead-message')).toBeVisible(settled);
-    await expect(steerPage.locator('.lead-card.approval').getByRole('button', { name: 'Approve 2 more seats' })).toBeDisabled();
-    await expect(steerPage.locator('.lead-card.approval')).toContainText('Only the human operator answers a human-only request');
-    // A Steer maintainer sees why a pause's Undo is not theirs — never the Watch note.
-    const steerPause = steerPage.locator('.lead-card.decision').filter({ hasText: 'The worker role paused' });
-    await expect(steerPause.getByRole('button', { name: 'Undo' })).toBeDisabled();
-    await expect(steerPause).toContainText('Only the operator can undo a hold or a pause.');
-    await expect(steerPause).not.toContainText('You are watching');
-    await steerPage.getByRole('tab', { name: 'Live session' }).click();
-    await expect(steerPage.getByRole('status')).toContainText('You can type here', settled);
-    await steerPage.close();
 
     // AC-2: the choice answers in place as the signed-in person.
     await approvalCard.getByRole('button', { name: 'Approve 2 more seats' }).click();
@@ -226,7 +209,7 @@ test('e2e:lead-conversation — the Lead is a conversation of messages and cards
   }
 });
 
-/** A page signed in as one fixed token, as an invited teammate's saved session reads. */
+/** A page signed in as one fixed token, as a saved session reads. */
 async function openAs(browser: Browser, url: string, token: string) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await serveXterm(context);

@@ -11,7 +11,7 @@ import { boardWork } from '../browser-tests/ui-board.js';
 // unit:first-time-panel-copy — GY-4066, re-landed as GY-4071: the day-one checklist on Home carries the exact
 // copy GY-4066's description wrote: the heading, the seven steps and the guide line, one Got it button, each
 // named page a link to that page, and the guide line a link to the public guide in a new tab. It shows to
-// whoever has not dismissed it, a teammate too; the first-run page and a browser that dismissed it show none.
+// whoever has not dismissed it, a reader too; the first-run page and a browser that dismissed it show none.
 // Help shows the guide link line at its top.
 
 /** The owner's public guide for new factory managers. */
@@ -35,7 +35,7 @@ const copy = {
 };
 
 const owner = { id: 'operator', role: 'admin', sessionKind: 'human' };
-const teammate = { id: 'teammate', role: 'reader', team: 'maintainer', sessionKind: 'human' };
+const reader = { id: 'reader', role: 'reader', sessionKind: 'human' };
 const noop = () => {};
 const home = (work: unknown[], actor: unknown = owner) => renderToStaticMarkup(createElement(HomePage, dashboard({ work: work as any, board: null, status: { actor }, lastUpdated: null, view: 'home', observedAt: Date.now(), api: async () => ({}) })));
 const help = () => renderToStaticMarkup(createElement(GuidePage, { setView: noop }));
@@ -59,7 +59,7 @@ function withStorage(storage: unknown, check: () => void) {
   }
 }
 
-test('unit:first-time-panel-copy — Home shows the checklist with its exact copy and links after the status line, to a teammate too; the first-run page shows none, and Help offers one button', () => {
+test('unit:first-time-panel-copy — Home shows the checklist with its exact copy and links after the status line, to a reader too; the first-run page shows none, and Help offers one button', () => {
   const html = home(boardWork());
   const panel = checklist(html);
   assert.ok(panel, 'the owner with merged work sees the checklist on Home');
@@ -73,9 +73,9 @@ test('unit:first-time-panel-copy — Home shows the checklist with its exact cop
   assert.ok(html.indexOf('class="home-status-line"') < html.indexOf('<section class="panel first-time"'), 'under the status line and the incident cards');
 
   assert.equal(checklist(home([])), null, 'the first-run page, with no merged work, shows no checklist');
-  const forTeammate = checklist(home(boardWork(), teammate));
-  assert.ok(forTeammate, 'a teammate is shown the checklist too: it shows to whoever has not dismissed it');
-  assert.equal(words(forTeammate), words(panel), 'the same checklist');
+  const forReader = checklist(home(boardWork(), reader));
+  assert.ok(forReader, 'a reader is shown the checklist too: it shows to whoever has not dismissed it');
+  assert.equal(words(forReader), words(panel), 'the same checklist');
   assert.match(help(), /<div class="page-actions"><button type="button">Show the first-time checklist<\/button><\/div>/, 'Help offers one button');
 });
 

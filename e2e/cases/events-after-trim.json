@@ -1,7 +1,7 @@
 {
   "id": "events-after-trim",
   "title": "Pages and item history read the same after the events index and a retention pass",
-  "description": "On the temporary Postgres with 200,000 old loop bookkeeping rows, an item with its create and heartbeats, an agent registry, a connect request and a host's team-access report (each written through its real route), the Agents page registry and its history, the connect requests, team access and the item's history are read, one retention pass trims the old bookkeeping rows, and every one of those reads answers exactly what it answered before. The same run proves the registry, connect and team-access reads use the events_unowned_family index, never a sequential scan of events.",
+  "description": "On the temporary Postgres with 200,000 old loop bookkeeping rows, an item with its create and heartbeats, an agent registry and a connect request (each written through its real route), the Agents page registry and its history, the connect requests and the item's history are read, one retention pass trims the old bookkeeping rows, and every one of those reads answers exactly what it answered before. The same run proves the registry and connect reads use the events_unowned_family index, never a sequential scan of events.",
   "tags": ["control-plane"],
   "target": "any",
   "required": false,

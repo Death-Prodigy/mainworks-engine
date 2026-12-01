@@ -9,16 +9,16 @@ const root = new URL('..', import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
 const section = (guide: string, name: string) => guide.split(`## ${name}\n`)[1]?.split('\n## ')[0] ?? '';
 
-test('e2e:docs-shared-server-guide — docs/shared-server.md carries the shared server (swap, Landlock kernel), several installs, Tailscale machine sharing, the shared Herdr with only Master sessions, per-install ports, sign-in and invites, and moving an install by hand, linked from README.md and docs/setup.md', () => {
+test('e2e:docs-shared-server-guide — docs/shared-server.md carries the shared server (swap, Landlock kernel), several installs, Tailscale machine sharing, the shared Herdr with only Master sessions, per-install ports, sign-in, and moving an install by hand, linked from README.md and docs/setup.md', () => {
   const guide = read('docs/shared-server.md');
   assert.equal(guide.split('\n')[0], '# A shared Mainworks server on Tailscale', 'the guide carries its title');
   assert.deepEqual([...guide.matchAll(/^## (.+)$/gm)].map(match => match[1]), [
     'The server',
     'Several installs on one server',
-    'Sharing the machine over Tailscale',
+    'Reaching the machine over Tailscale',
     'One Herdr, holding only the Master sessions',
     'One port per install',
-    'Signing in and inviting people',
+    'Signing in',
     'The missing desktop keyring',
     'Data kept outside Git',
     'Moving an install by hand',
@@ -30,8 +30,8 @@ test('e2e:docs-shared-server-guide — docs/shared-server.md carries the shared 
   const installs = section(guide, 'Several installs on one server');
   for (const fact of ['mainworks up --repo OWNER/NAME', 'graphyard-OWNER-NAME-server-1', 'graphyard-master-OWNER-NAME.service']) assert.ok(installs.includes(fact), `Several installs says: ${fact}`);
 
-  const sharing = section(guide, 'Sharing the machine over Tailscale');
-  for (const fact of ['tailscale serve --bg --http=PORT', 'Share', '30 days']) assert.ok(sharing.includes(fact), `Sharing says: ${fact}`);
+  const sharing = section(guide, 'Reaching the machine over Tailscale');
+  for (const fact of ['tailscale serve --bg --http=PORT', 'nothing is public']) assert.ok(sharing.includes(fact), `Tailscale says: ${fact}`);
 
   const herdr = section(guide, 'One Herdr, holding only the Master sessions');
   for (const fact of ['Herdr', 'Master', 'headless', '~/.config/herdr']) assert.ok(herdr.includes(fact), `Herdr says: ${fact}`);
@@ -39,8 +39,9 @@ test('e2e:docs-shared-server-guide — docs/shared-server.md carries the shared 
   const ports = section(guide, 'One port per install');
   for (const fact of ['4310', 'http://SERVER:PORT']) assert.ok(ports.includes(fact), `Ports says: ${fact}`);
 
-  const signin = section(guide, 'Signing in and inviting people');
-  for (const fact of ['Invite someone', 'opens once', 'viewer', 'maintainer', 'mainworks login']) assert.ok(signin.includes(fact), `Sign-in says: ${fact}`);
+  const signin = section(guide, 'Signing in');
+  for (const fact of ['mainworks login']) assert.ok(signin.includes(fact), `Sign-in says: ${fact}`);
+  assert.doesNotMatch(guide, /invite|funnel|teammate/i, 'the guide offers no sharing: an install is reached locally or on its owner\'s tailnet');
 
   const move = section(guide, 'Moving an install by hand');
   for (const fact of ['~/.config/graphyard/<install>/', '~/.config/graphyard/masters/', '.git/worktrees']) assert.ok(move.includes(fact), `Moving says: ${fact}`);

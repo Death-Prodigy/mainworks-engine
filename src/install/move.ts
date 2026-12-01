@@ -30,7 +30,7 @@ import { standardConfigPair, stateDirectory } from './layout.js';
 import { recordedCommit } from '../release.js';
 import { cliCommit } from '../protocol-version.js';
 import { tailnetShare } from '../up.js';
-import { servesInstall, type ServeStatus } from '../team-access.js';
+import { servesInstall, type ServeStatus } from '../tailnet.js';
 import { sshOrigin } from '../merger-mode.js';
 import { probeRemoteWithDeployKey } from '../merge-writer/executor.js';
 
@@ -249,7 +249,7 @@ async function readSourceTailnetServe(): Promise<ServeStatus | null> {
   try { const status = res.code === 0 ? JSON.parse(res.stdout) as ServeStatus : null; return status && typeof status === 'object' ? status : null; } catch { return null; }
 }
 
-/** GY-4382: after a successful --start move, turn off the source host's tailscale serve (and funnel) mapping for this install's port alone. */
+/** GY-4382: after a successful --start move, turn off the source host's tailscale serve mapping for this install's port alone. */
 async function clearSourceTailnetServe(port: number | null, from: string): Promise<{ disabled: string[]; note: string | null }> {
   const status = port !== null ? await readSourceTailnetServe() : null;
   if (!status) return { disabled: [], note: null };
@@ -257,11 +257,10 @@ async function clearSourceTailnetServe(port: number | null, from: string): Promi
   for (const [address, web] of Object.entries(status.Web ?? {})) {
     const handlers = Object.values(web?.Handlers ?? {}), servedPort = address.slice(address.lastIndexOf(':') + 1);
     if (!handlers.length || !handlers.every(h => servesInstall(address, h?.Proxy, targetPort)) || !/^\d+$/.test(servedPort)) continue;
-    const https = !!status.TCP?.[servedPort]?.HTTPS, funnel = https && !!status.AllowFunnel?.[address], flag = https ? `--https=${servedPort}` : `--http=${servedPort}`;
-    const off = await capture('tailscale', [funnel ? 'funnel' : 'serve', flag, 'off'], { timeout: 15_000 });
+    const flag = status.TCP?.[servedPort]?.HTTPS ? `--https=${servedPort}` : `--http=${servedPort}`;
+    const off = await capture('tailscale', ['serve', flag, 'off'], { timeout: 15_000 });
     if (off.code !== 0) { failed.push(`port ${servedPort}${detailOf(off)}`); continue; }
-    if (funnel) await capture('tailscale', ['serve', flag, 'off'], { timeout: 15_000 });
-    disabled.push(`tailscale ${funnel ? 'funnel/serve' : 'serve'} :${servedPort}`);
+    disabled.push(`tailscale serve :${servedPort}`);
   }
   return { disabled, note: failed.length ? `Could not turn off tailscale serve on ${from} for ${failed.join(', ')}.` : null };
 }

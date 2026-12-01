@@ -19,7 +19,6 @@ import { versionCommands } from './version.js';
 import { upgradeCommands } from './upgrade-commands.js';
 import { hostCommands } from './hosts.js';
 import { benchCommands } from './bench.js';
-import { teamAccessCommands } from './team-access.js';
 import { infraCommands } from './infra.js';
 import { pathsCommands } from './paths.js';
 import { reproCommands } from './repro.js';
@@ -33,7 +32,7 @@ export const commands: readonly CliCommand[] = [
   ...accountsCommands, ...installCommands, ...pathsCommands, ...dbCommands, ...masterCommands, ...workCommands, ...briefCommands, ...askCommands, ...admissionAuditCommands, ...policyCommands,
   ...deliveryCommands, ...scenarioCommands,
   ...operatorAgentCommands, ...leaseCommands, ...workspaceCommands,
-  ...reviewCommands, ...guideCommands, ...versionCommands, ...upgradeCommands, ...hostCommands, ...benchCommands, ...teamAccessCommands, ...infraCommands, ...reproCommands,
+  ...reviewCommands, ...guideCommands, ...versionCommands, ...upgradeCommands, ...hostCommands, ...benchCommands, ...infraCommands, ...reproCommands,
 ];
 
 export function renderHelp() {

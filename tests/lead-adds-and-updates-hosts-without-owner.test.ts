@@ -419,10 +419,9 @@ test(`${proof} — status lists any remaining owner ask in one line with the rea
     missingCommitOwner: true,
     hostOwnerAdds: [{ host: 'gy-compute@oldbox', machine: 'oldbox', command: 'mainworks host add vish@oldbox' }],
     appArmorNeeded: true,
-    tailscaleSignIn: true,
   });
 
-  assert.equal(lines.length, 7);
+  assert.equal(lines.length, 6);
   for (const line of lines) {
     assert.ok(!line.includes('\n'), `each owner ask must be one line: ${JSON.stringify(line)}`);
     assert.match(line, /needs a person:/i, `each owner ask must state why it needs a person: ${line}`);
@@ -433,7 +432,6 @@ test(`${proof} — status lists any remaining owner ask in one line with the rea
   assert.match(lines[3]!, /Commit author.*owner identity/i);
   assert.match(lines[4]!, /oldbox.*mainworks host add vish@oldbox.*sudo password once/i);
   assert.match(lines[5]!, /AppArmor.*sudo password once/i);
-  assert.match(lines[6]!, /Tailscale.*credential/i);
 
   assert.deepEqual(
     ownerAskLines({ openHumanRequests: [], loggedOutAccounts: [], missingCommitOwner: false }),

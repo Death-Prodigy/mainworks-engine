@@ -1,6 +1,5 @@
 import { defineCommands } from './registry.js';
 import { sessionCommands } from './session-commands.js';
-import { inviteCommand } from './invite.js';
 import { configCommand } from './config-owner.js';
 import { registryHelp } from './master-registry-help.js';
 import { closeHelp } from './master-close.js';
@@ -35,7 +34,6 @@ export const masterCommands = defineCommands([
       '                                gate, declared check, worker verification or session suite on',
       '                                this host until lead resume (another project\'s quiet window)',
       '  lead resume                   Lift the drain: queued heavy jobs start again with all their gates',
-      '  lead public-link off          Turn the install\'s public link off; only the owner turns it on',
       '  lead host-causes clear        Lift every host cause once the host is fixed: their paused retries resume',
       '  lead repair KIND ...          Queue a typed host repair for the loop (docker-builder-prune STEP REASON | toolchain STEP REASON | loop-env VAR TOOL STEP REASON)',
       '  lead update now               Take the newest verified build on the deploy watch\'s next pass,',
@@ -142,7 +140,6 @@ export const masterCommands = defineCommands([
     },
   },
   ...sessionCommands,
-  inviteCommand,
   configCommand,
 ]);
 

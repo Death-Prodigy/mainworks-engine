@@ -40,7 +40,7 @@ export const schemaGenerations: readonly (string | null)[] = [
   'sha256:c15146d251fe89e369361909267ff9ec32bbdb7d5d78ec2c935047711038d410',
   // GY-3111: ledger compaction's saved cursor and the per-item delivery event index.
   'sha256:9a5c9509616909d7861dda1419ec1f51914c392097d5313bd06ae565c53fd248',
-  // GY-3215: teammates the operator invited (team_members).
+  // GY-3215: teammates the operator invited.
   'sha256:0161aa6cf3d5e2729cfe74ed8bb00596640b6185d0e51dc72ff4b3c77a22d6d0',
   // GY-3257: durable review/producer ledgers and dispatch cursor.
   'sha256:7e40bafabb2d9745ec219230a13720fb068698526ed76387d97b905680d40d54',
@@ -61,7 +61,7 @@ export const schemaGenerations: readonly (string | null)[] = [
   'sha256:4f8d8e3473c38d69bf733e899efb6cc30937564188b320ba0e94cb7ef75243af',
   // GY-3402: the install-wide record reads (registry, connect, team access) by an index on kind family.
   'sha256:9de9a189bd4dc3a4eefb2aa95f14728b78bb11abf292b60e8307ea95701546a9',
-  // GY-3514: a teammate's one-use invite links (team_invites).
+  // GY-3514: a teammate's one-use invite links.
   'sha256:7afddc723107a3fa442bc324ec8900b253ee732711d8be84b6751100987fb881',
   // GY-3539: the work index's resources are the declared exclusive resources only; planned files are advisory.
   'sha256:81ef8c55e2436e897df225a3bac46964aab8b0b25838e020b870abc4b96bb34d',
@@ -99,6 +99,8 @@ export const schemaGenerations: readonly (string | null)[] = [
   'sha256:e6c9166525a256774a1b16102dfed833f75a12e9dcf3ccadb7baf3180fbe5284',
   // GY-4471: the events trigger lets compaction remove agent-registry.selected rows past the fortnight.
   'sha256:258fbf0d439819ba3a937e09097fec08c61fac0b51a0c475eeded637f129b758',
+  // GY-4551: the teammate and invite tables left the registry with sharing; existing databases keep them, unread.
+  'sha256:0f81409c920c8457f1806d0f64d5cf57fad5e91510b655b288b4869afd0f4878',
 ];
 /** The schema generation the code in this process expects: its table definitions' place in the lineage. */
 export const schemaVersion = schemaGenerations.length - 1;

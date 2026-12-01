@@ -10,16 +10,12 @@ import { terminalStream, terminalSessionReader, type TerminalRequest } from '../
 import { maxUploadBytes, saveInboxFile } from '../master/inbox.js';
 import { loadMasterConfig } from '../master/config.js';
 import { authenticate } from './auth.js';
-import { canTypeIntoMasterPane } from './principals.js';
 import type { Services } from './routes.js';
 
 /** The history event each line a human types into the master's pane is recorded as. */
 export const terminalInputEvent = 'master.terminal.input';
-/** GY-3514: every open Master page stream, by who opened it, so revoking a person closes theirs at once. */
-const openTerminals = new Map<string, Set<() => void>>();
-export function endTerminals(id: string) { for (const close of openTerminals.get(id) ?? []) close(); }
-/** GY-3880: who sees the Lead's pane (it shows credentials): the admin, the loop's coordinator and teammates the owner invited. */
-export const canViewMasterPane = (principal: Principal) => principal.role === 'admin' || principal.role === 'coordinator' || !!principal.team;
+/** GY-3880: who sees the Lead's pane (it shows credentials): the admin and the loop's coordinator. */
+export const canViewMasterPane = (principal: Principal) => principal.role === 'admin' || principal.role === 'coordinator';
 /** GY-3880: the largest client message a terminal socket buffers; a 20 MB upload is about 27 MB as base64. */
 const maxTerminalMessageBytes = 32 * 1024 * 1024;
 
@@ -132,7 +128,7 @@ const bridgedStream = (bridge: BridgeHost, request: StreamRequest, handlers: Han
  * (`mainworks, TOKEN`); a request without a valid one is refused before the upgrade. The pane is
  * always the master's, as the loop last named it (GY-3259: workers run headless, and their output
  * is the item page's run log). A human admin gets Herdr's writable `terminal session control`
- * stream (taking over); the coordinator and invited viewers a read-only view whose input and resizes are never
+ * stream (taking over); the coordinator a read-only view whose input and resizes are never
  * forwarded, and anyone else is refused 403 before the upgrade (GY-3880). Frames go out as binary
  * messages of ANSI bytes; the page sends `{type:'input',data}` and `{type:'resize',cols,rows}`. Each typed line is recorded in
  * history under the human who typed it. Closing the page releases the stream; the pane runs on.
@@ -149,7 +145,7 @@ export async function terminalUpgrade(services: Services, req: IncomingMessage, 
   try { actor = await authenticate(services, `Bearer ${token}`, services.repository); } catch { return refuse(socket, 401, 'Unauthorized'); }
   if (!canViewMasterPane(actor)) return refuse(socket, 403, 'Forbidden');
   const panes = loopPanesRegistry(services.engine).latest, pane = panes?.master ?? null;
-  const control = canTypeIntoMasterPane(actor);
+  const control = actor.role === 'admin' && actor.sessionKind === 'human';
   const size = (name: string, fallback: number) => String(Math.min(500, Math.max(10, Number(url.searchParams.get(name)) || fallback)));
   accept(req, socket, protocol);
 
@@ -158,10 +154,8 @@ export async function terminalUpgrade(services: Services, req: IncomingMessage, 
   const [cols, rows] = [size('cols', 120), size('rows', 40)];
   let closed = false, framed = false;
   let activePane = pane, typed = '';
-  const open = openTerminals.get(actor.id) ?? openTerminals.set(actor.id, new Set()).get(actor.id)!;
   const close = () => {
     if (closed) return; closed = true;
-    open.delete(close);
     if (control) herdr.send({ type: 'terminal.release' });
     herdr.end();
     if (socket.writable) socket.end(frame(8));
@@ -188,7 +182,6 @@ export async function terminalUpgrade(services: Services, req: IncomingMessage, 
     return { pane, account: null, runtime: null, state: pane ? 'unknown' : 'absent' };
   }, instance);
   const command = herdr.send;
-  open.add(close);
 
   const record = (line: string) => services.engine.store.pool.query('INSERT INTO events(work_id,actor,kind,payload) VALUES(NULL,$1,$2,$3)', [actor.id, terminalInputEvent, JSON.stringify({ pane: activePane, line })]).catch(error => console.error(`[mainworks] terminal input not recorded: ${error}`));
   // A pasted or dropped file is saved on the master's host and its path typed into the pane as a bracketed paste.

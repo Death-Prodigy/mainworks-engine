@@ -1,7 +1,7 @@
 import { productBrief } from './tables/product-brief.js';
 import { loopState } from './tables/loop-state.js';
 import type { TableDefinition } from './tables.js';
-import { homeVisits, humanSignInSessions, teamInvites, teamMembers } from './tables/human-sign-in.js';
+import { homeVisits, humanSignInSessions } from './tables/human-sign-in.js';
 import { workerIdentities } from './tables/worker-identities.js';
 import { reporterIdentities } from './tables/reporter-identities.js';
 import { caretakerIdentities } from './tables/caretaker-identities.js';
@@ -25,7 +25,7 @@ import { sessionUsage } from './tables/session-usage.js';
 export const tables: readonly TableDefinition[] = [
   ...workTables, ...mergesTables, ...workIndexTables, ...delegationTables, ...operatorAgentTables,
   ...validationTables, ...scenarioTables, ...deliveryTables,
-  ...schemaGenerationTables, ...planeLivenessTables, ...registryRefusalTables, sessionUsage, humanSignInSessions, teamMembers, teamInvites, workerIdentities, reporterIdentities, caretakerIdentities, loopState, productBrief, homeVisits,
+  ...schemaGenerationTables, ...planeLivenessTables, ...registryRefusalTables, sessionUsage, humanSignInSessions, workerIdentities, reporterIdentities, caretakerIdentities, loopState, productBrief, homeVisits,
 ];
 
 /** Tables retired from the schema and logical backups. */

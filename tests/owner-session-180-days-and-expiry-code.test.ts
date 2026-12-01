@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { HumanSignIn, maxSignInSessions, signInSessionTtlMs, teammateSessionTtlMs } from '../src/server/auth.js';
+import { HumanSignIn, maxSignInSessions, signInSessionTtlMs } from '../src/server/auth.js';
 import { sessionExpiredCode } from '../src/model.js';
 import { signInDatabase } from './helpers/sign-in-database.js';
 import { signInProcess } from './helpers/sign-in-process.js';
@@ -10,7 +10,6 @@ const day = 86_400_000;
 
 test('unit:owner-session-180-days-and-expiry-code — the owner stays signed in 180 days after last use, an unknown session is a 401 saying so, and a full table replaces its least recently used session', async () => {
   assert.equal(signInSessionTtlMs, 180 * day);
-  assert.equal(teammateSessionTtlMs, 30 * 60_000);
   const database = await signInDatabase();
   const http = await signInProcess(database.url);
   try {
