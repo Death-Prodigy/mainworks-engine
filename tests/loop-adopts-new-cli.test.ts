@@ -3,13 +3,12 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { emptyDaemonState } from '../src/daemon/state.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { daemonSummary, runDaemon } from '../src/daemon/run.js';
 import { loopCodeRoot } from '../src/daemon/checkout-state.js';
 import { readRelease } from '../src/protocol-version.js';
 import { liveMasterConfig } from '../src/master/config.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { type MasterConfig } from '../src/master/profiles.js';
+import { loopFixture } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 
@@ -30,14 +29,13 @@ test('integration:loop-adopts-new-cli — a deploy moves master.json cliPath to 
   const root = await temporaryDirectory('loop-adopts-new-cli');
   await gitRepo({ root });
   const old = await release(root, 'old'), served = await release(root, 'new');
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: join(root, 'coordinator.token'), cliPath: old.cliPath,
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const { config, state, effects } = loopFixture({
+    config: { credentialFile: join(root, 'coordinator.token'), cliPath: old.cliPath },
+    effects: { snapshot: async () => ({ work: [], now: new Date(start).toISOString() }), decisions: async () => ({ decisions: [] }), loadedRelease: { commit: old.commit, dirty: false } } as never,
+  });
   // On disk, master.json names the old release until the deploy moves it.
   let file: MasterConfig = config;
   const live = liveMasterConfig(root, config, async () => file, Date.now, async () => null);
-  const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}), snapshot: async () => ({ work: [], now: new Date(start).toISOString() }),
-    closeSession: () => {}, dispatch: async () => {}, decisions: async () => ({ decisions: [] }), persist: async () => {}, loadedRelease: { commit: old.commit, dirty: false } } as unknown as DaemonEffects;
-  const state = emptyDaemonState(config);
   const inFlights = ['GY-1', 'GY-2'].map(key => ({ key, id: key, head: 'a'.repeat(40), startedAt: new Date(start).toISOString(), step: 'tests', stepStartedAt: new Date(start).toISOString() }));
   state.mergeWriter.inFlights = inFlights;
 
@@ -67,7 +65,7 @@ test('integration:loop-adopts-new-cli — a deploy moves master.json cliPath to 
   // The supervisor starts the next loop from master.json, which now names the new release: it loads
   // that release, and master status shows the loop on it.
   const next = structuredClone(state), nextConfig = await live.reload(true).then(reload => reload.cliPath ? { ...config, cliPath: reload.cliPath } : reload.config);
-  await runDaemon(nextConfig, next, { ...effects, loadedRelease: readRelease(loopCodeRoot(nextConfig.cliPath, root)) } as DaemonEffects,
+  await runDaemon(nextConfig, next, { ...effects, loadedRelease: readRelease(loopCodeRoot(nextConfig.cliPath, root)) },
     { once: true, intervalMs: 20_000, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], process: new EventEmitter() as unknown as NodeJS.Process, now: () => clock, log: () => {}, root, deployUnit: () => null });
   assert.equal(daemonSummary(next, clock, 20_000).release?.commit, served.commit, 'master status shows the loop on the new release');
 });

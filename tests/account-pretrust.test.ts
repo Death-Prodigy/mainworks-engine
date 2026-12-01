@@ -5,16 +5,15 @@ import { gitRepo } from './helpers/git-repo.js';
 import { realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { createAgentEnvironment, prepareAgentEnvironment, setupAgentEnvironments } from '../src/master/environments.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { type MasterConfig } from '../src/master/profiles.js';
 import { masterProfile } from '../src/master/master-session.js';
 import { codexProjects, trustClaudeFolder } from '../src/harness.js';
 import { selectFleetSession, type FleetClient, type FleetSelection } from '../src/fleet.js';
 import { chooseSession, emptyRegistry, proposedRuntimes, unobservedQuota, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
 import { foldObservations } from '../src/model/registry-sessions.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 const HOST = 'machine-pretrust';
@@ -56,14 +55,7 @@ function registryFixture(now: () => number, accounts = [{ name: 'claude-a', runt
   return { client, live: () => registry.sessions.filter(entry => !entry.endedAt).map(entry => entry.account) };
 }
 
-async function masterConfig(label: string): Promise<MasterConfig> {
-  const dir = await temporaryDirectory(label);
-  return masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile: join(dir, 'coordinator.token'),
-    cliPath: '/bin/graphyard', repository: 'owner/project', baseBranch: 'main',
-    githubAppId: 1234, hostId: HOST, masterAgentName: MASTER, workers: [],
-  });
-}
+const masterConfig = async (label: string): Promise<MasterConfig> => loopConfig({ credentialFile: join(await temporaryDirectory(label), 'coordinator.token'), cliPath: '/bin/graphyard', hostId: HOST, masterAgentName: MASTER });
 
 test('integration:account-pretrust — creating or logging in an agent environment records folder trust for every install checkout on the host, so its first launch there shows no trust prompt', async () => {
   const hostXdg = await temporaryDirectory('pretrust-xdg');
@@ -103,10 +95,7 @@ test('integration:account-pretrust — creating or logging in an agent environme
     await writeFile(coordToken, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
     await gitRepo({ root: checkoutB });
     await mkdir(join(checkoutB, '.graphyard'), { recursive: true });
-    await writeFile(join(checkoutB, '.graphyard', 'master.json'), JSON.stringify(masterConfigSchema.parse({
-      version: 1, url: 'https://graphyard.example', credentialFile: coordToken, cliPath: resolve('bin/graphyard.mjs'),
-      repository: 'owner/app-b', baseBranch: 'main', githubAppId: 1234, hostId: HOST, masterAgentName: MASTER, workers: [],
-    })), { mode: 0o600 });
+    await writeFile(join(checkoutB, '.graphyard', 'master.json'), JSON.stringify(loopConfig({ credentialFile: coordToken, cliPath: resolve('bin/graphyard.mjs'), repository: 'owner/app-b', hostId: HOST, masterAgentName: MASTER })), { mode: 0o600 });
     await setupAgentEnvironments(checkoutB, { directory: envRoot, apply: true, verify: async () => ({}) });
     const afterLogin = JSON.parse(await readFile(join(createdClaude.home, '.claude.json'), 'utf8'));
     assert.equal(afterLogin.projects?.[realpathSync(checkoutA)]?.hasTrustDialogAccepted, true, 'checkoutA re-trusted after login');
@@ -119,18 +108,13 @@ test('integration:account-pretrust — two identical launch failures for the mas
   let clock = Date.parse('2026-11-22T10:00:00Z');
   const config = await masterConfig('pretrust-failover');
   const registry = registryFixture(() => clock);
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   const attempts: { account: string; exclude: string[] }[] = [];
   let paneSeq = 0;
 
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [], now: iso(clock) }),
-    agents: () => [],
-    herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
-    closeSession: () => {},
     dispatch: async () => { throw new Error('no worker dispatch in this test'); },
-    persist: async () => {},
     masterSession: {
       launch: async (_handover, _previous, options) => {
         const exclude = options?.exclude ?? [];
@@ -149,7 +133,7 @@ test('integration:account-pretrust — two identical launch failures for the mas
       },
       end: async (id, reason) => { await registry.client.end(id, reason); },
     },
-  };
+  });
 
   // Cycle 1: first failure on claude-a — stays on claude-a, does not fail over yet.
   await runCycle(config, state, effects, () => clock);
@@ -195,15 +179,10 @@ test('e2e:account-pretrust — with the first account unable to launch, the mast
   let clock = Date.parse('2026-11-22T12:00:00Z');
   const config = await masterConfig('pretrust-e2e');
   const registry = registryFixture(() => clock);
-  const state = emptyDaemonState(config);
-  const effects: DaemonEffects = {
+  const state = loopState(config);
+  const effects = loopEffects({
     snapshot: async () => ({ work: [], now: iso(clock) }),
-    agents: () => [],
-    herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
-    closeSession: () => {},
     dispatch: async () => { throw new Error('no worker dispatch'); },
-    persist: async () => {},
     masterSession: {
       launch: async (_handover, _previous, options) => {
         const selected = (await selectFleetSession(config, 'master', { name: masterProfile }, {
@@ -217,7 +196,7 @@ test('e2e:account-pretrust — with the first account unable to launch, the mast
       },
       end: async (id, reason) => { await registry.client.end(id, reason); },
     },
-  };
+  });
 
   for (let cycle = 1; cycle <= 2; cycle++) {
     await runCycle(config, state, effects, () => clock);
@@ -233,16 +212,11 @@ test('integration:account-pretrust — never holds the last eligible account for
   let clock = Date.parse('2026-11-22T14:00:00Z');
   const singleConfig = await masterConfig('pretrust-single');
   const singleRegistry = registryFixture(() => clock, [{ name: 'claude-a', runtime: 'claude' }]);
-  const singleState = emptyDaemonState(singleConfig);
+  const singleState = loopState(singleConfig);
   let broken = true;
-  const singleEffects: DaemonEffects = {
+  const singleEffects = loopEffects({
     snapshot: async () => ({ work: [], now: iso(clock) }),
-    agents: () => [],
-    herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
-    closeSession: () => {},
     dispatch: async () => { throw new Error('no worker dispatch'); },
-    persist: async () => {},
     masterSession: {
       launch: async (_handover, _previous, options) => {
         const selected = (await selectFleetSession(singleConfig, 'master', { name: masterProfile }, {
@@ -256,7 +230,7 @@ test('integration:account-pretrust — never holds the last eligible account for
       },
       end: async (id, reason) => { await singleRegistry.client.end(id, reason); },
     },
-  };
+  });
 
   await runCycle(singleConfig, singleState, singleEffects, () => clock);
   clock += 15_000;
@@ -280,16 +254,11 @@ test('integration:account-pretrust — never holds the last eligible account for
   let hostClock = Date.parse('2026-11-22T15:00:00Z');
   const hostConfig = await masterConfig('pretrust-host-fault');
   const hostRegistry = registryFixture(() => hostClock);
-  const hostState = emptyDaemonState(hostConfig);
+  const hostState = loopState(hostConfig);
   let hostBroken = true;
-  const hostEffects: DaemonEffects = {
+  const hostEffects = loopEffects({
     snapshot: async () => ({ work: [], now: iso(hostClock) }),
-    agents: () => [],
-    herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
-    closeSession: () => {},
     dispatch: async () => { throw new Error('no worker dispatch'); },
-    persist: async () => {},
     masterSession: {
       launch: async (_handover, _previous, options) => {
         const selected = (await selectFleetSession(hostConfig, 'master', { name: masterProfile }, {
@@ -303,7 +272,7 @@ test('integration:account-pretrust — never holds the last eligible account for
       },
       end: async (id, reason) => { await hostRegistry.client.end(id, reason); },
     },
-  };
+  });
 
   for (let i = 0; i < 3; i++) {
     await runCycle(hostConfig, hostState, hostEffects, () => hostClock);

@@ -3,13 +3,12 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import type { Store } from '../src/store.js';
 import { atomicPrivateWrite, atomicPrivateText, loadMasterConfig } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { loopStateClient, type LoopStateKind } from '../src/loop-state.js';
 import { moveInstall } from '../src/install/move.js';
 import { fakeTransport } from '../src/install/transport.js';
@@ -28,8 +27,7 @@ test('integration:move-keeps-loop-ledgers — a move and credential rename retai
   await mkdir(join(installDirectory(installIdFor('owner/project'), configHome), 'postgres'), { recursive: true });
   const credentialFile = join(configHome, 'coordinator.token');
   await atomicPrivateText(credentialFile, token);
-  const config = masterConfigSchema.parse({ version: 1, url, credentialFile, repository: 'owner/project', baseBranch: 'main',
-    cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), hostId: 'old-host', masterAgentName: 'master', workers: [] });
+  const config = loopConfig({ url, credentialFile, hostId: 'old-host', masterAgentName: 'master' });
   const masterFile = join(root, '.graphyard/master.json');
   await atomicPrivateWrite(masterFile, config);
   // Write using the pre-upgrade config, before any loader has persisted a stable scope.

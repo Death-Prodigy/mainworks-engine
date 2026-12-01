@@ -7,15 +7,13 @@ import { useTestStore } from './helpers/test-store.js';
 import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { gateFiledItem } from '../src/daemon/control-plane.js';
 import { controlPlaneUpgradeItem, stepStallItem, trialHostFaultItem, trialImageFaultItem, trialNetworkFaultItem, trialSandboxFaultItem, upstreamFiler } from '../src/daemon/control-plane.js';
 import { controlPlaneRecordPath, writeControlPlaneRecord } from '../src/deploy-watch.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import type { Principal, Work } from '../src/model.js';
+import { loopFixture } from './helpers/loop-fixture.js';
 
 // GY-3365: a fault the loop files for itself passes the same filing validation as any item. A
 // deploy that keeps failing at restart was refused (400: a bug item owes an end-to-end proof), so
@@ -42,18 +40,15 @@ test('e2e:loop-files-deploy-fault — a deploy failing at restart is filed once 
   const root = await temporaryDirectory('loop-files-deploy-fault');
   await writeControlPlaneRecord(controlPlaneRecordPath(root), { commit: b, verified: c, verifiedSeenAt: new Date().toISOString(), failedStep: 'restart', failedReason: 'restart failed: the server did not come back', failedAt: new Date().toISOString() });
   const upstream = { url, credentialFile };
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/game', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-game', workers: [], upstream });
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work: [], now: new Date().toISOString() }),
-    agents: () => [], herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}), closeSession: () => {},
-    dispatch: async () => ({ pane: 'p1', epoch: 1 }),
-    mergeWriter: { gate: { root, repository: 'owner/game' } } as unknown as MergeWriterReads,
-    fileUpstream: upstreamFiler(upstream),
-    persist: async () => {},
-  };
-  const state = emptyDaemonState(config), lines: string[] = [];
+  const { config, state, effects } = loopFixture({
+    config: { cliPath: '/bin/graphyard', repository: 'owner/game', masterAgentName: 'graphyard-master-game', upstream },
+    effects: {
+      dispatch: async () => ({ pane: 'p1', epoch: 1 }),
+      mergeWriter: { gate: { root, repository: 'owner/game' } } as unknown as MergeWriterReads,
+      fileUpstream: upstreamFiler(upstream),
+    },
+  });
+  const lines: string[] = [];
   const key = 'control-plane-upgrade:restart';
 
   await runCycle(config, state, effects, Date.now, undefined, line => lines.push(line));

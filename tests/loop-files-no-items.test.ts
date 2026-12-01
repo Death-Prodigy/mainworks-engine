@@ -1,34 +1,28 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
+import { type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { type MergeWriterState } from '../src/daemon/cycle-merge-writer.js';
 import { emptyMergeWriterState } from '../src/daemon/merge-writer-state.js';
 import { daemonStatePath, readDaemonState, writeDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { type MasterConfig } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { loopConfig, loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import type { Work } from '../src/model.js';
 
 // GY-2186: the loop files no work item on its own. A cycle that sees a flaky test past its rerun
 // makes no work-item request, and the loop's effects expose no filing route at all.
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const clock = Date.parse('2030-01-01T12:00:00Z');
 const minute = 60_000, hour = 3_600_000;
 const iso = (offset: number) => new Date(clock + offset).toISOString();
 const sha = (seed: string) => { const hex = (c: string) => (c.charCodeAt(0) % 16).toString(16); return seed.split('').map(hex).join('').padEnd(40, '0').slice(0, 40); };
 const serving = sha('serving');
 
-function config(): MasterConfig {
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: launcher,
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
-}
+const config = () => loopConfig({ autoMerge: true, mergeMethod: 'merge' });
 function item(key: string, overrides: Partial<Work> = {}): Work {
   return workFixture({ id: `work-${key}`, key, title: `Item ${key}`, type: 'bug', priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:works'] }],
     stage: 'done', createdAt: iso(-hour), updatedAt: iso(0), stageEnteredAt: iso(-hour), gates: [], ...overrides });
@@ -38,7 +32,7 @@ const delivered = () => item('GY-87', { title: "GY-87's throughput claim", deliv
   deployment: { sha: serving, mergeSha: sha('m'), source: 'endpoint', observedAt: iso(-hour), covers: 'exact', at: iso(-hour), observer: 'coordinator-1' } } } as Partial<Work>);
 
 test('unit:loop-files-no-items — a cycle with a flaked rerun and saturated docs headroom files nothing and raises no escalation', async () => {
-  const master = config(), state = emptyDaemonState(master);
+  const master = config(), state = loopState(master);
   const work: Work[] = [delivered()];
 
   const tip = sha('basetip');
@@ -50,12 +44,7 @@ test('unit:loop-files-no-items — a cycle with a flaked rerun and saturated doc
     flakes: [{ head: sha('flakehead'), mergeSha: sha('flicker'), files: ['tests/flaky.test.ts'], tests: ['tests/flaky.test.ts › unit:flaky'], at: iso(-2 * minute) }], events: 1 } as Work['mergeLedger'];
 
   const escalations: string[] = [];
-  const effects: DaemonEffects = {
-    agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-    snapshot: async () => ({ work: work.map(entry => ({ ...entry })), now: iso(0), jobs: [] }),
-    closeSession: () => {}, dispatch: async () => {},
-    persist: async () => {},
-  };
+  const effects = loopEffects({ snapshot: async () => ({ work: work.map(entry => ({ ...entry })), now: iso(0), jobs: [] } as never) });
   await runCycle(master, state, effects, () => clock);
 
   // No work item was created and no decision requested: every action row is a record, not a filing.
@@ -73,17 +62,12 @@ test('unit:no-flake-items — a test that fails then passes on rerun files no wo
   // The flake: GY-101's merge ledger holds the trial's flake (failed once, passed on its rerun, none
   // of them the item's proofs). The writer holds the head on the ledger; the loop files nothing for
   // it, and the trial record is at most the one attention line the writer's own refusal names.
-  const master = config(), state = emptyDaemonState(master);
+  const master = config(), state = loopState(master);
   const flaky = item('GY-101', { stage: 'review', candidate: { sha: sha('flakehead'), baseSha: sha('basetip') } } as Partial<Work>);
   flaky.mergeLedger = { key: 'GY-101', state: 'refused', head: sha('flakehead'), baseTip: sha('basetip'), mergeSha: null, risk: null, intentAt: iso(-2 * minute), pushedAt: null, observedTip: null,
     refusal: { kind: 'merge', reason: 'trial failed: tests/flaky.test.ts fails on its first run and passes on its rerun' },
     flakes: [{ head: sha('flakehead'), mergeSha: sha('flicker'), files: ['tests/flaky.test.ts'], tests: ['tests/flaky.test.ts › unit:flaky'], at: iso(-2 * minute) }], events: 1 } as Work['mergeLedger'];
-  const effects: DaemonEffects = {
-    agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-    snapshot: async () => ({ work: [flaky], now: iso(0), jobs: [] }),
-    closeSession: () => {}, dispatch: async () => {},
-    persist: async () => {},
-  };
+  const effects = loopEffects({ snapshot: async () => ({ work: [flaky], now: iso(0), jobs: [] } as never) });
   await runCycle(master, state, effects, () => clock);
   const filings = Object.values(state.actions).filter(action => action.kind === 'fault' && /^Filed |flake/i.test(action.detail));
   assert.deepEqual(filings, [], `a flake files no work item: ${JSON.stringify(filings.map(entry => entry.detail))}`);
@@ -107,13 +91,9 @@ test('unit:loop-files-no-items — the loop exposes no filing effect at all', as
 
 test('unit:diagnostician-removed-cursor-loads — a cursor preserves passive diagnoses and base-failure keys while dropping the advisory ledger', async () => {
   const { root } = await gitRepo({ label: 'diagnostician-cursor' });
-  const directory = await temporaryDirectory('diagnostician-cursor-credentials');
-  const credentialFile = join(directory, 'coordinator.token');
-  await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const master = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher,
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'host-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
+  const { config: master } = await loopConfigWithToken('diagnostician-cursor-credentials', { hostId: 'host-a', autoMerge: true, mergeMethod: 'merge' });
   const file = daemonStatePath(master);
-  const base = emptyDaemonState(master);
+  const base = loopState(master);
   const carried = {
     ...base,
     // The diagnostician's records, per recurring item and invariant instance.
@@ -146,8 +126,7 @@ test('unit:diagnostician-removed-cursor-loads — the loop launches no diagnosti
   assert.equal('diagnose' in pi.mainworksTools, false, 'graphyard_diagnose is retired');
   // A daemon summary carries no diagnoses section, so no status line can name a diagnostician run.
   const summary = await import('../src/daemon/run.js');
-  const state = emptyDaemonState(config());
-  const master = config();
+  const master = config(), state = loopState(master);
   const detailed = (summary as { daemonSummary: (state: DaemonState, now: number, intervalMs: number, hostId: string) => Record<string, unknown> })
     .daemonSummary(state, clock, minute, master.hostId);
   assert.equal('diagnoses' in detailed, false, 'the daemon summary no longer reports diagnoses');

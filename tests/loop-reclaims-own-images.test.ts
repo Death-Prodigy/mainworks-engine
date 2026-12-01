@@ -5,11 +5,11 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { diskHeadroomStep, diskHeadroomSummary, mainworksVolumes, reclaimMainworksLeftovers } from '../src/daemon/disk-headroom.js';
-import { emptyDaemonState, type DaemonAction } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { type DaemonAction } from '../src/daemon/state.js';
 import { trialBuilder } from '../src/install/trial-image.js';
 import { trialImage } from '../src/merge-writer/trial-container.js';
 import type { ChildRun } from '../src/child-runner.js';
+import { loopFixture } from './helpers/loop-fixture.js';
 
 const GB = 1e9;
 test('integration:loop-reclaims-own-images — low Docker space removes only stale owned images and old owned cache, and reports the reclaimed space', async () => {
@@ -43,16 +43,16 @@ test('integration:loop-reclaims-own-images — low Docker space removes only sta
     }
     return '';
   };
-  const config = masterConfigSchema.parse({ version: 1, url: 'http://localhost:1', credentialFile: '/token', cliPath: '/cli', repository: 'owner/repo', baseBranch: 'main', hostId: 'core', masterAgentName: 'master', workers: [] });
-  const state = emptyDaemonState(config);
+  const { config, state, effects } = loopFixture({
+    config: { url: 'http://localhost:1', credentialFile: '/token', cliPath: '/cli', repository: 'owner/repo', hostId: 'core', masterAgentName: 'master' },
+    effects: {
+      diskUseByKind: async () => [],
+      diskVolumes: async () => [{ path: '/checkout', freeBytes: 600 * GB, totalBytes: 1000 * GB }, { path: '/docker', freeBytes: free, totalBytes: 1000 * GB, docker: true }],
+      reclaimDisk: () => reclaimMainworksLeftovers(run, { temporary: [], checkouts: [], verification: [], warmInUse }),
+    },
+  });
   let sample: (() => Promise<void>) | undefined;
-  const cycle = { launcher: { submit: (_key: string, _holds: string[], body: (sink: DaemonAction[]) => Promise<void>) => { sample = () => body([]); return true; } }, config, state, now: () => Date.parse('2026-11-27T11:00:00Z'), performed: [], effects: {
-    snapshot: async () => ({ work: [], now: new Date().toISOString() }), agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {},
-    persist: async () => {},
-    diskUseByKind: async () => [],
-    diskVolumes: async () => [{ path: '/checkout', freeBytes: 600 * GB, totalBytes: 1000 * GB }, { path: '/docker', freeBytes: free, totalBytes: 1000 * GB, docker: true }],
-    reclaimDisk: () => reclaimMainworksLeftovers(run, { temporary: [], checkouts: [], verification: [], warmInUse }),
-  } };
+  const cycle = { launcher: { submit: (_key: string, _holds: string[], body: (sink: DaemonAction[]) => Promise<void>) => { sample = () => body([]); return true; } }, config, state, now: () => Date.parse('2026-11-27T11:00:00Z'), performed: [], effects };
   await diskHeadroomStep(cycle);
   await sample!(); // A slow hourly sample must not replace the post-reclaim free-space reading.
   assert.deepEqual(removed.sort(), stale.sort());
