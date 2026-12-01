@@ -207,8 +207,9 @@ const githubCallsSchema = z.object({
   slowed: z.object({ since: z.string(), waited: z.number().int().min(0) }).strict().nullable().default(null),
 }).strict().default({ minutes: [], rateLimit: null, limitAskedAt: null, slowed: null });
 
-/** GY-4334: one per-minute board-supply reading — ready/released-and-unclaimed count and free builder slots, kept for 24 h. */
+/** Per-minute supply and dispatch diagnostics, kept for 24 h. Legacy readings lack inFlight. */
 export const supplyReadingSchema = z.object({
+  inFlight: z.number().int().min(0).optional(),
   at: z.string().max(64),
   ready: z.number().int().min(0),
   freeSlots: z.number().int().min(0),
@@ -373,10 +374,11 @@ export async function readDaemonState(root: string, config: MasterConfig): Promi
   return state;
 }
 
+const pendingStateWrites = new Map<string, Promise<unknown>>();
+
 export async function writeDaemonState(config: MasterConfig, state: DaemonState) {
-  const file = daemonStatePath(config), temporary = `${file}.${randomUUID()}.tmp`;
-  // The cursor is written twice per external action, so it is usually the first thing a full
-  // volume stops. Saying so is the difference between a disk to reclaim and a mystery.
+  const file = daemonStatePath(config);
+  let payload: string;
   try {
     const stored = toleratedStateSchema().parse(boundDaemonState(state));
     // Outcome history belongs to the control plane; keep only the loop's active coordination.
@@ -386,10 +388,22 @@ export async function writeDaemonState(config: MasterConfig, state: DaemonState)
       stored.mergeWriter.serveRevert.reverts = stored.mergeWriter.serveRevert.reverts.filter(entry => !entry.recorded);
       if (stored.mergeWriter.serveRevert.held?.recorded) stored.mergeWriter.serveRevert.held = null;
     }
-    await writeFile(temporary, JSON.stringify(stored, null, 2), { mode: 0o600, flag: 'wx' });
-    await rename(temporary, file);
+    payload = JSON.stringify(stored, null, 2);
   } catch (error) { throw writeFailure(error, 'Writing the master daemon cursor'); }
-  await chmod(file, 0o600);
+  // Serialize writes per cursor file so an earlier background persistQuietly cannot rename over a newer state.
+  const previous = pendingStateWrites.get(file) ?? Promise.resolve();
+  const write = previous.catch(() => {}).then(async () => {
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    // The cursor is written twice per external action, so it is usually the first thing a full
+    // volume stops. Saying so is the difference between a disk to reclaim and a mystery.
+    try {
+      await writeFile(temporary, payload, { mode: 0o600, flag: 'wx' });
+      await rename(temporary, file);
+    } catch (error) { throw writeFailure(error, 'Writing the master daemon cursor'); }
+    await chmod(file, 0o600);
+  });
+  pendingStateWrites.set(file, write);
+  try { await write; } finally { if (pendingStateWrites.get(file) === write) pendingStateWrites.delete(file); }
 }
 
 /** Keep the cursor bounded without ever discarding an unresolved action. */
