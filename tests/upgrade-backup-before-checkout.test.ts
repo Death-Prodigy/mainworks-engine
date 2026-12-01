@@ -1,59 +1,39 @@
 import { before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import pg from 'pg';
 import { writeBackupFile } from '../src/backup.js';
 import { freePort } from '../src/cli/test-isolation.js';
 import { liveEffects, runUpgrade, upgradeFailure, upgradePlan, type UpgradeInputs } from '../src/cli/upgrade.js';
-import { until } from './helpers/until.js';
-import type { InstallRecord } from '../src/install/secrets.js';
 import { checkoutRelease, schemaVersion } from '../src/release.js';
 import { Store, advisoryLocks } from '../src/store.js';
 import { databaseUrl } from './helpers/postgres.js';
 import { releaseBeforeNewestGeneration } from './helpers/release-before-newest-generation.js';
-import { git as gitIn, gitRepo } from './helpers/git-repo.js';
+import { git as gitIn } from './helpers/git-repo.js';
+import { cliCheckout, localRecord, repositoryRoot, schemaOf, checkoutServer } from './helpers/cli-checkout.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { withEnv } from './helpers/env.js';
 
 // GY-3538: `mainworks upgrade` backs up the database with the running release's CLI before it moves
 // the checkout, so a target at a newer schema generation never runs the backup against the older database.
-const repositoryRoot = new URL('..', import.meta.url).pathname;
-const now = new Date(0).toISOString();
-const localRecord = { version: 1, installId: 'acme-app', repository: 'acme/app', provider: 'local', baseBranch: 'main', reviewPolicy: 'agent', principals: [], noGithubApp: true,
-  deployment: { local: true, port: 4999, image: null }, createdAt: now, updatedAt: now } as unknown as InstallRecord;
 
 /** One release-lineage lookup, reused across both concurrent tests on the shared Postgres cluster. */
-let newer: string, previous: string, objectsDir: string, nodeModules: string;
+let newer: string, previous: string;
 const execFileAsync = promisify(execFile);
-
-async function cliCheckout(label: string) {
-  const { root } = await gitRepo({ label });
-  await writeFile(join(root, '.git/objects/info/alternates'), `${objectsDir}\n`);
-  await execFileAsync('git', ['-C', root, 'checkout', '--quiet', '--detach', previous]);
-  await symlink(nodeModules, join(root, 'node_modules'));
-  await writeFile(join(root, '.git/info/exclude'), 'node_modules\n');
-  return root;
-}
 
 before(() => {
   process.env.NODE_COMPILE_CACHE ??= join(tmpdir(), 'node-compile-cache');
-  objectsDir = join(gitIn(repositoryRoot, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'objects');
   newer = gitIn(repositoryRoot, 'rev-parse', 'HEAD');
-  let modules = repositoryRoot;
-  while (!existsSync(join(modules, 'node_modules'))) modules = dirname(modules);
-  nodeModules = join(modules, 'node_modules');
   previous = releaseBeforeNewestGeneration(repositoryRoot, newer);
 });
 
 const cliRun = async (root: string, dbUrl: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}) =>
   (await execFileAsync(process.execPath, root === repositoryRoot ? [join(root, 'bin/graphyard.mjs'), ...args] : ['--import', 'tsx', 'src/cli.ts', ...args],
     { cwd: root, encoding: 'utf8', maxBuffer: 64_000_000, env: { ...process.env, DATABASE_URL: dbUrl, ...extraEnv } })).stdout;
-const schemaOf = async (url: string) => { const store = new Store(url); try { return await store.schema(); } finally { await store.close(); } };
 
 const inputsFor = (cliRoot: string, target: string, dbUrl: string, backupFile: string, schema: number, url = 'http://127.0.0.1:4999'): UpgradeInputs => ({
   cliRoot, repoRoot: cliRoot, current: checkoutRelease(cliRoot), target: { version: `unreleased ${target.slice(0, 12)}`, revision: target, schema: schema + 1 },
@@ -70,7 +50,7 @@ describe('upgrade-backup-before-checkout', { concurrency: 2 }, () => {
     // Run the previous->newer upgrade checks alongside preparing, lock-checking and seeding the current-generation large ledger.
     const [[, schema], [current, restored]] = await Promise.all([
       (async () => {
-        const [url, root] = await Promise.all([databaseUrl('upgrade-backup'), cliCheckout('upgrade-backup-cli')]);
+        const [url, root] = await Promise.all([databaseUrl('upgrade-backup'), cliCheckout(previous, 'upgrade-backup-cli').then(checkout => checkout.root)]);
         await cliRun(root, url, ['db', 'migrate']);
         const currentSchema = await schemaOf(url);
         const inputs = inputsFor(root, newer, url, join(directory, 'backups', 'before.json'), currentSchema);
@@ -144,22 +124,11 @@ describe('upgrade-backup-before-checkout', { concurrency: 2 }, () => {
   });
 
   test('e2e:upgrade-backup-before-checkout — an install on schema N upgrades to a commit with schema N+1 and /healthz reports the new commit', async () => {
-    const [dbUrl, root, port] = await Promise.all([databaseUrl('upgrade-e2e'), cliCheckout('upgrade-backup-e2e-cli'), freePort()]);
+    const [dbUrl, root, port] = await Promise.all([databaseUrl('upgrade-e2e'), cliCheckout(previous, 'upgrade-backup-e2e-cli').then(checkout => checkout.root), freePort()]);
     const url = `http://127.0.0.1:${port}`;
-    let server: ChildProcess | null = null;
-    // The install's server, as its runtime starts it: the checkout's code on the install's database, which it migrates.
-    const serve = async (commit: string) => {
-      if (server && server.exitCode === null) await new Promise(resolve => { server!.once('exit', resolve); server!.kill(); });
-      const { DATABASE_URL: _d, GRAPHYARD_VERSION: _v, GRAPHYARD_BUILD_REVISION: _r, GRAPHYARD_BUILD_SHA: _s, NODE_OPTIONS: _n, ...host } = process.env;
-      const builtServer = join(repositoryRoot, 'dist/server.mjs');
-      const serverArgs = commit === newer && existsSync(builtServer) ? [builtServer] : ['--import', 'tsx', 'src/server.ts'];
-      server = spawn(process.execPath, serverArgs, { cwd: root, stdio: 'ignore',
-        env: { ...host, DATABASE_URL: dbUrl, HOST: '127.0.0.1', PORT: String(port), GRAPHYARD_VERSION: `unreleased ${commit.slice(0, 12)}`, GRAPHYARD_BUILD_REVISION: commit,
-          GRAPHYARD_PRINCIPALS: JSON.stringify([{ id: 'admin', role: 'admin', token: 'a'.repeat(32) }]) } });
-      await until(async () => {
-        try { const body = await (await fetch(`${url}/healthz`)).json() as { commit?: string }; return body.commit === commit; } catch { return false; }
-      }, `the server answers /healthz at ${commit}`, 60_000, 100);
-    };
+    const { serve: serveAt, stop } = checkoutServer(port);
+    const builtServer = join(repositoryRoot, 'dist/server.mjs');
+    const serve = (commit: string) => serveAt(root, commit, dbUrl, commit === newer && existsSync(builtServer) ? [builtServer] : undefined);
     try {
       await serve(previous);
       const schema = await schemaOf(dbUrl);
@@ -181,8 +150,7 @@ describe('upgrade-backup-before-checkout', { concurrency: 2 }, () => {
       assert.equal(await schemaOf(dbUrl), schema + 1, 'the new server migrated the database to generation N+1');
     } finally {
       markE2eBackupDone();
-      const running = server as ChildProcess | null;
-      if (running && running.exitCode === null) await new Promise(resolve => { running.once('exit', resolve); running.kill(); });
+      await stop();
     }
   });
 });

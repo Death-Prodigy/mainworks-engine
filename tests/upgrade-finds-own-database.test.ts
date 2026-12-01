@@ -1,27 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import pg from 'pg';
 import { freePort } from '../src/cli/test-isolation.js';
 import { cliChangesOf, installDatabaseUrl, liveEffects, renderPlan, runUpgrade, upgradePlan, type UpgradeInputs } from '../src/cli/upgrade.js';
 import { localPaths } from '../src/install/local-runtime.js';
 import { Store } from '../src/store.js';
-import type { InstallRecord } from '../src/install/secrets.js';
-import { until } from './helpers/until.js';
 import { checkoutRelease } from '../src/release.js';
 import { startPostgres } from './helpers/postgres.js';
-import { git as gitIn, gitRepo } from './helpers/git-repo.js';
+import { git as gitIn } from './helpers/git-repo.js';
+import { cliCheckout as sharedCliCheckout, localRecord, repositoryRoot, checkoutServer } from './helpers/cli-checkout.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { withEnv } from './helpers/env.js';
 
 // GY-3524: `mainworks upgrade` backs up the install's own database, read from its recorded deploy
 // settings, so an agent identity that cannot read DATABASE_URL can still run it.
-const now = new Date(0).toISOString();
-const localRecord = { version: 1, installId: 'acme-app', repository: 'acme/app', provider: 'local', baseBranch: 'main', reviewPolicy: 'agent', principals: [], noGithubApp: true,
-  deployment: { local: true, port: 4999, image: null }, createdAt: now, updatedAt: now } as unknown as InstallRecord;
 
 /** A local install's directory whose recorded cluster is a real running Postgres. */
 async function localInstall() {
@@ -80,18 +75,9 @@ test('integration:upgrade-finds-own-database — with no DATABASE_URL, upgrade b
   } finally { await cluster.stop(); }
 });
 
-const repositoryRoot = new URL('..', import.meta.url).pathname;
-
 /** A clean install's CLI checkout of this repository's code, with a newer commit to upgrade to. */
 async function cliCheckout() {
-  const { root, git } = await gitRepo({ label: 'upgrade-own-database-cli' });
-  const objects = gitIn(repositoryRoot, 'rev-parse', '--path-format=absolute', '--git-common-dir');
-  await writeFile(join(root, '.git/objects/info/alternates'), `${join(objects, 'objects')}\n`);
-  git('checkout', '--quiet', '--detach', gitIn(repositoryRoot, 'rev-parse', 'HEAD'));
-  let modules = repositoryRoot;
-  while (!existsSync(join(modules, 'node_modules'))) modules = dirname(modules);
-  await symlink(join(modules, 'node_modules'), join(root, 'node_modules'));
-  await writeFile(join(root, '.git/info/exclude'), 'node_modules\n');
+  const { root, git } = await sharedCliCheckout(gitIn(repositoryRoot, 'rev-parse', 'HEAD'), 'upgrade-own-database-cli');
   const previous = git('rev-parse', 'HEAD');
   git('commit', '--quiet', '--allow-empty', '-m', 'newer');
   const newer = git('rev-parse', 'HEAD');
@@ -103,23 +89,12 @@ test('e2e:upgrade-finds-own-database — a clean install upgrades to a newer com
   const { directory, cluster } = await localInstall();
   const { root: cliRoot, previous, newer } = await cliCheckout();
   const port = await freePort(), url = `http://127.0.0.1:${port}`;
-  let server: ChildProcess | null = null;
-  // The install's server, as its runtime starts it: the checkout's code on the install's own database.
-  const serve = async (commit: string, databaseUrl: string) => {
-    if (server && server.exitCode === null) await new Promise(resolve => { server!.once('exit', resolve); server!.kill(); });
-    const { DATABASE_URL: _d, GRAPHYARD_VERSION: _v, GRAPHYARD_BUILD_REVISION: _r, GRAPHYARD_BUILD_SHA: _s, ...host } = process.env;
-    server = spawn(process.execPath, ['--import', 'tsx', 'src/server.ts'], { cwd: cliRoot, stdio: 'ignore',
-      env: { ...host, DATABASE_URL: databaseUrl, HOST: '127.0.0.1', PORT: String(port), GRAPHYARD_VERSION: `unreleased ${commit.slice(0, 12)}`, GRAPHYARD_BUILD_REVISION: commit,
-        GRAPHYARD_PRINCIPALS: JSON.stringify([{ id: 'admin', role: 'admin', token: 'a'.repeat(32) }]) } });
-    await until(async () => {
-      try { const body = await (await fetch(`${url}/healthz`)).json() as { commit?: string }; return body.commit === commit; } catch { return false; }
-    }, `the server answers /healthz at ${commit}`, 60_000, 100);
-  };
+  const { serve, stop } = checkoutServer(port);
   try {
     await withoutDatabaseUrl(async () => {
       const databaseUrl = await installDatabaseUrl(directory, localRecord);
       assert.ok(databaseUrl, 'the install names its own database');
-      await serve(previous, databaseUrl);
+      await serve(cliRoot, previous, databaseUrl);
       const target = { version: `unreleased ${newer.slice(0, 12)}`, revision: newer, schema: null };
       const inputs: UpgradeInputs = { cliRoot, repoRoot: cliRoot, current: checkoutRelease(cliRoot), target, databaseSchema: 0, install: localRecord, url,
         backupFile: join(directory, 'backups', 'before-newer.json'), cliChanges: cliChangesOf(cliRoot), databaseUrl };
@@ -130,7 +105,7 @@ test('e2e:upgrade-finds-own-database — a clean install upgrades to a newer com
       // the generated-file refresh need a network or a host supervisor and change nothing /healthz serves.
       const result = await runUpgrade(plan, { record: live.record, async run(step) {
         if (step.id === 'checkout' || step.id === 'backup') return live.run(step);
-        if (step.id === 'redeploy') return serve(newer, databaseUrl!);
+        if (step.id === 'redeploy') return serve(cliRoot, newer, databaseUrl!);
         if (step.id === 'health') {
           const body = await (await fetch(`${url}/healthz`)).json() as { commit?: string };
           assert.equal(body.commit, newer, '/healthz reports the new commit');
@@ -141,8 +116,7 @@ test('e2e:upgrade-finds-own-database — a clean install upgrades to a newer com
       assert.equal(checkoutRelease(cliRoot).revision, newer);
     });
   } finally {
-    const running = server as ChildProcess | null;
-    if (running && running.exitCode === null) await new Promise(resolve => { running.once('exit', resolve); running.kill(); });
+    await stop();
     await cluster.stop();
   }
 });
