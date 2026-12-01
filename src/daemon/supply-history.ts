@@ -1,5 +1,4 @@
-// Concern: GY-4334 — compact 24-hour per-minute history of ready/released-and-unclaimed work
-// and free builder slots, and the 6 h / 24 h starved-board share computed from it.
+// Compact 24-hour per-minute history of released work in flight and its starved share.
 import type { Work } from '../model/work.js';
 import type { DaemonState, SupplyReading } from './state.js';
 
@@ -21,6 +20,11 @@ export const isReadyOrReleasedUnclaimed = (item: Work, now: number) =>
   && !(item.lease && Date.parse(item.lease.expiresAt) > now)
   && !(item.sessions ?? []).some(isRunningBuild);
 
+/** Released supply includes claimed builds and submitted work through acceptance. */
+export const isReleasedInFlight = (item: Work) =>
+  item.ready && !item.hold && !item.blocker
+  && ['ready', 'build', 'review', 'test', 'acceptance'].includes(item.stage);
+
 /** Drop any supply reading older than 24 hours relative to `now`. */
 export function pruneSupplyHistory(history: readonly SupplyReading[], now: number): SupplyReading[] {
   const cutoff = now - dayMs;
@@ -31,12 +35,12 @@ export function pruneSupplyHistory(history: readonly SupplyReading[], now: numbe
 }
 
 /**
- * Record one board-supply reading (ready/released-and-unclaimed count and free builder slots) at
+ * Record one board-supply reading (released in-flight count plus dispatch diagnostics) at
  * most once a minute, always dropping entries older than 24 h. Returns true when a new reading was appended.
  */
 export function recordSupplyReading(
   state: Pick<DaemonState, 'supplyHistory'>,
-  reading: { ready: number; freeSlots: number },
+  reading: { ready: number; freeSlots: number; inFlight: number },
   now: number,
 ): boolean {
   const kept = pruneSupplyHistory(state.supplyHistory, now);
@@ -48,6 +52,7 @@ export function recordSupplyReading(
   }
   kept.push({
     at: new Date(now).toISOString(),
+    inFlight: Math.max(0, Math.floor(reading.inFlight)),
     ready: Math.max(0, Math.floor(reading.ready)),
     freeSlots: Math.max(0, Math.floor(reading.freeSlots)),
   });
@@ -56,16 +61,16 @@ export function recordSupplyReading(
 }
 
 /**
- * Share (0..1) of readings in the last `hours` before `now` where fewer than 4 items were ready or
- * released-and-unclaimed while at least one builder slot was free; null when no reading falls in the window.
+ * Share (0..1) of minutes with fewer than 4 released items in flight. Older readings
+ * lack that count and cannot measure it; null when no measured reading falls in the window.
  */
 export function starvedShare(history: readonly SupplyReading[], hours: number, now: number): number | null {
   const from = now - hours * 3_600_000;
   const inWindow = history.filter(entry => {
     const at = Date.parse(entry.at);
-    return Number.isFinite(at) && at > from && at <= now;
+    return entry.inFlight !== undefined && Number.isFinite(at) && at > from && at <= now;
   });
   if (!inWindow.length) return null;
-  const starved = inWindow.filter(entry => entry.ready < supplyLowWater && entry.freeSlots > 0).length;
+  const starved = inWindow.filter(entry => entry.inFlight! < supplyLowWater).length;
   return starved / inWindow.length;
 }

@@ -207,8 +207,9 @@ const githubCallsSchema = z.object({
   slowed: z.object({ since: z.string(), waited: z.number().int().min(0) }).strict().nullable().default(null),
 }).strict().default({ minutes: [], rateLimit: null, limitAskedAt: null, slowed: null });
 
-/** GY-4334: one per-minute board-supply reading — ready/released-and-unclaimed count and free builder slots, kept for 24 h. */
+/** Per-minute supply and dispatch diagnostics, kept for 24 h. Legacy readings lack inFlight. */
 export const supplyReadingSchema = z.object({
+  inFlight: z.number().int().min(0).optional(),
   at: z.string().max(64),
   ready: z.number().int().min(0),
   freeSlots: z.number().int().min(0),
