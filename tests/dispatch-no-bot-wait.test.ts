@@ -2,22 +2,16 @@ import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { gitRepo } from './helpers/git-repo.js';
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { Evidence, Observation, Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { evaluate } from '../src/model-boundary/gates.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { dispatchCursorPath, emptyDispatchCursor, readDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { workFixture } from './helpers/work-fixture.js';
+import { dispatchEffectsFixture, dispatchMasterConfig, dispatchTokenFile, dispatchWorkItem } from './helpers/dispatch-fixture.js';
 // Time-bomb allowance: the fixed `at`/clock is handed to reconcileAutoDispatch; the new Date() readings only stamp the stub's snapshot and review records.
 
 // GY-3007: exercise immediate dispatch and compatibility with settings and cursors from older loops.
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const sha40 = (label: string) => label.replace(/[^a-f0-9]/g, '0').padEnd(40, 'f').slice(0, 40);
 const H = sha40('a1'), B = sha40('b1');
 const at = '2026-09-25T10:00:00.000Z', clock = Date.parse(at);
@@ -26,7 +20,7 @@ function work(): Work {
   const candidate = { sha: H, baseSha: B, pr: 64, branch: 'graphyard/gy-64-1', author: 'implementer' };
   const observation: Observation = { source: 'control-plane', candidate, checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: true, files: ['src/store/pools.ts'], scopeFiles: [], at,
     baseTip: B, baseTree: sha40('7b'), baseTipContained: true } as Observation;
-  return workFixture({ id: 'work-64', key: 'GY-64', title: 'No bot wait', priority: 0, criteria: [{ id: 'AC-1', text: 'Unit', proofs: ['unit:a'] }], stage: 'review', revision: 7,
+  return dispatchWorkItem('GY-64', { id: 'work-64', title: 'No bot wait', priority: 0, criteria: [{ id: 'AC-1', text: 'Unit', proofs: ['unit:a'] }], stage: 'review', revision: 7,
     createdAt: at, updatedAt: at, stageEnteredAt: at, epoch: 1, workspaces: [{ host: 'h', path: '/w/gy-64', branch: 'graphyard/gy-64-1', epoch: 1, owner: 'implementer' }],
     candidate, submission: { epoch: 1, pr: 64 }, observation, gates: [{ name: 'ready', passed: true, reasons: [] }, { name: 'build', passed: true, reasons: [] }, { name: 'review', passed: false, reasons: ['Independent approval of the current commit is required'] }] });
 }
@@ -39,31 +33,25 @@ function reviewRequested(): Work {
   assert.equal(item.autoDispatch?.review?.state, 'requested', 'the fixture raises a review request');
   return item;
 }
-function masterConfig(credentialFile: string): MasterConfig {
-  // No reviewer App: the control-plane reviewer profile answers the head without one (GY-1525).
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project',
-    run: { awaitReviewers: ['chatgpt-codex-connector[bot]'], awaitReviewersMinutes: 60 },
-    reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' }], producers: [] });
-}
-function effects(item: Work, log: string[]): DispatchEffects {
+function effects(item: Work, log: string[]) {
   const reviews: any[] = [];
-  return {
+  return dispatchEffectsFixture({
     snapshot: async () => ({ work: [item], now: new Date().toISOString() }),
-    agents: () => [],
     credentials: async () => ({}),
     reconcileReviews: async () => ({ reviews }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: async (launched, request) => { log.push(`review:${launched.key}:${request.sha.slice(0, 4)}`); reviews.push({ requestId: request.id, state: 'pending', requestedAt: new Date().toISOString() }); },
     launchProducer: async () => { throw new Error('no producer is requested in this fixture'); },
-    persist: async () => {},
-  };
+  });
 }
 
 test('unit:dispatch-no-bot-wait — a head approved by the control-plane reviewer is dispatched to the next step on the same tick with no bot wait, and a dispatch cursor carrying botReviewers still loads', async () => {
-  const { root } = await gitRepo({ label: 'no-bot-wait' }), secrets = await temporaryDirectory('no-bot-wait-secrets');
-  const credentialFile = join(secrets, 'coordinator.token');
-  await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const config = masterConfig(credentialFile);
+  const { root } = await gitRepo({ label: 'no-bot-wait' });
+  const credentialFile = await dispatchTokenFile('no-bot-wait-secrets');
+  // No reviewer App: the control-plane reviewer profile answers the head without one (GY-1525).
+  const config = dispatchMasterConfig({
+    credentialFile, run: { awaitReviewers: ['chatgpt-codex-connector[bot]'], awaitReviewersMinutes: 60 },
+    reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' }], producers: [],
+  });
   // The review request launches its control-plane reviewer on the very tick that first observes
   // it, and the tick records no wait: no automatic bot reviewer is awaited any more.
   const item = reviewRequested(), log: string[] = [];

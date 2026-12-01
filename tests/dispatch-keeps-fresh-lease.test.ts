@@ -7,12 +7,10 @@ import { save, type Store } from '../src/store.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { earlyExitKey, failureHeld } from '../src/daemon/repeated-failure.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { coordinationSnapshot } from '../src/server/work-view.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
+import { allowDispatchE2ePolicy, daemonEffectsFixture, dispatchMasterConfig } from './helpers/dispatch-fixture.js';
 
-setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
+allowDispatchE2ePolicy();
 
 let store: Store, engine: Engine;
 useTestStore('dispatch-keeps-fresh-lease', {}, ctx => { ({ store, engine } = ctx); });
@@ -30,17 +28,17 @@ test('integration:dispatch-keeps-fresh-lease — a released item builds on its r
     item = await engine.execute(operator, 'ready', item.id, {}, id());
     const session = (epoch: number, rest: Record<string, unknown>) => engine.execute(coordinator, 'session', item.id,
       { id: `${worker.id}:${epoch}`, kind: 'implementation', principal: worker.id, runtime: 'claude', host: 'fresh-host', subject: 'Fresh lease', ...rest }, id());
-    const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/unused/token', cliPath: '/unused/cli', repository: 'owner/project', baseBranch: 'main', hostId: 'fresh-host', masterAgentName: 'master', workers: [] });
+    const config = dispatchMasterConfig({ credentialFile: '/unused/token', cliPath: '/unused/cli', hostId: 'fresh-host', masterAgentName: 'master' });
     const state = emptyDaemonState(config), removed: string[] = [];
     let dispatched = 0;
-    const effects: DaemonEffects = {
+    const effects = daemonEffectsFixture({
       // The loop reads the coordination view, which drops the attempt timeline.
       snapshot: async () => coordinationSnapshot({ work: await store.list(), now: new Date().toISOString() }),
-      agents: () => [], credentials: async () => ({}), dispatch: async () => { dispatched++; }, persist: async () => {},
-      closeSession: async () => {}, sessionScreen: () => 'No API key found for zai.',
+      dispatch: async () => { dispatched++; },
+      sessionScreen: () => 'No API key found for zai.',
       removeWorktree: async path => { removed.push(path); return true; },
       recordSession: async (work, handle) => { await engine.execute(coordinator, 'session', work.id, handle, id()); },
-    };
+    });
     // Two dispatch cycles of one launch, before any supervisor heartbeat: each claims, starts a run
     // that exits at once, and is recorded by its launcher as it starts and as it ends.
     const running = 2;

@@ -4,7 +4,7 @@ import { dispatchSort, dispatchStarvationMs } from '../src/coordination.js';
 import { recordRework, recordSubmission } from '../src/pipeline-speed.js';
 import { coordinationWork } from '../src/server/work-view.js';
 import type { Work } from '../src/model.js';
-import { workFixture } from './helpers/work-fixture.js';
+import { dispatchWorkItem } from './helpers/dispatch-fixture.js';
 
 // GY-1891: dispatch finishes before it starts — an item returning for rework is offered before a
 // never-attempted item of the same priority. A rework has already been built and reviewed once and
@@ -17,9 +17,8 @@ const clock = Date.parse('2030-01-01T00:00:00Z');
 const iso = (offsetMs: number) => new Date(clock + offsetMs).toISOString();
 const hotFile = 'src/daemon/cycle-sessions.ts';
 
-function work(key: string, overrides: Partial<Work> = {}): Work {
-  return workFixture({ key, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['integration:x'] }], createdAt: iso(-3_600_000), updatedAt: iso(0), stageEnteredAt: iso(0), ...overrides });
-}
+const work = (key: string, overrides: Partial<Work> = {}) =>
+  dispatchWorkItem(key, { criteria: [{ id: 'AC-1', text: 'Works', proofs: ['integration:x'] }], createdAt: iso(-3_600_000), updatedAt: iso(0), stageEnteredAt: iso(0), ...overrides });
 /** A delivered item reopened for rework after its merge was reverted (the retired candidate revert did this). */
 function reopenReverted(work: Work, now: Date) {
   recordRework(work, now);

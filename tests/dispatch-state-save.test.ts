@@ -1,19 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { databaseUrl } from './helpers/postgres.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { emptyDispatchCursor, readDispatchCursor, writeDispatchCursor } from '../src/dispatch/cursor.js';
 import { sessionHandleKey } from '../src/dispatch/session-sweep.js';
 import { runCycle, standingStepFailures, stepFailureThreshold } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { listen } from './helpers/http-server.js';
+import { daemonEffectsFixture, dispatchMasterConfig, dispatchTokenFile } from './helpers/dispatch-fixture.js';
 
 /**
  * GY-3424 (integration:dispatch-state-save). From 2026-11-16 every save of the loop's dispatch
@@ -26,10 +22,8 @@ test('integration:dispatch-state-save — a cursor with thousands of launch fail
   const token = 'fixture-coordinator-token'.padEnd(40, 'x');
   const { url, close } = await listen(server(new Engine(store, 120, 'owner/project'), [{ id: 'fixture-loop', role: 'coordinator', token }]));
   t.after(async () => { await close(); await store.close(); });
-  const credentialFile = join(await temporaryDirectory('dispatch-state-save'), 'coordinator.token');
-  await writeFile(credentialFile, token, { mode: 0o600 });
-  const config = masterConfigSchema.parse({ version: 1, url: url, credentialFile, cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1, hostId: 'machine-a', masterAgentName: 'gmp', workers: [] });
+  const credentialFile = await dispatchTokenFile('dispatch-state-save', token);
+  const config = dispatchMasterConfig({ url, credentialFile, cliPath: '/bin/graphyard', githubAppId: 1, masterAgentName: 'gmp' });
 
   const at = (i: number) => new Date(Date.parse('2026-11-16T08:00:00.000Z') + i * 1000).toISOString();
   const failure = (i: number, reason = 'Submitted workspace branch is missing') => ({ kind: 'review' as const, work: 'GY-3406', sha: 'a'.repeat(40), attempts: 1, reason, at: at(i), nextAt: at(i + 60) });
@@ -49,10 +43,9 @@ test('integration:dispatch-state-save — a cursor with thousands of launch fail
   // server's reason, and master status raises it once the failure stands.
   const refused = { ...emptyDispatchCursor(config), failures: { cut: failure(1, 'launch failed \ud83d') } };
   const state = emptyDaemonState(config);
-  const daemon: DaemonEffects = {
-    agents: () => [], snapshot: async () => ({ work: [], now: new Date().toISOString() }), credentials: async () => ({}), closeSession: async () => {}, dispatch: async () => {}, persist: async () => {},
+  const daemon = daemonEffectsFixture({
     dispatchTick: async () => { await writeDispatchCursor(config, refused); throw new Error('unreachable'); },
-  };
+  });
   for (let cycle = 0; cycle < stepFailureThreshold; cycle++) await runCycle(config, state, daemon, Date.now, undefined, () => {});
   const shown = standingStepFailures(state);
   assert.equal(shown.length, 1, `master status shows the failed save once: ${JSON.stringify(shown)}`);
