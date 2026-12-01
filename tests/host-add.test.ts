@@ -22,7 +22,7 @@ useTestStore('host_add', { repository: 'fixture/hosts', credentials: [{ id: 'ope
 before(async () => {
   hosts = await fakeHosts('host-add', [{ name: 'box' }, { name: 'bare', docker: false }]);
   config = join(hosts.root, 'config');
-  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: config });
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: config, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' });
 });
 after(() => restoreEnv?.());
 
