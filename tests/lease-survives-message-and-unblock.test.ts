@@ -2,6 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
+import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -28,7 +29,7 @@ const exec = promisify(execFile);
 // GY-3715: the cases run at once, each on its own fixture and agent name, so the file finishes inside 30 seconds.
 describe('lease-survives-message-and-unblock', { concurrency: true }, () => {
   test('e2e:lease-survives-message-and-unblock — a headless rework holder syncs messages with its own epoch and completes after a full lease period', async () => {
-    const f = await headlessWorkers('lease-survives-message', 2, 'eng-a', false);
+    const f = await headlessWorkers('lease-survives-message', 120, 'eng-a', false);
     try {
       const work = await f.readyItem('GY-9700');
       // Seed epoch 1's submitted branch through the real claim, createWorktree and submit paths
@@ -59,9 +60,11 @@ describe('lease-survives-message-and-unblock', { concurrency: true }, () => {
       });
       await master('rework', work.key, 'Exercise a successor on the same branch');
       await f.configure([{ name: 'second', kind: 'codex', wait: true }]);
-      // The successor waits, so there is no limit exit for a long startup observation to catch.
-      const launched = await f.dispatch(await f.stored(work.id), 50);
+      // Keep the normal 120 s lease through claim/worktree and watch cold start, then switch to a 2 s
+      // lease before watch lands its first heartbeat so watch renews every 667 ms without racing startup (GY-4526).
+      const launched = await f.dispatch(await f.stored(work.id), 50, { watchLeaseSeconds: 2 });
       assert.equal(launched.epoch, 2);
+      await until(() => existsSync(join(f.homes.get('second')!, 'started.json')), 'rework worker starts', 15_000, 15);
       const before = await f.stored(work.id);
       assert.equal(before.workspaces[0].branch, before.workspaces[1].branch, 'rework reuses the submitted branch');
       await master('message', work.key, 'Keep this change small');

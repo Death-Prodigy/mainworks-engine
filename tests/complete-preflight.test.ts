@@ -1,56 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
 import { completeCommand } from '../src/cli/complete.js';
-import type { CliContext } from '../src/cli/context.js';
 import { featureCaseFailure, requiredProofFailure, trialFailureReason } from '../src/merge-writer/executor.js';
-import { git, gitRepo } from './helpers/git-repo.js';
+import { preflightRepo, stubContext } from './helpers/complete-preflight.js';
 
 // GY-3638: complete refuses in seconds what the merge writer would refuse after review, the queue
 // and trial start-up — a missing proof id, a missing feature E2E case, a merge conflict against
 // the fetched base, or a failing fast gate — reusing the executor's own functions and sentences.
 
-async function writeFiles(root: string, files: Record<string, string>) {
-  for (const [path, content] of Object.entries(files)) {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), content);
-  }
-}
-
-/** A fixture git repository with an `origin/main` base commit and a work branch commit on top. */
-async function fixtureRepo(label: string, baseFiles: Record<string, string>, headFiles: Record<string, string>, mainAdvance?: Record<string, string>) {
-  const { root, head: baseSha } = await gitRepo({ label, files: { '.gitignore': '.graphyard/\n', ...baseFiles } });
-  git(root, 'update-ref', 'refs/remotes/origin/main', baseSha);
-
-  git(root, 'checkout', '--quiet', '-b', 'graphyard/gy-1-1');
-  await writeFiles(root, headFiles);
-  git(root, 'add', '-A');
-  git(root, 'commit', '--quiet', '--allow-empty', '-m', 'worker change\n\nAC-1 — met: unit proof present\nAC-2 — met: e2e case present');
-  const head = git(root, 'rev-parse', 'HEAD');
-
-  if (mainAdvance) {
-    git(root, 'checkout', '--quiet', 'main');
-    await writeFiles(root, mainAdvance);
-    git(root, 'add', '-A');
-    git(root, 'commit', '--quiet', '-m', 'main moved');
-    git(root, 'update-ref', 'refs/remotes/origin/main', git(root, 'rev-parse', 'HEAD'));
-    git(root, 'checkout', '--quiet', 'graphyard/gy-1-1');
-  }
-
-  return { root, head };
-}
-
-function stubContext(root: string, head: string) {
-  const calls: { path: string; body: unknown }[] = [];
-  const context = {
-    args: ['1', '--head', head],
-    repositoryRoot: () => root,
-    print: () => {},
-    api: async (path: string, body: unknown) => { if (path !== 'status') calls.push({ path, body }); return { submitted: true }; },
-  } as unknown as CliContext;
-  return { context, calls };
-}
+const fixtureRepo = (label: string, baseFiles: Record<string, string>, headFiles: Record<string, string>, mainAdvance?: Record<string, string>) =>
+  preflightRepo({
+    label,
+    baseFiles,
+    branch: 'graphyard/gy-1-1',
+    headFiles,
+    headMessage: 'worker change\n\nAC-1 — met: unit proof present\nAC-2 — met: e2e case present',
+    mainAdvance,
+  });
 
 test('unit:complete-preflight-refuses-what-the-trial-would — refuses missing proof id, missing feature E2E case, merge conflict, and failing fast gate; accepts clean head; non-fast-gate checks finish under 2s', async () => {
   // 1. Missing unit/integration proof id in tests/*.test.ts on the head.

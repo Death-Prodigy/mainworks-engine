@@ -151,13 +151,20 @@ export const provisionTrialImage = async (ctx: Pick<AdapterContext, 'transport' 
     await ctx.transport.exec('rm', ['-rf', directory], { allowFailure: true });
   }
 }, { holder: 'a trial image build' });
-/** GY-3339: on an AppArmor host, the profile trial containers run under (merge-writer/trial-apparmor.ts); none elsewhere. */
-export const trialAppArmorPlan = (enabled = appArmorEnabled()): PlanAction[] => enabled ? [{
-  id: 'provider.trial-apparmor', target: 'provider', state: 'update', command: trialAppArmorLoadCommand,
-  title: `Load the AppArmor profile ${trialAppArmorProfile} (flags=(unconfined) with userns) at ${trialAppArmorProfilePath}, loaded again on boot, so merge-trial tests can start nested sandboxes; other containers keep docker-default`,
-}] : [];
-export const provisionTrialAppArmor = async (ctx: AdapterContext, enabled = appArmorEnabled()) => {
+/** GY-3339/GY-4521: on an AppArmor host, the profile trial containers run under (merge-writer/trial-apparmor.ts); none elsewhere or when already installed with the same content. */
+const installedTrialAppArmor = () => {
+  try { return readFileSync(setting('APPARMOR_PROFILE_FILE') || trialAppArmorProfilePath, 'utf8'); } catch { return null; }
+};
+export const trialAppArmorPlan = (enabled = appArmorEnabled(), installed: () => string | null = installedTrialAppArmor): PlanAction[] =>
+  enabled && installed() !== trialAppArmorProfileText ? [{
+    id: 'provider.trial-apparmor', target: 'provider', state: 'update', command: trialAppArmorLoadCommand,
+    title: `Load the AppArmor profile ${trialAppArmorProfile} (flags=(unconfined) with userns) at ${trialAppArmorProfilePath}, loaded again on boot, so merge-trial tests can start nested sandboxes; other containers keep docker-default`,
+  }] : [];
+export const provisionTrialAppArmor = async (ctx: AdapterContext, enabled = appArmorEnabled(), installed: () => string | null = installedTrialAppArmor) => {
   if (!enabled) return;
+  // Already written (and, with -W, loaded again on every boot) by an earlier install: a non-root
+  // install, which has no sudo, finds it in place and has nothing to do.
+  if (installed() === trialAppArmorProfileText) return;
   try {
     await ctx.transport.exec('sudo', ['-n', 'tee', trialAppArmorProfilePath], { input: trialAppArmorProfileText });
     await ctx.transport.exec('sudo', ['-n', 'apparmor_parser', '-r', '-W', trialAppArmorProfilePath]);

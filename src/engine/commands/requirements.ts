@@ -8,7 +8,7 @@ import { physicalCheckRefusal } from '../../model/human-proof.js';
 import { endLapsedAttempt, recordIntervention } from '../../pipeline-speed.js';
 import type { Ctx } from './types.js';
 import type { Engine } from '../../engine.js';
-import { assertHumanOwner, declareBootstrap, refuseRenewedDeferral } from './shared.js';
+import { assertHumanOwner, declareBootstrap, refuseRenewedDeferral, resolveDependencies } from './shared.js';
 
 export async function run(c: Ctx) {
   await reviseRequirements(c.engine, c.db, c.actor, c.work, c.all, c.data, c.now);
@@ -35,14 +35,14 @@ async function reviseRequirements(engine: Engine, db: PoolClient, actor: Princip
   demand(!unphysical, unphysical!);
   const unbounded = unboundedScopeRefusal(data.criteria);
   demand(!unbounded, unbounded!);
-  demand(new Set(data.dependencies).size === data.dependencies.length && data.dependencies.every((dep: string) => all.some(w => w.id === dep)), 'Unknown or duplicate dependency');
+  const dependencies = resolveDependencies(data.dependencies, all);
   const reachesWork = (id: string, visited = new Set<string>()): boolean => {
     if (id === work!.id) return true;
     if (visited.has(id)) return false;
     visited.add(id);
     return all.find(w => w.id === id)!.dependencies.some(dep => reachesWork(dep, visited));
   };
-  demand(!data.dependencies.some((dep: string) => reachesWork(dep)), 'Dependencies would create a cycle');
+  demand(!dependencies.some((dep: string) => reachesWork(dep)), 'Dependencies would create a cycle');
   const revised = declareBootstrap(engine, actor, data, work.criteria, work.policyRevision + 1, now, work);
   const pins: Work['scenarioRequirements'] = [];
   const proofs = [...new Set<string>(data.criteria.flatMap((ac: { proofs: string[] }) => ac.proofs))];
@@ -63,7 +63,7 @@ async function reviseRequirements(engine: Engine, db: PoolClient, actor: Princip
   if (data.simplest !== undefined) work.simplest = data.simplest;
   if (data.plannedFiles !== undefined) work.plannedFiles = data.plannedFiles;
   if (data.landsAlone !== undefined) work.landsAlone = data.landsAlone;
-  work.dependencies = data.dependencies; work.exclusiveResources = data.exclusiveResources; work.producerProofs = data.producerProofs;
+  work.dependencies = dependencies; work.exclusiveResources = data.exclusiveResources; work.producerProofs = data.producerProofs;
   work.scenarioRequirements = pins; work.policyRevision++;
   refuseRenewedDeferral(work, all);
   work.proofGaps = unauthorizedProofs(engine.principals, [...proofs, ...(deploySmokeRequired(work.policy) ? [deploySmokeProof] : [])], work.producerProofs);

@@ -112,14 +112,14 @@ test(`${proof} — planner cycle passes 6 h and 24 h starved shares from supplyH
   // - 6 h: 2 / 4 = 0.50 (50%)
   // - 24 h: 3 / 8 = 0.375 -> rounds to 38%
   f.state.supplyHistory = [
-    { at: isoAgo(26 * 60), ready: 0, freeSlots: 4 },
-    { at: isoAgo(14 * 60), ready: 1, freeSlots: 2 },
-    { at: isoAgo(12 * 60), ready: 4, freeSlots: 2 },
-    { at: isoAgo(10 * 60), ready: 5, freeSlots: 2 },
-    { at: isoAgo(8 * 60), ready: 1, freeSlots: 0 },
-    { at: isoAgo(180), ready: 2, freeSlots: 1 },
-    { at: isoAgo(120), ready: 4, freeSlots: 2 },
-    { at: isoAgo(60), ready: 5, freeSlots: 2 },
+    { at: isoAgo(26 * 60), inFlight: 0, ready: 0, freeSlots: 4 },
+    { at: isoAgo(14 * 60), inFlight: 1, ready: 1, freeSlots: 2 },
+    { at: isoAgo(12 * 60), inFlight: 4, ready: 4, freeSlots: 2 },
+    { at: isoAgo(10 * 60), inFlight: 5, ready: 5, freeSlots: 2 },
+    { at: isoAgo(8 * 60), inFlight: 4, ready: 1, freeSlots: 0 },
+    { at: isoAgo(180), inFlight: 2, ready: 2, freeSlots: 1 },
+    { at: isoAgo(120), inFlight: 4, ready: 4, freeSlots: 2 },
+    { at: isoAgo(60), inFlight: 5, ready: 5, freeSlots: 2 },
   ];
 
   await f.cycle();
@@ -162,11 +162,11 @@ test(`${proof} — runPlanner reads persisted daemon supplyHistory when input om
   // 6h: 3/4 = 75%; 24h: 3/5 = 60%
   const state = emptyDaemonState(config);
   state.supplyHistory = [
-    { at: isoAgo(10 * 60), ready: 5, freeSlots: 1 },
-    { at: isoAgo(180), ready: 0, freeSlots: 1 },
-    { at: isoAgo(120), ready: 1, freeSlots: 1 },
-    { at: isoAgo(60), ready: 2, freeSlots: 1 },
-    { at: isoAgo(10), ready: 4, freeSlots: 1 },
+    { at: isoAgo(10 * 60), inFlight: 5, ready: 5, freeSlots: 1 },
+    { at: isoAgo(180), inFlight: 0, ready: 0, freeSlots: 1 },
+    { at: isoAgo(120), inFlight: 1, ready: 1, freeSlots: 1 },
+    { at: isoAgo(60), inFlight: 2, ready: 2, freeSlots: 1 },
+    { at: isoAgo(10), inFlight: 4, ready: 4, freeSlots: 1 },
   ];
   await writeDaemonState(config, state);
 
