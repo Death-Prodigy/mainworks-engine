@@ -11,6 +11,7 @@ import { cpuCelsius, heatReading, heatWindowMs, trialHotCelsius } from '../merge
 import { budgetLine, machineName, mergeFactories } from '../model/machine-load.js';
 import { setting } from '../setting.js';
 import { busiestLocalJobs, forgetLocalJobs, localJobsText, type LocalJob } from './local-jobs.js';
+import { flockCommand } from '../flock.js';
 
 /**
  * Shared per-host heavy-job budget (GY-612, GY-3290): every Mainworks project of one user on one
@@ -200,7 +201,7 @@ const makeOwner = (label: string, extra: Partial<SlotOwner> = {}): SlotOwner => 
 });
 async function lock(fd: number): Promise<boolean> {
   try {
-    await runChild('flock', ['--exclusive', '--nonblock', '3'], { extraFds: [fd] });
+    await runChild(...flockCommand(null), { extraFds: [fd] });
     return true;
   } catch (error) {
     if (error instanceof ChildProcessError && error.status === 1 && !error.timedOut) return false;

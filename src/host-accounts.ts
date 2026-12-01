@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ChildProcessError, runChild } from './child-runner.js';
 import { setting } from './setting.js';
+import { flockCommand } from './flock.js';
 
 /** Where the host's account records live; `GRAPHYARD_HOST_ACCOUNTS` moves it (the test runner isolates it from the real home). */
 export const hostAccountsVariable = 'GRAPHYARD_HOST_ACCOUNTS';
@@ -23,7 +24,7 @@ const held = new Map<string, HeldRecord>(); // by registry session id, this proc
 // flock locks the inherited open file description, as the verification slots do: the launcher
 // process keeps the fd, and the kernel releases the lock on its death, across namespaces.
 async function lock(fd: number): Promise<boolean> {
-  try { await runChild('flock', ['--exclusive', '--nonblock', '3'], { extraFds: [fd] }); return true; }
+  try { await runChild(...flockCommand(null), { extraFds: [fd] }); return true; }
   catch (error) {
     if (error instanceof ChildProcessError && error.status === 1 && !error.timedOut) return false;
     throw error;
@@ -141,7 +142,7 @@ export async function withHostAccountUsageLock<T>(home: string, read: () => Prom
   try {
     mkdirSync(accountDirectory(home), { recursive: true, mode: 0o700 });
     fd = openSync(join(accountDirectory(home), 'usage.lock'), 'a');
-    await runChild('flock', ['--exclusive', '--wait', '30', '3'], { extraFds: [fd] });
+    await runChild(...flockCommand(30), { extraFds: [fd] });
   } catch { /* read unlocked */ }
   try { return await read(); } finally { if (fd !== null) try { closeSync(fd); } catch { /* already closed */ } }
 }

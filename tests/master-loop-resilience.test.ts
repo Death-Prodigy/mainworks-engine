@@ -523,7 +523,7 @@ test('unit:master-restart-supervised — master restart goes through this instal
   for (const state of [{ active: 'active', directory: home, mainPid: 9 }, { active: 'inactive', directory: root, mainPid: 0 }, { active: 'inactive', directory: root, mainPid: 0, jobs: `91 ${unit} stop waiting\n92 other.service restart waiting\n` }, { active: 'failed', directory: root, mainPid: 0 }])
     assert.deepEqual(await supervisingUnit(root, config, { systemctl: systemd({ active: state.active, directory: state.directory, mainPid: state.mainPid, ...(state.jobs ? { jobs: state.jobs } : {}) }).systemctl, host, platform: 'linux' }),
       state.directory === root ? { unit, mainPid: state.mainPid } : null, JSON.stringify(state));
-  assert.equal(await supervisingUnit(root, config, { systemctl: systemd({ active: 'active', directory: root, mainPid: 9 }).systemctl, host, platform: 'darwin' }), null);
+  assert.equal(await supervisingUnit(root, config, { systemctl: systemd({ active: 'active', directory: root, mainPid: 9 }).systemctl, host, platform: 'win32' }), null);
   // A unit rooted here whose effective ExecStart (a drop-in override) no longer runs this install's
   // `master run` — another command, another executable or another CLI, even one ending in `master run` — is not the loop's supervisor.
   for (const command of ['/usr/bin/sleep infinity', `/usr/bin/node ${cliPath} master status`, '/bin/echo master run', `/bin/echo ${cliPath} master run`, `/usr/bin/node ${join(home, 'cli.mjs')} master run`, `/usr/bin/node ${cliPath} master run --once`])

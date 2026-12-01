@@ -21,6 +21,7 @@ import { SERVER_PORT, type EnvValue, type PreflightItem } from './types.js';
 import { withLocalBin } from '../herdr-host.js';
 import { provisionTrialAppArmor, provisionTrialImage, trialAppArmorPlan, trialImagePlan } from './trial-image.js';
 import { configUnitPrefix } from './layout.js';
+import { hostSystemctl, launchdLogPath } from './launchd.js';
 
 /** How the runtime is kept alive on this machine. A test supervisor runs it in-process. */
 export interface LocalSupervisor {
@@ -78,7 +79,7 @@ export function systemdSupervisor(): LocalSupervisor {
   return {
     systemd: support.supported ? { unitDirectory: loopUnitDirectory() } : null,
     reason: support.reason,
-    systemctl: async args => execFileSync('systemctl', ['--user', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }),
+    systemctl: async args => hostSystemctl(['--user', ...args]),
     detach: async (command, log) => {
       const out = openSync(log, 'a', 0o600);
       const child = spawn(command[0], command.slice(1), { detached: true, stdio: ['ignore', out, out] });
@@ -299,6 +300,7 @@ export const localAdapter: ProviderAdapter = {
   health: (ctx, url) => httpHealth(ctx, url),
   async logs(ctx, lines = 100) {
     const local = settings(ctx);
+    if (local.supervisor.systemd && process.platform === 'darwin') return ctx.vault.scrub(((await readText(launchdLogPath(local.unit))) ?? '').split('\n').slice(-lines).join('\n'));
     if (local.supervisor.systemd) {
       const result = await ctx.transport.exec('journalctl', ['--user', '-u', local.unit, '-n', String(lines), '--no-pager'], { allowFailure: true, timeout: 60_000 });
       return ctx.vault.scrub(result.stdout || result.stderr);

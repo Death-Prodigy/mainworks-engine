@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { defaultChildRun } from '../child-runner.js';
 import { claudeLimitWindows, claudeSpendLine, getCachedPlanUsage, parseZaiUsage, type ProviderUsageResult, type UsageWindow } from '../provider-usage.js';
 import type { AccountUsage, EnvironmentProbe } from './environments.js';
 import type { ProbedHome } from './runtimes.js';
@@ -14,13 +15,22 @@ async function readJsonFile(file: string): Promise<any> {
 }
 const windowName = (minutes: number) => minutes >= 1440 && minutes % 1440 === 0 ? `${minutes / 1440}d` : minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
 
-// Claude Code keeps its subscription login in the environment's .credentials.json. The usage the
+// Claude Code keeps its subscription login in the environment's .credentials.json (on macOS, in its Keychain entry). The usage the
 // provider meters against it is read from the same endpoint Claude Code's /usage reads; the token
 // is sent only to its own provider and never leaves this function. An account connected with a
 // pasted API key (GY-409) holds it in the environment's settings.json instead, which is a login
 // the health probe recognises even though no usage endpoint stands behind it.
-export async function claudeAccount(environment: ProbedHome, probe: EnvironmentProbe, now: number) {
-  const oauth = (await readJsonFile(resolve(environment.home, '.credentials.json')))?.claudeAiOauth;
+/** The Keychain entry Claude Code keeps a macOS login in for a CLAUDE_CONFIG_DIR: its service name ends with the folder path's SHA-256 prefix. */
+export const claudeKeychainService = (home: string) => `Claude Code-credentials-${createHash('sha256').update(home).digest('hex').slice(0, 8)}`;
+const readKeychainPassword = (service: string) =>
+  defaultChildRun('/usr/bin/security', ['find-generic-password', '-s', service, '-w'], { timeoutMs: 5_000 });
+/** On macOS Claude Code writes no .credentials.json: the same JSON lives in the Keychain entry for the environment's folder. Null when there is none. */
+export async function claudeKeychainLogin(home: string, read: (service: string) => Promise<string | null> = readKeychainPassword): Promise<any> {
+  if (process.platform !== 'darwin') return null;
+  try { const raw = await read(claudeKeychainService(home)); return raw ? JSON.parse(raw) : null; } catch { return null; }
+}
+export async function claudeAccount(environment: ProbedHome, probe: EnvironmentProbe & { keychain?: (service: string) => Promise<string | null> }, now: number) {
+  const oauth = ((await readJsonFile(resolve(environment.home, '.credentials.json'))) ?? await claudeKeychainLogin(environment.home, probe.keychain))?.claudeAiOauth;
   if (!oauth || typeof oauth !== 'object' || !(oauth.accessToken || oauth.refreshToken)) {
     const settings = await readJsonFile(resolve(environment.home, 'settings.json'));
     if (typeof settings?.env?.ANTHROPIC_API_KEY === 'string' && settings.env.ANTHROPIC_API_KEY) return { loggedIn: true, usage: [], note: 'an API-key account: the provider exposes no usage Mainworks can read' };

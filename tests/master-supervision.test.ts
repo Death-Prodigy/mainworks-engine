@@ -155,10 +155,10 @@ test('unit:unsupervised-host-stated — a host that can have no supervisor is to
   const root = await repository();
   const credentialDirectory = await temporaryDirectory('supervision-unsupported');
   // Two ways a host has no supervisor to install: another platform, and no systemd user manager.
-  assert.match(supervisorSupport({ platform: 'darwin' }).reason!, /this host reports darwin/);
+  assert.match(supervisorSupport({ platform: 'win32' }).reason!, /this host reports win32/);
   assert.match(supervisorSupport({ platform: 'linux', run: () => { throw new Error('Failed to connect to bus'); } }).reason!, /no reachable systemd user manager/);
 
-  for (const host of [{ platform: 'darwin' as NodeJS.Platform }, { platform: 'linux' as NodeJS.Platform, run: () => { throw new Error('Failed to connect to bus'); } }]) {
+  for (const host of [{ platform: 'win32' as NodeJS.Platform }, { platform: 'linux' as NodeJS.Platform, run: () => { throw new Error('Failed to connect to bus'); } }]) {
     const setup = await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory, installSupervisor: true },
       coordinatorStatus as typeof fetch, { supervisorHost: host });
     assert.deepEqual({ supported: setup.supervisor!.supported, installed: setup.supervisor!.installed, state: setup.supervisor!.state }, { supported: false, installed: false, state: 'none' });

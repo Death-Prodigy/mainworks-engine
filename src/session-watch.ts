@@ -63,6 +63,21 @@ export function linuxProcessRecord(stat: string): ProcessRecord | null {
   return Number.isSafeInteger(ppid) && ppid >= 0 && /^\d+$/.test(starttime ?? '') ? { ppid, identity: starttime } : null;
 }
 
+/** macOS has no /proc: one `ps` read of every process's parent, cumulative CPU and start time (the identity). */
+export function psRows(text: string): Map<number, ProcessRecord & { cpuMs: number }> {
+  const rows = new Map<number, ProcessRecord & { cpuMs: number }>();
+  for (const line of text.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    // cputime is [[dd-]hh:]mm:ss.cc
+    const [days, clock] = match[3]!.includes('-') ? match[3]!.split('-') : ['0', match[3]!];
+    const seconds = clock!.split(':').reduce((sum, part) => sum * 60 + Number(part), 0) + Number(days) * 86_400;
+    rows.set(Number(match[1]), { ppid: Number(match[2]), identity: match[4]!, cpuMs: Number.isFinite(seconds) ? seconds * 1000 : 0 });
+  }
+  return rows;
+}
+const darwinProcesses = () => { try { return psRows(execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,cputime=,lstart='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 })); } catch { return new Map<number, ProcessRecord & { cpuMs: number }>(); } };
+
 function readProcTable<T>(parse: (stat: string) => T | null): Map<number, T> {
   const rows = new Map<number, T>();
   if (process.platform !== 'linux') return rows;
@@ -79,6 +94,7 @@ function readProcTable<T>(parse: (stat: string) => T | null): Map<number, T> {
 }
 
 const processRecord = (pid: number): ProcessRecord | null => {
+  if (process.platform === 'darwin') return darwinProcesses().get(pid) ?? null;
   try { return linuxProcessRecord(readFileSync(`/proc/${pid}/stat`, 'utf8')); }
   catch { return null; }
 };
@@ -135,6 +151,17 @@ export const sessionCpuActiveMs = 50;
 
 /** CPU milliseconds used so far by the session rooted at PID. */
 export function sessionCpuMs(pid: number | undefined): number {
+  if (pid && process.platform === 'darwin') {
+    const rows = darwinProcesses();
+    let total = 0;
+    const pending = [pid];
+    while (pending.length) {
+      const parent = pending.pop()!;
+      total += rows.get(parent)?.cpuMs ?? 0;
+      for (const [child, row] of rows) if (row.ppid === parent) pending.push(child);
+    }
+    return total;
+  }
   if (!pid || process.platform !== 'linux') return 0;
   try {
     const group = readFileSync(`/proc/${pid}/cgroup`, 'utf8').split('\n').find(line => line.startsWith('0::'))?.slice(3);
@@ -326,7 +353,7 @@ export async function supervise(command: string, args: string[], epoch: number, 
       if (containment) { try { containment.signal(signal); return; } catch { /* fall back to the process group */ } }
       if (detached && platform !== 'win32') { try { process.kill(-child.pid, signal); } catch {} return; }
       if (platform === 'win32') { try { child.kill(signal); } catch {} return; }
-      signalTrackedProcesses(child.pid, supervisedPids, readProcTable(linuxProcessRecord), signal);
+      signalTrackedProcesses(child.pid, supervisedPids, process.platform === 'darwin' ? darwinProcesses() : readProcTable(linuxProcessRecord), signal);
     };
 
     const stop = (code: number) => {

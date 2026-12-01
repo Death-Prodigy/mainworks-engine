@@ -13,11 +13,12 @@ import { defaultChildRun } from '../child-runner.js';
 import { knownGoodCli, knownGoodState } from './known-good.js';
 import { installDirectory } from '../install/secrets.js';
 import { installIdFor } from '../install/types.js';
+import { launchdSystemctl } from '../install/launchd.js';
 import { installLauncherPath, resolvedLauncher } from '../install/cli-release.js';
 
 /** `systemctl --user ARGS`, returning stdout and throwing on a failed command; through the bounded asynchronous runner, since the loop reaches this module (GY-125). */
 export type UserSystemctl = (args: string[], timeoutMs?: number) => Promise<string> | string;
-const userSystemctl: UserSystemctl = (args, timeoutMs = 30_000) => defaultChildRun('systemctl', ['--user', ...args], { timeoutMs });
+const userSystemctl: UserSystemctl = (args, timeoutMs = 30_000) => process.platform === 'darwin' ? launchdSystemctl(args) : defaultChildRun('systemctl', ['--user', ...args], { timeoutMs });
 
 type LoopLock = { pid: number; host: string; heartbeatAt: string; startedAt?: string };
 /** This install's loop unit, as systemd reports it when it starts this install's loop: its name and its main process (0 while down or between restarts). */
@@ -101,7 +102,7 @@ async function unitProperties(systemctl: UserSystemctl, unit: string) {
  */
 interface LoopUnitInspection { unit: string; mainPid: number; activeState: string; mismatch: string | null }
 async function inspectLoopUnit(root: string, install: LoopInstall, options: Pick<RestartOptions, 'systemctl' | 'host' | 'platform' | 'targetCli'>): Promise<LoopUnitInspection | null> {
-  if ((options.platform ?? process.platform) !== 'linux') return null;
+  if (!['linux', 'darwin'].includes(options.platform ?? process.platform)) return null;
   const systemctl = options.systemctl ?? userSystemctl, host = options.host ?? {};
   const unit = loopUnitOf(root, loopUnitDirectory(host), host.home);
   let properties: Record<string, string>;

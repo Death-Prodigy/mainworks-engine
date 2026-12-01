@@ -15,6 +15,7 @@ import { installIdFor } from './types.js';
 import { ensureInstallLauncher, installLauncherPath, unitLauncherFault, writeInstallLauncher } from './cli-release.js';
 import { canonical, temporaryDirectories, underTestRunner } from '../runtime-environment.js';
 import { stateDirectory } from './layout.js';
+import { launchdSystemctl, launchdUnit } from './launchd.js';
 const detail = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 200);
 
 // --- The master loop's own supervisor ----------------------------------------
@@ -111,8 +112,11 @@ export interface LoopSupervisorInstallation extends LoopSupervision {
   performed: string[];
 }
 
+// macOS: systemctl is answered by launchd (install/launchd.ts); lingering is launchd's own (LaunchAgents load at login).
 const supervisorRun = (host: LoopSupervisorHost) => host.run
-  ?? ((command: string, args: string[]) => String(execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 })));
+  ?? ((command: string, args: string[]) => (host.platform ?? process.platform) === 'darwin' && command === 'systemctl' ? launchdSystemctl(args, host.env ?? process.env)
+    : (host.platform ?? process.platform) === 'darwin' && command === 'loginctl' ? ''
+    : String(execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 })));
 
 /**
  * An install that must not happen, with what the operator runs instead. The installer turns it
@@ -339,7 +343,8 @@ export async function repointDeployUnit(input: { unitPath: string; installDir: s
 /** `unreachable`: the platform has systemd, but this process's `systemctl --user` probe could not reach the user manager (GY-1400). */
 export function supervisorSupport(host: LoopSupervisorHost = {}): { supported: boolean; reason: string | null; unreachable?: boolean } {
   const platform = host.platform ?? process.platform;
-  if (platform !== 'linux') return { supported: false, reason: `Mainworks supervises the loop with a systemd user unit, and this host reports ${platform}` };
+  if (platform === 'darwin') return host.run || existsSync('/bin/launchctl') ? { supported: true, reason: null } : { supported: false, reason: 'this Mac has no /bin/launchctl to load the LaunchAgent' };
+  if (platform !== 'linux') return { supported: false, reason: `Mainworks supervises the loop with a systemd user unit (a launchd LaunchAgent on macOS), and this host reports ${platform}` };
   try { supervisorRun(host)('systemctl', ['--user', 'show-environment']); return { supported: true, reason: null }; }
   catch (error) { return { supported: false, unreachable: true, reason: `This host has no reachable systemd user manager, so no unit can be installed or enabled: ${detail(error)}` }; }
 }
@@ -539,7 +544,9 @@ export function detectLoopSupervisorUnit(options: { cgroup?: string | null } = {
   let cgroup = options.cgroup;
   if (cgroup === undefined) { try { cgroup = readFileSync('/proc/self/cgroup', 'utf8'); } catch { cgroup = null; } }
   const match = cgroup?.match(/\/((?:graphyard|mainworks)-master[^/\s]*\.service)(?:\/|$)/m);
-  return match && loopUnitPattern.test(match[1]) ? match[1] : null;
+  if (match && loopUnitPattern.test(match[1])) return match[1];
+  const unit = cgroup === null ? launchdUnit() : null;
+  return unit && loopUnitPattern.test(unit) ? unit : null;
 }
 
 /**
