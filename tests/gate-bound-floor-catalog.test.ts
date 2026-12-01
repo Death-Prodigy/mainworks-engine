@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bootstrapGate, gateBoundMs, gateCeilingMs, gateLimitMs, runGate, type GatePorts } from '../src/batch-gate.js';
+import { gateBoundMs, gateCeilingMs, gateLimitMs, runGate, type GatePorts } from '../src/batch-gate.js';
+import { gateRecord } from './helpers/gate-world.js';
 
 // GY-3523: with no verified run the bound stayed at the 45-minute floor, so a 55-minute catalog
 // timed out every time and never earned a sample. The floor is now 1.5 times the recorded
@@ -27,7 +28,7 @@ test('e2e:gate-bound-floor-catalog — a gate longer than 45 minutes and shorter
     run: async (_commit, _checks, _files, timeoutMs) => { limits.push(timeoutMs); clock += 60 * minute; return []; },
     waiting: () => false, revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }),
   };
-  const record = { ...bootstrapGate('owner/project', verified), catalogMs: 55 * minute };
+  const record = gateRecord(verified, { catalogMs: 55 * minute });
   const outcome = await runGate(ports, record);
   assert.equal(outcome.outcome, 'verified', 'a 60-minute run fits the 82.5-minute bound');
   assert.equal(limits[0], 82.5 * minute, 'the trial gets the catalog-based bound');

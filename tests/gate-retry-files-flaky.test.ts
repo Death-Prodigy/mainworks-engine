@@ -2,11 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { bootstrapGate, gateRecordPath, gateSummary, readGateRecord, runGate, writeGateRecord, type GatePorts } from '../src/batch-gate.js';
+import { gateRecordPath, gateSummary, readGateRecord, runGate, writeGateRecord, type GatePorts } from '../src/batch-gate.js';
 import { deployRecordPath, readDeployRecord } from '../src/deploy-watch.js';
 import type { ServeLanding } from '../src/merge-writer/serve-revert.js';
 import type { Work } from '../src/model.js';
 import { commandCase, cycleUntil, deployPass, git, pipelineWorld, repository, worldLoop } from './helpers/pipeline-world.js';
+import { gateRecord } from './helpers/gate-world.js';
 
 // GY-3629: when a gate check passes on the verified commit and still fails after the first
 // bisected culprit is reverted, the gate bisects the reverted tip again and reverts the next
@@ -57,7 +58,7 @@ function gatePorts(
 
 test('integration:gate-retry-files-flaky — a batch with two culprits for one check bisects the reverted tip and reverts both to reach verified; a flaky check whose reverted tip has no failing prefix is filed flaky once (reusing an open filing) and exempted; any other retry still retries', async () => {
   const verified = sha(1), batch = [landing(2), landing(3), landing(4)], tip = sha(4);
-  const fresh = () => bootstrapGate(repository, verified);
+  const fresh = () => gateRecord(verified, { repository });
 
   // 1. Two culprits (GY-2 and GY-4; GY-3 is innocent) break test:tests/a.test.ts, which passes on verified.
   // Reverting GY-2 alone leaves GY-4 failing the test, so the revert trial answers baseStillFails with R1 = sha(8).
@@ -172,7 +173,7 @@ test('e2e:gate-retry-files-flaky — a gate with two culprits for one check reve
   });
   const gateFile = gateRecordPath(world.checkout), gate = () => readGateRecord(gateFile)!;
   try {
-    await writeGateRecord(gateFile, { ...bootstrapGate(repository, world.base), diagnosticsAt: new Date().toISOString() });
+    await writeGateRecord(gateFile, gateRecord(world.base, { repository, diagnosticsAt: new Date().toISOString() }));
     // Land three items in one batch while gating is off: two independently break smoke, the middle one is innocent.
     const loop = worldLoop(world, { gate: false });
     const culpritA = await world.submit('First culprit breaking smoke', { 'broken-a': 'yes\n' });

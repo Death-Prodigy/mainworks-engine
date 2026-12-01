@@ -1,25 +1,19 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { bootstrapGate, runGate, type GateRecord } from '../src/batch-gate.js';
+import { runGate, type GateRecord } from '../src/batch-gate.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
 import { heavyTrial, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
-import { declarationSlot, heldSlots, slotsDirectoryVariable } from '../src/master/verification-slots.js';
+import { declarationSlot, heldSlots } from '../src/master/verification-slots.js';
 import type { Work } from '../src/model.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { git, gitRepo } from './helpers/git-repo.js';
-import { patchEnv } from './helpers/env.js';
+import { git } from './helpers/git-repo.js';
+import { gateWorld, passingTrial as passing } from './helpers/gate-world.js';
 
 // GY-3802: on 2026-11-24 the gate's revert of GY-3627 held a host heavy-job slot for over 25 minutes
 // and never created its trial; nothing deployed. A gate revert now starts its trial within its
 // start bound of taking the slot, or gives the slot back and says what it was waiting on.
 
-const repository = 'owner/project', check = 'test:tests/a.test.ts', startMs = 1_000;
-const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
-const passing = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {}, e2e: [] } as unknown as MergeTrialRun;
+const check = 'test:tests/a.test.ts', startMs = 1_000;
 const culprit = { id: 'w2', key: 'GY-2', title: 'change', description: 'change', type: 'feature', priority: 2, criteria: [{ id: 'AC-1', text: 'works', proofs: ['unit:works'] }], mergeLedger: null } as unknown as Work;
 
 const holders = (directory: string) => heldSlots(directory).filter(entry => entry.slot < declarationSlot).map(entry => entry.owner?.label);
@@ -30,34 +24,18 @@ const holders = (directory: string) => heldSlots(directory).filter(entry => entr
  * slot through the loop's own `heavyTrial`; `trial(call)` is what it does once it has the slot.
  */
 async function world(t: TestContext, label: string, trial: (call: number, onStep?: (step: string) => void) => Promise<MergeTrialRun>) {
-  const base = await temporaryDirectory(label), slots = join(base, 'heavy-jobs');
-  await mkdir(slots, { recursive: true });
-  await writeFile(join(slots, 'limit'), '1\n');
-  patchEnv({ [slotsDirectoryVariable]: slots }, t);
-  const coordinator = join(base, 'coordinator');
-  const { root: pusher, origin } = await gitRepo({ root: join(base, 'pusher'), origin: true, files: { 'graphyard.json': '{}' } });
-  const verified = git(pusher, 'rev-parse', 'HEAD');
-  git(pusher, 'checkout', '-q', '-b', 'gy-2');
-  await writeFile(join(pusher, 'a.ts'), 'broken\n');
-  git(pusher, 'add', '.'); git(pusher, 'commit', '-q', '-m', 'GY-2: change');
-  git(pusher, 'checkout', '-q', 'main');
-  git(pusher, 'merge', '-q', '--no-ff', '-m', 'Merge GY-2: change', 'gy-2'); git(pusher, 'push', '-q', 'origin', 'HEAD:main');
-  const tip = git(pusher, 'rev-parse', 'HEAD');
-  git(base, 'clone', '-q', origin, coordinator);
+  const yard = await gateWorld(label, { slots: { t, limit: 1 }, change: land => land.merge('gy-2', 'a.ts', 'broken\n', 'GY-2: change', 'Merge GY-2: change') });
+  const { slots, origin, tip, verified, coordinator } = yard;
   let calls = 0;
   const relands: string[] = [];
-  const reads = {
-    baseBranch: 'main', now: Date.now, revertStartMs: startMs,
-    fetch: async () => { git(coordinator, 'fetch', '-q', 'origin', 'main'); return git(coordinator, 'rev-parse', 'origin/main'); },
-    git: async (args: string[], extra?: Record<string, string>) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', env: { ...env, ...extra } }),
-    trial: (_sha: string, _files: readonly string[], item: { key: string }, _base?: string, onStep?: (step: string) => void, _t?: unknown, _h?: unknown, _s?: unknown, signal?: AbortSignal) =>
-      heavyTrial(item.key, onStep, signal, () => { onStep?.('checkout'); return trial(++calls, onStep); }),
-    push: async (sha: string, baseTip: string) => { git(coordinator, 'push', '-q', `--force-with-lease=main:${baseTip}`, 'origin', `${sha}:refs/heads/main`); return 'pushed' as const; },
-    createWork: async (_input: unknown, key: string) => { relands.push(key); return { key: 'GY-3' }; },
-    record: async () => undefined,
-  } as unknown as MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> };
+  const reads = yard.reads({
+    now: Date.now, revertStartMs: startMs,
+    trial: (_sha, _files, item, _base, onStep, _t, _h, _s, signal) => heavyTrial(item.key, onStep, signal, () => { onStep?.('checkout'); return trial(++calls, onStep); }),
+    push: async (sha, baseTip) => { git(coordinator, 'push', '-q', `--force-with-lease=main:${baseTip}`, 'origin', `${sha}:refs/heads/main`); return 'pushed' as const; },
+    createWork: async (_input, key) => { relands.push(key); return { key: 'GY-3' }; },
+  }) as MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> };
   const steps: string[] = [];
-  const record: GateRecord = bootstrapGate(repository, verified);
+  const record: GateRecord = yard.bootstrap();
   // The gate's checks answer by commit: the landing breaks `check`, which passes on the verified base.
   const ports = { ...batchGatePorts(reads, [culprit]), checkpoint: async () => { if (record.inFlight?.step) steps.push(record.inFlight.step); },
     run: async (commit: string, checks: readonly string[]) => checks.map(entry => entry === 'affected' ? check : entry).filter(entry => entry === check && commit !== verified) };
