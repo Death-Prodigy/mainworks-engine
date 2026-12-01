@@ -6,7 +6,7 @@ import type { race } from './helpers/live-terminal-race';
 
 // No database, dashboard build, real-time deadline or polling: pin the order once at the
 // component's transport/timer boundary, with real React state and xterm rendering.
-test('integration:live-terminal-reconnect-race-pinned — answered upgrade, deadline, then hello keeps the socket and scrollback', async () => {
+test('integration:live-terminal-reconnect-race-pinned — answered upgrade, deadline, then hello keeps the socket and scrollback', { timeout: 5_000 }, async () => {
   const bundle = await build({ entryPoints: ['tests/helpers/live-terminal-race.tsx'], bundle: true,
     write: false, format: 'iife', globalName: 'proof', define: { 'process.env.NODE_ENV': '"production"' } });
   const browser = await chromium.launch();

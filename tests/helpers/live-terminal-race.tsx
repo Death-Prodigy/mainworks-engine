@@ -13,7 +13,7 @@ export async function race() {
     return timers(callback, ms, ...args);
   }) as typeof window.setTimeout;
   const clear = window.clearTimeout;
-  window.clearTimeout = id => { if (id && id < 0) deadlines.delete(-id); else clear(id); };
+  window.clearTimeout = id => { if (typeof id === 'number' && id < 0) deadlines.delete(-id); else clear(id); };
   const fire = (ms: number) => {
     const callback = deadlines.get(ms);
     deadlines.delete(ms);
