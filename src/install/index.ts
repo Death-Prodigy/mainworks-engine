@@ -581,8 +581,8 @@ export async function buildPlan(session: InstallSession): Promise<InstallPlan> {
     domain: context.domain, url: observation.url ?? record?.url ?? null, existing, secretsRedacted: true,
     preflight, principals: session.principals, actions, drift,
     humanSteps: [
-    'Authenticate the provider CLI and GitHub CLI once (the installer prints the exact command when either is missing).',
-    'Approve the printed plan before rerunning with --apply.',
+      'Authenticate the provider CLI and GitHub CLI once (the installer prints the exact command when either is missing).',
+      'Approve the printed plan before rerunning with --apply.',
     ],
     delivery: { mode: policy.mode, committed, preMerge: requiredPullRequestChecks(policy),
       perCandidate: policy.mode === 'per-pr' ? [] : policy.mergeGate.perCandidate.map(entry => entry.check) }, ...(observeOnly ? { observeOnly: true } : {}),
