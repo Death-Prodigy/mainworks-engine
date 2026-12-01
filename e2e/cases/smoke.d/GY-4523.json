@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "macOS confinement denies ~/Library/Keychains/login.keychain-db and operator logins with no off switch; Linux confinement still supports directories before Git initialization (GY-4523)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/seatbelt-profile-from-bwrap-words.test.ts",
+  "timeoutSeconds": 60
+}

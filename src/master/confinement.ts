@@ -3,6 +3,7 @@ import { PRODUCT_NAME } from '../model/product.js';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defaultChildRun } from '../child-runner.js';
 import { heavyDrainDirectory, heavyJobsDirectory, slotsDirectoryVariable } from './verification-slots.js';
 import { herdrTarget } from './herdr.js';
@@ -61,8 +62,11 @@ const existingCanonical = (paths: readonly (string | null | undefined)[] | undef
   [...new Set((paths ?? []).filter((path): path is string => !!path && isAbsolute(path) && check(path)).map(canonicalPath))];
 const bindSelf = (flag: '--bind' | '--ro-bind', paths: readonly string[]): string[] => paths.flatMap(path => [flag, path, path]);
 
-/** The bubblewrap executable on this PATH, or null. */
-export const bwrapOnPath = (env: NodeJS.ProcessEnv = process.env): string | null => {
+/** macOS's bwrap: the same words applied with Seatbelt (bin/seatbelt.mjs), present wherever sandbox-exec is. */
+export const macosBwrap = fileURLToPath(new URL('../../bin/macos/bwrap', import.meta.url));
+/** The bubblewrap executable on this PATH, or null: the synchronous lookup a spawn wrapper needs. On macOS, the Seatbelt one. */
+export const bwrapOnPath = (env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string | null => {
+  if (platform === 'darwin') return existsSync('/usr/bin/sandbox-exec') ? macosBwrap : null;
   for (const directory of (env.PATH ?? '').split(delimiter)) {
     if (!directory) continue;
     const candidate = join(directory, 'bwrap');
@@ -345,7 +349,7 @@ export function readOnlyMountWrapper(input: { coordinatorRoot: string; sessionDi
   const writableDirectories = writable.filter(isDirectoryPath);
   const scratch = join(stateDirectory(directory), 'scratch');
   mkdirSync(scratch, { recursive: true, mode: 0o700 });
-  const bwrap = input.bwrap ?? 'bwrap';
+  const bwrap = input.bwrap ?? (process.platform === 'darwin' ? macosBwrap : 'bwrap');
   const mask = sessionMask(root, input.credentialMask);
   const kept = keptCredentialPaths(mask);
   const cli = existingCanonical(input.credentialMask?.cli);
@@ -386,18 +390,15 @@ export function readOnlyMountWrapper(input: { coordinatorRoot: string; sessionDi
 }
 
 /** Single refusal text for a launch whose coordinator confinement cannot be applied (GY-888). */
-export const confinementRefusalText = (kind: string, coordinatorRoot: string, problem: { platform?: string; bwrapMissing?: boolean; namespaces?: boolean; undetermined?: string; gitDirectory?: string }): string => {
+export const confinementRefusalText = (kind: string, coordinatorRoot: string, problem: { platform?: string; bwrapMissing?: boolean; seatbeltMissing?: boolean; namespaces?: boolean; undetermined?: string; gitDirectory?: string }): string => {
+  const head = `A ${kind} session cannot be launched with the coordinator checkout at ${coordinatorRoot} unwritable at the OS level`;
+  if (problem.gitDirectory) return `${head}: the Git directory it writes through cannot be resolved — ${problem.gitDirectory}. Mainworks never starts a session unconfined; repair the checkout (git worktree repair) so its .git names its Git directory.`;
+  if (problem.undetermined) return `${head}: ${problem.undetermined} Mainworks never starts a session unconfined; run the launcher through its own bin/graphyard.mjs from the checkout it serves, so every launch carries the confinement.`;
   const own = 'the outer filesystem and socket boundary is required for every runtime';
-  const [reason, remedy] = problem.gitDirectory
-    ? [`the Git directory it writes through cannot be resolved — ${problem.gitDirectory}.`, 'repair the checkout (git worktree repair) so its .git names its Git directory']
-    : problem.undetermined
-      ? [problem.undetermined, 'run the launcher through its own bin/graphyard.mjs from the checkout it serves, so every launch carries the confinement']
-      : problem.platform
-        ? [`the read-only mount namespace it would run in needs Linux, this host is ${problem.platform}, ${own}.`, 'run sessions on a Linux host with bubblewrap available']
-        : problem.bwrapMissing
-          ? [`bubblewrap (bwrap) is not installed ${own}.`, 'install bubblewrap (e.g. apt install bubblewrap) with bubblewrap available']
-          : [`this host refuses the unprivileged namespaces bubblewrap needs, ${own}.`, 'allow unprivileged user namespaces on this host with bubblewrap available'];
-  return `A ${kind} session cannot be launched with the coordinator checkout at ${coordinatorRoot} unwritable at the OS level: ${reason} Mainworks never starts a session unconfined; ${remedy}.`;
+  if (problem.platform) return `${head}: the read-only mount namespace it would run in needs Linux or macOS, this host is ${problem.platform}, ${own}. Mainworks never starts a session unconfined; run sessions on a Linux host with bubblewrap available or on macOS.`;
+  if (problem.seatbeltMissing) return `${head}: /usr/bin/sandbox-exec (Seatbelt) is missing ${own}. Mainworks never starts a session unconfined; run sessions on a macOS that ships sandbox-exec.`;
+  if (problem.bwrapMissing) return `${head}: bubblewrap (bwrap) is not installed ${own}. Mainworks never starts a session unconfined; install bubblewrap (e.g. apt install bubblewrap) with bubblewrap available.`;
+  return `${head}: this host refuses the unprivileged namespaces bubblewrap needs, ${own}. Mainworks never starts a session unconfined; allow unprivileged user namespaces on this host with bubblewrap available.`;
 };
 
 export const masterConfinementVariable = 'GRAPHYARD_CONFINEMENT';
@@ -422,10 +423,10 @@ export const mountNamespaceProbeResult = (bwrap = 'bwrap'): boolean | undefined 
 export async function coordinatorConfinementRefusal(input: ConfinementInput): Promise<string | null> {
   const gitDirectory = checkoutGitProblem(input.coordinatorRoot);
   if (gitDirectory) return confinementRefusalText(input.kind, input.coordinatorRoot, { gitDirectory });
-  const bwrap = input.bwrap !== undefined ? input.bwrap : bwrapOnPath();
   const platform = input.platform ?? process.platform;
-  if (platform !== 'linux') return confinementRefusalText(input.kind, input.coordinatorRoot, { platform });
-  if (!bwrap) return confinementRefusalText(input.kind, input.coordinatorRoot, { bwrapMissing: true });
+  const bwrap = input.bwrap !== undefined ? input.bwrap : bwrapOnPath(process.env, platform);
+  if (platform !== 'linux' && platform !== 'darwin') return confinementRefusalText(input.kind, input.coordinatorRoot, { platform });
+  if (!bwrap) return confinementRefusalText(input.kind, input.coordinatorRoot, platform === 'darwin' ? { seatbeltMissing: true } : { bwrapMissing: true });
   if (!(input.mountNamespaceWorks ?? await sessionMountNamespaceWorks(bwrap))) return confinementRefusalText(input.kind, input.coordinatorRoot, { namespaces: true });
   return null;
 }
@@ -437,7 +438,7 @@ export async function coordinatorConfinement(input: ConfinementInput): Promise<C
   const root = resolve(input.coordinatorRoot), directory = resolve(input.allocatedDirectory ?? input.sessionDirectory);
   const state = runtimeStateRoots(input.kind, { ...process.env, ...input.environment });
   for (const path of state.writable) mkdirSync(path, { recursive: true, mode: 0o700 });
-  const [bwrap, ...words] = readOnlyMountWrapper({ coordinatorRoot: root, sessionDirectory: directory, writable: [...(input.writable ?? []), ...state.writable], environment: input.environment, bwrap: input.bwrap ?? undefined, ownGitHubCredential: input.ownGitHubCredential, ...(input.secretsBus === null ? { secretsBus: null } : {}), ...(input.credentialMask ? { credentialMask: input.credentialMask } : {}) });
+  const [bwrap, ...words] = readOnlyMountWrapper({ coordinatorRoot: root, sessionDirectory: directory, writable: [...(input.writable ?? []), ...state.writable], environment: input.environment, bwrap: input.bwrap ?? (input.platform === 'darwin' ? macosBwrap : undefined), ownGitHubCredential: input.ownGitHubCredential, ...(input.secretsBus === null ? { secretsBus: null } : {}), ...(input.credentialMask ? { credentialMask: input.credentialMask } : {}) });
   const wrapper = [bwrap, ...Object.entries(state.variables).flatMap(([name, value]) => ['--setenv', name, value]), ...words];
   await assertCredentialsMasked(wrapper, { coordinatorRoot: root, sessionDirectory: directory, credentialMask: input.credentialMask, maskProbe: input.maskProbe });
   const reexposed = wrapper.filter((word, index) => index > 0 && wrapper[index - 1] === '--bind');

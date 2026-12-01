@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+// bubblewrap's command line on macOS, applied with Seatbelt: see ../seatbelt.mjs.
+import { main } from '../seatbelt.mjs';
+main();
