@@ -11,6 +11,8 @@ import { proposedRuntimes } from '../src/model/registry';
 // The quotas reach the control plane as an executor reports them (POST agent-registry/observe).
 
 const HOST = 'build-host';
+const FIXED_NOW = Date.parse('2026-11-28T12:00:00Z');
+const FIXED_NOW_ISO = new Date(FIXED_NOW).toISOString();
 const weekly = "You've hit your weekly limit, resets Nov 21, 9pm (America/Los_Angeles)";
 const fragment = 't":0,"concurrency_limit":0,"budget":0},"by_type":{';
 
@@ -27,8 +29,14 @@ async function plane(context: BrowserContext) {
   const url = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
   await context.route('**/*', async route => {
     const { pathname, search } = new URL(route.request().url());
-    await route.fetch(pathname.startsWith('/api/') ? { url: url + pathname + search } : {})
-      .then(response => route.fulfill({ response }), () => route.abort('connectionrefused'));
+    const response = await route.fetch(pathname.startsWith('/api/') ? { url: url + pathname + search } : {}).catch(() => null);
+    if (!response) { await route.abort('connectionrefused').catch(() => {}); return; }
+    if (pathname === '/api/work-snapshot' && response.ok()) {
+      const json = await response.json() as Record<string, unknown>;
+      await route.fulfill({ response, json: { ...json, now: FIXED_NOW_ISO } }).catch(() => {});
+      return;
+    }
+    await route.fulfill({ response }).catch(() => {});
   });
   const close = async () => { await context.unrouteAll(); await new Promise<void>(resolve => http.close(() => resolve())); await store.close(); };
   return { url, close };
@@ -46,7 +54,7 @@ async function seed(url: string) {
   await post(url, 'test-human-operator', 'agent-registry/apply', { runtimes: [runtime], models: [{ name: 'opus', id: 'claude-opus-5' }],
     accounts: names.map(name => ({ name, runtime: 'claude', model: 'opus', credential: { host: HOST, home: `/home/operator/.coding_agents/${name}` } })),
     roles: [{ name: 'worker', accounts: names, concurrency: 1 }], reason: 'availability e2e' });
-  const since = new Date(Date.now() - 4 * 60_000).toISOString(), reset = new Date(Date.now() + 2 * 86_400_000).toISOString();
+  const since = new Date(FIXED_NOW - 4 * 60_000 - 15_000).toISOString(), reset = new Date(FIXED_NOW + 2 * 86_400_000).toISOString();
   await post(url, 'test-executor', 'agent-registry/observe', { host: HOST, observations: [
     { account: 'claude-a', quota: { loggedIn: true, state: 'available', usage: [], resetsAt: null, reason: null, since } },
     { account: 'claude-b', quota: { loggedIn: true, state: 'exhausted', usage: [], resetsAt: reset, reason: weekly, since, session: 'named' } },
@@ -70,6 +78,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
   test(`e2e:account-availability-one-authority — Workers lists each account as available, held until the provider's reset in its words, or broken, with its last live check, one line each, at ${viewport.width} px`, async ({ page, context }) => {
     test.setTimeout(90_000);
     await page.setViewportSize(viewport);
+    await page.clock.setFixedTime(FIXED_NOW);
     const { url, close } = await plane(context);
     try {
       const reset = await seed(url);

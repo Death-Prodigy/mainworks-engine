@@ -8,7 +8,7 @@ import { emptyRegistry, fleetView, proposedRuntimes, type AgentRegistry, type Fl
 // and refuses to send one. The page is served the exact view `GET /api/agent-registry` returns,
 // computed by the real `fleetView` over a registry built with the real mutations.
 
-const host = 'agent-host-1', now = Date.now(), hour = 3_600_000;
+const host = 'agent-host-1', now = Date.parse('2026-11-28T12:00:00Z'), hour = 3_600_000;
 const resetsAt = new Date(now + 5 * hour).toISOString();
 const at = (offset: number) => new Date(now + offset).toISOString();
 
@@ -46,20 +46,32 @@ function registry(): AgentRegistry {
 async function open(page: Page) {
   const posted: string[] = [];
   const view = fleetView(registry(), now);
+  const late = Number(process.env.BROWSER_BURST_LATE_LOAD_MS ?? 0);
+  let lateLogged = false;
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url());
     if (route.request().headers().authorization !== 'Bearer browser-fixture') return route.fulfill({ status: 401, json: { error: 'Rejected' } });
     if (route.request().method() === 'POST') { posted.push(url.pathname); return route.fulfill({ json: {} }); }
-    if (url.pathname === '/api/agent-registry') return route.fulfill({ json: view });
-    if (url.pathname.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'fixture', role: 'admin' }, github: true, reviewProviders: ['github'], repository: 'fixture/repository', jobs: [], fleet: view } });
+    if (url.pathname === '/api/agent-registry') {
+      if (late) {
+        if (!lateLogged) { lateLogged = true; console.log(`agents-settings: late load ${late} ms`); }
+        await new Promise(resolve => setTimeout(resolve, late));
+      }
+      return route.fulfill({ json: view });
+    }
+    if (url.pathname.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'fixture', role: 'admin' }, github: true, reviewProviders: ['github'], repository: 'fixture/repository', jobs: [], ...(late ? {} : { fleet: view }) } });
     if (url.pathname.endsWith('/work-snapshot')) return route.fulfill({ json: { work: [], now: new Date(now).toISOString(), jobs: [] } });
     return route.fulfill({ json: [] });
   });
   await page.goto('/?sign-in#work');
   await page.getByLabel('Access token').fill('browser-fixture');
   await page.getByRole('button', { name: 'Open control plane' }).click();
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings', exact: true }).click();
+  const settingsLink = page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings', exact: true });
+  await settingsLink.waitFor({ state: 'visible' });
+  const registryLoaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/agent-registry' && response.request().method() === 'GET');
+  await settingsLink.click();
   await page.getByRole('navigation', { name: 'Pages in this section' }).getByRole('button', { name: 'Agents', exact: true }).click();
+  await registryLoaded;
   await expect(page.getByRole('heading', { name: 'Agents', level: 1 })).toBeVisible();
   return { posted };
 }

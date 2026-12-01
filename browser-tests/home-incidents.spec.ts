@@ -5,7 +5,8 @@ import { boardFromStatus } from '../src/model/board';
 // The status snapshot is seeded with a release check wedged 28 hours and half the Builder accounts held.
 
 const minute = 60_000, hour = 60 * minute;
-const at = (ago: number) => new Date(Date.now() - ago).toISOString();
+const NOW = Date.parse('2026-11-28T12:00:00Z'), NOW_ISO = new Date(NOW).toISOString();
+const at = (ago: number) => new Date(NOW - ago).toISOString();
 const item = (key: string, title: string, extra: Record<string, unknown> = {}) => ({ dependencies: [], scenarioRequirements: [], id: `fixture-${key}`, key, title, description: title, type: 'feature', priority: 2,
   stage: 'build', stageEnteredAt: at(10 * minute), createdAt: at(hour), ready: true, policy: { review: true, checks: ['test'] }, policyRevision: 1, revision: 1, violations: [], workspaces: [], criteria: [], evidence: [], gates: [], sessions: [], lease: null, ...extra });
 const merged = (key: string, title: string, mergedAt: string) => item(key, title, { stage: 'done', delivery: { mergedAt, mergeSha: key.replace(/\D/g, '').padStart(40, 'a') } });
@@ -54,12 +55,13 @@ async function homeAt(page: Page, width: number) {
 test('e2e:home-incidents — the status line and both incident cards at 1280 and 390 px', async ({ page }) => {
   test.setTimeout(120_000);
   const work = [merged('GY-1', 'Earlier change', at(hour)), item('GY-2', 'Rows are one line', { lease: { owner: 'graphyard-claude-1', epoch: 1, expiresAt: at(-hour) } })];
+  await page.clock.setFixedTime(NOW);
   await page.route('**/api/**', async route => {
     const { pathname } = new URL(route.request().url());
-    const now = new Date().toISOString();
+    const now = NOW_ISO;
     if (pathname.endsWith('/status')) return route.fulfill({ json: { ...status, now } });
     if (pathname.endsWith('/work-snapshot')) return route.fulfill({ json: { work, now } });
-    if (pathname.endsWith('/board')) return route.fulfill({ json: boardFromStatus(work as never, Date.parse(now), null) });
+    if (pathname.endsWith('/board')) return route.fulfill({ json: boardFromStatus(work as never, NOW, null) });
     return route.fulfill({ json: [] });
   });
   await page.setViewportSize({ width: 1280, height: 900 });
