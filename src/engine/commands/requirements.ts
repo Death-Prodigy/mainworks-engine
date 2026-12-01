@@ -3,7 +3,7 @@ import { unauthorizedProofs } from '../../model/proof.js';
 import { admin, criteriaChanges, deploySmokeProof, deploySmokeRequired, demand, singleCaseWarnings } from '../../model.js';
 import type { Principal, Work } from '../../model.js';
 import { resolveScenario } from '../../scenarios.js';
-import { e2eProofRefusal } from '../../model/user-facing.js';
+import { e2eProofRefusal, unboundedScopeRefusal } from '../../model/user-facing.js';
 import { physicalCheckRefusal } from '../../model/human-proof.js';
 import { endLapsedAttempt, recordIntervention } from '../../pipeline-speed.js';
 import type { Ctx } from './types.js';
@@ -33,6 +33,8 @@ async function reviseRequirements(engine: Engine, db: PoolClient, actor: Princip
   demand(!e2e, e2e!);
   const unphysical = physicalCheckRefusal(data.criteria);
   demand(!unphysical, unphysical!);
+  const unbounded = unboundedScopeRefusal(data.criteria);
+  demand(!unbounded, unbounded!);
   demand(new Set(data.dependencies).size === data.dependencies.length && data.dependencies.every((dep: string) => all.some(w => w.id === dep)), 'Unknown or duplicate dependency');
   const reachesWork = (id: string, visited = new Set<string>()): boolean => {
     if (id === work!.id) return true;

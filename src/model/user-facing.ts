@@ -32,3 +32,25 @@ export function e2eServeRefusal(input: { criteria: readonly { proofs: readonly s
   if (!proofs.length || input.serve || input.previewable) return null;
   return `${proofs[0]} has no way to serve a head: declare "e2e": { "serve": { "command", "url", "readySeconds" } } in graphyard.json, or declare a previewable application in delivery.applications`;
 }
+
+const unboundedFileGroup = /\b(?:the|all|every|each)\s+(?:[a-z0-9_-]+\s+){0,5}(?:test\s+)?(?:files?|tests?|specs?|modules?|callers?|routes?|handlers?|scripts?)\b/i;
+const unboundedThroughClause = /\b(?:only\s+through|through\s+(?:one|a)\s+shared\s+helper)\b/i;
+const boundedFileSubject = /\b(?:at\s+least\s+\d+|both|\d+\s+(?:[a-z0-9_-]+\s+){0,3}(?:test\s+)?(?:files?|tests?|specs?|modules?|callers?|routes?|handlers?|scripts?))\b|\*|\b(?:src|tests|web|scripts|e2e|browser-tests)\/[\w./-]+\.(?:ts|tsx|js|mjs|json)\b/i;
+
+/**
+ * GY-4478: why create or requirements refuses a criterion with an unbounded file-set scope
+ * (for example "The merge-writer cycle test files build ... only through one shared helper"),
+ * or null. Returns one line saying how to bound the set.
+ */
+export function unboundedScopeRefusal(criteria: readonly { id: string; text: string }[]): string | null {
+  for (const criterion of criteria) {
+    for (const clause of criterion.text.split(/[;\n]+|(?<=[.!?])\s+/)) {
+      const through = unboundedThroughClause.exec(clause);
+      if (!through) continue;
+      const subject = clause.slice(0, through.index);
+      if (!unboundedFileGroup.test(subject) || boundedFileSubject.test(subject)) continue;
+      return `${criterion.id} has unbounded scope: bound the file set with explicit file paths, a glob, or a count (for example, "At least 10 … files, named in the commit message")`;
+    }
+  }
+  return null;
+}

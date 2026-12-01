@@ -9,8 +9,11 @@ import {
   helperSigner,
   hostLoginTarget,
   probeHost,
+  readHostReadings,
   refreshHostHelper,
+  setHostSessions,
   shareHost,
+  shareHostKeySigned,
   sshIdentityArgs,
 } from '../src/hosts.js';
 import { hostShimDigest, trialVerbs } from '../src/host-shim.js';
@@ -142,6 +145,102 @@ test('unit:hosts-shrink — SSH commands for probe, helper update fallback, logi
       '-o', `UserKnownHostsFile=${knownHosts}`, '-o', 'StrictHostKeyChecking=accept-new',
       'alice@box',
     ]);
+  } finally {
+    restore();
+  }
+});
+
+test('unit:hosts-shrink — src/hosts.ts is at least 120 lines shorter than its 786-line base (GY-4479)', async () => {
+  const source = await readFile(join(repo, 'src/hosts.ts'), 'utf8');
+  const lines = source.trimEnd().split('\n').length;
+  assert.ok(lines <= 666, `expected src/hosts.ts to be <= 666 lines (at least 120 shorter than 786), got ${lines}`);
+});
+
+test('unit:hosts-shrink — SSH commands for readHostReadings, shareHostKeySigned, direct addHost and setHostSessions are exact (GY-4479)', async () => {
+  const dir = await temporaryDirectory('hosts-ssh-exact-gy4479');
+  const restore = patchEnv({ MAINWORKS_CLUSTER_HOME: dir });
+  try {
+    helperSigner();
+    const knownHosts = join(dir, 'known_hosts');
+    const hostsFile = join(dir, 'hosts.json');
+    const identity = sshIdentityArgs();
+    const baseSsh = [
+      '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5',
+      ...identity,
+      '-o', `UserKnownHostsFile=${knownHosts}`, '-o', 'StrictHostKeyChecking=accept-new',
+    ];
+    const okVerbs = [...trialVerbs, 'update-shim:2', 'run-session:1'].join(' ');
+    const calls: { cmd: string; args: string[] }[] = [];
+
+    // Direct gy-compute@ addHost: opensPlainShell -> probe -> operatorLogin (-p 22)
+    const runDirectAdd: ChildRun = async (cmd, args) => {
+      calls.push({ cmd, args: [...args] });
+      if (cmd === 'ssh' && args.includes('-G')) return 'hostname box.tailnet\nport 2222\n';
+      if (cmd === 'ssh' && args.at(-1) === 'echo mainworks-plain-shell') {
+        const err: any = new Error('refused'); err.status = 1; throw err;
+      }
+      if (cmd === 'ssh' && args.at(-1) === 'probe') {
+        return `shim ${hostShimDigest}\nverbs ${okVerbs}\ncores 8\nload 0.5\nruns 0\nuser 1001 gy-compute\n`;
+      }
+      if (cmd === 'ssh' && args.at(-1) === 'true') {
+        const err: any = new Error('refused'); err.status = 255; throw err;
+      }
+      return '';
+    };
+    const added = await addHost('gy-compute@box:2222', { file: hostsFile, knownHosts, run: runDirectAdd });
+    assert.equal(added.added, true);
+    assert.deepEqual(calls.find(c => c.cmd === 'ssh' && c.args.at(-1) === 'echo mainworks-plain-shell'), {
+      cmd: 'ssh',
+      args: [...baseSsh, '-p', '2222', 'gy-compute@box', 'echo mainworks-plain-shell'],
+    });
+    assert.deepEqual(calls.find(c => c.cmd === 'ssh' && c.args.at(-1) === 'probe'), {
+      cmd: 'ssh',
+      args: [...baseSsh, '-p', '2222', 'gy-compute@box', 'probe'],
+    });
+    const opCall = calls.find(c => c.cmd === 'ssh' && c.args.at(-1) === 'true');
+    assert.ok(opCall, 'expected operatorLogin ssh -p 22 check');
+    assert.deepEqual(opCall.args.slice(0, baseSsh.length + 2), [...baseSsh, '-p', '22']);
+
+    // setHostSessions probes host over SSH
+    calls.length = 0;
+    await setHostSessions('gy-compute@box:2222', 2, { file: hostsFile, run: runDirectAdd });
+    assert.deepEqual(calls[0], {
+      cmd: 'ssh',
+      args: [...baseSsh, '-p', '2222', 'gy-compute@box', 'probe'],
+    });
+
+    // shareHostKeySigned pipes signed key over ssh with verb share-key
+    calls.length = 0;
+    const pubKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI0123456789012345678901234567890123456789012 peer@host';
+    const label = await shareHostKeySigned('gy-compute@box:2222', pubKey, {
+      run: async (cmd, args) => { calls.push({ cmd, args: [...args] }); return ''; },
+      knownHosts,
+      configHome: dir,
+    });
+    assert.equal(label, 'peer@host');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.cmd, 'sh');
+    assert.match(calls[0]!.args[1]!, /BEGIN SSH SIGNATURE/);
+    assert.match(calls[0]!.args[1]!, /'ssh' '-o' 'BatchMode=yes' '-o' 'ConnectTimeout=5'.*'-p' '2222' 'gy-compute@box' 'share-key'$/);
+
+    // readHostReadings probes local host and remote host with identical SSH args
+    calls.length = 0;
+    const readings = await readHostReadings([], {
+      file: hostsFile,
+      knownHosts,
+      local: 'local-box',
+      run: async (cmd, args) => {
+        calls.push({ cmd, args: [...args] });
+        return `shim ${hostShimDigest}\nverbs ${okVerbs}\ncores 8\nload 0.5\nruns 0\nuser 1001 gy-compute\n`;
+      },
+    });
+    assert.equal(readings.length, 2);
+    assert.equal(readings[0]!.local, true);
+    assert.equal(readings[1]!.away, false);
+    assert.deepEqual(calls.find(c => c.cmd === 'ssh'), {
+      cmd: 'ssh',
+      args: [...baseSsh, '-p', '2222', 'gy-compute@box', 'probe'],
+    });
   } finally {
     restore();
   }

@@ -17,6 +17,12 @@
     },
     {
       "kind": "command",
+      "name": "See src/hosts.ts at least 120 lines shorter than its 786-line base with identical SSH commands and placement skipping overloaded hosts (GY-4479)",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/hosts-shrink.test.ts tests/placement-skips-overloaded-host.test.ts",
+      "timeoutSeconds": 120
+    },
+    {
+      "kind": "command",
       "name": "Prepare one host fixture once from factory A, then run factory B's trial, builder placement, helper/signer update, host add and remove with no sudo (GY-4243)",
       "run": "node --import tsx tests/helpers/run-tests.ts tests/one-machine-every-factory-no-repeat-setup.test.ts",
       "timeoutSeconds": 300
