@@ -19,6 +19,7 @@ import { trialHomeVariables, trialTemporaryMode, trialTemporaryVariables } from 
 import { setting } from '../setting.js';
 import { stateDirectory } from '../install/layout.js';
 import { foreignAuthor, type CheckInOwner } from '../check-in-author.js';
+import { parseCase, parseStepFile } from '../e2e/case.js';
 import { extractChangedAssertions, validateAssertionRulings } from '../model/changed-assertions.js';
 
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -570,6 +571,33 @@ function validateCriteriaRulings(commitMessages: string, criteria: readonly { id
 }
 
 /**
+ * GY-4524: parse each added or modified `e2e/cases/*.json` (and `<case>.d/*.json`) in the merged
+ * tree with the case schema the trial uses and refuse with the trial's own sentence.
+ */
+async function validateAddedOrModifiedCases(git: Git, tree: string, addedOrModified: readonly string[]): Promise<string | null> {
+  for (const path of addedOrModified) {
+    const caseMatch = /^e2e\/cases\/([^/]+)\.json$/.exec(path);
+    const stepMatch = caseMatch ? null : /^e2e\/cases\/([^/]+)\.d\/[^/]+\.json$/.exec(path);
+    const name = caseMatch?.[1] ?? stepMatch?.[1];
+    if (!name) continue;
+    const source = await git(['show', `${tree}:${path}`]);
+    try {
+      if (caseMatch) parseCase(path, source);
+      else parseStepFile(path, source);
+    } catch (error) {
+      return trialFailureReason({
+        run: {
+          build: 'pass',
+          tests: { passed: 0, failed: [], files: 0 },
+          e2e: [{ proof: `e2e:${name}`, case: name, executed: 0, failed: 1, failingStep: messageOf(error) }],
+        },
+      });
+    }
+  }
+  return null;
+}
+
+/**
  * GY-3638: fast local preflight before `complete` submits a head. Refuses in seconds what the
  * merge writer would refuse after review, the queue and trial start-up — reusing the executor's
  * own functions and sentences so the two can never disagree:
@@ -614,6 +642,12 @@ export async function completePreflight(
   if (baseTip && options.owner)
     refuse(foreignAuthor(await git(['log', '--format=%H%x09%an%x09%ae', `${baseTip}..${head}`]), options.owner, options.baseBranch ? `origin/${options.baseBranch}` : baseTip.slice(0, 12), options.claimOwner));
 
+  const diffOut = baseTip && mergedTree
+    ? await git(['diff', '--name-status', '--no-renames', baseTip, mergedTree])
+    : await git(['diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '--root', head]);
+  const addedOrModified = nameStatus(diffOut).filter(([status]) => status === 'A' || status === 'M').map(([, path]) => path);
+  refuse(await validateAddedOrModifiedCases(git, mergedTree ?? head, addedOrModified));
+
   // GY-3939: a weakened assertion was review's largest rework cause; the worker rules on each changed one first, as the reviewer will.
   let baseFrom: string | null = null, baseDiff = '', commitMessages = '';
   if (baseTip) {
@@ -645,10 +679,7 @@ export async function completePreflight(
 
     // 3. Feature E2E case check via featureCaseFailure.
     if (work.type === 'feature' && e2eProofsOf({ criteria: criteria as any }).length) {
-      const diffOut = baseTip && mergedTree
-        ? await git(['diff', '--name-status', '--no-renames', baseTip, mergedTree])
-        : await git(['diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '--root', head]);
-      refuse(featureCaseFailure({ type: 'feature', criteria: criteria as any }, nameStatus(diffOut).filter(([status]) => status === 'A' || status === 'M').map(([, path]) => path)));
+      refuse(featureCaseFailure({ type: 'feature', criteria: criteria as any }, addedOrModified));
     }
   }
 

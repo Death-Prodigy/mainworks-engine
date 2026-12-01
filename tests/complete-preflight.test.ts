@@ -154,7 +154,7 @@ test('unit:complete-preflight-refuses-what-the-trial-would — refuses missing p
   {
     const { root, head } = await fixtureRepo('preflight-clean', { 'src/a.ts': 'export const a = 1;\n' }, {
       'tests/a.test.ts': "import { test } from 'node:test';\ntest('unit:clean-proof — works', () => {});\n",
-      'e2e/cases/clean-case.json': '{"id":"clean-case"}\n',
+      'e2e/cases/clean-case.json': JSON.stringify({ id: 'clean-case', title: 'Clean case', target: 'any', steps: [{ kind: 'command', run: 'true' }] }) + '\n',
     });
     const work = {
       id: 'id-5', key: 'GY-5', type: 'feature',
