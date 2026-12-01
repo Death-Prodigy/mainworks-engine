@@ -1,5 +1,6 @@
 // Concern: GY-3624 — the ledger rows the flow numbers read, turned into item histories, and the numbers for each window.
 import type { Work } from '../model.js';
+import { onboardingBranch } from '../model/onboarding-work.js';
 import { unproducedManualProofs } from '../model/unproduced-attestation.js';
 import type { DeployHistoryEntry, GitRead } from '../deploy-watch.js';
 import { flowAttention, flowNumbers, flowWindows, type FlakeEvent, type FlowEvent, type FlowItem, type FlowNumbers, type FlowWindow } from '../flow-numbers.js';
@@ -38,21 +39,32 @@ export const flowLedgerSql = `SELECT ${columns} FROM events WHERE work_id IS NOT
 export const flowAttemptsSql = `SELECT id, attempts FROM work_index WHERE attempts IS NOT NULL AND (NOT settled OR merged_at > $1 OR touched_at > $1)`;
 type Attempts = Map<string, { claimedAt: string; endedAt: string | null; end?: string | null }[]>;
 
+const onboardingItemSql = `(COALESCE(w.document->>'title' = 'Add Mainworks onboarding', false)
+  OR COALESCE(w.document->'candidate'->>'branch' = '${onboardingBranch}', false)
+  OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(w.document->'workspaces') = 'array' THEN w.document->'workspaces' ELSE '[]'::jsonb END) AS space WHERE space->>'branch' = '${onboardingBranch}'))`;
 /**
- * GY-4059: the repository's onboarding, from timestamps already recorded: connected at the control
- * plane's first schema record or its first work item, whichever is earlier, to its first merge.
+ * GY-4059, GY-4484: the repository's onboarding, from timestamps already recorded: connected at the
+ * control plane's first schema record or its first work item, whichever is earlier, to its first
+ * merge, plus minutes from onboarding finishing (the onboarding change's merge, else connection) to
+ * the first merged item that is not the onboarding change.
  */
 export const onboardingSql = `SELECT LEAST((SELECT min(applied_at) FROM graphyard_schema),
   (SELECT (w.document->>'createdAt')::timestamptz FROM work_index i JOIN work_items w ON w.id = i.id ORDER BY i.number LIMIT 1)) AS connected_at,
-  (SELECT min(merged_at) FROM work_index) AS merged_at`;
-/** One connected repository's onboarding: minutes from connection to first merge, or waiting so far. */
-export interface OnboardingTime { repository: string; connectedAt: string; firstMergeAt: string | null; minutes: number; waiting: boolean }
+  (SELECT min(merged_at) FROM work_index) AS merged_at,
+  (SELECT i.merged_at FROM work_index i JOIN work_items w ON w.id = i.id WHERE i.merged_at IS NOT NULL AND ${onboardingItemSql} ORDER BY i.merged_at ASC LIMIT 1) AS onboarding_merged_at,
+  (SELECT i.merged_at FROM work_index i JOIN work_items w ON w.id = i.id WHERE i.merged_at IS NOT NULL AND NOT ${onboardingItemSql} ORDER BY i.merged_at ASC LIMIT 1) AS first_real_merged_at`;
+/** One connected repository's onboarding: minutes from connection to first merge, and from onboarding finishing to its first merged real item. */
+export interface OnboardingTime { repository: string; connectedAt: string; firstMergeAt: string | null; minutes: number; waiting: boolean; firstRealMergeAt: string | null; firstRealMinutes: number | null }
 async function onboarding(pool: Queryable, repository: string | null | undefined, now: number): Promise<OnboardingTime[]> {
   const row = (await pool.query(onboardingSql, [])).rows[0];
   if (!row?.connected_at) return [];
   const connected = new Date(row.connected_at).getTime(), merged = row.merged_at ? new Date(row.merged_at).getTime() : null;
+  const onboardingFinished = row.onboarding_merged_at ? new Date(row.onboarding_merged_at).getTime() : connected;
+  const firstReal = row.first_real_merged_at ? new Date(row.first_real_merged_at).getTime() : null;
   return [{ repository: repository ?? 'This repository', connectedAt: new Date(connected).toISOString(), firstMergeAt: merged === null ? null : new Date(merged).toISOString(),
-    minutes: Math.max(0, Math.round(((merged ?? now) - connected) / 60_000)), waiting: merged === null }];
+    minutes: Math.max(0, Math.round(((merged ?? now) - connected) / 60_000)), waiting: merged === null,
+    firstRealMergeAt: firstReal === null ? null : new Date(firstReal).toISOString(),
+    firstRealMinutes: firstReal === null ? null : Math.max(0, Math.round((firstReal - onboardingFinished) / 60_000)) }];
 }
 
 async function rows(pool: Queryable, now: number) {
