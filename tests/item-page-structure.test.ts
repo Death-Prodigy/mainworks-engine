@@ -4,8 +4,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Work } from '../src/model.js';
 // @ts-expect-error the checked-in dashboard fixture is plain JavaScript
-import { fixtureApi, fixtureStatus, fixtureWork, NOW, visibleWords } from '../scripts/dashboard-fixture.mjs';
-import { live } from '../browser-tests/ui-board.js';
+import { visibleWords } from '../scripts/dashboard-fixture.mjs';
+import { NOW, auditBoard, auditDashboard } from './helpers/dashboard-fixture.js';
 import type { Dashboard } from '../web/pages/dashboard.js';
 import WorkDetails from '../web/pages/work-details.js';
 import { activityLabel, historyLabel, historyPage, overlapLine, plainLines, whatIsLeft } from '../web/item-page.js';
@@ -18,22 +18,11 @@ import { describeHumanRequest } from '../src/model/human-request.js';
 // GY-171: the item page below its first screen. Each section answers one question, in plain words,
 // in a fixed order, and everything technical is one click down in a single collapsed section.
 
-const board = () => (fixtureWork() as any[]).map(live) as unknown as Work[];
-const noop = () => {};
+const board = auditBoard;
 const at = (ms: number) => new Date(NOW + ms).toISOString();
 const minute = 60_000;
 const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-function dashboard(work: Work[], overrides: Partial<Dashboard> = {}): Dashboard {
-  return {
-    token: 'fixture', work, status: fixtureStatus('admin'), error: '', connected: true, lastUpdated: '12:00:00', view: 'work', setView: noop, filter: null, setFilter: noop,
-    selected: null, setSelected: noop, creating: false, setCreating: noop, busy: false, setBusy: noop, observedAt: NOW, jobs: [], query: '', setQuery: noop,
-    operatorAgents: [], operatorAgentsError: null, features: {} as any, events: fixtureApi('events') as any[], editingRequirements: false, setEditingRequirements: noop,
-    sessionEpoch: { current: 0 }, api: async (path: string) => fixtureApi(path, 'admin'), refresh: async () => {}, action: async () => {},
-    setError: noop, signOut: noop, ...overrides,
-  } as Dashboard;
-}
-const page = (item: Work, all: Work[], overrides: Partial<Dashboard> = {}) => renderToStaticMarkup(createElement(WorkDetails, { ...dashboard(all, overrides), item }));
+const page = (item: Work, all: Work[], overrides: Partial<Dashboard> = {}) => renderToStaticMarkup(createElement(WorkDetails, { ...auditDashboard({ work: all, ...overrides }), item }));
 
 /**
  * A real-shaped item in the middle of review, as `mainworks status` returns one: handed in, its

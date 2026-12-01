@@ -270,7 +270,10 @@ export function batchGatePorts(reads: MergeWriterReads & { git: NonNullable<Merg
     files: async (from, to) => lines(await git(['diff', '--name-only', from, to])),
     catalog,
     core: async commit => {
-      try { return [...new Set([featureMapCaseId, ...(JSON.parse(await git(['show', `${commit}:graphyard.json`])).gate?.core ?? [])])]; } catch { return [featureMapCaseId]; }
+      try {
+        const config = JSON.parse(await git(['show', `${commit}:graphyard.json`]));
+        return [...new Set([...(config.e2e?.serve || config.featureMap ? [featureMapCaseId] : []), ...(config.gate?.core ?? [])])];
+      } catch { return []; }
     },
     seen,
     run: async (commit, checks, files, timeoutMs, signal, onStep) => {

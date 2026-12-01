@@ -22,7 +22,7 @@ const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.ex
 
 /** A main with one merge past its verified commit, a gate record whose history says hundreds of minutes, and a loop with two merge trials in flight beside the gate. */
 async function world(label: string, t: TestContext) {
-  const yard = await gateWorld(label, { start, slots: { t, limit: 4 } });
+  const yard = await gateWorld(label, { start, slots: { t, limit: 4 }, files: { 'graphyard.json': '{"featureMap":[]}' } });
   // Inflated history: every verified run, the catalog and the selected tests' gate runs took hours.
   const hours = [400, 420, 450, 480, 500].map(ms => ({ ms: ms * minute, at: iso(start - minute) }));
   await writeGateRecord(yard.file, { ...yard.record(), verifiedRuns: hours, gateRuns: hours, catalogMs: 1000 * minute });
