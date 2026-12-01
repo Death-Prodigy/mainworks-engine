@@ -33,11 +33,19 @@ export const hostCommands = defineCommands([{
   ],
   readsConnection: () => false,
   async run(context) {
-    const [{ addHost, hostBench, hostPrepareScript, localPublicKey, probeHost, readHosts, removeHost, sessionHelperProblem, setHostSessions, shareHost, sessionCooldown, syncClusterHosts }, { runRemoteSession }, { createLoginHomeClient, defaultLoginHomeDirs, defaultLoginHomeTokenFile, ensureLoginHomeTokenFile, injectMemoryHomeIntoBwrap, loginHomeUnitContent, startLoginHomeServer, withBorrowedLogin }, { stripHostAdd }, { setting }, { loadMasterConfig }] = await Promise.all([
+    const [target] = context.args;
+    if ((context.id === 'share' || context.id === 'unshare') && target && context.args[1]) {
+      const { readHosts, shareHost } = await import('../hosts.js');
+      // HOST may be a recorded target or its host name; an unrecorded name means gy-compute there.
+      const host = (await readHosts()).find(entry => entry.target === target || entry.target.replace(/^.*@/, '').replace(/:\d+$/, '') === target)?.target ?? (target.includes('@') ? target : `gy-compute@${target}`);
+      const remove = context.id === 'unshare', name = await shareHost(host, context.args.slice(1).join(' '), { remove });
+      console.log(remove ? `Unshared ${host} from ${name}.` : `Shared ${host} with ${name}: that install can now run mainworks host add ${host}.`);
+      return;
+    }
+    const [{ addHost, hostBench, hostPrepareScript, localPublicKey, probeHost, readHosts, removeHost, sessionHelperProblem, setHostSessions, sessionCooldown, syncClusterHosts }, { runRemoteSession }, { createLoginHomeClient, defaultLoginHomeDirs, defaultLoginHomeTokenFile, ensureLoginHomeTokenFile, injectMemoryHomeIntoBwrap, loginHomeUnitContent, startLoginHomeServer, withBorrowedLogin }, { stripHostAdd }, { setting }, { loadMasterConfig }] = await Promise.all([
       import('../hosts.js'), import('../remote-session.js'), import('../login-home.js'), import('../model/machine-load.js'), import('../setting.js'), import('../master/config.js'),
     ]);
     const currentFactory = async () => setting('REPOSITORY') ?? (await loadMasterConfig(process.cwd()).catch(() => null))?.repository ?? undefined;
-    const [target] = context.args;
     if (context.id === 'prepare') {
       process.stdout.write(hostPrepareScript(await localPublicKey()));
     } else if (context.id === 'add' && target) {
@@ -142,11 +150,6 @@ export const hostCommands = defineCommands([{
       console.log(result.hosts.length
         ? `Cluster hosts (${result.hosts.length}): ${result.hosts.map(h => h.target).join(', ')}${added.length ? ` (joined ${added.join(', ')})` : ''}${failed.length ? ` (failed: ${failed.map(f => `${f.target}: ${f.error}`).join('; ')})` : ''}.`
         : 'No build machines listed on that Lead machine.');
-    } else if ((context.id === 'share' || context.id === 'unshare') && target && context.args[1]) {
-      // HOST may be a recorded target or its host name; an unrecorded name means gy-compute there.
-      const host = (await readHosts()).find(entry => entry.target === target || entry.target.replace(/^.*@/, '').replace(/:\d+$/, '') === target)?.target ?? (target.includes('@') ? target : `gy-compute@${target}`);
-      const remove = context.id === 'unshare', name = await shareHost(host, context.args.slice(1).join(' '), { remove });
-      console.log(remove ? `Unshared ${host} from ${name}.` : `Shared ${host} with ${name}: that install can now run mainworks host add ${host}.`);
     } else if (context.id === 'remove' && target) {
       console.log((await removeHost(target)).removed ? `Removed ${target}.` : `${target} was not added.`);
     } else if (context.id === 'list' || !context.id) {

@@ -1,13 +1,13 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { main } from '../src/cli/index.js';
 import { hostShimDigest, hostShimScript, hostShimVerbs, trialVerbs } from '../src/host-shim.js';
 import { addHost, probeHost, shareHost } from '../src/hosts.js';
-import { readShardHosts } from '../src/merge-writer/remote-shards.js';
+import { readShardHosts, warmImageTag, warmLockHash } from '../src/merge-writer/remote-shards.js';
 import { runTrial } from '../src/merge-writer/trial.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { patchEnv, withEnv } from './helpers/env.js';
@@ -76,10 +76,21 @@ test(`${proof} — share binds the key to the same helper with its own state dir
 });
 
 test(`${proof} — a shard run by the second install lands in its own state directory`, { timeout: 300_000 }, async t => {
-  const image = 'mainworks-trial:second-install', target = 'gy-compute@box';
-  const files = Array.from({ length: 2 }, (_, index) => `tests/plain-${index}.test.ts`);
-  const shards = await shardHosts('second-install-shard', ['box'], { [image]: `sha256:${'3834'.repeat(16)}` });
-  const repository = await shardRepository('second-install-shard-repo', files, Object.fromEntries(files.map(name => [name, 'test("adds", () => {})\n'])));
+  const image = 'mainworks-trial:second-install', digest = `sha256:${'3834'.repeat(16)}`, target = 'gy-compute@box';
+  const files = ['tests/plain-0.test.ts'];
+  const [repository, base] = await Promise.all([
+    shardRepository('second-install-shard-repo', files, Object.fromEntries(files.map(name => [name, 'test("adds", () => {})\n']))),
+    temporaryDirectory('second-install-base'),
+  ]);
+  const warmTag = warmImageTag(digest, warmLockHash(await readFile(join(repository.root, 'package-lock.json'), 'utf8')), repository.sha);
+  const warmDigest = `sha256:${'4533'.repeat(16)}`;
+  const shards = await shardHosts('second-install-shard', ['box'], { [image]: digest, [warmTag]: warmDigest });
+  await mkdir(shards.state('box'), { recursive: true });
+  await Promise.all([
+    writeFile(join(shards.state('box'), 'state.json'), JSON.stringify({ images: { [warmTag]: warmDigest }, containers: {} })),
+    writeFile(join(shards.state('box'), 'images.tsv'), `${warmTag}\t${warmDigest}\n`),
+    writeFile(join(shards.state('box'), 'image_ids.txt'), `${warmDigest}\n`),
+  ]);
   patchEnv({ GRAPHYARD_TRIAL_IMAGE: image, [slotsDirectoryVariable]: join(shards.root, 'slots') }, t);
   const runWith = (extraEnv: Record<string, string | undefined>): ChildRun => async (command, args, options) => {
     if (command === 'npm') return '';
@@ -93,7 +104,6 @@ test(`${proof} — a shard run by the second install lands in its own state dire
   };
   const runA = runWith({ FAKE_SSH_KEY: undefined }), runB = runWith({ FAKE_SSH_KEY: keyB });
   await shareHost(target, keyB, { run: runA });
-  const base = await temporaryDirectory('second-install-base');
   const result = await runTrial({ root: repository.root, base, mergeSha: repository.sha, changedFiles: files, timeoutMs: 240_000, cores: 2, run: runB, retries: 0, secretScan: false,
     remote: { hosts: [target], read: async named => (await readShardHosts(named, runB, 2)).map(reading => ({ ...reading, cores: reading.away ? 0 : 2, busy: 0, steal: 0, celsius: null })) } });
   assert.equal(result.build, 'pass', result.logTail);

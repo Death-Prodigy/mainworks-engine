@@ -1,0 +1,1 @@
+{ "kind": "command", "name": "verification wrappers preserve writes and failures across built and source entries; trial file timings stay outside smoke (GY-4508)", "run": "node --import tsx tests/helpers/run-tests.ts tests/verification-wrapper-built.test.ts tests/smoke-steps-from-directory.test.ts", "timeoutSeconds": 60 }
