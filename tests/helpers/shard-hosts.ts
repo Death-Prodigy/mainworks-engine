@@ -22,8 +22,53 @@ import { harnessModules } from '../../src/merge-writer/trial-container.js';
 
 const executable = async (path: string, text: string) => { await writeFile(path, text); await chmod(path, 0o755); };
 
-/** A Docker CLI keeping its state under `state`. */
-const dockerStandIn = (state: string) => `#!/usr/bin/python3 -S
+/** A Docker CLI keeping its state under `state` (fast POSIX sh path for info/ps/image-inspect/images/start; Python for state mutations). */
+const dockerStandIn = (state: string) => `#!/bin/sh
+STATE=${JSON.stringify(state)}
+[ -d "$STATE" ] || mkdir -p "$STATE"
+cmd="$1"; sub="$2"
+if [ "$cmd" = --host ]; then cmd="$3"; sub="$4"; fi
+case "$cmd" in
+  info)
+    printf 'info\\n' >> "$STATE/every-call.log"
+    printf 'fixture\\n'
+    exit 0
+    ;;
+  ps)
+    printf 'ps\\n' >> "$STATE/every-call.log"
+    exit 0
+    ;;
+  image)
+    if [ "$sub" != rm ] && [ -f "$STATE/images.tsv" ] && [ ! "$STATE/state.json" -nt "$STATE/images.tsv" ]; then
+      printf 'image\\n' >> "$STATE/every-call.log"
+      for last; do :; done
+      hit=$(awk -F'\\t' -v k="$last" '$1 == k { print $2; found=1; exit } END { if (!found) exit 1 }' "$STATE/images.tsv")
+      if [ $? -eq 0 ]; then printf '%s\\n' "$hit"; exit 0; fi
+      if awk -F'\\t' -v k="$last" '$2 == k { found=1; exit } END { if (!found) exit 1 }' "$STATE/images.tsv" || { [ -f "$STATE/image_ids.txt" ] && grep -qxF "$last" "$STATE/image_ids.txt"; }; then
+        printf '%s\\n' "$last"; exit 0
+      fi
+      printf 'Error: No such image: %s\\n' "$last" >&2
+      exit 1
+    fi
+    ;;
+  images)
+    if [ -f "$STATE/images.tsv" ] && [ ! "$STATE/state.json" -nt "$STATE/images.tsv" ]; then
+      printf 'images\\n' >> "$STATE/every-call.log"
+      repo=
+      case "$sub" in ''|-*) ;; *) repo="$sub" ;; esac
+      awk -F'\\t' -v r="$repo" '{ a[NR] = $1 } END { for (i = NR; i >= 1; i--) { split(a[i], p, ":"); if (r == "" || p[1] == r) print a[i] } }' "$STATE/images.tsv"
+      exit 0
+    fi
+    ;;
+  start)
+    for last; do :; done
+    if [ -f "$STATE/containers/$last.sh" ]; then
+      printf 'start\\n' >> "$STATE/every-call.log"
+      exec /bin/sh "$STATE/containers/$last.sh"
+    fi
+    ;;
+esac
+exec /usr/bin/python3 -S /dev/fd/3 "$@" 3<<'DOCKER_PY'
 import fcntl, json, os, sys
 STATE = ${JSON.stringify(state)}
 args = sys.argv[1:]
@@ -37,8 +82,16 @@ s = json.load(open(path)) if os.path.exists(path) else {'images': {}, 'image_ids
 s.setdefault('warm', {})
 s.setdefault('deps', {})
 s.setdefault('image_ids', list(set(s['images'].values())))
+def write_image_index():
+    tsv = os.path.join(STATE, 'images.tsv')
+    ids = os.path.join(STATE, 'image_ids.txt')
+    open(tsv + '.tmp', 'w').write(''.join(k + '\\t' + v + '\\n' for k, v in s['images'].items()))
+    open(ids + '.tmp', 'w').write(''.join(v + '\\n' for v in s['image_ids']))
+    os.replace(tsv + '.tmp', tsv)
+    os.replace(ids + '.tmp', ids)
 def save():
     json.dump(s, open(path, 'w'))
+    write_image_index()
 def log(word):
     open(os.path.join(STATE, 'calls.log'), 'a').write(word + '\\n')
 command = args[0]
@@ -85,6 +138,7 @@ elif command == 'info':
 elif command == 'ps':
     pass
 elif command == 'images':
+    write_image_index()
     repo = args[1] if len(args) > 1 and not args[1].startswith('-') else None
     for name in reversed(list(s['images'].keys())):
         if repo is None or name.split(':', 1)[0] == repo:
@@ -109,6 +163,7 @@ elif command == 'image':
                     s['images'].pop(key, None)
         save()
     else:
+        write_image_index()
         name = args[-1]
         if name in s['images']:
             print(s['images'][name])
@@ -236,16 +291,31 @@ elif command == 'commit':
         s['deps'][tag] = deps_dir
     save()
 elif command == 'rm':
+    cdir = os.path.join(STATE, 'containers')
     for name in args[1:]:
+        if name.startswith('-'):
+            continue
         gone = s['containers'].pop(name, None) or {}
-        if isinstance(gone, dict) and gone.get('pid'):
+        pid = gone.get('pid') if isinstance(gone, dict) else None
+        pid_file = os.path.join(cdir, name + '.pid')
+        if not pid and os.path.isfile(pid_file):
             try:
-                os.kill(gone['pid'], 15)
+                pid = int(open(pid_file).read().strip())
+            except (OSError, ValueError):
+                pid = None
+        if pid:
+            try:
+                os.kill(pid, 15)
             except OSError:
                 pass
         if isinstance(gone, dict) and gone.get('env', {}).get('TMPDIR', '').startswith('/dev/shm/standin-tmp-'):
             import shutil
             shutil.rmtree(gone['env']['TMPDIR'], ignore_errors=True)
+        for suffix in ('.sh', '.pid'):
+            try:
+                os.unlink(os.path.join(cdir, name + suffix))
+            except OSError:
+                pass
     save()
 elif command == 'create':
     at = args.index('--entrypoint')
@@ -293,7 +363,28 @@ elif command == 'create':
                 mount = dict(part.split('=', 1) for part in value.split(',') if '=' in part)
                 isolate += ['--ro-bind' if value.endswith(',readonly') else '--bind', mount['src'], mount['dst']]
         isolate += ['--chdir', workdir, '--']
-    s['containers'][args[args.index('--name') + 1]] = {'workdir': workdir, 'env': env, 'image': image_name, 'deps': s['deps'].get(image_name), 'command': isolate + [args[at + 1]] + args[at + 3:]}
+    cname = args[args.index('--name') + 1]
+    cmd_words = isolate + [args[at + 1]] + args[at + 3:]
+    deps_dir = s['deps'].get(image_name)
+    s['containers'][cname] = {'workdir': workdir, 'env': env, 'image': image_name, 'deps': deps_dir, 'command': cmd_words}
+    cdir = os.path.join(STATE, 'containers')
+    os.makedirs(cdir, exist_ok=True)
+    q = lambda word: "'" + word.replace("'", chr(39) + chr(92) + chr(39) + chr(39)) + "'"
+    nm_link = os.path.join(workdir, 'node_modules')
+    env_words = ' '.join(q(k + '=' + v) for k, v in env.items())
+    cmd_line = ' '.join(q(w) for w in cmd_words)
+    script = (
+        '#!/bin/sh\\n'
+        + 'printf "%s\\n" "$$" > ' + q(os.path.join(cdir, cname + '.pid')) + '\\n'
+        + 'nm="\${GRAPHYARD_STANDIN_NODE_MODULES:-' + (deps_dir or '') + '}"\\n'
+        + 'if [ -n "$nm" ] && [ -d "$nm" ] && [ -L ' + q(nm_link) + ' ]; then\\n'
+        + '  t=$(readlink ' + q(nm_link) + ')\\n'
+        + '  if [ "$t" = /deps/node_modules ] || [ "$t" = /home/node/deps/node_modules ]; then rm -f ' + q(nm_link) + ' && ln -s "$nm" ' + q(nm_link) + '; fi\\n'
+        + 'fi\\n'
+        + 'cd ' + q(workdir) + ' || exit 1\\n'
+        + 'exec /usr/bin/env -i ' + env_words + ' ' + cmd_line + '\\n'
+    )
+    open(os.path.join(cdir, cname + '.sh'), 'w').write(script)
     open(os.path.join(STATE, 'creates.jsonl'), 'a').write(json.dumps(sys.argv[1:]) + '\\n')
     save()
 elif command == 'start':
@@ -309,6 +400,7 @@ elif command == 'start':
     save()
     fcntl.flock(lock, fcntl.LOCK_UN)
     sys.exit(proc.wait())
+DOCKER_PY
 `;
 
 /** GY-3879: a shim as these hosts install it: the signers prepare records root-owned live in the fixture root, holding this machine's signing key. */
@@ -371,6 +463,8 @@ export async function shardHosts(label: string, names: string[], images: Record<
   await executable(join(bin, 'docker'), dockerStandIn(localState));
   await mkdir(localState);
   await writeFile(join(localState, 'state.json'), JSON.stringify({ images, containers: {} }));
+  await writeFile(join(localState, 'images.tsv'), Object.entries(images).map(([k, v]) => `${k}\t${v}\n`).join(''));
+  await writeFile(join(localState, 'image_ids.txt'), [...new Set(Object.values(images))].map(v => `${v}\n`).join(''));
   for (const name of names) {
     await mkdir(join(root, 'hosts', name, 'home'), { recursive: true }); await mkdir(join(root, 'hosts', name, 'bin'));
     await executable(join(root, 'hosts', name, 'bin', 'docker'), dockerStandIn(join(root, 'hosts', name, 'docker')));

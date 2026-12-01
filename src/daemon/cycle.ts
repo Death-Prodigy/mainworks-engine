@@ -159,7 +159,7 @@ export interface Cycle {
  * One coordination cycle: snapshot, close, dispatch, merge writer, persist. Each step runs under one
  * timeout; only snapshot failure fails the cycle. Settled steps touch the lock heartbeat (GY-3341).
  */
-export async function runCycle(config: MasterConfig, state: DaemonState, effects: DaemonEffects, now: () => number = Date.now, launcher?: Launcher, log: (line: string) => void = line => console.error(line), progress?: () => void, stuckBoundMs: number = stuckStepBoundMs) {
+export async function runCycle(config: MasterConfig, state: DaemonState, effects: DaemonEffects, now: () => number = Date.now, launcher?: Launcher, log: (line: string) => void = line => console.error(line), progress?: () => void, stuckBoundMs: number | ((step: CycleStep) => number | undefined) = stuckStepBoundMs) {
   const own = !launcher, launches = launcher ?? new Launcher(Number.POSITIVE_INFINITY);
   if (!own) launches.concurrency = config.run.launchConcurrency ?? defaultLaunchConcurrency;
   const steps: CycleStep[] = [], timeoutMs = stepTimeoutMs(config), stalled: string[] = [];
@@ -192,12 +192,13 @@ export async function runCycle(config: MasterConfig, state: DaemonState, effects
   };
   const running = runningSteps.get(state) ?? (() => { const map = new Map<CycleStep, { startedAt: number; stuck?: NodeJS.Timeout }>(); runningSteps.set(state, map); return map; })();
   const step = async <T>(name: CycleStep, body: () => Promise<T>): Promise<T | undefined> => {
+    const boundMs = (typeof stuckBoundMs === 'function' ? stuckBoundMs(name) : stuckBoundMs) ?? stuckStepBoundMs;
     const runningKey = stepRunningKey(name), prior = running.get(name);
     const runningLine = (since: string) => `The loop's ${name} step is still running since ${since}; skipping it until it settles`;
     const exitStuck = (since: string) => { log(`[mainworks-master] cycle ${state.cycle}: the ${name} step has been running since ${since} and never settled; exiting`); process.exit(1); };
     if (prior) {
       const since = iso(prior.startedAt);
-      if (now() - prior.startedAt >= stuckBoundMs) exitStuck(since);
+      if (now() - prior.startedAt >= boundMs) exitStuck(since);
       const detail = runningLine(since);
       storeStepAttention(runningKey, detail, since);
       log(`[mainworks-master] cycle ${state.cycle}: ${detail}`);
@@ -207,8 +208,8 @@ export async function runCycle(config: MasterConfig, state: DaemonState, effects
     delete state.actions[runningKey];
     steps.push(name);
     const startedAt = now(), since = iso(startedAt), entry: { startedAt: number; stuck?: NodeJS.Timeout } = { startedAt };
-    const checkStuck = () => { const left = stuckBoundMs - (now() - startedAt); if (left > 0) (entry.stuck = setTimeout(checkStuck, left)).unref?.(); else exitStuck(since); };
-    (entry.stuck = setTimeout(checkStuck, stuckBoundMs)).unref?.();
+    const checkStuck = () => { const left = boundMs - (now() - startedAt); if (left > 0) (entry.stuck = setTimeout(checkStuck, left)).unref?.(); else exitStuck(since); };
+    (entry.stuck = setTimeout(checkStuck, boundMs)).unref?.();
     running.set(name, entry);
     let timer: NodeJS.Timeout | undefined, timedOut = false;
     const work = Promise.resolve().then(body).finally(() => { clearTimeout(entry.stuck); running.delete(name); if (state.actions[runningKey]) { delete state.actions[runningKey]; persistQuietly(); } });

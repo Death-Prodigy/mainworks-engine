@@ -14,10 +14,10 @@ import { trialRefusalHeld } from '../src/model/merge-queue.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import { cycleConfig } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, trialFixtureRepo } from './helpers/merge-writer-cycle.js';
 import { withDatabase } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { git, gitRepo } from './helpers/git-repo.js';
+import { git } from './helpers/git-repo.js';
 import { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
 import type { Principal, Work } from '../src/model.js';
@@ -29,17 +29,6 @@ const proof = 'e2e:trial-overload-timeout-retrial';
 const write = async (root: string, files: Record<string, string>) => {
   for (const [path, content] of Object.entries(files)) { await mkdir(dirname(join(root, path)), { recursive: true }); await writeFile(join(root, path), content); }
 };
-
-async function repository(root: string) {
-  const { head: base } = await gitRepo({ root, files: { 'package.json': JSON.stringify({ name: 'site', private: true, scripts: { build: 'node build.mjs', test: 'node -e 0' } }), 'build.mjs': 'console.log("built");\n',
-    'e2e/cases/fixture.json': JSON.stringify({ id: 'fixture', title: 'Fixture', target: 'any', required: false, steps: [{ kind: 'command', name: 'builds', run: 'node --eval 0' }] }) } });
-  git(root, 'checkout', '-q', '-b', 'graphyard/gy-1-1');
-  await write(root, { 'build.mjs': 'console.log("changed");\n' });
-  git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'head');
-  const head = git(root, 'rev-parse', 'HEAD');
-  git(root, 'checkout', '-q', '--detach', base);
-  return { base, head };
-}
 
 const operator: Principal = { id: 'operator', role: 'admin' };
 const worker: Principal = { id: 'worker', role: 'worker' };
@@ -61,7 +50,7 @@ const serveTimeout = 'the serve command did not answer http://127.0.0.1:8080/hea
 for (const mode of ['serve', 'test', 'file', 'web-server', 'deadline'] as const) for (const steal of mode === 'deadline' ? [0.7] : [0.7, 0]) {
   test(`${proof} — ${mode} timeout with ${steal * 100}% steal`, { timeout: 120_000 }, async () => {
     const root = await temporaryDirectory('trial-overload-repo');
-    const { base, head } = await repository(root);
+    const { base, head } = await trialFixtureRepo('trial-overload-repo', { 'build.mjs': 'console.log("changed");\n' }, { root });
     const scratch = await temporaryDirectory('trial-overload-root');
     const cpu = cpuFixture(steal);
     const run: ChildRun = async (command, args, { wrapper: _wrapper, ...options } = {}) => {
@@ -145,7 +134,7 @@ for (const mode of ['serve', 'test', 'file', 'web-server', 'deadline'] as const)
 
 for (const steal of [0.7, 0]) test(`${proof} — eight cores with ${steal * 100}% steal run in ${steal ? 2 : 8} lanes`, async () => {
   const root = await temporaryDirectory('trial-overload-lanes');
-  const { head } = await repository(root);
+  const { head } = await trialFixtureRepo('trial-overload-repo', { 'build.mjs': 'console.log("changed");\n' }, { root });
   git(root, 'checkout', '-q', '--detach', head);
   const policy = JSON.parse(await readFile(new URL('../graphyard.json', import.meta.url), 'utf8'));
   policy.delivery.mergeGate.preMerge = policy.delivery.mergeGate.preMerge.filter((check: { check: string }) => check.check === 'test');
