@@ -52,9 +52,11 @@ exit 0
 `);
   await writeFile(join(bin, 'apparmor_parser'), `#!/bin/sh\necho "$*" >> '${log}.parser'\ntouch '${loaded}'\n`);
   await chmod(join(bin, 'docker'), 0o755); await chmod(join(bin, 'apparmor_parser'), 0o755);
+  const profile = join(root, 'profile');
   process.env.GRAPHYARD_APPARMOR_ENABLED_FILE = join(root, 'enabled');
+  process.env.GRAPHYARD_APPARMOR_PROFILE_FILE = profile;
   process.env.PATH = `${bin}:${process.env.PATH!.split(':').filter(entry => entry !== bin).join(':')}`;
-  return { root, log, loaded, createArgs: async () => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter(line => / create /.test(line)) };
+  return { root, log, loaded, profile, createArgs: async () => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter(line => / create /.test(line)) };
 }
 
 /** A transport that runs sudo's command from PATH, recording each command and its input. */
@@ -80,6 +82,25 @@ test('e2e:trial-container-apparmor — on an AppArmor host install plans and loa
   assert.deepEqual(calls.map(call => [call.program, ...call.args].join(' ')), [`sudo -n tee ${trialAppArmorProfilePath}`, `sudo -n apparmor_parser -r -W ${trialAppArmorProfilePath}`]);
   assert.match(calls[0]!.input!, /flags=\(unconfined\)/); assert.match(calls[0]!.input!, /^\s+userns,$/m);
   assert.ok(existsSync(apparmor.loaded), 'the stub apparmor_parser loaded the profile');
+
+  // GY-4521: once the profile is already in place with the same content, install plans no sudo
+  // action and provision skips sudo; when changed, install plans and reloads it again.
+  const written = calls[0]!.input!;
+  await writeFile(apparmor.profile, written);
+  assert.deepEqual(trialAppArmorPlan(), [], 'no sudo action planned when the profile already matches');
+  const untouched: typeof calls = [];
+  await provisionTrialAppArmor({ transport: {
+    description: 'no-sudo', putFile: async () => {},
+    exec: async (program: string, args: string[]) => { untouched.push({ program, args }); throw new Error('sudo not available'); },
+  } } as unknown as AdapterContext);
+  assert.deepEqual(untouched, [], 'an installed matching profile needs no sudo');
+
+  await writeFile(apparmor.profile, written.replace('userns,', '# stale'));
+  const [changedAction] = trialAppArmorPlan();
+  assert.equal(changedAction?.id, 'provider.trial-apparmor', 'a changed profile is planned again');
+  const reloadCalls: typeof calls = [];
+  await provisionTrialAppArmor(stubTransport(reloadCalls));
+  assert.deepEqual(reloadCalls.map(call => [call.program, ...call.args].join(' ')), [`sudo -n tee ${trialAppArmorProfilePath}`, `sudo -n apparmor_parser -r -W ${trialAppArmorProfilePath}`], 'a changed profile is reloaded');
 
   const [command, ...args] = trialContainerLaunch({ image: 'mainworks-trial:local', mounts: [], network: 'none' });
   execFileSync(command!, [...args, 'true'], { cwd: '/', env: process.env });

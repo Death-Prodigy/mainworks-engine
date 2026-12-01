@@ -22,7 +22,10 @@ const zaiKey = /(^|[^A-Za-z0-9])[0-9a-f]{32}\.[A-Za-z0-9]{16}($|[^A-Za-z0-9])/;
 const modelIdPart = (part: string) => /^[A-Za-z]*$/.test(part) || /^[0-9]*$/.test(part) || part.length <= 6;
 const randomToken = (token: string) => {
   if (token.length < 32 || !/^[A-Za-z0-9_\-+=.]+$/.test(token) || !/[0-9]/.test(token) || !/[A-Za-z]/.test(token)) return false;
-  if (token.split(/[-_.+=]/).every(modelIdPart)) return false;
+  // A host name such as a managed Mac's `INH-CWMYHT4LDV-first.last` is no key either: three or more
+  // parts where at most one short part (a serial, 12 characters or fewer) mixes letters and digits.
+  const parts = token.split(/[-_.+=]/), mixed = parts.filter(part => !modelIdPart(part));
+  if (!mixed.length || (parts.length >= 3 && mixed.length === 1 && mixed[0]!.length <= 12)) return false;
   const counts = new Map<string, number>();
   for (const character of token) counts.set(character, (counts.get(character) ?? 0) + 1);
   const entropy = [...counts.values()].reduce((sum, count) => sum - (count / token.length) * Math.log2(count / token.length), 0);
