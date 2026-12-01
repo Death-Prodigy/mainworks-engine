@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { cpSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { readServeRecord } from '../src/serve-app.js';
 import { mergeWriterIdle, mergeWriterStep, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeWriterStateSchema, emptyMergeWriterState } from '../src/daemon/merge-writer-state.js';
@@ -46,13 +47,16 @@ function item(key: string, title: string, proofs: string[], mergeSha: string | n
   } as unknown as Work;
 }
 
+let historyBuilds = 0;
+
 /** A temporary origin with a base commit and two merge commits on main, plus a coordinator checkout. */
-async function fixture(label: string) {
-  const base = await temporaryDirectory(label);
+async function buildHistory() {
+  historyBuilds++;
+  const base = await temporaryDirectory('serve-revert-history');
   const origin = join(base, 'origin.git'), pusher = join(base, 'pusher'), coordinator = join(base, 'coordinator');
   git(base, 'init', '-q', '--bare', '-b', 'main', origin);
   await gitRepo({ root: pusher, files: { 'keep.txt': 'keep\n' } });
-  git(pusher, 'remote', 'add', 'origin', origin);
+  git(pusher, 'remote', 'add', 'origin', '../origin.git');
   const write = async (files: Record<string, string>) => {
     for (const [name, text] of Object.entries(files)) { await mkdir(join(pusher, name, '..'), { recursive: true }); await writeFile(join(pusher, name), text); }
     git(pusher, 'add', '.');
@@ -74,12 +78,23 @@ async function fixture(label: string) {
   git(pusher, 'push', '-q', 'origin', 'HEAD:main');
   const served = git(pusher, 'rev-parse', 'HEAD');
   git(base, 'clone', '-q', origin, coordinator);
+  git(coordinator, 'remote', 'set-url', 'origin', '../origin.git');
   // Nothing lands after the second merge, so the served tip is its merge commit.
   const work = [
     item('GY-3001', 'alpha page', ['unit:alpha', 'e2e:case-alpha'], mergeA),
     item('GY-3002', 'beta page', ['unit:beta', 'e2e:case-beta'], served),
   ];
   return { base, origin, coordinator, verified, mergeA, served, work };
+}
+
+// Build the real commits/merges once. Copy every writable ref, index and worktree so
+// pushes, fast-forwards and restart tests cannot change another test's baseline.
+let history: Awaited<ReturnType<typeof buildHistory>>;
+async function fixture(label: string) {
+  history ??= await buildHistory();
+  const base = await temporaryDirectory(label);
+  cpSync(history.base, base, { recursive: true });
+  return { ...history, base, origin: join(base, 'origin.git'), coordinator: join(base, 'coordinator'), work: structuredClone(history.work) };
 }
 
 /** The served.json fixture the deploy unit's serve pass would have written for a passing serve: the baseline a later failure measures from. */
@@ -584,7 +599,12 @@ test('unit:revert-only-the-failing-item — a restart before the push starts the
   const tried: unknown[] = [], filed: RelandInput[] = [];
   // The first process's trial never ends: the loop dies inside it.
   let dying = true;
-  const reads = restartReads(coordinator, origin, clock, () => dying ? new Promise<MergeTrialRun>(() => {}) : passTrial, tried, filed);
+  let signalTrialStarted!: () => void;
+  const trialStarted = new Promise<void>(resolve => { signalTrialStarted = resolve; });
+  const reads = restartReads(coordinator, origin, clock, () => {
+    signalTrialStarted();
+    return dying ? new Promise<MergeTrialRun>(() => {}) : passTrial;
+  }, tried, filed);
   const effects = { mergeWriter: reads, persist: async () => {} } as unknown as DaemonEffects;
   const { state, cycle } = loopState(config, clock);
 
@@ -592,7 +612,7 @@ test('unit:revert-only-the-failing-item — a restart before the push starts the
   await mergeWriterStep({ ...cycle(work), effects });
   await servedFixture(coordinator, served, 'case-beta');
   await mergeWriterStep({ ...cycle(work), effects });
-  await new Promise(resolve => setTimeout(resolve, 50));
+  await trialStarted;
   assert.equal(tried.length, 1);
   assert.equal(tipOf(origin), served);
 
@@ -777,4 +797,21 @@ for (const outcome of ['reverted', 'refused'] as const) test(`unit:revert-surviv
   assert.equal(filed.length, outcome === 'reverted' && upgrade !== 'legacy-filed' ? 1 : 0);
   assert.equal(tipOf(origin), reverted.revertSha ?? served);
   assert.equal(work[1]!.mergeLedger!.serveReverts!.length, 1);
+});
+
+test('unit:serve-revert — one built history supplies isolated writable fixtures', async () => {
+  const first = await fixture('serve-revert-isolation-first');
+  const second = await fixture('serve-revert-isolation-second');
+  const filed: RelandInput[] = [];
+  const result = await runServeRevert(ports(first.coordinator, first.origin, passTrial, filed),
+    { ...(await servedFixture(first.coordinator, first.served, 'case-beta')), lastVerified: first.verified, baseTip: first.served, baseBranch: 'main', work: first.work });
+  assert.equal(result.outcome, 'reverted');
+  assert.equal(show(first.origin, tipOf(first.origin), 'b.txt'), null);
+  assert.equal(tipOf(second.origin), second.served);
+  assert.equal(show(second.origin, second.served, 'b.txt'), 'beta\n');
+  assert.equal(resolve(second.coordinator, git(second.coordinator, 'remote', 'get-url', 'origin')), second.origin);
+  assert.equal(resolve(second.base, 'pusher', git(join(second.base, 'pusher'), 'remote', 'get-url', 'origin')), second.origin);
+  first.work[0]!.title = 'changed only here';
+  assert.equal(second.work[0]!.title, 'alpha page');
+  assert.equal(historyBuilds, 1, 'build the common Git history once for the full workload');
 });
