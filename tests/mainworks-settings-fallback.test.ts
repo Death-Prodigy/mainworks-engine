@@ -15,6 +15,8 @@ import { readHostReadings, readTailnetPeers, tailnetPeersFile } from '../src/hos
 import { templateCluster } from '../src/e2e/warm-postgres.js';
 import { reserveTestPorts } from '../src/cli/test-isolation.js';
 import { writeUserLauncher } from '../src/install/cli-release.js';
+import { changedDeclarations, changedExports, dependencyMap, listTestFiles, selectAffected } from '../scripts/ci-tests.mjs';
+import { git, gitRepo } from './helpers/git-repo.js';
 import { withEnv } from './helpers/env.js';
 
 // GY-3573: every setting reads MAINWORKS_X before GRAPHYARD_X through one helper.
@@ -275,4 +277,34 @@ test('unit:mainworks-settings-fallback-pinned — userLauncherScript avoids dire
     'from-default',
     'empty MAINWORKS_CONFIG_HOME shadows GRAPHYARD_CONFIG_HOME and falls back to default config home',
   );
+
+  // GY-4461: prevent repeat known-red regressions (GY-4346, GY-4400, GY-4461) by ensuring narrowed
+  // item trials and release checks always select tests/mainworks-settings-fallback.test.ts for any src/ edit.
+  const { root: repoRoot, head: repoBase } = await gitRepo({
+    label: 'settings-fallback-selection',
+    files: {
+      'package.json': '{"type":"module"}\n',
+      'src/unrelated.ts': 'export const value = () => 1;\n',
+      'tests/mainworks-settings-fallback.test.ts': '// static rule test\n',
+      'tests/unrelated.test.ts': '// unrelated test so affected mode stays narrow\n',
+    },
+  });
+  await writeFile(join(repoRoot, 'src/unrelated.ts'), 'export const value = () => 2;\n');
+  git(repoRoot, 'commit', '-qam', 'unrelated src edit');
+  const changed = ['src/unrelated.ts'];
+  const tests = listTestFiles(repoRoot);
+  const map = dependencyMap(repoRoot, tests);
+  const declarations = changedDeclarations(changed, repoBase, repoRoot, 'HEAD');
+  const exports = changedExports(changed, repoBase, repoRoot, 'HEAD');
+  for (const [label, selection] of [
+    ['item trial', selectAffected(changed, map, tests, declarations, exports)],
+    ['release check (with base)', selectAffected(changed, map, tests, declarations)],
+    ['release check (no base)', selectAffected(changed, map, tests)],
+  ] as const) {
+    assert.equal(selection.mode, 'affected', `${label}: ${selection.reason}`);
+    assert.ok(
+      selection.files.includes('tests/mainworks-settings-fallback.test.ts'),
+      `${label} must always select tests/mainworks-settings-fallback.test.ts: ${selection.files.join(', ')}`,
+    );
+  }
 });
