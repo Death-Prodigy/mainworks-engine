@@ -1,67 +1,18 @@
 import { test } from 'node:test';
 import { freePort } from './helpers/http-server.js';
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { trialContainerBoundary, trialContainerLaunch } from '../src/merge-writer/trial-container.js';
+import { trialDockerHost } from './helpers/merge-writer-cycle.js';
+import { trialContainerBoundary } from '../src/merge-writer/trial-container.js';
 import { trialContainerCap, trialLoad, trialStartOrder } from '../src/merge-writer/trial-load.js';
 import { serveHead } from '../src/merge-writer/serve-head.js';
 import { until } from './helpers/until.js';
 
 const proof = 'unit:tests/trial-load-cap.test.ts';
-
-// Stand-in docker and df CLIs. `start` holds the attached client until `rm` of that container ends it, as Docker does.
-// Write the pidfile atomically before logging `start` and pair with a `.rm` sentinel so a fast `rm` never misses `start` and leaves `sleep 60` running.
-const fakeDocker = (log: string) => `#!/bin/sh
-for name; do :; done
-pidfile=${JSON.stringify(log)}."$name"
-case "$3" in
-  start)
-    echo $$ > "$pidfile.tmp" && mv "$pidfile.tmp" "$pidfile"
-    [ -e "$pidfile.rm" ] && exit 0
-    echo "$*" >> ${JSON.stringify(log)}
-    exec sleep 60
-    ;;
-  rm)
-    : > "$pidfile.rm"
-    pid=$(cat "$pidfile" 2>/dev/null)
-    [ -n "$pid" ] && kill "$pid" 2>/dev/null
-    exit 0
-    ;;
-esac
-exit 0
-`;
-
-async function machine(label: string) {
-  const base = await temporaryDirectory(label, process.cwd());
-  const bin = join(base, 'bin'), hwmon = join(base, 'hwmon'), log = join(base, 'docker.log'), avail = join(base, 'avail'), children: ChildProcess[] = [];
-  await mkdir(bin); await mkdir(hwmon);
-  await writeFile(join(bin, 'docker'), fakeDocker(log));
-  await writeFile(join(bin, 'df'), `#!/bin/sh\necho Avail\ncat ${JSON.stringify(avail)}\n`);
-  await chmod(join(bin, 'docker'), 0o755); await chmod(join(bin, 'df'), 0o755);
-  await writeFile(avail, '100000000000\n');
-  const started = async () => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter(line => line.includes(' start ')).length;
-  const sensor = async (name: string, millidegrees: number) => {
-    await mkdir(join(hwmon, name), { recursive: true });
-    await writeFile(join(hwmon, name, 'name'), name);
-    await writeFile(join(hwmon, name, 'temp1_input'), `${millidegrees}\n`);
-  };
-  const launch = (load: { cap?: number; order?: number; pollSeconds?: number } = {}) => {
-    const [program, ...words] = trialContainerLaunch({ image: 'mainworks-trial:local', mounts: [[base, '/scratch', false]], network: 'none',
-      load: { slots: join(base, 'slots'), cap: load.cap ?? 2, order: load.order ?? trialStartOrder.merge, hotCelsius: 95, floorBytes: 30e9, hwmon, pressureBoundSeconds: 600, pollSeconds: load.pollSeconds ?? 0.05 } });
-    const child = spawn(program!, [...words, 'sleep', '600'], { cwd: base, env: { PATH: `${bin}:/usr/bin:/bin` }, stdio: ['ignore', 'ignore', 'pipe'] });
-    let said = '';
-    child.stderr!.on('data', chunk => { said += chunk; });
-    children.push(child);
-    return { child, said: () => said };
-  };
-  const end = async (child: ChildProcess) => { const gone = new Promise(resolve => child.once('close', resolve)); child.kill('SIGTERM'); await gone; };
-  const close = async () => { for (const child of children) if (child.exitCode === null && child.signalCode === null) await end(child); };
-  return { base, avail, started, sensor, launch, end, close };
-}
+const machine = trialDockerHost;
 
 test(`${proof} — with the cap reached a further start waits until one ends`, async () => {
   const host = await machine('load-cap');

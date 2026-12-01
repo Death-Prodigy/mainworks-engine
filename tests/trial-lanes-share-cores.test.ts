@@ -1,8 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { gitRepo } from './helpers/git-repo.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
 import { withDatabase } from './helpers/postgres.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
@@ -15,7 +13,7 @@ const { mergeWriterIdle, mergeWriterStep, trialShareAllowance } = writer;
 import { bootstrapGate, gateRecordPath, writeGateRecord } from '../src/batch-gate.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { cycleConfig } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, timingsFixtureRepo } from './helpers/merge-writer-cycle.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model.js';
 
@@ -24,20 +22,11 @@ const ample = async () => ({ totalBytes: 128 * 2 ** 30, availableBytes: 100 * 2 
 const small = async () => ({ totalBytes: 8 * 2 ** 30, availableBytes: 7 * 2 ** 30 });
 const files = Array.from({ length: 24 }, (_, i) => `tests/file-${i}.test.ts`);
 
-async function repository() {
-  const base = await temporaryDirectory('share-cores-base');
-  const { root, head: mergeSha } = await gitRepo({ label: 'share-cores-repo', message: 'fixture', files: {
-    'package.json': JSON.stringify({ name: 'fixture', scripts: { build: 'true' } }),
-    'graphyard.json': JSON.stringify({ delivery: { mergeGate: { perCandidate: [], preMerge: [{ check: 'test', command: 'node scripts/tests.mjs', source: 'script', reason: 'fixture', selection: { command: 'node scripts/select.mjs', pattern: '^tests/[\\w./-]+\\.test\\.ts$' } }] } } }),
-    'scripts/select.mjs': '', 'scripts/tests.mjs': '',
-    ...Object.fromEntries(files.map(file => [file, 'fixture\n'])),
-  } });
-  return { root, base, mergeSha };
-}
+const repository = () => timingsFixtureRepo('share-cores', files);
 const commands: ChildRun = async (command, args, options) => {
   if (command === 'npm') return '';
   if (command === 'node' && args[0] === 'scripts/select.mjs') return files.join('\n');
-  if (command === 'node' && args[0] === 'scripts/tests.mjs') return '';
+  if (command === 'node' && args[0] === 'scripts/run-tests.mjs') return '';
   return defaultChildRun(command, args, options);
 };
 

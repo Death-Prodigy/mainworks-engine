@@ -5,8 +5,8 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { defaultChildRun } from '../src/child-runner.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import type { MasterConfig } from '../src/master/profiles.js';
 import { attributeFailures, baseFailureReason, baseTipCheckCacheLimit, clearBaseTipCheckCache, failureIsBase, mergeOne, runMergeTrial, trialFailureReason, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
+import { cycleConfig } from './helpers/merge-writer-cycle.js';
 import { trialFailedGround } from '../src/model/rework-ground.js';
 import type { Work } from '../src/model.js';
 import {
@@ -171,15 +171,7 @@ test('unit:trial-reports-missing-test-check — a fixture with no selection scri
   const gate = trialTestGateStatus(repo.root);
   assert.deepEqual(gate, { configured: false, detail: noTestCheckConfigured });
 
-  const config = {
-    url: 'http://127.0.0.1:9',
-    credentialFile: join(repo.root, 'credential'),
-    repository: 'owner/fixture',
-    baseBranch: 'main',
-    hostId: 'test',
-    workers: [],
-    run: { intervalSeconds: 30 },
-  } as unknown as MasterConfig;
+  const config = cycleConfig({ url: 'http://127.0.0.1:9', credentialFile: join(repo.root, 'credential'), repository: 'owner/fixture', hostId: 'test', run: { intervalSeconds: 30 } });
   writeFileSync(config.credentialFile, 'token\n');
   const status = await masterStatusReport(
     repo.root,

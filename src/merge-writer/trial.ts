@@ -655,6 +655,7 @@ export interface RunTrialInput {
   only?: string;
   remote?: { hosts: readonly string[]; read?: (hosts: readonly string[], transport: ShardSshSession) => Promise<HostReading[]>; transport?: ShardSshSession; heatRereadMs?: number; heatSleep?: (ms: number) => Promise<void>; silenceMs?: number; silencePollMs?: number; hostsFile?: string };
   trialHost?: string;
+  slotsDirectory?: string;
   onHostCheck?: (entry: { check: string; host: string; fallback?: string }) => void;
   localSlot?: string;
   onMetrics?: (metrics: TrialRunMetrics) => void;
@@ -960,7 +961,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     while (localFallbackSlotWait) await localFallbackSlotWait;
     if (localFallbackSlotDepth === 0) {
       const slots = await import('../master/verification-slots.js');
-      const directory = setting(slots.slotsDirectoryVariable);
+      const directory = input.slotsDirectory ?? setting(slots.slotsDirectoryVariable);
       if (directory) {
         let done!: () => void;
         localFallbackSlotWait = new Promise<void>(resolve => { done = resolve; });
@@ -1319,10 +1320,12 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
               skippedLocal = true;
             }
           }
-          if (!skippedLocal && (manager.name === 'pnpm' || hasNpmLock)) {
+          if (remote && hasNpmLock) {
+            log.push('dependency image reused in warm image');
+          } else if (!skippedLocal && (manager.name === 'pnpm' || hasNpmLock)) {
             const argv = installArgv(manager);
             const execInstall = remote
-              ? () => remoteStep('install', hasNpmLock ? ['/bin/sh', '-c', 'if [ -e node_modules ] || [ -L node_modules ]; then echo "dependency image reused in warm image"; else exec "$@"; fi', 'sh', ...argv] : argv, undefined, { network: true })
+              ? () => remoteStep('install', argv, undefined, { network: true })
               : () => { const resolved = resolvePnpmArgv(argv, npmCiEnvironment(env)); return child('install', resolved.command, resolved.args, { env: resolved.env }); };
             const failed = await runChecked('install', argv, execInstall);
             if (failed) return failed;
@@ -1710,7 +1713,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       for (const group of input.groupSize === undefined ? shardTestFiles(regularFiles, pool.lanes, durations) : groupTestFiles(regularFiles, input.groupSize)) { shards.push(group); pinned.push(pool.local); load.push(false); }
     }
     const slots = await import('../master/verification-slots.js');
-    const slotsDirectory = setting(slots.slotsDirectoryVariable);
+    const slotsDirectory = input.slotsDirectory ?? setting(slots.slotsDirectoryVariable);
     const { lanes, breadth } = trialShardBreadth(wholeRemote ? wholeRemote.reading.cores : cores, shards.length, wholeRemote ? null : await trialAffordableFiles(input.memory));
     const skippedOverloaded = overloaded.map(reading => `${machineName(reading.name)} (load ${reading.busy} on ${reading.cores} cores)`);
     input.onTiming?.(`tests: ${lanes} lanes, breadth ${breadth}${skippedOverloaded.length ? `; skipped overloaded ${skippedOverloaded.join(', ')}` : ''}`, 0);
