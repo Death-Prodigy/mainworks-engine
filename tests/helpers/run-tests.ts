@@ -354,7 +354,7 @@ export async function runTests(options: RunOptions = {}): Promise<RunResult> {
       ...(options.environment?.GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER ? { GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER: options.environment.GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER } : {}) };
     const environment = isolatedTestEnvironment(options.environment ?? process.env, { ...set, COMPILED_LAUNCH_TESTS: '{}' });
     // The tail suites share this graph; compile it once per run, like the CLI entries above.
-    if (resolve(cwd) === resolve(repository) && selection?.bounded && selection.args.some(arg => /(?:upgrade-keeps-old-names|managed-worktree-root|trial-overload-timeout-retrial)\.test\.ts$/.test(arg))) {
+    if (resolve(cwd) === resolve(repository) && selection?.bounded && selection.args.some(arg => /(?:upgrade-keeps-old-names|managed-worktree-root|trial-overload-timeout-retrial|merge-executor(?:-push-recovery|-base-advance)?|remote-skips-local-only)\.test\.ts$/.test(arg))) {
       const { buildLaunchTests } = await import('./compiled-launch-tests.js');
       environment.COMPILED_LAUNCH_TESTS = JSON.stringify(await buildLaunchTests(scratch));
     }
