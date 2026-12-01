@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { until } from './helpers/until.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { refused, rerunWorktree } from './helpers/rerun-worktree.js';
 
 // GY-2974: on 2026-10-29 complete on the Open City install hung over 24 minutes, past its 20-minute
 // rerun bound: the rerun was `npm test -- FILES`, and a test script that already globs every test
@@ -17,23 +17,16 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // Imported per case, so a tree without the bound fails these cases rather than the file.
 const complete = () => import('../src/cli/complete.js');
-const refused = (files: string) => ({ state: 'refused', head: 'b'.repeat(40), refusal: { kind: 'merge', reason: `trial failed: tests ${files}` } });
 
 /** A repository whose `npm test` runs every test file, holding the given test files. */
-async function repository(files: Record<string, string>) {
-  const root = await temporaryDirectory('complete-rerun-bounded');
-  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'fixture', private: true, type: 'module', scripts: { test: 'node --test tests/' } }));
-  await mkdir(join(root, 'tests'));
-  for (const [name, body] of Object.entries(files)) await writeFile(join(root, 'tests', name), body);
-  return root;
-}
+const repository = (files: Record<string, string>) => rerunWorktree('complete-rerun-bounded', undefined, Object.fromEntries(Object.entries(files).map(([name, body]) => [`tests/${name}`, body])));
 const marker = (name: string) => `import { test } from 'node:test';\nimport { writeFileSync } from 'node:fs';\ntest('${name}', () => { writeFileSync('${name}.ran', ''); });\n`;
 
 test('unit:complete-rerun-runs-only-failing-files — the rerun runs just the trial\'s failing file, never the suite the test script globs, within the bound', async () => {
   const { completionRerun, rerunBound } = await complete();
   const root = await repository({ 'failed.test.mjs': marker('failed'), 'other.test.mjs': marker('other'), 'third.test.mjs': marker('third') });
   const started = Date.now();
-  const result = await completionRerun(root, { id: 'id-1', key: 'GY-1', mergeLedger: refused('tests/failed.test.mjs') } as never);
+  const result = await completionRerun(root, { id: 'id-1', key: 'GY-1', mergeLedger: refused('trial failed: tests tests/failed.test.mjs') } as never);
   assert.ok(Date.now() - started < rerunBound.ms, 'the rerun ran past its bound');
   assert.equal(existsSync(join(root, 'failed.ran')), true, 'the failing file did not run');
   assert.equal(existsSync(join(root, 'other.ran')), false, 'the rerun ran a file the trial did not fail');
@@ -47,7 +40,7 @@ test('unit:complete-rerun-runs-only-failing-files — the rerun runs just the tr
   rerunBound.ms = 4_000;
   try {
     const begun = Date.now();
-    const slowResult = await completionRerun(slow, { id: 'id-1', key: 'GY-1', mergeLedger: refused('tests/slow.test.mjs') } as never);
+    const slowResult = await completionRerun(slow, { id: 'id-1', key: 'GY-1', mergeLedger: refused('trial failed: tests tests/slow.test.mjs') } as never);
     assert.ok(Date.now() - begun < 4_000 + 1_500, `the rerun and its retry took ${Date.now() - begun}ms, past the 4 s bound`);
     assert.match(slowResult.note?.note ?? '', /exceeded 4 s and was killed/);
   } finally { rerunBound.ms = bound; }
@@ -73,7 +66,7 @@ test('hangs', async () => {
   rerunBound.ms = 4_000;
   try {
     const started = Date.now();
-    result = await completionRerun(root, { id: 'id-1', key: 'GY-1', mergeLedger: refused('tests/hang.test.mjs') } as never);
+    result = await completionRerun(root, { id: 'id-1', key: 'GY-1', mergeLedger: refused('trial failed: tests tests/hang.test.mjs') } as never);
     // GY-3551: the bound is one deadline for the whole rerun, so the retry ends where it does.
     assert.ok(Date.now() - started < 4_000 + 1_500, `complete took ${Date.now() - started}ms, past the 4 s bound`);
   } finally { rerunBound.ms = bound; }
@@ -92,7 +85,7 @@ test('unit:complete-rerun-names-why-the-child-did-not-start — a rerun whose ch
   const node = process.execPath;
   let result: Awaited<ReturnType<typeof completionRerun>>;
   process.execPath = join(root, 'no-such-node');
-  try { result = await completionRerun(root, { id: 'id-1', key: 'GY-1', mergeLedger: refused('tests/failed.test.mjs') } as never); }
+  try { result = await completionRerun(root, { id: 'id-1', key: 'GY-1', mergeLedger: refused('trial failed: tests tests/failed.test.mjs') } as never); }
   finally { process.execPath = node; }
   assert.match(result!.note?.note ?? '', /^pre-submit rerun could not judge: the rerun of tests\/failed\.test\.mjs failed without naming a failing case: .*spawn .*no-such-node ENOENT/);
 });

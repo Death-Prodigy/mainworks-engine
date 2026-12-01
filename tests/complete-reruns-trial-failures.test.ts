@@ -1,10 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { emptyFiles, refused, rerunWorktree, reruns } from './helpers/rerun-worktree.js';
 import { completionRerun, trialFailureTests } from '../src/cli/complete.js';
 
 // GY-2517: a rework after a failed merge trial re-runs the trial's failing test files before
@@ -14,29 +12,11 @@ import { completionRerun, trialFailureTests } from '../src/cli/complete.js';
 // files (`trial failed: tests a, b`), `complete` runs exactly those files in the worktree first and
 // refuses to submit while any fails; with no such refusal it runs nothing extra.
 
-const refused = (reason: string) => ({ state: 'refused', head: 'b'.repeat(40), refusal: { kind: 'merge', reason } });
-
 /** A worktree whose suite runner (tests/helpers/run-tests.ts) is a stub recording its file arguments to `rerun.log`, failing those a `rerun-fail` control file lists, holding `files` as its own test files. */
-async function worktree(fail: string[] = [], files: string[] = []) {
-  const root = await temporaryDirectory('complete-rerun');
-  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'fixture', private: true, scripts: { test: 'node --import tsx tests/helpers/run-tests.ts' } }));
-  await mkdir(join(root, 'tests', 'helpers'), { recursive: true });
-  await symlink(fileURLToPath(new URL('../../', import.meta.resolve('tsx'))), join(root, 'node_modules'));
-  await writeFile(join(root, '.gitignore'), 'node_modules\n');
-  await writeFile(join(root, 'tests', 'helpers', 'run-tests.ts'), `
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-const files = process.argv.slice(2);
-appendFileSync('rerun.log', JSON.stringify(files) + '\\n');
+const worktree = (fail: string[] = [], files: string[] = []) => rerunWorktree('complete-rerun', `
 const failing = existsSync('rerun-fail') ? files.filter(name => readFileSync('rerun-fail', 'utf8').split('\\n').includes(name)) : [];
 if (failing.length) { console.error('✖ failing tests:'); for (const name of failing) console.error('  ' + name); process.exit(1); }
-`);
-  if (fail.length) await writeFile(join(root, 'rerun-fail'), `${fail.join('\n')}\n`);
-  for (const file of files) await writeFile(join(root, file), '');
-  return root;
-}
-
-
-const reruns = async (root: string) => (await readFile(join(root, 'rerun.log'), 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]);
+`, { ...emptyFiles(files), ...fail.length ? { 'rerun-fail': `${fail.join('\n')}\n` } : {} });
 
 test('unit:complete-reruns-trial-failures — a trial refusal naming failing test files makes complete run exactly those files; a run that fails naming no case submits with the note (GY-2980)', async () => {
   const root = await worktree(['tests/still-fails.test.ts'], ['tests/docs-current-model.test.ts', 'tests/still-fails.test.ts']);
@@ -81,8 +61,6 @@ test('unit:trial-failure-tests — only a `trial failed: tests …` merge refusa
   // ': ', a path to an existing test file of the tree the rerun would run — and never its title.
   assert.deepEqual(trialFailureTests({ kind: 'merge', reason: 'trial failed: tests tests/a.test.ts: integration:case-one title, tests/a.test.ts: integration:case-two title' }), ['tests/a.test.ts']);
   assert.deepEqual(trialFailureTests({ kind: 'merge', reason: 'trial failed: tests tests/a.test.ts, tests/b.test.ts: integration:case title, its second clause' }), ['tests/a.test.ts', 'tests/b.test.ts']);
-  const tree = await temporaryDirectory('trial-parse');
-  await mkdir(join(tree, 'tests'));
-  await writeFile(join(tree, 'tests', 'present.test.ts'), '');
+  const tree = await rerunWorktree('trial-parse', undefined, emptyFiles(['tests/present.test.ts']));
   assert.deepEqual(trialFailureTests({ kind: 'merge', reason: 'trial failed: tests tests/present.test.ts: integration:case title, tests/gone.test.ts: integration:other title' }, tree), ['tests/present.test.ts']);
 });
