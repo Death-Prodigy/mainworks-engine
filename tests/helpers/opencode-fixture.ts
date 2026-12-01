@@ -7,10 +7,10 @@ import { delimiter, join } from 'node:path';
 import { temporaryDirectory } from './temp-dirs.js';
 
 /** Isolated OpenCode data home, optional login and executable; callers supply the runtime's behavior. */
-export async function opencodeFixture(label: string, options: { parent?: string; home?: string; auth?: unknown; taken?: boolean } = {}) {
+export async function opencodeFixture(label: string, options: { parent?: string; home?: string; executable?: string; auth?: unknown; taken?: boolean } = {}) {
   const root = await realpath(await temporaryDirectory(label, options.parent));
   const home = options.home ?? root;
-  const bin = await temporaryDirectory('bin', root), command = join(bin, 'opencode');
+  const bin = await temporaryDirectory('bin', root), command = join(bin, options.executable ?? 'opencode');
   const xdg = { XDG_DATA_HOME: home, XDG_STATE_HOME: await temporaryDirectory('state', root), XDG_CACHE_HOME: await temporaryDirectory('cache', root), XDG_CONFIG_HOME: await temporaryDirectory('config', root) };
   await mkdir(home, { recursive: true });
   if (options.auth !== undefined) {
@@ -30,7 +30,7 @@ export async function opencodeHome(name: string, parent: string, taken = false) 
 /** Registry-backed probe using the same isolated home and caller-defined OpenCode stub. */
 export async function opencodeProbe(label: string, modelId: string, now: number, options: { name?: string; environment?: Record<string, string>; at?: number } = {}) {
   process.env[hostAccountsVariable] = await temporaryDirectory(`${label}-host`);
-  const fixture = await opencodeFixture(label), name = options.name ?? 'opencode-b', model = modelId.split('/')[1]!;
+  const fixture = await opencodeFixture(label, { executable: 'opencode.cjs' }), name = options.name ?? 'opencode-b', model = modelId.split('/')[1]!;
   const runtime = structuredClone(proposedRuntimes.find(entry => entry.name === 'opencode')!);
   if (options.environment) runtime.launch.environment = options.environment;
   const registry = applyRegistryMutation(emptyRegistry(), 'apply', {
