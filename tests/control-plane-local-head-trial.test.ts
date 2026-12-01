@@ -12,7 +12,7 @@ import { mergeWriterIdle, mergeWriterReads, type MergeWriterReads } from '../src
 import { runMergeTrial, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import type { Engine } from '../src/engine.js';
 import type { Store } from '../src/store.js';
 import { completionBody } from '../src/cli/complete.js';
@@ -37,11 +37,7 @@ const iso = (at: number) => new Date(at).toISOString();
 const repository = 'owner/project';
 const admin: Principal = { id: 'human-operator', role: 'admin', sessionKind: 'human' };
 const worker: Principal = { id: 'implementer', role: 'worker' };
-const config = masterConfigSchema.parse({
-  version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository, baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [],
-  run: { mergeWriter: { deployKeyFile: '/keys/deploy' } },
-});
+const config = loopConfig({ cliPath: '/bin/graphyard', repository, run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 const githubDouble = new Proxy({}, { get: (_, name) => { throw new Error(`called GitHub (${String(name)})`); } });
 
 let store: Store, engine: Engine;
@@ -112,7 +108,7 @@ test('integration:control-plane-local-head-trial — a head present only in the 
     trials.push(input);
     return { build: 'pass', tests: { passed: input.proofFiles.length, failed: [], files: input.proofFiles.length }, durationMs: 5, logTail: 'ok', files: [...input.proofFiles], proofs: Object.fromEntries([...input.proofs, ...(input.e2eProofs ?? [])].map(proof => [proof, { executed: 1, failed: 0 }])) };
   };
-  const fixtureConfig = masterConfigSchema.parse({ ...config, run: { mergeWriter: { deployKeyFile: join(fixtureRoot, 'deploy-key') } } });
+  const fixtureConfig = loopConfig({ ...config, run: { mergeWriter: { deployKeyFile: join(fixtureRoot, 'deploy-key') } } });
   const records: { kind: string }[] = [];
   const reads = mergeWriterReads(fixtureConfig, checkout, writerRun, {
     base: worktreeBase,  trial,

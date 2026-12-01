@@ -9,7 +9,7 @@ import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeOne, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { masterGuide } from '../src/master/guide.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { proofPassesOnBasePrefix } from '../src/model/rework-ground.js';
 import type { Work } from '../src/model.js';
 import { runTrial } from '../src/merge-writer/trial.js';
@@ -25,8 +25,7 @@ const proof = 'unit:bug-proof-fails-on-base', e2eProof = 'e2e:home-shows-fix';
 const servePort = 20000 + ((process.pid + 7) % 20_000);
 const homeCase = { id: 'home-shows-fix', title: 'The home page shows the fix', target: 'any', required: false,
   steps: [{ kind: 'http', method: 'GET', path: '/', status: 200, expect: [{ path: 'message', equals: 'fixed' }] }] };
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = loopConfig({ cliPath: '/bin/graphyard', run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 const policy = { mode: 'local', mergeGate: { preMerge: [{ check: 'test', command: 'npm run test', source: 'script', reason: 'fixture' }], perCandidate: [] }, candidateSchedule: null, deploy: { adapter: 'command', project: null, uat: null, production: null } };
 
 /** A repository whose test check prints the proof's case, when its file exists, passing exactly when src/fixed exists; `fixedOnBase` puts the fix on the base, else the head adds it; `newProof` adds the proof file only on the head. */

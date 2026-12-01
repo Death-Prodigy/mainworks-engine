@@ -4,7 +4,8 @@ import { git, gitRepo } from './helpers/git-repo.js';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { masterConfigSchema, workerProfileSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import { workerProfileSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { accountLaunch } from '../src/master/environments.js';
 import { installWorkerHarness, prepareSessionHarness, sessionHarnessPlan, workerHarnessPlan } from '../src/master/harness.js';
 import { coordinatorCheckoutRoot, workerConfinementRefusal } from '../src/master/profiles.js';
@@ -26,8 +27,7 @@ async function coordinatorFixture() {
     'tests/base.test.ts': 'import { test } from "node:test";\n', '.gitignore': '.graphyard/\n.claude/settings.local.json\n', '.claude/settings.json': '{}\n' } });
   const worktree = join(main, '.graphyard', 'worktrees', 'GY-1-1');
   git(main, 'worktree', 'add', '-q', '-b', 'graphyard/gy-1-1', worktree);
-  const config: MasterConfig = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: join(main, 'bin', 'graphyard.mjs'),
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
+  const config: MasterConfig = loopConfig({ credentialFile, cliPath: join(main, 'bin', 'graphyard.mjs'), autoMerge: true, mergeMethod: 'merge' });
   return { root, main, worktree, credentials, credentialFile, config, dispose: () => Promise.resolve() };
 }
 

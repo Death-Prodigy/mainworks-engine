@@ -8,7 +8,7 @@
     {
       "kind": "command",
       "name": "original-flight recovery after observed base advance",
-      "run": "node --import tsx tests/helpers/run-tests.ts --test-name-pattern=integration:refused-intent-base-advance tests/merge-executor.test.ts",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/merge-executor-base-advance.test.ts",
       "timeoutSeconds": 600
     }
   ]

@@ -8,7 +8,7 @@ import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { profileHealth } from '../src/daemon/sessions.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { observedExhaustions, recordObservedExhaustion, selectAccount } from '../src/master/environments.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import type { Principal, Work } from '../src/model.js';
@@ -55,15 +55,15 @@ test('unit:capacity-hold-respects-machine-bounds — a held account is not re-se
   await store.pool.query('TRUNCATE work_items, events, receipts, jobs CASCADE');
   const now = Date.now();
   const resetsAt = new Date(now + 3_600_000).toISOString();
-  const config = masterConfigSchema.parse({
-    version: 1, url, credentialFile: join(home, 'coordinator.token'), cliPath: join(process.cwd(), 'bin/graphyard.mjs'),
-    repository, baseBranch: 'main', githubAppId: 4242, hostId: 'loop-host', masterAgentName: 'graphyard-master-bounds',
+  const config = loopConfig({
+    url, credentialFile: join(home, 'coordinator.token'), cliPath: join(process.cwd(), 'bin/graphyard.mjs'),
+    repository, githubAppId: 4242, hostId: 'loop-host', masterAgentName: 'graphyard-master-bounds',
     workers: [{ name: 'builder', principal: workerA.id, agentName: 'agent-builder', mode: 'launch', kind: 'claude', credentialFile: join(home, 'builder.token'), accounts: ['env-a', 'env-b'] }],
     environments: [
       { name: 'env-a', kind: 'claude', home: join(home, 'env-a') },
       { name: 'env-b', kind: 'codex', home: join(home, 'env-b') },
     ],
-  }) as MasterConfig;
+  });
   // GY-3030: the control-plane registry is the only authority for accounts and their exhaustion,
   // so the executor's two accounts are this control plane's registry, read with its coordinator token.
   await writeFile(config.credentialFile, token(coordinator), { mode: 0o600 });

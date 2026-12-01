@@ -20,7 +20,7 @@ import {
   type BenchResult,
 } from '../src/bench.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { guideText } from '../src/guide.js';
@@ -255,18 +255,7 @@ test('e2e:bench-shown-in-status — seeds eleven results with the last 40% slowe
     steps: { checkout: 5, build: 15, selection: 2, 'tests: shard 1': 100, 'tests: shard 2': 18, e2e: 0, browser: 0 },
   }));
 
-  const config = masterConfigSchema.parse({
-    version: 1,
-    url: 'http://127.0.0.1:9',
-    credentialFile: join(credentials, 'coordinator.token'),
-    cliPath: '/bin/graphyard',
-    repository: 'owner/bench',
-    baseBranch: 'main',
-    githubAppId: 1234,
-    hostId: 'bench-host',
-    masterAgentName: 'graphyard-master-bench',
-    workers: [],
-  });
+  const config = loopConfig({ url: 'http://127.0.0.1:9', credentialFile: join(credentials, 'coordinator.token'), cliPath: '/bin/graphyard', repository: 'owner/bench', hostId: 'bench-host', masterAgentName: 'graphyard-master-bench' });
   await writeFile(daemonStatePath(config), JSON.stringify(emptyDaemonState(config)));
   const snapshot = { work: [], now: new Date(t0 + 11 * 3_600_000).toISOString() };
   const run = async (command: string, args: string[]) =>

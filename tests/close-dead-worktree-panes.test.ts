@@ -1,15 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { defaultWorktreeRoot, sessionCheckout } from '../src/install/worktree-root.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 import { coordinationWork } from '../src/server/work-view.js';
 import { pruneDaemonState } from '../src/daemon/state.js';
@@ -17,13 +15,9 @@ import { pruneDaemonState } from '../src/daemon/state.js';
 const clock = Date.parse('2030-01-01T00:00:00Z');
 
 test('integration:close-dead-worktree-panes — an exited Mainworks pane in a removed worktree closes within a cycle; the master, foreign and running panes stay open', async () => {
-  const directory = await temporaryDirectory('dead-panes');
-  const credentialFile = join(directory, 'coordinator.token');
-  await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
+  const { directory, config } = await loopConfigWithToken('dead-panes');
   const removed = join(directory, '.graphyard/worktrees/GY-1-2'), live = join(directory, '.graphyard/worktrees/GY-3-1');
   await mkdir(live, { recursive: true });
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)),
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
   config.run.worktreeRoot = join(directory, 'custom-checkouts');
   const managed = sessionCheckout(defaultWorktreeRoot(directory, config.repository), 'review', 'GY-1', 'a'.repeat(40), 'b'.repeat(32)).worktree;
   const custom = sessionCheckout(config.run.worktreeRoot, 'proof', 'GY-1', 'a'.repeat(40), 'c'.repeat(32)).worktree;

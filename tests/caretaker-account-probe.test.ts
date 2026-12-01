@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { runCaretaker } from '../src/master/caretaker.js';
 import { caretakerPrompt } from '../src/master/caretaker-prompt.js';
 import { checkAccountLive } from '../src/fleet.js';
@@ -41,14 +41,9 @@ for (const label of ['caretaker-probe-int', 'caretaker-probe-e2e']) useTestStore
 async function startFixtureControlPlane(label: string) {
   const url = urls[label]!;
   const ok = (bearer: string, path: string, body?: unknown) => apiOk(url, bearer, path, { body });
-  const credDir = await temporaryDirectory(`${label}-creds`);
-  const credentialFile = join(credDir, 'coordinator.token');
-  await writeFile(credentialFile, `${token(coordinator)}\n`, { mode: 0o600 });
-  const cfg: MasterConfig = masterConfigSchema.parse({
-    version: 1, url, credentialFile, cliPath: launcher,
-    repository: 'owner/caretaker', baseBranch: 'main', githubAppId: 1234, hostId: 'care-host',
-    masterAgentName: 'graphyard-master-care', workers: [],
-  });
+  const { config: cfg } = await loopConfigWithToken(`${label}-creds`, {
+    url, repository: 'owner/caretaker', hostId: 'care-host', masterAgentName: 'graphyard-master-care',
+  }, `${token(coordinator)}\n`);
   return { url, cfg, operator, coordinator, token, ok };
 }
 

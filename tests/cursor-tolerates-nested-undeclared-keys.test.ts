@@ -1,22 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { gitRepo } from './helpers/git-repo.js';
-import { fileURLToPath } from 'node:url';
 import { daemonStatePath, emptyDaemonState, readDaemonState, writeDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 
 async function fixture() {
   const { root } = await gitRepo({ label: 'cursor-nested-keys' });
-  const directory = await temporaryDirectory('cursor-nested-keys-credentials');
-  const credentialFile = join(directory, 'coordinator.token');
-  await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const master = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher,
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'host-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
+  const { config: master } = await loopConfigWithToken('cursor-nested-keys-credentials', { hostId: 'host-a', autoMerge: true, mergeMethod: 'merge' });
   return { root, master, file: daemonStatePath(master) };
 }
 

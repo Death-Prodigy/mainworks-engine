@@ -6,6 +6,10 @@ const launchTestFiles = [
   'tests/upgrade-keeps-old-names.test.ts',
   'tests/managed-worktree-root.test.ts',
   'tests/trial-overload-timeout-retrial.test.ts',
+  'tests/merge-executor.test.ts',
+  'tests/merge-executor-push-recovery.test.ts',
+  'tests/merge-executor-base-advance.test.ts',
+  'tests/remote-skips-local-only.test.ts',
   'tests/passed-trial-requeued-after-acceptance.test.ts',
 ];
 

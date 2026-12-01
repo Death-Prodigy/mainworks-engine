@@ -9,7 +9,7 @@ import { until } from './helpers/until.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { directoryBytes } from '../src/daemon/leftovers.js';
 
 // GY-3334: the loop's leftovers sweep removes the install's CLI release copies nothing uses, through
@@ -17,8 +17,7 @@ import { directoryBytes } from '../src/daemon/leftovers.js';
 
 // Imported in the test, so a base without the sweep fails the case rather than the file.
 const release = () => import('../src/install/cli-release.js') as Promise<{ sweepCliReleases: (directory: string, run: (command: string, args: string[]) => string) => Promise<{ removed: string[]; bytes: number; left: string[] }> }>;
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { diskFloorGb: 30 } });
+const config = loopConfig({ cliPath: '/bin/graphyard', run: { diskFloorGb: 30 } });
 const run = (command: string, args: string[]) => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
 test('e2e:cli-release-cleanup — of six release copies the served, the previous and the one a live session runs stay; the other three go with their worktree entries, another install\'s copy of the same checkout keeps working, and the leftovers report counts the copies and bytes', async () => {
