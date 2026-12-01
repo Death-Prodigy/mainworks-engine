@@ -448,7 +448,7 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
   await vitestCheck;
 });
 
-test('GY-4176: batch gate keeps reserved local slot and host slot accounting includes shards', async () => {
+test('GY-4176: batch gate keeps reserved local slot and shards spend no whole-trial slot', async () => {
   writeMachines(slots, machinesTwoHosts(false));
 
   // Batch gate (gate = true) takes the reserved local gateSlot and never takes a build machine's trial slot.
@@ -470,19 +470,17 @@ test('GY-4176: batch gate keeps reserved local slot and host slot accounting inc
   });
   assert.deepEqual(slotHolders(slots), [], 'nested trial slot released');
 
-  // Shards placed on a 6-core host reduce its free trial slots so whole trials cannot exceed the host's limit.
+  // GY-4536: a shard placed on a host spends none of its whole-trial slots; shards yield to whole trials instead.
   const shardHeld = await takeHostSlot(slots, 'gy-compute@host-a', 'test merge GY-9 shard 1');
   assert.ok(shardHeld, 'took shard slot on host-a');
   try {
     const ready = readyTrialHosts(slots);
-    const hostA = ready.find(host => host.name === 'gy-compute@host-a');
-    const hostB = ready.find(host => host.name === 'gy-compute@host-b');
-    assert.equal(hostA?.freeSlots, 0, 'host-a with an active shard has 0 free whole-trial slots on 6 cores');
-    assert.equal(hostB?.freeSlots, 1, 'host-b remains free');
+    assert.equal(ready.find(host => host.name === 'gy-compute@host-a')?.freeSlots, 1, 'host-a with an active shard keeps its whole-trial slot');
+    assert.equal(ready.find(host => host.name === 'gy-compute@host-b')?.freeSlots, 1, 'host-b remains free');
     const taken = await tryTakeHostTrialSlot(slots, testMergeLabel('GY-10'));
-    assert.equal(taken?.host, 'gy-compute@host-b', 'whole trial skips host-a and takes host-b');
-    assert.equal(hostShardRoom(slots, 'gy-compute@host-b'), 0, 'host-b with a whole trial leaves 0 shard room on 6 cores');
-    taken?.release();
+    assert.ok(taken?.host, 'whole trial takes a build host');
+    assert.equal(hostShardRoom(slots, taken.host), 0, 'a host with a whole trial leaves 0 shard room on 6 cores');
+    taken.release();
   } finally {
     shardHeld.release();
   }

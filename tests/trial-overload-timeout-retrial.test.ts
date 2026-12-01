@@ -3,7 +3,7 @@ import { trialContainerCap } from '../src/merge-writer/trial-load.js';
 import { mergeWriterStep, mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import { readFile } from 'node:fs/promises';
-import { test } from 'node:test';
+import { before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -19,7 +19,7 @@ import { withDatabase } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git } from './helpers/git-repo.js';
 import { Engine } from '../src/engine.js';
-import { server } from '../src/server.js';
+import { server } from '../src/server/index.js';
 import type { Principal, Work } from '../src/model.js';
 import { listen } from './helpers/http-server.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
@@ -47,10 +47,21 @@ const testTimeout = '  1) browser-tests/one.spec.ts:3:1 › one test\n\n    Test
 const webTimeout = 'Error: Timed out waiting 60000ms from config.webServer.';
 const serveTimeout = 'the serve command did not answer http://127.0.0.1:8080/healthz within 180s';
 
+// The timeout matrix uses one immutable candidate; each case keeps its own database,
+// daemon state, CPU counters and scratch checkout. No case mutates the fixture checkout.
+describe(proof, { concurrency: true }, () => {
+  let root: string, base: string, candidate: string;
+  before(async () => {
+    root = await temporaryDirectory('trial-overload-repo');
+    const fixture = await trialFixtureRepo('trial-overload-repo', {
+      'build.mjs': 'console.log("changed");\n',
+      'graphyard.json': JSON.stringify({ e2e: { serve: { command: 'node server.js', url: 'http://127.0.0.1:8080', readySeconds: 180 } } }),
+    }, { root });
+    base = fixture.base; candidate = fixture.head;
+  });
+
 for (const mode of ['serve', 'test', 'file', 'web-server', 'deadline'] as const) for (const steal of mode === 'deadline' ? [0.7] : [0.7, 0]) {
   test(`${proof} — ${mode} timeout with ${steal * 100}% steal`, { timeout: 120_000 }, async () => {
-    const root = await temporaryDirectory('trial-overload-repo');
-    const { base, head } = await trialFixtureRepo('trial-overload-repo', { 'build.mjs': 'console.log("changed");\n' }, { root });
     const scratch = await temporaryDirectory('trial-overload-root');
     const cpu = cpuFixture(steal);
     const run: ChildRun = async (command, args, { wrapper: _wrapper, ...options } = {}) => {
@@ -67,13 +78,7 @@ for (const mode of ['serve', 'test', 'file', 'web-server', 'deadline'] as const)
       }
       return defaultChildRun(command, args, options);
     };
-    // Serving is declared so the real E2E orchestration reaches the stubbed container.
-    git(root, 'checkout', '-q', '--detach', head);
-    await write(root, { 'graphyard.json': JSON.stringify({ e2e: { serve: { command: 'node server.js', url: 'http://127.0.0.1:8080', readySeconds: 180 } } }) });
-    git(root, 'add', 'graphyard.json'); git(root, 'commit', '-q', '-m', 'serve declaration');
-    const candidate = git(root, 'rev-parse', 'HEAD');
-    git(root, 'checkout', '-q', '--detach', base);
-    const store = await withDatabase('trial-overload'); await store.init();
+    const store = await withDatabase('trial-overload', { migrated: true }); await store.init();
     const engine = new Engine(store, 120, 'owner/proofs');
     engine.gitRunner = gitRunnerFor(root); engine.baseBranch = 'main';
     const token = 'fixture-coordinator-' + 'x'.repeat(32);
@@ -131,6 +136,8 @@ for (const mode of ['serve', 'test', 'file', 'web-server', 'deadline'] as const)
     } finally { await close(); await store.close(); }
   });
 }
+
+});
 
 for (const steal of [0.7, 0]) test(`${proof} — eight cores with ${steal * 100}% steal run in ${steal ? 2 : 8} lanes`, async () => {
   const root = await temporaryDirectory('trial-overload-lanes');
