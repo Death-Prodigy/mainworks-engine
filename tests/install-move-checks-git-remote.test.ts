@@ -204,4 +204,16 @@ exit 0`;
   const planNoGit = JSON.parse((await runMove({ FAKE_TARGET_BIN: targetNoGitBin, FAKE_LS_REMOTE_FAIL: '1' }, '--plan')).stdout);
   assert.equal(planNoGit.refusals.length, 1, `expected 1 refusal for missing git, got: ${JSON.stringify(planNoGit.refusals)}`);
   assert.match(planNoGit.refusals[0]!, /is missing git/i);
+
+  // 4. SAML-SSO split origin (fetch over https, push over SSH): probes the SSH push URL, not https.
+  await rm(gitLog, { force: true });
+  execFileSync('git', ['-C', root, 'remote', 'set-url', 'origin', 'https://github.com/owner/project.git']);
+  execFileSync('git', ['-C', root, 'remote', 'set-url', '--push', 'origin', remoteUrl]);
+  const planSaml = JSON.parse((await runMove({ FAKE_LS_REMOTE_FAIL: '0' }, '--plan')).stdout);
+  assert.equal(planSaml.applied, false);
+  assert.deepEqual(planSaml.refusals, [], `SAML-SSO split origin has no refusals: ${JSON.stringify(planSaml.refusals)}`);
+  const samlProbed = await lines(gitLog);
+  assert.equal(samlProbed.length, 1, `git ls-remote ran once for SAML-SSO split origin: ${JSON.stringify(samlProbed)}`);
+  assert.ok(samlProbed[0]!.includes(remoteUrl), `probes SSH push URL (${remoteUrl}), not https fetch URL: ${samlProbed[0]}`);
+  assert.ok(!samlProbed[0]!.includes('https://'), `does not probe https fetch URL with deploy key: ${samlProbed[0]}`);
 });

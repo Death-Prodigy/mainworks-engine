@@ -257,7 +257,7 @@ async function gitRemoteCheck(root: string, directory: string, config: ReturnTyp
   if (!existsSync(keyFile)) return null;
   const deployKey = await readFile(keyFile, 'utf8').catch(() => null);
   if (!deployKey) return null;
-  const res = await capture('git', ['-C', root, 'remote', 'get-url', 'origin']);
+  const res = await capture('git', ['-C', root, 'remote', 'get-url', '--push', 'origin']);
   const remote = (res.code === 0 ? firstLine(res.stdout) : '') || sshOrigin(config.repository);
   return { remote, repository: config.repository, keyFile, deployKey };
 }
