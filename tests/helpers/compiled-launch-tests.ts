@@ -1,10 +1,12 @@
 import { mkdir, readFile, symlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-export const launchTestFiles = ['tests/upgrade-keeps-old-names.test.ts', 'tests/managed-worktree-root.test.ts'];
 
-// These launch integration tests share a large control-plane module graph. Compile it once
-// instead of asking tsx to load and transform each module separately in every test process.
+const launchTestFiles = ['tests/upgrade-keeps-old-names.test.ts', 'tests/managed-worktree-root.test.ts'];
+
+// Compile the two tail files in one esbuild call before the shard starts them. Each still
+// owns a Node test process and the same deadline; only repeated tsx loading is removed.
+// Keep each module's source paths so launchers, fixtures and source checks run unchanged.
 export async function buildLaunchTests(directory: string): Promise<Record<string, string>> {
   const outdir = join(directory, 'launch-tests');
   await mkdir(outdir, { recursive: true });
@@ -16,7 +18,7 @@ export async function buildLaunchTests(directory: string): Promise<Record<string
     logLevel: 'warning', define: { 'import.meta.url': '__moduleUrl', 'import.meta.dirname': '__moduleDir' },
     plugins: [{ name: 'source-paths', setup(context) {
       context.onLoad({ filter: /\.(ts|mjs|js)$/ }, async ({ path }) => ({
-        contents: `const __moduleUrl = ${JSON.stringify(pathToFileURL(path).href)}; const __moduleDir = ${JSON.stringify(fileURLToPath(new URL('.', pathToFileURL(path))))};\n${await readFile(path, 'utf8')}`,
+        contents: `const __moduleUrl = ${JSON.stringify(pathToFileURL(path).href)}; const __moduleDir = ${JSON.stringify(dirname(path))};\n${await readFile(path, 'utf8')}`,
         loader: path.endsWith('.ts') ? 'ts' : 'js',
       }));
     } }],
