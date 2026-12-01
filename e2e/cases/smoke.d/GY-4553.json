@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "fleet merges account observation, host discovery and login relay, shrinking at least 60 lines while existing fleet and registry assertions pass unchanged (GY-4553)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/*fleet*.test.ts tests/*registry*.test.ts tests/connect-account.test.ts tests/cursor-confined-sign-in-pinned.test.ts tests/account-availability-one-authority.test.ts tests/one-usage-read-per-host.test.ts tests/scheduled-account-check-matches-probe.test.ts",
+  "timeoutSeconds": 120
+}
