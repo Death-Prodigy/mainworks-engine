@@ -2,33 +2,23 @@ import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { join } from 'node:path';
-import { writeFile } from 'node:fs/promises';
-import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
+import { writeDaemonState } from '../src/daemon/state.js';
 import { runDaemon } from '../src/daemon/run.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
 
 // The loop waits out its interval only when nothing happened: an event another actor writes to the
 // ledger (a submission, a verdict, an unblock, a release) starts the next cycle within one poll.
 
 async function loop(intervalMs: number, script: (ledger: { seq: number; actor: string }[], cycles: number[]) => Promise<void>) {
-  const credentials = await temporaryDirectory('loop-wakes-on-event');
-  const credentialFile = join(credentials, 'coordinator.token');
-  await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const config = masterConfigSchema.parse({ version: 1, url: 'http://127.0.0.1:5', credentialFile, cliPath: '/bin/true',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a',
-    masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
+  const { config } = await loopConfigWithToken('loop-wakes-on-event', { url: 'http://127.0.0.1:5', cliPath: '/bin/true', autoMerge: true, mergeMethod: 'merge' });
   const ledger: { seq: number; actor: string }[] = [{ seq: 1, actor: 'worker-old' }], cycles: number[] = [];
   const started = Date.now(), host = new EventEmitter() as unknown as NodeJS.Process;
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {},
+  const effects = loopEffects({
     snapshot: async () => { cycles.push(Date.now() - started); return { work: [], now: new Date().toISOString() }; },
     persist: current => writeDaemonState(config, current),
-  };
-  const run = runDaemon(config, emptyDaemonState(config), effects, { intervalMs, identity: { pid: process.pid, host: 'machine-a' }, process: host, log: () => {},
+  });
+  const run = runDaemon(config, loopState(config), effects, { intervalMs, identity: { pid: process.pid, host: 'machine-a' }, process: host, log: () => {},
     events: { read: async () => [...ledger].reverse(), self: 'coordinator-loop', pollMs: 100 } });
   await script(ledger, cycles);
   host.emit('SIGTERM');

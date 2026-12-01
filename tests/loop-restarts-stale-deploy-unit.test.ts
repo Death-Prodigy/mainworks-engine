@@ -3,11 +3,9 @@ import { EventEmitter } from 'node:events';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
+import { writeDaemonState } from '../src/daemon/state.js';
 import type { DeployUnitProcess } from '../src/daemon/run.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 
 // GY-3136: a deploy watch running code older than the commit it serves never runs the newer watch's
 // rules (GY-3123's handover is itself new code), so the loop restarts its unit through systemd.
@@ -32,20 +30,11 @@ test('unit:loop-restarts-stale-deploy-unit — the loop restarts the deploy unit
   assert.equal(readDeployUnitProcess(read, commitOf)?.busy, true, 'a pass child (npm ci) means a deploy pass is in progress');
   assert.equal(readDeployUnitProcess(() => { throw new Error('no cgroup'); }), null);
 
-  const root = await temporaryDirectory('stale-deploy-unit');
+  const { directory: root, config } = await loopConfigWithToken('stale-deploy-unit', { url: 'http://127.0.0.1:5', cliPath: '/bin/true', autoMerge: true, mergeMethod: 'merge' });
   await mkdir(join(root, '.graphyard'), { recursive: true });
   await writeFile(join(root, '.graphyard', 'deploy.json'), JSON.stringify({ tip: served, failed: null, reason: null, at: new Date().toISOString() }));
-  const credentialFile = join(root, 'coordinator.token');
-  await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const config = masterConfigSchema.parse({ version: 1, url: 'http://127.0.0.1:5', credentialFile, cliPath: '/bin/true',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a',
-    masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {},
-    snapshot: async () => ({ work: [], now: new Date().toISOString() }),
-    persist: current => writeDaemonState(config, current),
-  };
-  const state = emptyDaemonState(config), restarts: string[] = [], logs: string[] = [];
+  const effects = loopEffects({ persist: current => writeDaemonState(config, current) });
+  const state = loopState(config), restarts: string[] = [], logs: string[] = [];
   const cycle = (unit: DeployUnitProcess) => runDaemon(config, state, effects, { once: true, intervalMs: 60_000, identity: { pid: process.pid, host: 'machine-a' },
     process: new EventEmitter() as unknown as NodeJS.Process, log: line => logs.push(line), root,
     restartLoop: async () => {}, deployUnit: () => unit, restartDeploy: async name => { restarts.push(name); } });

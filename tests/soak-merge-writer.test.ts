@@ -1,20 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { daemonStateSchema, emptyDaemonState } from '../src/daemon/state.js';
+import { daemonStateSchema } from '../src/daemon/state.js';
 import { daemonSummary } from '../src/daemon/run.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeWriterKeptQueue, mergeWriterKeptRefusals, mergeWriterKeptReworks } from '../src/daemon/merge-writer-state.js';
 import { type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { TrialTimeoutError } from '../src/merge-writer/trial.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { acquireVerificationSlot, heldVariable, slotsDirectoryVariable } from '../src/master/verification-slots.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { patchEnv } from './helpers/env.js';
@@ -40,8 +39,7 @@ const minute = 60_000;
 const start = Date.parse('2030-05-01T00:00:00Z');
 const iso = (at: number) => new Date(at).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = loopConfig({ cliPath: '/bin/graphyard', run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 const githubDouble = new Proxy({}, { get: (_, name) => { throw new Error(`the merge writer step called GitHub (${String(name)})`); } });
 
 /** The day's script, by item ordinal. */
@@ -158,12 +156,8 @@ test('unit:soak-merge-writer — a simulated day on the real loop: every submitt
   const world = new World(() => now);
   for (let n = 1; n <= items; n++) world.submit(n, 1, start + n * submitEveryMs);
   const reads = world.ports();
-  const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-    snapshot: async () => ({ work: world.snapshot(), now: iso(now) }),
-    closeSession: () => {}, dispatch: async () => {},
-    decisions: async () => ({ decisions: [] }), persist: async () => {},
-    github: githubDouble, merge: githubDouble, mergeWriter: reads, rework: world.rework } as unknown as DaemonEffects;
-  const state = emptyDaemonState(config);
+  const effects = loopEffects({ snapshot: async () => ({ work: world.snapshot(), now: iso(now) }), decisions: async () => ({ decisions: [] }), github: githubDouble, merge: githubDouble, mergeWriter: reads, rework: world.rework } as never);
+  const state = loopState(config);
   let failedCycles = 0, sawStandingRefusal = false;
   for (let cycle = 0; cycle < cycles; cycle++) {
     now = start + cycle * cycleMs; world.cycle = cycle;
@@ -233,12 +227,8 @@ test('unit:soak-merge-writer-concurrent — GY-3120: the simulated day with thre
   let now = start;
   const world = new World(() => now);
   for (let n = 1; n <= items; n++) world.submit(n, 1, start + n * submitEveryMs);
-  const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-    snapshot: async () => ({ work: world.snapshot(), now: iso(now) }),
-    closeSession: () => {}, dispatch: async () => {},
-    decisions: async () => ({ decisions: [] }), persist: async () => {},
-    github: githubDouble, merge: githubDouble, mergeWriter: world.ports(3), rework: world.rework } as unknown as DaemonEffects;
-  const state = emptyDaemonState(config);
+  const effects = loopEffects({ snapshot: async () => ({ work: world.snapshot(), now: iso(now) }), decisions: async () => ({ decisions: [] }), github: githubDouble, merge: githubDouble, mergeWriter: world.ports(3), rework: world.rework } as never);
+  const state = loopState(config);
   for (let cycle = 0; cycle < cycles; cycle++) {
     now = start + cycle * cycleMs; world.cycle = cycle;
     for (const [n, { confirmedAt }] of world.reworked) if (world.submissions.get(n)!.head === sha(`head${n}-1`) && now >= confirmedAt + 30 * minute) world.submit(n, 2, now);
@@ -267,11 +257,8 @@ test('unit:soak-merge-writer-pinned — GY-3617: with every heavy-job slot on th
     let now = start;
     const world = new World(() => now);
     for (let n = 1; n <= items; n++) world.submit(n, 1, start + n * submitEveryMs);
-    const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-      snapshot: async () => ({ work: world.snapshot(), now: iso(now) }), closeSession: () => {}, dispatch: async () => {},
-      decisions: async () => ({ decisions: [] }), persist: async () => {},
-      github: githubDouble, merge: githubDouble, mergeWriter: world.ports(3), rework: world.rework } as unknown as DaemonEffects;
-    const state = emptyDaemonState(config);
+    const effects = loopEffects({ snapshot: async () => ({ work: world.snapshot(), now: iso(now) }), decisions: async () => ({ decisions: [] }), github: githubDouble, merge: githubDouble, mergeWriter: world.ports(3), rework: world.rework } as never);
+    const state = loopState(config);
     // The day runs until two heads are trialled at once; the record outages leave several due together.
     for (let cycle = 0; cycle < cycles && world.widest < 2; cycle++) {
       now = start + cycle * cycleMs; world.cycle = cycle;

@@ -1,57 +1,30 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { bootstrapGate, gateChecks, gateRecordPath, gateSummary, mergeFilings, readGateRecord, writeGateRecord, type GateRecord } from '../src/batch-gate.js';
+import { gateChecks, gateSummary, mergeFilings, readGateRecord, writeGateRecord, type GateRecord } from '../src/batch-gate.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
+import { daemonStatePath } from '../src/daemon/state.js';
 import type { MasterConfig } from '../src/master/profiles.js';
-import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { ServeLanding } from '../src/merge-writer/serve-revert.js';
 import type { Work } from '../src/model.js';
 import { mainworksRepository } from '../src/scenarios.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { git, gitRepo } from './helpers/git-repo.js';
+import { git } from './helpers/git-repo.js';
+import { gateWorld as world, iso, passingTrial } from './helpers/gate-world.js';
 
 const start = Date.parse('2030-06-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const passing = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {}, e2e: [] } as unknown as MergeTrialRun;
 
 async function gateWorld(label: string, pushVerified: (commit: string, origin: string, coordinator: string) => Promise<void>) {
-  const base = await temporaryDirectory(label);
-  const pusher = join(base, 'pusher'), coordinator = join(base, 'coordinator');
-  const { origin: bare, head: verified } = await gitRepo({ root: pusher, label, files: { 'graphyard.json': '{}' }, origin: true }), origin = bare!;
-  const commit = async (file: string, content: string, message: string) => {
-    await writeFile(join(pusher, file), content);
-    git(pusher, 'add', '.'); git(pusher, 'commit', '-q', '-m', message); git(pusher, 'push', '-q', 'origin', 'HEAD:main');
-    return git(pusher, 'rev-parse', 'HEAD');
-  };
-  git(base, 'clone', '-q', origin, coordinator);
-  await mkdir(join(coordinator, '.graphyard'), { recursive: true });
-  const file = gateRecordPath(coordinator);
-  await writeGateRecord(file, { ...bootstrapGate(mainworksRepository, verified), diagnosticsAt: iso(start) });
-  const reads: MergeWriterReads = {
-    baseBranch: 'main', now: () => start, cores: 2, parallel: 1,
-    fetch: async () => { git(coordinator, 'fetch', '-q', 'origin', 'main'); return git(coordinator, 'rev-parse', 'origin/main'); },
-    git: async (args, extra) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', ...extra } }),
-    merge: async () => { throw new Error('unused'); },
-    trial: async () => passing,
-    push: async () => 'pushed',
-    pushVerified: sha => pushVerified(sha, origin, coordinator),
-    holds: async () => true,
-    record: async () => undefined,
-    gate: { root: coordinator, repository: mainworksRepository },
-  };
+  const yard = await world(label, { repository: mainworksRepository, start, change: async () => {} });
+  const reads = yard.reads({ trial: async () => passingTrial, pushVerified: sha => pushVerified(sha, yard.origin, yard.coordinator) });
   const step = async () => {
-    const state = emptyDaemonState({ url: 'http://127.0.0.1:1', repository: mainworksRepository } as any);
-    const flight = (await batchGateStep({ state, effects: { mergeWriter: reads } as any, snapshot: { work: [], now: iso(start) } as any, now: () => start, log: () => {} }))!;
+    const flight = (await batchGateStep(yard.cycle(reads)))!;
     await flight.gate;
     await flight.diagnostics;
   };
-  return { origin, coordinator, file, verified, commit, step };
+  return { ...yard, step };
 }
 
 test('integration:gate-notes-clear — a failed verified-ref push leaves a note, the next successful push removes it, and an unrelated note stays', { timeout: 60_000 }, async () => {

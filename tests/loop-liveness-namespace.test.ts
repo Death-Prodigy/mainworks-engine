@@ -1,21 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { acquireDaemonLock, daemonStateSchema, emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
+import { acquireDaemonLock, daemonStateSchema, type DaemonState } from '../src/daemon/state.js';
 import { loopLiveness } from '../src/daemon/liveness.js';
 import { pidNamespace, initialPidNamespace, liveProcess } from '../src/daemon/state.js';
 import { pidProbeable } from '../src/daemon/liveness.js';
+import { loopConfig, loopState } from './helpers/loop-fixture.js';
 // Time-bomb allowance (GY-1694): the 2026-10-06 instants are the explicit `now` of each loopLiveness call and a legacy lock the schema only parses; Date.now() just stamps the lock acquireDaemonLock writes.
 
 const interval = 20_000;
-const config = { url: 'http://127.0.0.1:1', repository: 'owner/repo' } as Parameters<typeof emptyDaemonState>[0];
+const config = loopConfig({ url: 'http://127.0.0.1:1', repository: 'owner/repo' });
 // A pid that is certainly gone: a child that already exited and was reaped.
 const deadPid = () => { const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }); return Number(child.stdout); };
 const foreign = 'pid:[4026539999]';
 // A reader in the given PID namespace, as loopLiveness probes from it.
 const from = (namespace: string | null) => (pid: number, recorded?: string | null) => pidProbeable({ pidNamespace: recorded }, namespace) ? liveProcess(pid) : null;
 function cursor(lock: Partial<NonNullable<DaemonState['lock']>>, lastCycleAt: number) {
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   state.lock = { id: 'lock', pid: deadPid(), host: 'machine-a', startedAt: new Date(lastCycleAt).toISOString(), heartbeatAt: new Date(lastCycleAt).toISOString(), ...lock };
   state.cycle = 12707;
   state.lastCycleAt = new Date(lastCycleAt).toISOString();
@@ -48,12 +49,12 @@ test('unit:loop-liveness-foreign-namespace — a reader outside the lock\'s PID 
 });
 
 test('unit:loop-liveness-foreign-namespace — the lock records the namespace it was taken in, and the cursor keeps it', () => {
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   const lock = acquireDaemonLock(state, { pid: process.pid, host: 'machine-a' }, Date.now(), interval);
   assert.equal(lock.pidNamespace, pidNamespace());
   assert.deepEqual(daemonStateSchema.parse(JSON.parse(JSON.stringify(state))).lock, lock, 'the namespace survives a cursor round trip');
   // A cursor written before GY-1370 still parses.
-  const legacy = { ...emptyDaemonState(config), lock: { id: 'old', pid: 1, host: 'machine-a', startedAt: '2026-10-06T00:00:00Z', heartbeatAt: '2026-10-06T00:00:00Z' } };
+  const legacy = { ...loopState(config), lock: { id: 'old', pid: 1, host: 'machine-a', startedAt: '2026-10-06T00:00:00Z', heartbeatAt: '2026-10-06T00:00:00Z' } };
   assert.equal(daemonStateSchema.parse(legacy).lock?.pidNamespace, undefined);
 });
 

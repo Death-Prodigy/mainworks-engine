@@ -3,12 +3,10 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { emptyDaemonState } from '../src/daemon/state.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { runDaemon } from '../src/daemon/run.js';
 import { loopRestartRequestPath } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { loopFixture } from './helpers/loop-fixture.js';
 
 // GY-3165: the loop adopts a newly served release only once it has run `run.handoverMinutes`
 // (default 15), so serves landing inside that window batch into one restart onto the newest.
@@ -34,13 +32,13 @@ async function checkout() {
 
 /** Runs the loop on a fake clock that advances a minute per sleep; `tick(minutes)` runs before each check. Returns the restart times and log. */
 async function run(root: string, loaded: string, run: Record<string, unknown>, tick: (minutes: number) => Promise<void> = async () => {}, stopAfter = 40) {
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: join(root, 'coordinator.token'), cliPath: join(root, 'bin/graphyard.mjs'),
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run });
-  const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}), snapshot: async () => ({ work: [], now: new Date(start).toISOString() }),
-    closeSession: () => {}, dispatch: async () => {}, decisions: async () => ({ decisions: [] }), persist: async () => {}, loadedRelease: { commit: loaded, dirty: false } } as unknown as DaemonEffects;
+  const { config, state, effects } = loopFixture({
+    config: { credentialFile: join(root, 'coordinator.token'), cliPath: join(root, 'bin/graphyard.mjs'), run },
+    effects: { snapshot: async () => ({ work: [], now: new Date(start).toISOString() }), decisions: async () => ({ decisions: [] }), loadedRelease: { commit: loaded, dirty: false } } as never,
+  });
   let clock = start;
   const restarts: number[] = [], logs: string[] = [], host = new EventEmitter() as unknown as NodeJS.Process;
-  await runDaemon(config, emptyDaemonState(config), effects, { intervalMs: 20_000, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], process: host,
+  await runDaemon(config, state, effects, { intervalMs: 20_000, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], process: host,
     now: () => clock, log: line => logs.push(line), root, deployUnit: () => null,
     delay: async () => { clock += minute; if ((clock - start) / minute >= stopAfter) host.emit('SIGUSR2'); else await tick((clock - start) / minute); },
     restartLoop: async () => { restarts.push((clock - start) / minute); host.emit('SIGUSR2'); } });

@@ -4,16 +4,14 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle, type Cycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { releaseAdoptionBoundMs, runDaemon } from '../src/daemon/run.js';
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import type { Work } from '../src/model.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { until } from './helpers/until.js';
 
@@ -29,8 +27,7 @@ const start = Date.parse('2030-07-01T00:00:00Z');
 const iso = (at: number) => new Date(at).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const githubDouble = new Proxy({}, { get: (_, name) => { throw new Error(`the merge writer step called GitHub (${String(name)})`); } });
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = loopConfig({ cliPath: '/bin/graphyard', run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 
 /** main's first-parent chain, what the writer recorded, every trial, and per-item snapshot overrides. */
 class World {
@@ -97,13 +94,10 @@ class World {
   }
 }
 
-const harness = (world: World, loadedRelease?: { commit: string; dirty: boolean | null }) => {
-  const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-    snapshot: async () => ({ work: world.snapshot(), now: iso(start) }), closeSession: () => {}, dispatch: async () => {},
-    decisions: async () => ({ decisions: [] }), persist: async () => {}, github: githubDouble, merge: githubDouble, mergeWriter: world.ports(),
-    ...(loadedRelease ? { loadedRelease } : {}) } as unknown as DaemonEffects;
-  return { state: emptyDaemonState(config), effects };
-};
+const harness = (world: World, loadedRelease?: { commit: string; dirty: boolean | null }) => ({
+  state: loopState(config),
+  effects: loopEffects({ snapshot: async () => ({ work: world.snapshot(), now: iso(start) }), decisions: async () => ({ decisions: [] }), github: githubDouble, merge: githubDouble, mergeWriter: world.ports(), ...(loadedRelease ? { loadedRelease } : {}) } as never),
+});
 const kinds = (world: World, n: number) => (world.recorded.get(n) ?? []).map(event => event.kind);
 
 test('unit:loop-adopts-release-under-trials — the deploy unit serves a release the loop did not load, and the loop restarts onto it within the bound while its concurrent trials run, leaving them running detached and refusing no head; the next loop settles the intents these fake ports cannot adopt and drops the entries whose items moved on', { timeout: 60_000 }, async () => {

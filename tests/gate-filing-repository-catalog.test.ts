@@ -1,16 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { bootstrapGate, runGate } from '../src/batch-gate.js';
+import { runGate } from '../src/batch-gate.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
 import { gateFiledItem, pinningProof } from '../src/daemon/control-plane.js';
 import { controlPlaneUpgradeItem } from '../src/daemon/control-plane.js';
 import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { commands } from '../src/engine/commands/schemas.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { git, gitRepo } from './helpers/git-repo.js';
+import { git } from './helpers/git-repo.js';
+import { gateWorld } from './helpers/gate-world.js';
 
 // GY-3568: a gate filing in a managed repository binds that repository's own E2E case, never
 // Mainworks's create-work-item, so the known red it names can be accepted where it was filed.
@@ -48,38 +46,24 @@ test('unit:gate-filing-repository-catalog — a filing outside Mainworks binds t
 });
 
 const repository = managed;
-const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
 
 test('e2e:gate-filing-repository-catalog — a known red the gate files in a managed repository passes create\'s E2E rule with a case that repository can hold', async () => {
   // A managed repository whose catalog holds one case, with one merge past the verified base.
-  const base = await temporaryDirectory('gate-filing-catalog');
-  const coordinator = join(base, 'coordinator');
-  const { root: pusher, origin, head: verified } = await gitRepo({ root: join(base, 'pusher'), origin: true, files: { 'README.md': 'base\n', 'graphyard.json': '{}',
-    'e2e/cases/fixture-red.json': JSON.stringify({ id: 'fixture-red', title: 'A fixture case', target: 'any', required: false, steps: [] }) } });
-  git(pusher, 'checkout', '-q', '-b', 'item-1');
-  await mkdir(join(pusher, 'src'), { recursive: true });
-  await writeFile(join(pusher, 'src/f1.ts'), 'ok\n');
-  git(pusher, 'add', '.');
-  git(pusher, 'commit', '-q', '-m', 'change 1');
-  git(pusher, 'checkout', '-q', 'main');
-  git(pusher, 'merge', '-q', '--no-ff', '-m', 'Merge GY-1: change 1', 'item-1');
-  git(pusher, 'push', '-q', 'origin', 'HEAD:main');
-  const tip = git(pusher, 'rev-parse', 'HEAD');
-  git(base, 'clone', '-q', origin, coordinator);
+  const yard = await gateWorld('gate-filing-catalog', { repository, files: { 'README.md': 'base\n',
+    'e2e/cases/fixture-red.json': JSON.stringify({ id: 'fixture-red', title: 'A fixture case', target: 'any', required: false, steps: [] }) },
+  change: land => land.merge('item-1', 'src/f1.ts', 'ok\n', 'change 1', 'Merge GY-1: change 1') });
+  const { coordinator, tip } = yard;
 
   // Both a test check and the catalog case fail on the tip and on the verified commit: known reds.
   const filings: { item: ReturnType<typeof gateFiledItem>; key: string }[] = [];
-  const reads = {
-    baseBranch: 'main', now: () => Date.parse('2030-04-01T00:00:00Z'),
-    fetch: async () => { git(coordinator, 'fetch', '-q', 'origin', 'main'); return git(coordinator, 'rev-parse', 'origin/main'); },
-    git: async (args: readonly string[]) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', env }),
+  const reads = yard.reads({
+    now: () => Date.parse('2030-04-01T00:00:00Z'),
     trial: async () => ({ build: 'pass', tests: { passed: 1, failed: ['tests/slow.test.ts'], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {},
-      e2e: [{ proof: 'e2e:fixture-red', executed: 1, failed: 1, missing: false, failingStep: null, output: [] }] }),
-    createWork: async (item: ReturnType<typeof gateFiledItem>, key: string) => { filings.push({ item, key }); return { key: 'GY-101' }; },
-    gate: { root: coordinator, repository },
-  } as unknown as MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> };
+      e2e: [{ proof: 'e2e:fixture-red', executed: 1, failed: 1, missing: false, failingStep: null, output: [] }] }) as unknown as MergeTrialRun,
+    createWork: async (item, key) => { filings.push({ item: item as ReturnType<typeof gateFiledItem>, key }); return { key: 'GY-101' }; },
+  }) as MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> };
   // A catalog the diagnostics measured cheap runs whole, so its catalog-only case is a check too.
-  const outcome = await runGate(batchGatePorts(reads, []), { ...bootstrapGate(repository, verified), catalogMs: 60_000 });
+  const outcome = await runGate(batchGatePorts(reads, []), { ...yard.bootstrap(), catalogMs: 60_000 });
   assert.equal(outcome.outcome, 'verified', JSON.stringify(outcome));
   assert.deepEqual(filings.map(entry => entry.key).sort(), ['known-red:e2e:fixture-red', 'known-red:test:tests/slow.test.ts'], 'each known red is filed once');
 
