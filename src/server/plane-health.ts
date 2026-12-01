@@ -58,8 +58,8 @@ export async function readDatabaseCapacity(pool: { query(sql: string): Promise<{
   const bound = set ? configured : volume?.bytes ?? defaultDatabaseMaxBytes;
   const advisory = !set && !volume;
   const against = set ? 'GRAPHYARD_DATABASE_MAX_BYTES' : volume ? `the size of the database volume at ${volume.path}` : 'the default bound (GRAPHYARD_DATABASE_MAX_BYTES unset and the database volume not readable from the plane; it warns but does not fail health)';
-  // GY-4491: the installer's reason when it sized the bound from the volume's free space, else what the bound is.
-  const sized = set ? setting('DATABASE_MAX_BYTES_REASON', env)?.trim() : undefined;
+  // GY-4491: the installer's reason when it sized the bound from the volume's free space, read from the prefix the bound itself came from; else what the bound is.
+  const sized = set ? env[`${env.MAINWORKS_DATABASE_MAX_BYTES !== undefined ? 'MAINWORKS' : 'GRAPHYARD'}_DATABASE_MAX_BYTES_REASON`]?.trim() : undefined;
   const source = sized || (set ? 'MAINWORKS_DATABASE_MAX_BYTES' : volume ? `the ${gb(volume.bytes)} database volume at ${volume.path}` : `the ${gb(defaultDatabaseMaxBytes)} default; the database volume is not readable from the plane`);
   try {
     const used = Number((await pool.query('SELECT pg_database_size(current_database()) AS size')).rows[0].size);

@@ -35,7 +35,7 @@ const dfRead = (path: string) => (line: string) => line.startsWith(`sh -c p='${p
 
 test('integration:database-bound-from-headroom — install plans a database bound of half the database volume\'s free space, capped at its stated maximum, and lead status says how the bound was chosen', async t => {
   // The stand-in database volume: a real directory of this host where Docker keeps its data root (Compose)
-  // or the local cluster will live; its transcript says it has 50,000,000 KiB (51.2 GB) free, as core's disk did.
+  // or the local cluster will live; its transcript says it has 50,000,000 KiB (51.2 GB) free.
   const volume = await temporaryDirectory('database-volume');
   const free = df(volume, 50_000_000);
 
@@ -55,15 +55,19 @@ test('integration:database-bound-from-headroom — install plans a database boun
   assert.deepEqual([written.GRAPHYARD_DATABASE_MAX_BYTES, written.GRAPHYARD_DATABASE_MAX_BYTES_REASON], [planned.GRAPHYARD_DATABASE_MAX_BYTES, planned.GRAPHYARD_DATABASE_MAX_BYTES_REASON], 'the deploy writes the planned bound');
   assert.ok(compose.commandLines().some(dfRead(volume)), 'the installer read the free space of Docker\'s data root');
 
-  // Lead status shows the bound and how it was chosen.
+  // Lead status shows the bound and how it was chosen, from the variables the deploy writes.
   const store = await withDatabase('database-bound-from-headroom');
   t.after(() => store.close());
   await store.init();
-  const reading = await withEnv({ MAINWORKS_DATABASE_MAX_BYTES: planned.GRAPHYARD_DATABASE_MAX_BYTES!, MAINWORKS_DATABASE_MAX_BYTES_REASON: planned.GRAPHYARD_DATABASE_MAX_BYTES_REASON! }, () => readDatabaseCapacity(store.pool));
+  const deployed = { GRAPHYARD_DATABASE_MAX_BYTES: planned.GRAPHYARD_DATABASE_MAX_BYTES!, GRAPHYARD_DATABASE_MAX_BYTES_REASON: planned.GRAPHYARD_DATABASE_MAX_BYTES_REASON! };
+  const reading = await withEnv(deployed, () => readDatabaseCapacity(store.pool));
   const line = databaseSizeLine(reading)!;
   assert.match(line, /^[\d.]+ GB of 25\.5 GB \(\d+%\)/, `lead status shows the sized bound: ${line}`);
   assert.ok(line.endsWith(`bound: half of the 51 GB free on ${volume} at install)`), `lead status says how it was chosen: ${line}`);
   assert.equal(reading.advisory, false, 'a bound the installer sized is real, not advisory');
+  // An operator's own MAINWORKS_DATABASE_MAX_BYTES wins, and the installer's reason is not shown beside it.
+  const overridden = await withEnv({ ...deployed, MAINWORKS_DATABASE_MAX_BYTES: '40000000000' }, () => readDatabaseCapacity(store.pool));
+  assert.deepEqual([overridden.bound, databaseSizeLine(overridden)!.endsWith('(bound: MAINWORKS_DATABASE_MAX_BYTES)')], [40e9, true]);
 
   // A local install whose volume has more free than twice the maximum: the bound is the stated maximum,
   // and the free space is read on the existing ancestor of a cluster directory that does not exist yet.
