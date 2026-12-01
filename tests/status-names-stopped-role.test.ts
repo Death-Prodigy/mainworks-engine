@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { isHerdrCommand, herdrSubcommand } from '../src/master/herdr.js';
 import { chooseSession, emptyRegistry, fleetView, proposedRuntimes, unobservedQuota, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
 import type { Work } from '../src/model/work.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 
 /**
  * GY-3095 AC-1: on 2026-11-04/05 nothing could launch for about 2.5 hours — the master role's one
@@ -17,12 +17,6 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 const HOST = 'machine-a', clock = Date.parse('2026-11-05T02:30:00Z');
 const iso = (at: number) => new Date(at).toISOString();
 const minutes = (count: number) => count * 60_000;
-
-async function config(): Promise<MasterConfig> {
-  const directory = await temporaryDirectory('stopped-role');
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: `${directory}/coordinator.token`, cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: HOST, masterAgentName: 'graphyard-master', workers: [] });
-}
 
 const session = (id: string, role: string, account: string, work: string | null, at: number): FleetSession => ({ id, role, account, runtime: 'codex', model: 'gpt', host: HOST, work, principal: 'p',
   selectedAt: iso(at), selectedBy: 'coordinator', reason: 'recorded', skipped: [], endedAt: null, endReason: null }) as FleetSession;
@@ -65,7 +59,7 @@ async function report(master: MasterConfig, document: AgentRegistry, work: Work[
 }
 
 test('e2e:status-names-stopped-role — a role with no usable account, or refused for a full cycle, is named under attention with its refusal, how long and the next command', async () => {
-  const master = await config();
+  const { config: master } = await loopConfigWithToken('stopped-role', { hostId: HOST, masterAgentName: 'graphyard-master' });
   const status = await report(master, registry({ master: minutes(150), reviewer: minutes(150) }));
   const byRole = Object.fromEntries(status.attention.map(entry => [entry.role, entry]));
   assert.deepEqual(Object.keys(byRole).sort(), ['master', 'reviewer'], 'a worker role at its limit with every slot carrying work is busy, not stopped');

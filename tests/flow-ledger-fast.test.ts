@@ -2,14 +2,12 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gitRepo } from './helpers/git-repo.js';
 import pg from 'pg';
-import { join } from 'node:path';
 import { planAsRows } from './helpers/postgres.js';
 import { useTestStore } from './helpers/test-store.js';
 import { explainAnalyzeBuffers } from './helpers/query-plan.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import type { Store } from '../src/store.js';
 import { flowAttemptsSql, flowLedgerSql, forgetFlow } from '../src/server/flow.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { workTables } from '../src/store/tables/work.js';
@@ -102,9 +100,7 @@ test('integration:flow-ledger-fast — on 7 days of events with large stored doc
 
 test('e2e:flow-ledger-fast — master status on the seeded install shows the flow numbers and its flow queries use indexes without scanning events whole', { timeout: 600_000 }, async () => {
   forgetFlow(store);
-  const directory = await temporaryDirectory('flow-ledger-fast');
-  const config = masterConfigSchema.parse({ version: 1, url, repository: 'owner/project', credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main',
-    githubAppId: 1234, masterAgentName: 'master', workers: [], run: { masterHeartbeatMinutes: 240 } });
+  const { config } = await loopConfigWithToken('flow-ledger-fast', { url, hostId: 'test-host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 } });
   const { root } = await gitRepo({ label: 'flow-ledger-fast-root' });
   const masterApi = (path: string) => apiOk(url, coordinatorToken, path, { signal: AbortSignal.timeout(30_000) });
   const status = await masterStatusReport(root, config, masterApi, async (command, args) => isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : '') : `${'b'.repeat(40)}\n`);

@@ -3,11 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import type { Store } from '../src/store.js';
 import { forgetFlow } from '../src/server/flow.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { deployOnce, deployRecordPath } from '../src/deploy-watch.js';
@@ -62,9 +61,7 @@ async function seedMerged(title: string, mergeSha: string, mergedMinutesAgo: num
 }
 
 async function report() {
-  const directory = await temporaryDirectory('flow-release-to-live-cfg');
-  const config = masterConfigSchema.parse({ version: 1, url, repository, credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main',
-    githubAppId: 1234, masterAgentName: 'master', workers: [], run: { masterHeartbeatMinutes: 240 } });
+  const { config } = await loopConfigWithToken('flow-release-to-live-cfg', { url, repository, hostId: 'test-host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 } });
   return masterStatusReport(repoRoot, config, masterApi, async (command, args) => isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : '') : `${git(repoRoot, 'rev-parse', 'HEAD')}\n`);
 }
 

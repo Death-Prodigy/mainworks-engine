@@ -1,16 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { apiOk } from './helpers/api.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { emptyDaemonState, readDaemonState, writeDaemonState, type DaemonState } from '../src/daemon/state.js';
+import { readDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import type { Principal, Work } from '../src/model.js';
 
 // GY-4334: lead status flow shows, for 6 h and 24 h, the share of time with fewer than 4 released items in flight, computed from a
@@ -21,11 +18,7 @@ const adminToken = `operator-${'t'.repeat(32)}`;
 const coordinatorToken = `coordinator-${'c'.repeat(32)}`;
 let url: string;
 
-useTestStore(
-  'flow-shows-starved-share',
-  { repository: 'owner/game', credentials: [{ ...admin, token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }] },
-  ctx => { ({ url } = ctx); },
-);
+useTestStore('flow-shows-starved-share', { repository: 'owner/game', credentials: [{ ...admin, token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }] }, ctx => { ({ url } = ctx); });
 
 const masterApi = (path: string) => apiOk(url, coordinatorToken, path, { signal: AbortSignal.timeout(30_000) });
 
@@ -72,42 +65,22 @@ function fakeRun(command: string, args: string[]) {
   return Promise.resolve(`${'b'.repeat(40)}\n`);
 }
 
-function makeConfig(directory: string) {
-  return masterConfigSchema.parse({
-    version: 1,
-    url,
-    repository: 'owner/game',
-    credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/graphyard',
-    hostId: 'test-host',
-    baseBranch: 'main',
-    githubAppId: 1234,
-    masterAgentName: 'master',
-    workers: [
-      { name: 'builder-1', mode: 'launch', principal: 'worker-1', agentName: 'builder-1', agentKind: 'codex', credentialFile: join(directory, 'worker-1.token') },
-      { name: 'builder-2', mode: 'launch', principal: 'worker-2', agentName: 'builder-2', agentKind: 'codex', credentialFile: join(directory, 'worker-2.token') },
-    ],
-    run: { masterHeartbeatMinutes: 240 },
-  });
-}
-
 test('integration:flow-shows-starved-share — loop records 24 h released in-flight history at most once a minute, drops >24 h entries, and lead status flow reports exact 6 h and 24 h starved shares', async () => {
-  const directory = await temporaryDirectory('flow-shows-starved-share');
+  const { config } = await loopConfigWithToken('flow-shows-starved-share', { url, repository: 'owner/game', hostId: 'test-host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 },
+    workers: ['1', '2'].map(n => ({ name: `builder-${n}`, mode: 'launch' as const, principal: `worker-${n}`, agentName: `builder-${n}`, agentKind: 'codex' as const, credentialFile: `/outside/worker-${n}.token` })) });
   const { root } = await gitRepo({ label: 'flow-shows-starved-share-root' });
-  const config = makeConfig(directory);
   const now = Date.now();
   const isoAgo = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
 
   // 1. Fresh state with no supply history reports null starvedShare for 6h and 24h (never a false 0).
-  const emptyState = emptyDaemonState(config);
-  await writeDaemonState(config, emptyState);
+  await writeDaemonState(config, loopState(config));
   const freshStatus = await masterStatusReport(root, config, masterApi, fakeRun);
   assert.ok(freshStatus.flow, `flow is shown (${freshStatus.flowError})`);
   assert.equal(freshStatus.flow['6h'].starvedShare, null, 'empty history reports null for 6h');
   assert.equal(freshStatus.flow['24h'].starvedShare, null, 'empty history reports null for 24h');
 
   // 2. Seed a recorded history spanning >24 h, 6..24 h, and <6 h, then run real loop cycles.
-  const seeded = emptyDaemonState(config);
+  const seeded = loopState(config);
   seeded.supplyHistory = [
     // Older than 24 h — must be dropped on the next cycle and never counted in 24h share.
     { at: isoAgo(26 * 60), inFlight: 0, ready: 0, freeSlots: 2 },
@@ -125,14 +98,7 @@ test('integration:flow-shows-starved-share — loop records 24 h released in-fli
 
   let cycleClock = now - 2 * 60_000;
   let cycleWork: Work[] = [readyItem(1, new Date(cycleClock).toISOString()), readyItem(2, new Date(cycleClock).toISOString())];
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work: cycleWork, now: new Date(cycleClock).toISOString() }),
-    herdr: async () => ({ agents: [] }),
-    credentials: async () => ({}),
-    persist: async (next: DaemonState) => writeDaemonState(config, next),
-    launchWorker: async () => ({ ok: true as const, pane: 'pane-1' }),
-    closeSession: async () => {},
-  } as unknown as DaemonEffects;
+  const effects = loopEffects({ snapshot: async () => ({ work: cycleWork, now: new Date(cycleClock).toISOString() }), persist: async next => writeDaemonState(config, next) });
 
   // Cycle 1 at now - 2 min: 2 ready items, 2 free slots -> starved (records 1 reading, drops the two >24h entries).
   const state = await readDaemonState(root, config);
