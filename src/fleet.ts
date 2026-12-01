@@ -267,7 +267,7 @@ export async function selectFleetSession(config: FleetConfig, role: FleetRoleNam
   if (!fleet.managed) throw new Error(`Role ${role} must be configured in the control-plane registry: ${fleet.reason}`);
   const host = config.hostId ?? 'unknown-host', { registry, client } = fleet;
   // Every enabled account on this host is observed, not only the role's own: any of them may serve a failover (GY-3092).
-  const observations = await observeLocalAccounts(registry, host, { ...probe, ceilingPercent: probe.ceilingPercent ?? config.run?.quotaCeilingPercent });
+  const observations = await observeLocalAccounts(registry, host, { ...probe, ceilingPercent: probe.ceilingPercent ?? config.run?.quotaCeilingPercent }, probe.only ? account => account.name === probe.only : undefined);
   const now = probe.now?.() ?? Date.now();
   // Live sessions on a login home count across every install on this host.
   const install = config.repository ?? config.url ?? host;
