@@ -142,7 +142,7 @@ const cursorSignInFile = 'cursor/auth.json';
 export const cursorLoginFile = 'cli-config.json';
 /** Cursor is logged in when cli-config.json in the account home names a signed-in user, or a keyring-less sign-in sits at `cursor/auth.json` (GY-3329). It exposes no quota. */
 export async function cursorLoggedIn(home: string): Promise<boolean> {
-  const config = await readFile(resolve(home, cursorLoginFile), 'utf8').then(text => JSON.parse(text), () => null);
+  const config = await readFile(resolve(home, cursorLoginFile), 'utf8').then(text => JSON.parse(text)).catch(() => null);
   const signIn = await readFile(resolve(home, cursorSignInFile), 'utf8').then(text => text.trim(), () => '');
   return !!(config?.authInfo?.userId || config?.authInfo?.email) || !!signIn;
 }

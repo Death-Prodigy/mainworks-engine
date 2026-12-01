@@ -5,7 +5,10 @@ import LiveTerminal from '../../web/components/live-terminal';
 
 // Exercise the real component, React and xterm. Only the transport and its scheduling are seams:
 // answer the upgrade, fire the unanswered deadline, then deliver hello/scrollback/live output.
-export async function race() {
+// xterm.js loads once per page, so every mount's terminal is the latest one constructed.
+let terminal!: Terminal;
+
+async function mount() {
   const deadlines = new Map<number, () => void>();
   const timers = window.setTimeout;
   window.setTimeout = ((callback: () => void, ms: number, ...args: unknown[]) => {
@@ -38,7 +41,6 @@ export async function race() {
     }
   }
   window.WebSocket = Socket as unknown as typeof WebSocket;
-  let terminal!: Terminal;
   const append = document.head.append.bind(document.head);
   document.head.append = (...nodes) => {
     const script = nodes.find(node => node instanceof HTMLScriptElement) as HTMLScriptElement | undefined;
@@ -58,6 +60,16 @@ export async function race() {
   observer.observe(host, { subtree: true, attributes: true, attributeFilter: ['data-terminal'] });
   flushSync(() => root.render(<LiveTerminal token="test" label="Live session" />));
   await connected;
+  // Drain xterm's real write queue and render frame, without a sleep or polling loop.
+  const drained = async () => {
+    await new Promise<void>(resolve => terminal.write('', resolve));
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  };
+  return { host, root, observer, states, sockets, fire, drained };
+}
+
+export async function race() {
+  const { host, root, observer, states, sockets, fire, drained } = await mount();
   const socket = sockets[0]!;
   socket.open();
   fire(2000);
@@ -66,9 +78,7 @@ export async function race() {
   flushSync(() => socket.message({ type: 'hello', mode: 'control', session: { pane: 'w1:master', state: 'idle' } }));
   socket.message({ type: 'scrollback', data: 'output held behind the late hello\n' });
   socket.message(new TextEncoder().encode('live output').buffer);
-  // Drain xterm's real write queue and render frame, without a sleep or polling loop.
-  await new Promise<void>(resolve => terminal.write('', resolve));
-  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  await drained();
   const result = {
     opened: sockets.length, states: [...states],
     back: host.querySelector('.live-terminal')?.getAttribute('data-terminal') === 'control',
@@ -83,4 +93,29 @@ export async function race() {
   flushSync(() => root.unmount());
   observer.disconnect();
   return { ...result, unansweredClosed, closedOnUnmount: sockets.every(socket => socket.readyState === 3) };
+}
+
+// GY-4560: the first upgrade goes unanswered past its deadline (a loaded trial host), then one
+// drop-terminals follows. The page must count exactly the one reconnect the drop caused.
+export async function firstUpgradeUnanswered() {
+  const { root, observer, states, sockets, fire, drained } = await mount();
+  // Each step commits, then yields once so the page's MutationObserver records the state it left.
+  const step = async (action: () => void) => { flushSync(action); await Promise.resolve(); };
+  const hello = (socket: (typeof sockets)[number]) => step(() => {
+    socket.open();
+    socket.message({ type: 'hello', mode: 'control', session: { pane: 'w1:master', state: 'idle' } });
+  });
+  await step(() => fire(2000));
+  await step(() => fire(250));
+  await hello(sockets.at(-1)!);
+  await drained();
+  const beforeDrop = [...states];
+  await step(() => sockets.at(-1)!.close());
+  await step(() => fire(250));
+  await hello(sockets.at(-1)!);
+  await drained();
+  const result = { opened: sockets.length, beforeDrop, states: [...states] };
+  flushSync(() => root.unmount());
+  observer.disconnect();
+  return result;
 }

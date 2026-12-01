@@ -7,7 +7,7 @@ import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { controlPlaneRecordPath, writeControlPlaneRecord } from '../src/deploy-watch.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import type { Principal, Work } from '../src/model.js';
 import { mainworksRepository } from '../src/scenarios.js';
@@ -33,17 +33,7 @@ const fetchSnapshot = () => apiOk(url, coordinatorToken, 'work-snapshot') as Pro
 
 test('e2e:no-duplicate-repairs — a stub loop through a control-plane upgrade stuck for five cycles keeps one open repair item with its note count rising', async () => {
   const root = await temporaryDirectory('no-duplicate-repairs');
-  const config = masterConfigSchema.parse({
-    version: 1,
-    url,
-    credentialFile: '/outside/coordinator.token',
-    cliPath: '/bin/graphyard',
-    repository: mainworksRepository,
-    baseBranch: 'main',
-    hostId: 'machine-a',
-    masterAgentName: 'graphyard-master-mainworks',
-    workers: [],
-  });
+  const config = loopConfig({ url, cliPath: '/bin/graphyard', repository: mainworksRepository, masterAgentName: 'graphyard-master-mainworks', githubAppId: undefined });
 
   const post = async (token: string, path: string, body: unknown, key: string) => {
     const result = await api(url, token, path, { body, key });

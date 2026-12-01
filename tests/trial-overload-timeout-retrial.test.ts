@@ -2,10 +2,9 @@ import { readTrialCpu, trialCpuMonitor, usableTrialCores } from '../src/merge-wr
 import { trialContainerCap } from '../src/merge-writer/trial-load.js';
 import { mergeWriterStep, mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
 import type { Cycle } from '../src/daemon/cycle.js';
-import { readFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { runTrial, trialMerge } from '../src/merge-writer/trial.js';
@@ -47,21 +46,24 @@ const testTimeout = '  1) browser-tests/one.spec.ts:3:1 › one test\n\n    Test
 const webTimeout = 'Error: Timed out waiting 60000ms from config.webServer.';
 const serveTimeout = 'the serve command did not answer http://127.0.0.1:8080/healthz within 180s';
 
-// The timeout matrix uses one immutable candidate; each case keeps its own database,
-// daemon state, CPU counters and scratch checkout. No case mutates the fixture checkout.
+// The timeout matrix builds one template repository in before(); each concurrent case copies it
+// into its own fixture checkout alongside its own database, daemon state, CPU counters and scratch
+// root so concurrent git worktree/ref operations never race on a shared .git directory.
 describe(proof, { concurrency: true }, () => {
-  let root: string, base: string, candidate: string;
+  let template: string, base: string, candidate: string;
   before(async () => {
-    root = await temporaryDirectory('trial-overload-repo');
+    template = await temporaryDirectory('trial-overload-template');
     const fixture = await trialFixtureRepo('trial-overload-repo', {
       'build.mjs': 'console.log("changed");\n',
       'graphyard.json': JSON.stringify({ e2e: { serve: { command: 'node server.js', url: 'http://127.0.0.1:8080', readySeconds: 180 } } }),
-    }, { root });
+    }, { root: template });
     base = fixture.base; candidate = fixture.head;
   });
 
 for (const mode of ['serve', 'test', 'file', 'web-server', 'deadline'] as const) for (const steal of mode === 'deadline' ? [0.7] : [0.7, 0]) {
   test(`${proof} — ${mode} timeout with ${steal * 100}% steal`, { timeout: 120_000 }, async () => {
+    const root = await temporaryDirectory('trial-overload-repo');
+    await cp(template, root, { recursive: true });
     const scratch = await temporaryDirectory('trial-overload-root');
     const cpu = cpuFixture(steal);
     const run: ChildRun = async (command, args, { wrapper: _wrapper, ...options } = {}) => {

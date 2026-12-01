@@ -10,6 +10,7 @@ const launchTestFiles = [
   'tests/merge-executor-push-recovery.test.ts',
   'tests/merge-executor-base-advance.test.ts',
   'tests/remote-skips-local-only.test.ts',
+  'tests/workers-follow-registry.test.ts',
   'tests/passed-trial-requeued-after-acceptance.test.ts',
   'tests/reporter-identity.test.ts',
   'tests/headless-reviewers.test.ts',

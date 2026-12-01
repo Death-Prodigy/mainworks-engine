@@ -7,7 +7,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
 import { loadMasterConfig, saveProducerProfile, setupMaster } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { emptyDispatchCursor, dispatchFailureLimit, dispatchRetryMaxMs, dispatchRetryMinMs } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
@@ -117,7 +117,7 @@ async function installation(pi = false) {
   if (pi) {
     const file = join(root, '.graphyard/master.json'), config = JSON.parse(await readFile(file, 'utf8'));
     config.run = { ...config.run, runtimes: { producer: 'pi' }, pi: { command: '/bin/false', model: 'zai/glm-5.3-flash' } };
-    await writeFile(file, JSON.stringify(masterConfigSchema.parse(config), null, 2), { mode: 0o600 });
+    await writeFile(file, JSON.stringify(loopConfig(config), null, 2), { mode: 0o600 });
   }
   return { root, cleanup: () => { clearRuns(); } };
 }

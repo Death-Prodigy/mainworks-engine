@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { bootstrapGate, gateRecordPath, writeGateRecord } from '../src/batch-gate.js';
 import { parsePlannerDrafts, plannerPrompt } from '../src/daemon/planner.js';
 import { runPlanner } from '../src/master/planner.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
+import { type MasterConfig } from '../src/master/profiles.js';
 import { gitRepo } from './helpers/git-repo.js';
 
 const proof = 'integration:planner-drafts-a-mix';
@@ -154,17 +155,7 @@ test(`${proof} — runPlanner gathers 7-day source growth from git and daily-dia
   };
   await writeGateRecord(gateRecordPath(root), main);
 
-  const config: MasterConfig = masterConfigSchema.parse({
-    version: 1,
-    url: 'https://mainworks.example',
-    repository: 'owner/planner-mix',
-    credentialFile: join(root, 'coordinator.token'),
-    cliPath: '/bin/mainworks',
-    hostId: 'planner-host',
-    baseBranch: 'main',
-    masterAgentName: 'master',
-    workers: [],
-  });
+  const config: MasterConfig = loopConfig({ url: 'https://mainworks.example', repository: 'owner/planner-mix', credentialFile: join(root, 'coordinator.token'), cliPath: '/bin/mainworks', hostId: 'planner-host', masterAgentName: 'master', githubAppId: undefined });
 
   const prompts: string[] = [];
   const created: Record<string, unknown>[] = [];
