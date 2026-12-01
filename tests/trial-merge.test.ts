@@ -242,25 +242,30 @@ async function ownRepositoryTrial(keep: readonly string[], build?: string, files
   mkdirSync(root, { recursive: true });
   const git = async (args: string[], input?: string, cwd = root) =>
     String(await defaultChildRun('git', ['-C', cwd, ...args], { env: { ...process.env, ...identity, GIT_INDEX_FILE: join(scratch, 'index') }, ...(input !== undefined ? { input } : {}) })).trim();
-  // GY-4570: share the object store via alternates instead of `git clone --shared`, which copies all refs (~12k refs in this repo).
+  // GY-4570: share the object store via alternates instead of `git clone --shared`, which copies all refs (~12k refs in this repo),
+  // and build the scratch commit in one `git fast-import` pass instead of per-file `hash-object`/`update-index` spawns.
   await git(['init', '-q']);
-  const common = await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], undefined, own);
+  const [common, head] = (await git(['rev-parse', '--path-format=absolute', '--git-common-dir', 'HEAD'], undefined, own)).split('\n');
   writeFileSync(join(root, '.git', 'objects', 'info', 'alternates'), `${join(common, 'objects')}\n`);
-  const head = await git(['rev-parse', 'HEAD'], undefined, own);
-  await git(['read-tree', head]);
+  // Drop other tests and directories neither fast trial uses (docs/ holds multi-MB walkthrough videos) so checkout stays light (GY-4570).
   const dropped = (await git(['ls-tree', '--name-only', head, 'tests/'])).split('\n').filter(path => path.endsWith('.test.ts') && !keep.includes(path));
-  // Drop directories neither fast trial uses (docs/ holds multi-MB walkthrough videos) so checkout stays light (GY-4570).
-  const extra = (await git(['ls-tree', '-r', '--name-only', head, 'docs/', 'e2e/', 'web/', 'browser-tests/'])).split('\n').filter(Boolean);
-  await git(['update-index', '--force-remove', '--stdin'], `${[...dropped, ...extra].join('\n')}\n`);
+  const extraDirs = ['docs', 'e2e', 'web', 'browser-tests', 'verification', 'benchmarks', 'eval', 'examples', 'fixtures', 'tests/fixtures', 'tests/browser'];
   // With `build`, the scratch tree's package.json builds with that script instead of the repository's own; `files` are added as written.
   // Its kept tests are Postgres-free, so skip booting an embedded Postgres cluster inside the nested runner (GY-4570).
   files = { 'tests/helpers/postgres.ts': "export const startPostgres = async () => ({ url: 'postgres://unused', stop: async () => {} });\n", ...files };
   if (build) {
-    const manifest = JSON.parse(await git(['show', `${head}:package.json`]));
+    const manifest = JSON.parse(readFileSync(join(own, 'package.json'), 'utf8'));
     files = { ...files, 'package.json': JSON.stringify({ ...manifest, scripts: { ...manifest.scripts, build } }) };
   }
-  for (const [path, content] of Object.entries(files)) await git(['update-index', '--add', '--cacheinfo', `100644,${await git(['hash-object', '-w', '--stdin'], content)},${path}`]);
-  const mergeSha = await git(['commit-tree', await git(['write-tree']), '-p', head, '-m', `Trial of ${keep.join(' and ')}`]);
+  const message = `Trial of ${keep.join(' and ')}`;
+  const stream = [
+    `commit refs/heads/trial\ncommitter Someone <someone@example.com> 0 +0000\ndata ${Buffer.byteLength(message)}\n${message}\nfrom ${head}\n`,
+    ...[...dropped, ...extraDirs].map(path => `D ${path}\n`),
+    ...Object.entries(files).map(([path, content]) => `M 100644 inline ${path}\ndata ${Buffer.byteLength(content)}\n${content}\n`),
+    'done\n',
+  ].join('');
+  await git(['fast-import', '--quiet', '--done'], stream);
+  const mergeSha = readFileSync(join(root, '.git', 'refs', 'heads', 'trial'), 'utf8').trim();
   // The scratch root is the coordinator checkout: its lockfile is the merge's, so the trial borrows its install.
   copyFileSync(join(own, 'package-lock.json'), join(root, 'package-lock.json'));
   symlinkSync(installedModules, join(root, 'node_modules'));
@@ -296,10 +301,10 @@ test('integration:trial-hung-test-fails-fast — a hung file fails by name while
       if (args.includes('tests/helpers/run-tests.ts')) {
         testRuns++;
         assert.ok(args.includes('--file-timeout=300000'), 'production bounds each file at five minutes');
-        // Keep the real timeout and named verdict, with 1.5 s for child startup on a
+        // Keep the real timeout and named verdict, with 2.5 s for child startup on a
         // saturated host (GY-3715, GY-4570); the hung file holds the case for the whole bound (GY-4254).
         // The finishing fixture waits only 50 ms (GY-3386).
-        args = args.map(arg => arg === '--file-timeout=300000' ? '--file-timeout=1500' : arg);
+        args = args.map(arg => arg === '--file-timeout=300000' ? '--file-timeout=2500' : arg);
       }
       // This regression exercises test processes, not the separately tested container boundary.
       // All executed code belongs to this repository or the two fixtures above.
@@ -315,7 +320,7 @@ test('integration:trial-hung-test-fails-fast — a hung file fails by name while
   assert.match(result.logTail, /hung\.test\.ts/);
   // The file bound ended the hung file, not the overall deadline (which would leave no verdict):
   // no wall-clock limit here, so a hot or busy host cannot fail it (GY-3374).
-  assert.match(result.logTail, /test file timed out after 1500ms/);
+  assert.match(result.logTail, /test file timed out after 2500ms/);
   assert.deepEqual(result.retried ?? [], [], 'a named failure is a verdict, not a no-verdict retry');
 });
 
@@ -865,12 +870,13 @@ test('unit:trial-checkout-reclaim-soak — a simulated day of real trials: crash
   };
   const checkouts: string[] = [], reclaimed: string[] = [];
   let pending: string[] = [], dyingAlive = true, most = 0, dyingGoneBy: number | null = null;
-  // 32 real trials across the day: clean trials, single-crash trials, double-crash trials (32 crashes >= 30) and midday death (GY-4570).
-  const trialsRun = 32;
+  // A trial every hour for a simulated day (24 real trials): clean trials, single-crash trials,
+  // double-crash trials (32 crashes >= 30) and midday owner death at hour 12 (GY-4570).
+  const trialsRun = 24;
   try {
     for (let n = 0; n < trialsRun; n++) {
-      if (n % 8 !== 0) pending.push(crash());
-      if (n % 8 === 4) pending.push(crash());
+      if (n % 6 !== 0) pending.push(crash());
+      if (n % 6 !== 0 && (n % 2 === 0 || n % 6 === 3)) pending.push(crash());
       if (n === trialsRun / 2) { child.kill('SIGKILL'); await exited; dyingAlive = false; }
       // This trial's taking-back runs beside the checkout (GY-2963), so what earlier trials left is
       // judged gone by the time the trial ends; what it holds while it runs is the live owners' and,
