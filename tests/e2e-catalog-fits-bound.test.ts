@@ -46,17 +46,18 @@ const passing = (proofs: readonly string[]) => ({ build: 'pass', tests: { passed
   e2e: proofs.map(proof => ({ proof, case: proof.slice(4), executed: 1, failed: 0 })) }) as unknown as MergeTrialRun;
 const reading = (name: string, cores: number, busy: number): HostReading => ({ name, cores, busy, steal: 0, celsius: null, limit: 90, away: false });
 
-const extras = (directory: string) => { try { return readdirSync(join(root, directory)).map(name => directory + name).join('\n'); } catch { return ''; } };
+/** What `ls-tree -r COMMIT -- e2e/cases/` lists: every case and each case's own `.d/` files. */
+const caseFiles = readdirSync(join(root, 'e2e/cases')).flatMap(name => name.endsWith('.d')
+  ? readdirSync(join(root, 'e2e/cases', name)).map(file => `e2e/cases/${name}/${file}`) : [`e2e/cases/${name}`]).join('\n');
 
 /** The head's catalog diagnosed over `hosts`: each shard as it ran, with the bound this machine's trials were given. */
 async function placed(hosts: readonly HostReading[]) {
   const ran: { host: string; cases: string[]; timeout?: number }[] = [];
   const reads = {
     baseBranch: 'main', now: Date.now, fetch: async () => 'a'.repeat(40),
-    // GY-4477: ls-tree answers as git does — the catalog for `COMMIT:e2e/cases`, a case's own `.d/` files for `-- e2e/cases/ID.d/`.
-    // Answering the second with the whole catalog had placement read 548 missing files per case: 21 s of this file's time in trials.
+    // GY-4477: ls-tree answers as git does — the catalog for `COMMIT:e2e/cases`, every case's files for `-r COMMIT -- e2e/cases/`.
     git: async (args: string[]) => args[0] !== 'ls-tree' ? text(args[1]!.slice(args[1]!.indexOf(':') + 1))
-      : args[2]!.endsWith(':e2e/cases') ? catalog.map(id => `${id}.json`).join('\n') : extras(args[4]!),
+      : args[2]!.endsWith(':e2e/cases') ? catalog.map(id => `${id}.json`).join('\n') : caseFiles,
     trial: async (_commit: string, _files: readonly string[], item: { criteria: { proofs: string[] }[] }, ...rest: unknown[]) => {
       const proofs = item.criteria.flatMap(criterion => criterion.proofs);
       if (proofs.length) ran.push({ host: 'local', cases: proofs, timeout: rest[6] as number | undefined });
