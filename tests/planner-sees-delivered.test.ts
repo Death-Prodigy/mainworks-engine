@@ -14,35 +14,11 @@ const makeWork = (key: string, overrides: Partial<Work> = {}) =>
   sharedMakeWork(key, { stage: 'backlog', ready: false, criteria: [], ...overrides }, now - 2 * day);
 
 test(`${proof} — planner prompt lists items delivered in the last 7 days under their own heading beside open items and labels testSelection shares of reachable and of all tests`, async () => {
-  // Full cycle -> plannerStep -> runPlanner check: includes <= 7d delivered, excludes > 7d delivered and closed items.
-  const work: Work[] = [
-    makeWork('GY-3841', { title: 'Wait on sshd stderr', stage: 'backlog', ready: false }),
-    makeWork('GY-3838', {
-      title: 'Record per-file trial test timings',
-      stage: 'done',
-      stageEnteredAt: new Date(now - 3 * hour).toISOString(),
-      delivery: { mergedAt: new Date(now - 3 * hour).toISOString(), mergeSha: 'a'.repeat(40), authorizationRevision: 1 },
-    }),
-    makeWork('GY-3700', {
-      title: 'Old delivered item past seven days',
-      stage: 'done',
-      stageEnteredAt: new Date(now - 8 * day).toISOString(),
-      delivery: { mergedAt: new Date(now - 8 * day).toISOString(), mergeSha: 'c'.repeat(40), authorizationRevision: 1 },
-    }),
-    makeWork('GY-3842', {
-      title: 'Closed duplicate not delivered',
-      stage: 'done',
-      stageEnteredAt: new Date(now - 1 * hour).toISOString(),
-      closure: { kind: 'duplicate', reason: 'Duplicate of GY-3838', at: new Date(now - 1 * hour).toISOString(), by: 'lead', ref: 'GY-3838' } as Work['closure'],
-    }),
-  ];
-
   const f = await plannerCycleFixture({
     label: 'planner-sees-delivered',
     repository: 'owner/planner-sees-delivered',
     start: now - 45 * 60_000,
     brief: 'Keep the line fed.',
-    work,
     plannerOutput: '[]',
     createWork: async () => ({ key: 'GY-4001' }),
   });
@@ -66,12 +42,37 @@ test(`${proof} — planner prompt lists items delivered in the last 7 days under
   assert.match(direct, /75%\s+of reachable/i, 'prompt labels median selection share of reachable tests');
   assert.match(direct, /50%\s+of all tests/i, 'prompt labels median selection share of all tests');
 
+  // Full cycle -> plannerStep -> runPlanner check: includes <= 7d delivered, excludes > 7d delivered and closed items.
+  const work: Work[] = [
+    makeWork('GY-3841', { title: 'Wait on sshd stderr', stage: 'backlog', ready: false }),
+    makeWork('GY-3838', {
+      title: 'Record per-file trial test timings',
+      stage: 'done',
+      stageEnteredAt: new Date(now - 3 * hour).toISOString(),
+      delivery: { mergedAt: new Date(now - 3 * hour).toISOString(), mergeSha: 'a'.repeat(40), authorizationRevision: 1 },
+    }),
+    makeWork('GY-3700', {
+      title: 'Old delivered item past seven days',
+      stage: 'done',
+      stageEnteredAt: new Date(now - 8 * day).toISOString(),
+      delivery: { mergedAt: new Date(now - 8 * day).toISOString(), mergeSha: 'c'.repeat(40), authorizationRevision: 1 },
+    }),
+    makeWork('GY-3842', {
+      title: 'Closed duplicate not delivered',
+      stage: 'done',
+      stageEnteredAt: new Date(now - 1 * hour).toISOString(),
+      closure: { kind: 'duplicate', reason: 'Duplicate of GY-3838', at: new Date(now - 1 * hour).toISOString(), by: 'lead', ref: 'GY-3838' } as Work['closure'],
+    }),
+  ];
+  f.setWork(work);
+
   // Low-water / empty-board trigger launches the planner on the first cycle with free slots.
   f.advance(15);
   await f.cycle();
+  const { prompts } = f;
 
-  assert.equal(f.prompts.length, 1, 'planner ran once');
-  const prompt = f.prompts[0]!;
+  assert.equal(prompts.length, 1, 'planner ran once');
+  const prompt = prompts[0]!;
   assert.ok(prompt.includes('GY-3841: Wait on sshd stderr'), 'cycle prompt lists open item');
   assert.match(prompt, /delivered in the last (?:7|seven) days/i, 'cycle prompt has delivered heading');
   assert.ok(prompt.includes('GY-3838: Record per-file trial test timings'), 'cycle prompt lists recently delivered item');

@@ -87,9 +87,10 @@ test(`integration:planner-prompt-shows-ages — a planner cycle hands the sessio
 
   // One item in test and free builder slots: the low-water trigger launches the planner on the first cycle.
   await f.cycle();
+  const { prompts } = f;
 
-  assert.equal(f.prompts.length, 1, 'planner ran once');
-  const prompt = f.prompts[0]!;
+  assert.equal(prompts.length, 1, 'planner ran once');
+  const prompt = prompts[0]!;
   assert.ok(prompt.includes(deliveredLine), `the cycle prompt says how long ago the delivered item merged:\n${prompt}`);
   assert.equal(line(prompt, '6-hour flow: '), sixHourFlow);
   assert.equal(line(prompt, 'Failing checks (6h): '), sixHourFailing.replaceAll('result unavailable', `pass at ${stamp}`));

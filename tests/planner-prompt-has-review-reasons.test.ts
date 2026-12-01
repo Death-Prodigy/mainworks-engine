@@ -152,9 +152,10 @@ test(`${proof} — planner cycle passes 6 h and 24 h review refusal reasons from
   await writeGateRecord(gateRecordPath(f.directory), main);
 
   await f.cycle();
+  const { prompts } = f;
 
-  assert.equal(f.prompts.length, 1, 'planner ran once');
-  const prompt = f.prompts[0]!;
+  assert.equal(prompts.length, 1, 'planner ran once');
+  const prompt = prompts[0]!;
   assert.equal(
     line(prompt, 'Rework causes (6h): '),
     'Rework causes (6h): review: 3, product review: 0, merge trial: 0, acceptance: 0, base moved: 0, red base: 0, lead: 0; top review reasons: criterion unmet (2), missing test (1).',

@@ -66,9 +66,10 @@ test(`${proof} — planner prompt lists planner drafts closed in the last 7 days
 
   f.advance(15);
   await f.cycle();
+  const { prompts } = f;
 
-  assert.equal(f.prompts.length, 1, 'planner ran once');
-  const prompt = f.prompts[0]!;
+  assert.equal(prompts.length, 1, 'planner ran once');
+  const prompt = prompts[0]!;
   assert.match(prompt, /closed in the last (?:7|seven) days/i, 'cycle prompt has closed drafts heading');
   assert.ok(prompt.includes(`GY-3899: ${closedTitle}`), 'cycle prompt lists recently closed planner draft');
   assert.ok(prompt.includes(closeReason), 'cycle prompt includes close reason');

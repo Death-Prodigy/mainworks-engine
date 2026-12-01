@@ -73,6 +73,10 @@ test(`${proof} — planner launches when on, does not launch when off under any 
   await assert.rejects(runConfig(['planner=off'], withoutOperator), /operator-agent identity/);
 
   let currentConfig = await loadStoredMasterConfig(root);
+  let launches = 0;
+  const plannerOutput = JSON.stringify([
+    { title: 'Draft item', why: 'Keeps builders fed.', simplest: 'Smallest change.' },
+  ]);
   const f = await plannerCycleFixture({
     directory: root,
     config: currentConfig,
@@ -80,17 +84,19 @@ test(`${proof} — planner launches when on, does not launch when off under any 
     brief: 'Keep the line fed.',
     work: [makeWork('GY-501')],
     nextNum: 4100,
-    plannerOutput: JSON.stringify([
-      { title: 'Draft item', why: 'Keeps builders fed.', simplest: 'Smallest change.' },
-    ]),
+    plannerOutput: () => {
+      launches += 1;
+      return plannerOutput;
+    },
   });
+  const { createdPayloads } = f;
 
   // 1. Default (on): master status shows planner on, and planner launches on low-water board.
   const statusOn = await readStatus(currentConfig);
   assert.deepEqual((statusOn as any).planner, { on: true, draftsAwaitingCriteria: 0 }, 'master status shows planner on by default');
   await f.cycle(currentConfig);
-  assert.equal(f.prompts.length, 1, 'planner launches when on (default)');
-  assert.equal(f.createdPayloads.length, 1, 'draft filed when on');
+  assert.equal(launches, 1, 'planner launches when on (default)');
+  assert.equal(createdPayloads.length, 1, 'draft filed when on');
 
   // 2. Turn planner off via master config planner=off (with operator-agent identity).
   await runConfig(['planner=off'], currentConfig);
@@ -116,13 +122,13 @@ test(`${proof} — planner launches when on, does not launch when off under any 
     since: new Date(f.now() - 45 * minute).toISOString(),
   };
   await f.cycle(currentConfig);
-  assert.equal(f.prompts.length, 1, 'no planner launch on empty board when planner=off');
+  assert.equal(launches, 1, 'no planner launch on empty board when planner=off');
 
   f.advance(15);
   f.setWork([makeWork('GY-502')]);
   await f.cycle(currentConfig);
-  assert.equal(f.prompts.length, 1, 'no planner launch on low-water board when planner=off');
-  assert.equal(f.createdPayloads.length, 1, 'no drafts filed while planner=off');
+  assert.equal(launches, 1, 'no planner launch on low-water board when planner=off');
+  assert.equal(createdPayloads.length, 1, 'no drafts filed while planner=off');
 
   // 3. Turn planner back on via planner=on: status shows on and planner launches again.
   await runConfig(['planner=on'], currentConfig);
@@ -130,8 +136,8 @@ test(`${proof} — planner launches when on, does not launch when off under any 
   const statusRestored = await readStatus(currentConfig);
   assert.deepEqual((statusRestored as any).planner, { on: true, draftsAwaitingCriteria: 0 }, 'planner=on restores planner in master status');
   await f.cycle(currentConfig);
-  assert.equal(f.prompts.length, 2, 'planner launches again after planner=on');
-  assert.equal(f.createdPayloads.length, 2, 'draft filed again after planner=on');
+  assert.equal(launches, 2, 'planner launches again after planner=on');
+  assert.equal(createdPayloads.length, 2, 'draft filed again after planner=on');
 
   // 4. Turn off again and restore via empty value (planner=).
   await runConfig(['planner=off'], currentConfig);
