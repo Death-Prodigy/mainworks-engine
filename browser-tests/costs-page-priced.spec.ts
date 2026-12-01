@@ -8,7 +8,7 @@ import { emptyRegistry, type AgentRegistry } from '../src/model/registry';
 // own default model does), gpt-6-astra is on none. The page is served the exact view `GET /api/costs`
 // returns, computed by the real `costSummary` over stubbed usage.
 
-const now = Date.now(), at = new Date(now).toISOString();
+const now = Date.parse('2026-11-28T12:00:00Z'), at = new Date(now).toISOString();
 const unpricedModel = (name: string) => ({ name, id: null, cost: { inputPerMTok: null, outputPerMTok: null }, capability: { tier: 'strong', contextTokens: null } });
 function registry(astraPriced: boolean): AgentRegistry {
   return { ...emptyRegistry(), models: [unpricedModel('claude-fable-5-2'), unpricedModel('glm-5.3'),
@@ -23,16 +23,26 @@ const rows = [row('w', 'worker', 'claude-a', 'claude-fable-5-2', 1_000_000, 100_
 
 async function open(page: Page, astraPriced: boolean) {
   const summary = costSummary(rows, registry(astraPriced), new Set(['GY-1']), now);
-  await page.route('**/api/**', route => {
+  const late = Number(process.env.BROWSER_BURST_LATE_LOAD_MS ?? 0);
+  let lateLogged = false;
+  await page.route('**/api/**', async route => {
     const url = new URL(route.request().url());
-    if (url.pathname === '/api/costs') return route.fulfill({ json: summary });
+    if (url.pathname === '/api/costs') {
+      if (late) {
+        if (!lateLogged) { lateLogged = true; console.log(`costs-page-priced: late load ${late} ms`); }
+        await new Promise(resolve => setTimeout(resolve, late));
+      }
+      return route.fulfill({ json: summary });
+    }
     return route.fulfill({ json: boardApi(url.pathname.slice(1) + url.search) });
   });
   await page.goto('/?sign-in#work');
   await page.getByLabel('Access token').fill('fixture');
   await page.getByRole('button', { name: 'Open control plane' }).click();
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings', exact: true }).click();
+  const costsLoaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/costs');
   await page.getByRole('navigation', { name: 'Pages in this section' }).getByRole('button', { name: 'Costs', exact: true }).click();
+  await costsLoaded;
   await expect(page.getByRole('main').getByRole('heading', { name: 'Costs', level: 1 })).toBeVisible();
   await expect(page.locator('[data-cost-window]')).toHaveCount(4);
   // GY-3485: By model, By account and the price sheet sit in the Details fold.

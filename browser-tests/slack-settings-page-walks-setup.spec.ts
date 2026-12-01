@@ -42,6 +42,18 @@ test('e2e:slack-settings-page-walks-setup — Settings › Slack walks the owner
     const { code } = await post('test-human-operator', 'sign-in-links', {});
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage();
+    let pinnedNow: string | null = null;
+    await page.clock.setFixedTime(Date.parse('2026-11-28T12:00:00Z'));
+    await page.route('**/api/work-snapshot', async route => {
+      const response = await route.fetch().catch(() => null);
+      if (!response) { await route.abort().catch(() => {}); return; }
+      if (pinnedNow && response.ok()) {
+        const json = await response.json() as Record<string, unknown>;
+        await route.fulfill({ response, json: { ...json, now: pinnedNow } }).catch(() => {});
+        return;
+      }
+      await route.fulfill({ response }).catch(() => {});
+    });
     await page.goto(`${url}/#sign-in=${code}&slack`);
     const step = (name: string) => page.getByRole('listitem', { name });
     await expect(step('Create the Slack app')).toContainText('Not done', settled);
@@ -84,7 +96,7 @@ test('e2e:slack-settings-page-walks-setup — Settings › Slack walks the owner
     await eventually(async () => { await loopPass(); return (await fetch(`${url}/api/slack`, { headers: { Authorization: 'Bearer test-human-operator' } }).then(response => response.json())).loop?.connected; }, 'the loop reporting the connection');
     await expect(page.getByRole('status', { name: 'Slack status' })).toContainText('Connected to #factory, no message yet', settled);
     slack.message({ channel: 'C0FACTORY', user: 'UOWNER', text: 'hello Lead', ts: '1700000200.000100' });
-    await eventually(async () => { await loopPass(); return (await fetch(`${url}/api/slack`, { headers: { Authorization: 'Bearer test-human-operator' } }).then(response => response.json())).loop?.lastMessageAt; }, 'the last message');
+    pinnedNow = await eventually(async () => { await loopPass(); return (await fetch(`${url}/api/slack`, { headers: { Authorization: 'Bearer test-human-operator' } }).then(response => response.json())).loop?.lastMessageAt; }, 'the last message');
     await expect(page.getByRole('status', { name: 'Slack status' })).toContainText('Connected to #factory, last message 0 min ago', settled);
     for (const name of ['Create the Slack app', 'Paste the two tokens', 'Pick the channel', 'Choose who may talk to the Lead', 'Connected']) await expect(step(name)).toContainText('Done');
     await expect(page.getByRole('button', { name: 'Disconnect' })).toBeVisible();

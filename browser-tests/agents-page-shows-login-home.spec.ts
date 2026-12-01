@@ -52,6 +52,8 @@ function buildRegistry(reachable: boolean): AgentRegistry {
 async function openAgents(page: Page, reachable: boolean) {
   const posted: { path: string; body: Record<string, unknown> }[] = [];
   const view = fleetView(buildRegistry(reachable), NOW);
+  const late = Number(process.env.BROWSER_BURST_LATE_LOAD_MS ?? 0);
+  let lateLogged = false;
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url());
     if (route.request().headers().authorization !== 'Bearer browser-fixture') return route.fulfill({ status: 401, json: { error: 'Rejected' } });
@@ -60,19 +62,36 @@ async function openAgents(page: Page, reachable: boolean) {
       posted.push({ path: url.pathname, body });
       return route.fulfill({ json: { id: '00000000-0000-4000-8000-000000000001', host: body.host, provider: body.provider, state: 'pending' } });
     }
-    if (url.pathname === '/api/agent-registry') return route.fulfill({ json: view });
+    if (url.pathname === '/api/agent-registry') {
+      if (late) {
+        if (!lateLogged) { lateLogged = true; console.log(`agents-page-shows-login-home: late load ${late} ms`); }
+        await new Promise(resolve => setTimeout(resolve, late));
+      }
+      return route.fulfill({ json: view });
+    }
     if (url.pathname === '/api/agent-registry/connect') return route.fulfill({ json: { connects: [] } });
     if (url.pathname === '/api/agent-registry/connect/providers') return route.fulfill({ json: { providers: [{ id: 'claude', label: 'Claude', kind: 'subscription', tier: 'strong', help: 'Claude subscription' }] } });
-    if (url.pathname === '/api/agent-registry/connect/host-key') return route.fulfill({ json: { hosts: [{ host: OTHER_HOST, registeredAt: at(-60_000) }, { host: LOGIN_HOME, registeredAt: at(-60_000) }] } });
-    if (url.pathname.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'fixture', role: 'admin' }, github: true, reviewProviders: ['github'], repository: 'fixture/repository', jobs: [], fleet: view } });
+    if (url.pathname === '/api/agent-registry/connect/host-key') {
+      if (late) await new Promise(resolve => setTimeout(resolve, late));
+      return route.fulfill({ json: { hosts: [{ host: OTHER_HOST, registeredAt: at(-60_000) }, { host: LOGIN_HOME, registeredAt: at(-60_000) }] } });
+    }
+    if (url.pathname.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'fixture', role: 'admin' }, github: true, reviewProviders: ['github'], repository: 'fixture/repository', jobs: [], ...(late ? {} : { fleet: view }) } });
     if (url.pathname.endsWith('/work-snapshot')) return route.fulfill({ json: { work: [], now: new Date(NOW).toISOString(), jobs: [] } });
     return route.fulfill({ json: [] });
   });
   await page.goto('/?sign-in#work');
   await page.getByLabel('Access token').fill('browser-fixture');
   await page.getByRole('button', { name: 'Open control plane' }).click();
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings', exact: true }).click();
+  const settingsLink = page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings', exact: true });
+  await settingsLink.waitFor({ state: 'visible' });
+  const agentsLoaded = Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/agent-registry' && response.request().method() === 'GET'),
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/agent-registry/connect/providers'),
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/agent-registry/connect/host-key'),
+  ]);
+  await settingsLink.click();
   await page.getByRole('navigation', { name: 'Pages in this section' }).getByRole('button', { name: 'Agents', exact: true }).click();
+  await agentsLoaded;
   await expect(page.getByRole('heading', { name: 'Agents', level: 1 })).toBeVisible();
   return { posted };
 }
