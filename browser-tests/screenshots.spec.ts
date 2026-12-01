@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
-import { NOW, boardApi } from './ui-board';
+import { NOW } from './ui-board';
+import { openSignedIn, signIn } from './signed-in';
 import { VERIFY_TIMEOUT_MS } from '../web/pages/login';
 
 // GY-161: every page of the dashboard, at desktop and phone width, over the board fixture
@@ -17,20 +18,19 @@ const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').re
 async function open(page: Page) {
   const retiredReads: string[] = [];
   await page.clock.setFixedTime(new Date(NOW));
-  await page.route('**/api/**', route => {
-    const url = new URL(route.request().url());
-    const retired = ['/api/events/stats', '/api/actions', '/api/analytics/attribution', '/api/analytics/attribution/drilldown',
-      '/api/validation/import/seal-authority', '/api/agent-registry/connect/hosts'].includes(url.pathname)
-      || url.pathname.startsWith('/api/attribution/');
-    if (route.request().method() === 'GET' && retired) {
-      retiredReads.push(url.pathname);
-      return route.fulfill({ status: 404, json: { error: 'Not found' } });
-    }
-    return route.fulfill({ json: boardApi(url.pathname.slice(1) + url.search) });
+  await openSignedIn(page, {
+    board: true,
+    onRoute: (route, _path, url, fallback) => {
+      const retired = ['/api/events/stats', '/api/actions', '/api/analytics/attribution', '/api/analytics/attribution/drilldown',
+        '/api/validation/import/seal-authority', '/api/agent-registry/connect/hosts'].includes(url.pathname)
+        || url.pathname.startsWith('/api/attribution/');
+      if (route.request().method() === 'GET' && retired) {
+        retiredReads.push(url.pathname);
+        return route.fulfill({ status: 404, json: { error: 'Not found' } });
+      }
+      return fallback();
+    },
   });
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
   await expect(page.getByRole('heading', { name: 'Work', level: 1 })).toBeVisible();
   return retiredReads;
 }
@@ -123,8 +123,7 @@ for (const width of loginWidths) test(`the sign-in page is captured in every sta
   await page.goto('/?sign-in#work');
   await expect(page.getByLabel('Access token')).toBeFocused();
   await shot('token-form');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await signIn(page, null);
   await expect(page.getByRole('status')).toHaveAttribute('aria-busy', 'true');
   await expect(page.getByRole('status')).toHaveText('Verifying connection…');
   await expect(page.getByRole('button', { name: 'Use another token' })).toHaveClass(/text-button/);

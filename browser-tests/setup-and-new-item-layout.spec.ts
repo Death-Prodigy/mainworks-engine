@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { at, buildDemoState } from '../scripts/docs-media-demo.mjs';
+import { installApiFixture } from './signed-in';
 
 // e2e:setup-and-new-item-layout — GY-3941: the pages the README and getting-started guide show first read
 // cleanly at 1280 and 390 px. On Setup, an unfinished step's action button leaves space above the next
@@ -7,14 +8,9 @@ import { at, buildDemoState } from '../scripts/docs-media-demo.mjs';
 
 async function serve(page: Page, phase: 'setup' | 'before-create') {
   const state = buildDemoState(phase);
-  await page.route('**/api/**', route => {
-    const path = new URL(route.request().url()).pathname.slice('/api/'.length);
-    if (path === 'status') return route.fulfill({ json: state.status });
-    if (path === 'work-snapshot') return route.fulfill({ json: { work: state.work, jobs: [], now: at(0) } });
-    if (path === 'board') return route.fulfill({ json: state.board });
-    if (path === 'flow') return route.fulfill({ json: state.flow });
-    if (path === 'work') return route.fulfill({ json: state.work });
-    return route.fulfill({ json: [] });
+  await installApiFixture(page, {
+    token: null, work: state.work, now: at(0), status: state.status,
+    routes: { board: state.board, flow: state.flow },
   });
 }
 

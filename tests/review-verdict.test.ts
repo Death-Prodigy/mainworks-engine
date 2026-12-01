@@ -18,9 +18,9 @@ import { postReview, readReviewBinding, reviewBindingFile, reviewBindingSchema, 
 import { independenceRefusal, headRefusal, reviewLaunchBodySchema, secondVerdictRefusal, tokenRefusal, launchTokenActor } from '../src/server/review-verdict.js';
 /** Whether a standing launch still authorizes this bearer. */
 const tokenRegistered = async (services: Parameters<typeof launchTokenActor>[0], tokenHash: string) => !!await launchTokenActor(services, tokenHash);
-import { assertReviewCandidate, readReviewLedger, reviewRecordSchema, reviewPrompt, saveReviewerProfile, staleReviewReason } from '../src/reviewer.js';
+import { assertReviewCandidate, readReviewLedger, reviewRecordSchema, reviewPrompt, staleReviewReason } from '../src/reviewer.js';
 import { reviewStandard } from '../src/review-prompt.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -29,6 +29,7 @@ import { registryFixture } from './helpers/registry-fixture.js';
 import { hostname } from 'node:os';
 import { observationFixture } from './helpers/observation-fixture.js';
 import { api } from './helpers/api.js';
+import { setupReviewMaster } from './helpers/product-review-fixture.js';
 
 /** A fresh registry per launch: the registry alone grants the reviewer its slot. */
 const reviewProbe = () => registryFixture(hostname(), ['claude'], ['reviewer']).probe;
@@ -160,12 +161,11 @@ test('unit:review-post-control-plane-api — the binding gains mode, head, baseT
   await assert.rejects(postReview({ event: 'APPROVE', body, cliPath: launcher, environment: { ...environment, GRAPHYARD_REVIEW: `GY-7@${M}` } }, { run, fetch: fetcher }), /not this launch's GY-7@/);
 
   // The launch: a control-plane head is launched without a reviewer App, writes the binding with the token, registers the launch and records only the hash.
-  const root = await temporaryDirectory('review-verdict-master'), credentialDirectory = await temporaryDirectory('review-verdict-credentials');
+  const { root } = await setupReviewMaster('review-verdict-master', {
+    herdrWorkspace: 'workspace-mainworks',
+    profile: { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] },
+  });
   {
-    (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-    const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-    await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'workspace-mainworks' }, coordinatorStatus as typeof fetch);
-    await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
     assert.equal((await loadMasterConfig(root)).reviewer, undefined, 'no reviewer App is bound');
     const calls: string[][] = [], registered: unknown[] = [];
     const herdr = (_command: string, args: string[]) => { calls.push(args); return startedAtOnce(args) ?? JSON.stringify({ result: args[0] === 'tab' ? { type: 'tab_created', root_pane: { pane_id: 'pane-review', tab_id: 'tab-review' }, tab: { tab_id: 'tab-review' } } : args[0] === 'pane' && args[1] === 'list' ? { panes: [] } : {} }); };
@@ -277,11 +277,10 @@ test('unit:review-request-names-merge-base — the reviewer request, the session
   assert.doesNotMatch(prompt, new RegExp(repo.tip), 'the base tip is in no command the request judges the diff with');
   // The launch: the session binding and the registered launch record that same base, and the
   // route registers a launch on no other base.
-  repo.git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  const credentialDirectory = await temporaryDirectory('review-merge-base-credentials');
-  const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(repo.root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'workspace-mainworks' }, coordinatorStatus as typeof fetch);
-  await saveReviewerProfile(repo.root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
+  await setupReviewMaster('review-merge-base', {
+    root: repo.root, herdrWorkspace: 'workspace-mainworks',
+    profile: { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] },
+  });
   const calls: string[][] = [], registered: unknown[] = [];
   const herdr = (_command: string, args: string[]) => { calls.push(args); return startedAtOnce(args) ?? JSON.stringify({ result: args[0] === 'tab' ? { type: 'tab_created', root_pane: { pane_id: 'pane-merge-base', tab_id: 'tab-merge-base' }, tab: { tab_id: 'tab-merge-base' } } : args[0] === 'pane' && args[1] === 'list' ? { panes: [] } : {} }); };
   await launchReview(repo.root, movedBaseItem('GY-2948', repo), 'reviewer-claude', [], now(), { probe: reviewProbe(), run: herdr, registerLaunch: async (_work, launch) => { registered.push(launch); return { launch: 'launch-merge-base' }; } });
@@ -503,10 +502,11 @@ const herdrStub = (calls: string[][]) => (_command: string, args: string[]) => {
 const tabsOf = (calls: string[][]) => calls.filter(args => args[0] === 'tab' && args[1] === 'create');
 /** A master root with a reviewer profile and no App credential. */
 async function reviewerMaster(label: string) {
-  const { root, git } = await gitRepo({ label }), credentials = await temporaryDirectory(`${label}-credentials`);
-  git('remote', 'add', 'origin', `https://github.com/${repository}.git`);
-  await setupMaster(root, { url, token: tokenOf(coordinator), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'workspace-mainworks', run: { worktreeRoot: await temporaryDirectory('review-checkouts', join(process.cwd(), '.graphyard')) } });
-  await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
+  const { root, credentialDirectory: credentials } = await setupReviewMaster(label, {
+    url, token: tokenOf(coordinator), repository, herdrWorkspace: 'workspace-mainworks',
+    worktreeRoot: await temporaryDirectory('review-checkouts', join(process.cwd(), '.graphyard')),
+    profile: { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] },
+  });
   return { root, credentials };
 }
 

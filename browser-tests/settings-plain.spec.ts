@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { emptyRegistry, fleetView, foldObservation, proposedRuntimes, type AgentRegistry } from '../src/model/registry';
 import { NOW, boardApi } from './ui-board';
+import { openSignedIn } from './signed-in';
 
 // GY-3482: the Settings pages read in plain words. With an automation identity, an account whose
 // smoke test the provider refused with a 429 JSON body and a live master seeded, Operator
@@ -34,17 +35,12 @@ const operatorAgents = [{ id: identityId, displayName: 'Master loop', capabiliti
 async function open(page: Page, alerts: number | false) {
   await page.clock.setFixedTime(new Date(NOW));
   const view = fleetView(registry(), NOW);
-  await page.route('**/api/**', route => {
-    const url = new URL(route.request().url()), path = url.pathname.slice('/api/'.length);
-    if (path === 'agent-registry') return route.fulfill({ json: view });
-    if (path === 'operator-agents') return route.fulfill({ json: operatorAgents });
-    if (path.startsWith('agent-registry/connect')) return route.fulfill({ json: { connects: [], providers: [], hosts: [] } });
-    const json = boardApi(url.pathname.slice(1) + url.search);
-    return route.fulfill({ json: path === 'status' ? { ...json, setup: { ...(json as any).setup, alerts } } : json });
+  await openSignedIn(page, {
+    board: true,
+    routes: { 'agent-registry': view, 'operator-agents': operatorAgents },
+    status: { setup: { ...(boardApi('status') as any).setup, alerts } },
+    onRoute: (route, path, _url, fallback) => path.startsWith('agent-registry/connect') ? route.fulfill({ json: { connects: [], providers: [], hosts: [] } }) : fallback(),
   });
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
   await expect(page.getByRole('heading', { name: 'Work', level: 1 })).toBeVisible();
 }
 

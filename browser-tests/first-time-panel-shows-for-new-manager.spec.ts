@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
-import { boardFromStatus } from '../src/model/board';
+import { openSignedIn } from './signed-in';
 import { serveXterm } from './xterm';
 
 // e2e:first-time-panel-shows-for-new-manager — GY-4066, re-landed as GY-4071: a manager whose browser has not
@@ -67,17 +67,7 @@ test('e2e:first-time-panel-shows-for-new-manager — the checklist with its exac
   test.setTimeout(120_000);
   await serveXterm(page); // the Lead page's xterm.js, served locally (GY-3357)
   await page.routeWebSocket(/\/api\/terminal/, () => {});
-  await page.route('**/api/**', async route => {
-    const { pathname } = new URL(route.request().url());
-    const now = new Date().toISOString();
-    if (pathname.endsWith('/status')) return route.fulfill({ json: { ...status, actor: state.actor, now } });
-    if (pathname.endsWith('/work-snapshot')) return route.fulfill({ json: { work: state.work, now } });
-    if (pathname.endsWith('/board')) return route.fulfill({ json: boardFromStatus(state.work as never, Date.parse(now), null) });
-    return route.fulfill({ json: [] });
-  });
-  await page.goto('/?sign-in#home');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page, { work: () => state.work, now: () => new Date().toISOString(), status: () => ({ ...status, actor: state.actor, now: new Date().toISOString() }), hash: '#home' });
   await homeShown(page);
 
   mkdirSync(shots, { recursive: true });

@@ -1,6 +1,6 @@
-import { test, expect, type Page } from '@playwright/test';
-import { boardFromStatus } from '../src/model/board';
+import { test, expect } from '@playwright/test';
 import { VERIFY_TIMEOUT_MS } from '../web/pages/login';
+import { openSignedIn } from './signed-in';
 
 // GY-2011: an item page opens on its plain summary and folds description and criteria under Details.
 
@@ -9,26 +9,11 @@ const work = [
   { dependencies: [], scenarioRequirements: [], id: 'w-api', key: 'GY-10', title: 'Signup API', summary: 'The signup API answers.', description: 'Full API detail.', type: 'feature', priority: 1, stage: 'ready', stageEnteredAt: now, ready: true, policy: { review: true, checks: ['test'] }, policyRevision: 1, revision: 1, violations: [], workspaces: [], criteria: [{ id: 'AC-1', text: 'API works', proofs: ['unit:api'] }], evidence: [], gates: [] },
 ];
 
-async function fixture(page: Page) {
-  await page.route('**/api/**', async route => {
-    if (route.request().headers().authorization !== 'Bearer browser-fixture') return route.fulfill({ status: 401, json: { error: 'Rejected' } });
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'fixture', role: 'admin', sessionKind: 'human' }, github: true, reviewProviders: ['github'], repository: 'fixture/repository', jobs: [] } });
-    if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work, now } });
-    if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus(work as any, Date.parse(now), null) });
-    if (path.includes('/events')) return route.fulfill({ json: [] });
-    return route.fulfill({ json: path.endsWith('/work') ? work : [] });
-  });
-}
-
 test('integration:item-details — an item page opens on its plain summary and folds Details', async ({ page }) => {
   // GY-3798: a loaded batch-gate host can spend past the 5 s expect default (and near 30 s) on sign-in alone.
   test.setTimeout(2 * VERIFY_TIMEOUT_MS);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await fixture(page);
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('browser-fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page, { work, now });
   await expect(page.getByRole('heading', { name: 'Work', exact: true })).toBeVisible({ timeout: VERIFY_TIMEOUT_MS });
 
   await page.getByRole('link', { name: /Signup API.*GY-10/ }).click();

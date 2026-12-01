@@ -1,38 +1,16 @@
-import { test, expect, type BrowserContext, type Page } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from '../tests/helpers/postgres';
 import { fakeHosts } from '../tests/helpers/fake-hosts';
 import { readHostReadings, type HostReading } from '../src/hosts';
 import { defaultChildRun } from '../src/child-runner';
-import { Engine } from '../src/engine';
-import { server } from '../src/server';
 import { encodeLoopHosts, loopHostsHeader, loopPresenceHeader, loopSupervisionHeader } from '../src/model/loop-presence';
 import { coordinationViewHeader } from '../src/server/work-view';
+import { openLivePlane, signInWithLink } from './signed-in';
 
 // e2e:workers-shows-shared-machine-once — GY-4245 AC-1: with two factories using one build machine,
 // the Workers page at 1280 px and 390 px shows that machine once, naming both factories, and never
 // shows a host add instruction for it.
-
-async function plane(context: BrowserContext, label: string) {
-  const store = await withDatabase(label);
-  await store.init();
-  const engine = new Engine(store, 120, 'fixture/factory-alpha');
-  engine.gitRunner = null;
-  const http = server(engine, [
-    { id: 'operator', role: 'admin', sessionKind: 'human', token: 'test-human-operator' },
-    { id: 'loop', role: 'coordinator', sessionKind: 'ai', token: 'test-loop' },
-  ]);
-  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
-  const url = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
-  await context.route('**/*', async route => {
-    const { pathname, search } = new URL(route.request().url());
-    await route.fetch(pathname.startsWith('/api/') ? { url: url + pathname + search } : {})
-      .then(response => route.fulfill({ response }), () => route.abort('connectionrefused'));
-  });
-  const close = async () => { await context.unrouteAll(); await new Promise<void>(resolve => http.close(() => resolve())); await store.close(); };
-  return { url, close };
-}
 
 async function prepareAndRead(label: string) {
   const hosts = await fakeHosts(label, [{ name: 'shared-box' }]);
@@ -60,10 +38,7 @@ async function seedLoopRead(url: string, readings: HostReading[]) {
 }
 
 async function openWorkers(page: Page, url: string) {
-  const signIn = await fetch(`${url}/api/sign-in-links`, { method: 'POST', headers: { Authorization: 'Bearer test-human-operator' } });
-  expect(signIn.status).toBe(200);
-  const { code } = await signIn.json() as { code: string };
-  await page.goto(`/#sign-in=${code}&work`);
+  await signInWithLink(page, url);
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible({ timeout: 15_000 });
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings', exact: true }).click();
   await page.getByRole('navigation', { name: 'Pages in this section' }).getByRole('button', { name: 'Workers', exact: true }).click();
@@ -75,7 +50,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     test.setTimeout(90_000);
     await page.setViewportSize(viewport);
     const readings = await prepareAndRead(`workers_shared_machine_${viewport.width}`);
-    const { url, close } = await plane(context, `workers_shared_machine_${viewport.width}`);
+    const { url, close } = await openLivePlane(context, `workers_shared_machine_${viewport.width}`, { repository: 'fixture/factory-alpha' });
     try {
       await seedLoopRead(url, readings);
       await openWorkers(page, url);

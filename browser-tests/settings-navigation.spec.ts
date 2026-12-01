@@ -1,21 +1,15 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardApi } from './ui-board';
+import { openSignedIn } from './signed-in';
 
 // GY-3598: the four places. Settings holds Agents, Workers, Costs, Setup, Delivery and Help, with
 // Operator automation behind an Advanced fold for the admin alone; Product sits under Lead and
 // Test cases under Work → Advanced. Each is reached by click and by keyboard at 1280px and 390px,
 // the old direct links still open, and nothing scrolls sideways.
 
-async function open(page: Page, role: string, hash = '') {
-  await page.route('**/api/**', route => {
-    const url = new URL(route.request().url());
-    if (url.pathname === '/api/operator-agents') return route.fulfill({ json: [{ id: 'a', displayName: 'Master loop', capabilities: ['work.create'], scope: { repositories: [], workItems: [] }, fingerprints: [], revision: 1, revokedAt: null, lastMutation: { kind: 'create', actor: 'operator', at: '2026-01-01T00:00:00Z', reason: 'Scoped master loop' } }] });
-    return route.fulfill({ json: boardApi(url.pathname.slice(1) + url.search, role) });
-  });
-  await page.goto(`/?sign-in${hash}`);
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
-}
+const open = (page: Page, role: string, hash = '') => openSignedIn(page, {
+  board: role, hash,
+  routes: { 'operator-agents': [{ id: 'a', displayName: 'Master loop', capabilities: ['work.create'], scope: { repositories: [], workItems: [] }, fingerprints: [], revision: 1, revokedAt: null, lastMutation: { kind: 'create', actor: 'operator', at: '2026-01-01T00:00:00Z', reason: 'Scoped master loop' } }] },
+});
 
 const primary = (page: Page) => page.getByRole('navigation', { name: 'Main' });
 const tabs = (page: Page) => page.getByRole('navigation', { name: 'Pages in this section' });

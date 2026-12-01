@@ -5,33 +5,30 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { hostname } from 'node:os';
-import { fileURLToPath } from 'node:url';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { loopStateClient, loopStateContext, type LoopStateClient } from '../src/loop-state.js';
-import { launchReview, readReviewLedger, reconcileReviews, saveReviewLedger, saveReviewerProfile, type ReviewRecord } from '../src/reviewer.js';
+import { launchReview, readReviewLedger, reconcileReviews, saveReviewLedger, type ReviewRecord } from '../src/reviewer.js';
 import type { HeadlessExec } from '../src/headless-session.js';
 import type { Work } from '../src/model.js';
 import { clearRuns } from '../src/runner/registry.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { patchEnv } from './helpers/env.js';
+import { setupReviewMaster } from './helpers/product-review-fixture.js';
 
 // GY-3990: a review is reserved by one conditional insert on the control plane (the head-and-kind
 // slot row), not a host lock file whose stale-break let a second launcher take a held reservation.
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const sha = (label: string) => label.padEnd(40, 'f');
 const B = sha('b1');
-const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
 const registerLaunch = async () => ({ launch: 'fixture-launch' });
 
 async function boundMaster() {
-  const root = await temporaryDirectory('reservation'), credentialDirectory = await temporaryDirectory('reservation-credentials');
-  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'wE' }, coordinatorStatus as typeof fetch);
-  await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude', kind: 'claude', concurrency: 10 });
+  const { root } = await setupReviewMaster('reservation', {
+    herdrWorkspace: 'wE',
+    profile: { name: 'claude-reviewer', agentName: 'review-claude', kind: 'claude', concurrency: 10 },
+  });
   return { root, cleanup: async () => { clearRuns(); } };
 }
 function work(key: string, head: string): Work {

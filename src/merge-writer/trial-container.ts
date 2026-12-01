@@ -92,9 +92,22 @@ if guardian == 0:
         status = 137
         if not owner_gone():
             client = subprocess.Popen(docker + ['start', '--attach', '--interactive', container_name])
-            while client.poll() is None:
-                if select.select([reader], [], [], 0.05)[0]:
-                    break
+            pidfd = None
+            try:
+                if hasattr(os, 'pidfd_open'):
+                    pidfd = os.pidfd_open(client.pid)
+            except OSError:
+                pidfd = None
+            try:
+                while client.poll() is None:
+                    if pidfd is not None:
+                        if reader in select.select([reader, pidfd], [], [])[0]:
+                            break
+                    elif select.select([reader], [], [], 0.05)[0]:
+                        break
+            finally:
+                if pidfd is not None:
+                    os.close(pidfd)
             # Remove first: this also ends the attached client and its output pipes.
             subprocess.run(docker + ['rm', '--force', '--volumes', container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             removed = True
