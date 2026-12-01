@@ -199,6 +199,8 @@ export interface DaemonEffects {
   adoptRuns?: () => Promise<AdoptedRun[]>;
   /** Tells the process supervisor the loop is alive, so a hung cycle becomes a restart. */
   notify?: (state: 'ready' | 'alive') => void | Promise<void>;
+  /** GY-4489: refreshes loop presence headers on the control plane immediately when a cycle-failure incident opens or clears. */
+  reportCycleFailure?: () => Promise<void>;
   /** POSTs one plain-text line to the operator's alert webhook (GY-3101: `run.alertUrl`, any receiver that takes a body, such as an ntfy topic). Absent, no alert is sent. */
   alertWebhook?: (text: string) => Promise<void>;
   /** GY-4073: whether the factory's Slack app is connected, so the alerts also post to its channel without run.alertUrl. */

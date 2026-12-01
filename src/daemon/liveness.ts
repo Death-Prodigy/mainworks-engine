@@ -89,6 +89,14 @@ function backingOff(failures: CycleFailures | undefined, now: number) {
   return Number.isFinite(dueAt) ? { last, consecutive: failures.consecutive, dueAt } : null;
 }
 
+/** GY-4489: three consecutive failed cycles raise one Home and status incident line, cleared by the next completed cycle. */
+export const cycleFailureIncidentThreshold = 3;
+export function cycleFailureIncident(failures: Pick<CycleFailures, 'consecutive' | 'last'> | null | undefined): string | null {
+  if (!failures || failures.consecutive < cycleFailureIncidentThreshold || !failures.last) return null;
+  const firstLine = failures.last.reason.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? 'unknown error';
+  return `The loop has failed ${failures.consecutive} cycles in a row: ${firstLine}`;
+}
+
 /**
  * Records a rejection that escaped the cycle (or the configuration reload before it) as a failed
  * cycle: the counter advances, the failure and its cause are kept on the cursor, and the delay
@@ -196,44 +204,6 @@ export function watchdogPlan(environment: Record<string, string | undefined>, in
     refusal: windowMs !== null && windowMs <= 2 * intervalMs
       ? `The supervisor's watchdog window (${seconds(windowMs)}) is not longer than two cycle intervals (${seconds(2 * intervalMs)}); raise WatchdogSec or shorten run.intervalSeconds, or the supervisor will restart a healthy loop mid-cycle`
       : null };
-}
-
-/** The loop's keep-alive to its supervisor, fed on progress (GY-3341). */
-export interface LoopHeartbeat {
-  /** Records progress — a step settled, an effect answered, a cycle completed — and sends the keep-alive one is due. */
-  mark(): void;
-  /** Stops the heartbeat; the loop is stopping or restarting. */
-  stop(): void;
-}
-
-/**
- * GY-3341: the supervisor's keep-alive, sent on progress rather than once per cycle. A slow host
- * made cycles that still progressed outlast the watchdog window, and systemd killed a healthy loop
- * mid-cycle. Every progress mark — each step that settles, each effect that answers, each cycle
- * that completes — sends the keep-alive when one is due (never more than one per third of the
- * window), and a timer holds the window open between marks while the last one is fresh. A loop
- * that makes no progress for the whole window sends nothing, so the supervisor restarts exactly
- * the loop that hung. Without a supervisor the heartbeat records progress for the cursor alone.
- */
-export function loopHeartbeat(notify: () => void | Promise<void>, windowMs: number | null, options: { now?: () => number; log?: (line: string) => void } = {}): LoopHeartbeat {
-  const now = options.now ?? Date.now;
-  const nudgeMs = windowMs === null ? Number.POSITIVE_INFINITY : Math.max(250, Math.floor(windowMs / 3));
-  let lastProgress = now(), lastBeat = Number.NaN;
-  let timer: NodeJS.Timeout | undefined;
-  const beat = () => {
-    const at = now();
-    if (Number.isFinite(lastBeat) && at - lastBeat < nudgeMs) return;
-    lastBeat = at;
-    void Promise.resolve(notify()).catch(error => options.log?.(`[mainworks-master] supervisor notification failed: ${message(error)}`));
-  };
-  if (windowMs !== null) {
-    timer = setInterval(() => { if (now() - lastProgress <= windowMs) beat(); }, nudgeMs);
-    timer.unref?.();
-  }
-  return {
-    mark() { lastProgress = now(); beat(); },
-    stop() { if (timer) clearInterval(timer); },
-  };
 }
 
 /** The responsive interval a failed cycle's backoff starts from when the configured interval is longer. */

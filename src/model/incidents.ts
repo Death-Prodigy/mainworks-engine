@@ -35,9 +35,11 @@ export interface StatusSnapshot {
   publicLink?: { doing: string; lastPublic?: string | null } | null;
   /** GY-3833: non-blank lines in src/ and tests/ at the latest verified commit, with the seven-day change. */
   codeSize?: { source: number; tests: number; sourceChange: number | null; testsChange: number | null } | null;
+  /** GY-4489: standing loop failure incident reported by the live loop after 3+ consecutive failed cycles. */
+  setup?: { cycleFailure?: string | null } | null;
 }
 
-type IncidentKind = 'release-check' | 'not-pushed' | 'accounts' | 'machine-away' | 'no-merge' | 'repeated-failure' | 'public-link';
+type IncidentKind = 'release-check' | 'not-pushed' | 'accounts' | 'machine-away' | 'no-merge' | 'repeated-failure' | 'public-link' | 'loop-failing';
 /** GY-3690: the incident's and `master status`'s attention line's words. */
 export const publicLinkOffLine = 'Invited people cannot open the dashboard: the public link is off although you turned it on';
 /** One card: what broke, the impact, what the team is doing, and the one action — none when it heals itself. */
@@ -258,6 +260,17 @@ export function incidentsFromStatus(status: StatusSnapshot, work: Work[], now: n
       action: filed ? { label: 'Open the item', open: 'item', item: filed.id } : { label: 'Ask the Lead', open: 'lead' },
     });
   }
+  // 8. GY-4489: the loop has failed three or more consecutive cycles.
+  const cycleFailure = typeof status.setup?.cycleFailure === 'string' && status.setup.cycleFailure.trim() ? status.setup.cycleFailure.trim() : null;
+  if (cycleFailure) {
+    incidents.push({
+      kind: 'loop-failing',
+      broke: cycleFailure,
+      impact: 'Nothing is dispatching, reviewing or merging while every cycle fails.',
+      doing: 'The supervisor restarts the loop if no cycle completes within its watchdog window.',
+      action: { label: 'Ask the Lead', open: 'lead' },
+    });
+  }
   return incidents;
 }
 
@@ -281,7 +294,7 @@ export function statusLine(status: StatusSnapshot, work: Work[], incidents: Inci
   const deployed = status.app?.deployedAt ? Date.parse(status.app.deployedAt) : null;
   const working = builders?.live ?? inFlight(work, now).length;
   return {
-    state: incidents.some(incident => incident.kind === 'no-merge') ? 'Stopped' as const : incidents.length ? 'Slowed' as const : working === 0 ? 'Idle' as const : 'Moving' as const,
+    state: incidents.some(incident => incident.kind === 'no-merge' || incident.kind === 'loop-failing') ? 'Stopped' as const : incidents.length ? 'Slowed' as const : working === 0 ? 'Idle' as const : 'Moving' as const,
     builders: { working, allowed: builders?.limit ?? null },
     machines: { ready: hosts.filter(host => !host.away).length, configured: hosts.length },
     lastLive: deployed === null ? null : span(now - deployed),
