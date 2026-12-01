@@ -1,6 +1,6 @@
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -24,8 +24,20 @@ import { until } from './helpers/until.js';
 // The head's own catalog is placed as the daily run places it and priced that way.
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const text = (file: string) => readFileSync(join(root, file), 'utf8');
+const fileCache = new Map<string, string>();
+const text = (file: string) => {
+  const cached = fileCache.get(file);
+  if (cached !== undefined) return cached;
+  const content = readFileSync(join(root, file), 'utf8');
+  fileCache.set(file, content);
+  return content;
+};
 const catalog = readdirSync(join(root, 'e2e/cases')).filter(name => name.endsWith('.json')).map(name => name.slice(0, -5));
+const catalogTree = [
+  ...catalog.map(id => `e2e/cases/${id}.json`),
+  ...readdirSync(join(root, 'e2e/cases')).filter(name => name.endsWith('.d')).flatMap(dir =>
+    readdirSync(join(root, 'e2e/cases', dir)).map(file => `e2e/cases/${dir}/${file}`)),
+].join('\n');
 const delivery = JSON.parse(text('graphyard.json')).delivery ?? {};
 const compose = new Set((delivery.applications ?? []).filter((application: { kind: string }) => application.kind === 'compose').map((application: { id: string }) => application.id));
 /** The cases only this machine can run: one bound to a Compose application, one whose text or tests name what a test machine lacks,
@@ -46,17 +58,17 @@ const passing = (proofs: readonly string[]) => ({ build: 'pass', tests: { passed
   e2e: proofs.map(proof => ({ proof, case: proof.slice(4), executed: 1, failed: 0 })) }) as unknown as MergeTrialRun;
 const reading = (name: string, cores: number, busy: number): HostReading => ({ name, cores, busy, steal: 0, celsius: null, limit: 90, away: false });
 
-const extras = (directory: string) => { try { return readdirSync(join(root, directory)).map(name => directory + name).join('\n'); } catch { return ''; } };
+const execFileAsync = promisify(execFile);
 
 /** The head's catalog diagnosed over `hosts`: each shard as it ran, with the bound this machine's trials were given. */
 async function placed(hosts: readonly HostReading[]) {
   const ran: { host: string; cases: string[]; timeout?: number }[] = [];
   const reads = {
     baseBranch: 'main', now: Date.now, fetch: async () => 'a'.repeat(40),
-    // GY-4477: ls-tree answers as git does — the catalog for `COMMIT:e2e/cases`, a case's own `.d/` files for `-- e2e/cases/ID.d/`.
-    // Answering the second with the whole catalog had placement read 548 missing files per case: 21 s of this file's time in trials.
+    // GY-4477/GY-4480: ls-tree answers as git does — the catalog for `COMMIT:e2e/cases`, and the
+    // recursive `e2e/cases/` tree for `-r --name-only COMMIT -- e2e/cases/`.
     git: async (args: string[]) => args[0] !== 'ls-tree' ? text(args[1]!.slice(args[1]!.indexOf(':') + 1))
-      : args[2]!.endsWith(':e2e/cases') ? catalog.map(id => `${id}.json`).join('\n') : extras(args[4]!),
+      : args[2]!.endsWith(':e2e/cases') ? catalog.map(id => `${id}.json`).join('\n') : catalogTree,
     trial: async (_commit: string, _files: readonly string[], item: { criteria: { proofs: string[] }[] }, ...rest: unknown[]) => {
       const proofs = item.criteria.flatMap(criterion => criterion.proofs);
       if (proofs.length) ran.push({ host: 'local', cases: proofs, timeout: rest[6] as number | undefined });
@@ -69,6 +81,7 @@ async function placed(hosts: readonly HostReading[]) {
   return { ran, result: await batchGatePorts({ ...reads, git: reads.git! }, []).diagnose('b'.repeat(40)) };
 }
 
+describe('e2e-catalog-fits-bound', { concurrency: true }, () => {
 test('integration:e2e-catalog-fits-bound — the whole catalog ends inside 45 minutes on this machine and on the test machines, as the 04:23Z run found them', async () => {
   assert.equal(gateLimitMs, 45 * 60_000, 'the 45-minute bound stays');
   const msi = 'gy-compute@vish-msi-compute', omarchy = 'gy-compute@omarchypc-compute';
@@ -138,7 +151,7 @@ test('integration:e2e-catalog-fits-bound — after a loop restart each of this m
     const reads = {
       baseBranch: 'main', now: Date.now,
       fetch: async () => { git(checkout, 'fetch', '-q', 'origin', 'main'); return git(checkout, 'rev-parse', 'origin/main'); },
-      git: async (args: string[], extra?: Record<string, string>) => execFileSync('git', ['-C', checkout, ...args], { encoding: 'utf8', env: { ...env, ...extra } }),
+      git: async (args: string[], extra?: Record<string, string>) => (await execFileAsync('git', ['-C', checkout, ...args], { encoding: 'utf8', env: { ...env, ...extra } })).stdout,
       trial: async () => { throw new Error('the diagnostics run detached, not in-process'); },
       // The suite ends at once; a lane of the catalog waits.
       launchTrialRun: (request: TrialRunRequest) => {
@@ -230,4 +243,5 @@ test('integration:e2e-catalog-fits-bound — a shard that cannot make its worktr
   const entries = (await readFile(join(root, 'records'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(entries.map(entry => [entry.proof, entry.executed, entry.failed]), [['e2e:first', 0, 1], ['e2e:second', 0, 1]], `every case fails, none as a pass: ${JSON.stringify(entries)}`);
   for (const entry of entries) assert.match(entry.failingStep, new RegExp(`^the shard's worktree of [0-9a-f]{12} failed: .*Could not read ${tree}`));
+});
 });
