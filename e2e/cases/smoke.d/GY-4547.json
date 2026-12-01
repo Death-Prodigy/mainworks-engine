@@ -1,0 +1,1 @@
+{ "kind": "command", "name": "workers-follow-registry reuses the migrated schema, removes fixed startup waits and subprocess setup, and keeps every registry assertion without a wall-clock duration check (GY-4547)", "run": "node --import tsx tests/helpers/run-tests.ts tests/workers-follow-registry-cost.test.ts tests/workers-follow-registry.test.ts", "timeoutSeconds": 60 }
