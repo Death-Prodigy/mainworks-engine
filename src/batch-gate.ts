@@ -473,6 +473,10 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
       });
     }
     const verify = async (): Promise<GateOutcome> => {
+      // Publish before the record names the commit verified: a mid-flight checkpoint writes the shared record, so readers never see a verified commit the ref does not yet carry.
+      try { await ports.publish?.(tip); record.published = tip; clearGateNote(record, 'verified-ref'); } catch (error) {
+        setGateNote(record, 'verified-ref', errorText(error));
+      }
       const reverted = revertedShas(record);
       record.merges = pushBounded(record.merges, landings.filter(landing => landing.item && !reverted.has(landing.sha) && !record.merges.some(merge => merge.sha === landing.sha))
         .map(landing => ({ sha: landing.sha, item: landing.item!.key, reverted: false })), revertRateWindow);
@@ -485,9 +489,6 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
           if (reading) record.codeSize = recordCodeSize(record.codeSize, { day: record.verifiedAt.slice(0, 10), commit: tip, ...reading });
           clearGateNote(record, 'code-size');
         } catch (error) { setGateNote(record, 'code-size', errorText(error)); }
-      }
-      try { await ports.publish?.(tip); record.published = tip; clearGateNote(record, 'verified-ref'); } catch (error) {
-        setGateNote(record, 'verified-ref', errorText(error));
       }
       return { outcome: 'verified', tip, checks, flakes, knownRed, ...(knownFlaky.length ? { knownFlaky } : {}) };
     };
