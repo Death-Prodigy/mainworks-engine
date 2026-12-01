@@ -1,15 +1,13 @@
 import { test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { trialDockerHost } from './helpers/merge-writer-cycle.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
-import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
-import { trialFloorAttention, trialStartOrder, type TrialLoad } from '../src/merge-writer/trial-load.js';
+import { trialFloorAttention, trialStartOrder } from '../src/merge-writer/trial-load.js';
 import { runTrial, TrialHostFaultError, trialHostFaultPrefix, trialTemporaryRoot, trialTemporaryRootReport } from '../src/merge-writer/trial.js';
 import { verificationStep } from '../src/merge-writer/worker-verification.js';
 import { workerVerificationPump } from '../src/daemon/worker-verification.js';
@@ -31,54 +29,7 @@ const coordinator = { id: 'host', role: 'coordinator' as const, token: 'host-' +
 let engine: Engine, url = '';
 useTestStore('starve-complete', { leaseSeconds: 600, principals: [operator, worker, coordinator], credentials: [worker, coordinator] }, ctx => { ({ engine, url } = ctx); engine.gitRunner = null; });
 const small = 15_700_000_000;
-
-const fakeDocker = (log: string) => `#!/bin/sh
-echo "$*" >> ${JSON.stringify(log)}
-case "$3" in
-  start) for name; do :; done; echo $$ > ${JSON.stringify(log)}."$name"; exec sleep 60 ;;
-  rm) for name; do :; done; kill "$(cat ${JSON.stringify(log)}."$name")" 2>/dev/null; exit 0 ;;
-esac
-exit 0
-`;
-const fakeDf = `#!/bin/sh
-for path; do :; done
-echo Avail
-if [ -f "$path/.avail" ]; then cat "$path/.avail"; else echo 100000000000; fi
-`;
-
-async function machine(label: string) {
-  const base = await temporaryDirectory(label, process.cwd());
-  const bin = join(base, 'bin'), log = join(base, 'docker.log'), slots = join(base, 'slots'), children: ChildProcess[] = [];
-  await mkdir(bin); await mkdir(join(base, 'hwmon'));
-  await writeFile(join(bin, 'docker'), fakeDocker(log)); await writeFile(join(bin, 'df'), fakeDf);
-  await chmod(join(bin, 'docker'), 0o755); await chmod(join(bin, 'df'), 0o755);
-  const env = { PATH: `${bin}:/usr/bin:/bin` };
-  const load = (order: number, bounds: Partial<TrialLoad> = {}): TrialLoad => ({ slots, cap: 6, order, hotCelsius: 95, floorBytes: 30e9, hwmon: join(base, 'hwmon'),
-    pressureBoundSeconds: 600, ...bounds });
-  const volume = async (name: string, free?: number) => {
-    const path = join(base, name);
-    await mkdir(path, { recursive: true });
-    if (free !== undefined) await writeFile(join(path, '.avail'), `${free}\n`);
-    return path;
-  };
-  const words = (mounts: string[], spec: TrialLoad) => trialContainerLaunch({ image: 'mainworks-trial:local', mounts: mounts.map(path => [path, path, false]), network: 'none', load: spec });
-  const launch = (mounts: string[], spec: TrialLoad) => {
-    const [program, ...rest] = words(mounts, spec);
-    const child = spawn(program!, [...rest, 'sleep', '600'], { cwd: base, env, stdio: ['ignore', 'ignore', 'pipe'] });
-    let said = '';
-    child.stderr!.on('data', chunk => { said += chunk; });
-    children.push(child);
-    return { child, said: () => said, ended: new Promise<number | null>(resolve => child.once('close', resolve)) };
-  };
-  const docker = async () => (await readFile(log, 'utf8').catch(() => '')).split('\n');
-  const started = async () => (await docker()).filter(line => line.includes(' start ')).length;
-  const close = async () => {
-    for (const child of children) if (child.exitCode === null && child.signalCode === null) {
-      const gone = new Promise(resolve => child.once('close', resolve)); child.kill('SIGTERM'); await gone;
-    }
-  };
-  return { base, env, slots, load, volume, words, launch, docker, started, close };
-}
+const machine = trialDockerHost;
 
 test(`${proof} — with a gate start waiting on the load check and every slot free, a verification start is admitted and runs`, async () => {
   const host = await machine('starve-order');

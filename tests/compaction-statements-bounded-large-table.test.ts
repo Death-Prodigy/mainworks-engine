@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
-import { resolvedPayloadSql } from '../src/store.js';
+import { startPostgres } from './helpers/postgres.js';
+import { Store, resolvedPayloadSql } from '../src/store.js';
 import { compactLedger, compactionLine, lastCompaction } from '../src/store/compaction.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -16,8 +16,11 @@ const statementTimeoutMs = 250;
  * the expired rows, cancel no statement, and leave every surviving row resolving as before.
  */
 test('integration:compaction-statements-bounded-large-table — a large expired backlog of deltas on old whole saves compacts under a low statement timeout without any statement cancelled', { timeout: 300_000 }, async t => {
-  const store = await withDatabase('compaction-statements-bounded');
-  t.after(() => store.close());
+  // Dedicated warm cluster (like GY-4312): this test enforces a 250 ms statement_timeout across
+  // 160,000 deletes, so sibling test files must not contend on the shared cluster's WAL/buffers.
+  const cluster = await startPostgres();
+  const store = new Store(cluster.url);
+  t.after(async () => { await store.close(); await cluster.stop(); });
   await store.init();
 
   const items = 4, expiredPerItem = 40_000, recentPerItem = 30;

@@ -5,7 +5,7 @@ import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
-import { runTrial, trialMerge, TrialCancelledError, TrialNetworkPoolError, trialNetworkPoolFault } from '../src/merge-writer/trial.js';
+import { runTrial, TrialCancelledError, TrialNetworkPoolError, trialNetworkPoolFault } from '../src/merge-writer/trial.js';
 import { mergeOne, type MergePorts } from '../src/merge-writer/executor.js';
 import { trialRefusalHeld } from '../src/model/merge-queue.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
@@ -15,15 +15,14 @@ import { startCheckServices, type Docker } from '../src/compose-preview.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { cycleConfig, trialFaultPorts, trialFixtureRepo } from './helpers/merge-writer-cycle.js';
 import type { Store } from '../src/store.js';
 import type { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
-import { apiOk } from './helpers/api.js';
 
 // GY-3316: trials leaked their preview Docker networks until Docker refused new ones ("all predefined
 // address pools have been fully subnetted") and every later trial failed — returned for rework
@@ -135,8 +134,7 @@ test('e2e:trial-network-cleanup — the leftovers sweep removes a preview-trial 
   assert.deepEqual(removed, ['network graphyard-preview-trial-services-gy-19-45301c6f_default']);
   assert.deepEqual(Object.keys(docker.read().networks).sort(), ['graphyard-preview-trial-e2e-web-0a1b2c3d_default', 'hello-huck_default'], 'a network in use and one not Mainworks\'s stay');
 
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = cycleConfig();
   let clock = Date.parse('2030-04-01T23:55:00Z'), swept = false;
   const effects: DaemonEffects = {
     snapshot: async () => ({ work: [], now: new Date(clock).toISOString() }),
@@ -164,33 +162,15 @@ useTestStore('trial-network-cleanup', { repository: 'owner/proofs', credentials:
 test('e2e:trial-network-cleanup — a trial whose network Docker refuses for spent address pools records a trial-host fault naming the preview networks; the head stays queued, not reworked', { timeout: 300_000 }, async () => {
   const docker = await stubDocker();
   docker.write({ poolsSpent: true, networks: Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`graphyard-preview-trial-services-gy-${index}-0000000${index % 10}_default`, { project: null, containers: 0 }])) });
-  const root = await repository();
-  const base = git(root, 'rev-parse', 'HEAD');
-  git(root, 'checkout', '-q', '-b', 'graphyard/gy-1-1');
-  writeFileSync(join(root, 'query.mjs'), 'console.log("ok");\n');
-  git(root, 'add', '-A'); git(root, 'commit', '-qm', 'query');
-  const head = git(root, 'rev-parse', 'HEAD');
-  git(root, 'checkout', '-q', '--detach', base);
+  const { root, base, head } = await trialFixtureRepo('trial-network-repo', { 'query.mjs': 'console.log("ok");\n' }, { baseFiles: files, message: 'query' });
   const trials: Parameters<MergePorts['record']>[1][] = [];
   engine.gitRunner = gitRunnerFor(root); engine.baseBranch = 'main';
   let work = await lifecycle(engine, operator, { type: 'chore', title: 'query', criteria: [{ id: 'AC-1', text: 'Queries', proofs: ['unit:queries', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'fixture', path: root, branch: 'graphyard/gy-1-1' }, submit: { head } });
-  const ports: MergePorts = {
-    baseBranch: 'main', now: Date.now,
-    fetch: async () => base,
-    merge: async headSha => {
-      const merged = await trialMerge(async args => git(root, ...args), { head: headSha, baseTip: base });
-      assert.ok('mergeSha' in merged);
-      return { mergeSha: merged.mergeSha, files: ['query.mjs'] };
-    },
+  const ports = trialFaultPorts({
+    root, base, files: ['query.mjs'], url, token, trials,
     trial: async mergeSha => runTrial({ root, base: await temporaryDirectory('trial-network-pool-root', tmpdir()), mergeSha, baseTip: base, changedFiles: ['query.mjs'], key: 'GY-19',
       timeoutMs: 60_000, environment: { PATH: docker.path }, run: checkRun('pass'), services: stubbed(docker) }) as never,
-    push: async () => { throw new Error('a trial-host fault never pushes'); },
-    holds: async () => false,
-    record: async (item, event) => {
-      if (event.kind === 'trial') trials.push(event);
-      await apiOk(url, token, `work/${item.id}/merge-record`, { body: event });
-    },
-  };
+  });
   const failed = await mergeOne(ports, work).then(() => null, (error: unknown) => error);
   assert.ok(failed instanceof TrialNetworkPoolError, `a trial-host fault, not a red verdict: ${String(failed)}`);
   assert.equal(trialNetworkPoolFault(failed), '30', 'the fault names the preview networks on the host');
@@ -204,8 +184,7 @@ test('e2e:trial-network-cleanup — a trial whose network Docker refuses for spe
   assert.notEqual(current.mergeLedger?.state, 'refused');
   assert.equal(current.blocker, null, 'nothing parks the item');
 
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/hwd-backend', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-hwd', workers: [] });
+  const config = cycleConfig({ repository: 'owner/hwd-backend', masterAgentName: 'graphyard-master-hwd' });
   const lines: string[] = [];
   const cycle = { state: emptyDaemonState(config), effects: {} as DaemonEffects, clock: Date.now(), log: (line: string) => lines.push(line), config };
   for (let pass = 0; pass < 3; pass++) await reportTrialNetworkFault(cycle, '30');

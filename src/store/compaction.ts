@@ -27,7 +27,7 @@ export const boundedKinds = ['github.observed', 'github.queue', 'heartbeat', 'me
 export const compactionStatementTimeoutMs = 4_500;
 
 const vacuumAfterRows = 1_000, vacuumAfterBytes = 50 * 1e6, vacuumStatementTimeoutMs = 30_000;
-const maxDependents = 100, deleteEventsChunk = 200;
+const maxDependents = 100, deleteEventsChunk = 25;
 const ledgerCompactionBudgetMs = 60_000, ledgerCompactionBatches = 20, ledgerCompactionPauseMs = 100;
 const expiringBatch = 1_000, rewriteAfterBytes = 1e9;
 const bookkeepingKinds = ['loop-state.saved', 'loop-state.migrated'] as const;
@@ -142,9 +142,13 @@ async function withTx<T>(pool: pg.Pool, fn: (db: pg.PoolClient) => Promise<T>): 
   finally { db.release(); }
 }
 const deleteEvents = (db: pg.PoolClient, seqs: string[], unowned = false) =>
-  chunked(seqs, deleteEventsChunk, chunk =>
-    db.query(`DELETE FROM events WHERE seq = ANY($1::bigint[])${unowned ? ' AND work_id IS NULL' : ''} RETURNING seq, kind, pg_column_size(payload) AS bytes`, [chunk])
-      .then(r => r.rows as DeletedRow[]));
+  chunked(
+    seqs.length > deleteEventsChunk ? [...seqs].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0)) : seqs,
+    deleteEventsChunk,
+    chunk =>
+      db.query(`DELETE FROM events WHERE seq = ANY($1::bigint[])${unowned ? ' AND work_id IS NULL' : ''} RETURNING seq, kind, pg_column_size(payload) AS bytes`, [chunk])
+        .then(r => r.rows as DeletedRow[]),
+  );
 
 /** Promote/rebase surviving deltas off `wholeRows` in row-bounded chunks, resolving deltas in memory from one base read. */
 async function moveBasesForward(db: pg.PoolClient, wholeRows: { seq: string; work_id: string }[], ctx: { step: string }): Promise<string[]> {

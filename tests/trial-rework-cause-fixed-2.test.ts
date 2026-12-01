@@ -7,20 +7,17 @@ import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeOne, type MergePorts } from '../src/merge-writer/executor.js';
 import { runTrial } from '../src/merge-writer/trial.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { cycleConfig, gitIdentity, localNpmTestRunner, trialPolicy } from './helpers/merge-writer-cycle.js';
 
 // GY-3982: GY-3957's fix added its regression case to an existing test file. The trial's base-tip run ran the
 // base's own copy of that file, whose older cases pass, and refused the head as "the proof already passes
 // before the change". The base-tip run now runs the candidate's copy of its proof files.
 
 const proof = 'integration:trial-rework-cause-fixed-2';
-const identity = { GIT_AUTHOR_NAME: 'Someone', GIT_AUTHOR_EMAIL: 'someone@example.com', GIT_COMMITTER_NAME: 'Someone', GIT_COMMITTER_EMAIL: 'someone@example.com', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
-const policy = { mode: 'local', mergeGate: { preMerge: [{ check: 'test', command: 'npm run test', source: 'script', reason: 'fixture' }], perCandidate: [] }, candidateSchedule: null, deploy: { adapter: 'command', project: null, uat: null, production: null } };
+const config = cycleConfig({ run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 
 // The test check runs each `needs PATH` line of tests/fix.test.ts as one case of the proof, passing when PATH exists.
 const runner = `const { existsSync, readFileSync } = require('node:fs');
@@ -29,22 +26,13 @@ needs.forEach((path, index) => console.log((existsSync(path) ? 'ok ' : 'not ok '
 process.exit(needs.every(path => existsSync(path)) ? 0 : 1);
 `;
 
-const run: ChildRun = async (command, args, options) => {
-  options = { ...options, wrapper: undefined };
-  if (command === 'git') return defaultChildRun(command, args, { ...options, env: { ...process.env, ...identity, ...options?.env } });
-  if (command !== 'npm') return defaultChildRun(command, args, options);
-  if (args[0] === 'run' && args[1] === 'test') {
-    try { return await defaultChildRun('node', ['test.js'], options); }
-    catch (error) { throw Object.assign(new Error('Command failed: npm run test'), { status: 1, signal: null, stdout: (error as { stdout?: string }).stdout ?? '', stderr: '' }); }
-  }
-  return '';
-};
+const run = localNpmTestRunner();
 
 test(`${proof} — a bug fix that adds its failing-on-base case to an existing proof file merges instead of being refused as already passing on the base`, { timeout: 300_000 }, async () => {
   const root = await temporaryDirectory('trial-rework-cause-2', tmpdir());
   const write = (path: string, content: string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), content); };
   write('package.json', JSON.stringify({ name: 'fixture', scripts: { build: 'true', test: 'node test.js' } }));
-  write('graphyard.json', JSON.stringify({ delivery: policy }));
+  write('graphyard.json', JSON.stringify({ delivery: trialPolicy }));
   write('test.js', runner);
   write('tests/fix.test.ts', `// ${proof}: an older case needs package.json\n`);
   const { head: base } = await gitRepo({ root, files: {} });
@@ -103,7 +91,7 @@ process.exit(ok ? 0 : 1);
   let remoteReadCount = 0;
   const localRun: ChildRun = async (command, args, options) => {
     options = { ...options, wrapper: undefined };
-    if (command === 'git') return defaultChildRun(command, args, { ...options, env: { ...process.env, ...identity, ...options?.env } });
+    if (command === 'git') return defaultChildRun(command, args, { ...options, env: { ...process.env, ...gitIdentity, ...options?.env } });
     if (command === 'node' && args[0] === '-e') return '';
     return defaultChildRun(command, args, options);
   };

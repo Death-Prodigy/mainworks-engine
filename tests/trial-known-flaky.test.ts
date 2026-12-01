@@ -1,14 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { mergeOne, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model/work.js';
+import { sha } from './helpers/merge-writer-cycle.js';
 
 // GY-3545, GY-3881: a merge trial whose only failures are tests that fail on the base tip too is not
 // the candidate's fault: the failures are noted on the candidate as a known red and it lands. Any
 // other failure, an open "Flaky check on main" item or not, is refused.
 
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const tip = sha('tip'), head = sha('head');
 const at = Date.parse('2030-06-01T00:00:00Z');
 const candidate = {
