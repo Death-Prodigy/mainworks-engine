@@ -4,7 +4,7 @@ import { itemLeadRule } from '../review-prompt.js';
 /** The complete master operating loop; the CLI is its only home (GY-3109 removed the docs pages). */
 export const masterGuide = `# Lead-agent operating mode
 
-${itemLeadRule}Create refuses an item without both (\`why\`, \`simplest\` in the create file); revise them with \`lead requirements\`. Give each item the \`goal\` it serves, in a few words, so Work groups it under that goal.
+${itemLeadRule}Create refuses an item without both (\`why\`, \`simplest\` in the create file); revise them with \`lead requirements\`. Give each item the \`goal\` it serves, in a few words, so Work groups it under that goal. Order a plan's stages with \`dependencies\` by key (\`"dependencies": ["GY-12"]\`) in \`lead create\` or \`lead requirements\`.
 
 A newly filed item may have only a title and description. “Waiting on the Lead: writing the criteria” means write validated criteria and proofs with \`lead requirements GY-N FILE REASON\` (including an e2e proof). Requirements leave it unreleased; the loop releases it under normal capacity, priority and dependency rules.
 
