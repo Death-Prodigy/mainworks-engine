@@ -1,24 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const clock = Date.parse('2030-01-01T00:00:00Z');
 
 test('unit:failed-step-logs-and-retries — a loop step that throws is one log line naming the step and the error; the cycle runs its other steps and the step runs again next cycle, with nothing recorded', async () => {
-  const directory = await temporaryDirectory('failed-step');
-  const credentialFile = join(directory, 'coordinator.token');
-  await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher,
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a',
-    masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
+  const { config } = await loopConfigWithToken('failed-step', { autoMerge: true, mergeMethod: 'merge' });
   const state = emptyDaemonState(config);
   let cycle = 0;
   const sweeps = [0, 0], ticks = [0, 0];
