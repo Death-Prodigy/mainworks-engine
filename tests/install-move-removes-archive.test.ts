@@ -7,22 +7,18 @@ import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { apiOk } from './helpers/api.js';
 import { withEnv } from './helpers/env.js';
-import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { healthCurl, launcher, moveFixture, standInSource, standInTarget, trackingSystemctl, which } from './helpers/install-move.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { moveInstall } from '../src/install/move.js';
 import { installDirectory } from '../src/install/secrets.js';
 import { installIdFor } from '../src/install/types.js';
-import { deployUnitOf, proposedInstallUnits, recordInstallUnits } from '../src/install/units.js';
+import { deployUnitOf } from '../src/install/units.js';
 
 const execFileAsync = promisify(execFile);
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const admin = 'move-rm-arc-admin-'.padEnd(40, 'a');
 const token = 'move-rm-arc-coordinator-'.padEnd(40, 'x');
 let url = '';
@@ -32,10 +28,6 @@ useTestStore('move_removes_archive', {
     { id: 'coordinator', role: 'coordinator', token },
   ],
 }, ctx => { url = ctx.url; });
-
-function which(name: string): string {
-  return execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-}
 
 async function reserveEphemeralPort(): Promise<number> {
   const server = createServer();
@@ -48,30 +40,9 @@ async function reserveEphemeralPort(): Promise<number> {
   return port;
 }
 
-/**
- * Stand-in target bin directory whose filesystem root for copied/removed archives is
- * `$FAKE_TARGET_FS`, separate from the source host's filesystem.
- */
-async function createStandInTargetBin(dir: string) {
-  await mkdir(dir, { recursive: true });
-  for (const tool of ['sh', 'true', 'test', '[', 'dirname', 'cat', 'mkdir', 'ln', 'cp', 'touch', 'grep', 'sed', 'mktemp', 'mv', 'df']) {
-    try {
-      await symlink(which(tool), join(dir, tool));
-    } catch { /* shell builtin or absent */ }
-  }
-  await symlink(process.execPath, join(dir, 'node'));
-  const shPath = which('sh');
-  const realRm = which('rm');
-
-  await writeFile(join(dir, 'loginctl'), `#!${shPath}\n[ "$1" = "show-user" ] && { echo "Linger=yes"; exit 0; }\nexit 1\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'rsync'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'git'), `#!${shPath}\necho "git version 2.43.0"\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'bwrap'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'claude'), `#!${shPath}\n[ "$1" = "--version" ] && { echo "claude 1.0.0"; exit 0; }\nexit 1\n`, { mode: 0o755 });
-
-  // Target `rm` deletes inside $FAKE_TARGET_FS when targeting an absolute path.
-  await writeFile(join(dir, 'rm'), `#!${shPath}
-echo "target-rm $*" >> "$FAKE_TARGET_LOG"
+// The target's filesystem root for copied and removed archives is $FAKE_TARGET_FS, apart from the source's.
+// Target `rm` deletes inside $FAKE_TARGET_FS when targeting an absolute path.
+const targetRm = `echo "target-rm $*" >> "$FAKE_TARGET_LOG"
 if [ "$FAKE_FAIL_TARGET_RM" = "1" ]; then
   echo "ssh: connection closed" >&2
   exit 255
@@ -80,15 +51,12 @@ flags=""
 for arg in "$@"; do
   case "$arg" in
     -*) flags="$flags $arg" ;;
-    /*) ${realRm} $flags "$FAKE_TARGET_FS$arg" || exit $? ;;
-    *) ${realRm} $flags "$arg" || exit $? ;;
+    /*) ${which('rm')} $flags "$FAKE_TARGET_FS$arg" || exit $? ;;
+    *) ${which('rm')} $flags "$arg" || exit $? ;;
   esac
 done
-exit 0
-`, { mode: 0o755 });
-
-  await writeFile(join(dir, 'docker'), `#!${shPath}
-echo "target-docker $*" >> "$FAKE_TARGET_LOG"
+exit 0`;
+const targetDocker = `echo "target-docker $*" >> "$FAKE_TARGET_LOG"
 case "$1" in
   info)
     exit 0
@@ -131,7 +99,7 @@ case "$1" in
         exit 0
         ;;
       rm)
-        ${realRm} -f "$FAKE_TARGET_VOLUMES/$vol"
+        ${which('rm')} -f "$FAKE_TARGET_VOLUMES/$vol"
         exit 0
         ;;
       *) exit 1 ;;
@@ -147,86 +115,9 @@ case "$1" in
     esac
     ;;
   *) exit 0 ;;
-esac
-`, { mode: 0o755 });
-
-  await writeFile(join(dir, 'systemctl'), `#!${shPath}
-echo "target-systemctl $*" >> "$FAKE_TARGET_LOG"
-[ "$1" = "--user" ] && shift
-cmd="$1"
-shift
-case "$cmd" in
-  show-environment|daemon-reload) exit 0 ;;
-  start)
-    for u in "$@"; do echo "$u" >> "$FAKE_TARGET_RUNNING"; done
-    exit 0
-    ;;
-  is-active)
-    if [ -f "$FAKE_TARGET_RUNNING" ] && grep -qxF "$1" "$FAKE_TARGET_RUNNING"; then
-      echo "active"
-      exit 0
-    fi
-    echo "inactive"
-    exit 3
-    ;;
-  enable) exit 0 ;;
-  stop)
-    for u in "$@"; do
-      if [ -f "$FAKE_TARGET_RUNNING" ]; then
-        grep -vxF "$u" "$FAKE_TARGET_RUNNING" > "$FAKE_TARGET_RUNNING.tmp" || true
-        mv "$FAKE_TARGET_RUNNING.tmp" "$FAKE_TARGET_RUNNING"
-      fi
-    done
-    exit 0
-    ;;
-  *) exit 1 ;;
-esac
-`, { mode: 0o755 });
-
-  await writeFile(join(dir, 'curl'), `#!${shPath}
-case "$FAKE_HEALTH_MODE" in
-  never)
-    echo "curl: (7) Failed to connect" >&2
-    exit 7
-    ;;
-  healthy)
-    printf '{"ok":true,"healthy":true,"commit":"%s"}\\n200\\n' "$FAKE_EXPECTED_COMMIT"
-    exit 0
-    ;;
-  *) exit 1 ;;
-esac
-`, { mode: 0o755 });
-}
-
-/**
- * Stand-in source bin directory:
- * - `docker run ... -v <dir>:/out ... -cf /out/graphyard-data.tar` creates a real archive file on source.
- * - `rsync` copies `graphyard-data.tar` into `$FAKE_TARGET_FS<dest>` on the target host.
- * - `ssh` dispatches remote commands to `$FAKE_TARGET_BIN`.
- */
-async function createStandInSourceBin(binDir: string) {
-  await mkdir(binDir, { recursive: true });
-  const shPath = which('sh');
-  const realMkdir = which('mkdir');
-  const realDirname = which('dirname');
-  const realCp = which('cp');
-
-  await writeFile(join(binDir, 'ssh'), `#!${shPath}
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) shift 2 ;;
-    -*) shift ;;
-    *) break ;;
-  esac
-done
-host="$1"
-shift
-cmd="$*"
-PATH="$FAKE_TARGET_BIN" exec ${shPath} -c "$cmd"
-`, { mode: 0o755 });
-
-  await writeFile(join(binDir, 'rsync'), `#!${shPath}
-src=""
+esac`;
+// Source: `docker run ... -v <dir>:/out` writes a real archive; `rsync` copies graphyard-data.tar into $FAKE_TARGET_FS<dest>.
+const sourceRsync = `src=""
 dst=""
 for arg in "$@"; do
   case "$arg" in
@@ -244,16 +135,13 @@ case "$dst" in
       exit 255
     fi
     if [ -f "$src" ]; then
-      ${realMkdir} -p "$FAKE_TARGET_FS$(${realDirname} "$remote_path")"
-      ${realCp} "$src" "$FAKE_TARGET_FS$remote_path"
+      ${which('mkdir')} -p "$FAKE_TARGET_FS$(${which('dirname')} "$remote_path")"
+      ${which('cp')} "$src" "$FAKE_TARGET_FS$remote_path"
     fi
     ;;
 esac
-exit 0
-`, { mode: 0o755 });
-
-  await writeFile(join(binDir, 'docker'), `#!${shPath}
-echo "source-docker $*" >> "$FAKE_SOURCE_LOG"
+exit 0`;
+const sourceDocker = `echo "source-docker $*" >> "$FAKE_SOURCE_LOG"
 case "$1" in
   run)
     out_dir=""
@@ -281,20 +169,13 @@ case "$1" in
     exit 0
     ;;
   *) exit 0 ;;
-esac
-`, { mode: 0o755 });
-
-  await writeFile(join(binDir, 'systemctl'), `#!${shPath}
-echo "source-systemctl $*" >> "$FAKE_SOURCE_LOG"
-exit 0
-`, { mode: 0o755 });
-}
+esac`;
+const sourceSystemctl = `echo "source-systemctl $*" >> "$FAKE_SOURCE_LOG"
+exit 0`;
 
 test('integration:install-move-removes-archive — removes graphyard-data.tar on both hosts after --start, removes target then source after source restarts on rollback, and keeps it without --start', async () => {
   const scratch = await temporaryDirectory('move-removes-archive');
-  const root = join(scratch, 'checkout');
   const configHome = join(scratch, 'config');
-  const units = join(scratch, 'units');
   const sourceBin = join(scratch, 'source-bin');
   const targetBin = join(scratch, 'target-bin');
   const targetFs = join(scratch, 'target-fs');
@@ -305,8 +186,8 @@ test('integration:install-move-removes-archive — removes graphyard-data.tar on
   const targetArchive = join(targetFs, directory, 'graphyard-data.tar');
   const movedPort = await reserveEphemeralPort();
 
-  const { head: movedCommit } = await gitRepo({ root, files: { 'README.md': 'fixture\n' } });
-  await mkdir(join(root, '.graphyard'), { recursive: true });
+  const { root, units, recorded } = await moveFixture(scratch, { url, admin, token, configHome });
+  const movedCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   await mkdir(join(directory, 'compose'), { recursive: true });
   const composeContent = `name: graphyard-${installId}
 services:
@@ -319,29 +200,12 @@ services:
     restart: unless-stopped
 `;
   await writeFile(join(directory, 'compose', 'compose.yaml'), composeContent, 'utf8');
-  await mkdir(units, { recursive: true });
   await mkdir(targetFs, { recursive: true });
   await mkdir(targetVolumes, { recursive: true });
-  await createStandInSourceBin(sourceBin);
-  await createStandInTargetBin(targetBin);
-
-  const credentialFile = join(configHome, 'coordinator.token');
-  await atomicPrivateText(credentialFile, token);
-  await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), masterConfigSchema.parse({
-    version: 1,
-    url,
-    credentialFile,
-    repository: 'owner/project',
-    baseBranch: 'main',
-    cliPath: launcher,
-    hostId: 'old-host',
-    masterAgentName: 'master',
-    workers: [],
-  }));
-  const recorded = await recordInstallUnits(root, proposedInstallUnits(root, 'owner/project', units));
-  for (const name of [recorded.master, deployUnitOf(recorded)]) {
-    await writeFile(join(units, name), '[Service]\n');
-  }
+  await standInSource(sourceBin, { rsync: sourceRsync, docker: sourceDocker, systemctl: sourceSystemctl });
+  await standInTarget(targetBin, { node: null, rm: targetRm, docker: targetDocker, systemctl: trackingSystemctl('TARGET'), curl: healthCurl },
+    ['cp', 'touch', 'grep', 'sed', 'mktemp', 'mv', 'df']);
+  await symlink(process.execPath, join(targetBin, 'node'));
 
   const resetAccount = async () => {
     await apiOk(url, admin, 'agent-registry/apply', {
@@ -354,8 +218,6 @@ services:
       },
     });
   };
-  await resetAccount();
-
   const basePath = process.env.PATH ?? '';
 
   // 1. Rolled-back --start move: target archive is deleted immediately, source archive is kept

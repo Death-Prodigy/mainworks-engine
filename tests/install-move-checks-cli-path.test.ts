@@ -1,26 +1,18 @@
 // mainworks: runs on a test machine; its local-only words are text, not use.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
-import { apiOk } from './helpers/api.js';
 import { withEnv } from './helpers/env.js';
-import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { proposedRuntimes } from '../src/model/registry.js';
+import { launcher, moveFixture, standInSource, standInTarget, stopRecorder } from './helpers/install-move.js';
+import { atomicPrivateWrite } from '../src/master/config.js';
 import { moveInstall } from '../src/install/move.js';
-import { installDirectory } from '../src/install/secrets.js';
-import { installIdFor } from '../src/install/types.js';
-import { deployUnitOf, proposedInstallUnits, recordInstallUnits } from '../src/install/units.js';
 
 const execFileAsync = promisify(execFile);
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const admin = 'move-cli-path-admin-'.padEnd(40, 'a');
 const token = 'move-cli-path-coordinator-'.padEnd(40, 'x');
 let url = '';
@@ -31,106 +23,25 @@ useTestStore('move_checks_cli_path', {
   ],
 }, ctx => { url = ctx.url; });
 
-function which(name: string): string {
-  return execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-}
-
-async function createTargetBin(dir: string, options: { git?: boolean } = {}) {
-  await mkdir(dir, { recursive: true });
-  for (const tool of ['sh', 'true', 'test', '[', 'dirname', 'cat', 'mkdir', 'ln']) {
-    try {
-      await symlink(which(tool), join(dir, tool));
-    } catch { /* shell builtin or absent */ }
-  }
-  await writeFile(join(dir, 'rsync'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  await writeFile(join(dir, 'docker'), '#!/bin/sh\n[ "$1" = "info" ] && exit 0\nexit 1\n', { mode: 0o755 });
-  await writeFile(join(dir, 'systemctl'), '#!/bin/sh\n[ "$1" = "--user" ] && [ "$2" = "show-environment" ] && exit 0\nexit 1\n', { mode: 0o755 });
-  await writeFile(join(dir, 'loginctl'), '#!/bin/sh\n[ "$1" = "show-user" ] && { echo "Linger=yes"; exit 0; }\nexit 1\n', { mode: 0o755 });
-  if (options.git !== false) {
-    await writeFile(join(dir, 'git'), '#!/bin/sh\necho "git version 2.43.0"\nexit 0\n', { mode: 0o755 });
-  }
-  await writeFile(join(dir, 'node'), '#!/bin/sh\n[ "$1" = "-v" ] && { echo "v24.0.0"; exit 0; }\nexit 1\n', { mode: 0o755 });
-  await writeFile(join(dir, 'bwrap'), '#!/bin/sh\ncase "$*" in */bin/true*) exit 0 ;; *) exit 1 ;; esac\n', { mode: 0o755 });
-  await writeFile(join(dir, 'claude'), '#!/bin/sh\n[ "$1" = "--version" ] && { echo "claude 1.0.0"; exit 0; }\nexit 1\n', { mode: 0o755 });
-}
-
-async function createStandInSsh(binDir: string) {
-  await mkdir(binDir, { recursive: true });
-  const shPath = which('sh');
-  const script = `#!${shPath}
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) shift 2 ;;
-    -*) shift ;;
-    *) break ;;
-  esac
-done
-host="$1"
-shift
-cmd="$*"
-if [ -n "$FAKE_SSH_LOG" ]; then
-  printf '%s\\n' "$cmd" >> "$FAKE_SSH_LOG"
-fi
-PATH="$FAKE_TARGET_BIN" exec ${shPath} -c "$cmd"
-`;
-  await writeFile(join(binDir, 'ssh'), script, { mode: 0o755 });
-}
-
 test('integration:install-move-checks-cli-path — checks config.cliPath on target when outside copied directories before stopping anything', async () => {
   const scratch = await temporaryDirectory('move-checks-cli-path');
-  const root = join(scratch, 'checkout');
   const xdgConfig = join(scratch, 'xdg');
   const configHome = join(xdgConfig, 'graphyard');
   const units = join(xdgConfig, 'systemd', 'user');
   const sshBin = join(scratch, 'ssh-bin');
-  const directory = installDirectory(installIdFor('owner/project'), configHome);
 
-  await gitRepo({ root, files: { 'README.md': 'fixture\n' } });
-  await mkdir(join(root, '.graphyard'), { recursive: true });
+  const { root, directory, accountHost } = await moveFixture(scratch, { url, admin, token, configHome, units });
   await mkdir(join(directory, 'postgres'), { recursive: true });
-  await mkdir(units, { recursive: true });
-  await createStandInSsh(sshBin);
+  await standInSource(sshBin);
 
-  const credentialFile = join(configHome, 'coordinator.token');
-  await atomicPrivateText(credentialFile, token);
-
+  const masterFile = join(root, '.graphyard', 'master.json');
   const writeMaster = async (cliPath: string) => {
-    await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), masterConfigSchema.parse({
-      version: 1,
-      url,
-      credentialFile,
-      repository: 'owner/project',
-      baseBranch: 'main',
-      cliPath,
-      hostId: 'old-host',
-      masterAgentName: 'master',
-      workers: [],
-    }));
+    await atomicPrivateWrite(masterFile, { ...JSON.parse(await readFile(masterFile, 'utf8')), cliPath });
   };
-
-  const recorded = await recordInstallUnits(root, proposedInstallUnits(root, 'owner/project', units));
-  for (const name of [recorded.master, deployUnitOf(recorded)]) {
-    await writeFile(join(units, name), '[Service]\n');
-  }
-  await apiOk(url, admin, 'agent-registry/apply', {
-    body: {
-      runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'),
-      models: [{ name: 'default', id: null }],
-      accounts: [{ name: 'claude-a', runtime: 'claude', model: 'default', credential: { host: 'old-host', home: null } }],
-      roles: [{ name: 'worker', accounts: ['claude-a'], concurrency: 1 }],
-      reason: 'fixture',
-    },
-  });
-  const accountHost = async () => (await apiOk(url, token, 'agent-registry/document')).accounts[0].credential.host as string;
   const basePath = process.env.PATH ?? '';
 
-  const stopRecorder = () => {
-    const calls: string[][] = [];
-    return { calls, stop: async (commands: string[][]) => { calls.push(...commands); } };
-  };
-
   const readyBin = join(scratch, 'target-ready');
-  await createTargetBin(readyBin);
+  await standInTarget(readyBin);
 
   // 1. cliPath outside copied directories and missing on target: --plan, move, and move --start
   // refuse in one line naming the path and fix, with no unit stopped and no account re-pointed.
@@ -192,7 +103,7 @@ test('integration:install-move-checks-cli-path — checks config.cliPath on targ
 
   // 2. Existing target checks remain unchanged alongside the missing external cliPath check.
   const noGitBin = join(scratch, 'target-no-git');
-  await createTargetBin(noGitBin, { git: false });
+  await standInTarget(noGitBin, { git: null });
   await withEnv({ PATH: `${sshBin}:${basePath}`, FAKE_TARGET_BIN: noGitBin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
       configHome,

@@ -1,26 +1,18 @@
 // mainworks: runs on a test machine; its local-only words are text, not use.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
-import { apiOk } from './helpers/api.js';
 import { withEnv } from './helpers/env.js';
-import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { proposedRuntimes } from '../src/model/registry.js';
+import { launcher, moveFixture, standInSource, standInTarget } from './helpers/install-move.js';
 import { moveInstall } from '../src/install/move.js';
-import { installDirectory } from '../src/install/secrets.js';
-import { installIdFor } from '../src/install/types.js';
-import { deployUnitOf, proposedInstallUnits, recordInstallUnits } from '../src/install/units.js';
+import { deployUnitOf } from '../src/install/units.js';
 
 const execFileAsync = promisify(execFile);
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const admin = 'move-active-unit-admin-'.padEnd(40, 'a');
 const token = 'move-active-unit-coordinator-'.padEnd(40, 'x');
 let url = '';
@@ -31,118 +23,34 @@ useTestStore('move_refuses_active_target_unit', {
   ],
 }, ctx => { url = ctx.url; });
 
-function which(name: string): string {
-  return execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-}
-
-async function createTargetBin(
-  dir: string,
-  options: { activeUnits: string[]; rsync?: boolean },
-) {
-  await mkdir(dir, { recursive: true });
-  for (const tool of ['sh', 'true', 'test', '[', 'dirname', 'cat', 'mkdir', 'ln', 'id']) {
-    try {
-      await symlink(which(tool), join(dir, tool));
-    } catch { /* shell builtin or absent */ }
-  }
-  if (options.rsync !== false) {
-    await writeFile(join(dir, 'rsync'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  }
-  await writeFile(join(dir, 'docker'), '#!/bin/sh\n[ "$1" = "info" ] && exit 0\nexit 1\n', { mode: 0o755 });
-  await writeFile(join(dir, 'loginctl'), '#!/bin/sh\n[ "$1" = "show-user" ] && { echo "Linger=yes"; exit 0; }\nexit 1\n', { mode: 0o755 });
-  await writeFile(join(dir, 'git'), '#!/bin/sh\necho "git version 2.43.0"\nexit 0\n', { mode: 0o755 });
-  await writeFile(join(dir, 'bwrap'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  await writeFile(join(dir, 'claude'), '#!/bin/sh\n[ "$1" = "--version" ] && { echo "claude 1.0.0"; exit 0; }\nexit 1\n', { mode: 0o755 });
-  await writeFile(join(dir, 'node'), '#!/bin/sh\n[ "$1" = "-v" ] && { echo "v24.0.0"; exit 0; }\nexit 1\n', { mode: 0o755 });
-  const activeChecks = options.activeUnits
-    .map(unit => `  "${unit}") echo "active"; exit 0 ;;`)
-    .join('\n');
-  await writeFile(join(dir, 'systemctl'), `#!/bin/sh
-if [ "$1" = "--user" ] && [ "$2" = "show-environment" ]; then
+const activeTarget = (dir: string, options: { activeUnits: string[]; rsync?: boolean }) => standInTarget(dir, {
+  rsync: options.rsync !== false ? 'exit 0' : null,
+  systemctl: `if [ "$1" = "--user" ] && [ "$2" = "show-environment" ]; then
   exit 0
 fi
 if [ "$1" = "--user" ] && [ "$2" = "is-active" ]; then
   case "$3" in
-${activeChecks}
+${options.activeUnits.map(unit => `  "${unit}") echo "active"; exit 0 ;;`).join('\n')}
     *) echo "inactive"; exit 3 ;;
   esac
 fi
-exit 1
-`, { mode: 0o755 });
-}
-
-async function createSourceBin(binDir: string) {
-  await mkdir(binDir, { recursive: true });
-  const shPath = which('sh');
-  const sshScript = `#!${shPath}
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) shift 2 ;;
-    -*) shift ;;
-    *) break ;;
-  esac
-done
-host="$1"
-shift
-cmd="$*"
-PATH="$FAKE_TARGET_BIN" exec ${shPath} -c "$cmd"
-`;
-  await writeFile(join(binDir, 'ssh'), sshScript, { mode: 0o755 });
-  await writeFile(join(binDir, 'systemctl'), `#!${shPath}
-if [ -n "$FAKE_STOP_LOG" ]; then echo "systemctl $*" >> "$FAKE_STOP_LOG"; fi
-exit 0
-`, { mode: 0o755 });
-  await writeFile(join(binDir, 'rsync'), `#!${shPath}
-if [ -n "$FAKE_COPY_LOG" ]; then echo "rsync $*" >> "$FAKE_COPY_LOG"; fi
-exit 0
-`, { mode: 0o755 });
-  await writeFile(join(binDir, 'tailscale'), `#!${shPath}\nexit 1\n`, { mode: 0o755 });
-}
+exit 1`,
+}, ['id']);
 
 test('integration:install-move-refuses-active-target-unit — refuses before stopping anything when a moved systemd unit is already active on target', async () => {
   const scratch = await temporaryDirectory('move-refuses-active-target-unit');
-  const root = join(scratch, 'checkout');
   const xdgConfig = join(scratch, 'xdg');
   const configHome = join(xdgConfig, 'mainworks');
-  const units = join(scratch, 'units');
   const sourceBin = join(scratch, 'source-bin');
-  const directory = installDirectory(installIdFor('owner/project'), configHome);
-
-  await gitRepo({ root, files: { 'README.md': 'fixture\n' } });
-  await mkdir(join(root, '.graphyard'), { recursive: true });
+  const { root, directory, units, recorded, accountHost } = await moveFixture(scratch, { url, admin, token, configHome });
   await mkdir(join(directory, 'postgres'), { recursive: true });
-  await mkdir(units, { recursive: true });
-  await createSourceBin(sourceBin);
-
-  const credentialFile = join(configHome, 'coordinator.token');
-  await atomicPrivateText(credentialFile, token);
-  await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), masterConfigSchema.parse({
-    version: 1,
-    url,
-    credentialFile,
-    repository: 'owner/project',
-    baseBranch: 'main',
-    cliPath: launcher,
-    hostId: 'old-host',
-    masterAgentName: 'master',
-    workers: [],
-  }));
-  const recorded = await recordInstallUnits(root, proposedInstallUnits(root, 'owner/project', units));
+  await standInSource(sourceBin, {
+    systemctl: 'if [ -n "$FAKE_STOP_LOG" ]; then echo "systemctl $*" >> "$FAKE_STOP_LOG"; fi\nexit 0',
+    rsync: 'if [ -n "$FAKE_COPY_LOG" ]; then echo "rsync $*" >> "$FAKE_COPY_LOG"; fi\nexit 0',
+    tailscale: 'exit 1',
+  });
   const loopUnit = recorded.master;
   const deployUnit = deployUnitOf(recorded);
-  for (const name of [loopUnit, deployUnit]) {
-    await writeFile(join(units, name), '[Service]\n');
-  }
-  await apiOk(url, admin, 'agent-registry/apply', {
-    body: {
-      runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'),
-      models: [{ name: 'default', id: null }],
-      accounts: [{ name: 'claude-a', runtime: 'claude', model: 'default', credential: { host: 'old-host', home: null } }],
-      roles: [{ name: 'worker', accounts: ['claude-a'], concurrency: 1 }],
-      reason: 'fixture',
-    },
-  });
-  const accountHost = async () => (await apiOk(url, token, 'agent-registry/document')).accounts[0].credential.host as string;
   const basePath = process.env.PATH ?? '';
   const recorders = () => {
     const stopped: string[][] = [];
@@ -158,7 +66,7 @@ test('integration:install-move-refuses-active-target-unit — refuses before sto
   // 1. Loop unit active on target: --plan, move, move --start, and the CLI entrypoint all refuse
   //    in one line naming the active unit and its fix, stopping and copying nothing.
   const loopActiveBin = join(scratch, 'target-loop-active');
-  await createTargetBin(loopActiveBin, { activeUnits: [loopUnit] });
+  await activeTarget(loopActiveBin, { activeUnits: [loopUnit] });
   const stopLog = join(scratch, 'stop.log');
   const copyLog = join(scratch, 'copy.log');
   const recLoop = recorders();
@@ -230,7 +138,7 @@ test('integration:install-move-refuses-active-target-unit — refuses before sto
 
   // 2. Deploy unit active on target: refuses naming the deploy unit and its fix, stopping nothing.
   const deployActiveBin = join(scratch, 'target-deploy-active');
-  await createTargetBin(deployActiveBin, { activeUnits: [deployUnit] });
+  await activeTarget(deployActiveBin, { activeUnits: [deployUnit] });
   const recDeploy = recorders();
   await withEnv({ PATH: `${sourceBin}:${basePath}`, FAKE_TARGET_BIN: deployActiveBin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
@@ -250,7 +158,7 @@ test('integration:install-move-refuses-active-target-unit — refuses before sto
 
   // 3. Both loop and deploy units active alongside missing rsync: existing target checks remain unchanged.
   const bothAndNoRsyncBin = join(scratch, 'target-both-and-no-rsync');
-  await createTargetBin(bothAndNoRsyncBin, { activeUnits: [loopUnit, deployUnit], rsync: false });
+  await activeTarget(bothAndNoRsyncBin, { activeUnits: [loopUnit, deployUnit], rsync: false });
   await withEnv({ PATH: `${sourceBin}:${basePath}`, FAKE_TARGET_BIN: bothAndNoRsyncBin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
       configHome,
@@ -267,7 +175,7 @@ test('integration:install-move-refuses-active-target-unit — refuses before sto
 
   // 4. Clean target with all moved units inactive: --plan has no refusals.
   const cleanBin = join(scratch, 'target-clean');
-  await createTargetBin(cleanBin, { activeUnits: [] });
+  await activeTarget(cleanBin, { activeUnits: [] });
   await withEnv({ PATH: `${sourceBin}:${basePath}`, FAKE_TARGET_BIN: cleanBin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
       configHome,
