@@ -37,7 +37,7 @@ test('unit:ended-attempt-frees-slot — a submitted attempt ends the session: th
       session: { surrender: async cause => { surrendered.push(cause); } } });
   const elapsed = performance.now() - started;
 
-  assert.equal(code, 1, 'the supervisor stopped the worker whose attempt the server ended');
+  assert.equal(code, 0, 'the supervisor stopped the worker cleanly after its submission ended the lease');
   assert.ok(renewals >= 3, `the supervisor renewed until the server refused the submitted attempt (${renewals} renewals)`);
   assert.deepEqual(signals, ['SIGTERM', 'SIGKILL'], 'the session runtime is terminated through its containment scope, without a human or the master sending keys');
   assert.equal(killed, true, 'the runtime is dead, so its run ends and the worker profile slot is free');
