@@ -105,7 +105,7 @@ export function awaitHeadlessRun(directory: string, options: { signal?: AbortSig
       if (!meta || !runAlive(meta)) return readText(files.exit) === null ? done(() => reject(new Error(`${command} is gone without recording an exit`))) : tick();
       if (options.signal?.aborted) { signalRun(meta, 'SIGTERM'); return done(() => reject(new Error(`${command} was stopped: ${String(options.signal!.reason ?? 'cancelled')}`))); }
       if (Date.now() - Date.parse(meta.startedAt) > meta.timeoutMs) { signalRun(meta, 'SIGKILL'); return done(() => reject(new Error(`${command} ran past its ${Math.round(meta.timeoutMs / 60_000)}-minute bound and was killed`))); }
-      timer = setTimeout(tick, options.pollMs ?? 250);
+      timer = setTimeout(tick, options.pollMs ?? (underTestRunner() ? 25 : 250));
     };
     options.onWake?.(() => { if (!settled) tick(); });
     tick();

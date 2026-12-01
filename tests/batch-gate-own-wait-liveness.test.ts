@@ -1,26 +1,25 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { bootstrapGate, gateBoundMs, gateLimitMs, gateRecordPath, gateSummary, readGateRecord, runGate, writeGateRecord, type GatePorts, type GateRecord } from '../src/batch-gate.js';
+import { gateBoundMs, gateLimitMs, gateSummary, runGate, writeGateRecord, type GatePorts, type GateRecord } from '../src/batch-gate.js';
 import { batchGateStep, noteBatchGateStopping } from '../src/daemon/cycle-batch-gate.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { trialLoad, trialStartOwner, trialStartWaiting } from '../src/merge-writer/trial-load.js';
-import { acquireVerificationSlot, declarationSlot, heldSlots, slotsDirectoryVariable } from '../src/master/verification-slots.js';
+import { acquireVerificationSlot, declarationSlot, heldSlots } from '../src/master/verification-slots.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
+import { gateRecord, gateWorld, iso, passingTrial } from './helpers/gate-world.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { git, gitRepo } from './helpers/git-repo.js';
 import { until } from './helpers/until.js';
-import { patchEnv } from './helpers/env.js';
 
 // GY-3474: a batch gate on a hot shared host stayed "running" for hours, its whole lifetime counted
 // as waiting: the loop's CPU hold on other launches and any install's waiting gate start both
@@ -31,11 +30,9 @@ import { patchEnv } from './helpers/env.js';
 const repository = 'owner/project';
 const start = Date.parse('2030-05-01T00:00:00Z');
 const minute = 60_000;
-const iso = (at: number) => new Date(at).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-const passing = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: { 'unit:item-works': { executed: 1, failed: 0 } }, e2e: [] } as unknown as MergeTrialRun;
+const passing = { ...passingTrial, proofs: { 'unit:item-works': { executed: 1, failed: 0 } } } as unknown as MergeTrialRun;
 
 const holders = (directory: string) => heldSlots(directory).filter(entry => entry.slot < declarationSlot).map(entry => entry.owner?.label);
 
@@ -47,37 +44,21 @@ interface Run { directory: string; proofs: string[]; files: string[]; timeoutMs?
  * gate start waiting, and a loop whose gate launches its checks as detached runs the test controls.
  */
 async function world(label: string, t: TestContext) {
-  const base = await temporaryDirectory(label);
-  const slots = join(base, 'heavy-jobs'), trialSlots = join(base, 'trial-slots');
-  await mkdir(slots, { recursive: true }); await mkdir(trialSlots, { recursive: true });
-  await writeFile(join(slots, 'limit'), '1\n');
-  patchEnv({ [slotsDirectoryVariable]: slots }, t);
+  const yard = await gateWorld(label, { start, slots: { t, limit: 1 } });
   // Another install's gate start waits on this machine throughout: its launcher is alive, its marker names its own install.
-  await writeFile(join(trialSlots, `wait-0-${process.ppid}`), trialStartOwner('/another/install', sha('theirs')));
-  const coordinator = join(base, 'coordinator');
-  const { root: pusher, origin, head: verified } = await gitRepo({ root: join(base, 'pusher'), files: { 'graphyard.json': '{}' }, origin: true });
-  await writeFile(join(pusher, 'f1.ts'), 'ok\n');
-  git(pusher, 'add', '.'); git(pusher, 'commit', '-q', '-m', 'change 1'); git(pusher, 'push', '-q', 'origin', 'HEAD:main');
-  const tip = git(pusher, 'rev-parse', 'HEAD');
-  git(base, 'clone', '-q', origin, coordinator);
-  await mkdir(join(coordinator, '.graphyard'), { recursive: true });
-  await writeGateRecord(gateRecordPath(coordinator), { ...bootstrapGate(repository, verified), diagnosticsAt: iso(start) });
-  let clock = start;
+  await writeFile(join(yard.trialSlots, `wait-0-${process.ppid}`), trialStartOwner('/another/install', sha('theirs')));
   const runs: Run[] = [], adopted: string[] = [], merges: string[] = [];
   const watch = (run: Run) => (onStep?: (step: string) => void, _timing?: unknown, signal?: AbortSignal) => new Promise<MergeTrialRun>((resolve, reject) => {
     run.watches.push({ onStep, resolve, reject, signal });
     signal?.addEventListener('abort', () => reject(new Error('the trial run was stopped')), { once: true });
   });
-  const reads: MergeWriterReads = {
-    baseBranch: 'main', now: () => clock, cores: 2, parallel: 1,
-    fetch: async () => { git(coordinator, 'fetch', '-q', 'origin', 'main'); return git(coordinator, 'rev-parse', 'origin/main'); },
-    git: async (args, extra) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', env: { ...env, ...extra } }),
+  const reads = yard.reads({
     merge: async head => ({ mergeSha: sha(`merge:${head}`), files: ['src/app.ts'] }),
     trial: async () => { throw new Error('every trial runs detached'); },
     ensureTrialImage: async () => {},
     launchTrialRun: request => {
-      if (request.key !== 'batch-gate') { merges.push(request.key); return { directory: join(base, 'runs', request.key), mergeSha: request.mergeSha, trial: async () => passing, detach: () => {}, cancel: () => {} }; }
-      const run: Run = { directory: join(base, 'runs', `run-${runs.length + 1}`), proofs: request.proofs, files: request.changedFiles, timeoutMs: request.timeoutMs, watches: [] };
+      if (request.key !== 'batch-gate') { merges.push(request.key); return { directory: join(yard.base, 'runs', request.key), mergeSha: request.mergeSha, trial: async () => passing, detach: () => {}, cancel: () => {} }; }
+      const run: Run = { directory: join(yard.base, 'runs', `run-${runs.length + 1}`), proofs: request.proofs, files: request.changedFiles, timeoutMs: request.timeoutMs, watches: [] };
       runs.push(run);
       return { directory: run.directory, mergeSha: request.mergeSha, trial: watch(run), detach: () => {}, cancel: () => {} };
     },
@@ -87,20 +68,17 @@ async function world(label: string, t: TestContext) {
       adopted.push(ref.directory);
       return { directory: run.directory, mergeSha: ref.mergeSha, trial: watch(run), detach: () => {}, cancel: () => {} };
     },
-    push: async () => 'pushed', holds: async () => true, record: async () => undefined,
-    gate: { root: coordinator, repository, slots: trialSlots },
-  };
+  });
   /** A loop of this install: its own state, with the host's CPU read at 96C so every other launch waits. */
   const loop = () => {
-    const state = emptyDaemonState({ url: 'http://127.0.0.1:1', repository } as any);
-    state.cpuPressure = { at: iso(clock), avg60: 10, steal: null, stat: null, celsius: 96, samples: [], testBudget: null, trialCap: null } as any;
-    return { state, effects: { mergeWriter: reads } as any, snapshot: { work: [], now: iso(clock) } as any, performed: [], now: () => clock, log: () => {} };
+    const cycle = yard.cycle(reads);
+    cycle.state.cpuPressure = { at: iso(yard.now()), avg60: 10, steal: null, stat: null, celsius: 96, samples: [], testBudget: null, trialCap: null } as any;
+    return cycle;
   };
-  const record = () => readGateRecord(gateRecordPath(coordinator))!;
   /** The `count`-th loop watch of the `index`-th run, once that loop watches it. */
   const watching = async (index: number, count = 1) => { await until(() => (runs[index]?.watches.length ?? 0) >= count, `run ${index + 1} is watched`, 15_000); return runs[index]!.watches[count - 1]!; };
-  const waited = (ms: number) => until(() => (record().inFlight?.waitedMs ?? 0) >= ms, `the record counts ${ms / minute} minutes waited`, 15_000);
-  return { slots, trialSlots, coordinator, tip, reads, runs, adopted, merges, loop, record, watching, waited, summary: () => gateSummary(record())!.inFlight, advance: (ms: number) => { clock += ms; }, now: () => clock };
+  const waited = (ms: number) => until(() => (yard.record().inFlight?.waitedMs ?? 0) >= ms, `the record counts ${ms / minute} minutes waited`, 15_000);
+  return { ...yard, reads, runs, adopted, merges, loop, watching, waited, summary: () => gateSummary(yard.record())!.inFlight };
 }
 
 test('integration:batch-gate-own-wait-liveness — a stalled check on a hot host, beside another install\'s waiting gate, meets its bound: its run is stopped and the existing retry verifies main, the record naming each run', { timeout: 120_000 }, async t => {
@@ -131,7 +109,7 @@ test('e2e:batch-gate-median-bound — a gate run on the real loop step and detac
   const yard = await world('gate-median-bound', t);
   // GY-3507: the recorded history of 2026-11-18 — verified runs of 30 to 40 minutes, one 400-minute outlier — and a diagnostics catalog stretched to 222 minutes.
   const history = [30, 32, 35, 38, 400].map(ms => ({ ms: ms * minute, at: iso(start - minute) }));
-  await writeGateRecord(gateRecordPath(yard.coordinator), { ...yard.record(), verifiedRuns: history, catalogMs: 222 * minute });
+  await writeGateRecord(yard.file, { ...yard.record(), verifiedRuns: history, catalogMs: 222 * minute });
   const bound = gateBoundMs(yard.record());
   assert.equal(bound, 70 * minute);
   const before = yard.record().verified;
@@ -193,7 +171,7 @@ test('integration:batch-gate-own-wait-liveness — a batch adopted again before 
   const now = Date.parse('2026-11-17T08:00:00Z');
   const ports: GatePorts = { now: () => now, fetch: async () => 'b'.repeat(40), landings: async () => [], files: async () => ['src/a.ts'], catalog: async () => [], core: async () => [],
     run: async () => { throw new Error('the trial host is down'); }, revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }) };
-  const record = bootstrapGate(repository, 'a'.repeat(40));
+  const record = gateRecord('a'.repeat(40));
   record.inFlight = { tip: 'b'.repeat(40), startedAt: iso(now - 20 * minute), files: ['src/a.ts'], checks: ['build'], results: {}, seenAt: iso(now - 10 * minute) };
   // Each loop stops mid-run, so the next adopts the batch as it was last checkpointed.
   let saved: GateRecord['inFlight'] = record.inFlight;

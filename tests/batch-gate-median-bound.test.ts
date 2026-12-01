@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bootstrapGate, gateBoundMs, gateCeilingMs, gateLimitMs, runGate, type GatePorts, type GateRecord } from '../src/batch-gate.js';
+import { gateBoundMs, gateCeilingMs, gateLimitMs, runGate, type GatePorts, type GateRecord } from '../src/batch-gate.js';
+import { gateRecord } from './helpers/gate-world.js';
 
 // GY-3507: on vishrog on 2026-11-18 a batch gate ran from 07:12 with a 16.7-hour trial timeout on a
 // cool host: its bound was 1.5x the diagnostics' catalog time, a wall-clock figure that waits and
@@ -33,13 +34,13 @@ test('integration:batch-gate-median-bound — recorded verified runs set the bou
   assert.equal(gateBoundMs({ verifiedRuns: runs(30, 40) }), 70 * minute, 'an even count takes the middle two');
   assert.equal(gateBoundMs({ verifiedRuns: runs(61, 70, 80, 95, 110) }), gateCeilingMs, 'slow verified runs still stop at 90 minutes');
   assert.equal(gateBoundMs({ verifiedRuns: runs(5, 6, 7) }), gateLimitMs, 'a fast history never bounds a larger batch under 45 minutes');
-  const inflated = { ...bootstrapGate('owner/project', verified), catalogMs: 222 * minute, gateRuns: runs(300, 400) };
+  const inflated = gateRecord(verified, { catalogMs: 222 * minute, gateRuns: runs(300, 400) });
   assert.equal(gateBoundMs(inflated), gateLimitMs, 'cold start: with no verified run the 45-minute limit, whatever the catalog measured');
   assert.equal(gateCeilingMs, 90 * minute);
 });
 
 test('integration:batch-gate-median-bound — a verified run samples its own time without its waits; repeated slow timeouts sample nothing, so the bound stays put', async () => {
-  const record = { ...bootstrapGate('owner/project', verified), verifiedRuns: runs(30, 32, 35, 38) };
+  const record = gateRecord(verified, { verifiedRuns: runs(30, 32, 35, 38) });
   const waited = await gate(record, 34 * minute, 60 * minute);
   assert.equal(waited.outcome.outcome, 'verified', '60 minutes waiting for a slot plus 34 of work is inside the 67-minute bound');
   assert.equal(record.verifiedRuns!.at(-1)!.ms, 34 * minute, 'the sample is the run\'s own time, its wait left out');
@@ -57,7 +58,7 @@ test('integration:batch-gate-median-bound — a verified run samples its own tim
 });
 
 test('integration:batch-gate-median-bound — cold start is bounded: no verified run gives a 45-minute bound that a 46-minute run meets', async () => {
-  const cold = await gate({ ...bootstrapGate('owner/project', verified), catalogMs: 222 * minute }, 46 * minute);
+  const cold = await gate(gateRecord(verified, { catalogMs: 222 * minute }), 46 * minute);
   assert.equal(cold.outcome.outcome, 'timeout');
   assert.equal(cold.outcome.outcome === 'timeout' && cold.outcome.boundMs, gateLimitMs);
   assert.equal(cold.limits[0], gateLimitMs, 'the trial gets the gate\'s 45 minutes, never a multiple (GY-3509)');

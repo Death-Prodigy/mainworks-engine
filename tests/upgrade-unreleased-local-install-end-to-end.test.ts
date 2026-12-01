@@ -1,68 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import pg from 'pg';
 import { verifyBackupFile } from '../src/backup.js';
 import { freePort } from '../src/cli/test-isolation.js';
-import { liveEffects, renderPlan, runUpgrade, schemaAt, upgradePlan, type UpgradeInputs } from '../src/cli/upgrade.js';
+import { liveEffects, renderPlan, runUpgrade, upgradePlan, type UpgradeInputs } from '../src/cli/upgrade.js';
 import type { InstallRecord } from '../src/install/secrets.js';
-import { until } from './helpers/until.js';
 import { checkoutRelease, imageRepository, schemaVersion } from '../src/release.js';
-import { Store } from '../src/store.js';
 import { databaseUrl } from './helpers/postgres.js';
 import { withEnv } from './helpers/env.js';
-import { git as gitIn, gitRepo } from './helpers/git-repo.js';
+import { git as gitIn } from './helpers/git-repo.js';
+import { checkoutServer, cliCheckout, cliRun, olderGenerationRevision, repositoryRoot, schemaOf } from './helpers/cli-checkout.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
-const repositoryRoot = new URL('..', import.meta.url).pathname;
-const lineage = 'src/store/schema-lineage.ts';
 const now = new Date(0).toISOString();
-
-function olderGenerationRevision(repo: string, newer: string, generationsBehind: number): { revision: string; schema: number } {
-  const generation = (revision: string) => {
-    try { return schemaAt(gitIn(repo, 'show', `${revision}:${lineage}`)); } catch { return null; }
-  };
-  const newest = generation(newer);
-  if (newest === null) throw new Error(`${newer} has no ${lineage}`);
-  const target = Math.max(1, newest - generationsBehind);
-  let fallback: { revision: string; schema: number } | null = null;
-  for (const commit of gitIn(repo, 'log', '--format=%H', newer, '--', lineage).split('\n').filter(Boolean)) {
-    const parentSchema = generation(`${commit}^`);
-    if (parentSchema === null || parentSchema >= newest) continue;
-    const revision = gitIn(repo, 'rev-parse', `${commit}^`);
-    if (parentSchema <= target) return { revision, schema: parentSchema };
-    if (!fallback || parentSchema < fallback.schema) fallback = { revision, schema: parentSchema };
-  }
-  if (fallback) return fallback;
-  throw new Error(`no revision before ${newer} holds a generation older than ${newest}`);
-}
-
-async function checkoutAt(commit: string, label: string) {
-  const { root, git } = await gitRepo({ label });
-  const objects = gitIn(repositoryRoot, 'rev-parse', '--path-format=absolute', '--git-common-dir');
-  await writeFile(join(root, '.git/objects/info/alternates'), `${join(objects, 'objects')}\n`);
-  git('checkout', '--quiet', '--detach', commit);
-  let modules = repositoryRoot;
-  while (!existsSync(join(modules, 'node_modules'))) modules = dirname(modules);
-  await symlink(join(modules, 'node_modules'), join(root, 'node_modules'));
-  await writeFile(join(root, '.git/info/exclude'), 'node_modules\n');
-  return { root, git };
-}
-
-const cliRun = (root: string, dbUrl: string, ...args: string[]) =>
-  execFileSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], {
-    cwd: root, encoding: 'utf8', maxBuffer: 64_000_000,
-    env: { ...process.env, DATABASE_URL: dbUrl },
-  });
-
-const schemaOf = async (dbUrl: string) => {
-  const store = new Store(dbUrl);
-  try { return await store.schema(); } finally { await store.close(); }
-};
 
 function stopPid(pid: number) {
   try { process.kill(pid, 'SIGTERM'); } catch { return; }
@@ -79,8 +33,8 @@ test('integration:upgrade-unreleased-local-install-end-to-end — upgrade from a
   const older = olderGenerationRevision(repositoryRoot, head, 4);
   assert.ok(older.schema <= schemaVersion - 2, `older generation ${older.schema} is multiple generations behind ${schemaVersion}`);
 
-  const oldRoot = (await checkoutAt(older.revision, 'upgrade-unrel-old')).root;
-  const { root: cliRoot, git: cliGit } = await checkoutAt(head, 'upgrade-unrel-cli');
+  const oldRoot = (await cliCheckout(older.revision, 'upgrade-unrel-old')).root;
+  const { root: cliRoot, git: cliGit } = await cliCheckout(head, 'upgrade-unrel-cli');
   const directory = await temporaryDirectory('upgrade-unrel-state');
   const dbUrl = await databaseUrl('upgrade-unrel-e2e');
   const port = await freePort();
@@ -218,7 +172,7 @@ exit 0
   assert.ok(spacedRendered.includes(`'${backupFile}'`), `spaced backupFile argument is quoted: ${spacedRendered}`);
 
   // 2. Seed older-generation database and start the server at the older unreleased commit.
-  let initialServer: ChildProcess | null = null;
+  const initialServer = checkoutServer(port);
   try {
     cliRun(oldRoot, dbUrl, 'db', 'migrate');
     assert.equal(await schemaOf(dbUrl), older.schema, 'database starts at the older schema generation');
@@ -228,22 +182,8 @@ exit 0
       await seed.query(`INSERT INTO events(actor, kind, payload) VALUES('seed', 'test.unreleased-e2e', '{"marker":"kept"}')`);
     } finally { await seed.end(); }
 
-    const { DATABASE_URL: _d, GRAPHYARD_VERSION: _v, GRAPHYARD_BUILD_REVISION: _r, GRAPHYARD_BUILD_SHA: _s, ...host } = process.env;
-    initialServer = spawn(process.execPath, ['--import', tsxLoader, 'src/server.ts'], {
-      cwd: oldRoot, stdio: 'ignore',
-      env: {
-        ...host, DATABASE_URL: dbUrl, HOST: '127.0.0.1', PORT: String(port),
-        GRAPHYARD_VERSION: `unreleased ${older.revision.slice(0, 12)}`, GRAPHYARD_BUILD_REVISION: older.revision,
-        GRAPHYARD_PRINCIPALS: JSON.stringify([{ id: 'admin', role: 'admin', token: 'a'.repeat(32) }]),
-      },
-    });
-    await writeFile(pidFile, String(initialServer.pid));
-    await until(async () => {
-      try {
-        const body = await (await fetch(`${url}/healthz`, { headers: { connection: 'close' } })).json() as { commit?: string };
-        return body.commit === older.revision;
-      } catch { return false; }
-    }, `the server answers /healthz at ${older.revision}`, 60_000, 100);
+    await initialServer.serve(oldRoot, older.revision, dbUrl, ['--import', tsxLoader, 'src/server.ts']);
+    await writeFile(pidFile, String(initialServer.pid()));
 
     // 3. Plan and run the full upgrade through liveEffects with no stubbed steps.
     const inputs: UpgradeInputs = {
@@ -293,6 +233,6 @@ exit 0
       const pid = Number(readFileSync(pidFile, 'utf8').trim());
       if (pid) stopPid(pid);
     }
-    if (initialServer?.pid && initialServer.exitCode === null) stopPid(initialServer.pid);
+    await initialServer.stop();
   }
 });
