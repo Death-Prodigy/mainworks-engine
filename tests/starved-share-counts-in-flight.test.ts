@@ -6,7 +6,7 @@ import { gitRepo } from './helpers/git-repo.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { itemObservation } from './helpers/observation-fixture.js';
 import { plannerCycleFixture } from './helpers/planner-fixture.js';
-import { readDaemonState, writeDaemonState } from '../src/daemon/state.js';
+import { daemonStateSchema, readDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { isReadyOrReleasedUnclaimed, starvedShare } from '../src/daemon/supply-history.js';
 import type { Engine } from '../src/engine.js';
 import type { Store } from '../src/store.js';
@@ -43,6 +43,7 @@ test('unit:starved-share-counts-in-flight — real released builds, reviews and 
     await f.cycle();
     const saved = await readDaemonState(root, f.config);
     assert.equal(saved.supplyHistory.length, f.state.supplyHistory.length, 'cycle persists readings');
+    if (!f.config.workers.length) assert.equal(saved.supplyHistory.at(-1)?.freeSlots, 0);
     for (const hours of [6, 24]) assert.equal(starvedShare(saved.supplyHistory.slice(-1), hours, f.now()), expected);
   }
   assert.equal((await store.list()).filter(item => isReadyOrReleasedUnclaimed(item, Date.now())).length, 0);
@@ -51,6 +52,7 @@ test('unit:starved-share-counts-in-flight — real released builds, reviews and 
   await reading(1);
   for (const item of items.slice(2)) await engine.execute(operator, 'ready', item.id, {}, randomUUID());
   await reading(0);
+  f.config.workers = []; // Zero free slots must not hide a shortage.
   // A failed claim cannot manufacture more supply, and blocking a build removes it until unblocked.
   await assert.rejects(engine.execute({ id: 'other', role: 'worker' }, 'claim', items[0].id, {}, randomUUID()));
   await engine.execute(worker, 'blocked', items[0].id, { epoch: items[0].epoch, reason: 'Missing input' }, randomUUID());
@@ -59,4 +61,16 @@ test('unit:starved-share-counts-in-flight — real released builds, reviews and 
   await reading(1);
   await engine.execute(operator, 'unblock', items[0].id, { reason: 'Input restored' }, randomUUID());
   await reading(0); // Exactly four is sufficient, even without free builder slots.
+});
+
+// Old deployed history has only dispatch counts; it cannot recover in-flight supply.
+test('unit:starved-share-counts-in-flight — legacy dispatch-only readings are readable but never mixed into the new share', () => {
+  const now = Date.now();
+  const legacy = { at: new Date(now).toISOString(), ready: 0, freeSlots: 8 };
+  const state = daemonStateSchema.parse({ version: 1, url: 'http://localhost', repository: 'owner/project', supplyHistory: [legacy] });
+  for (const hours of [6, 24]) {
+    assert.equal(starvedShare(state.supplyHistory, hours, now), null);
+    assert.equal(starvedShare([...state.supplyHistory, { ...legacy, inFlight: 6 }], hours, now), 0);
+    assert.equal(starvedShare([...state.supplyHistory, { ...legacy, inFlight: 2, freeSlots: 0 }], hours, now), 1);
+  }
 });
