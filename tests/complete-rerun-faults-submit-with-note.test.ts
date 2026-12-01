@@ -1,13 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { symlink } from 'node:fs/promises';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { emptyFiles, refused as refusal, completeContext as context, rerunWorktree } from './helpers/rerun-worktree.js';
 import { importAt } from './helpers/base-tree.js';
 import { completeCommand, completionRerun, rerunBound } from '../src/cli/complete.js';
-import type { CliContext } from '../src/cli/context.js';
 
 // GY-2980: complete's pre-submit rerun (GY-2517) is an optimization — the merge trial runs the
 // whole suite anyway — yet its own faults refused finished heads three times in three hours on
@@ -18,54 +13,19 @@ import type { CliContext } from '../src/cli/context.js';
 
 // GY-2980's base: the tip this change branches from, where a rerun fault still refuses.
 const baseCommit = '1f25cf7ef9e2453dc92e7730e9495a9ee424a519';
-const head = 'a'.repeat(40);
-const refused = (files: string) => ({ state: 'refused', head: 'b'.repeat(40), refusal: { kind: 'merge', reason: `trial failed: tests ${files}` } });
+const refused = (files: string) => refusal(`trial failed: tests ${files}`);
 
-/**
- * A worktree holding tests/gone.test.ts — a file the trial's refusal names, as a worktree a trial
- * failed on holds it — whose suite runner (tests/helpers/run-tests.ts) always fails node's way,
- * `Could not find '<file>'. ` for each of its arguments, naming no case.
- */
-async function worktree() {
-  const root = await temporaryDirectory('complete-rerun-note');
-  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'fixture', private: true, scripts: { test: 'node --import tsx tests/helpers/run-tests.ts' } }));
-  await mkdir(join(root, 'tests', 'helpers'), { recursive: true });
-  await symlink(fileURLToPath(new URL('../../', import.meta.resolve('tsx'))), join(root, 'node_modules'));
-  await writeFile(join(root, '.gitignore'), 'node_modules\n');
-  await writeFile(join(root, 'tests', 'helpers', 'run-tests.ts'), `
-import { appendFileSync } from 'node:fs';
-const files = process.argv.slice(2);
-appendFileSync('rerun.log', JSON.stringify(files) + '\\n');
+/** A worktree holding tests/gone.test.ts, as a worktree the trial failed on holds it, whose stub runner always fails node's way, `Could not find '<file>'. ` for each argument, naming no case. */
+const worktree = () => rerunWorktree('complete-rerun-note', `
 for (const file of files) console.error("Could not find '" + file + "'. ");
 process.exit(1);
-`);
-  await writeFile(join(root, 'tests', 'gone.test.ts'), '');
-  return root;
-}
+`, emptyFiles(['tests/gone.test.ts']));
 
 /** A worktree whose suite runner records its arguments and never exits, so the rerun runs past any bound. */
-async function hangingWorktree() {
-  const root = await temporaryDirectory('complete-rerun-note-hang');
-  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'fixture', private: true, type: 'module', scripts: { test: 'node --import tsx tests/helpers/run-tests.ts' } }));
-  await mkdir(join(root, 'tests', 'helpers'), { recursive: true });
-  await symlink(fileURLToPath(new URL('../../', import.meta.resolve('tsx'))), join(root, 'node_modules'));
-  await writeFile(join(root, '.gitignore'), 'node_modules\n');
-  await writeFile(join(root, 'tests', 'helpers', 'run-tests.ts'), `
-import { appendFileSync } from 'node:fs';
-appendFileSync('rerun.log', JSON.stringify(process.argv.slice(2)) + '\\n');
+const hangingWorktree = () => rerunWorktree('complete-rerun-note-hang', `
 setInterval(() => {}, 1_000);
 await new Promise(() => {});
-`);
-  await writeFile(join(root, 'tests', 'hang.test.ts'), '');
-  return root;
-}
-
-const context = (root: string, calls: { path: string; body: any }[]) => ({
-  args: ['1', '--head', head],
-  api: async (path: string, body: unknown) => { calls.push({ path, body }); return { key: 'GY-1', submission: { epoch: 1, head } }; },
-  print: () => undefined,
-  repositoryRoot: () => root,
-}) as unknown as CliContext;
+`, emptyFiles(['tests/hang.test.ts']));
 
 test('unit:complete-rerun-faults-submit-with-note — a rerun whose runner exits non-zero with Could not find and names no case submits, the note carrying the reason and the run\'s lines', async () => {
   const root = await worktree();

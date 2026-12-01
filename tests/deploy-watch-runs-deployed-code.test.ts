@@ -41,7 +41,8 @@ test('integration:deploy-watch-runs-deployed-code — a watch that deploys a com
     git(checkout, 'add', '.'); git(checkout, 'commit', '-qm', 'B: the deploy-watch code changes');
     const b = git(checkout, 'rev-parse', 'HEAD');
     git(checkout, 'push', '-q', 'origin', 'HEAD:main');
-    const bBundle = await seedRelease(b);
+    // B's release is prepared while the watch passes over it (GY-4465: the bundle overlaps the waits).
+    const bSeeded = seedRelease(b);
 
     // While the gate pins A, B is only an unverified main tip: fetched, never served.
     await passesBeyond(b);
@@ -49,6 +50,7 @@ test('integration:deploy-watch-runs-deployed-code — a watch that deploys a com
     assert.notEqual(servedTip(), b, 'an unverified main tip is never served');
     assert.equal(await buildsOf(b), 0, 'the unverified tip is never built');
     assert.equal(markers(), 0, 'the old watch code still runs');
+    const bBundle = await bSeeded;
 
     // The gate verifies B: the watch deploys it and hands itself over to its code.
     await writeGateRecord(gateRecordPath(checkout), bootstrapGate(repository, b));

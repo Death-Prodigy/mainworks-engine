@@ -1,9 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { emptyFiles, refused, rerunWorktree, reruns } from './helpers/rerun-worktree.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { completionRerun, rerunFailingCases } from '../src/cli/complete.js';
 
@@ -15,33 +14,16 @@ import { completionRerun, rerunFailingCases } from '../src/cli/complete.js';
 // fails too is recorded as a base failure — and only a case that fails the head again while the
 // base passes it refuses, the refusal naming that case, its file and line, from this run.
 
-
 /** One failing case a fixture run reports: the case, where the run locates it, the timing it gives. */
 const flakyCase = { case: 'unit:outside-proof — case A', file: 'tests/flaky.test.ts', line: 59, durationMs: 30000 };
 const baseCase = { case: 'unit:outside-proof — case B', file: 'tests/broken-elsewhere.test.ts', line: 7, durationMs: 4500 };
 
-
 /** The runner a fixture repo commits: it fails the cases its run-numbered `rerun-fail.json` plan lists, plus every case the committed `base-fail.json` lists, in node's own failure shape. */
 const runner = `
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-const files = process.argv.slice(2);
-const prior = existsSync('rerun.log') ? readFileSync('rerun.log', 'utf8').split('\\n').filter(Boolean).length : 0;
-appendFileSync('rerun.log', JSON.stringify(files) + '\\n');
 const failing = [];
 if (existsSync('rerun-fail.json')) failing.push(...(JSON.parse(readFileSync('rerun-fail.json', 'utf8'))[prior] ?? []));
 if (existsSync('base-fail.json')) failing.push(...JSON.parse(readFileSync('base-fail.json', 'utf8')));
-if (failing.length) {
-  for (const failingCase of failing) console.log('✖ ' + failingCase.case + ' (' + failingCase.durationMs + 'ms)');
-  console.log('');
-  console.log('✖ failing tests:');
-  console.log('');
-  for (const failingCase of failing) {
-    console.log('test at ' + failingCase.file + ':' + failingCase.line + ':5');
-    console.log('✖ ' + failingCase.case + ' (' + failingCase.durationMs + 'ms)');
-    console.log('  Error: the run failed this case');
-  }
-  process.exit(1);
-}
+if (failing.length) fail(failing);
 `;
 
 /**
@@ -50,26 +32,15 @@ if (failing.length) {
  * base's tree never holds, so the head's runs and the base's run answer differently.
  */
 async function worktree(rerunPlan: unknown[], baseFail: unknown[] = []) {
-  const root = await temporaryDirectory('complete-retry');
-  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'fixture', private: true, scripts: { test: 'node --import tsx tests/helpers/run-tests.ts' } }));
-  await mkdir(join(root, 'tests', 'helpers'), { recursive: true });
-  await symlink(fileURLToPath(new URL('../../', import.meta.resolve('tsx'))), join(root, 'node_modules'));
-  await writeFile(join(root, '.gitignore'), 'node_modules\n');
-  await writeFile(join(root, 'tests', 'helpers', 'run-tests.ts'), runner);
   // The refusal's named files exist here, as a worktree a trial failed on holds them (GY-2979).
-  for (const file of ['tests/docs-current-model.test.ts', 'tests/flaky.test.ts', 'tests/broken-elsewhere.test.ts', 'tests/own.test.ts']) await writeFile(join(root, file), '');
-  if (baseFail.length) await writeFile(join(root, 'base-fail.json'), JSON.stringify(baseFail));
+  const named = emptyFiles(['tests/docs-current-model.test.ts', 'tests/flaky.test.ts', 'tests/broken-elsewhere.test.ts', 'tests/own.test.ts']);
+  const root = await rerunWorktree('complete-retry', runner, { ...named, ...baseFail.length ? { 'base-fail.json': JSON.stringify(baseFail) } : {} });
   const { head } = await gitRepo({ root, files: {} });
   if (rerunPlan.length) await writeFile(join(root, 'rerun-fail.json'), JSON.stringify(rerunPlan));
   return { root, base: head };
 }
 
-const refused = (reason: string, baseTip = 'c'.repeat(40)) => ({ state: 'refused', head: 'b'.repeat(40), baseTip, refusal: { kind: 'merge', reason } });
-
 const workFor = (mergeLedger: unknown) => ({ id: 'id-1', key: 'GY-1', criteria: [{ id: 'AC-1', text: 'the item\'s own behaviour', proofs: ['unit:own-proof'] }], mergeLedger }) as never;
-
-
-const reruns = async (root: string) => (await readFile(join(root, 'rerun.log'), 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]);
 
 test('unit:complete-rerun-retries-flake-and-names-failing-case — a case outside the item\'s proofs that passes on its retry is a flake the submission records, not a refusal', async () => {
   const { root } = await worktree([[flakyCase], []]);
