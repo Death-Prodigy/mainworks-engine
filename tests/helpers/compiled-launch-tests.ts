@@ -14,6 +14,7 @@ const launchTestFiles = [
   'tests/passed-trial-requeued-after-acceptance.test.ts',
   'tests/headless-workers.test.ts',
   'tests/reporter-identity.test.ts',
+  'tests/helper-update-without-env.test.ts',
 ];
 
 // Compile the tail files in one esbuild call before the shard starts them. Each still
