@@ -371,6 +371,23 @@ export const supersededIntentReason = (key: string, head: string, candidate: str
 /** The SSH command the push child runs: the deploy key alone, no agent identities, new hosts accepted on first contact. */
 export const deployKeySshCommand = (deployKeyFile: string) => `ssh -i ${deployKeyFile} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`;
 /**
+ * GY-4429: probe whether a host can list a Git remote with the merge writer's deploy key.
+ * The key is piped over stdin into a mode-0600 temp file removed on EXIT, never passed in argv.
+ */
+export function probeRemoteWithDeployKey<T>(
+  remote: string,
+  deployKey: string,
+  exec: (program: string, args: string[], options?: { input?: string; timeout?: number }) => Promise<T>,
+): Promise<T> {
+  const quoted = `'${remote.replaceAll("'", `'\\''`)}'`;
+  const ssh = `${deployKeySshCommand("'$k'")} -o BatchMode=yes -o ConnectTimeout=10`;
+  return exec(
+    'sh',
+    ['-c', `umask 077; k=$(mktemp); trap 'rm -f "$k"' EXIT; chmod 600 "$k" && cat > "$k" && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${ssh}" git ls-remote --heads ${quoted}`],
+    { input: deployKey, timeout: 20_000 },
+  );
+}
+/**
  * The variables the push child inherits, and nothing else (AC-2): what `git` and `ssh` need to find
  * their binaries, the known-hosts file and a locale. An allowlist, not a denylist: a credential
  * under any other name (GIT_ASKPASS, AWS_SECRET_ACCESS_KEY, GH_ENTERPRISE_TOKEN, …) never reaches it.
