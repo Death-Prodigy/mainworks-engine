@@ -26,8 +26,8 @@ export const selectedRetentionMs = 14 * 24 * 60 * 60 * 1000;
 export const boundedKinds = ['github.observed', 'github.queue', 'heartbeat', 'merge-writer.trial-step'] as const;
 
 export const compactionStatementTimeoutMs = 4_500;
-export const vacuumAfterRows = 1_000;
-export const vacuumStatementTimeoutMs = 30_000;
+const vacuumAfterRows = 1_000;
+const vacuumStatementTimeoutMs = 30_000;
 const maxDependents = 100;
 const moveBasesSpanChunk = 250;
 const moveBasesDepRows = 100;
