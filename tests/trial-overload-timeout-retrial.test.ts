@@ -14,7 +14,7 @@ import { trialRefusalHeld } from '../src/model/merge-queue.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { cycleConfig } from './helpers/merge-writer-cycle.js';
 import { withDatabase } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -106,8 +106,7 @@ for (const mode of ['serve', 'test', 'file', 'web-server', 'deadline'] as const)
           await apiOk(url, token, `work/${item.id}/merge-record`, { body: event });
         },
       };
-      const config = masterConfigSchema.parse({ version: 1, url, credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-        repository: 'owner/project', baseBranch: 'main', hostId: 'fixture', masterAgentName: 'master', workers: [] });
+      const config = cycleConfig({ url, hostId: 'fixture', masterAgentName: 'master' });
       const state = emptyDaemonState(config);
       const reworks: Work[] = [];
       const effects = { mergeWriter: ports as MergeWriterReads, persist: async () => {}, rework: async (item: Work) => { reworks.push(item); } };

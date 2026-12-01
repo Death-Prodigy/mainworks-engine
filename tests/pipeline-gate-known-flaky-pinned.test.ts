@@ -7,7 +7,7 @@ import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord } from '
 import { batchGateStep, fetchRefusalKey } from '../src/daemon/cycle-batch-gate.js';
 import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { cycleConfig } from './helpers/merge-writer-cycle.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -97,17 +97,7 @@ test('unit:pipeline-gate-known-flaky-pinned — batchGateStep serializes its fet
     gate: { root: checkout, repository },
   };
 
-  const config = masterConfigSchema.parse({
-    version: 1,
-    repository,
-    baseBranch: 'main',
-    url: 'http://127.0.0.1:1',
-    credentialFile: '/unused',
-    cliPath: '/unused',
-    githubAppId: 1,
-    hostId: 'fixture',
-    masterAgentName: 'fixture',
-    workers: [],
+  const config = cycleConfig({ repository, url: 'http://127.0.0.1:1', credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture',
     run: { mergeWriter: { deployKeyFile: join(root, 'unused-key'), parallel: 1 } },
   });
   const state = emptyDaemonState(config);

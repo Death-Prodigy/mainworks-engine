@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { bootstrapGate, gateRecordPath, gateSummary, readGateRecord, writeGateRecord } from '../src/batch-gate.js';
@@ -10,13 +9,12 @@ import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { batchGateBusySlots } from '../src/daemon/trial-slots.js';
 import type { Cycle } from '../src/daemon/cycle.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { trialStartOrder } from '../src/merge-writer/trial-load.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
-import { workFixture } from './helpers/work-fixture.js';
+import { cycleConfig, iso, sha, testStageItem } from './helpers/merge-writer-cycle.js';
 
 // GY-4166: while a release check runs, merge trials keep at least half of the trial slots and start
 // within one cycle when a slot in that half is free; no limit is raised, and the release check still
@@ -129,8 +127,6 @@ test('integration:merge-trials-run-beside-release-check — a release check tryi
   const pusher = join(base, 'pusher'), coordinator = join(base, 'coordinator');
   const repository = 'owner/project';
   const start = Date.parse('2030-05-01T00:00:00Z');
-  const iso = (at: number) => new Date(at).toISOString();
-  const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
   const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
   const repo = await gitRepo({ root: pusher, label: 'merge-beside-gate-repo', files: { 'README.md': 'base\n', 'graphyard.json': JSON.stringify({ gate: { core: ['smoke'] } }), 'e2e/cases/smoke.json': '{"id":"smoke"}' }, origin: true });
   const verified = repo.head;
@@ -148,20 +144,10 @@ test('integration:merge-trials-run-beside-release-check — a release check tryi
   // diagnosticsAt: null so both the release check AND diagnostics run together, occupying both slots.
   await writeGateRecord(gateRecordPath(coordinator), { ...bootstrapGate(repository, verified), diagnosticsAt: null });
 
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository, baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'master', workers: [],
-    run: { mergeWriter: { deployKeyFile: '/keys/deploy', parallel: 2 } },
-  });
-  const candidate = { sha: sha('head-2'), baseSha: tip, pr: 2, branch: 'graphyard/gy-2-1', author: 'worker' };
+  const config = cycleConfig({ repository, masterAgentName: 'master', run: { mergeWriter: { deployKeyFile: '/keys/deploy', parallel: 2 } } });
   const gates = (passed: string[]) => ['ready', 'build', 'review', 'test', 'merge'].map(name => ({ name, passed: passed.includes(name), reasons: passed.includes(name) ? [] : [`${name} refused`] }));
-  const queued = workFixture({
-    id: 'w2', key: 'GY-2', title: 'Queued merge', stage: 'build', epoch: 1, priority: 1,
-    criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:works'] }],
-    createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start - 60_000), sessions: [],
-    submission: { epoch: 1, pr: 2 }, candidate, gates: gates(['ready', 'build', 'review', 'test']),
-    observation: { source: 'control-plane', candidate, files: ['src/b.ts'], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, baseTip: tip, baseTipContained: true, at: iso(start) },
-  });
+  const queued = { ...testStageItem('GY-2', 1, start, { head: sha('head-2'), baseTip: tip, files: ['src/b.ts'] }), id: 'w2', title: 'Queued merge',
+    criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:works'] }], gates: gates(['ready', 'build', 'review', 'test']) };
 
   let gateStarted!: () => void, diagStarted!: () => void, releaseGate!: () => void, releaseDiag!: () => void, mergeStarted!: () => void;
   const gateEntered = new Promise<void>(resolve => { gateStarted = resolve; });

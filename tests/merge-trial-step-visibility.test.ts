@@ -1,8 +1,6 @@
 import { test } from 'node:test';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -10,7 +8,6 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import { mergePipeline, withMergePipeline } from '../src/pipeline-speed.js';
 import { actionlessCards, stalledCards } from '../src/model/actionless.js';
 import { mergeWriterIdle, mergeWriterStep, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
@@ -20,10 +17,10 @@ import { timedMergePorts } from '../src/daemon/trial-timings.js';
 import { defaultChildRun } from '../src/child-runner.js';
 import { until } from './helpers/until.js';
 import { firstParentHolds, runTrial, trialCheckoutPrefix, trialMerge } from '../src/merge-writer/trial.js';
-import { mergeRecordKinds, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
+import type { MergePorts, MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { Cycle } from '../src/daemon/cycle.js';
-import type { Observation, Work } from '../src/model/work.js';
-import { workFixture } from './helpers/work-fixture.js';
+import type { Work } from '../src/model/work.js';
+import { base, cycleConfig, iso, sha, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
 import type { Dashboard } from '../web/pages/dashboard.js';
 import WorkPage from '../web/pages/work.js';
 import { boardFromStatus } from '../src/model/board.js';
@@ -38,24 +35,15 @@ import { processPidNamespace, tempOwnerMarker } from '../src/tmp-reclaim.js';
 // crashed trial leftovers await removal on the checkout root.
 
 const start = Date.parse('2030-06-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
-const base = sha('base');
+const config = cycleConfig();
 const minute = 60_000;
 const head = sha('head:GY-1');
 
 /** The submitted item, its control-plane observation carrying no pull request and its merge gate held by the writer. */
-const item = (candidate = head, baseTip = base): Work => workFixture({
-  id: 'w-GY-1', key: 'GY-1', priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }], stage: 'build', epoch: 1,
-  submission: { epoch: 1, pr: 7 }, nextAction: null, candidate: { sha: candidate, baseSha: baseTip, pr: 7, branch: 'graphyard/gy-1-1', author: 'worker' },
-  observation: { source: 'control-plane', candidate: { sha: candidate, baseSha: baseTip, pr: 7, branch: 'graphyard/gy-1-1', author: 'worker' }, checks: [], reviews: [], merged: false, mergeSha: null,
-    mergeable: true, protected: true, files: ['src/app.ts'], at: iso(start), baseTip } as unknown as Observation,
+const item = (candidate = head, baseTip = base): Work => ({ ...testStageItem('GY-1', 30, start, { head: candidate, baseTip }), nextAction: null,
   gates: [{ name: 'build', passed: true, reasons: [] }, { name: 'review', passed: true, reasons: [] }, { name: 'test', passed: true, reasons: [] }, { name: 'merge', passed: false, reasons: [`merge writer has not pushed ${candidate.slice(0, 12)}`] }],
-  createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start - 30 * minute),
   pipeline: { attempts: [], submittedAt: iso(start - 30 * minute), resubmittedAt: null, reworkRounds: 0, interventions: { blocked: 0, requirements: 0 } },
-});
+} as Work);
 
 interface StepHarness {
   work: Work[];
@@ -78,8 +66,7 @@ interface StepHarness {
 function harness(): StepHarness {
   const work: Work[] = [item()];
   const made: StepHarness = { work, state: emptyDaemonState(config), events: [], report: null, finish: null, trialError: null, advance: () => {}, step: async () => {} };
-  const ledgerEvents: { kind: string; payload: unknown; work: string }[] = [];
-  const fold = () => { const folded = foldMergeLedger(ledgerEvents as never); for (const entry of work) (entry as { mergeLedger?: unknown }).mergeLedger = folded[entry.key] ?? null; };
+  const ledger = workLedger(work);
   let clock = start, settle: (() => void) | null = null;
   const ports: MergePorts = {
     baseBranch: 'main', now: () => clock,
@@ -97,12 +84,7 @@ function harness(): StepHarness {
     push: async () => 'pushed', holds: async () => false,
     record: async (target, event) => {
       made.events.push({ key: target.key, event });
-      const { kind, ...fields } = event as typeof event & { kind: string };
-      const payload = kind === 'intent' ? { key: target.key, ...fields } : kind === 'refused' ? { ...fields, kind: 'merge' } : fields;
-      ledgerEvents.push({ kind: mergeRecordKinds[kind], payload, work: target.key });
-      if (kind === 'reconciled') { const observed = target as Work; observed.stage = 'done'; if (observed.observation) observed.observation = { ...observed.observation, merged: true, mergeSha: (event as { mergeSha: string }).mergeSha }; }
-      fold();
-      return {};
+      return ledger.record(target, event);
     },
   };
   const reads: MergeWriterReads = { ...ports};
@@ -215,8 +197,7 @@ test('unit:trial-checkout-starts-promptly — the trial\'s checkout step starts 
   const takenAt = { at: 0 }, firstStepAt = { at: 0 };
   const work: Work[] = [item(repo.head, repo.baseTip)];
   const state = emptyDaemonState(config);
-  const ledgerEvents: { kind: string; payload: unknown; work: string }[] = [];
-  const fold = () => { const folded = foldMergeLedger(ledgerEvents as never); for (const entry of work) (entry as { mergeLedger?: unknown }).mergeLedger = folded[entry.key] ?? null; };
+  const ledger = workLedger(work);
   const ports: MergePorts = {
     baseBranch: 'main', now: () => Date.now(),
     fetch: async () => repo.baseTip,
@@ -232,12 +213,7 @@ test('unit:trial-checkout-starts-promptly — the trial\'s checkout step starts 
     record: async (target, event) => {
       if (event.kind === 'intent') takenAt.at = Date.parse(state.mergeWriter.inFlight?.startedAt ?? event.at);
       if (event.kind === 'trial-step' && !firstStepAt.at) firstStepAt.at = Date.parse(event.at);
-      const { kind, ...fields } = event as typeof event & { kind: string };
-      const payload = kind === 'intent' ? { key: target.key, ...fields } : fields;
-      ledgerEvents.push({ kind: mergeRecordKinds[kind], payload, work: target.key });
-      if (kind === 'reconciled') { const observed = target as Work; observed.stage = 'done'; }
-      fold();
-      return {};
+      return ledger.record(target, event);
     },
   };
   const reads: MergeWriterReads = { ...ports};

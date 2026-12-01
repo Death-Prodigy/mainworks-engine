@@ -1,27 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
-import { type DaemonState } from '../src/daemon/state.js';
+import type { MasterConfig, WorkerProfile } from '../src/master/profiles.js';
+import type { DaemonState } from '../src/daemon/state.js';
 import { Launcher, runCycle, tickWaitMs, type Cycle } from '../src/daemon/cycle.js';
 import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import type { TrialRunHandle, TrialRunRequest } from '../src/merge-writer/trial-run.js';
-import { mergeRecordKinds, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
-import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
+import type { TrialRunHandle } from '../src/merge-writer/trial-run.js';
+import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model.js';
 import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { CycleWorld, TrialRun, base, iso, sha } from './helpers/merge-writer-cycle.js';
 
 // GY-3965: a change moves to its next station in the same loop cycle. Each case records the
 // loop's effects in order, with a marker where each cycle begins.
 const proof = 'unit:loop-hand-offs-happen-in-the-same-cycle';
 const clock = Date.parse('2030-09-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const base = sha('base');
 const pass: MergeTrialRun = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1000, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
 
 async function masterConfig(workers: number): Promise<MasterConfig> {
@@ -34,62 +30,28 @@ async function masterConfig(workers: number): Promise<MasterConfig> {
 /** A ready item waiting for a builder. */
 const ready = (key: string, priority: number): Work => workFixture({ key, title: `Item ${key}`, priority, createdAt: iso(clock - 3_600_000), updatedAt: iso(clock), stageEnteredAt: iso(clock - 3_600_000) });
 
-/** One detached trial run, alive until it reaches its verdict. */
-class Run {
-  private verdict: MergeTrialRun | null = null;
-  private watchers = new Set<(verdict: MergeTrialRun) => void>();
-  constructor(readonly spec: TrialRunRequest, readonly directory: string) {}
-  watch(): Promise<MergeTrialRun> { return this.verdict ? Promise.resolve(this.verdict) : new Promise(resolve => this.watchers.add(resolve)); }
-  finish() { this.verdict = pass; for (const watcher of this.watchers) watcher(pass); this.watchers.clear(); }
-  /** The loop watching it exits: the run lives on, unwatched. */
-  die() { this.watchers.clear(); }
-}
-
 /** Main's chain, the merge ledger and the detached trial runs; heads 1..`submitted` are handed in. */
-class World {
-  main = [base];
-  runs = new Map<string, Run>();
-  ledgerEvents: { kind: string; payload: unknown; work: string }[] = [];
+class World extends CycleWorld {
+  runs = new Map<string, TrialRun>();
   merges = new Map<string, string>();
   /** Heads whose run a restarted loop cannot see yet. */
   hidden = new Set<string>();
-  constructor(public submitted: number, readonly order: string[]) {}
-  snapshot(): Work[] {
-    const folded = foldMergeLedger(this.ledgerEvents as never);
-    return Array.from({ length: this.submitted }, (_, index) => index + 1).map(n => {
-      const ledger = folded[`GY-${n}`] ?? null, delivered = ledger?.state === 'reconciled';
-      const candidate = { sha: sha(`head${n}`), baseSha: base, pr: n, branch: `graphyard/gy-${n}-1`, author: 'worker' };
-      return workFixture({ id: `w${n}`, key: `GY-${n}`, title: `Item ${n}`, priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }], systemDriven: undefined,
-        createdAt: iso(clock + n * 1000), updatedAt: iso(clock), stageEnteredAt: iso(clock + n * 1000), epoch: 1, submission: { epoch: 1, pr: n }, candidate, mergeLedger: ledger,
-        observation: { source: 'control-plane', candidate, files: ['src/app.ts'], checks: [], reviews: [], merged: delivered, mergeSha: delivered ? ledger!.mergeSha : null, mergeable: true, protected: false, baseTip: this.main[0], baseTipContained: true, at: iso(clock) },
-        gates: ['ready', 'build', 'review'].map(name => ({ name, passed: true, reasons: [] })),
-        ...(delivered ? { stage: 'done', delivery: { mergedAt: ledger!.pushedAt!, mergeSha: ledger!.mergeSha!, authorizationRevision: 1 } } : { stage: 'build' }),
-      } as never);
-    });
-  }
+  constructor(submitted: number, readonly order: string[]) { super(submitted, clock); }
   reads(options: { parallel: number; adopt?: boolean; memory?: () => Promise<null> }): MergeWriterReads {
     const world = this;
-    const handle = (run: Run): TrialRunHandle => ({ directory: run.directory, mergeSha: run.spec.mergeSha, trial: () => run.watch(), detach: () => {}, cancel: () => { world.runs.delete(run.spec.key); } });
+    const handle = (run: TrialRun): TrialRunHandle => ({ directory: run.directory, mergeSha: run.spec.mergeSha, trial: () => run.watch(), detach: () => {}, cancel: () => { world.runs.delete(run.spec.key); } });
     return {
-      baseBranch: 'main', now: () => clock,
-      fetch: async () => world.main[0]!,
+      ...this.ports(),
       merge: async (head, tip) => { const mergeSha = sha(`merge:${head}:${tip}`); world.merges.set(mergeSha, head); return { mergeSha, files: ['src/item.ts'] }; },
-      trial: async () => { throw new Error('these reads launch detached trial runs only'); },
       push: async mergeSha => {
         world.main.unshift(mergeSha);
         const head = world.merges.get(mergeSha), n = Array.from({ length: world.submitted }, (_, index) => index + 1).find(index => sha(`head${index}`) === head);
         world.order.push(`push:GY-${n}`);
         return 'pushed';
       },
-      holds: async commit => world.main.includes(commit),
-      record: async (item, event: MergeRecordEvent) => {
-        const { kind, ...fields } = event as typeof event & { kind: string };
-        const payload = kind === 'intent' ? { key: item.key, ...fields } : kind === 'refused' ? { ...fields, kind: 'merge' } : fields;
-        world.ledgerEvents.push({ kind: mergeRecordKinds[kind], payload, work: item.key });
-      },
       parallel: options.parallel, cores: 8, memory: options.memory ?? (async () => null),
       launchTrialRun: spec => {
-        const run = new Run(spec, `/runs/${spec.key}`);
+        const run = new TrialRun(spec, `/runs/${spec.key}`);
         world.runs.set(spec.key, run); world.order.push(`launch:${spec.key}`);
         return handle(run);
       },
@@ -201,7 +163,7 @@ test(`${proof} — a cycle in which a merge landed starts the waiting trial when
   // GY-2 is handed in while GY-1's trial holds the one slot.
   world.submitted = 2;
   await cycle();
-  world.runs.get('GY-1')!.finish();
+  world.runs.get('GY-1')!.finish(pass);
   await mergeWriterIdle(state);
   await cycle();
   await until(() => world.runs.has('GY-2'), 'GY-2 trial starts in the freed slot', 5_000, 5);
@@ -225,12 +187,12 @@ test(`${proof} — a cycle in which a merge landed adopts a restarted trial, whi
   order.length = 0;
   const cycle = mergeLoop(world, state, world.reads({ parallel: 1, adopt: true }));
   await cycle();
-  world.runs.get('GY-1')!.finish();
+  world.runs.get('GY-1')!.finish(pass);
   await mergeWriterIdle(state);
   world.hidden.delete('GY-2');
   await cycle();
   assert.deepEqual(order, ['cycle 1', 'adopt:GY-1', 'push:GY-1', 'cycle 2', 'adopt:GY-2'], 'the cycle that records GY-1 landed adopts GY-2\'s trial');
-  world.runs.get('GY-2')!.finish();
+  world.runs.get('GY-2')!.finish(pass);
   await mergeWriterIdle(state);
   assert.ok(!order.includes('launch:GY-2'), 'the adopted trial is never launched again');
   assert.equal(world.main.length, 3, 'both heads landed');

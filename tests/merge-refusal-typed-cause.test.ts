@@ -1,47 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { mergeCandidateHoldCause, mergeOne, reconcileIntents, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
-import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import { awaitsMerge, mergeQueue, trialRefusalHeld } from '../src/model/merge-queue.js';
 import { trialFailedGround } from '../src/model/rework-ground.js';
 import type { Cycle } from '../src/daemon/cycle.js';
-import type { MergeLedgerState } from '../src/model/merge-ledger.js';
-import type { Observation, Work } from '../src/model/work.js';
+import type { Work } from '../src/model/work.js';
 import './helpers/temp-dirs.js';
-import { workFixture } from './helpers/work-fixture.js';
+import { cycleConfig, iso, ledgerOf, refusedLedger, sha, testStageItem } from './helpers/merge-writer-cycle.js';
 
 const start = Date.parse('2030-06-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
+const config = cycleConfig({ run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 
-const config = masterConfigSchema.parse({
-  version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-project',
-  workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } },
-});
-
-const item = (id: string, key: string, head: string, base: string, extra: Partial<Work> = {}): Work => workFixture({
-  id, key, priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }], stage: 'test', epoch: 1,
-  submission: { epoch: 1, pr: 7 },
-  candidate: { sha: head, baseSha: base, pr: 7, branch: `graphyard/${key.toLowerCase()}-1`, author: 'worker' },
-  observation: { source: 'control-plane', candidate: { sha: head, baseSha: base }, checks: [], reviews: [], merged: false, mergeSha: null, at: iso(start), baseTip: base } as unknown as Observation,
-  gates: ['ready', 'build', 'review'].map(name => ({ name, passed: true, reasons: [] })),
-  createdAt: iso(start - 60_000), updatedAt: iso(start), stageEnteredAt: iso(start - 60_000),
-  ...extra,
-} as Partial<Work>);
-
-const refusedLedger = (key: string, head: string, base: string, reason: string, cause: string): MergeLedgerState => {
-  const folded = foldMergeLedger([
-    { kind: 'merge.intent', work: key, payload: { key, head, baseTip: base, mergeSha: sha(`merge:${key}`), risk: 'normal', at: iso(start - 3_600_000) } },
-    { kind: 'merge.refused', work: key, payload: { head, reason, kind: 'merge', cause } },
-  ]);
-  return folded[key]!;
-};
+const item = (id: string, key: string, head: string, base: string, extra: Partial<Work> = {}): Work =>
+  ({ ...testStageItem(key, 1, start, { createdAt: start - 60_000, head, baseTip: base }), id, stage: 'test', ...extra });
 
 test('integration:merge-refusal-typed-cause host-fault refusal starting like a trial failure stays queued with no rework, and differently-worded conflict still returns for sync', async () => {
   const base = sha('base-tip'), hostFaultHead = sha('host-fault-head'), conflictHead = sha('conflict-head');
@@ -179,7 +153,7 @@ test('integration:merge-refusal-typed-cause merge writer sets typed cause on eve
 
   // 5. Reconcile unpushed intent carries cause: 'stale'
   const staleEvents: MergeRecordEvent[] = [];
-  const openLedger: MergeLedgerState = { key: 'GY-1', state: 'intent', head, baseTip: base, mergeSha, risk: 'normal', intentAt: iso(start), pushedAt: null, observedTip: null, refusal: null, events: 1 };
+  const openLedger = ledgerOf('GY-1', [{ kind: 'intent', head, baseTip: base, mergeSha, risk: 'normal', at: iso(start) }]);
   await reconcileIntents({
     baseBranch: 'main', now: () => start, fetch: async () => base,
     merge: async () => ({ mergeSha, files: [] }),

@@ -1,31 +1,25 @@
 import './helpers/temp-dirs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { evaluateLandability } from '../src/model-boundary/landability.js';
 import { landabilityRefusals } from '../src/model/landability.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
-import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
-import { mergeTrialKind } from '../src/model/merge-ledger.js';
 import { mergeWriterIdle, mergeWriterInFlight, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model/work.js';
 import { observationFixture } from './helpers/observation-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { base, cycleConfig, iso, ledgerOf, sha } from './helpers/merge-writer-cycle.js';
 
 // GY-1528: the control-plane merger switches off the gates the decided model retired — producer
 // sessions and budget blockers — while github mode keeps each
 // exactly as before.
 
 const start = Date.parse('2030-05-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const head = sha('head'), base = sha('base');
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+const head = sha('head');
+const config = cycleConfig();
 
 const scoped = (path: string) => ({ path, status: 'modified' as const, sha: sha(path), baseSha: sha(`base:${path}`), additions: 1, deletions: 1, binary: false });
 const observation = (source: 'control-plane' | null, paths: string[]) => observationFixture({ sha: head, baseSha: base, pr: 7, branch: 'graphyard/gy-1-1', author: 'worker' },
@@ -36,11 +30,10 @@ const item = (source: 'control-plane' | null, paths: string[], fields: Record<st
   candidate: { sha: head, baseSha: base, pr: 7, branch: 'graphyard/gy-1-1', author: 'worker' },
   observation: observation(source, paths), gates: [], createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start), ...fields,
 });
-const trialLedger = (proofs: Record<string, { executed: number; failed: number }>, tried = head) =>
-  foldMergeLedger([
-    { kind: 'merge.intent', payload: { key: 'GY-1', head: tried, baseTip: base, mergeSha: sha('merge'), risk: 'normal', at: iso(start) } },
-    { kind: mergeTrialKind, payload: { head: tried, baseTip: base, mergeSha: sha('merge'), build: 'pass', tests: { passed: 1, failed: [], files: 1 }, files: [], proofs, durationMs: 1 } },
-  ])['GY-1'];
+const trialLedger = (proofs: Record<string, { executed: number; failed: number }>, tried = head) => ledgerOf('GY-1', [
+  { kind: 'intent', head: tried, baseTip: base, mergeSha: sha('merge'), risk: 'normal', at: iso(start) },
+  { kind: 'trial', head: tried, baseTip: base, mergeSha: sha('merge'), build: 'pass', tests: { passed: 1, failed: [], files: 1 }, files: [], proofs, durationMs: 1 } as never,
+]);
 
 test('unit:landability-control-plane-ledger-proofs — a control-plane candidate\'s acceptance reads unit:/integration: counts from work.mergeLedger.trial for the current head, requires declared manual: proofs at every risk, reads e2e: counts from the bound-case run of the trial (GY-2965), and ignores producer evidence', () => {
   const acceptance = (work: Work) => landabilityRefusals(evaluateLandability(work, [work], new Date(start)), 'acceptance');

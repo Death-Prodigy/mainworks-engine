@@ -10,7 +10,7 @@ import type { Cycle } from '../src/daemon/cycle.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { defaultChildRun } from '../src/child-runner.js';
 import { writeMergeToken } from '../src/install/merge-token.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { cycleConfig } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { serveGitHttp } from './helpers/git-http-remote.js';
@@ -52,8 +52,8 @@ async function fixture(label: string, credential: 'token' | 'deploy key', run: R
   git(checkout, 'remote', 'set-url', 'origin', 'git@127.0.0.1:0/unreachable.git');
   await mkdir(join(directory, 'credentials'));
   const tokenFile = await writeMergeToken(join(directory, 'config', 'owner-project'), TOKEN);
-  const config = masterConfigSchema.parse({ version: 1, repository: 'owner/project', baseBranch: 'main', url: 'https://graphyard.example', credentialFile: join(directory, 'credentials', 'coordinator.token'),
-    cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', workers: [], run: { ...run, mergeWriter: credential === 'token' ? { tokenFile } : { deployKeyFile: join(directory, 'unused-deploy-key') } } });
+  const config = cycleConfig({ credentialFile: join(directory, 'credentials', 'coordinator.token'),
+    cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', run: { ...run, mergeWriter: credential === 'token' ? { tokenFile } : { deployKeyFile: join(directory, 'unused-deploy-key') } } });
   return { directory, origin, checkout, baseTip, mergeSha, config };
 }
 
