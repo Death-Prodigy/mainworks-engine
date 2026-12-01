@@ -404,6 +404,7 @@ export function hostShardRoom(directory: string, host: string): number {
   if (!machines) return Infinity;
   const reading = readyHosts(machines).find(machine => machine.name === host);
   if (!reading) return 0;
+  if (reading.busy !== null && reading.busy > reading.cores) return 0;
   const free = Math.max(0, Math.ceil(reading.cores - 2 - (reading.busy ?? 0) - trialsOnHost(directory, host) * 6));
   if (!reading.share) return free;
   const borrowable = Math.max(0, reading.share.shardsTotal - reading.share.shardsOthers);
