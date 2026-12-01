@@ -1,16 +1,13 @@
 import './helpers/temp-dirs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import { mergeWriterIdle, mergeWriterStep, trialTimeoutReason, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { TrialTimeoutError } from '../src/merge-writer/trial.js';
-import { mergeRecordKinds, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
+import type { MergePorts, MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { Cycle } from '../src/daemon/cycle.js';
-import type { Observation, Work } from '../src/model/work.js';
-import { workFixture } from './helpers/work-fixture.js';
+import type { Work } from '../src/model/work.js';
+import { base, cycleConfig, sha, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
 
 // GY-2079: a trial timeout measures the host, not the merge, but GY-2053's head timed out twice and
 // was retried first each time, so the serial merge writer delivered nothing for hours while eight
@@ -20,24 +17,11 @@ import { workFixture } from './helpers/work-fixture.js';
 // starved it for hours once heads kept arriving.
 
 const start = Date.parse('2030-05-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
-const base = sha('base');
+const config = cycleConfig();
 /** The timed-out trial's log: the runner names the files it was still running when the budget ran out. */
 const timeoutTail = '$ node --import tsx tests/helpers/run-tests.ts --files-from tests-1.txt\nok 1 - tests/fast.test.ts\nnot ok 2 - tests/slow.test.ts\n';
 
-const item = (key: string, ageMinutes: number): Work => {
-  const head = sha(`head:${key}`);
-  return workFixture({
-    id: `w-${key}`, key, priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }], stage: 'build', epoch: 1, submission: { epoch: 1, pr: 7 },
-    candidate: { sha: head, baseSha: base, pr: 7, branch: `graphyard/${key.toLowerCase()}-1`, author: 'worker' },
-    observation: { source: 'control-plane', candidate: { sha: head, baseSha: base, pr: 7, branch: `graphyard/${key.toLowerCase()}-1`, author: 'worker' }, checks: [], reviews: [], merged: false, mergeSha: null,
-      mergeable: true, protected: true, files: ['src/app.ts'], at: iso(start), baseTip: base } as unknown as Observation,
-    gates: ['build', 'review'].map(name => ({ name, passed: true, reasons: [] })), createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start - ageMinutes * 60_000),
-  });
-};
+const item = (key: string, ageMinutes: number) => testStageItem(key, ageMinutes, start);
 
 interface Harness {
   work: Work[];
@@ -55,9 +39,7 @@ interface Harness {
  */
 function harness(work: Work[], slowKeys: readonly string[]): Harness {
   const made: Harness = { work, state: emptyDaemonState(config), trials: [], events: [], reworked: [], step: async () => {} };
-  const ledgerEvents: { kind: string; payload: unknown; work: string }[] = [];
-  // The record route (server/merge-record.ts): the payload it stores drops `kind`, an intent gains the item's key, a refusal records kind 'merge', and a reconciliation delivers the item.
-  const fold = () => { const folded = foldMergeLedger(ledgerEvents as never); for (const entry of work) (entry as { mergeLedger?: unknown }).mergeLedger = folded[entry.key] ?? null; };
+  const ledger = workLedger(work);
   const ports: MergePorts = {
     baseBranch: 'main', now: () => start,
     fetch: async () => base,
@@ -70,12 +52,7 @@ function harness(work: Work[], slowKeys: readonly string[]): Harness {
     push: async () => 'pushed', holds: async () => false,
     record: async (target, event) => {
       made.events.push({ key: target.key, event });
-      const { kind, ...fields } = event as typeof event & { kind: string };
-      const payload = kind === 'intent' ? { key: target.key, ...fields } : kind === 'refused' ? { ...fields, kind: 'merge' } : fields;
-      ledgerEvents.push({ kind: mergeRecordKinds[kind], payload, work: target.key });
-      if (kind === 'reconciled') { const observed = target as Work; observed.stage = 'done'; if (observed.observation) observed.observation = { ...observed.observation, merged: true, mergeSha: (event as { mergeSha: string }).mergeSha }; }
-      fold();
-      return {};
+      return ledger.record(target, event);
     },
   };
   const reads: MergeWriterReads = { ...ports};

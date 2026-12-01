@@ -5,13 +5,12 @@ import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { mergeWriterIdle, mergeWriterReads, mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { mergeRecordKey, mergeRecordKinds, type MergeRecordEvent, type MergeTrialInput } from '../src/merge-writer/executor.js';
-import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
+import { mergeRecordKey, type MergeRecordEvent, type MergeTrialInput } from '../src/merge-writer/executor.js';
 import { defaultChildRun } from '../src/child-runner.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Observation, Work } from '../src/model/work.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { cycleConfig, ledgerRow, workLedger, type LedgerRow } from './helpers/merge-writer-cycle.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 
 // GY-4016: a head refused because the merge conflicted with main went back to its worker even when
@@ -39,15 +38,15 @@ async function fixture(label: string) {
     criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }],
     observation: { source: 'control-plane', candidate, files: ['item.txt'], scopeFiles: [{ path: 'item.txt' }], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, at: new Date().toISOString() } as unknown as Observation,
     gates: ['ready', 'build', 'review', 'acceptance'].map(name => ({ name, passed: true, reasons: [] })) } as Partial<Work>);
-  const events: { kind: string; payload: unknown; work: string; key: string }[] = [], trials: MergeTrialInput[] = [], reworks: { key: string; reason: string }[] = [];
+  const ledger = workLedger([work]), events: (LedgerRow & { key: string })[] = [], trials: MergeTrialInput[] = [], reworks: { key: string; reason: string }[] = [];
   let onRefused = async () => {};
-  const config = masterConfigSchema.parse({ version: 1, repository: 'owner/project', baseBranch: 'main', url: 'https://graphyard.example', credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', workers: [], run: { mergeWriter: { deployKeyFile: join(directory, 'unused-key') } } });
+  const config = cycleConfig({ run: { mergeWriter: { deployKeyFile: join(directory, 'unused-key') } } });
   const reads = mergeWriterReads(config, checkout, defaultChildRun, { base: join(directory, 'managed'),
     trial: async input => { trials.push(input); return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } }; },
     record: async (item, event: MergeRecordEvent) => {
-      const { kind, ...payload } = event;
-      events.push({ kind: mergeRecordKinds[kind], work: item.key, key: mergeRecordKey(item, event), payload: kind === 'intent' ? { ...payload, key: item.key } : kind === 'refused' ? { ...payload, kind: 'merge' } : payload });
-      if (kind === 'refused') await onRefused();
+      events.push({ ...ledgerRow(item.key, event), key: mergeRecordKey(item, event) });
+      await ledger.record(item, event);
+      if (event.kind === 'refused') await onRefused();
       return {};
     } });
   const state = emptyDaemonState(config), performed: unknown[] = [];
@@ -55,7 +54,7 @@ async function fixture(label: string) {
   /** One loop cycle over the ledger as recorded so far, then wait for the flight it started. */
   const step = async () => {
     clock += 1000;
-    const item = { ...work, mergeLedger: foldMergeLedger(events)['GY-1'] ?? null, reworkRequested: reworks.length > 0 } as Work;
+    const item = { ...work, reworkRequested: reworks.length > 0 } as Work;
     await mergeWriterStep({ state, config, effects: { mergeWriter: reads, persist: async () => {}, rework: async (target: Work, reason: string) => { reworks.push({ key: target.key, reason }); } }, now: () => clock, snapshot: { work: [item] }, performed } as unknown as Cycle);
     await mergeWriterIdle(state);
   };

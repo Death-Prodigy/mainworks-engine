@@ -1,23 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import { mergeRecordKinds, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
+import type { MergeRecordEvent, MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { TrialRunHandle } from '../src/merge-writer/trial-run.js';
-import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import { ensureTrialImage } from '../src/install/trial-image.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { DaemonState } from '../src/daemon/state.js';
 import { until } from './helpers/until.js';
-import type { Work } from '../src/model.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { workFixture } from './helpers/work-fixture.js';
+import { base, cycleConfig, iso, ledgerRow, sha, submittedWork, type LedgerRow } from './helpers/merge-writer-cycle.js';
 import { withEnv } from './helpers/env.js';
 
 // GY-3328: after a host move the trial image mainworks-trial:local did not exist, and every trial
@@ -26,9 +22,6 @@ import { withEnv } from './helpers/env.js';
 // fails is the trial host's fault: no verdict, no rework, and one master status attention line.
 
 const start = Date.parse('2030-09-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const base = sha('base');
 const pass: MergeTrialRun = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1000, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
 
 /** A docker stub first on PATH: the trial image exists once a build made it, pulls are denied, and builds fail while `fail` exists. */
@@ -53,18 +46,8 @@ exit 0
 class World {
   launches: string[] = [];
   recorded: MergeRecordEvent[] = [];
-  ledgerEvents: { kind: string; payload: unknown; work: string }[] = [];
-  snapshot(): Work[] {
-    const folded = foldMergeLedger(this.ledgerEvents as never);
-    return [1, 2].map(n => {
-      const candidate = { sha: sha(`head${n}`), baseSha: base, pr: n, branch: `graphyard/gy-${n}-1`, author: 'worker' };
-      return workFixture({ id: `w${n}`, key: `GY-${n}`, title: `Item ${n}`, priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }],
-        createdAt: iso(start + n * 1000), updatedAt: iso(start), stageEnteredAt: iso(start + n * 1000), epoch: 1, submission: { epoch: 1, pr: n }, candidate,
-        mergeLedger: folded[`GY-${n}`] ?? null, stage: 'build',
-        observation: { source: 'control-plane', candidate, files: ['src/app.ts'], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, baseTip: base, baseTipContained: true, at: iso(start) } as never,
-        gates: ['ready', 'build', 'review'].map(name => ({ name, passed: true, reasons: [] })) });
-    });
-  }
+  ledgerEvents: LedgerRow[] = [];
+  snapshot() { return submittedWork(2, this.ledgerEvents, start, base); }
   reads(root: string): MergeWriterReads {
     return {
       baseBranch: 'main', now: () => start, parallel: 2, cores: 8,
@@ -75,8 +58,7 @@ class World {
       holds: async () => false,
       record: async (item, event) => {
         this.recorded.push(event);
-        const { kind, ...fields } = event as typeof event & { kind: string };
-        this.ledgerEvents.push({ kind: mergeRecordKinds[kind], payload: kind === 'intent' ? { key: item.key, ...fields } : kind === 'refused' ? { ...fields, kind: 'merge' } : fields, work: item.key });
+        this.ledgerEvents.push(ledgerRow(item.key, event));
       },
       // The production port: the trial image this release's trials run, provisioned when the host lacks it.
       ensureTrialImage: () => ensureTrialImage(root),
@@ -89,8 +71,7 @@ class World {
   }
 }
 
-const config = (root: string) => masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: join(root, 'coordinator.token'), cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+const config = (root: string) => cycleConfig({ credentialFile: join(root, 'coordinator.token') });
 const cycle = (world: World, state: DaemonState, root: string) => mergeWriterStep({ state, effects: { mergeWriter: world.reads(root), persist: async () => {}, rework: async () => {} },
   now: () => start, snapshot: { work: world.snapshot(), now: iso(start) }, performed: [] } as unknown as Cycle);
 

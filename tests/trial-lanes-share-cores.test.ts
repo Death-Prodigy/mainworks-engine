@@ -15,11 +15,11 @@ const { mergeWriterIdle, mergeWriterStep, trialShareAllowance } = writer;
 import { bootstrapGate, gateRecordPath, writeGateRecord } from '../src/batch-gate.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { cycleConfig } from './helpers/merge-writer-cycle.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model.js';
 
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/token', cliPath: '/bin/graphyard', repository: 'fixture/lanes', baseBranch: 'main', hostId: 'fixture', masterAgentName: 'master', workers: [] });
+const config = cycleConfig({ url: 'https://graphyard.example', credentialFile: '/outside/token', repository: 'fixture/lanes', hostId: 'fixture', masterAgentName: 'master' });
 const ample = async () => ({ totalBytes: 128 * 2 ** 30, availableBytes: 100 * 2 ** 30 });
 const small = async () => ({ totalBytes: 8 * 2 ** 30, availableBytes: 7 * 2 ** 30 });
 const files = Array.from({ length: 24 }, (_, i) => `tests/file-${i}.test.ts`);
