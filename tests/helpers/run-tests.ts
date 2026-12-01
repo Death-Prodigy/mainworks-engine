@@ -142,6 +142,7 @@ export async function hostSuiteBreadth(environment: NodeJS.ProcessEnv = process.
  * do not OOM inside a remote trial shard (where Playwright's default `os.cpus().length / 2` reads
  * the host's CPU count, ignoring `--memory` and `--cpus`). Returns null outside a limited cgroup.
  */
+const maxCgroupBrowserWorkers = 8;
 export function cgroupBrowserWorkers(read: (path: string) => string = path => readFileSync(path, 'utf8')): number | null {
   let cap: number | null = null;
   try {
@@ -155,7 +156,7 @@ export function cgroupBrowserWorkers(read: (path: string) => string = path => re
     const [quotaRaw, periodRaw] = read('/sys/fs/cgroup/cpu.max').trim().split(/\s+/);
     const quota = Number(quotaRaw), period = Number(periodRaw);
     if (Number.isFinite(quota) && Number.isFinite(period) && quota > 0 && period > 0) {
-      const byCpu = Math.max(1, Math.floor(quota / period));
+      const byCpu = Math.min(maxCgroupBrowserWorkers, Math.max(1, Math.floor(quota / period / 2)));
       cap = cap === null ? byCpu : Math.min(cap, byCpu);
     }
   } catch { /* no cgroup v2 cpu limit */ }
