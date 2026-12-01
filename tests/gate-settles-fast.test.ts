@@ -1,16 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { bootstrapGate, runGate, type GatePorts } from '../src/batch-gate.js';
+import { runGate, type GatePorts } from '../src/batch-gate.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { ServeLanding } from '../src/merge-writer/serve-revert.js';
 import type { Work } from '../src/model.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { git, gitRepo } from './helpers/git-repo.js';
+import { git } from './helpers/git-repo.js';
+import { gateRecord, gateWorld } from './helpers/gate-world.js';
 
 // GY-3667: a batch gate settles in under 45 minutes. Every failing check that needs the verified
 // commit's verdict runs there in one run, the culprit search halves the batch's prefixes, and a
@@ -52,7 +48,7 @@ test('integration:gate-probes-in-one-run — several failing checks that need th
   // a and b fail on every commit (known red); c is broken by GY-3 and passes on the verified commit.
   const { ports, runs, filed, reverted } = gatePorts(batch, (commit, check) =>
     check === 'test:tests/a.test.ts' || check === 'test:tests/b.test.ts' || (check === 'test:tests/c.test.ts' && commit !== verified && commit !== sha(2)), {}, tests);
-  const record = bootstrapGate(repository, verified);
+  const record = gateRecord(verified);
   const outcome = await runGate(ports, record);
   const probes = runs.filter(entry => entry.commit === verified);
   assert.equal(probes.length, 1, `one run on the verified commit, got ${JSON.stringify(probes)}`);
@@ -69,7 +65,7 @@ test('integration:gate-bisect-halves — the culprit search over N landings runs
     for (let broken = 0; broken < size; broken++) {
       const from = batch.slice(broken).map(entry => entry.sha);
       const { ports, runs, reverted } = gatePorts(batch, (commit, check) => check === 'e2e:smoke' && from.includes(commit));
-      const outcome = await runGate(ports, bootstrapGate(repository, sha(1)));
+      const outcome = await runGate(ports, gateRecord(sha(1)));
       assert.equal(outcome.outcome, 'reverted', JSON.stringify(outcome));
       assert.deepEqual(reverted, [batch[broken]!.item!.key], `${size} landings, broken by landing ${broken + 1}`);
       const prefixRuns = runs.slice(2);
@@ -80,7 +76,7 @@ test('integration:gate-bisect-halves — the culprit search over N landings runs
   // Eight landings: at most four prefix runs, where the linear search took up to seven.
   const batch = batchOf(8), from = batch.slice(7).map(entry => entry.sha);
   const { ports, runs } = gatePorts(batch, (commit, check) => check === 'e2e:smoke' && from.includes(commit));
-  await runGate(ports, bootstrapGate(repository, sha(1)));
+  await runGate(ports, gateRecord(sha(1)));
   assert.ok(runs.slice(2).length <= 4, JSON.stringify(runs.slice(2)));
 });
 
@@ -89,7 +85,7 @@ test('integration:gate-known-flaky-no-rerun — a failing check with an open fla
   // Only the flaky-item check fails: no rerun at all, the batch verifies.
   {
     const { ports, runs, reverted } = gatePorts(batch, (_, check) => check === 'e2e:case-2', { 'e2e:case-2': 'GY-50' });
-    const record = bootstrapGate(repository, verified);
+    const record = gateRecord(verified);
     const outcome = await runGate(ports, record);
     assert.equal(outcome.outcome, 'verified', JSON.stringify(outcome));
     assert.equal(runs.length, 1, `the batch's run only, no rerun: ${JSON.stringify(runs)}`);
@@ -101,7 +97,7 @@ test('integration:gate-known-flaky-no-rerun — a failing check with an open fla
   // Beside it, a check without a flaky item fails once: it alone is rerun, passes, and is filed as a flake.
   {
     const { ports, runs, filed } = gatePorts(batch, (_, check, call) => check === 'e2e:case-2' || (check === 'test:tests/a.test.ts' && call === 0), { 'e2e:case-2': 'GY-50' });
-    const outcome = await runGate(ports, bootstrapGate(repository, verified));
+    const outcome = await runGate(ports, gateRecord(verified));
     assert.equal(outcome.outcome, 'verified', JSON.stringify(outcome));
     assert.deepEqual(runs.slice(1), [{ commit: tip, checks: ['test:tests/a.test.ts'] }], 'only the check without a flaky item is rerun');
     assert.deepEqual(filed, ['flake:test:tests/a.test.ts']);
@@ -110,40 +106,22 @@ test('integration:gate-known-flaky-no-rerun — a failing check with an open fla
 
 // The e2e case: real git, the loop's own gate ports, eight landings.
 test('e2e:gate-settles-fast — a gate with three failing checks, two with open flaky items and one broken by one of eight landings, reverts that landing and settles without timing out', { timeout: 120_000 }, async () => {
-  const base = await temporaryDirectory('gate-settles-fast');
-  const coordinator = join(base, 'coordinator');
-  const { root: pusher, origin, head: verified } = await gitRepo({ root: join(base, 'pusher'), origin: true, files: {
+  const yard = await gateWorld('gate-settles-fast', { repository, start: Date.parse('2026-11-22T00:00:00Z'), files: {
     'graphyard.json': JSON.stringify({ gate: { core: ['create-work-item', 'smoke', 'flaky-a', 'flaky-b'] } }),
     ...Object.fromEntries(['create-work-item', 'smoke', 'flaky-a', 'flaky-b'].map(id => [`e2e/cases/${id}.json`, '{}'])),
+  }, change: async land => {
+    for (let n = 1; n <= 8; n++) await land.merge(`item-${n}`, `src/f${n}.ts`, n === 6 ? 'broken\n' : 'ok\n', `change ${n}`, `Merge GY-${n}: change ${n}`);
   } });
-  const write = async (files: Record<string, string>) => {
-    for (const [name, text] of Object.entries(files)) { await mkdir(join(pusher, name, '..'), { recursive: true }); await writeFile(join(pusher, name), text); }
-    git(pusher, 'add', '.');
-  };
-  for (let n = 1; n <= 8; n++) {
-    git(pusher, 'checkout', '-q', '-b', `item-${n}`);
-    await write({ [`src/f${n}.ts`]: n === 6 ? 'broken\n' : 'ok\n' });
-    git(pusher, 'commit', '-q', '-m', `change ${n}`);
-    git(pusher, 'checkout', '-q', 'main');
-    git(pusher, 'merge', '-q', '--no-ff', '-m', `Merge GY-${n}: change ${n}`, `item-${n}`);
-  }
-  git(pusher, 'push', '-q', 'origin', 'HEAD:main');
-  const tip = git(pusher, 'rev-parse', 'HEAD');
-  git(base, 'clone', '-q', origin, coordinator);
+  const { coordinator, verified, tip } = yard;
   const run = (...args: string[]) => git(coordinator, ...args);
   const work = [...Array.from({ length: 8 }, (_, i) => item(`GY-${i + 1}`, ['unit:x'])),
     ...['flaky-a', 'flaky-b'].map((id, i) => ({ ...item(`GY-5${i}`, ['unit:pinned']), title: `Flaky check on main: e2e:${id}`, stage: 'backlog' }) as unknown as Work)];
   // Smoke fails wherever a source is broken; the two flaky cases fail on every commit.
   const broken = (commit: string) => run('ls-tree', '-r', '--name-only', commit, 'src').split('\n').filter(Boolean).some(file => run('show', `${commit}:${file}`) === 'broken');
   const trials: { commit: string; proofs: string[] }[] = [];
-  let clock = Date.parse('2026-11-22T00:00:00Z');
-  const reads: MergeWriterReads = {
-    baseBranch: 'main', now: () => clock,
-    fetch: async () => { run('fetch', '-q', 'origin', 'main'); return run('rev-parse', 'origin/main'); },
-    git: async (args, extra) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', env: { ...process.env, ...extra } }),
-    merge: async () => { throw new Error('unused'); },
+  const reads = yard.reads({
     trial: async (commit, _files, trialItem) => {
-      clock += 3 * 60_000; // each trial takes three minutes of the gate's own time
+      yard.advance(3 * 60_000); // each trial takes three minutes of the gate's own time
       const proofs = trialItem.criteria.flatMap(criterion => criterion.proofs);
       trials.push({ commit, proofs });
       const failing = ['e2e:flaky-a', 'e2e:flaky-b', ...broken(commit) ? ['e2e:smoke'] : []];
@@ -151,13 +129,11 @@ test('e2e:gate-settles-fast — a gate with three failing checks, two with open 
         e2e: proofs.filter(proof => proof.startsWith('e2e:')).map(proof => ({ proof, case: proof.slice(4), executed: 1, failed: failing.includes(proof) ? 1 : 0 })) } as unknown as MergeTrialRun;
     },
     push: async (commit, baseTip) => { run('push', '-q', `--force-with-lease=main:${baseTip}`, 'origin', `${commit}:main`); return 'pushed'; },
-    holds: async () => true,
-    record: async () => undefined,
     createWork: async () => ({ key: 'GY-90' }),
-  };
+  });
   const ports = batchGatePorts({ ...reads, git: reads.git! }, work);
-  const record = bootstrapGate(repository, verified);
-  const started = clock;
+  const record = yard.bootstrap();
+  const started = yard.now();
   const outcome = await runGate(ports, record);
   assert.equal(outcome.outcome, 'reverted', JSON.stringify(outcome));
   assert.equal(outcome.outcome === 'reverted' && outcome.culprit, 'GY-6');
@@ -170,5 +146,5 @@ test('e2e:gate-settles-fast — a gate with three failing checks, two with open 
   assert.equal(recut.outcome, 'verified', JSON.stringify(recut));
   assert.equal(record.verified, run('rev-parse', 'origin/main'));
   assert.deepEqual(recut.outcome === 'verified' ? recut.knownFlaky?.map(flaky => flaky.item) : null, ['GY-50', 'GY-51']);
-  assert.ok(clock - started < 45 * 60_000, `the gate settled in ${Math.round((clock - started) / 60_000)} minutes`);
+  assert.ok(yard.now() - started < 45 * 60_000, `the gate settled in ${Math.round((yard.now() - started) / 60_000)} minutes`);
 });

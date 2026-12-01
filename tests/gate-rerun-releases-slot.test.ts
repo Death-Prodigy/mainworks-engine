@@ -7,13 +7,12 @@ import { heavyTrial } from '../src/daemon/cycle-merge-writer.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { declarationSlot, heldSlots } from '../src/master/verification-slots.js';
 import { until } from './helpers/until.js';
-import { gateWorld } from './helpers/gate-world.js';
+import { gateWorld, passingTrial as passing } from './helpers/gate-world.js';
 
 // GY-3606: a gate timed out while its failed check was being rerun, and the rerun's heavy-job slot
 // was still held an hour later. A gate run that records timeout leaves no holder and no running test.
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-const passing = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], e2e: [] } as unknown as MergeTrialRun;
 const failing = { ...passing, build: 'fail' } as unknown as MergeTrialRun;
 
 const holders = (directory: string) => heldSlots(directory).filter(entry => entry.slot < declarationSlot).map(entry => entry.owner?.label);

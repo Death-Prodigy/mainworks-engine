@@ -2,7 +2,7 @@ import type { TestContext } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord } from '../../src/batch-gate.js';
+import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord, type GateRecord } from '../../src/batch-gate.js';
 import type { MergeWriterReads } from '../../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../../src/daemon/state.js';
 import type { MergeTrialRun } from '../../src/merge-writer/executor.js';
@@ -18,6 +18,9 @@ import { patchEnv } from './env.js';
 export const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
 export const passingTrial = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {}, e2e: [] } as unknown as MergeTrialRun;
 export const iso = (at: number) => new Date(at).toISOString();
+
+/** A gate record bootstrapped at `verified` (repository owner/project), with `fields` over it. */
+export const gateRecord = (verified: string, fields: Partial<GateRecord> = {}): GateRecord => ({ ...bootstrapGate('owner/project', verified), ...fields });
 
 export interface GateWorldOptions {
   repository?: string;
@@ -68,9 +71,8 @@ export async function gateWorld(label: string, options: GateWorldOptions = {}) {
   await change(land);
   const tip = git(pusher, 'rev-parse', 'HEAD');
   git(base, 'clone', '-q', origin, coordinator);
-  await mkdir(join(coordinator, '.graphyard'), { recursive: true });
   const file = gateRecordPath(coordinator);
-  await writeGateRecord(file, { ...bootstrapGate(repository, verified), diagnosticsAt: iso(start) });
+  await writeGateRecord(file, gateRecord(verified, { repository, diagnosticsAt: iso(start) }));
   let clock = start;
   const now = () => clock;
   const world = {
@@ -79,7 +81,7 @@ export async function gateWorld(label: string, options: GateWorldOptions = {}) {
     /** main-gate.json as it stands on disk. */
     record: () => readGateRecord(file)!,
     /** A fresh gate record bootstrapped at the verified base. */
-    bootstrap: () => bootstrapGate(repository, verified),
+    bootstrap: () => gateRecord(verified, { repository }),
     fetch: async () => { git(coordinator, 'fetch', '-q', 'origin', 'main'); return git(coordinator, 'rev-parse', 'origin/main'); },
     git: async (args: readonly string[], extra?: Record<string, string>) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...gitEnv, ...extra } }),
     /** The merge writer's reads over the coordinator, with `overrides`; a merge or a trial not overridden throws. */

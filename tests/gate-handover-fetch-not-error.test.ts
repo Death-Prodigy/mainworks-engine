@@ -1,16 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord, type GateRecord } from '../src/batch-gate.js';
+import { gateRecordPath, readGateRecord, writeGateRecord, type GateRecord } from '../src/batch-gate.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { runDaemon } from '../src/daemon/run.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gateRecord } from './helpers/gate-world.js';
 
 // GY-3161: a release handover stops the loop and kills the gate's git fetch with it. That is no gate
 // outcome: main-gate.json keeps its last one and the journal stays quiet. A fetch failing while the
@@ -25,9 +24,8 @@ const unused = new Proxy({}, { get: (_, name) => { throw new Error(`the gate cyc
 /** One loop cycle whose gate fetch runs `interrupted` and then fails; answers the journal and the record's file. */
 async function cycleWithFailingFetch(label: string, interrupted: (stop: () => void) => void) {
   const root = await temporaryDirectory(label), file = gateRecordPath(root);
-  await mkdir(join(root, '.graphyard'), { recursive: true });
-  const previous: GateRecord = { ...bootstrapGate(repository, 'a'.repeat(40)), diagnosticsAt: new Date().toISOString(),
-    lastOutcome: { tip: 'b'.repeat(40), outcome: 'verified', reason: null, finishedAt: '2030-01-01T00:00:00.000Z' } };
+  const previous: GateRecord = gateRecord('a'.repeat(40), { repository, diagnosticsAt: new Date().toISOString(),
+    lastOutcome: { tip: 'b'.repeat(40), outcome: 'verified', reason: null, finishedAt: '2030-01-01T00:00:00.000Z' } });
   await writeGateRecord(file, previous);
   const host = new EventEmitter() as unknown as NodeJS.Process, logs: string[] = [];
   const mergeWriter = { baseBranch: 'main', now: Date.now, gate: { root, repository }, git: async () => '',
