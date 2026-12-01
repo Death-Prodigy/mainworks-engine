@@ -28,14 +28,18 @@ export function ledgerRow(key: string, event: MergeRecordEvent): LedgerRow {
 /** The ledger `key` folds to once `events` went through the record route. */
 export const ledgerOf = (key: string, events: MergeRecordEvent[]) => foldMergeLedger(events.map(event => ledgerRow(key, event)) as never)[key] ?? null;
 
+/** The ledger of `key` whose intent on `baseTip`, recorded long ago, was refused for `reason`. */
+export const refusedLedger = (key: string, head: string, baseTip: string, reason: string, cause: string) => ledgerOf(key, [
+  { kind: 'intent', head, baseTip, mergeSha: sha(`refused:${head}`), risk: 'normal', at: iso(0) }, { kind: 'refused', head, reason, cause }] as MergeRecordEvent[])!;
+
 /** The candidate `key` submits: `head` on `baseSha`. */
 export const candidateOf = (key: string, head = sha(`head:${key}`), baseSha = base) => ({ sha: head, baseSha, pr: 7, branch: `graphyard/${key.toLowerCase()}-1`, author: 'worker' });
 
-/** A head (`head`, on `baseTip`) submitted `ageMinutes` ago at `start` whose build and review gates pass: the writer's test stage. */
-export function testStageItem(key: string, ageMinutes: number, start: number, { createdAt = start, head = sha(`head:${key}`), baseTip = base } = {}): Work {
+/** A head (`head`, on `baseTip`, changing `files`) submitted `ageMinutes` ago at `start` whose build and review gates pass: the writer's test stage. */
+export function testStageItem(key: string, ageMinutes: number, start: number, { createdAt = start, head = sha(`head:${key}`), baseTip = base, files = ['src/app.ts'] } = {}): Work {
   return workFixture({ id: `w-${key}`, key, priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }], stage: 'build', epoch: 1, submission: { epoch: 1, pr: 7 },
     candidate: candidateOf(key, head, baseTip),
-    observation: { source: 'control-plane', candidate: candidateOf(key, head, baseTip), checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: true, files: ['src/app.ts'], at: iso(start), baseTip } as unknown as Observation,
+    observation: { source: 'control-plane', candidate: candidateOf(key, head, baseTip), checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: true, files, at: iso(start), baseTip } as unknown as Observation,
     gates: ['build', 'review'].map(name => ({ name, passed: true, reasons: [] })), createdAt: iso(createdAt), updatedAt: iso(start), stageEnteredAt: iso(start - ageMinutes * 60_000) });
 }
 

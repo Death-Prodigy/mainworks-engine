@@ -7,10 +7,11 @@ import { join, resolve } from 'node:path';
 // tests/helpers/merge-writer-cycle.ts; none keeps a copy.
 const files = ['merge-writer-refills-slots', 'hot-trial-cap', 'collect-finished-trial', 'trial-survives-loop-restart', 'loop-hand-offs-happen-in-the-same-cycle',
   'merge-writer-batched-inflights-save', 'merge-writer-trial-timeout-queue', 'merge-trial-cancel', 'hold-cancels-trial', 'merge-trial-step-visibility',
-  'push-passed-trials-at-once', 'trial-image-self-heal', 'pipeline-trial-survives-restart', 'clean-base-move-goes-to-trial', 'control-plane-switches'];
+  'push-passed-trials-at-once', 'trial-image-self-heal', 'pipeline-trial-survives-restart', 'clean-base-move-goes-to-trial', 'control-plane-switches',
+  'loop-adopts-release-under-trials', 'merge-refusal-typed-cause', 'temporary-trial-limits', 'base-failure-trial-hold', 'red-base-only-fix-trials'];
 
 test('merge-writer cycle tests build config, test-stage items and ledgers through the shared helper', () => {
-  const copies = /\b(masterConfigSchema|foldMergeLedger|mergeRecordKinds|workFixture\(\{ id: `w|class Run\b)/;
+  const copies = /\b(masterConfigSchema\.parse\(\{|foldMergeLedger|mergeRecordKinds|workFixture\(\{ id: `w|class Run\b|state: '(intent|refused|pushed|reconciled)', head)/;
   const offenders = files.filter(name => {
     const text = readFileSync(join(resolve(import.meta.dirname), `${name}.test.ts`), 'utf8');
     return !text.includes("from './helpers/merge-writer-cycle.js'") || copies.test(text);

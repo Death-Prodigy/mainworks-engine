@@ -1,18 +1,15 @@
 import './helpers/temp-dirs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { mergeWriterIdle, mergeWriterReads, mergeWriterStep, mergeWriterSummary } from '../src/daemon/cycle-merge-writer.js';
 import { trialSlotCount } from '../src/merge-writer/trial-load.js';
 import { trialAffordableFiles } from '../src/merge-writer/trial.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { baseFailureReason, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { ChildRun } from '../src/child-runner.js';
 import type { Cycle } from '../src/daemon/cycle.js';
-import type { MergeLedgerState } from '../src/model/merge-ledger.js';
-import type { Observation, Work } from '../src/model/work.js';
-import { workFixture } from './helpers/work-fixture.js';
+import type { Work } from '../src/model/work.js';
+import { cycleConfig, refusedLedger, sha, testStageItem } from './helpers/merge-writer-cycle.js';
 
 // GY-3451: main e27e5826 failed its word-budget tests; GY-3449 merged on top without touching them,
 // main stayed red, and the merge writer started trialling every queued head again because the tip had
@@ -20,24 +17,17 @@ import { workFixture } from './helpers/work-fixture.js';
 // A recorded base failure now stands until main changes the failing tests or the files they read.
 
 const start = Date.parse('2030-06-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const red = sha('red-main'), stillRed = sha('still-red-main'), green = sha('green-main');
 const unrelated = sha('unrelated-head'), fix = sha('fix-head'), recorderHead = sha('recorder-head'), hotfix = sha('hotfix-head');
 const failingTest = 'tests/budget.test.ts';
 
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy', parallel: 3 } } });
+const config = cycleConfig({ run: { mergeWriter: { deployKeyFile: '/keys/deploy', parallel: 3 } } });
 
 const reason = baseFailureReason({ tip: red, files: [failingTest], tests: ['unit:budget'] });
-const refusedOn = (key: string, head: string, why: string): MergeLedgerState => ({ key, state: 'refused', head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason: why, cause: 'host-fault' }, events: 1 });
+const refusedOn = (key: string, head: string, why: string) => refusedLedger(key, head, red, why, 'host-fault');
 
-const item = (id: string, key: string, head: string, created: number, extra: Partial<Work> = {}): Work => workFixture({
-  id, key, type: 'bug', priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }], stage: 'build', epoch: 1, submission: { epoch: 1, pr: 7 },
-  candidate: { sha: head, baseSha: red, pr: 7, branch: `graphyard/${key.toLowerCase()}-1`, author: 'worker' },
-  observation: { source: 'control-plane', candidate: { sha: head, baseSha: red }, checks: [], reviews: [], merged: false, mergeSha: null, at: iso(start), baseTip: red } as unknown as Observation,
-  gates: ['build', 'review'].map(name => ({ name, passed: true, reasons: [] })), createdAt: iso(created), updatedAt: iso(start), stageEnteredAt: iso(start - 60_000), ...extra,
-});
+const item = (id: string, key: string, head: string, created: number, extra: Partial<Work> = {}): Work =>
+  ({ ...testStageItem(key, 1, start, { createdAt: created, head, baseTip: red, files: [] }), id, type: 'bug', ...extra });
 
 /**
  * A git host whose main tip is `tip.at`. The failing test reads docs/guide.md; the fix head changes
