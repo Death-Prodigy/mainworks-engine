@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardFromStatus } from '../src/model/board';
 import { boardStatus, boardWork, NOW } from './ui-board';
+import { openSignedIn } from './signed-in';
 import { serveXterm } from './xterm';
 
 // GY-3272 AC-2: the dashboard is keyboard-first — Cmd/Ctrl+K opens the palette (an item key and
@@ -18,19 +18,8 @@ const stripWork = () => boardWork().map(item => {
 
 async function serve(page: Page) {
   const state = { work: stripWork() };
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/status')) return route.fulfill({ json: { ...boardStatus('admin'), checksRunning: 1 } });
-    if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work: state.work, now: new Date(NOW).toISOString() } });
-    if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus(state.work, NOW, null) });
-    if (path.endsWith('/events')) return route.fulfill({ json: [] });
-    if (path.includes('/work/')) return route.fulfill({ json: state.work.find(w => path.endsWith(w.id)) ?? {} });
-    return route.fulfill({ json: [] });
-  });
   await serveXterm(page); // the Lead page's xterm.js, served locally (GY-3357)
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page, { work: () => state.work, now: NOW, status: { ...boardStatus('admin'), checksRunning: 1 } });
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible();
   // The keys walk rows, so the test waits for the board the way its reader does.
   await expect(page.locator('[data-row]').first()).toBeVisible();

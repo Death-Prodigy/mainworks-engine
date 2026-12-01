@@ -1,5 +1,5 @@
-import { test, expect, type Page } from '@playwright/test';
-import { boardFromStatus } from '../src/model/board';
+import { test, expect } from '@playwright/test';
+import { openSignedIn } from './signed-in';
 
 // Stored legacy reports have no dashboard panel after retirement.
 
@@ -16,24 +16,9 @@ const work = [
   },
 ];
 
-async function fixture(page: Page) {
-  await page.route('**/api/**', async route => {
-    if (route.request().headers().authorization !== 'Bearer browser-fixture') return route.fulfill({ status: 401, json: { error: 'Rejected' } });
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'fixture', role: 'admin', sessionKind: 'human' }, github: true, reviewProviders: ['github'], repository: 'fixture/repository', jobs: [] } });
-    if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work, now } });
-    if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus(work as any, Date.parse(now), null) });
-    if (path.includes('/events')) return route.fulfill({ json: [] });
-    return route.fulfill({ json: path.endsWith('/work') ? work : [] });
-  });
-}
-
 test('integration:feature-skips-spec-check — legacy feature reports have no dashboard panel', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await fixture(page);
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('browser-fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page, { work, now });
   await expect(page.getByRole('heading', { name: 'Work', exact: true })).toBeVisible();
 
   await page.getByRole('link', { name: /Export flow.*GY-20/ }).click();
@@ -43,10 +28,7 @@ test('integration:feature-skips-spec-check — legacy feature reports have no da
 
 test('integration:feature-skips-spec-check — bugs show no obsolete panel', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await fixture(page);
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('browser-fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page, { work, now });
   await expect(page.getByRole('heading', { name: 'Work', exact: true })).toBeVisible();
 
   await page.getByRole('link', { name: /Export 500s.*GY-21/ }).click();

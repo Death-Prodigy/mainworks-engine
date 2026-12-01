@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { signIn } from './signed-in';
 import { randomUUID } from 'node:crypto';
 import { withDatabase } from '../tests/helpers/postgres';
 import { Engine } from '../src/engine';
@@ -45,9 +46,7 @@ async function plane(page: Page, state: { work: unknown[]; actor?: unknown }) {
 
 async function visit(page: Page, first = false) {
   if (first) {
-    await page.goto('/?sign-in#work');
-    await page.getByLabel('Access token').fill(token);
-    await page.getByRole('button', { name: 'Open control plane' }).click();
+    await signIn(page, '#work', token);
     // GY-3797: sign-in, reload, and /api/home-visit cross the 5 s expect default on a loaded gate host; allow what the page allows.
     await expect(page.locator('header.main-top-bar')).toBeVisible({ timeout: VERIFY_TIMEOUT_MS });
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /^Home(\s+\d+)?$/ }).click();

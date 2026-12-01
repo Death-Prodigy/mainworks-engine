@@ -878,6 +878,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
   const run = input.run ?? defaultChildRun, now = input.now ?? Date.now, startedAt = now(), deadline = startedAt + input.timeoutMs;
   const log: string[] = [];
   const e2e: TrialE2eCase[] = [];
+  let e2eDone = false;
   let e2eShare: { cases: number; remote: number } | undefined;
   let testCache = { cached: 0, ran: 0 };
   const remaining = () => Math.max(1000, deadline - now());
@@ -1495,7 +1496,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     }
   };
   const runChecks = async (checks: RepositoryTrialCheck[]): Promise<TrialRun> => {
-    if (input.e2eProofs?.length) {
+    if (input.e2eProofs?.length && !e2eDone) {
       enter('tests');
       enterStep(stepLabelFor('tests: e2e'));
       const overlay = kept ? e2eOverlay : await diffFromE2e(localPrepared ? worktree : input.root, ['e2e/', 'tests/']);
@@ -1534,6 +1535,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       const host = ran.find(entry => entry.hostFailure);
       if (host && !ran.some(entry => entry.executed && entry.failed)) throw runnerFailure('tests', { ok: false, out: '', status: null, signal: null, cause: `e2e case ${host.case}: ${host.failingStep}` });
       e2e.push(...ran.filter(entry => !entry.hostFailure).map(entry => entry.failingStep ? { ...entry, failingStep: entry.failingStep.slice(0, 1000) } : entry));
+      e2eDone = true;
     }
     const edited = kept ? proofOverlay : await editedProofFiles(localPrepared ? worktree : input.root);
     if (!edited.length) return testChecks(checks);

@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { bootstrapGate, gateLimitMs, runGate, type GatePorts, type GateRecord } from '../src/batch-gate.js';
+import { gateLimitMs, runGate, type GatePorts, type GateRecord } from '../src/batch-gate.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { gateCpuShares, trialLoad, trialStartOrder, trialStartWaiting } from '../src/merge-writer/trial-load.js';
+import { gateRecord } from './helpers/gate-world.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
 
@@ -33,7 +34,7 @@ test('integration:batch-gate-own-time — 40 minutes waiting for a slot and 30 o
     waiting = false; clock.now += 30 * minute;
     return [];
   }, clock, () => waiting);
-  const record: GateRecord = bootstrapGate('owner/project', verified);
+  const record: GateRecord = gateRecord(verified);
   ports.checkpoint = async () => { if (record.inFlight?.waitedMs) { kept.push(record.inFlight.waitedMs); markSampled(); } };
   const outcome = await runGate(ports, record);
   assert.equal(outcome.outcome, 'verified', 'the wait is not the gate\'s own time');
@@ -41,7 +42,7 @@ test('integration:batch-gate-own-time — 40 minutes waiting for a slot and 30 o
 
   const busy = { now: Date.parse('2026-11-17T08:00:00Z') };
   const working = gatePorts(async () => { busy.now += 70 * minute; return []; }, busy, () => false);
-  const slow = await runGate(working, bootstrapGate('owner/project', verified));
+  const slow = await runGate(working, gateRecord(verified));
   assert.equal(slow.outcome, 'timeout', '70 minutes of the gate\'s own work is past its bound');
   assert.equal(gateLimitMs, 45 * minute);
 });
@@ -51,7 +52,7 @@ test('integration:batch-gate-own-time — a timed-out gate never holds: the next
   let main = tip;
   const gated: string[] = [];
   const ports = gatePorts(async commit => { gated.push(commit); if (commit === tip) clock.now += gateLimitMs + 1; return []; }, clock, () => false, async () => main);
-  const record = bootstrapGate('owner/project', verified);
+  const record = gateRecord(verified);
   record.held = { tip, reason: `the batch gate timed out twice (past 45 minutes) on ${tip.slice(0, 12)}; ${verified.slice(0, 12)} stays served`, at: new Date(clock.now).toISOString() };
   assert.equal((await runGate(ports, record)).outcome, 'timeout', 'the old timeout hold cleared at once and the tip ran');
   assert.equal(record.held, null, 'a timeout holds nothing');
