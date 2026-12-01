@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "every upgrade-* test takes its detached CLI checkout, older schema generation and checkout server from one shared helper, tests/helpers/cli-checkout.ts (GY-4505)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/cli-checkout-shared-by-upgrade-tests.test.ts",
+  "timeoutSeconds": 30
+}
