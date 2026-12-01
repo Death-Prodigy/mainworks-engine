@@ -36,7 +36,7 @@ const moveBasesDepRows = 100;
 const moveBasesBaseChunk = 10;
 const moveBasesPromoteChunk = 10;
 const moveBasesRebaseChunk = 50;
-const deleteEventsChunk = 200;
+const deleteEventsChunk = 25;
 const ledgerCompactionBudgetMs = 60_000;
 const ledgerCompactionBatches = 20;
 const ledgerCompactionPauseMs = 100;
@@ -460,11 +460,12 @@ export async function expireEvents(pool: pg.Pool, options: { retentionMs?: numbe
       rows = await withTx(pool, async db => {
         await db.query(`SET LOCAL statement_timeout = '${compactionStatementTimeoutMs}ms'`);
         await db.query("SET LOCAL graphyard.ledger_compaction = 'on'");
-        const deleted = (await db.query(
-          `DELETE FROM events WHERE seq = ANY(ARRAY(SELECT seq FROM events WHERE kind = $1 AND work_id IS NULL
-            AND created_at < clock_timestamp() - ($2::text||' milliseconds')::interval ORDER BY created_at LIMIT $3)) RETURNING kind, pg_column_size(payload) AS bytes`,
+        const seqs = (await db.query(
+          `SELECT seq FROM events WHERE kind = $1 AND work_id IS NULL
+            AND created_at < clock_timestamp() - ($2::text||' milliseconds')::interval ORDER BY created_at LIMIT $3`,
           [kind, String(retentionMs), batch],
-        )).rows as DeletedRow[];
+        )).rows.map(r => r.seq as string);
+        const deleted = await deleteEvents(db, seqs, true);
         if (deleted.length) {
           ctx.step = 'expire.audit';
           const t = tallyRows(deleted);
