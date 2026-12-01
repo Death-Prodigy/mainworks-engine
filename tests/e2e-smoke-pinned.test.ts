@@ -12,6 +12,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { controlPlaneRecordPath, readControlPlaneRecord } from '../src/deploy-watch.js';
+import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
+import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { imageLock, withHostLock } from '../src/host-lock.js';
 import { startCluster, type LocalPaths } from '../src/install/local-runtime.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -62,4 +65,67 @@ test('unit:e2e-smoke-pinned — startCluster resolves when Postgres readiness sp
   } finally {
     await cluster.stop();
   }
+});
+
+// GY-4480: e2e:smoke's GY-4477 step timed out at 8 s on 0ef2c0362559 and passed on its re-run.
+// shardedCatalog ran one `git ls-tree` per case and read every case's JSON serially, so under
+// normal git subprocess latency the 80-case adoption test alone spawned 320+ serial git calls and
+// pushed tests/e2e-catalog-fits-bound.test.ts past its 8 s smoke bound. Injecting deterministic
+// per-call latency through the reads.git seam reproduces the stall on every run without host load.
+test('unit:e2e-smoke-pinned — shardedCatalog lists .d files in one ls-tree and reads cases concurrently under git latency', { timeout: 15_000 }, async () => {
+  const count = 80;
+  const ids = Array.from({ length: count }, (_, index) => `case-${index}`);
+  const passing = (proofs: readonly string[]) => ({
+    build: 'pass', tests: { passed: 1, failed: [], files: 0 }, durationMs: 1, logTail: '', files: [], proofs: {},
+    e2e: proofs.map(proof => ({ proof, case: proof.slice(4), executed: 1, failed: 0 })),
+  }) as unknown as MergeTrialRun;
+  let inFlight = 0, maxConcurrent = 0, extraLsTreeCalls = 0;
+  const ran: { host: string; cases: string[] }[] = [];
+  const reads = {
+    baseBranch: 'main', now: Date.now, fetch: async () => 'a'.repeat(40),
+    git: async (args: string[]) => {
+      inFlight++;
+      if (inFlight > maxConcurrent) maxConcurrent = inFlight;
+      try {
+        await delay(15);
+        if (args[0] === 'ls-tree') {
+          if (args[2]?.endsWith(':e2e/cases')) return ids.map(id => `${id}.json`).join('\n');
+          extraLsTreeCalls++;
+          if (args.includes('-r')) return [...ids.map(id => `e2e/cases/${id}.json`), 'e2e/cases/case-0.d/local.json'].join('\n');
+          return args[4] === 'e2e/cases/case-0.d/' ? 'e2e/cases/case-0.d/local.json' : '';
+        }
+        const spec = args[1] ?? '';
+        if (spec.endsWith(':graphyard.json')) return '{}';
+        if (spec.endsWith(':tests/helpers/timing-baseline.json')) return '{"files":{}}';
+        if (spec.endsWith(':e2e/cases/case-0.d/local.json')) return '{"kind":"command","run":"docker run"}';
+        return '{"steps":[{"kind":"command","run":"true"}]}';
+      } finally {
+        inFlight--;
+      }
+    },
+    trial: async (_commit: string, _files: readonly string[], item: { criteria: { proofs: string[] }[] }) => {
+      const proofs = item.criteria.flatMap(criterion => criterion.proofs);
+      if (proofs.length) ran.push({ host: 'local', cases: proofs });
+      return passing(proofs);
+    },
+    gate: {
+      root: process.cwd(), repository: 'o/r',
+      catalogHosts: async () => ({
+        hosts: [{ name: 'gy-compute@remote', cores: 24, busy: 0, steal: 0, celsius: null, limit: 90, away: false }],
+        close: async () => {},
+        run: async (host: string, _index: number, cases: readonly string[]) => { ran.push({ host, cases: [...cases] }); return passing(cases).e2e; },
+      }),
+    },
+  } as unknown as MergeWriterReads;
+
+  const started = Date.now();
+  const result = await batchGatePorts({ ...reads, git: reads.git! }, []).diagnose('b'.repeat(40));
+  const elapsedMs = Date.now() - started;
+
+  assert.deepEqual(result.failed, []);
+  assert.equal(extraLsTreeCalls, 1, `expected one recursive ls-tree for all .d files, got ${extraLsTreeCalls}`);
+  assert.ok(maxConcurrent > 1, `expected concurrent case reads, got maxConcurrent=${maxConcurrent}`);
+  assert.ok(elapsedMs < 600, `expected placement to finish well under 600 ms with 15 ms git latency, took ${elapsedMs} ms`);
+  const localCases = ran.filter(shard => shard.host === 'local').flatMap(shard => shard.cases);
+  assert.deepEqual(localCases, ['e2e:case-0'], 'a case whose .d file requires Docker still stays on the local host');
 });
