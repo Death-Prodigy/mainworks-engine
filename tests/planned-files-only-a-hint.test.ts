@@ -8,7 +8,8 @@ import { useTestStore } from './helpers/test-store.js';
 import type { Store } from '../src/store.js';
 import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
+import { type WorkerProfile } from '../src/master/profiles.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
@@ -80,9 +81,8 @@ test('unit:planned-files-only-a-hint — an item with twelve planned source file
   await writeFile(credential, 'token-'.padEnd(40, 'x'), { mode: 0o600 });
   const profile: WorkerProfile = { name: 'codex-a', principal: 'codex-a', agentName: 'agent-codex-a', mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {} };
   // An installation that still names research and split settings, with a run that never answers: nothing reads them.
-  const base = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: credential, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)),
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [profile] });
-  const config = masterConfigSchema.parse({ ...base, run: { ...base.run, research: { command: 'pi' }, decomposition: { maxCriteria: 4 } } });
+  const base = loopConfig({ credentialFile: credential, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), autoMerge: true, mergeMethod: 'merge', workers: [profile] });
+  const config = loopConfig({ ...base, run: { ...base.run, research: { command: 'pi' }, decomposition: { maxCriteria: 4 } } });
   const dispatched: Work[] = [], writes: string[] = [];
   const silent = { name: 'silent', start: () => ({ id: randomUUID(), events: [], onEvent: () => () => {}, cancel() {}, result: () => new Promise(() => {}) }) };
   const stale = { research: { cwd: directory, runner: silent }, recordResearch: async () => { writes.push('research'); }, recordDecomposition: async () => { writes.push('decomposition'); }, recordTriage: async () => { writes.push('triage'); } };

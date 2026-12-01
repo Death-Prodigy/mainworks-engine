@@ -5,7 +5,8 @@ import { useTestStore } from './helpers/test-store.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
+import { type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import type { Principal, Work } from '../src/model.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
@@ -37,12 +38,7 @@ const file = (title: string, plannedFiles?: string[]) => ok(token(operator.id), 
 
 const profile = (name: string, principal: string): WorkerProfile =>
   ({ name, principal, agentName: `agent-${name}`, mode: 'launch', kind: 'claude', credentialFile: `/srv/credentials/${name}.token`, agentArgs: [], approvals: 'auto', environment: {} } as WorkerProfile);
-const masterConfig = (): MasterConfig => masterConfigSchema.parse({
-  version: 1, url, credentialFile: '/outside/coordinator.token', cliPath: '/outside/bin/graphyard.mjs',
-  repository, baseBranch: 'main', githubAppId: 1234, hostId: 'loop-host', masterAgentName: 'graphyard-master-overlap', autoMerge: true, mergeMethod: 'merge',
-  operatorAgent: { id: loopId, credentialFile: '/outside/operator-agent.token' },
-  workers: workers.map((worker, index) => profile(`p${index}`, worker.id)),
-});
+const masterConfig = (): MasterConfig => loopConfig({ url, cliPath: '/outside/bin/graphyard.mjs', repository, hostId: 'loop-host', masterAgentName: 'graphyard-master-overlap', autoMerge: true, mergeMethod: 'merge', operatorAgent: { id: loopId, credentialFile: '/outside/operator-agent.token' }, workers: workers.map((worker, index) => profile(`p${index}`, worker.id)) });
 
 useTestStore('overlap-sequence', { leaseSeconds: 300, repository, credentials }, async ctx => {
   ({ url } = ctx);
@@ -99,8 +95,7 @@ test('unit:overlapping-items-run-in-sequence — two released items declaring th
   const at = new Date(Date.now() - 3_600_000).toISOString();
   const ready = (key: string, plannedFiles: string[]) => workFixture({ key, type: 'chore', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['integration:x'] }],
     createdAt: at, updatedAt: at, stageEnteredAt: at, plannedFiles });
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/c.token', cliPath: '/outside/bin/graphyard.mjs', repository, baseBranch: 'main', githubAppId: 1234,
-    hostId: 'h', masterAgentName: 'graphyard-master-unit', autoMerge: true, mergeMethod: 'merge', workers: [profile('one', 'w1'), profile('two', 'w2'), profile('three', 'w3')] });
+  const config = loopConfig({ credentialFile: '/outside/c.token', cliPath: '/outside/bin/graphyard.mjs', repository, hostId: 'h', masterAgentName: 'graphyard-master-unit', autoMerge: true, mergeMethod: 'merge', workers: [profile('one', 'w1'), profile('two', 'w2'), profile('three', 'w3')] });
   const log: string[] = [];
   const effects: DaemonEffects = {
     agents: () => [], credentials: async () => Object.fromEntries(config.workers.map(entry => [entry.name, { available: true, reason: null }])),

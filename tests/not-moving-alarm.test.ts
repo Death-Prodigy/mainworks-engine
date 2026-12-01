@@ -9,7 +9,7 @@ import { flowKinds } from '../src/server/flow.js';
 import { emptyDaemonState, daemonStatePath } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { notMovingLine } from '../web/lead-feed.js';
@@ -197,12 +197,7 @@ test('integration:not-moving-items-reach-status-wake-and-lead-page — oldest fi
 
   // Wire into masterStatusReport and runCycle.
   const directory = await temporaryDirectory('not-moving-integration');
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', repository: 'owner/project',
-    credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard',
-    hostId: 'test-host', baseBranch: 'main', masterAgentName: 'master', workers: [],
-    run: { masterHeartbeatMinutes: 240 },
-  });
+  const config = loopConfig({ credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 }, githubAppId: undefined });
   const state = emptyDaemonState(config);
   let clock = now;
   let currentNotMoving = items;
@@ -292,12 +287,7 @@ test('integration:held-item-not-alarmed — held item with reason is shown as he
   // 2. Multiple alarm passes within an hour: never alarms on the held item, and repeats the other item at most hourly
   //    even if a flow read briefly fails or the item's owner/stage flips.
   const directory = await temporaryDirectory('held-item-not-alarmed');
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', repository: 'owner/project',
-    credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard',
-    hostId: 'test-host', baseBranch: 'main', masterAgentName: 'master', workers: [],
-    run: { masterHeartbeatMinutes: 240 },
-  });
+  const config = loopConfig({ credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 }, githubAppId: undefined });
   const state = emptyDaemonState(config);
   let clock = now;
   let flowResult: { notMoving: NotMovingItem[] } | null = { notMoving: derived.notMoving };

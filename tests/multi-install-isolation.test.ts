@@ -7,7 +7,7 @@ import { harnessDecision } from './helpers/harness-decision.js';
 import * as herdrModule from '../src/master/herdr.js';
 import { closeHerdrPane, listHerdrAgents, observeHerdrAgents, stopCreatedHerdrTab } from '../src/master/herdr.js';
 import { liveMasterConfig, loadMasterConfig, setupMaster } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { masterHarness } from '../src/master/harness.js';
 import * as supervisorModule from '../src/install/loop-unit.js';
 import { installLoopSupervisor, loopUnitText } from '../src/install/loop-unit.js';
@@ -246,8 +246,7 @@ test('unit:harness-own-units-only — the generated master harness allows restar
   const third = await checkout('harness-third', 'cryptob1/graphyard-game');
   await installLoopSupervisor({ root: third, cliPath: launcher, repository: 'cryptob1/graphyard-game', intervalSeconds: 20 }, host.loopHost(home));
 
-  const config = (repository: string) => masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: join(home, 'credentials/master/coordinator.token'), cliPath: launcher,
-    repository, baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master', autoMerge: true, mergeMethod: 'merge', workers: [] });
+  const config = (repository: string) => loopConfig({ credentialFile: join(home, 'credentials/master/coordinator.token'), cliPath: launcher, repository, masterAgentName: 'graphyard-master', autoMerge: true, mergeMethod: 'merge' });
   const decide = (plan: ReturnType<typeof masterHarness>, command: string) => harnessDecision(plan, command).decision;
 
   // The pilot's master: its own loop, and nothing else.

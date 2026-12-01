@@ -15,7 +15,7 @@ import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeOne, runMergeTrial, type MergeRecordEvent } from '../src/merge-writer/executor.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { countJunitCases, countProofCases, junitCases } from '../src/proof-runner.js';
 import { runProof } from '../src/cli/verify.js';
@@ -98,7 +98,7 @@ test(`${own} — a vitest repository's passing proof records executed >= 1 and t
       let work = await lifecycle(engine, operator, { type: 'chore', title: mode, criteria: [{ id: 'AC-1', text: 'Works', proofs: [proof, 'e2e:fixture'] }, { id: 'AC-2', text: 'Observe after deployment', proofs: ['manual:post-deploy/observed'] }] }, { claim: worker, workspace: { host: 'fixture', path: join(directory, branch), branch }, submit: { head } });
       git(checkout, 'checkout', '-q', 'main');
       const trials: MergeRecordEvent[] = [];
-      const reads = mergeWriterReads(masterConfigSchema.parse({ version: 1, repository: 'owner/proofs', baseBranch: 'main', url, credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', workers: [], run: { mergeWriter: { deployKeyFile: join(directory, 'unused-key') } } }), checkout, direct, {
+      const reads = mergeWriterReads(loopConfig({ repository: 'owner/proofs', url, credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', run: { mergeWriter: { deployKeyFile: join(directory, 'unused-key') } } }), checkout, direct, {
         base: join(directory, 'managed'),
         trial: input => runMergeTrial({ ...input, retries: 0, attribute: false }),
         record: async (_, event) => {

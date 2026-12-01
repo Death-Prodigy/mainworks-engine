@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { concurrentOverlap } from '../src/coordination.js';
 import { assertDispatchable, dispatchWork } from '../src/master/dispatch.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
+import { type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { setupMaster } from '../src/master/config.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -74,7 +75,7 @@ test('unit:overlap-detection — dispatch never holds an overlapping item, exclu
 });
 
 function daemonConfig(credentialFile: string, workers: WorkerProfile[]): MasterConfig {
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers });
+  return loopConfig({ credentialFile, cliPath: launcher, autoMerge: true, mergeMethod: 'merge', workers });
 }
 const launchProfile = (name: string, credentialFile: string): WorkerProfile => ({ name, principal: `${name}-principal`, agentName: `agent-${name}`, mode: 'launch', kind: 'codex', credentialFile, agentArgs: [], approvals: 'auto', environment: {} });
 

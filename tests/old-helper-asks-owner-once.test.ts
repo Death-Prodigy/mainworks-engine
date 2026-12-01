@@ -10,7 +10,7 @@ import type { DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { hostShimDigest, hostShimVerbs } from '../src/host-shim.js';
 import { readHostReadings, refreshHostHelper } from '../src/hosts.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { outdatedShimAttention } from '../src/merge-writer/remote-shards.js';
 import { encodeLoopHosts, loopHostsHeader, loopPresenceHeader, loopSupervisionHeader } from '../src/model/loop-presence.js';
 import HomePage from '../web/pages/home.js';
@@ -40,19 +40,7 @@ useTestStore('old-helper-asks-owner-once', {
   credentials: [{ id: 'loop', role: 'coordinator', sessionKind: 'ai', token: loopToken }],
 }, ctx => { ctx.engine.gitRunner = null; serverUrl = ctx.url; });
 
-const config = masterConfigSchema.parse({
-  version: 1,
-  url: 'https://graphyard.example',
-  credentialFile: '/outside/coordinator.token',
-  cliPath: '/bin/graphyard',
-  repository: 'fixture/helpers',
-  baseBranch: 'main',
-  githubAppId: 1234,
-  hostId: 'vishrog',
-  masterAgentName: 'graphyard-master-helpers',
-  workers: [],
-  run: {},
-});
+const config = loopConfig({ cliPath: '/bin/graphyard', repository: 'fixture/helpers', hostId: 'vishrog', masterAgentName: 'graphyard-master-helpers', run: {} });
 
 const baseEffects = (now: () => number): DaemonEffects => ({
   snapshot: async () => ({ work: [], now: new Date(now()).toISOString() }),

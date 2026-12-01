@@ -12,7 +12,8 @@ import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { emptyDaemonState, writeDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { masterLaunchBackoffAfter, masterLaunchKey, masterLaunchRetryMs, runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
+import { type MasterConfig } from '../src/master/profiles.js';
 import { awaitRuntimeStart, SessionStartError, startAgentSession } from '../src/master/launch.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { setupChecklist } from '../src/model/setup-checklist.js';
@@ -157,7 +158,7 @@ test('e2e:onboard-new-repository-faults — master status shows one attention li
     await gitRepo({ root });
     const credentialFile = join(credentialsDir, 'coordinator.token');
     await writeFile(credentialFile, `coordinator-token-`.padEnd(40, 'x'), { mode: 0o600 });
-    const config: MasterConfig = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository, baseBranch: 'main', githubAppId: 1234, hostId: 'rexera-remote', masterAgentName: 'graphyard-master-lumina', workers: [] }) as MasterConfig;
+    const config: MasterConfig = loopConfig({ credentialFile, cliPath: launcher, repository, hostId: 'rexera-remote', masterAgentName: 'graphyard-master-lumina' }) as MasterConfig;
     const state = emptyDaemonState(config);
     const entry = state.actions[fetchRefusalKey] = {
       kind: 'attention', work: null, principal: null, state: 'failed',
@@ -271,7 +272,7 @@ test('e2e:onboard-new-repository-faults — a launch that fails the same way thr
   await gitRepo({ root });
   const credentialFile = join(credentialsDir, 'coordinator.token');
   await writeFile(credentialFile, `coordinator-token-`.padEnd(40, 'x'), { mode: 0o600 });
-  const config: MasterConfig = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository, baseBranch: 'main', githubAppId: 1234, hostId: 'rexera-remote', masterAgentName: 'graphyard-master-lumina', workers: [] }) as MasterConfig;
+  const config: MasterConfig = loopConfig({ credentialFile, cliPath: launcher, repository, hostId: 'rexera-remote', masterAgentName: 'graphyard-master-lumina' }) as MasterConfig;
   const state: DaemonState = emptyDaemonState(config);
   const failure = 'the claude runtime exited back to the shell in pane w1V:p9 before it was ready: its command names claude, which is not installed on this host';
   let launches = 0;

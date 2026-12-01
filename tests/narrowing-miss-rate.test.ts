@@ -11,7 +11,8 @@ import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { recordTestSelection } from '../src/merge-writer/test-selection.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
+import { type MasterConfig } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -26,11 +27,7 @@ async function makeInstall(label: string, files?: Record<string, string>) {
   const credentials = await temporaryDirectory(`${label}-credentials`);
   const credentialFile = join(credentials, 'coordinator.token');
   writeFileSync(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'http://127.0.0.1:5', credentialFile, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)),
-    repository, baseBranch: 'main', hostId: 'coord-a', masterAgentName: 'graphyard-master-narrowing', workers: [],
-    run: { worktreeRoot: await temporaryDirectory(`${label}-wt-root`) },
-  }) as MasterConfig;
+  const config = loopConfig({ url: 'http://127.0.0.1:5', credentialFile, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), repository, hostId: 'coord-a', masterAgentName: 'graphyard-master-narrowing', run: { worktreeRoot: await temporaryDirectory(`${label}-wt-root`) }, githubAppId: undefined }) as MasterConfig;
   return { root, head, config };
 }
 
