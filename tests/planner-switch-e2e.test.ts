@@ -12,7 +12,8 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { runPlanner } from '../src/master/planner.js';
 import { loadStoredMasterConfig } from '../src/master/config.js';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import { masterConfigSchema } from '../src/master/profiles.js';
+import { workerProfiles } from './helpers/planner-fixture.js';
 import { adminToken, coordinatorToken, pipelineWorld } from './helpers/pipeline-world.js';
 import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -23,16 +24,7 @@ import { gitRepo } from './helpers/git-repo.js';
 test('e2e:planner-switch — running test install with planner=off and an empty board for an hour files no planner draft', { timeout: 120_000 }, async () => {
   const world = await pipelineWorld('planner-switch');
   try {
-    const workers: WorkerProfile[] = Array.from({ length: 4 }, (_, i) => ({
-      name: `w${i + 1}`,
-      principal: `worker-${i + 1}`,
-      agentName: `agent-w${i + 1}`,
-      mode: 'launch',
-      kind: 'claude',
-      credentialFile: `/outside/w${i + 1}.token`,
-      agentArgs: [],
-      environment: {},
-    } as unknown as WorkerProfile));
+    const workers = workerProfiles(4);
 
     const operatorAgentToken = `planner-switch-operator-${'z'.repeat(32)}`;
     await apiOk(world.url, adminToken, 'operator-agents', {
