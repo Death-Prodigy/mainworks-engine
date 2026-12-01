@@ -8,11 +8,10 @@ import { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
 import type { Principal, Work } from '../src/model.js';
 import { isSummary } from '../src/model/work-summary.js';
-import { boardFromStatus } from '../src/model/board.js';
 import { views } from '../web/pages/index.js';
 import WorkDetails from '../web/pages/work-details.js';
 import type { Dashboard } from '../web/pages/dashboard.js';
-import { unknownFeatures } from '../web/features.js';
+import { dashboard as baseDashboard } from './helpers/dashboard-fixture.js';
 import { listen } from './helpers/http-server.js';
 
 /**
@@ -111,17 +110,11 @@ async function read(path: string, token = tokens.coordinator) {
   return { status: response.status, ms: performance.now() - started, bytes: Buffer.byteLength(text), body: JSON.parse(text) };
 }
 
-function dashboard(work: Work[], now: number, overrides: Partial<Dashboard> = {}): Dashboard {
-  const noop = () => {};
-  const status = { actor: { id: 'operator', role: 'admin' }, humanOnly: [], executors: { live: 0, liveMs: 60_000, served: [], unserved: [], attention: [] }, delegation: null, github: false, reviewProviders: ['github'], jobs: [], now: iso(now) };
-  const d: Dashboard = {
-    token: 'scale', work, status, error: '', connected: true, lastUpdated: '12:00:00', view: 'work', setView: noop, filter: null, setFilter: noop,
-    selected: null, setSelected: noop, creating: false, setCreating: noop, busy: false, setBusy: noop, observedAt: now, jobs: [], query: '', setQuery: noop,
-    operatorAgents: [], operatorAgentsError: null, features: unknownFeatures, events: [], editingRequirements: false, setEditingRequirements: noop,
-    sessionEpoch: { current: 0 }, api: async () => ({}), refresh: async () => {}, action: async () => {}, setError: noop, signOut: noop, ...overrides,
-  };
-  return { ...d, board: boardFromStatus(work, now, status) };
-}
+const dashboard = (work: Work[], now: number, overrides: Partial<Dashboard> = {}): Dashboard => baseDashboard({
+  token: 'scale', work, observedAt: now, api: async () => ({}),
+  status: { actor: { id: 'operator', role: 'admin' }, humanOnly: [], executors: { live: 0, liveMs: 60_000, served: [], unserved: [], attention: [] }, delegation: null, github: false, reviewProviders: ['github'], jobs: [], now: iso(now) },
+  ...overrides,
+});
 
 test('unit:snapshot-bounded — the work snapshot sends open items whole and settled deliveries as summaries, under 3 MB and within 3 s over the seeded store; each item\'s history is read on request, and the loop, master status and the dashboard render from the summary', async () => {
   const whole = await read('work-snapshot?view=full&cursor=0&pageSize=1000');

@@ -1,21 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import type { Engine } from '../src/engine.js';
 import type { Principal } from '../src/model.js';
 import type { Store } from '../src/store.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
-import { git, gitRepo } from './helpers/git-repo.js';
+import { git } from './helpers/git-repo.js';
+import { preflightRepo, runComplete as runCompleteCli, writeFiles } from './helpers/complete-preflight.js';
 import { listen } from './helpers/http-server.js';
 import { useTestStore } from './helpers/test-store.js';
 
-const exec = promisify(execFile);
-const launcher = fileURLToPath(new URL('../bin/mainworks.mjs', import.meta.url));
 const baseBranch = `${'graphyard-'}main`;
 const operator: Principal = { id: 'admin-1', role: 'admin', sessionKind: 'human' };
 const worker: Principal = { id: 'worker-1', role: 'worker' };
@@ -27,13 +22,6 @@ useTestStore('complete-preflight-uses-base-branch', {
   repository: 'owner/huck-fixture',
   credentials: [{ ...operator, token: adminToken }, { ...worker, token: workerToken }],
 }, ctx => { store = ctx.store; engine = ctx.engine; url = ctx.url; });
-
-async function writeFiles(root: string, files: Record<string, string>) {
-  for (const [path, content] of Object.entries(files)) {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), content);
-  }
-}
 
 function commitAs(root: string, authorName: string, authorEmail: string, message: string) {
   execFileSync('git', ['-C', root, 'commit', '--quiet', '--allow-empty', '-m', message], {
@@ -50,34 +38,19 @@ function commitAs(root: string, authorName: string, authorEmail: string, message
   return git(root, 'rev-parse', 'HEAD');
 }
 
-async function runComplete(serverUrl: string, token: string, root: string, key: string, epoch: number, head: string) {
-  const env: NodeJS.ProcessEnv = { ...process.env, MAINWORKS_URL: serverUrl, MAINWORKS_TOKEN: token };
-  for (const prefix of ['MAINWORKS', 'GRAPHYARD']) {
-    delete env[`${prefix}_TOKEN_FILE`];
-    delete env[`${prefix}_REQUEST_ID`];
-    delete env[`${prefix}_REPOSITORY_ROOT`];
-  }
-  delete env.GRAPHYARD_URL;
-  delete env.GRAPHYARD_TOKEN;
-  try {
-    const out = await exec(process.execPath, [launcher, 'complete', key, String(epoch), '--head', head], { cwd: root, env, timeout: 15_000 });
-    return { ok: true as const, stdout: out.stdout, stderr: out.stderr };
-  } catch (error: any) {
-    return { ok: false as const, stdout: String(error.stdout ?? ''), stderr: String(error.stderr ?? '') };
-  }
-}
+const runComplete = (serverUrl: string, token: string, root: string, key: string, epoch: number, head: string) =>
+  runCompleteCli({ url: serverUrl, token, root, key, epoch, head, timeout: 15_000 });
 
 test('integration:complete-preflight-uses-base-branch — complete runs merge-tree, author, assertion and criteria checks against refs/remotes/origin/<base branch> and falls back to origin/main only when no base branch is recorded', async () => {
-  const { root, head: staleMain } = await gitRepo({
+  const { root } = await preflightRepo({
     label: 'complete-base-branch',
-    files: {
+    baseFiles: {
       '.gitignore': '.graphyard/\n.mainworks/\n',
       'src/app.ts': 'export const value = 0;\n',
       'tests/existing.test.ts': "import assert from 'node:assert/strict';\nassert.equal(1, 1);\n",
     },
-    message: 'initial main',
+    baseMessage: 'initial main',
   });
-  git(root, 'update-ref', 'refs/remotes/origin/main', staleMain);
 
   // Advance the install's base branch ahead of stale origin/main with a commit that changes test
   // assertions, carries a foreign author, and includes an old AC-1 ruling.
@@ -183,15 +156,14 @@ test('integration:complete-preflight-uses-base-branch — complete runs merge-tr
 
   // 4. Fallback to origin/main only when no base branch is recorded by the control plane.
   {
-    const { root: fallbackRoot, head: mainBase } = await gitRepo({
+    const { root: fallbackRoot } = await preflightRepo({
       label: 'complete-base-branch-fallback',
-      files: {
+      baseFiles: {
         '.gitignore': '.graphyard/\n.mainworks/\n',
         'tests/existing.test.ts': "import assert from 'node:assert/strict';\nassert.equal(1, 1);\n",
       },
+      branch: 'graphyard/gy-4-1',
     });
-    git(fallbackRoot, 'update-ref', 'refs/remotes/origin/main', mainBase);
-    git(fallbackRoot, 'checkout', '--quiet', '-b', 'graphyard/gy-4-1');
     await writeFiles(fallbackRoot, {
       'tests/existing.test.ts': "import assert from 'node:assert/strict';\nassert.equal(9, 9);\n",
     });

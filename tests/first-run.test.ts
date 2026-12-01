@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { firstRunState, hasMergedWork } from '../src/model/first-run.js';
 import FirstRunPage from '../web/pages/first-run.js';
-import type { Dashboard } from '../web/pages/dashboard.js';
+import { dashboard } from './helpers/dashboard-fixture.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -71,14 +71,7 @@ test('unit:first-run — step 2 passes only after a live request answers on a re
 });
 
 test('unit:first-run — FirstRunPage renders each step with its terminal equivalent', () => {
-  const noop = () => {};
-  const renderStep = (status: any, work: Work[] = []) => renderToStaticMarkup(createElement(FirstRunPage, {
-    token: 'tok', work, board: null, status, error: '', connected: true, lastUpdated: null,
-    view: 'home', setView: noop, filter: null, setFilter: noop, selected: null, setSelected: noop, creating: false, setCreating: noop,
-    busy: false, setBusy: noop, observedAt: Date.now(), jobs: [], query: '', setQuery: noop, operatorAgents: [], operatorAgentsError: null,
-    features: { validation: null, releases: null, automation: null, scenarios: null }, events: [], editingRequirements: false, setEditingRequirements: noop,
-    sessionEpoch: { current: 0 }, api: async () => ({}), refresh: async () => {}, action: async () => {}, setError: noop, signOut: noop,
-  } as unknown as Dashboard));
+  const renderStep = (status: any, work: Work[] = []) => renderToStaticMarkup(createElement(FirstRunPage, dashboard({ token: 'tok', work, board: null, status, lastUpdated: null, view: 'home', observedAt: Date.now(), api: async () => ({}) })));
 
   const step1 = renderStep({ repository: null, actor: { id: 'op', role: 'admin' } });
   assert.match(step1, /Connect a repository/);

@@ -13,8 +13,7 @@ import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import type { Principal, Work } from '../src/model.js';
 
-// GY-4334: lead status flow shows, for 6 h and 24 h, the share of time with fewer than 4 items
-// ready or released-and-unclaimed while at least one builder slot was free, computed from a
+// GY-4334: lead status flow shows, for 6 h and 24 h, the share of time with fewer than 4 released items in flight, computed from a
 // compact 24-hour history recorded by the loop (at most once a minute) with history older than
 // 24 h dropped.
 const admin: Principal = { id: 'operator', role: 'admin' };
@@ -92,7 +91,7 @@ function makeConfig(directory: string) {
   });
 }
 
-test('integration:flow-shows-starved-share — loop records 24 h ready/free-slot history at most once a minute, drops >24 h entries, and lead status flow reports exact 6 h and 24 h starved shares', async () => {
+test('integration:flow-shows-starved-share — loop records 24 h released in-flight history at most once a minute, drops >24 h entries, and lead status flow reports exact 6 h and 24 h starved shares', async () => {
   const directory = await temporaryDirectory('flow-shows-starved-share');
   const { root } = await gitRepo({ label: 'flow-shows-starved-share-root' });
   const config = makeConfig(directory);
@@ -111,16 +110,16 @@ test('integration:flow-shows-starved-share — loop records 24 h ready/free-slot
   const seeded = emptyDaemonState(config);
   seeded.supplyHistory = [
     // Older than 24 h — must be dropped on the next cycle and never counted in 24h share.
-    { at: isoAgo(26 * 60), ready: 0, freeSlots: 2 },
-    { at: isoAgo(25 * 60), ready: 1, freeSlots: 2 },
-    // Between 6 h and 24 h (3 readings: 1 starved, 2 not starved — one has >=4 ready, one has 0 free slots).
-    { at: isoAgo(12 * 60), ready: 1, freeSlots: 2 }, // starved
-    { at: isoAgo(10 * 60), ready: 4, freeSlots: 2 }, // not starved (>= 4 ready)
-    { at: isoAgo(8 * 60), ready: 1, freeSlots: 0 },  // not starved (0 free builder slots)
+    { at: isoAgo(26 * 60), inFlight: 0, ready: 0, freeSlots: 2 },
+    { at: isoAgo(25 * 60), inFlight: 1, ready: 1, freeSlots: 2 },
+    // Between 6 h and 24 h (3 readings: 1 starved, 2 not starved — two have >=4 in flight).
+    { at: isoAgo(12 * 60), inFlight: 1, ready: 1, freeSlots: 2 }, // starved
+    { at: isoAgo(10 * 60), inFlight: 4, ready: 4, freeSlots: 2 }, // not starved (>= 4 ready)
+    { at: isoAgo(8 * 60), inFlight: 4, ready: 1, freeSlots: 0 },  // not starved (4 in flight, regardless of free slots)
     // Within 6 h (3 readings: 2 starved, 1 not starved).
-    { at: isoAgo(180), ready: 0, freeSlots: 2 },     // starved
-    { at: isoAgo(120), ready: 3, freeSlots: 1 },     // starved
-    { at: isoAgo(60), ready: 5, freeSlots: 2 },      // not starved
+    { at: isoAgo(180), inFlight: 0, ready: 0, freeSlots: 2 },     // starved
+    { at: isoAgo(120), inFlight: 3, ready: 3, freeSlots: 1 },     // starved
+    { at: isoAgo(60), inFlight: 5, ready: 5, freeSlots: 2 },      // not starved
   ];
   await writeDaemonState(config, seeded);
 
