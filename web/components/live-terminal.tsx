@@ -192,7 +192,10 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
               setReason('Not available: sign in, and check the session still has a pane.'); gone = true; release(false); setState('refused'); return;
             }
           }
-          setState('reconnecting');
+          // GY-4560: only a lost connection is a reconnect. A first upgrade retried after its deadline
+          // (a loaded host) or failure is still connecting; calling it reconnecting counted a
+          // reconnect no drop caused, and master-page-ux saw 4 after its third drop.
+          setState(current => current === 'connecting' ? current : 'reconnecting');
           reconnect = setTimeout(() => { reconnect = undefined; connect(); }, delay); delay = Math.min(2000, delay * 2);
         };
       };
