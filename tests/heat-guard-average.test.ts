@@ -3,9 +3,8 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { cpuCelsius, cpuPressureStep, cpuWaiting, trialCapNow } from '../src/daemon/cpu-pressure.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import type { DaemonState } from '../src/daemon/state.js';
+import { loopFixture } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3426: since GY-3416 nearly every launch waited ("launches waiting: CPU 98C") because one core
@@ -36,10 +35,8 @@ async function hwmon(root: string, packageC: number | null, cores: [number, numb
 /** Thirteen cycles over 120 s (GY-3532: the heat window), each reading `at(i)`'s sensors; returns the state after the last. */
 async function minute(at: (cycle: number) => [number | null, [number, number]]): Promise<DaemonState> {
   const sensors = await temporaryDirectory('heat-guard-average-hwmon');
-  const config = masterConfigSchema.parse({ version: 1, url: 'http://127.0.0.1:9', credentialFile: join(sensors, 'coordinator.token'), cliPath: '/bin/graphyard',
-    repository: 'owner/heat', baseBranch: 'main', githubAppId: 1234, hostId: 'heat-host', masterAgentName: 'graphyard-master-heat', workers: [] });
-  const state = emptyDaemonState(config);
-  const effects = { cpuPressure: async () => ({ pressure, stat: null, celsius: await cpuCelsius(sensors) }) } as unknown as DaemonEffects;
+  const { state, effects } = loopFixture({ config: { url: 'http://127.0.0.1:9', credentialFile: join(sensors, 'coordinator.token'), repository: 'owner/heat', hostId: 'heat-host', masterAgentName: 'graphyard-master-heat' },
+    effects: { cpuPressure: async () => ({ pressure, stat: null, celsius: await cpuCelsius(sensors) }) } });
   for (let cycle = 0; cycle <= 12; cycle += 1) {
     await hwmon(sensors, ...at(cycle));
     await cpuPressureStep({ state, effects, now: () => Date.parse('2030-01-01T00:00:00Z') + cycle * 10_000, log: () => {} });

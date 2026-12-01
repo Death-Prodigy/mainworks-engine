@@ -7,18 +7,18 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
 import { Store } from '../src/store.js';
-import { daemonStatePath, emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
+import { daemonStatePath, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { cpuCelsius } from '../src/daemon/cpu-pressure.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { trialHotCelsius, trialStartOrder } from '../src/merge-writer/trial-load.js';
 import { masterGuide } from '../src/master/guide.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import type { MasterConfig, WorkerProfile } from '../src/master/profiles.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
@@ -63,12 +63,8 @@ const tip = sha('heat-main-tip');
 const gates = (passed: string[]) => ['ready', 'build', 'review', 'test', 'merge'].map(name => ({ name, passed: passed.includes(name), reasons: passed.includes(name) ? [] : [`${name} refused`] }));
 const profile: WorkerProfile = { name: 'w1', principal: workerA.id, agentName: 'agent-w1', mode: 'launch', kind: 'claude', credentialFile: '/outside/w1.token', agentArgs: [], environment: {} } as unknown as WorkerProfile;
 
-let credentialsDirectory: string;
-const makeConfig = (): MasterConfig => masterConfigSchema.parse({ version: 1, url, credentialFile: join(credentialsDirectory, 'coordinator.token'), cliPath: '/bin/graphyard',
-  repository, baseBranch: 'main', githubAppId: 1234, hostId: 'heat-host', masterAgentName: 'graphyard-master-heat', workers: [profile] });
-
 /** The loop's effects over this control plane, with the host reading injected and every launch counted. */
-function effects(config: MasterConfig, herdr: { agents: HerdrAgent[] }, reading: () => Promise<{ pressure: string | null; stat: string | null; celsius: number | null } | null>) {
+function effects(herdr: { agents: HerdrAgent[] }, reading: () => Promise<{ pressure: string | null; stat: string | null; celsius: number | null } | null>) {
   const seen = { dispatched: [] as string[], trials: 0, closed: [] as string[], ticks: [] as (string | undefined)[] };
   const ports: MergePorts = {
     baseBranch: 'main', now: () => Date.now(), fetch: async () => tip,
@@ -76,7 +72,7 @@ function effects(config: MasterConfig, herdr: { agents: HerdrAgent[] }, reading:
     trial: async () => { seen.trials += 1; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { [proof]: { executed: 1, failed: 0 }, 'e2e:cpu-heat-never-holds-workers': { executed: 1, failed: 0 } } }; },
     push: async () => 'pushed', holds: async () => false, record: async () => {},
   };
-  const daemon: DaemonEffects = {
+  const daemon = loopEffects({
     snapshot: coordinationSnapshot,
     agents: () => herdr.agents, herdr: () => ({ agents: herdr.agents, available: true }),
     credentials: async () => ({ w1: { available: true, reason: null } }),
@@ -85,8 +81,7 @@ function effects(config: MasterConfig, herdr: { agents: HerdrAgent[] }, reading:
     cpuPressure: reading,
     dispatchTick: async (_snapshot, held) => { seen.ticks.push(held); },
     mergeWriter: { ...ports, parallel: 4, cores: 24 } as MergeWriterReads,
-    persist: async () => {},
-  };
+  });
   return { daemon, seen };
 }
 
@@ -116,9 +111,8 @@ async function hwmon(celsius: number | null) {
 
 test(`${proof} — a sensor at 95C with avg60 20 launches the ready item's worker in the first cycle, holds no launch line, and starts the merge trial with its cap halved`, async () => {
   await store.pool.query('TRUNCATE work_items, events, receipts, jobs CASCADE');
-  credentialsDirectory = await temporaryDirectory('heat-never-holds-credentials');
-  const config = makeConfig();
-  const state = emptyDaemonState(config);
+  const { config } = await loopConfigWithToken('heat-never-holds-credentials', { url, repository, hostId: 'heat-host', masterAgentName: 'graphyard-master-heat', workers: [profile] });
+  const state = loopState(config);
   const readyItem = await file('Ready');
   await ok(token(operator.id), 'POST', `work/${readyItem.id}/ready`, {});
   const submitted = await file('Submitted');
@@ -130,7 +124,7 @@ test(`${proof} — a sensor at 95C with avg60 20 launches the ready item's worke
 
   // CPU pressure is low throughout (20 percent): before GY-3501 the 95C sensor held every launch.
   const sensors = await hwmon(95);
-  const { daemon, seen } = effects(config, { agents: [] }, async () => ({ pressure: pressureText(20), stat: statText(1000), celsius: await cpuCelsius(sensors) }));
+  const { daemon, seen } = effects({ agents: [] }, async () => ({ pressure: pressureText(20), stat: statText(1000), celsius: await cpuCelsius(sensors) }));
 
   await runCycle(config, state, daemon);
   await mergeWriterIdle(state);
@@ -146,9 +140,8 @@ test(`${proof} — a sensor at 95C with avg60 20 launches the ready item's worke
 
 test(`${proof} — avg60 above the ceiling still holds every launch: at 90 percent no worker and no trial starts, and one line names the pressure`, async () => {
   await store.pool.query('TRUNCATE work_items, events, receipts, jobs CASCADE');
-  credentialsDirectory = await temporaryDirectory('heat-never-holds-pressure');
-  const config = makeConfig();
-  const state = emptyDaemonState(config);
+  const { config } = await loopConfigWithToken('heat-never-holds-pressure', { url, repository, hostId: 'heat-host', masterAgentName: 'graphyard-master-heat', workers: [profile] });
+  const state = loopState(config);
   const readyItem = await file('Ready');
   await ok(token(operator.id), 'POST', `work/${readyItem.id}/ready`, {});
   const submitted = await file('Submitted');
@@ -159,7 +152,7 @@ test(`${proof} — avg60 above the ceiling still holds every launch: at 90 perce
   }), submitted.id]);
 
   const sensors = await hwmon(95);
-  const { daemon, seen } = effects(config, { agents: [] }, async () => ({ pressure: pressureText(90), stat: statText(1000), celsius: await cpuCelsius(sensors) }));
+  const { daemon, seen } = effects({ agents: [] }, async () => ({ pressure: pressureText(90), stat: statText(1000), celsius: await cpuCelsius(sensors) }));
   await runCycle(config, state, daemon);
   await mergeWriterIdle(state);
   assert.deepEqual(seen.dispatched, [], 'a saturated CPU launches no worker');

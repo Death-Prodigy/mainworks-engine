@@ -1,26 +1,27 @@
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { databaseUrl as createDatabaseUrl } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { api } from './helpers/api.js';
 import { until } from './helpers/until.js';
 import { main } from '../src/server/main.js';
 import { ProductionWatch } from '../src/production-watch.js';
 import { masterStatus } from '../src/cli/master-status.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 
 // GY-4001: a master status read while startup initialization runs says the server is starting
 // instead of showing an empty board that reads as a stall.
 
 const token = 'c'.repeat(32);
-let scratch: string;
+const run = async () => '';
+const masterApiFor = (url: string) => async (path: string) => {
+  const { status, body } = await api(url, token, path);
+  if (status < 200 || status >= 300) throw Object.assign(new Error(JSON.stringify(body)), { status });
+  return body;
+};
 
 before(async () => {
-  scratch = await temporaryDirectory('status-during-startup');
   process.env.DATABASE_URL = await createDatabaseUrl('status-during-startup');
   process.env.GRAPHYARD_PRINCIPALS = JSON.stringify([{ id: 'admin', role: 'admin', token: 'a'.repeat(32) }, { id: 'loop', role: 'coordinator', token }]);
   process.env.PORT = '0';
@@ -39,17 +40,8 @@ test('integration:status-during-startup — master status says starting with no 
     try {
       const url = `http://127.0.0.1:${(instance.http.address() as any).port}`;
       const { root } = await gitRepo({ label: 'status-during-startup-root' });
-      const credentialFile = join(scratch, 'coordinator.token');
-      writeFileSync(credentialFile, token, { mode: 0o600 });
-      const config = masterConfigSchema.parse({ version: 1, url, credentialFile, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)),
-        repository: 'owner/status-during-startup', baseBranch: 'main', hostId: 'coord-a', masterAgentName: 'graphyard-master-startup', workers: [],
-        run: { worktreeRoot: await temporaryDirectory('status-during-startup-wt') } }) as MasterConfig;
-      const masterApi = async (path: string) => {
-        const { status, body } = await api(url, token, path);
-        if (status < 200 || status >= 300) throw Object.assign(new Error(JSON.stringify(body)), { status });
-        return body;
-      };
-      const run = async () => '';
+      const { config } = await loopConfigWithToken('status-during-startup', { url, repository: 'owner/status-during-startup', hostId: 'coord-a', masterAgentName: 'graphyard-master-startup', run: { worktreeRoot: await temporaryDirectory('status-during-startup-wt') } }, token);
+      const masterApi = masterApiFor(url);
 
       assert.equal(instance.isReady(), false);
       const starting = await masterStatus(root, config, masterApi, run) as any;
@@ -80,17 +72,8 @@ test('integration:status-during-restart-starting — master status says starting
   const port = (first.http.address() as any).port as number;
   const url = `http://127.0.0.1:${port}`;
   const { root } = await gitRepo({ label: 'status-during-restart-root' });
-  const credentialFile = join(scratch, 'restart-coordinator.token');
-  writeFileSync(credentialFile, token, { mode: 0o600 });
-  const config = masterConfigSchema.parse({ version: 1, url, credentialFile, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)),
-    repository: 'owner/status-during-restart', baseBranch: 'main', hostId: 'coord-a', masterAgentName: 'graphyard-master-restart', workers: [],
-    run: { worktreeRoot: await temporaryDirectory('status-during-restart-wt') } }) as MasterConfig;
-  const masterApi = async (path: string) => {
-    const { status, body } = await api(url, token, path);
-    if (status < 200 || status >= 300) throw Object.assign(new Error(JSON.stringify(body)), { status });
-    return body;
-  };
-  const run = async () => '';
+  const { config } = await loopConfigWithToken('status-during-restart', { url, repository: 'owner/status-during-restart', hostId: 'coord-a', masterAgentName: 'graphyard-master-restart', run: { worktreeRoot: await temporaryDirectory('status-during-restart-wt') } }, token);
+  const masterApi = masterApiFor(url);
 
   let release = () => {};
   let second: Awaited<ReturnType<typeof main>> | null = null;

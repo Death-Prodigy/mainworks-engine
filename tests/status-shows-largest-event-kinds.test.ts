@@ -5,10 +5,9 @@ import { join } from 'node:path';
 import { databaseUrl as createDatabaseUrl } from './helpers/postgres.js';
 import { api } from './helpers/api.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { main } from '../src/server/main.js';
 import { Store } from '../src/store.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 
 const formatSize = (bytes: number) =>
@@ -65,12 +64,8 @@ test('integration:status-shows-largest-event-kinds — lead status shows the fiv
   t.after(() => instance.close());
   const url = `http://127.0.0.1:${(instance.http.address() as any).port}`;
 
-  const directory = await temporaryDirectory('status-largest-event-kinds');
+  const { directory, config } = await loopConfigWithToken('status-largest-event-kinds', { url, hostId: 'test-host', masterAgentName: 'master' });
   const { root } = await gitRepo({ root: join(directory, 'checkout') });
-  const config = masterConfigSchema.parse({
-    version: 1, url, repository: 'owner/project', credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main', githubAppId: 1234, masterAgentName: 'master', workers: [],
-  });
   const masterApi = async (path: string) => {
     const { status, body } = await api(url, admin, path);
     if (status >= 400) throw Object.assign(new Error(body?.error ?? `HTTP ${status}`), { status });

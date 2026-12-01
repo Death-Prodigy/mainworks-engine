@@ -12,6 +12,7 @@ import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { type ChildRun } from '../src/child-runner.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 test('e2e:status-master-screen-after-migration — status reads the live main-Herdr master despite an inherited private socket and reports read errors', async () => {
@@ -20,10 +21,7 @@ test('e2e:status-master-screen-after-migration — status reads the live main-He
   await mkdir(join(root, '.graphyard'));
   const file = join(root, '.graphyard/master.json');
   const instance = { configHome: join(home, 'private-herdr'), session: 'private' };
-  await writeFile(file, JSON.stringify(masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example',
-    credentialFile: join(home, 'coordinator.token'), cliPath: '/bin/graphyard', repository: 'fixture/status',
-    baseBranch: 'main', hostId: 'fixture', masterAgentName: 'master', workers: [],
-    herdrWorkspace: 'wOld', herdrInstance: instance })));
+  await writeFile(file, JSON.stringify(loopConfig({ credentialFile: join(home, 'coordinator.token'), repository: 'fixture/status', hostId: 'fixture', masterAgentName: 'master', herdrWorkspace: 'wOld', herdrInstance: instance })));
   // A private worker still drains, while the master has moved to the main server.
   await migrateHerdr(root, async (_command, args) => args[0] === '--session'
     ? JSON.stringify({ panes: [{ pane_id: 'wOld:p1' }] })
