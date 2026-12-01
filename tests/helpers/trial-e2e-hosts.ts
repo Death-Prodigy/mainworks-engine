@@ -50,12 +50,19 @@ SSH_ORIGINAL_COMMAND="$last" exec "$shim"
 `);
   await chmod(join(hosts.bin, 'ssh'), 0o755);
   const port = 21000 + (process.pid % 20_000);
+  const extraFiles = files(port);
+  // Fake hosts share loopback under dockerStandIn; default to a static application (ephemeral port 0 per shard) so parallel hosts never collide on one fixed port, keeping e2e.serve when a caller supplies serve.cjs.
+  const usesServeScript = 'serve.cjs' in extraFiles;
   const { root, sha } = await shardRepository(label, tests, {
     'package.json': JSON.stringify({ name: 'fixture', type: 'module', scripts: { build: 'true' } }),
     'graphyard.json': JSON.stringify({
-      e2e: { serve: { command: 'node serve.cjs', url: `http://127.0.0.1:${port}`, readySeconds: 20 } },
-      delivery: { mergeGate: { perCandidate: [], preMerge: [{ check: 'test', command: 'node scripts/tests.mjs', source: 'script', reason: 'fixture', selection: { command: 'node scripts/select.mjs', pattern: '^tests/[\\w./-]+\\.test\\.ts$' } }] } },
+      ...(usesServeScript ? { e2e: { serve: { command: 'node serve.cjs', url: `http://127.0.0.1:${port}`, readySeconds: 20 } } } : {}),
+      delivery: {
+        ...(usesServeScript ? {} : { mode: 'local', applications: [{ id: 'app', kind: 'static', directory: 'public', build: null }] }),
+        mergeGate: { perCandidate: [], preMerge: [{ check: 'test', command: 'node scripts/tests.mjs', source: 'script', reason: 'fixture', selection: { command: 'node scripts/select.mjs', pattern: '^tests/[\\w./-]+\\.test\\.ts$' } }] },
+      },
     }),
+    'public/index.html': 'ok\n',
     'serve.cjs': `require('node:http').createServer((request, response) => response.end('{}')).listen(${port}, '127.0.0.1');\n`,
     'scripts/select.mjs': `console.log(${JSON.stringify(tests.join('\n'))});\n`,
     'e2e/cases/alpha.json': recordingCase('alpha', ranLog),
@@ -63,7 +70,7 @@ SSH_ORIGINAL_COMMAND="$last" exec "$shim"
     'e2e/cases/gamma.json': recordingCase('gamma', ranLog, {}, `node -e "require('fs').appendFileSync(process.argv[1], 'gamma ' + require('path').resolve(String(require('child_process').execFileSync('git', ['rev-parse', '--git-common-dir'])).trim()) + '\\\\n'); process.exit(3)" ${ranLog}`),
     'e2e/cases/delta.json': recordingCase('delta', ranLog, { secrets: ['FIXTURE_TOKEN'] }),
     'e2e/cases/epsilon.json': recordingCase('epsilon', ranLog, { environment: 'staging' }),
-    ...files(port),
+    ...extraFiles,
   });
   /** The trial's children: its local E2E runner against this checkout's harness, as e2e-host-start-failure does; the rest as the trial runs them, through the fake hosts' ssh and Docker. */
   const run: ChildRun = async (command, args, options) => {
