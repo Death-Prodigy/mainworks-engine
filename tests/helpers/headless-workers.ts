@@ -60,7 +60,7 @@ export interface HeadlessWorkers {
   /** One registry account per entry, each with a stub model executable for its runtime kind. */
   configure: (entries: { name: string; kind: string; failure?: string; result?: string; printed?: string; exit?: number; smokePass?: boolean; wait?: boolean; afterWait?: string }[]) => Promise<void>;
   /** One host dispatch invocation: the real launcher, its origin fetch answered from the local base; `startupMs` is how long its start is watched. */
-  dispatch: (work: Work, startupMs?: HeadlessWorker['startupMs'], overrides?: { agentName?: string; accounts?: string[] }) => Promise<Awaited<ReturnType<typeof dispatchWork>>>;
+  dispatch: (work: Work, startupMs?: HeadlessWorker['startupMs'], overrides?: { agentName?: string; accounts?: string[]; watchLeaseSeconds?: number }) => Promise<Awaited<ReturnType<typeof dispatchWork>>>;
   submitted: (id: string, epoch: number, liveAgentName?: string) => Promise<Work>;
   started: (name: string) => Promise<{ args: string[]; cwd: string; tty: boolean }>;
   runLog: (work: Work, run: string) => Promise<{ status: number; body: any }>;
@@ -96,6 +96,7 @@ export async function headlessWorkers(label: string, leaseSeconds = 120, agentNa
   process.env.NODE_COMPILE_CACHE ??= join(tmpdir(), 'node-compile-cache');
   const storePromise = withDatabase(label).then(async created => { await created.init(); return created; });
   let store!: Store;
+  let engine!: Engine;
   let close: (() => Promise<void>) | undefined;
   const bridged = new AbortController();
   let root!: string, bin!: string, scratch!: string, url!: string, herdrCalls!: string, hostId!: string, credentialFile!: string;
@@ -120,7 +121,7 @@ export async function headlessWorkers(label: string, leaseSeconds = 120, agentNa
     store = initializedStore;
     git('remote', 'add', 'origin', 'https://github.com/owner/project.git'); git('update-ref', 'refs/remotes/origin/main', head);
     process.env.PATH = `${bin}:${process.env.PATH}`;
-    const engine = new Engine(store, leaseSeconds, 'owner/project'); engine.gitRunner = gitRunnerFor(root);
+    engine = new Engine(store, leaseSeconds, 'owner/project'); engine.gitRunner = gitRunnerFor(root);
     ({ url, close } = await listen(server(engine, [coordinator, worker, reader, { id: 'fixture-admin', role: 'admin' } as Principal].map(principal => ({ ...principal, token: token(principal) })))));
     await setupMaster(root, { url, token: token(coordinator), cliPath: launcher, credentialDirectory: credentials, run: { worktreeRoot: checkouts } });
     hostId = (await loadMasterConfig(root)).hostId;
@@ -229,7 +230,7 @@ if (${JSON.stringify(entry.failure ?? '')}) { console.error(${JSON.stringify(ent
       roles: [{ name: 'worker', accounts: entries.map(entry => entry.name), concurrency: Math.max(4, entries.length) }], reason: 'fixture runtime matrix' }, randomUUID());
     await registry.observe(coordinator, { host: hostId, observations: entries.map(entry => ({ account: entry.name, quota: { loggedIn: true, state: 'available' }, smoke: { result: 'pass', reason: null } })) }, randomUUID());
   }
-  async function dispatch(work: Work, startupMs: HeadlessWorker['startupMs'] = 5000, overrides?: { agentName?: string; accounts?: string[] }) {
+  async function dispatch(work: Work, startupMs: HeadlessWorker['startupMs'] = 5000, overrides?: { agentName?: string; accounts?: string[]; watchLeaseSeconds?: number }) {
     const config = await loadMasterConfig(root);
     const profile = { ...config.workers[0]!, ...(overrides?.agentName ? { agentName: overrides.agentName } : {}), ...(overrides?.accounts ? { accounts: overrides.accounts } : {}) };
     const exclude = overrides?.accounts ? [...homes.keys()].filter(name => !overrides.accounts!.includes(name)) : undefined;
@@ -265,7 +266,11 @@ if (${JSON.stringify(entry.failure ?? '')}) { console.error(${JSON.stringify(ent
     // GY-3715: a short startup observation. Every fixture run that ends at once (a limit exit) has
     // ended well inside it, and a live successor no longer holds each dispatch for the full ten seconds.
     return dispatchWork(root, work, profile, { allWork: [work], observedAt: now(), headless: spawnHeadless, startupMs, exclude, remoteHost: async () => null, verificationMaps: async () => [],
-      prepare: (at, key, profileName, _run, claimBy, keep, cycle) => prepareWorkerLaunch(at, key, profileName, inProcessWorkerCommand, claimBy, keep, cycle),
+      prepare: async (at, key, profileName, _run, claimBy, keep, cycle) => {
+        const prepared = await prepareWorkerLaunch(at, key, profileName, inProcessWorkerCommand, claimBy, keep, cycle);
+        if (overrides?.watchLeaseSeconds !== undefined) engine.leaseSeconds = overrides.watchLeaseSeconds;
+        return prepared;
+      },
       release: (at, key, epoch, profileName, blocker) => releaseWorkerLaunch(at, key, epoch, profileName, blocker, inProcessWorkerCommand),
       capacity: async event => { const result = await api(coordinator, 'POST', `work/${work.id}/capacity`, event); assert.equal(result.status, 200, JSON.stringify(result.body)); },
       // The loop records each run on the item as it starts (daemon/cycle.ts), as the coordinator.
