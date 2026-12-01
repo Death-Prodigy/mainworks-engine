@@ -4,9 +4,14 @@
 // started in a Mainworks session takes a host slot first (src/master/verification-slots.ts); anything
 // else runs the real command straight away. The real command is the next one on PATH after the wrappers.
 import { spawn } from 'node:child_process';
-import { tsImport } from 'tsx/esm/api';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { builtEntry } from './built-entry.mjs';
 
-const slots = await tsImport('../src/master/verification-slots.ts', import.meta.url);
+// Ten concurrent wrappers otherwise each load the same TypeScript graph. Like the CLI,
+// use the build when fresh and keep the source path for an unbuilt or edited checkout.
+const built = builtEntry(fileURLToPath(new URL('..', import.meta.url)), 'verify');
+const slots = built ? await import(pathToFileURL(built).href)
+  : await (await import('tsx/esm/api')).tsImport('../src/master/verification-slots.ts', import.meta.url);
 const [command, ...args] = process.argv.slice(2);
 const plan = slots.wrappedCommand(command, args);
 if (!plan.real) { console.error(`mainworks: ${command} is not on PATH`); process.exit(127); }
