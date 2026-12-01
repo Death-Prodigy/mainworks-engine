@@ -6,6 +6,7 @@ import { hostMemoryVariable } from '../master/host-memory.js';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { setting } from '../setting.js';
+import { bwrapOnPath } from '../master/confinement.js';
 
 /**
  * What a clean test run needs from the host, done by the tooling rather than remembered by the
@@ -226,7 +227,7 @@ export interface ContainedInstall { command: string; args: string[] }
  * the failed install, with this reason.
  */
 export function containedInstall(cwd: string, argv: readonly string[], env: NodeJS.ProcessEnv = process.env, options: { bwrap?: string | null; node?: string; uid?: number } = {}): ContainedInstall {
-  const bwrap = options.bwrap === undefined ? onPath('bwrap', env) : options.bwrap;
+  const bwrap = options.bwrap === undefined ? (process.platform === 'darwin' ? bwrapOnPath(env) : onPath('bwrap', env)) : options.bwrap;
   if (!bwrap) throw new Error('bubblewrap (bwrap) is not installed, and dependencies are never installed without it: the checkout\'s install scripts would run with this host\'s authority. Install bubblewrap (e.g. apt install bubblewrap) and recreate the worktree');
   const home = resolve(env.HOME || homedir());
   const uid = options.uid ?? process.getuid?.();

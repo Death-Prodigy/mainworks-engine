@@ -22,6 +22,7 @@ import { deployCheckoutOf } from './install/loop-unit.js';
 import { repositoryFromRemote } from './onboarding.js';
 import { landlockRefusal } from './landlock.js';
 import { launchdSystemctl } from './install/launchd.js';
+import { bwrapOnPath } from './master/confinement.js';
 import { MINIMUM_NODE_MAJOR } from './install/local.js';
 import { appArmorEnabled, trialAppArmorFix, trialAppArmorProfile } from './merge-writer/trial-apparmor.js';
 import { trialContainerLaunch, trialImage } from './merge-writer/trial-container.js';
@@ -92,7 +93,7 @@ const rewritable = async (file: string) => { try { await stat(file); return writ
 function bubblewrapProbe(paths: string[]): string | null {
   const binds = paths.flatMap(path => ['--bind', path, path]);
   try {
-    execFileSync('bwrap', ['--ro-bind', '/', '/', ...binds, '--dev', '/dev', '--proc', '/proc', '--unshare-all', '--share-net', '--die-with-parent', '--', 'sh', '-c', paths.map(path => `test -w '${path.replace(/'/g, `'\\''`)}'`).join(' && ')], { stdio: 'ignore', timeout: 20_000 });
+    execFileSync(bwrapOnPath() ?? 'bwrap', ['--ro-bind', '/', '/', ...binds, '--dev', '/dev', '--proc', '/proc', '--unshare-all', '--share-net', '--die-with-parent', '--', 'sh', '-c', paths.map(path => `test -w '${path.replace(/'/g, `'\\''`)}'`).join(' && ')], { stdio: 'ignore', timeout: 20_000 });
     return null;
   } catch (error: any) { return error.code === 'ENOENT' ? 'bubblewrap (bwrap) is not installed' : `bwrap could not write them: ${error.message.split('\n')[0]}`; }
 }
