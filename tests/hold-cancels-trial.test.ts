@@ -1,36 +1,24 @@
 import './helpers/temp-dirs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { mergeRecordKinds, type MergePorts } from '../src/merge-writer/executor.js';
+import type { MergePorts } from '../src/merge-writer/executor.js';
 import type { Cycle } from '../src/daemon/cycle.js';
-import type { Observation, Work } from '../src/model/work.js';
-import { workFixture } from './helpers/work-fixture.js';
+import type { Work } from '../src/model/work.js';
+import { base, cycleConfig, sha, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
 
 // GY-3728: holding an item ends its running merge trial the next cycle and frees its slot for the
 // next head; a held item is not trialled again until it is released.
 
 const start = Date.parse('2030-05-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
-const base = sha('base');
-const candidateOf = (key: string) => ({ sha: sha(`head:${key}`), baseSha: base, pr: 7, branch: `graphyard/${key.toLowerCase()}-1`, author: 'worker' });
-const item = (key: string, ageMinutes: number): Work => workFixture({ id: `w-${key}`, key, priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }],
-  stage: 'build', epoch: 1, submission: { epoch: 1, pr: 7 }, candidate: candidateOf(key), observation: { source: 'control-plane', candidate: candidateOf(key), checks: [], reviews: [], merged: false, mergeSha: null,
-    mergeable: true, protected: true, files: ['src/app.ts'], at: iso(start), baseTip: base } as unknown as Observation, gates: ['build', 'review'].map(name => ({ name, passed: true, reasons: [] })),
-  createdAt: iso(start - ageMinutes * 60_000), updatedAt: iso(start), stageEnteredAt: iso(start - ageMinutes * 60_000) });
+const config = cycleConfig();
+const item = (key: string, ageMinutes: number) => testStageItem(key, ageMinutes, start, { createdAt: start - ageMinutes * 60_000 });
 
 /** One trial lane over `work`: `hang`'s trials run until cancelled, every other one passes and delivers. */
 function harness(work: Work[], hang: string) {
   const trials: { key: string; signal: AbortSignal | undefined; finished: boolean }[] = [];
-  const ledgerEvents: { kind: string; payload: unknown; work: string }[] = [];
-  const fold = () => { const folded = foldMergeLedger(ledgerEvents as never); for (const entry of work) (entry as { mergeLedger?: unknown }).mergeLedger = folded[entry.key] ?? null; };
+  const ledger = workLedger(work);
   const ports: MergePorts = {
     baseBranch: 'main', now: () => start,
     fetch: async () => base,
@@ -43,14 +31,7 @@ function harness(work: Work[], hang: string) {
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: ['src/app.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
     },
     push: async () => 'pushed', holds: async () => false,
-    record: async (target, event) => {
-      const { kind, ...fields } = event as typeof event & { kind: string };
-      const payload = kind === 'intent' ? { key: target.key, ...fields } : kind === 'refused' ? { ...fields, kind: 'merge' } : fields;
-      ledgerEvents.push({ kind: mergeRecordKinds[kind], payload, work: target.key });
-      if (kind === 'reconciled') { const landed = work.find(entry => entry.key === target.key)!; landed.stage = 'done'; landed.observation = { ...landed.observation!, merged: true, mergeSha: (event as { mergeSha: string }).mergeSha }; }
-      fold();
-      return {};
-    },
+    record: ledger.record,
   };
   const reads: MergeWriterReads = { ...ports, parallel: 1, cores: 8 };
   const state = emptyDaemonState(config);

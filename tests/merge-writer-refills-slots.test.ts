@@ -1,17 +1,13 @@
 import './helpers/temp-dirs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { mergeWriterIdle, mergeWriterInFlight, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import type { TrialRunHandle, TrialRunRequest } from '../src/merge-writer/trial-run.js';
-import { mergeRecordKinds, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
-import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import type { TrialRunHandle } from '../src/merge-writer/trial-run.js';
+import type { MergePorts, MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { DaemonState } from '../src/daemon/state.js';
-import type { Work } from '../src/model.js';
-import { workFixture } from './helpers/work-fixture.js';
+import { CycleWorld, TrialRun, cycleConfig, iso, sha } from './helpers/merge-writer-cycle.js';
 import { until } from './helpers/until.js';
 
 // GY-3182: with `parallel` slots, a head that becomes due while another head's trial runs starts
@@ -20,73 +16,28 @@ import { until } from './helpers/until.js';
 // the loop that follows a restart.
 
 const start = Date.parse('2030-09-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
-const base = sha('base');
+const config = cycleConfig();
 const pass: MergeTrialRun = { build: 'pass', tests: { passed: 3, failed: [], files: 3 }, durationMs: 1000, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
 
-/** One detached trial run: alive until it reaches its verdict, watched only by the loop processes still alive. */
-class Run {
-  private verdict: MergeTrialRun | null = null;
-  private watchers = new Set<(verdict: MergeTrialRun) => void>();
-  finished = false;
-  constructor(readonly spec: TrialRunRequest, readonly directory: string) {}
-  watch(): Promise<MergeTrialRun> { return this.verdict ? Promise.resolve(this.verdict) : new Promise(resolve => this.watchers.add(resolve)); }
-  finish(verdict: MergeTrialRun) { this.verdict = verdict; for (const watcher of this.watchers) watcher(verdict); this.watchers.clear(); }
-  die() { this.watchers.clear(); }
-}
-
 /** Main's chain, the ledger, and the detached runs; `submitted` items are the ones a worker has handed in so far. */
-class World {
-  main = [base];
-  runs = new Map<string, Run>();
+class World extends CycleWorld {
+  runs = new Map<string, TrialRun>();
   launches: string[] = [];
   /** The most trials running at once across the whole test. */
   peak = 0;
-  recorded = new Map<number, MergeRecordEvent[]>();
-  ledgerEvents: { kind: string; payload: unknown; work: string }[] = [];
   /** How long a merge takes, in ms: a loaded host starts a flight's trial this long after its cycle returned. */
   mergeMs = 0;
-  constructor(public submitted: number) {}
+  constructor(submitted: number) { super(submitted, start); }
   private live() { return [...this.runs.values()].filter(run => !run.finished).length; }
-  snapshot(): Work[] {
-    const folded = foldMergeLedger(this.ledgerEvents as never);
-    return Array.from({ length: this.submitted }, (_, index) => index + 1).map(n => {
-      const ledger = folded[`GY-${n}`] ?? null, delivered = ledger?.state === 'reconciled';
-      const candidate = { sha: sha(`head${n}`), baseSha: base, pr: n, branch: `graphyard/gy-${n}-1`, author: 'worker' };
-      return workFixture({ id: `w${n}`, key: `GY-${n}`, title: `Item ${n}`, priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }], systemDriven: undefined,
-        createdAt: iso(start + n * 1000), updatedAt: iso(start), stageEnteredAt: iso(start + n * 1000), epoch: 1, submission: { epoch: 1, pr: n }, candidate, mergeLedger: ledger,
-        observation: { source: 'control-plane', candidate, files: ['src/app.ts'], checks: [], reviews: [], merged: delivered, mergeSha: delivered ? ledger!.mergeSha : null, mergeable: true, protected: false, baseTip: this.main[0], baseTipContained: true, at: iso(start) },
-        gates: ['ready', 'build', 'review'].map(name => ({ name, passed: true, reasons: [] })),
-        ...(delivered ? { stage: 'done', delivery: { mergedAt: ledger!.pushedAt!, mergeSha: ledger!.mergeSha!, authorizationRevision: 1 } } : { stage: 'build' }),
-      } as never);
-    });
-  }
   reads(adopt: boolean): MergeWriterReads {
     const world = this;
-    const ports: MergePorts = {
-      baseBranch: 'main', now: () => start,
-      fetch: async () => world.main[0]!,
-      merge: async (head, tip) => { await new Promise(resolve => setTimeout(resolve, world.mergeMs)); return { mergeSha: sha(`merge:${head}:${tip}`), files: ['src/item.ts'] }; },
-      trial: async () => { throw new Error('these reads launch detached trial runs only'); },
-      push: async mergeSha => { world.main.unshift(mergeSha); return 'pushed'; },
-      holds: async commit => world.main.includes(commit),
-      record: async (item, event) => {
-        const n = Number(item.key.slice(3));
-        world.recorded.set(n, [...(world.recorded.get(n) ?? []), event]);
-        const { kind, ...fields } = event as typeof event & { kind: string };
-        const payload = kind === 'intent' ? { key: item.key, ...fields } : kind === 'refused' ? { ...fields, kind: 'merge' } : fields;
-        world.ledgerEvents.push({ kind: mergeRecordKinds[kind], payload, work: item.key });
-      },
-    };
-    const handle = (run: Run): TrialRunHandle => ({ directory: run.directory, mergeSha: run.spec.mergeSha, trial: () => run.watch(), detach: () => {}, cancel: () => { world.runs.delete(run.spec.key); } });
+    const ports: MergePorts = { ...super.ports(), merge: async (head, tip) => { await new Promise(resolve => setTimeout(resolve, world.mergeMs)); return { mergeSha: sha(`merge:${head}:${tip}`), files: ['src/item.ts'] }; } };
+    const handle = (run: TrialRun): TrialRunHandle => ({ directory: run.directory, mergeSha: run.spec.mergeSha, trial: () => run.watch(), detach: () => {}, cancel: () => { world.runs.delete(run.spec.key); } });
     return {
       ...ports,
       parallel: 3, cores: 8,
       launchTrialRun: spec => {
-        const run = new Run(spec, `/runs/${spec.key}-${spec.head.slice(0, 8)}`);
+        const run = new TrialRun(spec, `/runs/${spec.key}-${spec.head.slice(0, 8)}`);
         world.runs.set(spec.key, run); world.launches.push(spec.key);
         world.peak = Math.max(world.peak, world.live());
         return handle(run);
