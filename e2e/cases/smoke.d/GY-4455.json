@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "every stand-in install-move test builds its stand-in target, ssh and install fixture through tests/helpers/install-move.ts and keeps no copy (GY-4455)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/shared-install-move-stand-in.test.ts",
+  "timeoutSeconds": 60
+}
