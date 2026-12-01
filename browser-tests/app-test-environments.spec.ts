@@ -22,11 +22,9 @@ test('e2e:app-test-environments — the Tests view\'s Where tests run block show
   // host that runs the whole browser suite beside it; two parallel stacks outran 90 s there).
   test.setTimeout(180_000);
   const late = Number(process.env.BROWSER_BURST_LATE_LOAD_MS ?? 0);
-  const clockStep = Number(process.env.BROWSER_BURST_CLOCK_STEP_MS ?? 0);
   let lateLogged = false;
   // Pin the browser clock so relative times ("5 min ago") never drift to "6 min ago" on a slow run (GY-4482).
   await page.clock.setFixedTime(FIXED_NOW);
-  if (clockStep) console.log(`app-test-environments: clock step ${clockStep} ms`);
   await page.setViewportSize({ width: 1280, height: 900 });
   const store = await withDatabase('app_test_environments');
   await store.init();

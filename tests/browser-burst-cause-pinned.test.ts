@@ -14,14 +14,13 @@ import { runTests } from './helpers/run-tests.js';
 //      drifting to "6 min ago" after 30 s on a slow run; also account-availability-one-authority,
 //      home-incidents, slack-settings-page-walks-setup).
 //
-// This test injects both causes deterministically through test seams:
-//   - BROWSER_BURST_LATE_LOAD_MS=5500 delays each spec's async data load past expect's 5 s default.
-//   - BROWSER_BURST_CLOCK_STEP_MS=60000 steps the real wall-clock offset by 60 s so any spec still
-//     computing relative text against real Date.now() drifts past its asserted minute.
+// This test injects the late-load cause deterministically through a test seam:
+//   - BROWSER_BURST_LATE_LOAD_MS=5500 delays each spec's async data load past expect's 5 s default
+//     (and past the 5 s dashboard poll that previously discarded FleetPage's in-flight load).
+// And verifies that no browser spec asserts wall-clock-relative text against the real clock.
 
-test('unit:browser-burst-cause-pinned — the five burst specs pass under injected late data loads (> 5 s) and a 60 s clock step', { timeout: 180_000 }, async () => {
+test('unit:browser-burst-cause-pinned — the five burst specs pass under injected late data loads (> 5 s)', { timeout: 180_000 }, async () => {
   const late = 5500;
-  const clockStep = 60_000;
   const result = await runTests({
     browser: true,
     args: [
@@ -37,7 +36,6 @@ test('unit:browser-burst-cause-pinned — the five burst specs pass under inject
     environment: {
       ...process.env,
       BROWSER_BURST_LATE_LOAD_MS: String(late),
-      BROWSER_BURST_CLOCK_STEP_MS: String(clockStep),
     },
     stdio: 'pipe',
   });
@@ -46,7 +44,6 @@ test('unit:browser-burst-cause-pinned — the five burst specs pass under inject
     `agents-page-shows-login-home: late load ${late} ms`,
     `agents-settings: late load ${late} ms`,
     `app-test-environments: late load ${late} ms`,
-    `app-test-environments: clock step ${clockStep} ms`,
     `costs-page-priced: late load ${late} ms`,
     `create-work-one-box: late load ${late} ms`,
   ]) {
