@@ -8,7 +8,7 @@ import { itemLeadBrief, itemLeadRule } from '../src/review-prompt.js';
 import { masterPrompt } from '../src/master/harness.js';
 import { masterGuide } from '../src/master/guide.js';
 import { workerPrompt } from '../src/master/dispatch.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { controlPlaneUpgradeItem, stepStallItem, trialHostFaultItem } from '../src/daemon/control-plane.js';
 import { gateFiledItem } from '../src/daemon/control-plane.js';
 import { onboardingWorkRequest } from '../src/model/onboarding-work.js';
@@ -65,7 +65,7 @@ test('item-why-and-simplest: every built-in creator supplies both sentences, and
   assert.deepEqual([carried.why, carried.simplest], [why, simplest], 'a re-land keeps the original sentences');
 
   assert.match(itemLeadRule, /^Before anything else .* why .* simplest .*keep the description short, and cut scope until the second sentence can be written/);
-  const config = masterConfigSchema.parse({ version: 1, url: 'http://127.0.0.1:1', credentialFile: '/c', cliPath: '/cli.mjs', repository: 'owner/project', baseBranch: 'main', hostId: 'h', masterAgentName: 'm', workers: [] });
+  const config = loopConfig({ url: 'http://127.0.0.1:1', credentialFile: '/c', cliPath: '/cli.mjs', hostId: 'h', masterAgentName: 'm' });
   const master = masterPrompt(config);
   const asked = master.indexOf(itemLeadBrief.trim());
   assert.ok(asked > 0 && asked < master.indexOf('Never implement'), 'the master prompt asks for both right after its role, before any other instruction');

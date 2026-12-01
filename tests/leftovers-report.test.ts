@@ -6,19 +6,17 @@ import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 
 // GY-3190: the loop reports once a UTC day what its sweeps stopped or removed and the disk Mainworks's leftovers hold.
 
 // Imported in each test, so a base without the module fails each case rather than the file.
 const leftovers = () => import('../src/daemon/leftovers.js');
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { diskFloorGb: 30 } });
+const config = loopConfig({ cliPath: '/bin/graphyard', run: { diskFloorGb: 30 } });
 const disk = { trialRuns: 10, worktrees: 20, trialCheckouts: null, trialImages: 4_000_000_000, buildCache: 500 };
 
 function fixture() {
@@ -90,10 +88,7 @@ test('unit:tests/leftovers-report.test.ts — disk readings are recursive bytes 
 test('unit:tests/leftovers-report.test.ts — master status shows the latest report under leftovers, read from the persisted cursor, and taking the readings removes nothing', async () => {
   const { leftoverDisk } = await leftovers();
   const { root } = await gitRepo({ label: 'leftovers-status-root' });
-  const credentials = await temporaryDirectory('leftovers-status-credentials');
-  const credentialFile = join(credentials, 'coordinator.token');
-  writeFileSync(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const status = masterConfigSchema.parse({ ...config, url: 'http://127.0.0.1:5', credentialFile, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)) });
+  const { config: status } = await loopConfigWithToken('leftovers-status-credentials', { url: 'http://127.0.0.1:5', run: { diskFloorGb: 30 } });
   const kept = join(root, '.graphyard/trial-runs/run-1/log');
   mkdirSync(join(kept, '..'), { recursive: true });
   writeFileSync(kept, 'z'.repeat(2048));
