@@ -1,6 +1,7 @@
+import { opencodeFixture } from './helpers/opencode-fixture.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -10,26 +11,21 @@ import { hostAccountsVariable } from '../src/host-accounts.js';
 import { accountLaunch } from '../src/master/environments.js';
 import { opencodeAuthList, opencodeModels } from '../src/master/runtimes.js';
 import { pinnedInstall, proposedRuntimes, repinRuntime, type FleetAccount } from '../src/model/registry.js';
-
-// GY-3592: OpenCode 2.x keeps one background service per OS user, and every call without
-// --standalone attaches to it whatever XDG_DATA_HOME says: the account's login is ignored and the
-// service's free model answers. Every command Mainworks builds runs on a private server instead.
-const scratch = await temporaryDirectory('opencode-standalone'), calls = join(scratch, 'calls');
-await writeFile(join(scratch, 'opencode'), `#!/bin/sh
+const { root: scratch, home, stub, env } = await opencodeFixture('opencode-standalone');
+const calls = join(scratch, 'calls');
+await stub(`#!/bin/sh
 for a in "$@"; do [ "$a" = --help ] && { echo '  --standalone    Run with a private server instead of the background service'; exit 0; }; done
 echo "$*" >> ${calls}
 echo OK
-`, { mode: 0o755 });
-after(patchEnv({ PATH: `${scratch}:${process.env.PATH}` }));
+`);
+after(patchEnv({ ...env }));
 const opencode = proposedRuntimes.find(runtime => runtime.name === 'opencode')!;
-
 test('unit:opencode-launches-are-standalone — the interactive launch, the one-task launch, auth list, models and the live check each carry --standalone once', async t => {
   const standalone = (args: readonly string[]) => args.filter(arg => arg === '--standalone').length;
   const interactive = accountLaunch({ kind: 'opencode', approvals: 'auto', agentArgs: [], environment: {} }, null);
   assert.equal(standalone(interactive.args), 1, `interactive: ${interactive.args.join(' ')}`);
   const oneTask = await headlessArgv({ kind: 'opencode', args: interactive.args }, 'REQUEST', process.env);
   assert.equal(standalone(oneTask), 1, `one-task: ${oneTask.join(' ')}`);
-  const home = await temporaryDirectory('home', scratch);
   patchEnv({ [hostAccountsVariable]: await temporaryDirectory('host', scratch) }, t);
   await opencodeAuthList(home);
   await opencodeModels(home);
