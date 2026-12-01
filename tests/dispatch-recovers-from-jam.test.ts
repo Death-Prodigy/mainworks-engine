@@ -1,13 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
+import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { profileHealth } from '../src/daemon/sessions.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import type { Work } from '../src/model.js';
-import { workFixture } from './helpers/work-fixture.js';
+import { daemonEffectsFixture, dispatchMasterConfig, dispatchWorkerProfile, dispatchWorkItem } from './helpers/dispatch-fixture.js';
 
 // GY-894 AC-2: with every worker profile held by ended sessions, the next dispatch tick claims
 // and launches work instead of recording stalled actions. A session whose attempt ended but whose
@@ -20,11 +18,9 @@ import { workFixture } from './helpers/work-fixture.js';
 const observedAt = '2030-01-01T12:00:00.000Z';
 const at = (offsetMs: number) => new Date(Date.parse(observedAt) + offsetMs).toISOString();
 const jamSize = 10;
-const profile = (index: number): WorkerProfile => ({
-  name: `worker-${index}`, principal: `principal-${index}`, agentName: `graphyard-worker-${index}`,
-  mode: 'launch', kind: 'claude', credentialFile: `/srv/credentials/worker-${index}.token`, agentArgs: [], approvals: 'auto', environment: {},
-} as unknown as WorkerProfile);
-const profiles = Array.from({ length: jamSize }, (_, index) => profile(index));
+const profiles = Array.from({ length: jamSize }, (_, index) => dispatchWorkerProfile(`worker-${index}`, {
+  principal: `principal-${index}`, agentName: `graphyard-worker-${index}`, kind: 'claude', credentialFile: `/srv/credentials/worker-${index}.token`,
+}));
 /**
  * The Herdr inventory of the jam: every profile's session, attempt ended, runtime still running.
  * A runtime that is idle or done instead no longer holds its profile (GY-1322): the dispatch
@@ -32,34 +28,26 @@ const profiles = Array.from({ length: jamSize }, (_, index) => profile(index));
  */
 const jamAgents = (): HerdrAgent[] => profiles.map(({ agentName }) => ({ name: agentName, pane_id: `pane-${agentName}`, agent_status: 'working' }));
 
-function item(key: string, overrides: Partial<Work> = {}): Work {
-  return workFixture({ id: `work-${key}`, key, title: `Item ${key}`, type: 'bug', priority: 0, criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }],
-    stage: 'build', createdAt: at(-7_200_000), updatedAt: observedAt, stageEnteredAt: at(-600_000), gates: [], containmentQuarantine: null, ...overrides });
-}
+const item = (key: string, overrides: Partial<Work> = {}) => dispatchWorkItem(key, {
+  id: `work-${key}`, title: `Item ${key}`, type: 'bug', priority: 0, criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }],
+  stage: 'build', createdAt: at(-7_200_000), updatedAt: observedAt, stageEnteredAt: at(-600_000), gates: [], containmentQuarantine: null, ...overrides,
+});
 /** Ten attempts the server ended (sent back for rework, awaiting the round's decision): they hold no lease, are not in flight under the cap (GY-2097), and their sessions still hold every profile. */
 const jamItems = () => Array.from({ length: jamSize }, (_, index) => item(`GY-${100 + index}`, { ready: false, submission: { pr: 400 + index, epoch: 1 } as Work['submission'], reworkRequested: true }));
 /** The item a freed slot must reach: ready, unassigned, never submitted. */
 const waiting = () => item('GY-110');
 
-function daemon(overrides: Partial<DaemonEffects> = {}) {
-  const config: MasterConfig = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile: '/srv/graphyard/coordinator.token', cliPath: '/srv/graphyard/bin/graphyard.mjs',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'coordinator-host',
-    masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: profiles,
-  });
-  const state: DaemonState = emptyDaemonState(config);
+function daemon() {
+  const config = dispatchMasterConfig({ credentialFile: '/srv/graphyard/coordinator.token', cliPath: '/srv/graphyard/bin/graphyard.mjs', hostId: 'coordinator-host', workers: profiles });
+  const state = emptyDaemonState(config);
   const dispatched: { key: string; profile: string }[] = [];
-  const effects: DaemonEffects = {
+  let herdr = jamAgents;
+  const effects = daemonEffectsFixture({
     agents: () => Promise.resolve(herdr()),
     herdr: () => ({ agents: herdr(), available: true }),
-    credentials: async configured => Object.fromEntries(configured.map(entry => [entry.name, { available: true, reason: null }])),
     snapshot: async () => ({ work: [...jamItems(), waiting()], now: observedAt }),
-    closeSession: () => {},
     dispatch: async (item, chosen) => { dispatched.push({ key: item.key, profile: chosen.name }); return {}; },
-    persist: async () => {},
-    ...overrides,
-  };
-  let herdr = jamAgents;
+  });
   return {
     config, state, effects, dispatched,
     /** The ended attempts' supervisors stop their runtimes: the names leave Herdr (AC-1). */
@@ -94,9 +82,8 @@ test('unit:dispatch-recovers-from-jam — every profile held by an ended session
 
 test('unit:dispatch-recovers-from-jam — the launcher gate names every ended-session hold, and frees every profile once the names leave Herdr', () => {
   const credentials = Object.fromEntries(profiles.map(entry => [entry.name, { available: true, reason: null }]));
-  const health = (agents: HerdrAgent[]) => profileHealth(profiles, credentials, agents, emptyDaemonState(masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile: '/srv/coordinator.token', cliPath: '/srv/bin/graphyard.mjs',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1, hostId: 'host', masterAgentName: 'm', workers: [],
+  const health = (agents: HerdrAgent[]) => profileHealth(profiles, credentials, agents, emptyDaemonState(dispatchMasterConfig({
+    credentialFile: '/srv/coordinator.token', cliPath: '/srv/bin/graphyard.mjs', githubAppId: 1, hostId: 'host', masterAgentName: 'm',
   })), Date.parse(observedAt));
 
   // The jam at the seam both the loop and the executor read (profileHealth): every profile is

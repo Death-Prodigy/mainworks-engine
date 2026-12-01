@@ -5,28 +5,23 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
 import { defaultChildRun } from '../src/child-runner.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { prepareWorkerLaunch } from '../src/master/dispatch.js';
-import { saveWorkerProfile, setupMaster } from '../src/master/config.js';
+import { saveWorkerProfile } from '../src/master/config.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { branchHolders, reclaimBranchHolders } from '../src/worktree-holders.js';
-import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { listen } from './helpers/http-server.js';
-import { workFixture } from './helpers/work-fixture.js';
+import { daemonEffectsFixture, dispatchLauncher, dispatchMasterConfig, dispatchTokens, dispatchWorkerProfile, dispatchWorkItem, setupDispatchMaster } from './helpers/dispatch-fixture.js';
 
 // GY-1078: GY-859 waited 5.4 hours through about forty failed dispatches because a session worktree
 // left in an interactive rebase still held its branch, git lists such a worktree as detached so
 // nothing freed it, the failure recorded only the command line, and the loop redispatched it on a
 // fresh epoch every cycle.
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
+const launcher = dispatchLauncher;
 const run = promisify(execFile);
-const coordinatorToken = 'coordinator-token-'.padEnd(40, 'x'), workerToken = 'worker-token-'.padEnd(40, 'x');
 
 /** A repository with a GitHub origin, one commit on main and two on the item's branch. */
 async function repository(branch: string) {
@@ -52,7 +47,7 @@ async function controlPlane(item: Record<string, unknown>) {
     if (request.method === 'POST') { posted.push(request.url!); for await (const _chunk of request) { /* drain */ } return response.end(JSON.stringify(item)); }
     response.end(JSON.stringify(request.url === `/api/work/${item.key}` || request.url === `/api/work/${item.id}` ? item : [item]));
   });
-  const env: NodeJS.ProcessEnv & { GRAPHYARD_URL: string } = { ...process.env, GRAPHYARD_URL: url, GRAPHYARD_TOKEN: workerToken, GRAPHYARD_HOST_ID: 'machine-a' };
+  const env: NodeJS.ProcessEnv & { GRAPHYARD_URL: string } = { ...process.env, GRAPHYARD_URL: url, GRAPHYARD_TOKEN: dispatchTokens.worker, GRAPHYARD_HOST_ID: 'machine-a' };
   delete env.GRAPHYARD_TOKEN_FILE; delete env.GRAPHYARD_REQUEST_ID;
   return { env, posted, close: close };
 }
@@ -109,9 +104,7 @@ test('unit:worktree-failure-names-git-error — a failing git worktree add repor
     assert.match(refused!.stderr, /Git worktree creation failed: git worktree add .*GY-7-3 graphyard\/gy-7-3 failed \(exit \d+\): .*fatal: '.*GY-7-3' already exists/);
 
     // The launcher captures that stderr instead of passing it to its own terminal.
-    const credential = join(credentials, 'worker.token'); await writeFile(credential, workerToken, { mode: 0o600 });
-    await setupMaster(root, { url: plane.env.GRAPHYARD_URL, token: coordinatorToken, cliPath: launcher, credentialDirectory: credentials },
-      (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch);
+    const credential = await setupDispatchMaster(root, credentials, plane.env.GRAPHYARD_URL);
     await saveWorkerProfile(root, { name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential }, async () => ({ actor: { id: 'worker-a', role: 'worker' } }));
     const released: string[] = [];
     const failure = await prepareWorkerLaunch(root, 'GY-7', 'launch', (command, args, options) => {
@@ -125,10 +118,14 @@ test('unit:worktree-failure-names-git-error — a failing git worktree add repor
     assert.deepEqual(released, ['3'], 'the claimed epoch is released');
 
     // The loop records that failure with git's words in it.
-    const config = loopConfig(credential);
+    const config = dispatchMasterConfig({ credentialFile: credential, workers: ['one', 'two', 'three'].map(name => dispatchWorkerProfile(name, { credentialFile: credential })) });
     const state = emptyDaemonState(config);
-    const effects = loopEffects([ready()], async () => { throw failure; });
-    await runCycle(config, state, effects.effects, () => effects.clock());
+    const ready = dispatchWorkItem('GY-7', { id: 'item-7', type: 'bug', priority: 1 });
+    const effects = daemonEffectsFixture({
+      snapshot: async () => ({ work: structuredClone([ready]), now: new Date().toISOString() }),
+      dispatch: async () => { throw failure; },
+    });
+    await runCycle(config, state, effects, Date.now);
     const recorded = state.actions['dispatch:item-7:0'];
     assert.equal(recorded.state, 'failed');
     assert.match(recorded.detail, /^Dispatch of GY-7 to one failed: Worker launch failed: .*fatal: '.*GY-7-3' already exists.*; it is retried next cycle$/);
@@ -152,9 +149,7 @@ test('an attached git am holder is found as an am rather than a checkout, reclai
   const plane = await controlPlane(item({ epoch: 3, live: true }));
   try {
     assert.deepEqual(branchHolders(root, branch, target).map(entry => [entry.path, entry.via]), [[holder, 'am']], 'its applying marker tells it from a checkout');
-    const credential = join(credentials, 'worker.token'); await writeFile(credential, workerToken, { mode: 0o600 });
-    await setupMaster(root, { url: plane.env.GRAPHYARD_URL, token: coordinatorToken, cliPath: launcher, credentialDirectory: credentials },
-      (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch);
+    const credential = await setupDispatchMaster(root, credentials, plane.env.GRAPHYARD_URL);
     await saveWorkerProfile(root, { name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential }, async () => ({ actor: { id: 'worker-a', role: 'worker' } }));
     const prepared = await prepareWorkerLaunch(root, 'GY-7', 'launch', (command, args, options) => {
       if (command === 'git') return args[0] === 'rev-parse' ? `${git(root, 'rev-parse', 'main')}\n` : '';
@@ -167,24 +162,6 @@ test('an attached git am holder is found as an am rather than a checkout, reclai
     assert.equal(git(target, 'log', '-1', '--format=%s'), 'diverged', 'the branch keeps the abandoned session\'s commit');
   } finally { await plane.close(); }
 });
-
-const launchProfile = (name: string, credentialFile: string): WorkerProfile => ({ name, principal: `${name}-principal`, agentName: `agent-${name}`, mode: 'launch', kind: 'codex', credentialFile, agentArgs: [], approvals: 'auto', environment: {} });
-const loopConfig = (credentialFile: string): MasterConfig => masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main',
-  githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: ['one', 'two', 'three'].map(name => launchProfile(name, credentialFile)) });
-function ready(overrides: Partial<Work> = {}): Work {
-  const at = new Date(Date.now() - 3_600_000).toISOString();
-  return workFixture({ id: 'item-7', key: 'GY-7', type: 'bug', priority: 1, createdAt: at, updatedAt: at, stageEnteredAt: at, ...overrides });
-}
-/** The loop's effects over one item the control plane holds. */
-function loopEffects(work: Work[], dispatch: DaemonEffects['dispatch']) {
-  let offsetMs = 0;
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async items => Object.fromEntries(items.map(entry => [entry.name, { available: true, reason: null }])),
-    snapshot: async () => ({ work: structuredClone(work), now: new Date(Date.now() + offsetMs).toISOString() }),
-    closeSession: () => {}, dispatch, persist: async () => {},
-  };
-  return { effects, clock: () => Date.now() + offsetMs, advance: (ms: number) => { offsetMs += ms; } };
-}
 
 // GY-1082: follow-ups from the review of GY-1078.
 

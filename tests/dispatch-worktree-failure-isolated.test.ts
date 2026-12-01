@@ -4,14 +4,12 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { loadMasterConfig, saveWorkerProfile, setupMaster } from '../src/master/config.js';
 import { dispatchWork, prepareWorkerLaunch, workerCommand, worktreeFailure } from '../src/master/dispatch.js';
@@ -22,9 +20,9 @@ import { spawnHeadless, type HeadlessExec } from '../src/headless-session.js';
 import { liveRuns } from '../src/runner/registry.js';
 import type { Principal, Work } from '../src/model.js';
 import { Store } from '../src/store.js';
-import { workFixture } from './helpers/work-fixture.js';
 import { apiOk } from './helpers/api.js';
 import { until } from './helpers/until.js';
+import { daemonEffectsFixture, dispatchLauncher, dispatchWorkItem } from './helpers/dispatch-fixture.js';
 
 // GY-3475: one item whose worktree git cannot build must not strand the ready items behind it.
 // The real control plane, agent registry, loop cycle, CLI claim/worktree/watch and headless
@@ -33,7 +31,7 @@ import { until } from './helpers/until.js';
 const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const worker: Principal = { id: 'worker-a', role: 'worker' };
 const token = (principal: Principal) => `${principal.id}-token-${'x'.repeat(32)}`;
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
+const launcher = dispatchLauncher;
 let store: Store, registry: AgentRegistry;
 let root: string, url: string, runtimeHome: string;
 // The loop's clock runs `skew` ahead of the control plane's, so a back-off expires without the test waiting it out.
@@ -84,7 +82,7 @@ const [, key, epoch] = /complete (GY-\\d+) (\\d+) --head/.exec(process.argv.slic
 const api = (method: 'GET' | 'POST', path: string, body?: unknown) => apiOk(url, token(coordinator), path, { method, body });
 const snapshot = async () => { const read = await api('GET', 'work-snapshot') as { work: Work[]; now: string }; return { ...read, now: new Date(Date.parse(read.now) + skew).toISOString() }; };
 async function readyItem(key: string, priority: number) {
-  const work = workFixture({ id: randomUUID(), key, title: `Item ${key}`, description: 'Write change.txt.', type: 'bug', priority,
+  const work = dispatchWorkItem(key, { id: randomUUID(), title: `Item ${key}`, description: 'Write change.txt.', type: 'bug', priority,
     criteria: [{ id: 'AC-1', text: 'change.txt exists', proofs: ['unit:works'] }] });
   await store.pool.query('INSERT INTO work_items(id, document) VALUES ($1,$2)', [work.id, JSON.stringify(work)]);
   return work.id;
@@ -102,9 +100,9 @@ async function cycle(state: ReturnType<typeof emptyDaemonState>) {
     return spawnHeadless(args[separator + 1]!, args.slice(separator + 2), { ...options, env: { ...options.env, GRAPHYARD_TOKEN: workerToken } });
   };
   const production = daemonEffects(root, () => config, { snapshot, mutate, headless });
-  const effects: DaemonEffects = {
-    snapshot, agents: () => [], herdr: production.herdr, credentials: production.credentials, closeSession: () => {}, recordSession: production.recordSession,
-    cpuPressure: async () => ({ pressure, stat: null, celsius }), registry: production.registry, growWorkers: production.growWorkers, persist: async () => {},
+  const effects = daemonEffectsFixture({
+    snapshot, herdr: production.herdr, credentials: production.credentials, recordSession: production.recordSession,
+    cpuPressure: async () => ({ pressure, stat: null, celsius }), registry: production.registry, growWorkers: production.growWorkers,
     dispatch: (work, profile, _agents, read, launch) => dispatchWork(root, work, profile, { allWork: read.work, observedAt: read.now, headless, startupMs: 50, remoteHost: async () => null,
       prepare: (at, key, name, _run, claimBy, keep, fetched) => prepareWorkerLaunch(at, key, name, async (command, args, options) => {
         if (command === 'git' && args[0] === 'fetch') return '';
@@ -139,7 +137,7 @@ async function cycle(state: ReturnType<typeof emptyDaemonState>) {
         return workerCommand(command, args, options);
       }, claimBy, keep, fetched),
       capacity: event => mutate(`work/${work.id}/capacity`, event), ...launch }),
-  };
+  });
   await runCycle(config, state, effects, () => Date.now() + skew);
   return state;
 }
