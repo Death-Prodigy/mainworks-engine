@@ -7,14 +7,13 @@ import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { Store } from '../src/store.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { cliReleasePath, currentCliPath, repairCliStamp } from '../src/install/cli-release.js';
 import { recordedCommit, releaseIdentityPath } from '../src/release.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import { type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import type { Principal, Work } from '../src/model.js';
 import { api, apiOk } from './helpers/api.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 
 // GY-3553: the loop clears an environment blocker itself once its cause is gone. A worker blocked
 // on a host heavy-job slot, heat, a host verification timeout, a CLI/server commit mismatch or an
@@ -48,27 +47,24 @@ async function blocked(title: string, reason: string) {
 useTestStore('loop-clears-environment-blockers', { leaseSeconds: 7200, repository: repository, credentials: credentials }, ctx => { ({ store, url } = ctx); });
 
 const profile = { name: 'w1', principal: workerA.id, agentName: 'agent-w1', mode: 'launch', kind: 'claude', credentialFile: '/outside/w1.token', agentArgs: [], environment: {} } as unknown as WorkerProfile;
-const makeConfig = async (): Promise<MasterConfig> => masterConfigSchema.parse({ version: 1, url, credentialFile: join(await temporaryDirectory('env-blockers-credentials'), 'coordinator.token'), cliPath: '/bin/graphyard',
-  repository, baseBranch: 'main', githubAppId: 1234, hostId: 'env-host', masterAgentName: 'graphyard-master-env', workers: [profile] });
+const makeConfig = async (): Promise<MasterConfig> => loopConfig({ url, credentialFile: join(await temporaryDirectory('env-blockers-credentials'), 'coordinator.token'), cliPath: '/bin/graphyard', repository, hostId: 'env-host', masterAgentName: 'graphyard-master-env', workers: [profile] });
 
 /** The loop's effects over this control plane, with the host readings a test controls and every launch counted. */
 function world(host: { slotsFree: boolean; celsius: number | null; cliCommit: string; serverCommit: string; writable: Set<string> }) {
   const dispatched: string[] = [];
-  const effects: DaemonEffects = {
-    snapshot, agents: () => [], herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({ w1: { available: true, reason: null } }), closeSession: () => {},
+  const effects = loopEffects({
+    snapshot, credentials: async () => ({ w1: { available: true, reason: null } }),
     dispatch: async item => { dispatched.push(item.key); return { pane: `pane-${item.key}`, epoch: 2 }; },
     cpuPressure: async () => ({ pressure: null, stat: null, celsius: host.celsius }),
     environmentReadings: async () => ({ slotsFree: host.slotsFree, cliCommit: host.cliCommit, serverCommit: host.serverCommit, writable: path => host.writable.has(path) }),
     unblock: (work, reason) => ok(token(operator.id), `work/${work.id}/unblock`, { expectedRevision: work.revision, reason }),
-    persist: async () => {},
-  };
+  });
   return { effects, dispatched };
 }
 
 test(`${proof} — each environment cause is cleared by the loop within two cycles of clearing, with one history line naming it; a person's or the change's blocker stays`, async () => {
   await store.pool.query('TRUNCATE work_items, events, receipts, jobs CASCADE');
-  const config = await makeConfig(), state = emptyDaemonState(config);
+  const config = await makeConfig(), state = loopState(config);
   const host = { slotsFree: false, celsius: 99 as number | null, cliCommit: 'a'.repeat(40), serverCommit: 'b'.repeat(40), writable: new Set<string>() };
   const { effects } = world(host);
   const items = {
@@ -112,10 +108,9 @@ test(`${proof} — a served CLI release whose commit stamp names another commit 
   await writeFile(releaseIdentityPath(release), 'c'.repeat(40));
   assert.equal(recordedCommit(release), 'c'.repeat(40), 'the stale stamp names another commit');
 
-  const config = await makeConfig(), state = emptyDaemonState(config);
+  const config = await makeConfig(), state = loopState(config);
   const lines: string[] = [];
-  const effects: DaemonEffects = { snapshot: async () => ({ work: [], now: new Date().toISOString() }), agents: () => [], credentials: async () => ({}), closeSession: () => {},
-    dispatch: async () => { assert.fail('nothing to launch'); }, persist: async () => {}, repairCliStamp: () => repairCliStamp(directory) };
+  const effects = loopEffects({ dispatch: async () => { assert.fail('nothing to launch'); }, repairCliStamp: () => repairCliStamp(directory) });
   const actions = [...(await runCycle(config, state, effects, Date.now, undefined, line => lines.push(line))).actions, ...(await runCycle(config, state, effects, Date.now, undefined, line => lines.push(line))).actions];
   assert.equal((await readFile(releaseIdentityPath(release), 'utf8')).trim(), commit, 'the stamp names the commit checked out in the release');
   const restamped = actions.filter(action => /CLI release commit stamp/.test(action.detail));
@@ -125,7 +120,7 @@ test(`${proof} — a served CLI release whose commit stamp names another commit 
 
 test(`e2e:loop-clears-environment-blockers — an item blocked on a slot timeout resumes without any unblock command once slots free`, async () => {
   await store.pool.query('TRUNCATE work_items, events, receipts, jobs CASCADE');
-  const config = await makeConfig(), state = emptyDaemonState(config);
+  const config = await makeConfig(), state = loopState(config);
   const host = { slotsFree: false, celsius: null, cliCommit: 'a'.repeat(40), serverCommit: 'a'.repeat(40), writable: new Set<string>() };
   const { effects, dispatched } = world(host);
   const item = await blocked('Slot timeout', 'complete failed: worker verification waited for a host heavy-job slot and timed out');

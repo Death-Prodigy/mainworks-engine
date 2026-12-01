@@ -1,22 +1,17 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord } from '../src/batch-gate.js';
 import { batchGateStep, gateStallKey, gateStartStallMs } from '../src/daemon/cycle-batch-gate.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { heavyTrial, mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { heavyTrial, mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
-import { acquireVerificationSlot, declarationSlot, gateSlot, heldSlots, readHeavyDrain, requestHeavyDrain, resumeHeavyDrain, slotsDirectoryVariable } from '../src/master/verification-slots.js';
+import { acquireVerificationSlot, declarationSlot, gateSlot, heldSlots, readHeavyDrain, requestHeavyDrain, resumeHeavyDrain } from '../src/master/verification-slots.js';
 import { masterConfigSchema } from '../src/master/profiles.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { git, gitRepo } from './helpers/git-repo.js';
 import { until } from './helpers/until.js';
-import { patchEnv } from './helpers/env.js';
+import { gateWorld, iso, passingTrial as passing } from './helpers/gate-world.js';
 
 // GY-3450: the gate on e27e5826 ran four times with zero check results: its checks queued for the
 // host's two heavy-job slots behind item merge trials and worker verifications, and a drain stopped
@@ -25,48 +20,26 @@ import { patchEnv } from './helpers/env.js';
 
 const repository = 'owner/project';
 const start = Date.parse('2030-05-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-const passing = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {}, e2e: [] } as unknown as MergeTrialRun;
 
 const holders = (directory: string) => heldSlots(directory).filter(entry => entry.slot < declarationSlot).map(entry => entry.owner?.label).sort();
 
 /** A main with a verified base and one merge past it, a host budget of two in the test's own directory, and a loop whose gate launches its checks detached. */
 async function world(t: TestContext, label: string, verdict: () => Promise<MergeTrialRun> = async () => passing) {
-  const base = await temporaryDirectory(label);
-  const slots = join(base, 'heavy-jobs');
-  await mkdir(slots, { recursive: true });
-  await writeFile(join(slots, 'limit'), '2\n');
-  patchEnv({ [slotsDirectoryVariable]: slots }, t);
-  const coordinator = join(base, 'coordinator');
-  const { root: pusher, origin } = await gitRepo({ root: join(base, 'pusher'), origin: true, files: { 'graphyard.json': '{}' } });
-  const verified = git(pusher, 'rev-parse', 'HEAD');
-  await writeFile(join(pusher, 'f1.ts'), 'ok\n');
-  git(pusher, 'add', '.'); git(pusher, 'commit', '-q', '-m', 'change 1'); git(pusher, 'push', '-q', 'origin', 'HEAD:main');
-  const tip = git(pusher, 'rev-parse', 'HEAD');
-  git(base, 'clone', '-q', origin, coordinator);
-  await mkdir(join(coordinator, '.graphyard'), { recursive: true });
-  await writeGateRecord(gateRecordPath(coordinator), { ...bootstrapGate(repository, verified), diagnosticsAt: iso(start) });
-  let clock = start, checks = 0;
-  const reads: MergeWriterReads = {
-    baseBranch: 'main', now: () => clock, cores: 2, parallel: 1,
-    fetch: async () => { git(coordinator, 'fetch', '-q', 'origin', 'main'); return git(coordinator, 'rev-parse', 'origin/main'); },
-    git: async (args, extra) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', env: { ...env, ...extra } }),
+  const yard = await gateWorld(label, { start, slots: { t, limit: 2 } }), { slots } = yard;
+  let checks = 0;
+  const reads = yard.reads({
     merge: async head => ({ mergeSha: sha(`merge:${head}`), files: ['src/app.ts'] }),
     trial: async () => { throw new Error('every trial runs detached'); },
     ensureTrialImage: async () => {},
-    launchTrialRun: request => ({ directory: join(base, 'runs', request.key), mergeSha: request.mergeSha, trial: () => { checks++; return verdict(); }, detach: () => {}, cancel: () => {} }),
+    launchTrialRun: request => ({ directory: join(yard.base, 'runs', request.key), mergeSha: request.mergeSha, trial: () => { checks++; return verdict(); }, detach: () => {}, cancel: () => {} }),
     adoptTrialRun: async () => null,
-    push: async () => 'pushed', holds: async () => true, record: async () => undefined,
     drain: () => readHeavyDrain(slots),
-    gate: { root: coordinator, repository, slots: join(base, 'trial-slots') },
-  };
-  const state = emptyDaemonState({ url: 'http://127.0.0.1:1', repository } as any);
-  const cycle = { state, effects: { mergeWriter: reads } as any, snapshot: { work: [], now: iso(start) } as any, performed: [], now: () => clock, log: () => {} };
-  return { slots, coordinator, tip, reads, state, cycle, checks: () => checks, advance: (ms: number) => { clock += ms; }, now: () => clock,
-    verified: () => readGateRecord(gateRecordPath(coordinator))?.verified };
+    gate: { root: yard.coordinator, repository, slots: join(yard.base, 'trial-slots') },
+  });
+  const cycle = yard.cycle(reads);
+  return { ...yard, reads, state: cycle.state, cycle, checks: () => checks, verified: () => yard.record()?.verified };
 }
 
 /** An item heavy job (a merge trial) that runs until `finish`. */

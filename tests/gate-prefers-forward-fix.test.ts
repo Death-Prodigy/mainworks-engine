@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { bootstrapGate, gateRecordPath, readGateRecord, runGate, writeGateRecord, type GatePorts } from '../src/batch-gate.js';
+import { gateRecordPath, readGateRecord, runGate, writeGateRecord, type GatePorts } from '../src/batch-gate.js';
 import type { ServeLanding } from '../src/merge-writer/serve-revert.js';
 import type { Work } from '../src/model.js';
 import { commandCase, cycleUntil, git, pipelineWorld, repository, worldLoop } from './helpers/pipeline-world.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gateRecord } from './helpers/gate-world.js';
 
 // GY-4337: Before bisecting, and between bisect steps, the release check runs the failing checks
 // once on main's newest tip; if they pass there, it drops the bisect, reverts nothing, and verifies
@@ -91,7 +92,7 @@ test('integration:gate-prefers-forward-fix — re-checks failing checks on main 
       },
     );
     setTip = world.setTip;
-    const record = bootstrapGate(repository, verified);
+    const record = gateRecord(verified, { repository });
     const outcome = await runGate(world.ports, record);
     assert.equal(outcome.outcome, 'verified', JSON.stringify(outcome));
     assert.equal(outcome.tip, fix.sha, 'verifies the newer tip instead of the broken batch tip');
@@ -135,7 +136,7 @@ test('integration:gate-prefers-forward-fix — re-checks failing checks on main 
       },
     );
     setTip = world.setTip;
-    const record = bootstrapGate(repository, verified);
+    const record = gateRecord(verified, { repository });
     const outcome = await runGate(world.ports, record);
     assert.equal(outcome.outcome, 'verified', JSON.stringify(outcome));
     assert.equal(outcome.tip, fix.sha);
@@ -171,7 +172,7 @@ test('integration:gate-prefers-forward-fix — re-checks failing checks on main 
       },
     );
     setTip = world.setTip;
-    const record = bootstrapGate(repository, verified);
+    const record = gateRecord(verified, { repository });
     const outcome = await runGate(world.ports, record);
     assert.equal(outcome.outcome, 'reverted', JSON.stringify(outcome));
     assert.equal(outcome.culprit, 'GY-3');
@@ -191,7 +192,7 @@ test('integration:gate-prefers-forward-fix — real git and batchGateStep verify
   const gateFile = gateRecordPath(world.checkout), gate = () => readGateRecord(gateFile)!;
   let fixDir: string | null = null;
   try {
-    await writeGateRecord(gateFile, { ...bootstrapGate(repository, world.base), diagnosticsAt: new Date().toISOString() });
+    await writeGateRecord(gateFile, gateRecord(world.base, { repository, diagnosticsAt: new Date().toISOString() }));
     const loop = worldLoop(world, { gate: false });
     // Land a change that breaks smoke on main while gating is off.
     const breaking = await world.submit('Change that breaks smoke', { 'broken': 'yes\n', 'feature.txt': 'kept\n' });

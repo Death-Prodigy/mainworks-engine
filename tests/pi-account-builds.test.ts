@@ -4,8 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { proposedRuntimes } from '../src/model/registry.js';
 import { headlessWorkers, type HeadlessWorkers } from './helpers/headless-workers.js';
+import { piHome, piRegistryApply, writePiStub } from './helpers/pi-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3721: a Pi account in the worker role builds. The real control plane, registry, dispatch,
@@ -20,35 +20,17 @@ after(async () => { await workers.stop(); });
 const coordinator = { id: 'graphyard-master', role: 'coordinator' } as const;
 
 test('e2e:pi-account-builds — a Pi worker launched on its own login runs one item to submitted with a commit', async () => {
-  const bin = await temporaryDirectory('pi-bin'), home = await temporaryDirectory('pi-a'), other = await temporaryDirectory('opencode-a');
-  await mkdir(home, { recursive: true });
+  const other = await temporaryDirectory('opencode-a');
   await mkdir(other, { recursive: true });
   // GY-3738: as on the live host, the key sits behind a command reading another account's home,
   // which the worker sandbox masks; the launch resolves it on the host into ZAI_API_KEY.
   await writeFile(join(other, 'key'), 'fixture-key\n', { mode: 0o600 });
-  await writeFile(join(home, 'auth.json'), JSON.stringify({ zai: { type: 'api_key', key: `!cat ${join(other, 'key')}` } }), { mode: 0o600 });
-  await writeFile(join(bin, 'pi'), `#!${process.execPath}
-import fs from 'node:fs';
-import { execFileSync } from 'node:child_process';
-const args = process.argv.slice(2), line = ' ' + args.join(' ') + ' ';
-const dir = process.env.PI_CODING_AGENT_DIR;
-if (!dir || !fs.existsSync(dir + '/auth.json') || process.env.ZAI_API_KEY !== 'fixture-key') { console.error('No API key found for zai'); process.exit(1); }
-if (!line.includes(' --provider zai --model glm-5.3 ')) { console.error('Model not found: ' + args.join(' ')); process.exit(1); }
-if (line.includes('Reply with the single word OK.')) { console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: 'OK', model: 'glm-5.3' } })); process.exit(0); }
-const [, key, epoch] = /complete (GY-\\d+) (\\d+) --head/.exec(args.join(' ')) ?? [];
-fs.writeFileSync('change.txt', 'built by pi\\n');
-execFileSync('git', ['add', 'change.txt']);
-execFileSync('git', ['-c', 'user.name=w', '-c', 'user.email=w@example.invalid', 'commit', '-qm', 'pi work']);
-const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-const response = await fetch(process.env.GRAPHYARD_URL + '/api/work/' + key + '/submit', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.GRAPHYARD_TOKEN, 'Content-Type': 'application/json', 'Idempotency-Key': key + ':' + epoch }, body: JSON.stringify({ epoch: Number(epoch), head }) });
-console.log('submitted ' + head + ' ' + response.status);
-`, { mode: 0o755 });
-  const pi = proposedRuntimes.find(runtime => runtime.name === 'pi')!;
-  await workers.registry.mutate(coordinator as never, 'apply', {
-    runtimes: [{ ...pi, launch: { ...pi.launch, environment: { PATH: `${bin}:/usr/bin:/bin` } } }],
-    models: [{ name: 'glm', id: 'zai/glm-5.3' }],
-    accounts: [{ enabled: true, maxSessions: null, name: 'pi-a', runtime: 'pi', model: 'glm', credential: { host: workers.hostId, home } }],
-    roles: [{ name: 'worker', accounts: ['pi-a'], concurrency: 1 }], reason: 'GY-3721 fixture' }, randomUUID());
+  const home = await piHome({ label: 'pi-a', authKey: `!cat ${join(other, 'key')}` });
+  const { binDir: bin } = await writePiStub({ expectedKey: 'fixture-key', providerModel: ['zai', 'glm-5.3'], model: 'glm-5.3', mode: 'submit' });
+  await workers.registry.mutate(coordinator as never, 'apply', piRegistryApply({
+    host: workers.hostId, binDir: bin, pathEnv: `${bin}:/usr/bin:/bin`, model: { name: 'glm', id: 'zai/glm-5.3' },
+    accounts: [{ enabled: true, maxSessions: null, name: 'pi-a', home }], reason: 'GY-3721 fixture',
+  }), randomUUID());
   await workers.registry.observe(coordinator as never, { host: workers.hostId, observations: [{ account: 'pi-a', quota: { loggedIn: true, state: 'available' }, smoke: { result: 'pass', reason: null } }] }, randomUUID());
 
   const work = await workers.readyItem('GY-9721');

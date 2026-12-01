@@ -5,13 +5,12 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runCycle } from '../src/daemon/cycle.js';
 import { upstreamFiler } from '../src/daemon/control-plane.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { controlPlaneRecordPath, writeControlPlaneRecord } from '../src/deploy-watch.js';
 import { masterPrompt } from '../src/master/harness.js';
 import { guideTopics } from '../src/guide.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3233: a fault in Mainworks itself — a stuck control-plane upgrade, a loop step past its
@@ -19,31 +18,25 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 // filed once to the upstream install, or without one raised as one attention line, every cycle after.
 
 const b = 'b'.repeat(40), c = 'c'.repeat(40);
-const config = (upstream?: { url: string; credentialFile: string }) => masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/game', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-game', workers: [], ...(upstream ? { upstream } : {}) });
+const config = (upstream?: { url: string; credentialFile: string }) => loopConfig({ cliPath: '/bin/graphyard', repository: 'owner/game', masterAgentName: 'graphyard-master-game', ...(upstream ? { upstream } : {}) });
 
 /** A fixture install for owner/game with a stuck upgrade on record and a dispatch step that never returns. */
 async function install(fileUpstream?: DaemonEffects['fileUpstream']) {
   const root = await temporaryDirectory('control-plane-fault-upstream');
   await writeControlPlaneRecord(controlPlaneRecordPath(root), { commit: b, verified: c, verifiedSeenAt: new Date().toISOString(), failedStep: 'health', failedReason: 'health failed: /healthz reports the server unhealthy', failedAt: new Date().toISOString() });
   const local: string[] = [], lines: string[] = [];
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work: [], now: new Date().toISOString() }),
-    agents: () => [], herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
-    closeSession: () => {},
+  const effects = loopEffects({
     dispatch: async () => ({ pane: 'p1', epoch: 1 }),
     registry: () => new Promise(() => {}),
     mergeWriter: { gate: { root, repository: 'owner/game' }, createWork: async (_input: unknown, key: string) => { local.push(key); return { key: 'GY-1' }; } } as unknown as MergeWriterReads,
     ...(fileUpstream ? { fileUpstream } : {}),
-    persist: async () => {},
-  };
+  });
   return { root, effects, local, lines };
 }
 
 /** Runs cycles, ticking mocked timers past the step timeout so the dispatch step stalls each one. */
 async function cycles(count: number, cfg: ReturnType<typeof config>, effects: DaemonEffects, lines: string[]) {
-  const state = emptyDaemonState(cfg);
+  const state = loopState(cfg);
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
     for (let index = 0; index < count; index++) {
