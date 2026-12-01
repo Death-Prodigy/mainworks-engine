@@ -1,25 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { join } from 'node:path';
+import type { MasterConfig } from '../src/master/profiles.js';
 import { masterHarness } from '../src/master/harness.js';
 import { retiredMasterRules, writeHarnessPermissions } from '../src/harness.js';
 import { harnessDecision } from './helpers/harness-decision.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 
 // GY-1217: the master's denies name the endpoints that merge, enqueue or approve, not the word
 // "merge", so a read that mentions it runs; and `master harness --apply` rewrites an installed
 // harness that still carries the old word-wide rules.
 
-const launcher = resolve(fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)));
-const config = (credentialFile: string): MasterConfig => masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher,
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
-
 async function repository() {
   const { root } = await gitRepo({ label: 'master-harness' });
-  return { root, master: config(join(root, '.graphyard-credentials/master/token')) };
+  return { root, master: loopConfig({ credentialFile: join(root, '.graphyard-credentials/master/token'), autoMerge: true, mergeMethod: 'merge' }) };
 }
 
 const denied = [

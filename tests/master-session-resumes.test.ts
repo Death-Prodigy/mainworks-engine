@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { adoptConversation, assertConversationRuntime, captureConversation, conversationArgs, continuationContext, mainworksInput, masterInputs, masterRecords, type Conversation } from '../src/master/conversation.js';
-import { emptyDaemonState, emptyMasterSession, readDaemonState, writeDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { emptyMasterSession, readDaemonState, writeDaemonState } from '../src/daemon/state.js';
+import { loopConfigWithToken, loopState } from './helpers/loop-fixture.js';
 
 test('unit:master-session-resumes — native forms name the current conversation; unsupported master runtimes refuse', () => {
   assert.deepEqual(conversationArgs('claude', 'current', true), ['--resume', 'current']);
@@ -57,12 +57,11 @@ test('unit:master-session-resumes — native event metadata distinguishes person
 
 test('unit:master-session-resumes — current and superseded identities survive state replacement and daemon reload separately from allocations', async () => {
   const { root } = await gitRepo({ label: 'master-continuity-state' });
-  const credentials = await temporaryDirectory('master-continuity-credentials');
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', repository: 'owner/repo', baseBranch: 'main', hostId: 'host', masterAgentName: 'test-master', credentialFile: join(credentials, 'coordinator.token'), cliPath: '/bin/graphyard', githubAppId: 1, workers: [] });
+  const { config } = await loopConfigWithToken('master-continuity-credentials', { repository: 'owner/repo', hostId: 'host', masterAgentName: 'test-master', cliPath: '/bin/graphyard', githubAppId: 1 });
   const source = (launch: string, runtime: string): Conversation => ({ launch, runtime, account: launch, nativeId: `native-${launch}`, transcript: join(root, `${launch}.jsonl`), record: join(masterRecords(root), `${launch}.jsonl`), origins: masterInputs(root, launch), predecessor: null, supersededBy: null });
   const a = source('a', 'claude'), b = { ...source('b', 'codex'), predecessor: 'a' };
   const continuity = { current: b, predecessor: { ...a, supersededBy: b.launch } };
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   state.master = { ...emptyMasterSession(), continuity, session: 'registry-allocation-b' };
   await writeDaemonState(config, state);
   const loaded = await readDaemonState(root, config);

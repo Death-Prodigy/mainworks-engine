@@ -2,16 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
-import { emptyDaemonState, daemonStateSchema, daemonStatePath } from '../src/daemon/state.js';
+import { daemonStateSchema, daemonStatePath } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { dispatchCauses, deploymentCauses } from '../src/daemon/master-stalled-delivery.js';
 import { baseFailureReason } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { gitRepo } from './helpers/git-repo.js';
 
 const at = '2026-11-01T18:00:00Z', head = 'a'.repeat(40), base = 'b'.repeat(40);
@@ -25,24 +23,20 @@ function held(reason = failure()): Work {
   } as unknown as Work;
 }
 async function fixture(visible = true) {
-  const directory = await temporaryDirectory('master-stalled-wake');
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', repository: 'owner/project',
-    credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main',
-    githubAppId: 1234, masterAgentName: 'master', workers: [] });
+  const { directory, config } = await loopConfigWithToken('master-stalled-wake', { cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master' });
   const prompts: string[] = [], launches: string[] = [];
   let work = [held()], fail = false, now = Date.parse(at);
   let external: ReturnType<typeof dispatchCauses> = [];
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work, now: at }), agents: () => visible ? [{ name: 'master', pane_id: 'pM', agent_status: 'working' }] : [],
-    credentials: async () => ({}), closeSession: () => {}, dispatch: async () => { assert.fail('no new implementation attempt'); },
-    persist: async () => {},
+  const effects = loopEffects({
+    snapshot: async () => ({ work, now: at }), agents: () => visible ? [{ name: 'master', pane_id: 'pM', agent_status: 'working' }] : [], herdr: undefined,
+    dispatch: async () => { assert.fail('no new implementation attempt'); },
     masterSession: {
       pendingCauses: async () => external,
       wake: async (target, text) => { assert.equal(target, 'pM'); if (fail) throw new Error('delivery unavailable'); prompts.push(text); },
       launch: async text => { launches.push(text); visible = true; return { agentName: 'master', pane: 'pM', runtime: 'codex', account: 'account', session: 'registered-master' }; },
     },
-  };
-  let state = emptyDaemonState(config);
+  });
+  let state = loopState(config);
   return { directory, config, prompts, launches, effects, get state() { return state; },
     work: (next: Work[]) => { work = next; }, fail: (next: boolean) => { fail = next; },
     restart: () => { state = daemonStateSchema.parse(JSON.parse(JSON.stringify(state))); },
