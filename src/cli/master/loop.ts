@@ -7,7 +7,8 @@ import { readDaemonState } from '../../daemon/state.js';
 import { noteGithubCall } from '../../daemon/github-calls.js';
 import { runDaemon } from '../../daemon/run.js';
 import { coordinationViewHeader } from '../../server/work-view.js';
-import { encodeLoopCheckoutTrust, encodeLoopCpu, encodeLoopHosts, loopHostsHeader, encodeLoopSessions, loopSessionsHeader, encodeLoopPanes, loopAlertsHeader, loopCheckoutTrustHeader, loopCpuHeader, loopFetchRefusalHeader, loopStallAlarmHeader, loopStepFailureHeader, loopSupervisionHeader, loopWorkerGrowthHeader, loopPanesHeader, loopPresenceHeader } from '../../model/loop-presence.js';
+import { encodeLoopCheckoutTrust, encodeLoopCpu, encodeLoopHosts, loopHostsHeader, encodeLoopSessions, loopSessionsHeader, encodeLoopPanes, loopAlertsHeader, loopCheckoutTrustHeader, loopCpuHeader, loopCycleFailureHeader, loopFetchRefusalHeader, loopStallAlarmHeader, loopStepFailureHeader, loopSupervisionHeader, loopWorkerGrowthHeader, loopPanesHeader, loopPresenceHeader } from '../../model/loop-presence.js';
+import { cycleFailureIncident } from '../../daemon/liveness.js';
 import { cpuWaiting } from '../../daemon/cpu-pressure.js';
 import { encodeLoopWhere, loopWhereHeader } from '../../model/where-things-run.js';
 import { loopWhereReport } from '../../master/where.js';
@@ -77,7 +78,10 @@ export async function loopCommand(session: MasterSession): Promise<unknown> {
       const fallbacks = lastHostFallbacks(root);
       return encodeLoopHosts(hostsWithSlots(state.hosts, heavyJobBudget(heavyJobsDirectory())).map(host => ({ ...host, fallback: fallbacks.get(host.host) })));
     };
-    const coordinationSnapshot = (timeoutMs?: number) => masterApi('work-snapshot', masterToken, timeoutMs, { [coordinationViewHeader]: 'coordination', [loopPresenceHeader]: String(loopInterval()), [loopSupervisionHeader]: current().supervision ?? 'autonomous', [loopPanesHeader]: loopHerdrReport(current().hostId, state.master.pane), [loopAlertsHeader]: current().run.alertUrl ? String(alertMinutesOf(current().run)) : 'off', [loopCheckoutTrustHeader]: state.actions[checkoutTrustKey]?.state === 'failed' ? encodeLoopCheckoutTrust(state.actions[checkoutTrustKey]!.detail) : 'off', [loopWorkerGrowthHeader]: state.actions[workerGrowthKey]?.state === 'failed' ? encodeLoopCheckoutTrust(state.actions[workerGrowthKey]!.detail) : 'off', [loopStepFailureHeader]: stepFailureLine(standingStepFailures(state)[0]), [loopFetchRefusalHeader]: state.actions[fetchRefusalKey]?.state === 'failed' ? encodeLoopCheckoutTrust(state.actions[fetchRefusalKey]!.detail) : 'off', [loopStallAlarmHeader]: state.actions[stallAlarmKey] ? encodeLoopCheckoutTrust(state.actions[stallAlarmKey]!.detail) : 'off', ...(where ? { [loopWhereHeader]: encodeLoopWhere(where) } : {}), [loopCpuHeader]: state.cpuPressure ? encodeLoopCpu({ avg60: state.cpuPressure.avg60, steal: state.cpuPressure.steal, celsius: state.cpuPressure.celsius, testBudget: state.cpuPressure.testBudget, trialCap: state.cpuPressure.trialCap, waiting: cpuWaiting(state) !== null }) : 'off', [loopHostsHeader]: hostsHeader(), [loopSessionsHeader]: state.sessions.length ? encodeLoopSessions(state.sessions) : 'off' });
+    const coordinationSnapshot = (timeoutMs?: number) => {
+      const cycleFailure = cycleFailureIncident(state.failures);
+      return masterApi('work-snapshot', masterToken, timeoutMs, { [coordinationViewHeader]: 'coordination', [loopPresenceHeader]: String(loopInterval()), [loopSupervisionHeader]: current().supervision ?? 'autonomous', [loopPanesHeader]: loopHerdrReport(current().hostId, state.master.pane), [loopAlertsHeader]: current().run.alertUrl ? String(alertMinutesOf(current().run)) : 'off', [loopCheckoutTrustHeader]: state.actions[checkoutTrustKey]?.state === 'failed' ? encodeLoopCheckoutTrust(state.actions[checkoutTrustKey]!.detail) : 'off', [loopWorkerGrowthHeader]: state.actions[workerGrowthKey]?.state === 'failed' ? encodeLoopCheckoutTrust(state.actions[workerGrowthKey]!.detail) : 'off', [loopStepFailureHeader]: stepFailureLine(standingStepFailures(state)[0]), [loopFetchRefusalHeader]: state.actions[fetchRefusalKey]?.state === 'failed' ? encodeLoopCheckoutTrust(state.actions[fetchRefusalKey]!.detail) : 'off', [loopStallAlarmHeader]: state.actions[stallAlarmKey] ? encodeLoopCheckoutTrust(state.actions[stallAlarmKey]!.detail) : 'off', [loopCycleFailureHeader]: cycleFailure ? encodeLoopCheckoutTrust(cycleFailure) : 'off', ...(where ? { [loopWhereHeader]: encodeLoopWhere(where) } : {}), [loopCpuHeader]: state.cpuPressure ? encodeLoopCpu({ avg60: state.cpuPressure.avg60, steal: state.cpuPressure.steal, celsius: state.cpuPressure.celsius, testBudget: state.cpuPressure.testBudget, trialCap: state.cpuPressure.trialCap, waiting: cpuWaiting(state) !== null }) : 'off', [loopHostsHeader]: hostsHeader(), [loopSessionsHeader]: state.sessions.length ? encodeLoopSessions(state.sessions) : 'off' });
+    };
     // GY-3850: each snapshot also reads the owner its merges, reverts, kept work and launched workers author commits with; a failed read keeps the last one.
     // GY-3912: it also rewrites the file running local sessions read their author from at each commit.
     const ownedSnapshot = async () => {
@@ -85,12 +89,14 @@ export async function loopCommand(session: MasterSession): Promise<unknown> {
       await masterApi('owner', masterToken).then(body => recordLoopOwner(body?.owner ? { name: body.owner.name, email: body.owner.email } : null, root)).catch(() => {});
       return snapshot;
     };
-    const effects = daemonEffects(root, current, { snapshot: retriedSnapshot(ownedSnapshot), sessionHistory: async work => (await masterApi(`work/${work.id}`, masterToken)).sessions ?? [], mutate: masterMutation,
+    const effects = { ...daemonEffects(root, current, { snapshot: retriedSnapshot(ownedSnapshot), sessionHistory: async work => (await masterApi(`work/${work.id}`, masterToken)).sessions ?? [], mutate: masterMutation,
       messages: async () => (await masterApi('master/messages', masterToken)).messages ?? [],
       flow: async () => masterApi('not-moving', masterToken).catch(() => null),
       pendingRepairs: async () => (await masterApi('lead/repairs?state=pending', masterToken)).repairs ?? [],
       // GY-4070: the merge writer's GitHub API calls are counted on this loop's cursor.
-      github: { state } });
+      github: { state } }),
+      reportCycleFailure: async () => { await coordinationSnapshot(5_000).catch(() => {}); },
+    };
     // GY-1603: a stopped loop's process exits within its unit's stop bound, whatever handle is left open.
     const exit = exitWhenStopped();
     const held = state.lock && state.lock.pid !== process.pid ? state.lock : null;

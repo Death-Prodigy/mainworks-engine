@@ -59,30 +59,56 @@ export async function shardedCatalog(reads: MergeWriterReads & { git: NonNullabl
     let compose = new Set<string>();
     // GY-3542's timing baseline: a case weighs its start and the recorded time of the tests it names, as a trial's shards weigh their files.
     let durations: Record<string, number> = {};
+    const [configRaw, baselineRaw, treeRaw] = await Promise.all([
+      reads.git(['show', `${commit}:graphyard.json`]).catch(() => ''),
+      reads.git(['show', `${commit}:tests/helpers/timing-baseline.json`]).catch(() => ''),
+      reads.git(['ls-tree', '-r', '--name-only', commit, '--', 'e2e/cases/']).catch(() => ''),
+    ]);
     try {
-      const delivery = JSON.parse(await reads.git(['show', `${commit}:graphyard.json`])).delivery ?? {};
+      const delivery = JSON.parse(configRaw).delivery ?? {};
       const kinds = new Map<string, string>((delivery.applications ?? []).map((application: { id: string; kind: string }) => [application.id, application.kind]));
       compose = new Set(Object.entries<string>(delivery.cases ?? {}).filter(([, app]) => kinds.get(app) === 'compose').map(([id]) => `e2e:${id}`));
     } catch { /* no graphyard.json binds a case */ }
-    try { durations = JSON.parse(await reads.git(['show', `${commit}:tests/helpers/timing-baseline.json`])).files ?? {}; } catch { /* no baseline: every case weighs its start */ }
+    try { durations = JSON.parse(baselineRaw).files ?? {}; } catch { /* no baseline: every case weighs its start */ }
+    const extrasByCase = new Map<string, string[]>();
+    for (const file of lines(treeRaw)) {
+      const match = /^e2e\/cases\/([^/]+)\.d\/[^/]+\.json$/.exec(file);
+      if (!match) continue;
+      const list = extrasByCase.get(match[1]!) ?? [];
+      list.push(file);
+      extrasByCase.set(match[1]!, list);
+    }
+    for (const list of extrasByCase.values()) list.sort();
     const recorded = Object.values(durations).sort((a, b) => a - b), median = recorded[recorded.length >> 1] ?? 0;
-    // Every case's own `.d/` files in one listing, not one git process per case.
-    const caseFiles = lines(await reads.git(['ls-tree', '-r', '--name-only', commit, '--', 'e2e/cases/']).catch(() => '')).filter(file => file.endsWith('.json'));
-    for (const proof of cases) {
-      const name = proof.slice(4);
-      const base = await reads.git(['show', `${commit}:e2e/cases/${name}.json`]).catch(() => '');
-      const extraFiles = caseFiles.filter(file => file.startsWith(`e2e/cases/${name}.d/`)).sort();
-      const extra = await Promise.all(extraFiles.map(file => reads.git(['show', `${commit}:${file}`]).catch(() => '')));
-      const text = [base, ...extra].join('\n');
-      const named = [...new Set(text.match(/tests\/[\w./-]+\.[cm]?[jt]s/g) ?? [])];
-      weighs[proof] = 5_000 + named.reduce((sum, file) => sum + (durations[file] ?? median), 0);
-      const environment = /"environment"/.test(base);
-      if (compose.has(proof) || environment || localOnlyTestPattern.test(text) || !await caseTestsRemoteable(named, file => reads.git(['show', `${commit}:${file}`]))) here.push(proof);
-      // GY-4111: a case tagged `sandbox` needs the confined runtime sandbox, so only a host whose probe says it works there takes it.
-      else if (/"tags"\s*:\s*\[[^\]]*"sandbox"/.test(base)) sandboxed.push(proof);
-      else roaming.push(proof);
+    // GY-4458/GY-4480: inspect cases with bounded concurrency using the single recursive ls-tree above.
+    const inspected: { proof: string; weight: number; bucket: 'here' | 'sandboxed' | 'roaming'; provisioned: boolean }[] = new Array(cases.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(16, cases.length) }, async () => {
+      while (next < cases.length) {
+        const index = next++, proof = cases[index]!, name = proof.slice(4);
+        const extraFiles = extrasByCase.get(name) ?? [];
+        const [base, ...extra] = await Promise.all([
+          reads.git(['show', `${commit}:e2e/cases/${name}.json`]).catch(() => ''),
+          ...extraFiles.map(file => reads.git(['show', `${commit}:${file}`]).catch(() => '')),
+        ]);
+        const text = [base, ...extra].join('\n');
+        const named = [...new Set(text.match(/tests\/[\w./-]+\.[cm]?[jt]s/g) ?? [])];
+        const weight = 5_000 + named.reduce((sum, file) => sum + (durations[file] ?? median), 0);
+        const environment = /"environment"/.test(base);
+        // GY-4111: a case tagged `sandbox` needs the confined runtime sandbox, so only a host whose probe says it works there takes it.
+        const bucket = compose.has(proof) || environment || localOnlyTestPattern.test(text) || !await caseTestsRemoteable(named, file => reads.git(['show', `${commit}:${file}`]))
+          ? 'here'
+          : /"tags"\s*:\s*\[[^\]]*"sandbox"/.test(base) ? 'sandboxed' : 'roaming';
+        inspected[index] = { proof, weight, bucket, provisioned: environment };
+      }
+    }));
+    for (const entry of inspected) {
+      weighs[entry.proof] = entry.weight;
+      if (entry.bucket === 'here') here.push(entry.proof);
+      else if (entry.bucket === 'sandboxed') sandboxed.push(entry.proof);
+      else roaming.push(entry.proof);
       // GY-3296: a named environment is provisioned around one trial, so its cases share a lane.
-      if (environment) provisioned.add(proof);
+      if (entry.provisioned) provisioned.add(entry.proof);
     }
     // With no test machine every case runs here.
     if (!lanes.length) { here.push(...roaming); roaming.length = 0; }

@@ -47,8 +47,8 @@ export async function openMasterSession(context: CliContext, root: string) {
   // exiting on 'fetch failed' for the supervisor to restart every few seconds. The plane itself
   // enforces the credential on every call the loop then makes.
   const coordinator = await masterApi('status', masterToken, 30_000, { [executorHostHeader]: master.hostId }).catch(error => {
-    if ((id === 'status' || id === 'run') && typeof error?.status !== 'number') return null;
-    if (id === 'status' && (error?.status === 502 || error?.status === 503 || error?.status === 504)) return null;
+    if ((id === 'status' || id === 'run' || id === 'restart') && typeof error?.status !== 'number') return null;
+    if ((id === 'status' || id === 'restart') && (error?.status === 502 || error?.status === 503 || error?.status === 504)) return null;
     throw error;
   });
   if (coordinator) assertMasterBinding(master, coordinator);
