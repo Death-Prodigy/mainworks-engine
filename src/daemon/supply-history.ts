@@ -22,7 +22,7 @@ export const isReadyOrReleasedUnclaimed = (item: Work, now: number) =>
 
 /** Released supply includes claimed builds and submitted work through acceptance. */
 export const isReleasedInFlight = (item: Work) =>
-  item.ready && !item.hold && !item.blocker
+  isOpenUnheld(item) && item.ready
   && ['ready', 'build', 'review', 'test', 'acceptance'].includes(item.stage);
 
 /** Drop any supply reading older than 24 hours relative to `now`. */

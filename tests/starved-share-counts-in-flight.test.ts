@@ -7,7 +7,7 @@ import { lifecycle } from './helpers/work-lifecycle.js';
 import { itemObservation } from './helpers/observation-fixture.js';
 import { plannerCycleFixture } from './helpers/planner-fixture.js';
 import { daemonStateSchema, readDaemonState, writeDaemonState } from '../src/daemon/state.js';
-import { isReadyOrReleasedUnclaimed, starvedShare } from '../src/daemon/supply-history.js';
+import { isReadyOrReleasedUnclaimed, isReleasedInFlight, starvedShare } from '../src/daemon/supply-history.js';
 import type { Engine } from '../src/engine.js';
 import type { Store } from '../src/store.js';
 import type { Principal, Work } from '../src/model.js';
@@ -47,6 +47,7 @@ test('unit:starved-share-counts-in-flight — real released builds, reviews and 
     for (const hours of [6, 24]) assert.equal(starvedShare(saved.supplyHistory.slice(-1), hours, f.now()), expected);
   }
   assert.equal((await store.list()).filter(item => isReadyOrReleasedUnclaimed(item, Date.now())).length, 0);
+  assert.equal(isReleasedInFlight({ ...items[0], owner: 'person-1' }), false);
   await reading(0);
   for (const item of items.slice(2)) await engine.execute(operator, 'hold', item.id, { reason: 'Pause this supply' }, randomUUID());
   await reading(1);
