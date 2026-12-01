@@ -4,7 +4,7 @@ import { admin, deploySmokeProof, deploySmokeRequired, demand, singleCaseWarning
 import type { Work } from '../../model.js';
 import { resolveScenario } from '../../scenarios.js';
 import type { Ctx } from './types.js';
-import { authorizeOperatorCommand, adoptFollowUpWindow, assertHumanOwner, declareBootstrap, refuseRenewedDeferral } from './shared.js';
+import { authorizeOperatorCommand, adoptFollowUpWindow, assertHumanOwner, declareBootstrap, refuseRenewedDeferral, resolveDependencies } from './shared.js';
 
 export async function open(c: Omit<Ctx, 'work'> & { work?: Work }): Promise<Work> {
   const { engine, db, actor, command, data, all, now } = c;
@@ -16,7 +16,7 @@ export async function open(c: Omit<Ctx, 'work'> & { work?: Work }): Promise<Work
   const titleKey = data.title.trim().toLowerCase();
   const duplicate = all.find(w => w.stage !== 'done' && w.title.trim().toLowerCase() === titleKey);
   demand(!duplicate, `An open item already has this title: ${duplicate?.key}`, 409);
-  demand(data.dependencies.every((dep: string) => all.some(w => w.id === dep)), 'Unknown dependency');
+  const dependencies = resolveDependencies(data.dependencies, all);
   const rawCriteria = data.criteria.length
     ? data.criteria
     : (data.origin !== undefined && data.origin !== 'planner') || data.faultKey !== undefined
@@ -39,7 +39,7 @@ export async function open(c: Omit<Ctx, 'work'> & { work?: Work }): Promise<Work
   await assertHumanOwner(engine, db, data.owner);
   const created = now.toISOString();
   const { reason: _reason, ...intent } = data;
-  work = { ...intent, criteria, id: randomUUID(), key: '', stage: 'backlog', revision: 0, policyRevision: 1, createdAt: created, updatedAt: created, stageEnteredAt: created,
+  work = { ...intent, dependencies, criteria, id: randomUUID(), key: '', stage: 'backlog', revision: 0, policyRevision: 1, createdAt: created, updatedAt: created, stageEnteredAt: created,
     ready: false, epoch: 0, lease: null, workspaces: [], candidate: null, submission: null, reworkRequested: false, scenarioRequirements, evidence: [], observation: null, blocker: null, gates: [], violations: [],
     ...(actor.role === 'reporter' ? { reportedBy: actor.id } : {}) };
   // A policy-required post-deployment proof needs an authorized producer as much as a criterion proof does.

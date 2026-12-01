@@ -21,6 +21,8 @@ export const observationWindowSchema = z.object({
   basis: z.enum(['intervention-report', 'criterion-window', 'worker-reading', 'operator-hold']),
   detail: z.string().max(2000),
 }).strict();
+/** A dependency named by internal id or display key (GY-N); create and requirements resolve keys to ids (GY-4520). */
+export const dependencyRefSchema = z.union([z.string().uuid(), z.string().regex(/^GY-\d+$/)]);
 export const createSchema = z.object({
   owner: z.string().trim().min(1).max(200).nullable().optional(),
   title: z.string().min(1).max(200), description: z.string().max(20000).default(''),
@@ -35,7 +37,7 @@ export const createSchema = z.object({
   hold: z.boolean().optional(),
   type: z.enum(['feature', 'bug', 'chore']).default('feature'),
   priority: z.number().int().min(0).max(4).default(2),
-  dependencies: z.array(z.string().uuid()).max(50).default([]),
+  dependencies: z.array(dependencyRefSchema).max(50).default([]),
   criteria: draftCriteriaSchema(50).default([]),
   policy: policySchema.default({ checks: ['test', 'typecheck'], review: true }),
   exclusiveResources: resourcesSchema.optional(),

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { workspacePath, validBranch } from '../../workspace.js';
-import { createSchema } from '../../model-boundary/work.js';
+import { createSchema, dependencyRefSchema } from '../../model-boundary/work.js';
 import { criteriaSchema, resourcesSchema } from '../../model-boundary/policy.js';
 import { proofExerciseSchema } from '../../model-boundary/evidence.js';
 import { proofSchema } from '../../model-boundary/proof.js';
@@ -39,7 +39,7 @@ export const commands = {
     z.object({ priority: z.number().int().min(0).max(3), source: z.literal('dashboard') }).strict(),
   ]),
   ready: z.object({ expectedRevision: z.number().int().positive().optional(), reason: z.string().trim().min(1).max(2000).optional(), by: z.literal('loop').optional() }).strict(),
-  requirements: z.object({ owner: createSchema.shape.owner, description: createSchema.shape.description.optional(), why: createSchema.shape.why, simplest: createSchema.shape.simplest, expectedPolicyRevision: z.number().int().positive(), reason: z.string().trim().min(1).max(2000), criteria: criteriaSchema(50), dependencies: z.array(z.string().uuid()).max(50), plannedFiles: createSchema.shape.plannedFiles, landsAlone: createSchema.shape.landsAlone, answers: retiredField, rule: retiredField, exclusiveResources: resourcesSchema, producerProofs: createSchema.shape.producerProofs }).strict(),
+  requirements: z.object({ owner: createSchema.shape.owner, description: createSchema.shape.description.optional(), why: createSchema.shape.why, simplest: createSchema.shape.simplest, expectedPolicyRevision: z.number().int().positive(), reason: z.string().trim().min(1).max(2000), criteria: criteriaSchema(50), dependencies: z.array(dependencyRefSchema).max(50), plannedFiles: createSchema.shape.plannedFiles, landsAlone: createSchema.shape.landsAlone, answers: retiredField, rule: retiredField, exclusiveResources: resourcesSchema, producerProofs: createSchema.shape.producerProofs }).strict(),
   unblock: z.object({ reason: z.string().trim().min(1).max(2000), expectedRevision: z.number().int().positive().optional() }).strict(),
   // GY-3298: hold a released item out of dispatch (release clears it), and message its worker.
   hold: z.object({ reason: z.string().trim().min(1).max(2000), expectedRevision: z.number().int().positive().optional() }).strict(),

@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "create and requirements accept dependencies by key (GY-4520)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/dependencies-by-key.test.ts",
+  "timeoutSeconds": 60
+}

@@ -7,8 +7,8 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { useTestStore } from './helpers/test-store.js';
-import { withDatabase } from './helpers/postgres.js';
-import { delivered, insertInto, insertJsonChunks, instrumentLockHolds, open, sha, stamp, type HoldEntry } from './helpers/locked-read-bench.js';
+import { startPostgres, withDatabase } from './helpers/postgres.js';
+import { createDatabaseOnCluster, delivered, insertInto, insertJsonChunks, instrumentLockHolds, open, sha, stamp, type HoldEntry } from './helpers/locked-read-bench.js';
 import { Store, save } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import { AgentRegistry } from '../src/agent-registry.js';
@@ -141,41 +141,51 @@ function cachedChunksJson(kind: 'delivered' | 'open', template: Work, from: numb
 }
 async function insert(documents: Work[]) { return insertInto(store, documents); }
 
-async function createBench(name: string) {
-  const benchStore = await withDatabase(name, { migrated: true });
-  await benchStore.init();
-  const benchEngine = new Engine(benchStore, 120, 'owner/locked');
-  benchEngine.principals = [operator, coordinator, worker];
-  const benchHolds: HoldEntry[] = [];
-  let benchLabel = 'other';
-  instrumentLockHolds(benchStore, benchHolds, () => benchLabel);
-  let benchOpened = 0, benchClosed = 0;
-  const benchTemplate = await benchEngine.execute(operator, 'create', null, { type: 'chore', title: 'Template', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:bench', 'e2e:fixture'] }] }, randomUUID());
-  const benchSeed = async (open_: number, closed_: number) => {
-    const openChunks = open_ ? cachedChunksJson('open', benchTemplate, benchOpened, open_) : [];
-    benchOpened += open_;
-    const closedChunks = closed_ ? cachedChunksJson('delivered', benchTemplate, benchClosed, closed_) : [];
-    benchClosed += closed_;
-    await insertJsonChunks(benchStore, [...openChunks, ...closedChunks]);
-  };
-  const benchTrivialLockHold = async (count: number): Promise<number> => {
-    benchLabel = 'baseline';
-    const started = performance.now();
-    for (let n = 0; n < count; n++) await benchStore.transaction(async () => {});
-    benchLabel = 'other';
-    return performance.now() - started;
-  };
-  return {
-    store: benchStore,
-    engine: benchEngine,
-    holds: benchHolds,
-    template: benchTemplate,
-    setLabel: (next: string) => { benchLabel = next; },
-    insert: (documents: Work[]) => insertInto(benchStore, documents),
-    seed: benchSeed,
-    trivialLockHold: benchTrivialLockHold,
-    close: () => benchStore.close(),
-  };
+async function createBench(name: string, { isolated = false }: { isolated?: boolean } = {}) {
+  const cluster = isolated ? await startPostgres() : null;
+  let benchStore: Store | undefined;
+  try {
+    benchStore = cluster
+      ? new Store(await createDatabaseOnCluster(cluster.url, name, { migrated: true }))
+      : await withDatabase(name, { migrated: true });
+    await benchStore.init();
+    const benchEngine = new Engine(benchStore, 120, 'owner/locked');
+    benchEngine.principals = [operator, coordinator, worker];
+    const benchHolds: HoldEntry[] = [];
+    let benchLabel = 'other';
+    instrumentLockHolds(benchStore, benchHolds, () => benchLabel);
+    let benchOpened = 0, benchClosed = 0;
+    const benchTemplate = await benchEngine.execute(operator, 'create', null, { type: 'chore', title: 'Template', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:bench', 'e2e:fixture'] }] }, randomUUID());
+    const benchSeed = async (open_: number, closed_: number) => {
+      const openChunks = open_ ? cachedChunksJson('open', benchTemplate, benchOpened, open_) : [];
+      benchOpened += open_;
+      const closedChunks = closed_ ? cachedChunksJson('delivered', benchTemplate, benchClosed, closed_) : [];
+      benchClosed += closed_;
+      await insertJsonChunks(benchStore!, [...openChunks, ...closedChunks]);
+    };
+    const benchTrivialLockHold = async (count: number): Promise<number> => {
+      benchLabel = 'baseline';
+      const started = performance.now();
+      for (let n = 0; n < count; n++) await benchStore!.transaction(async () => {});
+      benchLabel = 'other';
+      return performance.now() - started;
+    };
+    return {
+      store: benchStore,
+      engine: benchEngine,
+      holds: benchHolds,
+      template: benchTemplate,
+      setLabel: (next: string) => { benchLabel = next; },
+      insert: (documents: Work[]) => insertInto(benchStore!, documents),
+      seed: benchSeed,
+      trivialLockHold: benchTrivialLockHold,
+      close: async () => { try { await benchStore!.close(); } finally { await cluster?.stop(); } },
+    };
+  } catch (error) {
+    await benchStore?.close().catch(() => {});
+    await cluster?.stop().catch(() => {});
+    throw error;
+  }
 }
 
 let template: Work, opened = 0, closed = 0, prs = 0;
@@ -289,7 +299,10 @@ if (!isCoreChild) {
 }
 if (!isCoreChild) {
 test('unit:locked-read-relative-bound — a full reconciliation pass over 1000 items (600 delivered) holds the coordination lock within a fixed multiple of the trivial-lock baseline the host measures plus the batch budget, the opening read and every locked batch beyond a single transient outlier within the batch budget', async () => {
-  const bench = await createBench('locked-read-relative');
+  // GY-4527: this test enforces a strict 500 ms wall-clock bound on the opening read and every
+  // locked commit batch beyond a single transient outlier, so it runs on its own dedicated warm
+  // Postgres cluster rather than the shard's shared GRAPHYARD_TEST_DATABASE_URL cluster.
+  const bench = await createBench('locked-read-relative', { isolated: true });
   try {
   const { store, engine, holds, template, setLabel, seed, trivialLockHold } = bench;
   await seed(400, 600);
