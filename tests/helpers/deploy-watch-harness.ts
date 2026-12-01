@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { existsSync, readFileSync } from 'node:fs';
 import { cp, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -16,11 +17,13 @@ import { git, gitRepo } from './git-repo.js';
 const source = fileURLToPath(new URL('../../', import.meta.url));
 const modules = resolve(createRequire(import.meta.url).resolve('tsx'), '../../..');
 const repository = 'owner/project';
-const watchIntervalMs = 200;
+const watchIntervalMs = 50;
+const run = promisify(execFile);
 
-// Bundle src/cli.ts into dist/cli.mjs (matching bin/built-entry.mjs) so fixture watch and install
+// Bundle src/cli.ts as dist/cli.mjs (matching bin/built-entry.mjs) so fixture watch and install
 // invocations start from the compiled entry instead of recompiling ~550 TS files via tsx on each spawn.
-async function buildFixtureCli(root: string): Promise<Uint8Array> {
+// The bundle names sources relative to dist, so a tree's bundle serves every tree of the same commit.
+async function bundleFixtureCli(root: string): Promise<Uint8Array> {
   const entry = join(root, 'src', 'cli.ts'), dist = join(root, 'dist'), outfile = join(dist, 'cli.mjs');
   const { outputFiles } = await esbuild({
     entryPoints: [entry], outfile, write: false, bundle: true, platform: 'node', format: 'esm',
@@ -40,9 +43,12 @@ async function buildFixtureCli(root: string): Promise<Uint8Array> {
       },
     }],
   });
-  await mkdir(dist, { recursive: true });
-  await writeFile(outfile, outputFiles[0].contents);
   return outputFiles[0].contents;
+}
+
+async function writeFixtureCli(root: string, bundle: Uint8Array) {
+  await mkdir(join(root, 'dist'), { recursive: true });
+  await writeFile(join(root, 'dist', 'cli.mjs'), bundle);
 }
 
 // Each fixture tree owns its tsx; the other dependencies are shared, as worker checkouts share them.
@@ -64,9 +70,11 @@ export async function startDeployWatchHarness(label: string) {
   // The repository the watch serves: this source as a fixture checkout whose origin is local but
   // configured as github.com/owner/project, so the record and the gate name the repository.
   await gitRepo({ root: checkout });
+  // Uncompressed objects: zlib was most of committing, fetching and checking out the fixture tree.
+  git(checkout, 'config', 'core.compression', '0');
   await Promise.all([
-    ...['src', 'bin', 'scripts', 'docs', 'e2e', 'fixtures'].map(name => cp(join(source, name), join(checkout, name), { recursive: true })),
-    ...['package.json', 'package-lock.json', 'graphyard.json', 'README.md'].map(name => cp(join(source, name), join(checkout, name))),
+    ...['src', 'bin', 'scripts', 'fixtures'].map(name => cp(join(source, name), join(checkout, name), { recursive: true })),
+    ...['package.json', 'package-lock.json', 'graphyard.json', 'README.md', ...['fixture-static-home', 'fixture-compose-app', 'create-work-item', 'smoke'].map(name => `e2e/cases/${name}.json`)].map(name => cp(join(source, name), join(checkout, name))),
   ]);
   const upgradeSource = await readFile(join(checkout, 'src', 'cli', 'upgrade.ts'), 'utf8');
   const fastWatch = upgradeSource
@@ -78,14 +86,24 @@ export async function startDeployWatchHarness(label: string) {
   assert.notEqual(fastWatch, upgradeSource, 'the fixture sets a fast watch interval');
   assert.ok(fastWatch.includes("join(build, 'dist', 'cli.mjs')"), 'the fixture invokes the built CLI for install');
   await writeFile(join(checkout, 'src', 'cli', 'upgrade.ts'), fastWatch);
+  // The launcher's release-handover backoff starts at 50 ms instead of 500 ms, as the watch interval is shortened.
+  const launcherSource = await readFile(join(checkout, 'bin', 'mainworks.mjs'), 'utf8');
+  const fastHandover = launcherSource.replace('500 * 2 ** retries++', '50 * 2 ** retries++');
+  assert.notEqual(fastHandover, launcherSource, 'the fixture shortens the release-handover backoff');
+  await writeFile(join(checkout, 'bin', 'mainworks.mjs'), fastHandover);
   await writeFile(join(checkout, '.gitignore'), 'node_modules/\n.graphyard/\n');
-  git(checkout, 'add', '.'); git(checkout, 'commit', '-qm', 'A');
+  // The launcher's bundle is built from the checkout while Git commits it (GY-4465: they took ~250 ms each).
+  const [initialBundle] = await Promise.all([
+    bundleFixtureCli(checkout),
+    run('git', ['-C', checkout, 'add', '.']).then(() => run('git', ['-C', checkout, 'commit', '-qm', 'A'])),
+  ]);
   const initialCommit = git(checkout, 'rev-parse', 'HEAD');
-  const origin = join(base, 'origin.git'); git(base, 'init', '-q', '--bare', '-b', 'main', origin);
+  // The origin shares the checkout's objects instead of receiving a push of the whole tree.
+  const origin = join(base, 'origin.git'); git(base, 'clone', '-q', '--bare', '--shared', checkout, origin);
   git(checkout, 'remote', 'add', 'origin', origin);
   git(checkout, 'config', `url.${origin}.insteadOf`, `https://github.com/${repository}`);
   git(checkout, 'remote', 'set-url', 'origin', `https://github.com/${repository}`);
-  git(checkout, 'push', '-q', 'origin', 'HEAD:main');
+  git(checkout, 'fetch', '-q', 'origin');
   await dependencies(checkout);
 
   // A health endpoint that always reports the commit the docker shim last built an image for.
@@ -133,7 +151,7 @@ exit 0\n`, { mode: 0o755 });
 
   git(checkout, 'worktree', 'add', '--detach', '--quiet', launcherRoot, initialCommit);
   await dependencies(launcherRoot);
-  const initialBundle = await buildFixtureCli(launcherRoot);
+  await writeFixtureCli(launcherRoot, initialBundle);
 
   const watch = { out: '', err: '' };
   // The watch gets the environment the unit gives it: no Mainworks variables of the enclosing run.
@@ -155,27 +173,21 @@ exit 0\n`, { mode: 0o755 });
     const release = join(launcherRoot, '.graphyard', 'cli-releases', sha);
     git(checkout, 'worktree', 'add', '--detach', '--quiet', release, sha);
     await dependencies(release);
-    let bundle: Uint8Array;
-    if (reuseBundle) {
-      await mkdir(join(release, 'dist'), { recursive: true });
-      await writeFile(join(release, 'dist', 'cli.mjs'), reuseBundle);
-      bundle = reuseBundle;
-    } else {
-      bundle = await buildFixtureCli(release);
-    }
+    const bundle = reuseBundle ?? await bundleFixtureCli(release);
+    await writeFixtureCli(release, bundle);
     await mkdir(join(release, '.graphyard'), { recursive: true });
     await writeFile(join(release, '.graphyard', 'cli-ready'), sha);
     return bundle;
   };
 
-  const stop = async () => {
+  let stopped: Promise<void> | undefined;
+  const stop = () => stopped ??= (async () => {
     await close();
-    const exited = new Promise<void>(done => child.once('exit', () => done()));
-    try { process.kill(-child.pid!, 'SIGTERM'); } catch { /* already gone */ }
-    await Promise.race([exited, new Promise(done => setTimeout(done, 1_000))]);
+    // SIGKILL at once: the launcher ignores SIGTERM while it waits out a handover backoff, which cost a full second.
+    const exited = child.exitCode === null && child.signalCode === null ? new Promise<void>(done => child.once('exit', () => done())) : Promise.resolve();
     try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* already gone */ }
     await exited;
-  };
+  })();
 
   try {
     await until(() => existsSync(join(deploySrc, '.git')), 'the watch created its deploy checkout', 150_000, 50);
