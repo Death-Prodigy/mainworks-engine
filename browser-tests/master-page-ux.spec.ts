@@ -106,7 +106,7 @@ const test = base.extend<{}, { server: SharedServer }>({
 });
 
 async function fixture(shared: SharedServer, phone = false) {
-  const { site, url, context, page } = shared;
+  const { site, context, page } = shared;
   await context.setOffline(false);
   await page.setViewportSize(phone ? { width: 390, height: 844 } : { width: 1280, height: 900 });
   // GY-4450: the worker's page stays signed in and loaded; each run leaves the Lead page for Help,
