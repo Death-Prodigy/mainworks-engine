@@ -34,7 +34,7 @@ function item(key: string, proofs: string[]): Work {
 async function fixture(label: string, broken: string | null = null, deleteEarlierCase = false) {
   const base = await temporaryDirectory(label);
   const coordinator = join(base, 'coordinator');
-  const { root: pusher, origin, head: verified } = await gitRepo({ root: join(base, 'pusher'), origin: true, files: { 'graphyard.json': JSON.stringify({ gate: { core: ['create-work-item', 'smoke'] } }), 'e2e/cases/create-work-item.json': '{}', 'e2e/cases/smoke.json': '{}', 'e2e/cases/other.json': '{}', 'e2e/cases/case-1.json': '{}', 'e2e/cases/case-2.json': '{}', 'e2e/cases/case-3.json': '{}' } });
+  const { root: pusher, origin, head: verified } = await gitRepo({ root: join(base, 'pusher'), origin: true, files: { 'graphyard.json': JSON.stringify({ featureMap: [], gate: { core: ['create-work-item', 'smoke'] } }), 'e2e/cases/create-work-item.json': '{}', 'e2e/cases/smoke.json': '{}', 'e2e/cases/other.json': '{}', 'e2e/cases/case-1.json': '{}', 'e2e/cases/case-2.json': '{}', 'e2e/cases/case-3.json': '{}' } });
   const write = async (files: Record<string, string>) => {
     for (const [name, text] of Object.entries(files)) { await mkdir(join(pusher, name, '..'), { recursive: true }); await writeFile(join(pusher, name), text); }
     git(pusher, 'add', '.');
@@ -112,7 +112,7 @@ test('integration:main-batch-gate — at rollout the served commit is the first 
   assert.ok(loop.trials.filter(entry => entry.commit !== tip).every(entry => entry.commit === verified));
   const [trial] = gated;
   assert.equal(trial!.commit, tip, 'the gate runs on the main tip');
-  assert.deepEqual(trial!.proofs.sort(), ['e2e:case-1', 'e2e:case-2', 'e2e:case-3', 'e2e:create-work-item', 'e2e:smoke'], 'the bound cases of every merged item and the gate.core cases (create-work-item and the smoke)');
+  assert.deepEqual(trial!.proofs.sort(), ['e2e:case-1', 'e2e:case-2', 'e2e:case-3', 'e2e:create-work-item', 'e2e:graphyard-feature-map', 'e2e:smoke'], 'the bound cases of every merged item and the gate.core cases (create-work-item and the smoke)');
   assert.deepEqual([...trial!.files].sort(), ['src/f1.ts', 'src/f2.ts', 'src/f3.ts'], 'the affected selection runs over the files the batch changed');
   const record = readGateRecord(gateRecordPath(coordinator))!;
   assert.equal(record.verified, tip, 'a passing gate records the tip verified');
@@ -126,7 +126,7 @@ test('integration:main-batch-gate — at rollout the served commit is the first 
   const whole = reads(coordinator);
   const { batchGatePorts } = await import('../src/daemon/cycle-batch-gate.js');
   assert.equal((await runGate(batchGatePorts({ ...whole.value, git: whole.value.git! }, work), fits)).outcome, 'verified');
-  assert.deepEqual(whole.trials[0]!.proofs.sort(), ['e2e:case-1', 'e2e:case-2', 'e2e:case-3', 'e2e:create-work-item', 'e2e:other', 'e2e:smoke'], 'the whole E2E catalog');
+  assert.deepEqual(whole.trials[0]!.proofs.sort(), ['e2e:case-1', 'e2e:case-2', 'e2e:case-3', 'e2e:create-work-item', 'e2e:graphyard-feature-map', 'e2e:other', 'e2e:smoke'], 'the whole E2E catalog');
 
   // The deploy watch serves the verified commit, never the fetched main tip.
   const deployed: string[] = [];
@@ -147,7 +147,7 @@ test('e2e:gate-skips-deleted-bound-cases — a later merge deletes an earlier bi
   const outcome = await runGate(batchGatePorts({ ...loop.value, git: loop.value.git! }, work), record);
   assert.equal(outcome.outcome, 'verified');
   assert.equal(record.verified, tip);
-  assert.deepEqual(loop.trials[0]!.proofs.sort(), ['e2e:case-2', 'e2e:case-3', 'e2e:create-work-item', 'e2e:smoke']);
+  assert.deepEqual(loop.trials[0]!.proofs.sort(), ['e2e:case-2', 'e2e:case-3', 'e2e:create-work-item', 'e2e:graphyard-feature-map', 'e2e:smoke']);
   assert.equal(record.notes!.length, 1);
   assert.match(record.notes![0]!, /case-1.*GY-1/);
 });
@@ -435,7 +435,7 @@ test('integration:gate-skips-known-flaky — when the only failing batch check h
   assert.equal(git(open.coordinator, 'rev-parse', 'origin/main'), open.tip, 'nothing is reverted');
   assert.deepEqual(record.merges.map(merge => merge.reverted), [false, false, false]);
   assert.equal(loop.trials.filter(trial => trial.commit !== open.tip).length, 0, 'no bisection runs');
-  assert.deepEqual(loop.trials[0]!.proofs.sort(), ['e2e:case-1', 'e2e:case-2', 'e2e:case-3', 'e2e:create-work-item', 'e2e:smoke'], 'the batch is verified on its other checks');
+  assert.deepEqual(loop.trials[0]!.proofs.sort(), ['e2e:case-1', 'e2e:case-2', 'e2e:case-3', 'e2e:create-work-item', 'e2e:graphyard-feature-map', 'e2e:smoke'], 'the batch is verified on its other checks');
   assert.deepEqual(record.flaky?.['GY-50']?.map(failure => [failure.check, failure.tip]), [['e2e:case-2', open.tip]], 'the failure is recorded on the flaky item');
   assert.equal(record.lastOutcome?.reason, 'kept the batch: e2e:case-2 failed and has the open flaky item GY-50');
   assert.deepEqual(gateSummary(record)!.knownFlaky.map(flaky => [flaky.item, flaky.check, flaky.failures]), [['GY-50', 'e2e:case-2', 1]], 'master status names the flaky item');
