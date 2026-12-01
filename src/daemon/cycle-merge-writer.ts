@@ -219,7 +219,7 @@ const gateFailureHolds = (reads: MergeWriterReads, due: readonly Work[]) => {
 };
 
 export type RevertSettled = { ok: true } | { ok: false; reason: string; retry?: boolean };
-interface Flight { key: string; id: string; head: string; startedAt: string; settled: { results: HeadResult[] } | { error: unknown } | { revert: RevertSettled } | null; revert?: RevertFlight; trials?: Set<RunningTrial>; keys?: string[]; attempt?: string; slots?: number }
+interface Flight { key: string; id: string; head: string; startedAt: string; settled: { results: HeadResult[] } | { error: unknown } | { revert: RevertSettled } | null; revert?: RevertFlight; trials?: Set<RunningTrial>; keys?: string[]; attempt?: string; slots?: number; adopted?: Map<string, TrialRunHandle> }
 interface RunningTrial { heads: { key: string; head: string }[]; controller: AbortController }
 const flights = new WeakMap<DaemonState, Set<Flight>>();
 const flightsOf = (state: DaemonState) => { let live = flights.get(state); if (!live) flights.set(state, live = new Set()); return live; };
@@ -277,6 +277,28 @@ function carriedHeadStale(work: readonly Work[], key: string, head: string): str
   if (item.reworkRequested) return `${key}'s head ${head.slice(0, 12)} was returned for rework`;
   if (item.hold) return `${key} was held`;
   return null;
+}
+
+const cancelReason = (reason: unknown) => reason instanceof TrialCancelledError ? reason.reason : reason instanceof Error ? reason.message : String(reason);
+
+function trialMachineOf(entry: { host?: string; step?: string }): string | null {
+  const step = entry.step ?? '';
+  if (!step || step === 'queue wait' || step.startsWith('waiting for a host heavy-job slot')) return null;
+  const fromStep = / on (\S+)$/.exec(step)?.[1];
+  if (fromStep) return machineName(fromStep);
+  return entry.host && entry.host !== 'this machine' ? machineName(entry.host) : null;
+}
+
+function stalledOnIdleHost(writer: MergeWriterState, hosts: DaemonState['hosts'], key: string, now: number): { machine: string; step: string } | null {
+  const entry = (writer.inFlights ?? (writer.inFlight ? [writer.inFlight] : [])).find(item => item.key === key);
+  if (!entry) return null;
+  const at = Date.parse(entry.stepStartedAt ?? entry.startedAt);
+  if (!Number.isFinite(at) || now - at < mergeStallMs) return null;
+  const machine = trialMachineOf(entry);
+  if (!machine) return null;
+  const reading = hosts.find(host => !host.local && machineName(host.host) === machine);
+  if (!reading || reading.away || reading.runs !== 0) return null;
+  return { machine, step: entry.step ?? 'trial' };
 }
 
 const itemPreviews = new WeakMap<DaemonState, Map<string, LivePreview>>();
@@ -672,31 +694,46 @@ const awaitedRuns = new WeakMap<DaemonState, Map<string, (finished: { run: Merge
 function awaitRun(state: DaemonState, handle: TrialRunHandle, ...watch: Parameters<TrialRunHandle['trial']>): Promise<MergeTrialRun> {
   const runs = awaitedRuns.get(state) ?? new Map();
   awaitedRuns.set(state, runs);
+  const signal = watch[2], onAbort = signal ? () => handle.cancel(cancelReason(signal.reason)) : undefined;
+  if (signal && onAbort) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
   let collect!: (finished: { run: MergeTrialRun } | { error: Error }) => void;
   const collected = new Promise<MergeTrialRun>((resolve, reject) => { collect = finished => { handle.detach(); if ('run' in finished) resolve(finished.run); else reject(finished.error); }; });
   runs.set(handle.directory, collect);
-  return Promise.race([handle.trial(...watch), collected]).finally(() => runs.delete(handle.directory));
+  return Promise.race([handle.trial(...watch), collected]).finally(() => {
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+    runs.delete(handle.directory);
+  });
 }
 
 /** GY-3159: trial port for merge flights, adopting detached runs across restarts or launching new ones. */
 function mergeFlightTrials(reads: MergeWriterReads, state: DaemonState, persist: () => Promise<void>, adopted?: Map<string, TrialRunHandle>, log?: (line: string) => void): MergePorts {
   const launch = reads.launchTrialRun, onLog = log ? (line: string) => log(`[mainworks-master] ${line}`) : undefined;
-  return { ...reads, adoptedTrial: key => adopted?.has(key) ?? false, trial: (mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal, timeoutMs) => heavyTrial(item.key, onStep, signal, async trialHost => {
-    share = Math.max(1, flightSlots(state) + batchGateBusySlots(state));
-    timeoutMs ??= trialShareAllowance(reads.parallel).timeoutMs;
+  return { ...reads, adoptedTrial: key => adopted?.has(key) ?? false, trial: (mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal, timeoutMs) => {
     const handle = adopted?.get(item.key);
-    if (handle) {
-      if (handle.mergeSha === mergeSha) return awaitRun(state, handle, onStep, onTiming, signal, onLog);
-      handle.cancel(`the base tip moved under ${item.key}'s landing, so the adopted trial of ${handle.mergeSha.slice(0, 12)} no longer names its merge commit`);
+    const onAbort = handle && signal ? () => handle.cancel(cancelReason(signal.reason)) : undefined;
+    if (handle && signal && onAbort) {
+      if (signal.aborted) { onAbort(); return Promise.reject(signal.reason); }
+      signal.addEventListener('abort', onAbort, { once: true });
     }
-    if (!launch) return reads.trial(mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal, timeoutMs);
-    await reads.ensureTrialImage?.();
-    const launched = launch({ key: item.key, head: heads?.[0]?.head ?? mergeSha, mergeSha, baseTip: baseTip?.toLowerCase() ?? null, changedFiles: [...files], cores: null,
-      ...trialItemInputs(item, trialHost), ...trialShareAllowance(share, timeoutMs, reads.cores), ...(share === 1 && reads.cores ? { cores: reads.cores } : {}) });
-    const entry = state.mergeWriter.inFlights?.find(candidate => candidate.key === item.key);
-    if (entry) { entry.host = trialHost ? machineName(trialHost) : 'this machine'; entry.run = { directory: launched.directory, mergeSha }; await persist().catch(() => {}); }
-    return awaitRun(state, launched, onStep, onTiming, signal, onLog);
-  }) };
+    return heavyTrial(item.key, onStep, signal, async trialHost => {
+      share = Math.max(1, flightSlots(state) + batchGateBusySlots(state));
+      timeoutMs ??= trialShareAllowance(reads.parallel).timeoutMs;
+      if (handle) {
+        if (handle.mergeSha === mergeSha) return awaitRun(state, handle, onStep, onTiming, signal, onLog);
+        handle.cancel(`the base tip moved under ${item.key}'s landing, so the adopted trial of ${handle.mergeSha.slice(0, 12)} no longer names its merge commit`);
+      }
+      if (!launch) return reads.trial(mergeSha, files, item, baseTip, onStep, onTiming, heads, share, signal, timeoutMs);
+      await reads.ensureTrialImage?.();
+      const launched = launch({ key: item.key, head: heads?.[0]?.head ?? mergeSha, mergeSha, baseTip: baseTip?.toLowerCase() ?? null, changedFiles: [...files], cores: null,
+        ...trialItemInputs(item, trialHost), ...trialShareAllowance(share, timeoutMs, reads.cores), ...(share === 1 && reads.cores ? { cores: reads.cores } : {}) });
+      const entry = state.mergeWriter.inFlights?.find(candidate => candidate.key === item.key);
+      if (entry) { entry.host = trialHost ? machineName(trialHost) : 'this machine'; entry.run = { directory: launched.directory, mergeSha }; await persist().catch(() => {}); }
+      return awaitRun(state, launched, onStep, onTiming, signal, onLog);
+    }).finally(() => { if (signal && onAbort) signal.removeEventListener('abort', onAbort); });
+  } };
 }
 
 /** GY-3120, GY-3159: starts one merge flight beside the cycle for `heads`, persisting in-flight entries first. */
@@ -711,7 +748,7 @@ async function startMergeFlight(cycle: Pick<Cycle, 'state' | 'effects' | 'now'> 
   const carried = new Map((writer.inFlights ?? []).filter(entry => options.adopted?.has(entry.key)).map(entry => [entry.key, entry]));
   const previous = carried.get(first.key);
   const attempt = previous?.attempt ?? (previous ? writer.inFlight?.attempt : undefined) ?? randomUUID();
-  const entry: Flight = { key: first.key, id: first.id, head: first.candidate!.sha.toLowerCase(), startedAt: previous?.startedAt ?? at(), settled: null, trials: new Set(), keys: heads.map(work => work.key), attempt, slots: mergeBatches(heads).length };
+  const entry: Flight = { key: first.key, id: first.id, head: first.candidate!.sha.toLowerCase(), startedAt: previous?.startedAt ?? at(), settled: null, trials: new Set(), keys: heads.map(work => work.key), attempt, slots: mergeBatches(heads).length, ...(options.adopted ? { adopted: options.adopted } : {}) };
   const before = { inFlight: writer.inFlight, inFlights: writer.inFlights };
   writer.inFlights = [...(writer.inFlights ?? []).filter(position => running.has(position.key) || (options.adopted && !heads.some(work => work.key === position.key))),
     ...heads.map(work => { const head = work.candidate!.sha.toLowerCase(); return carried.get(work.key) ?? { key: work.key, id: work.id, head, attempt, startedAt: entry.startedAt, step: 'queue wait', stepStartedAt: entry.startedAt }; })];
@@ -890,9 +927,18 @@ export async function mergeWriterStep(cycle: Cycle) {
   const motionBoundMs = mergeWriterFlightBoundMs(cycle.config?.run ?? {});
   if (writer.motionBoundMs !== motionBoundMs) { writer.motionBoundMs = motionBoundMs; changed = true; }
   const live = flightsOf(state);
-  for (const flight of live) if (!flight.settled) for (const running of flight.trials ?? []) {
-    const stale = running.heads.map(({ key, head }) => carriedHeadStale(snapshot.work, key, head)).find(Boolean);
-    if (stale && !running.controller.signal.aborted) running.controller.abort(new TrialCancelledError(stale));
+  for (const flight of live) if (!flight.settled) {
+    if (flight.adopted && !flight.trials?.size) {
+      const staleFlight = (flight.keys ?? [flight.key]).map(key => carriedHeadStale(snapshot.work, key, flight.head)).find(Boolean);
+      if (staleFlight) for (const handle of flight.adopted.values()) handle.cancel(staleFlight);
+    }
+    for (const running of flight.trials ?? []) {
+      if (running.controller.signal.aborted) continue;
+      const stale = running.heads.map(({ key, head }) => carriedHeadStale(snapshot.work, key, head)).find(Boolean);
+      if (stale) { running.controller.abort(new TrialCancelledError(stale)); continue; }
+      const idle = running.heads.map(({ key }) => ({ key, stalled: stalledOnIdleHost(writer, state.hosts, key, now()) })).find(entry => entry.stalled);
+      if (idle?.stalled) running.controller.abort(new Error(`${trialHostFaultPrefix}: ${idle.key}'s trial stalled at ${idle.stalled.step} while ${idle.stalled.machine} reported no running work`));
+    }
   }
   for (const [directory, collect] of awaitedRuns.get(state) ?? []) {
     const finished = await finishedTrialRun(directory);
