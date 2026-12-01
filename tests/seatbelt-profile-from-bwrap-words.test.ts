@@ -158,6 +158,12 @@ test('unit:seatbelt-profile-from-bwrap-words — Seatbelt profile translates bwr
     assert.ok(stillConfined && stillConfined.wrapper[0] === '/usr/bin/bwrap', 'coordinatorConfinement never turns off');
     const missingRepo = join(repoBase, 'not-a-repo');
     mkdirSync(missingRepo, { recursive: true });
+    const missingGit = await coordinatorConfinementRefusal({
+      kind: 'claude', args: [], coordinatorRoot: missingRepo, sessionDirectory: missingRepo,
+      platform: 'linux', bwrap: '/usr/bin/bwrap', mountNamespaceWorks: true,
+    });
+    assert.match(missingGit ?? '', /not a git repository.*never starts a session unconfined/,
+      'an existing directory without .git is refused even when namespaces work');
     await assert.rejects(
       () => sessionConfinement('claude', [], { directory: missingRepo, maskProbe: null }, missingRepo),
       /never starts a session unconfined/,

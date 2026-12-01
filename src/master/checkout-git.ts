@@ -1,5 +1,5 @@
 // Concern: resolving the Git directories a coordinator checkout writes through — its common Git directory and its own linked-worktree admin — when its `.git` is a pointer file (GY-957).
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 /** Whether `path` is a directory (or nothing); symlinks to directories count, as bwrap binds resolve them. */
@@ -26,13 +26,17 @@ export const checkoutGitDirectory = (root: string): string => {
   return resolved.directory;
 };
 /**
- * Why the checkout's `.git` is a file that names no Git directory, or null: a pointer that cannot be
+ * Why the checkout has no accessible `.git` or its pointer names no Git directory, or null: a pointer that cannot be
  * parsed, whose admin or common directory is missing, or whose worktree admin has no readable
  * `commondir`, would otherwise leave the confinement
  * protecting the pointer file itself and re-exposing nothing, so every launch refuses on it instead
  * (GY-957, review follow-up).
  */
-export const checkoutGitProblem = (root: string): string | null => { const resolved = resolveCheckoutGitDirectory(root); return 'problem' in resolved ? resolved.problem : null; };
+export const checkoutGitProblem = (root: string): string | null => {
+  const resolved = resolveCheckoutGitDirectory(root);
+  if ('problem' in resolved) return resolved.problem;
+  return existsSync(resolved.directory) ? null : `its .git at ${resolved.directory} is missing or inaccessible, so it is not a git repository`;
+};
 const resolveCheckoutGitDirectory = (root: string): { directory: string } | { problem: string } => {
   const checkout = resolve(root), gitPath = join(checkout, '.git');
   // A checkout that is not a directory can never name a Git directory: refusing it here, before any
