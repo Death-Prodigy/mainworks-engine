@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardApi } from './ui-board';
+import { openSignedIn } from './signed-in';
 import { costSummary, type UsageRow } from '../src/model/token-costs';
 import { emptyRegistry, type AgentRegistry } from '../src/model/registry';
 
@@ -25,20 +25,19 @@ async function open(page: Page, astraPriced: boolean) {
   const summary = costSummary(rows, registry(astraPriced), new Set(['GY-1']), now);
   const late = Number(process.env.BROWSER_BURST_LATE_LOAD_MS ?? 0);
   let lateLogged = false;
-  await page.route('**/api/**', async route => {
-    const url = new URL(route.request().url());
-    if (url.pathname === '/api/costs') {
-      if (late) {
-        if (!lateLogged) { lateLogged = true; console.log(`costs-page-priced: late load ${late} ms`); }
-        await new Promise(resolve => setTimeout(resolve, late));
+  await openSignedIn(page, {
+    board: true,
+    onRoute: async (route, path, _url, fallback) => {
+      if (path === 'costs') {
+        if (late) {
+          if (!lateLogged) { lateLogged = true; console.log(`costs-page-priced: late load ${late} ms`); }
+          await new Promise(resolve => setTimeout(resolve, late));
+        }
+        return route.fulfill({ json: summary });
       }
-      return route.fulfill({ json: summary });
-    }
-    return route.fulfill({ json: boardApi(url.pathname.slice(1) + url.search) });
+      return fallback();
+    },
   });
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings', exact: true }).click();
   const costsLoaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/costs');
   await page.getByRole('navigation', { name: 'Pages in this section' }).getByRole('button', { name: 'Costs', exact: true }).click();

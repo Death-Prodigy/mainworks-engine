@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { NOW, boardApi } from './ui-board';
+import { openSignedIn } from './signed-in';
 
 const tabs = (page: Page) => page.getByRole('navigation', { name: 'Pages in this section' });
 async function openTab(page: Page, place: string, tab: string, heading: string) {
@@ -30,19 +31,18 @@ async function openSparse(page: Page) {
       if (seen.status >= 2 && seen.snapshot >= 2 && seen.board >= 2) void response.finished().then(settleInitialPoll, settleInitialPoll);
     } catch { /* ignore non-URL responses */ }
   });
-  await page.route('**/api/**', async route => {
-    const url = new URL(route.request().url()), path = url.pathname.slice('/api/'.length);
-    if (path === 'costs') return route.fulfill({ json: {} });
-    if (path === 'tests') return route.fulfill({ json: { window: 20, cases: [] } });
-    if (path === 'agent-registry') await new Promise(done => setTimeout(done, 2_000));
-    const json = boardApi(url.pathname.slice(1) + url.search) as any;
-    if (path !== 'status') return route.fulfill({ json });
-    const { project: _project, ...status } = json;
-    return route.fulfill({ json: { ...status, owner: null, setup: { ...json.setup, loop: true, alerts: null } } });
+  await openSignedIn(page, {
+    board: true,
+    routes: { costs: {}, tests: { window: 20, cases: [] } },
+    onRoute: async (route, path, url, fallback) => {
+      if (path === 'agent-registry') await new Promise(done => setTimeout(done, 2_000));
+      if (path === 'status') {
+        const { project: _project, ...status } = boardApi(url.pathname.slice(1) + url.search) as any;
+        return route.fulfill({ json: { ...status, owner: null, setup: { ...status.setup, loop: true, alerts: null } } });
+      }
+      return fallback();
+    },
   });
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
   await initialPoll;
   await page.evaluate(() => new Promise<void>(resolve => { const channel = new MessageChannel(); channel.port1.onmessage = () => resolve(); channel.port2.postMessage(null); }));
   await expect(page.getByRole('heading', { name: 'Work', level: 1 })).toBeVisible();
