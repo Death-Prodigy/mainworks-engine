@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { unknownWorkCode } from './model/refusal.js';
 import { maskSecrets } from './redaction.js';
 import { reservedCpuPrefix, reservedCpuProperties } from './reserved-cpus.js';
-import { sessionScopeProperties } from './session-share.js';
+import { sessionNice, sessionScopeProperties } from './session-share.js';
 import { setting } from './setting.js';
 
 interface Renewal { lease: { epoch: number; expiresAt: string } | null; updatedAt: string }
@@ -27,7 +27,7 @@ export function systemdContainment(command: string, args: string[], run: typeof 
   const unit = `graphyard-watch-${process.pid}-${randomUUID()}.scope`;
   return {
     command: 'systemd-run', unit,
-    args: ['--user', '--scope', '--quiet', `--unit=${unit}`, ...properties, ...reservedCpuProperties(), '--', ...reservedCpuPrefix(), command, ...args],
+    args: ['--user', '--scope', '--quiet', `--unit=${unit}`, ...properties, ...reservedCpuProperties(), '--', ...reservedCpuPrefix(), 'nice', '-n', String(sessionNice), command, ...args],
     signal: signal => { run('systemctl', ['--user', 'kill', '--kill-whom=all', `--signal=${signal}`, unit], { stdio: 'ignore' }); },
     empty: () => {
       const query = ['--user', 'show', '--property=LoadState', '--property=ActiveState', unit];
@@ -412,7 +412,7 @@ export async function supervise(command: string, args: string[], epoch: number, 
         if (prelaunchInterrupted) { finish(null, 1); return; }
         let fresh = options.log ? freshCommand(options.log) : null;
         const launch = (file: string, words: string[]) => {
-          const started = file === containment?.command ? [file, ...words] : [...reservedCpuPrefix(), file, ...words];
+          const started = file === containment?.command ? [file, ...words] : [...reservedCpuPrefix(), ...(platform === 'linux' ? ['nice', '-n', String(sessionNice)] : []), file, ...words];
           const logStart = options.log ? fileSize(options.log) : 0;
           child = spawn(started[0]!, started.slice(1), { stdio: options.log ? ['inherit', 'pipe', 'pipe'] : 'inherit', detached, env });
           if (options.log) for (const stream of ['stdout', 'stderr'] as const) runLogLines(child[stream]!, stream, options.log);
