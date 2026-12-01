@@ -234,8 +234,23 @@ export function batchGatePorts(reads: MergeWriterReads & { git: NonNullable<Merg
     // GY-3336: a repository with no e2e/cases directory — a fresh install of a repository Mainworks
     // has never gated — answers an empty catalog, not a failing gate: `ls-tree COMMIT:e2e/cases`
     // errors "Not a valid object name" on a path the commit does not hold.
-    try { return lines(await git(['ls-tree', '--name-only', `${commit}:e2e/cases`])).filter(name => name.endsWith('.json')).map(name => name.slice(0, -5)); }
+    let ids: string[];
+    try { ids = lines(await git(['ls-tree', '--name-only', `${commit}:e2e/cases`])).filter(name => name.endsWith('.json')).map(name => name.slice(0, -5)); }
     catch { return []; }
+    if (!ids.length) return [];
+    // GY-4519: gate runs never read the install's secrets, so cases declaring a non-empty secrets
+    // list cannot pass here and run in release / post-deploy runs instead.
+    const candidates = lines(await git(['grep', '-l', '"secrets"', commit, '--', 'e2e/cases/']).catch(() => ''))
+      .map(line => line.slice(line.indexOf(':') + 1))
+      .filter(path => path.startsWith('e2e/cases/') && path.endsWith('.json') && !path.slice('e2e/cases/'.length).includes('/'));
+    const withheld = new Set<string>();
+    for (const path of candidates) {
+      try {
+        const parsed = JSON.parse(await git(['show', `${commit}:${path}`]));
+        if (Array.isArray(parsed?.secrets) && parsed.secrets.length > 0) withheld.add(path.slice('e2e/cases/'.length, -'.json'.length));
+      } catch { /* a case that does not parse stays in the catalog so the gate reports it */ }
+    }
+    return withheld.size ? ids.filter(id => !withheld.has(id)) : ids;
   };
   // git grep exits 1 when no file has a non-blank line.
   const countNonBlankLines = (commit: string, directory: string) => git(['grep', '-I', '-c', '[^[:space:]]', commit, '--', directory]).then(
