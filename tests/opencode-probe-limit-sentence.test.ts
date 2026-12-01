@@ -9,7 +9,8 @@ import { promisify } from 'node:util';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { hostAccountsVariable, recordHostAccountCheck } from '../src/host-accounts.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
+import { type MasterConfig } from '../src/master/profiles.js';
 import { runCaretaker } from '../src/master/caretaker.js';
 import type { Principal } from '../src/model.js';
 import { proposedRuntimes } from '../src/model/registry.js';
@@ -69,11 +70,7 @@ test('e2e:opencode-probe-limit-sentence — caretaker registry account probe rec
   const credDir = await temporaryDirectory('opencode-caretaker-creds');
   const credentialFile = join(credDir, 'coordinator.token');
   await writeFile(credentialFile, `${token(coordinator)}\n`, { mode: 0o600 });
-  const cfg: MasterConfig = masterConfigSchema.parse({
-    version: 1, url, credentialFile, cliPath: launcher,
-    repository: 'owner/opencode-probe', baseBranch: 'main', githubAppId: 1234, hostId: 'oc-host',
-    masterAgentName: 'graphyard-master-oc', workers: [],
-  });
+  const cfg: MasterConfig = loopConfig({ url, credentialFile, cliPath: launcher, repository: 'owner/opencode-probe', hostId: 'oc-host', masterAgentName: 'graphyard-master-oc' });
   const homesRoot = await temporaryDirectory('opencode-caretaker-homes');
   const caretakerHome = join(homesRoot, 'claude-care');
   const { home: spentHome, stub, env } = await opencodeFixture('opencode-a', { parent: homesRoot });

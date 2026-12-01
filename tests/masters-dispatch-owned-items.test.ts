@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
@@ -28,7 +28,7 @@ const create = (owner?: string | null) => engine.execute(alice, 'create', null, 
 test('unit:masters-dispatch-owned-items two personal masters and the install share one control plane and one loop', async () => {
   const owned = await Promise.all([create('alice'), create('bob'), create()]);
   for (const item of owned) await engine.execute(alice, 'ready', item.id, {}, randomUUID());
-  const config = masterConfigSchema.parse({ version: 1, url: 'http://control-plane', credentialFile: '/tmp/unused-owner-test-token', cliPath: '/tmp/unused-cli', repository: 'owner/project', baseBranch: 'main', githubAppId: 0, hostId: 'test', masterAgentName: 'master', people: ['alice', 'bob'], workers: ['one', 'two', 'three'].map(name => ({ name, principal: name, agentName: name, mode: 'launch', kind: 'codex', credentialFile: '/tmp/unused-worker-token' })) });
+  const config = loopConfig({ url: 'http://control-plane', credentialFile: '/tmp/unused-owner-test-token', cliPath: '/tmp/unused-cli', githubAppId: 0, hostId: 'test', masterAgentName: 'master', people: ['alice', 'bob'], workers: ['one', 'two', 'three'].map(name => ({ name, principal: name, agentName: name, mode: 'launch', kind: 'codex', credentialFile: '/tmp/unused-worker-token' })) });
   const state = emptyDaemonState(config), dispatched: string[] = [], handovers = new Map<string, string>();
   let reviewTicks = 0;
   const effects: DaemonEffects = {
@@ -62,7 +62,7 @@ test('unit:masters-dispatch-owned-items two personal masters and the install sha
 
 test('unit:masters-dispatch-owned-items the shared loop releases each scope\'s backlog once, while each scope dispatches only its own', async () => {
   const backlog = await Promise.all([create('alice'), create('bob'), create()]);
-  const config = masterConfigSchema.parse({ version: 1, url: 'http://control-plane', credentialFile: '/tmp/unused-owner-test-token', cliPath: '/tmp/unused-cli', repository: 'owner/project', baseBranch: 'main', githubAppId: 0, hostId: 'test', masterAgentName: 'master', people: ['alice', 'bob'], workers: Array.from({ length: 12 }, (_, index) => ({ name: `w${index}`, principal: `w${index}`, agentName: `w${index}`, mode: 'launch', kind: 'codex', credentialFile: '/tmp/unused-worker-token' })) });
+  const config = loopConfig({ url: 'http://control-plane', credentialFile: '/tmp/unused-owner-test-token', cliPath: '/tmp/unused-cli', githubAppId: 0, hostId: 'test', masterAgentName: 'master', people: ['alice', 'bob'], workers: Array.from({ length: 12 }, (_, index) => ({ name: `w${index}`, principal: `w${index}`, agentName: `w${index}`, mode: 'launch', kind: 'codex', credentialFile: '/tmp/unused-worker-token' })) });
   const released: string[] = [];
   await runCycle(config, emptyDaemonState(config), {
     snapshot: async () => ({ work: await store.list(), now: new Date().toISOString() }),

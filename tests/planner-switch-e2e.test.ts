@@ -12,7 +12,7 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { runPlanner } from '../src/master/planner.js';
 import { loadStoredMasterConfig } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { workerProfiles } from './helpers/planner-fixture.js';
 import { adminToken, coordinatorToken, pipelineWorld } from './helpers/pipeline-world.js';
 import { apiOk } from './helpers/api.js';
@@ -49,13 +49,7 @@ test('e2e:planner-switch — running test install with planner=off and an empty 
 
     const { root: installRoot } = await gitRepo({ label: 'planner-switch-install' });
     mkdirSync(join(installRoot, '.graphyard'), { recursive: true });
-    const baseConfig = masterConfigSchema.parse({
-      ...world.config,
-      credentialFile: coordinatorCredentialFile,
-      cliPath: resolve('bin/graphyard.mjs'),
-      workers,
-      operatorAgent: { id: 'master-operator-agent', credentialFile: operatorCredentialFile },
-    });
+    const baseConfig = loopConfig({ ...world.config, credentialFile: coordinatorCredentialFile, cliPath: resolve('bin/graphyard.mjs'), workers, operatorAgent: { id: 'master-operator-agent', credentialFile: operatorCredentialFile } });
     const masterConfigPath = join(installRoot, '.graphyard', 'master.json');
     writeFileSync(masterConfigPath, JSON.stringify(baseConfig, null, 2));
     chmodSync(masterConfigPath, 0o600);

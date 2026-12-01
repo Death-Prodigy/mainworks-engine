@@ -9,7 +9,7 @@ import { deriveNotMoving } from '../src/daemon/stall-alarm.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { requestHeavyDrain, resumeHeavyDrain, slotsDirectoryVariable, waitStep } from '../src/master/verification-slots.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { isHerdrCommand } from '../src/master/herdr.js';
@@ -35,7 +35,7 @@ test('integration:not-moving-quiet-while-drained', async t => {
     ...(key === 'GY-9' ? { trialStep: { step: waitStep(slots), at: stale } } : {}),
   } }));
   let cap = 0;
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://example.test', repository: 'owner/project', credentialFile: join(root, 'token'), cliPath: '/bin/mainworks', hostId: 'host', baseBranch: 'main', masterAgentName: 'master', workers: [], run: { masterHeartbeatMinutes: 240 } });
+  const config = loopConfig({ url: 'https://example.test', credentialFile: join(root, 'token'), cliPath: '/bin/mainworks', hostId: 'host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 }, githubAppId: undefined });
   const state = emptyDaemonState(config);
   const wakes: string[] = [];
   const effects: DaemonEffects = {

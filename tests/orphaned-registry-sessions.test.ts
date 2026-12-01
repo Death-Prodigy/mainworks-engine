@@ -11,7 +11,8 @@ import { chooseSession, emptyRegistry, proposedRuntimes, type FleetSession } fro
 import { exactApproval } from '../src/model/review.js';
 import type { FleetClient } from '../src/fleet.js';
 import { loadMasterConfig } from '../src/master/config.js';
-import { masterConfigSchema, workerProfileSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
+import { workerProfileSchema, type MasterConfig } from '../src/master/profiles.js';
 import { readReviewLedger, reconcileReviews, updateReviewLedger } from '../src/reviewer.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
@@ -452,8 +453,7 @@ test('unit:review-session-released-after-merge — a closed review record with n
 
   // One dispatch tick, the done items absent from its snapshot, ends both sessions.
   const ended: Record<string, string> = {};
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/nonexistent/token', cliPath: '/nonexistent/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: host, masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = loopConfig({ credentialFile: '/nonexistent/token', cliPath: '/nonexistent/graphyard', hostId: host });
   const effects = {
     snapshot: async () => ({ work: [], now: new Date(at).toISOString() }),
     agents: () => [],

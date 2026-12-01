@@ -12,7 +12,7 @@ import { gitRepo } from './helpers/git-repo.js';
 import { apiOk } from './helpers/api.js';
 import { withEnv } from './helpers/env.js';
 import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { mergeWriterSettings } from '../src/master/merge-writer-settings.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { moveInstall } from '../src/install/move.js';
@@ -81,10 +81,7 @@ test('integration:moved-install-pushes-updates-and-deploys-on-target — a moved
   await mkdir(join(root, '.graphyard'), { recursive: true });
   await mkdir(join(sourceConfigHome, 'masters'), { recursive: true, mode: 0o700 });
   await atomicPrivateText(credentialFile, token);
-  await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), masterConfigSchema.parse({
-    version: 1, url, credentialFile, repository: 'owner/project', baseBranch: 'main',
-    cliPath: launcher, hostId: 'source-host', masterAgentName: 'master', workers: [],
-  }));
+  await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), loopConfig({ url, credentialFile, cliPath: launcher, hostId: 'source-host', masterAgentName: 'master', githubAppId: undefined }));
   await atomicPrivateWrite(join(root, '.graphyard', 'connection.json'), { url, cliPath: launcher, hostId: 'source-host' });
   const recorded = await recordInstallUnits(root, proposedInstallUnits(root, 'owner/project', units));
   for (const name of [recorded.master, deployUnitOf(recorded)]) {

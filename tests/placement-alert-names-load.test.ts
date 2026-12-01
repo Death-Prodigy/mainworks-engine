@@ -7,7 +7,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { slotsDirectoryVariable, writeMachines, type Machine } from '../src/master/verification-slots.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { withEnv } from './helpers/env.js';
 
 // GY-3722: the shard-placement alert said this machine was overloaded beside an idle host but not
@@ -26,8 +26,7 @@ async function statusFixture(name: string) {
   mkdirSync(join(root, '.graphyard'));
   const credentialFile = join(root, 'token');
   writeFileSync(credentialFile, 'fixture-token', { mode: 0o600 });
-  const master = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', cliPath: process.execPath, repository: 'acme/app', baseBranch: 'main', hostId: 'loop-host',
-    masterAgentName: 'graphyard-master-app', workers: [], credentialFile, run: {} }) as never;
+  const master = loopConfig({ cliPath: process.execPath, repository: 'acme/app', hostId: 'loop-host', masterAgentName: 'graphyard-master-app', credentialFile, run: {}, githubAppId: undefined }) as never;
   writeFileSync(join(root, '.graphyard/master.json'), JSON.stringify(master), { mode: 0o600 });
   const alert = (now: Date) => withEnv({ [slotsDirectoryVariable]: directory }, async () => {
       const report = await masterStatusReport(root, master, async () => ({ work: [], now: now.toISOString() }), async () => { throw new Error('no git in the fixture'); });

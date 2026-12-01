@@ -13,7 +13,8 @@ import { Store } from '../src/store.js';
 import { daemonStatePath, emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
+import { type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import type { Principal, Work } from '../src/model.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
@@ -53,12 +54,7 @@ async function masterStatus(config: MasterConfig, state: DaemonState, panes: Her
   const run = async (command: string) => isHerdrCommand(command) ? JSON.stringify({ agents: panes }) : `${'b'.repeat(40)}\n`;
   return masterStatusReport(root, config, snapshotRead as () => Promise<any>, run);
 }
-const masterConfig = (): MasterConfig => masterConfigSchema.parse({
-  version: 1, url, credentialFile: join(cursorDirectory, 'coordinator.token'), cliPath: '/outside/bin/graphyard.mjs',
-  repository, baseBranch: 'main', githubAppId: 1234, hostId: 'loop-host', masterAgentName: 'graphyard-master-advisory', autoMerge: true, mergeMethod: 'merge',
-  operatorAgent: { id: loopId, credentialFile: '/outside/operator-agent.token' },
-  workers: workers.map((worker, index) => profile(`p${index}`, worker.id)),
-});
+const masterConfig = (): MasterConfig => loopConfig({ url, credentialFile: join(cursorDirectory, 'coordinator.token'), cliPath: '/outside/bin/graphyard.mjs', repository, hostId: 'loop-host', masterAgentName: 'graphyard-master-advisory', autoMerge: true, mergeMethod: 'merge', operatorAgent: { id: loopId, credentialFile: '/outside/operator-agent.token' }, workers: workers.map((worker, index) => profile(`p${index}`, worker.id)) });
 
 useTestStore('planned-files-advisory', { leaseSeconds: 300, repository, credentials }, async ctx => {
   ({ store, engine, url } = ctx);

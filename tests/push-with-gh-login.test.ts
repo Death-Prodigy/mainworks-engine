@@ -13,7 +13,7 @@ import { ghConfigDirectory, trialHiddenPaths } from '../src/merge-writer/trial.j
 import { installDirectory, readInstallRecord } from '../src/install/secrets.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { defaultChildRun } from '../src/child-runner.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { recordedUp, runUp, upRequestFromArgs, type UpDependencies } from '../src/up.js';
 
 // GY-3269 AC-1: `install --push-auth gh` makes the operator's gh login the merge writer's
@@ -50,7 +50,7 @@ async function mergeWriterCheckout(directory: string) {
   return { origin, checkout, baseTip, mergeSha };
 }
 
-const masterConfig = (run: Record<string, unknown>) => masterConfigSchema.parse({ version: 1, repository: 'owner/project', baseBranch: 'main', url: 'https://graphyard.example', credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', workers: [], run });
+const masterConfig = (run: Record<string, unknown>) => loopConfig({ credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', run });
 
 /** No file under DIRECTORY holds TEXT; names every file it read. */
 async function filesHolding(directory: string, text: string): Promise<string[]> {

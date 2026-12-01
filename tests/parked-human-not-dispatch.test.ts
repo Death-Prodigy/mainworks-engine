@@ -5,7 +5,8 @@ import { writeFile } from 'node:fs/promises';
 import { emptyDaemonState, daemonStatePath, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
+import { type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import { assertDispatchable } from '../src/master/dispatch.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
@@ -65,8 +66,7 @@ test(`${proof} — a parked item waits on its request, holds no slot, is listed 
 
   // AC-2: concurrency 2; A and B are held off the pipeline, so C is released and launched.
   const directory = await temporaryDirectory('parked-human-not-dispatch');
-  const config: MasterConfig = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', repository: 'owner/parked', credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/graphyard', hostId: 'parked-host', baseBranch: 'main', githubAppId: 1234, masterAgentName: 'master', workers: [profile('one', 'worker-a'), profile('two', 'worker-b')] });
+  const config: MasterConfig = loopConfig({ repository: 'owner/parked', credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'parked-host', masterAgentName: 'master', workers: [profile('one', 'worker-a'), profile('two', 'worker-b')] });
   const state = emptyDaemonState(config);
   let agents: HerdrAgent[] = [];
   const released: string[] = [], launched: string[] = [];

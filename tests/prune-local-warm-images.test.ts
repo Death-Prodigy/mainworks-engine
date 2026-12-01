@@ -11,7 +11,8 @@ import { measureDiskUseByKind, reclaimJobLeftovers } from '../src/daemon/disk-he
 import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
+import { type MasterConfig } from '../src/master/profiles.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
@@ -85,11 +86,7 @@ test('e2e:prune-local-warm-images — one loop reclaim leaves only the kept warm
   const { root } = await gitRepo({ label: 'warm-images-root' });
   const credentialFile = join(await temporaryDirectory('warm-images-credentials'), 'coordinator.token');
   writeFileSync(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'http://127.0.0.1:5', credentialFile, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)),
-    repository: 'owner/warm-images', baseBranch: 'main', hostId: 'coord-a', masterAgentName: 'graphyard-master-warm-images', workers: [],
-    run: { diskFloorGb: 30, worktreeRoot: await temporaryDirectory('warm-images-wt-root') },
-  }) as MasterConfig;
+  const config = loopConfig({ url: 'http://127.0.0.1:5', credentialFile, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), repository: 'owner/warm-images', hostId: 'coord-a', masterAgentName: 'graphyard-master-warm-images', run: { diskFloorGb: 30, worktreeRoot: await temporaryDirectory('warm-images-wt-root') }, githubAppId: undefined }) as MasterConfig;
   const warmInUse = await temporaryDirectory('warm-images-in-use');
   let clock = Date.parse('2030-05-01T00:00:00Z'), sweep = false;
   const effects: DaemonEffects = {
