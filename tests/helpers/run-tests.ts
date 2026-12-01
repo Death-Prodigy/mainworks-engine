@@ -351,7 +351,13 @@ export async function runTests(options: RunOptions = {}): Promise<RunResult> {
       // GY-3753: each browser run builds and serves its own bundle, removed with its scratch root.
       ...(options.browser ? { GRAPHYARD_BROWSER_DIST: options.environment?.GRAPHYARD_BROWSER_DIST ?? join(scratch, 'browser-dist') } : {}),
       ...(options.environment?.GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER ? { GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER: options.environment.GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER } : {}) };
-    const environment = isolatedTestEnvironment(options.environment ?? process.env, set);
+    const environment = isolatedTestEnvironment(options.environment ?? process.env, { ...set, COMPILED_LAUNCH_TESTS: '{}' });
+    // Both launch suites share this graph; compile it once per run, like the CLI entries above.
+    if (resolve(cwd) === resolve(repository) && selection?.bounded && selection.args.some(arg => /(?:upgrade-keeps-old-names|managed-worktree-root)\.test\.ts$/.test(arg))) {
+      const { buildLaunchTests } = await import('./compiled-launch-tests.js');
+      environment.COMPILED_LAUNCH_TESTS = JSON.stringify(await buildLaunchTests(scratch));
+    }
+
     const browserWorkers = (options.browser || !selection) && !environment.PLAYWRIGHT_WORKERS && !args.some(arg => arg === '-j' || arg === '--workers' || arg.startsWith('--workers=') || arg.startsWith('-j'))
       ? cgroupBrowserWorkers()
       : null;
