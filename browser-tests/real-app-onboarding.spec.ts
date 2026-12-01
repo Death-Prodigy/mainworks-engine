@@ -2,13 +2,11 @@ import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from '../tests/helpers/postgres';
 import { temporaryDirectory } from '../tests/helpers/temp-dirs';
-import { Engine } from '../src/engine';
 import { pointRepositoryRoot } from '../tests/helpers/repository-root';
-import { server } from '../src/server';
 import { onboardingServe } from '../src/model/onboarding-work';
 import { VERIFY_TIMEOUT_MS } from '../web/pages/login';
+import { openLivePlane, signInWithLink } from './signed-in';
 
 test('e2e:real-app-onboarding — Setup names the placeholder fault and recognizes the real app on main', async ({ page, context, baseURL }) => {
   test.setTimeout(90_000);
@@ -18,20 +16,9 @@ test('e2e:real-app-onboarding — Setup names the placeholder fault and recogniz
   const save = async (config: object) => { await writeFile(join(root, 'graphyard.json'), JSON.stringify(config)); git('add', '.'); git('commit', '-qm', 'app declaration'); };
   await save({ e2e: { serve: onboardingServe } });
   const restoreRoot = pointRepositoryRoot(root);
-  const store = await withDatabase('real_app_onboarding');
-  await store.init();
-  const engine = new Engine(store, 120, 'owner/Lumina');
-  const http = server(engine, [{ id: 'operator', role: 'admin', sessionKind: 'human', token: 'test-operator' }]);
-  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
-  const url = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
+  const { url, close } = await openLivePlane(context, 'real_app_onboarding', { repository: 'owner/Lumina', gitRunner: 'default' });
   try {
-    await context.route('**/api/**', async route => {
-      const request = new URL(route.request().url());
-      await route.fetch({ url: url + request.pathname + request.search }).then(response => route.fulfill({ response }), () => route.abort()).catch(() => {});
-    });
-    const signIn = await fetch(`${url}/api/sign-in-links`, { method: 'POST', headers: { Authorization: 'Bearer test-operator' } });
-    const { code } = await signIn.json() as { code: string };
-    await page.goto(`${baseURL}/#sign-in=${code}&setup`);
+    await signInWithLink(page, url, 'setup');
     // GY-3724: the item's text comes from /api/status after sign-in; a loaded gate host spends past the 5 s expect default, so wait as long as the page allows.
     const item = page.locator('[data-setup-item="real-app"]');
     await expect(item).toContainText('owner/Lumina is not onboarded yet', { timeout: VERIFY_TIMEOUT_MS });
@@ -47,9 +34,7 @@ test('e2e:real-app-onboarding — Setup names the placeholder fault and recogniz
     await expect(item).toHaveAttribute('data-done', 'yes');
     await expect(item).not.toContainText('not onboarded');
   } finally {
-    http.closeAllConnections();
-    await new Promise<void>(resolve => http.close(() => resolve()));
-    await store.close();
+    await close();
     restoreRoot();
   }
 });

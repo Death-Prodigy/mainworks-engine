@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { signIn } from './signed-in';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { rmSync, writeFileSync } from 'node:fs';
@@ -99,9 +100,7 @@ test('e2e:first-run-start-task — step 3 starts the first task from a small iss
     await api('first-run/issues', coordinatorToken, { issues });
 
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto('/?sign-in');
-    await page.getByLabel('Access token').fill(adminToken);
-    await page.getByRole('button', { name: 'Open control plane' }).click();
+    await signIn(page, '', adminToken);
 
     // Step 3: the small-labelled issue, then the two shortest bodies; three in all, and a free-text box.
     await expect(page.getByRole('heading', { name: 'Ship one small change', level: 1 })).toBeVisible({ timeout: 15_000 });

@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardFromStatus } from '../src/model/board';
 import { LINES, friendlyName } from '../web/fun';
 import { VERIFY_TIMEOUT_MS } from '../web/pages/login';
+import { openSignedIn } from './signed-in';
 
 // This spec proves motion, so it asks for it over the suite's reduced-motion default.
 test.use({ reducedMotion: 'no-preference' });
@@ -22,19 +22,11 @@ const merged = (work: any) => ({ ...work, stage: 'done', lease: undefined, gates
 
 async function serve(page: Page, work: any[]) {
   const state = { work };
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    const now = new Date().toISOString();
-    if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, repository: 'fixture/repository', jobs: [] } });
-    if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work: state.work, now } });
-    if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus(state.work, Date.parse(now), null) });
-    if (path.endsWith('/events')) return route.fulfill({ json: [{ seq: 2, kind: 'claim', actor: builder, created_at: at(4) }, { seq: 1, kind: 'ready', actor: master, created_at: at(5) }] });
-    if (path.includes('/work/')) return route.fulfill({ json: state.work.find(w => path.endsWith(w.id)) ?? {} });
-    return route.fulfill({ json: [] });
+  await openSignedIn(page, {
+    work: () => state.work, now: () => new Date().toISOString(),
+    status: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' } },
+    routes: { events: [{ seq: 2, kind: 'claim', actor: builder, created_at: at(4) }, { seq: 1, kind: 'ready', actor: master, created_at: at(5) }] },
   });
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
   // GY-3719: sign-in may take as long as the page itself allows it; a loaded gate host spent past the 5 s default.
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible({ timeout: VERIFY_TIMEOUT_MS });
   return state;

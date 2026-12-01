@@ -1,41 +1,19 @@
-import { test, expect, type BrowserContext, type Page } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from '../tests/helpers/postgres';
 import { shardHosts } from '../tests/helpers/shard-hosts';
 import { readHostReadings, type HostReading } from '../src/hosts';
 import { hostShimDigest, hostShimScript } from '../src/host-shim';
 import { defaultChildRun } from '../src/child-runner';
-import { Engine } from '../src/engine';
-import { server } from '../src/server';
 import { encodeLoopHosts, loopHostsHeader, loopPresenceHeader, loopSupervisionHeader } from '../src/model/loop-presence';
 import { coordinationViewHeader } from '../src/server/work-view';
+import { openLivePlane, signInWithLink } from './signed-in';
 
 // e2e:host-shim-compat — GY-3517: two added compute machines, one whose host helper is too old for
 // this release's trials and one on another release's helper that still speaks every trial verb, read
 // through their shims as the loop reads them. The top bar says, in one line, which machine needs an
 // update and the one command; Needs you holds it as the owner's item; the other machine stays ready.
 // Once the old machine's helper is updated, the loop's next probe clears both. At 1280 px and 390 px.
-
-async function plane(context: BrowserContext, label: string) {
-  const store = await withDatabase(label);
-  await store.init();
-  const engine = new Engine(store, 120, 'fixture/shop');
-  engine.gitRunner = null;
-  const http = server(engine, [
-    { id: 'operator', role: 'admin', sessionKind: 'human', token: 'test-human-operator' },
-    { id: 'loop', role: 'coordinator', sessionKind: 'ai', token: 'test-loop' },
-  ]);
-  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
-  const url = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
-  await context.route('**/*', async route => {
-    const { pathname, search } = new URL(route.request().url());
-    await route.fetch(pathname.startsWith('/api/') ? { url: url + pathname + search } : {})
-      .then(response => route.fulfill({ response }), () => route.abort('connectionrefused'));
-  });
-  const close = async () => { await context.unrouteAll(); await new Promise<void>(resolve => http.close(() => resolve())); await store.close(); };
-  return { url, close };
-}
 
 async function seedLoopRead(url: string, readings: HostReading[]) {
   const read = await fetch(`${url}/api/work-snapshot`, { headers: {
@@ -46,10 +24,7 @@ async function seedLoopRead(url: string, readings: HostReading[]) {
 }
 
 async function signIn(page: Page, url: string) {
-  const link = await fetch(`${url}/api/sign-in-links`, { method: 'POST', headers: { Authorization: 'Bearer test-human-operator' } });
-  expect(link.status).toBe(200);
-  const { code } = await link.json() as { code: string };
-  await page.goto(`/#sign-in=${code}&work`);
+  await signInWithLink(page, url);
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible({ timeout: 15_000 });
 }
 
@@ -69,7 +44,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await writeFile(file, JSON.stringify([{ target: 'gy-compute@oldbox', addedAt: 'x' }, { target: 'gy-compute@newbox', addedAt: 'x' }]));
     const run = (command: string, args: string[], options: Parameters<typeof defaultChildRun>[2] = {}) => defaultChildRun(command, args, { ...options, env: { ...process.env, PATH: `${hosts.bin}:${process.env.PATH}` } });
     const readings = await readHostReadings([], { file, run, local: 'here' });
-    const { url, close } = await plane(context, `host_shim_compat_${viewport.width}`);
+    const { url, close } = await openLivePlane(context, `host_shim_compat_${viewport.width}`);
     try {
       await seedLoopRead(url, readings);
       await signIn(page, url);

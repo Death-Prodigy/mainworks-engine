@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardFromStatus } from '../src/model/board';
+import { openSignedIn } from './signed-in';
 
 // e2e:item-status-plain — GY-3558: a Work row and the item page say the state and one next step in
 // plain words: a declined block, a task waiting for a worker, one waiting on another's files and one
@@ -29,17 +29,7 @@ function tasks(now: number) {
 async function open(page: Page, width: number) {
   await page.setViewportSize({ width, height: 900 });
   const now = Date.now(), work = tasks(now);
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, repository: 'fixture/repository', jobs: [] } });
-    if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work, now: new Date(now).toISOString() } });
-    if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus(work as never, now, null) });
-    if (/\/work\/[^/]+$/.test(path)) return route.fulfill({ json: work.find(item => path.endsWith(item.id) || path.endsWith(item.key)) });
-    return route.fulfill({ json: [] });
-  });
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page, { work, now, status: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' } } });
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible();
 }
 

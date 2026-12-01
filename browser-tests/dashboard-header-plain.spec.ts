@@ -3,12 +3,10 @@ import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from '../tests/helpers/temp-dirs';
-import { withDatabase } from '../tests/helpers/postgres';
-import { Engine } from '../src/engine';
 import { pointRepositoryRoot } from '../tests/helpers/repository-root';
-import { server } from '../src/server';
 import { gitRunnerFor } from '../src/merge-writer/local-observation';
 import { bootstrapGate, gateRecordPath, writeGateRecord } from '../src/batch-gate';
+import { openLivePlane } from './signed-in';
 
 // e2e:dashboard-header-plain — GY-3483: the header shows only what is happening now. Over a real
 // control plane managing a repository with no deploy and a batch gate running on main, the strip
@@ -33,23 +31,11 @@ async function repository() {
 
 async function plane(context: BrowserContext, root: string) {
   const restoreRoot = pointRepositoryRoot(root);
-  const store = await withDatabase(`header_plain_${Date.now()}`);
-  await store.init();
-  const engine = new Engine(store, 120, 'fixture/shop');
-  engine.gitRunner = gitRunnerFor(root);
-  const http = server(engine, [{ id: principalId, displayName: 'Avery', role: 'admin', sessionKind: 'human', token: 'test-human-owner' }]);
-  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
-  const url = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
-  await context.route('**/*', async route => {
-    const { pathname, search } = new URL(route.request().url());
-    await route.fetch(pathname.startsWith('/api/') ? { url: url + pathname + search } : {})
-      .then(response => route.fulfill({ response }), () => route.abort('connectionrefused'));
+  const { url, close } = await openLivePlane(context, `header_plain_${Date.now()}`, {
+    gitRunner: gitRunnerFor(root),
+    principals: [{ id: principalId, displayName: 'Avery', role: 'admin', sessionKind: 'human', token: 'test-human-owner' }],
   });
-  const close = async () => {
-    await context.unrouteAll(); await new Promise<void>(resolve => http.close(() => resolve())); await store.close();
-    restoreRoot();
-  };
-  return { url, close };
+  return { url, close: async () => { await close(); restoreRoot(); } };
 }
 
 /** Opens a sidebar entry, through the menu on a phone. */
