@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
-import { resolvedPayloadSql } from '../src/store.js';
+import { startPostgres } from './helpers/postgres.js';
+import { Store, resolvedPayloadSql } from '../src/store.js';
 import { compactLedger, compactionLine, lastCompaction } from '../src/store/compaction.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -21,8 +21,11 @@ const statementTimeoutMs = 250;
  * statement timeout and requires the status line to name the step, event kind, and batch size.
  */
 test('integration:compaction-names-and-bounds-failing-step — bounds moveBasesForward on large session saves and names step, kind, and batch size on forced cancellation', { timeout: 300_000 }, async t => {
-  const store = await withDatabase('compaction-names-and-bounds');
-  t.after(() => store.close());
+  // Dedicated warm cluster (like GY-4312): enforces a 250 ms statement_timeout, so sibling
+  // test files must not stall 1-row cursor writes on the shared cluster's WAL/buffers.
+  const cluster = await startPostgres();
+  const store = new Store(cluster.url);
+  t.after(async () => { await store.close(); await cluster.stop(); });
   await store.init();
 
   // ~180 KB work document (matching live ~200-280 KB session rows) so graphyard_event_work's
