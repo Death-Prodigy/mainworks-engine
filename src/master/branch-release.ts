@@ -143,6 +143,9 @@ export async function releaseHeldBranch(root: string, branch: string, targetPath
       }
       continue;
     }
+    // A holder on another branch is not rebasing this one (a rebase detaches HEAD), so it is
+    // skipped before any probe: the session worktrees of other items cost no git call each.
+    if (fields.some(field => field.startsWith('branch ') && field !== `branch ${ref}`)) continue;
     // A stopped `git am` keeps its state in `rebase-apply` too, but `rebase --abort` refuses it:
     // that holder is left to the GY-1078 reclaim the worktree command runs next, which aborts it.
     if (existsSync(resolve(holderPath, (await git(holderPath, 'rev-parse', '--git-path', 'rebase-apply/applying')).trim()))) continue;
