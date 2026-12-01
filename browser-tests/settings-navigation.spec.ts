@@ -6,7 +6,8 @@ import { openSignedIn } from './signed-in';
 // Test cases under Work → Advanced. Each is reached by click and by keyboard at 1280px and 390px,
 // the old direct links still open, and nothing scrolls sideways.
 
-const open = (page: Page, role: string, hash = '') => openSignedIn(page, {
+// This journey starts in Work; an address without a fragment opens Home.
+const open = (page: Page, role: string, hash = '#work') => openSignedIn(page, {
   board: role, hash,
   routes: { 'operator-agents': [{ id: 'a', displayName: 'Master loop', capabilities: ['work.create'], scope: { repositories: [], workItems: [] }, fingerprints: [], revision: 1, revokedAt: null, lastMutation: { kind: 'create', actor: 'operator', at: '2026-01-01T00:00:00Z', reason: 'Scoped master loop' } }] },
 });
