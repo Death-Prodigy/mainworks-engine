@@ -5,14 +5,13 @@ import { readFile } from 'node:fs/promises';
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Work } from '../src/model.js';
-import { NOW, boardApi, boardStatus, boardWork } from '../browser-tests/ui-board.js';
+import { NOW, board, dashboard, find } from './helpers/dashboard-fixture.js';
 // @ts-expect-error Dependency-free fixture script.
 import { fixtureApi, visibleWords } from '../scripts/dashboard-fixture.mjs';
 import { classify, groupLabel, groupWithin, mergedAt, nextActor, timedGroups } from '../web/groups.js';
-import { boardFromStatus, groupOf, groups, humanOnlyIds } from '../src/model/board.js';
+import { groupOf, groups, humanOnlyIds } from '../src/model/board.js';
 import { prSteps, stateIds } from '../src/model/pr-steps.js';
 import { noRelease } from '../src/model/release.js';
-import type { Dashboard } from '../web/pages/dashboard.js';
 import WorkPage, { workFilters } from '../web/pages/work.js';
 import WorkDetails from '../web/pages/work-details.js';
 import GuidePage from '../web/pages/guide.js';
@@ -27,23 +26,7 @@ import { friendlyName } from '../web/fun.js';
 const root = new URL('..', import.meta.url);
 const read = (path: string) => readFile(new URL(path, root), 'utf8');
 const markup = (element: ReactElement) => renderToStaticMarkup(element);
-const noop = () => {};
 const hour = 3_600_000;
-const board = () => boardWork() as unknown as Work[];
-const find = (key: string, work: Work[] = board()) => work.find(item => item.key === key)!;
-function dashboard(overrides: Partial<Dashboard> = {}, role = 'admin'): Dashboard {
-  const work = overrides.work ?? board();
-  const d: Dashboard = {
-    token: 'fixture', work, status: boardStatus(role), error: '', connected: true, lastUpdated: '12:00:00', view: 'work', setView: noop, filter: null, setFilter: noop,
-   
-    selected: null, setSelected: noop, creating: false, setCreating: noop, busy: false, setBusy: noop, observedAt: NOW, jobs: [], query: '', setQuery: noop,
-    operatorAgents: [], operatorAgentsError: null, features: { validation: null, releases: null, automation: null, scenarios: null }, events: [], editingRequirements: false, setEditingRequirements: noop,
-    sessionEpoch: { current: 0 }, api: async (path: string) => boardApi(path, role), refresh: async () => {},
-    action: async () => {}, setError: noop, signOut: noop, ...overrides,
-  };
-  // The board GET /api/board serves over the same work (GY-200): the Work page renders its groups.
-  return 'board' in overrides ? d : { ...d, board: boardFromStatus(d.work, d.observedAt, d.status) };
-}
 const home = (d = dashboard()) => markup(createElement(WorkPage, d));
 const itemPage = (key: string, d = dashboard()) => markup(createElement(WorkDetails, { ...d, item: find(key, d.work) }));
 /** The keys of the Work list's rows in GROUP (GY-3600), in page order. */

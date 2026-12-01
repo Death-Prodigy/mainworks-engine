@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { Dashboard } from '../web/pages/dashboard.js';
+import { dashboard } from './helpers/dashboard-fixture.js';
 import HomePage from '../web/pages/home.js';
 import GuidePage from '../web/pages/guide.js';
 import { checklistDismissed, dismissChecklist, showChecklist } from '../web/components/home-checklist.js';
@@ -37,12 +37,7 @@ const copy = {
 const owner = { id: 'operator', role: 'admin', sessionKind: 'human' };
 const teammate = { id: 'teammate', role: 'reader', team: 'maintainer', sessionKind: 'human' };
 const noop = () => {};
-const home = (work: unknown[], actor: unknown = owner) => renderToStaticMarkup(createElement(HomePage, {
-  token: 'fixture', work, board: null, status: { actor }, error: '', connected: true, lastUpdated: null, view: 'home', setView: noop, filter: null, setFilter: noop,
-  selected: null, setSelected: noop, creating: false, setCreating: noop, busy: false, setBusy: noop, observedAt: Date.now(), jobs: [], query: '', setQuery: noop,
-  operatorAgents: [], operatorAgentsError: null, features: { validation: null, releases: null, automation: null, scenarios: null }, events: [], editingRequirements: false, setEditingRequirements: noop,
-  sessionEpoch: { current: 0 }, api: async () => ({}), refresh: async () => {}, action: async () => {}, setError: noop, signOut: noop,
-} as unknown as Dashboard));
+const home = (work: unknown[], actor: unknown = owner) => renderToStaticMarkup(createElement(HomePage, dashboard({ work: work as any, board: null, status: { actor }, lastUpdated: null, view: 'home', observedAt: Date.now(), api: async () => ({}) })));
 const help = () => renderToStaticMarkup(createElement(GuidePage, { setView: noop }));
 
 /** The checklist's markup on a rendered Home, or null where none is shown. */

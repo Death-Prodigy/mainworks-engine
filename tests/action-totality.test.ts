@@ -15,9 +15,8 @@ import { refusalAction } from '../src/model/next-action.js';
 import { actionJudgment } from '../src/model/action-kinds.js';
 import type { ActionAccount } from '../src/model/action-account.js';
 import { actionlessCards, stalledCards } from '../src/model/actionless.js';
-import type { Dashboard } from '../web/pages/dashboard.js';
 import WorkPage from '../web/pages/work.js';
-import { boardFromStatus } from '../src/model/board.js';
+import { dashboard as baseDashboard } from './helpers/dashboard-fixture.js';
 // GY-3037: the fixtures here file items, and every item owes an e2e proof; they declare the serve one needs.
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
@@ -247,16 +246,7 @@ test('unit:actionless-item-visible — an item with no action and nothing moving
   // An item the control plane has not evaluated at all is not a stalled item: absent is not null.
   assert.deepEqual(stalledCards(world, now.getTime()), [], 'an unevaluated snapshot reports nothing');
 
-  const dashboard = {
-    token: 'test', work: computed, status: null, error: '', connected: true, lastUpdated: null, view: 'work', setView: () => {},
-    filter: null, setFilter: () => {}, selected: null, setSelected: () => {}, creating: false, setCreating: () => {},
-    busy: false, setBusy: () => {}, observedAt: now.getTime(), jobs: [], query: '', setQuery: () => {}, operatorAgents: [],
-    events: [], operatorAgentsError: null, features: {}, editingRequirements: false, setEditingRequirements: () => {},
-    sessionEpoch: { current: 0 }, api: async () => ({}), refresh: async () => {},
-    action: async () => {}, setError: () => {}, signOut: () => {},
-    // The board GET /api/board serves over the same work (GY-200): the Work page renders its groups.
-    board: boardFromStatus(computed, now.getTime(), null),
-  } as unknown as Dashboard;
+  const dashboard = baseDashboard({ token: 'test', work: computed, status: null, lastUpdated: null, observedAt: now.getTime(), api: async () => ({}) });
   const markup = renderToStaticMarkup(createElement(WorkPage, dashboard));
   // GY-3600: the Work list shows it as a stuck row saying what is missing, with how long it has held its state.
   const row = (key: string) => markup.slice(markup.indexOf(`data-row="${key}"`), markup.indexOf('</tr>', markup.indexOf(`data-row="${key}"`)));
