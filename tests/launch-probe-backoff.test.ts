@@ -1,25 +1,20 @@
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { gitRepo } from './helpers/git-repo.js';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { Observation, Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { emptyDispatchCursor, writeDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { WorkerSandboxError } from '../src/worker-sandbox.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3235: Huck's loop picked the codex reviewer profile first every cycle although every launch
 // failed its sandbox probe, so no review ever ran. Two failures of the same probe in a row now skip
 // the profile for its role for 30 minutes in favour of the next one, and master status says so.
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const sha40 = (label: string) => label.replace(/[^a-f0-9]/g, '0').padEnd(40, 'f').slice(0, 40);
 const B = sha40('b1'), start = Date.now(), at = new Date(start).toISOString();
 
@@ -35,11 +30,11 @@ function requested(key: string): Work {
 }
 
 test('e2e:launch-probe-backoff — a reviewer profile failing its launch probe twice is skipped for the next profile on the next cycle, and master status names it with its cause', async () => {
-  const { root } = await gitRepo({ label: 'launch-probe-backoff' }), credentials = await temporaryDirectory('launch-probe-backoff-credentials');
-  const credentialFile = join(credentials, 'coordinator.token'); await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', hostId: 'huck-host', masterAgentName: 'graphyard-master-project',
-    run: { reviewerProfile: 'codex-reviewer' },
-    reviewers: [{ name: 'codex-reviewer', agentName: 'review-codex-1', kind: 'codex' }, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' }], producers: [] });
+  const { root } = await gitRepo({ label: 'launch-probe-backoff' });
+  const { config } = await loopConfigWithToken('launch-probe-backoff-credentials', {
+    hostId: 'huck-host', run: { reviewerProfile: 'codex-reviewer' },
+    reviewers: [{ name: 'codex-reviewer', agentName: 'review-codex-1', kind: 'codex' }, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' }], producers: [],
+  });
   const item = requested('GY-1');
   const attempts: string[] = [];
   const effects: DispatchEffects = {

@@ -15,7 +15,7 @@ import { type DaemonEffects } from '../src/daemon/effects.js';
 import { mergeRecordKey, mergeWriterIdle, mergeWriterReads, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergePorts, MergeRecordEvent, MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { Principal, Work } from '../src/model.js';
 import { Store } from '../src/store.js';
@@ -31,11 +31,7 @@ const start = Date.parse('2030-07-01T00:00:00Z');
 const iso = (at: number) => new Date(at).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const baseTipSeed = sha('base-tip');
-const config = masterConfigSchema.parse({
-  version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-project',
-  workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy', parallel: 4 } },
-});
+const config = loopConfig({ cliPath: '/bin/graphyard', run: { mergeWriter: { deployKeyFile: '/keys/deploy', parallel: 4 } } });
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -295,7 +291,7 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
   // Also check masterStatusReport attention carries it cleanly.
   const statusRoot = (await gitRepo({ label: 'unconfirmed-status' })).root;
   const credRoot = await temporaryDirectory('unconfirmed-cred');
-  const statusConfig = masterConfigSchema.parse({ ...config, credentialFile: join(credRoot, 'coordinator.token') });
+  const statusConfig = loopConfig({ ...config, credentialFile: join(credRoot, 'coordinator.token') });
   await writeDaemonState(statusConfig, state2);
   const report = await masterStatusReport(statusRoot, statusConfig, async path => path === 'work-snapshot' ? { work: [], now: iso(now2) } : { messages: [] }, async () => '');
   const attentionRow = report.attention.find(row => row.subject === 'GY-11');
@@ -396,7 +392,7 @@ test('integration:dropped-record-reply-does-not-stall-other-items — dropping t
     return answer.body;
   };
 
-  const fixtureConfig = masterConfigSchema.parse({
+  const fixtureConfig = loopConfig({
     ...config,
     run: { mergeWriter: { deployKeyFile: join(fixtureRoot, 'deploy-key'), parallel: 2 } },
   });

@@ -11,7 +11,7 @@ import { registryFixture } from './helpers/registry-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import type { Store } from '../src/store.js';
 import { loadMasterConfig, saveProducerProfile } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { launchReview } from './helpers/pending-review.js';
 import { readReviewLedger, reconcileReviews, reviewRecordSchema, saveReviewLedger } from '../src/reviewer.js';
 import { launchProducer, readProducerLedger, reconcileProducers, producerRecordSchema, saveProducerLedger } from '../src/producer.js';
@@ -122,7 +122,7 @@ test('ledgers-in-postgres: first cycle migrates legacy files, resumes attempts a
 
 test('ledgers-in-postgres: a loop-state write never waits on the coordination lock (GY-3341)', async () => {
   const scope = '00'.padEnd(64, '0');
-  const cursor = emptyDispatchCursor(masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard', repository: 'owner/project', baseBranch: 'main', githubAppId: 1, hostId: 'machine-a', masterAgentName: 'gmp', workers: [] }));
+  const cursor = emptyDispatchCursor(loopConfig({ cliPath: '/bin/graphyard', githubAppId: 1, masterAgentName: 'gmp' }));
   cursor.ticks = 3;
   // Another session holds the fleet advisory lock, as a slow host's coordination batches do.
   const holder = await store.pool.connect();

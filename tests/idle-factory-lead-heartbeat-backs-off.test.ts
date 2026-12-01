@@ -6,7 +6,7 @@ import { writeFile } from 'node:fs/promises';
 import { emptyDaemonState, daemonStateSchema, daemonStatePath } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { Work } from '../src/model.js';
@@ -48,17 +48,7 @@ function makeItem(overrides: Partial<Work> = {}): Work {
 
 async function createFixture(initialWork: Work[]) {
   const directory = await temporaryDirectory('idle-heartbeat-backoff');
-  const config = masterConfigSchema.parse({
-    version: 1,
-    url: 'https://graphyard.example',
-    repository: 'owner/project',
-    credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/mainworks',
-    hostId: 'test-host',
-    baseBranch: 'main',
-    masterAgentName: 'master',
-    workers: [],
-  });
+  const config = loopConfig({ credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/mainworks', hostId: 'test-host', masterAgentName: 'master' });
   let work = initialWork;
   let now = Date.parse(startAt);
   const wakes: { minute: number; text: string; heartbeat: boolean }[] = [];

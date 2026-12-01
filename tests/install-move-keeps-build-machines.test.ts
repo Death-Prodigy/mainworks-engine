@@ -12,7 +12,7 @@ import { installDirectory } from '../src/install/secrets.js';
 import { fakeTransport } from '../src/install/transport.js';
 import { installIdFor } from '../src/install/types.js';
 import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { readShardHosts } from '../src/merge-writer/remote-shards.js';
 import { runTrial } from '../src/merge-writer/trial.js';
@@ -54,9 +54,8 @@ test(`${proof} — install move carries hosts.json, known_hosts and helper-signi
 
   const credentialFile = join(sourceConfigHome, 'masters', 'coordinator.token');
   await atomicPrivateText(credentialFile, token);
-  await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), masterConfigSchema.parse({
-    version: 1, url, credentialFile, repository: 'owner/project', baseBranch: 'main',
-    cliPath: launcher, hostId: 'source-host', masterAgentName: 'master', workers: [],
+  await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), loopConfig({
+    url, credentialFile, cliPath: launcher, hostId: 'source-host', masterAgentName: 'master',
   }));
   await atomicPrivateWrite(join(root, '.graphyard', 'connection.json'), { url, cliPath: launcher, hostId: 'source-host' });
 

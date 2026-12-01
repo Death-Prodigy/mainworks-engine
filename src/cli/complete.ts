@@ -23,9 +23,16 @@ import { parseCase, parseStepFile } from '../e2e/case.js';
 import { extractChangedAssertions, validateAssertionRulings } from '../model/changed-assertions.js';
 
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+const retryBoundText = (ms: number) => ms % 60_000 === 0 ? `${Math.round(ms / 60_000)} minutes` : `${Math.round(ms / 1000)} seconds`;
+
 type RetryHooks = { now?: () => number; sleep?: (ms: number) => Promise<unknown>; report?: (text: string) => void };
-/** The retry loop both submission bounds share: `next` throws to stop, else names the wait and the line it reports; `answered` reports a later attempt's success. */
-async function retrySubmit<T>(submit: () => Promise<T>, hooks: RetryHooks, next: (error: unknown, attempt: number, now: number, started: number) => { wait: number; line: string }, answered?: (attempt: number) => string): Promise<T> {
+/** Shared retry loop for submission bounds: `plan` returns null to rethrow, else `{ wait, maxWaitMs, line, expired }`. */
+async function retrySubmit<T>(
+  submit: () => Promise<T>,
+  hooks: RetryHooks,
+  plan: (error: unknown, attempt: number, now: number) => { wait: number; maxWaitMs: number; line: string; expired: string } | null,
+  answered?: (attempt: number) => string,
+): Promise<T> {
   const now = hooks.now ?? Date.now, sleep = hooks.sleep ?? delay, report = hooks.report ?? (text => console.error(text));
   const started = now();
   for (let attempt = 1; ; attempt++) {
@@ -34,50 +41,34 @@ async function retrySubmit<T>(submit: () => Promise<T>, hooks: RetryHooks, next:
       if (attempt > 1 && answered) report(answered(attempt));
       return submitted;
     } catch (error) {
-      const { wait, line } = next(error, attempt, now(), started);
-      report(line);
-      await sleep(wait);
+      const at = now(), step = plan(error, attempt, at);
+      if (!step) throw error;
+      if (at - started + step.wait > step.maxWaitMs) throw Object.assign(new Error(step.expired), { cause: error });
+      report(step.line);
+      await sleep(step.wait);
     }
   }
 }
 
-/**
- * A submission is observed on GitHub before it is accepted, so while the control plane's GitHub
- * client is paused after a rate limit the control plane refuses it with "GitHub requests paused
- * until <reset>". That refusal says nothing about the work: `complete` waits for the named reset
- * and submits again, the same request under the same idempotency key. The wait is bounded — a reset
- * further away than `maxWaitMs` in total, or more than `maxAttempts` refusals, fails as before with
- * the control plane's own message — and any other refusal fails at once.
- */
+/** Retry submission across a GitHub rate-limit pause until reset, bounded by `pauseRetry`. */
 const pauseRetry = { maxWaitMs: 20 * 60_000, maxAttempts: 6, marginMs: 2_000, unnamedWaitMs: 60_000 };
 function submitThroughPause<T>(submit: () => Promise<T>): Promise<T> {
-  const bounds = pauseRetry;
-  return retrySubmit(submit, {}, (error, attempt, now, started) => {
+  return retrySubmit(submit, {}, (error, attempt, now) => {
     const text = messageOf(error);
-    if (!/GitHub requests paused|requests paused until/.test(text) || attempt >= bounds.maxAttempts) throw error;
+    if (!/GitHub requests paused|requests paused until/.test(text) || attempt >= pauseRetry.maxAttempts) return null;
     const at = text.match(/paused until (\d{4}-\d{2}-\d{2}T[\d:.]+Z)/)?.[1], parsed = at ? new Date(at) : null;
     const reset = parsed && Number.isFinite(parsed.getTime()) ? parsed : null;
-    const wait = reset ? Math.max(0, reset.getTime() - now) + bounds.marginMs : bounds.unnamedWaitMs;
-    if (now + wait - started > bounds.maxWaitMs)
-      throw Object.assign(new Error(`${text} (complete waits at most ${Math.round(bounds.maxWaitMs / 60_000)} minutes for a GitHub request pause; submit again after the reset)`), { cause: error });
-    return { wait, line: `GitHub requests are paused${reset ? ` until ${reset.toISOString()}` : ''}; complete submits again in ${Math.ceil(wait / 1000)}s (attempt ${attempt + 1} of at most ${bounds.maxAttempts})` };
+    const wait = reset ? Math.max(0, reset.getTime() - now) + pauseRetry.marginMs : pauseRetry.unnamedWaitMs;
+    return {
+      wait, maxWaitMs: pauseRetry.maxWaitMs,
+      expired: `${text} (complete waits at most ${retryBoundText(pauseRetry.maxWaitMs)} for a GitHub request pause; submit again after the reset)`,
+      line: `GitHub requests are paused${reset ? ` until ${reset.toISOString()}` : ''}; complete submits again in ${Math.ceil(wait / 1000)}s (attempt ${attempt + 1} of at most ${pauseRetry.maxAttempts})`,
+    };
   });
 }
 
-/**
- * GY-3330: how long `complete` keeps resending a submission the control plane has not answered.
- * A loaded plane (the hwd-backend fault: load ~80, status reads at 54 s) can outlive the CLI's own
- * request bound (`cliRequestTimeoutMs`, 120 s) on the submit — the attempt's last action — so the
- * finished head was stranded by nothing but a slow host. The same submission goes again under the
- * same idempotency key: a request the server did apply is answered from its receipt, already
- * submitted, rather than refused or duplicated.
- */
 const submitRetry = { totalMs: 10 * 60_000, pauseMs: 2_000 };
-/**
- * Whether a submission failure is the control plane not answering — the request's own timeout
- * (`AbortSignal.timeout` rejects as a TimeoutError), a refused or reset connection — never the
- * server's own considered refusal, which `context.api` marks `confirmedRefusal`.
- */
+/** Whether a submission failure is the control plane not answering, never a `confirmedRefusal`. */
 export function unansweredSubmit(error: unknown): boolean {
   if (!error || typeof error !== 'object' || (error as { confirmedRefusal?: unknown }).confirmedRefusal) return false;
   const { name, message } = error as { name?: unknown; message?: unknown };
@@ -85,22 +76,18 @@ export function unansweredSubmit(error: unknown): boolean {
   const text = typeof message === 'string' ? message : '';
   return /^(?:fetch failed|terminated)$/.test(text) || /Control plane unreachable at|operation was aborted due to timeout|socket hang up|ECONNRESET/.test(text);
 }
-const retryBoundText = (ms: number) => ms % 60_000 === 0 ? `${Math.round(ms / 60_000)} minutes` : `${Math.round(ms / 1000)} seconds`;
-/**
- * GY-3330: submit, and while the control plane has not answered — the request timed out or the
- * connection failed — wait and send the same submission again, one line per retry, for at most
- * `totalMs` in total. The idempotency key the caller holds across every attempt is what makes the
- * repeat safe. Any other failure, the server's own refusal and the GitHub pause `submitThroughPause`
- * bounds among them, is thrown at once.
- */
+
+/** Resend the same idempotent submission while the control plane does not answer, up to `totalMs`. */
 export function submitUntilAnswered<T>(submit: () => Promise<T>, options: Partial<typeof submitRetry> & RetryHooks = {}): Promise<T> {
   const bounds = { ...submitRetry, ...options };
-  return retrySubmit(submit, options, (error, attempt, now, started) => {
-    if (!unansweredSubmit(error)) throw error;
+  return retrySubmit(submit, options, (error, attempt) => {
+    if (!unansweredSubmit(error)) return null;
     const reason = messageOf(error);
-    if (now - started + bounds.pauseMs > bounds.totalMs)
-      throw Object.assign(new Error(`${reason} (complete keeps sending the same head under the same idempotency key for at most ${retryBoundText(bounds.totalMs)}; nothing was duplicated, so run complete again once the control plane answers)`), { cause: error });
-    return { wait: bounds.pauseMs, line: `the control plane has not answered the submission (${reason}); complete sends the same head under the same idempotency key again in ${Math.round(bounds.pauseMs / 1000)}s (retry ${attempt + 1}, at most ${retryBoundText(bounds.totalMs)} in total)` };
+    return {
+      wait: bounds.pauseMs, maxWaitMs: bounds.totalMs,
+      expired: `${reason} (complete keeps sending the same head under the same idempotency key for at most ${retryBoundText(bounds.totalMs)}; nothing was duplicated, so run complete again once the control plane answers)`,
+      line: `the control plane has not answered the submission (${reason}); complete sends the same head under the same idempotency key again in ${Math.round(bounds.pauseMs / 1000)}s (retry ${attempt + 1}, at most ${retryBoundText(bounds.totalMs)} in total)`,
+    };
   }, attempt => `the control plane answered retry ${attempt}: the submission was already recorded — one idempotency key, so one submission`);
 }
 
@@ -110,12 +97,8 @@ export function worktreeHead(root: string): string {
   if (result.status !== 0) throw new Error(`complete --head could not read the worktree's HEAD: ${result.stderr.trim() || result.error?.message || `git exited ${result.status}`}`);
   return result.stdout.trim();
 }
-/**
- * What `complete GY-N EPOCH [--head [SHA]]` submits (GY-1523): `{epoch, head}`, the SHA defaulting
- * to the worktree's HEAD. parseArgs has no flag with an optional value, so `--head` and the SHA that
- * follows it (unless the next word is a flag) are taken out before the positionals are parsed.
- */
-/** The arguments' own validity, before any worktree or control plane is touched: a misused complete (a positional PR number) is refused first. */
+
+/** Validate `complete GY-N EPOCH [--head [SHA]]` arguments before touching any worktree or control plane. */
 export function completeArgs(args: readonly string[]): { epoch: number; head?: string } {
   const rest: string[] = []; let head: string | undefined;
   for (let index = 0; index < args.length; index++) {
@@ -136,16 +119,7 @@ export function completionBody(args: readonly string[], headOf: () => string): {
   return { epoch, head: sha };
 }
 
-/**
- * GY-2517: the failing test files the item's latest merge-writer refusal names, or none. The trial
- * refuses `trial failed: tests <file, …>` (merge-writer/executor.ts); a conflict, a failed build
- * step or a trial that reached no verdict, a revert refusal and no refusal at all name no test
- * files, so none is re-run for them.
- * GY-2979: since GY-2960 an entry is a label, `FILE: case title`, and a first failing case rides
- * after the files, its own commas splitting into prose — so an entry names a file only when the
- * text before its ': ' is a path to an existing test file of `root`, the tree the rerun would run;
- * anything else — a title fragment, an entry naming no file — names none.
- */
+/** Failing test files named by the item's latest merge-writer refusal (`trial failed: tests ...`), filtered to existing files under `root`. */
 const testFilePath = /^tests\/[\w./-]+$/;
 export function trialFailureTests(refusal: { kind: string; reason: string } | null | undefined, root?: string): string[] {
   const prefix = 'trial failed: tests ';
@@ -153,55 +127,40 @@ export function trialFailureTests(refusal: { kind: string; reason: string } | nu
   const files = new Set<string>();
   for (const entry of (refusal.reason.split('\n')[0] ?? '').slice(prefix.length).split(',')) {
     const path = (entry.split(': ')[0] ?? '').trim();
-    if (!testFilePath.test(path)) continue;
-    if (root && !existsSync(join(root, path))) continue;
-    files.add(path);
+    if (testFilePath.test(path) && (!root || existsSync(join(root, path)))) files.add(path);
   }
   return [...files];
 }
-/** The rerun runs under the trial's own bound: its failing files are a subset of what the trial ran (GY-2517). The bound is one deadline for the whole rerun, its retry and base run included (GY-3551). */
+
+/** Shared deadline budget for the whole pre-submit rerun (first run, retry, and base comparison). */
 export const rerunBound = { ms: trialTimeoutMinutes * 60_000 };
 const boundText = (ms: number) => ms % 60_000 === 0 ? `${ms / 60_000} min` : `${Math.round(ms / 1000)} s`;
-/**
- * GY-2974: the command that runs exactly `files` in `root`. `npm test -- FILES` ran the whole suite
- * wherever the test script already globs every file (Open City's GY-101 hung 24 minutes on it), so
- * the files go straight to a runner: Mainworks's own suite runner, which runs just the files it is
- * given under the suite's isolation, else node's test runner, through tsx when the tree installs it.
- */
+
+/** Command that runs only `files` in `root`, via Mainworks's runner or `node --test` (with tsx when installed). */
 export function rerunCommand(root: string, files: readonly string[]): [string, string[]] {
   if (existsSync(join(root, 'tests', 'helpers', 'run-tests.ts'))) return [process.execPath, ['--import', 'tsx', 'tests/helpers/run-tests.ts', ...files]];
   let tsx = true;
   try { createRequire(join(root, 'package.json')).resolve('tsx'); } catch { tsx = false; }
   return [process.execPath, [...(tsx ? ['--import', 'tsx'] : []), '--test', ...files]];
 }
-/**
- * GY-2517: re-run `files` in the worktree and answer whether they passed, with the output captured
- * so the caller prints it. The run is its own process group, killed whole at the bound (GY-2974);
- * `timedOut` marks a run the bound ended — GY-2980: a fault of the run, judged beside every other
- * rerun fault, never a refusal by itself.
- */
+
+/** Re-run `files` in `root` inside an isolated temp/home scratch dir and process group, bounded by `deadline`. */
 export async function rerunTrialFiles(root: string, files: readonly string[], run: ChildRun = defaultChildRun, deadline = Date.now() + rerunBound.ms): Promise<{ ok: boolean; output: string; timedOut?: true }> {
   const [command, args] = rerunCommand(root, files);
   let scratch: string | undefined;
   try {
-    // /var/tmp is durable scratch available to confined workers. Keep it short and outside
-    // the checkout: fixture sockets have a pathname bound and upward lookups must stay clean.
-    // The operator HOME stays read-only, including for runners that relocate tmpfs beneath HOME.
-    // A trial shard on an added host has a read-only /var/tmp: its tmpdir serves there.
+    // Use /var/tmp when writable (durable short paths outside checkout), falling back to os.tmpdir().
     scratch = await mkdtemp('/var/tmp/gy-r').catch(() => mkdtemp(join(tmpdir(), 'gy-r')));
     const home = join(scratch, 'home'), temporary = join(scratch, 'tmp');
     await mkdir(home); await mkdir(temporary); await chmod(temporary, trialTemporaryMode);
-    // A NODE_TEST_CONTEXT inherited from an enclosing test run suppresses the child's runner.
     const { NODE_TEST_CONTEXT: _, ...inherited } = process.env;
     const env = { ...inherited, ...trialHomeVariables(home), ...trialTemporaryVariables(temporary),
       PATH: [dirname(process.execPath), inherited.PATH].filter(Boolean).join(delimiter) };
     return { ok: true, output: await run(command, args, { cwd: root, env, timeoutMs: Math.max(1, deadline - Date.now()), group: true }) };
-  }
-  catch (error: any) {
-    const output = `${error.stdout ?? ''}${error.stderr ?? ''}` || (error instanceof Error ? error.message : String(error));
+  } catch (error: any) {
+    const output = `${error.stdout ?? ''}${error.stderr ?? ''}` || messageOf(error);
     return error?.timedOut ? { ok: false, output, timedOut: true } : { ok: false, output };
-  }
-  finally { if (scratch) await rm(scratch, { recursive: true, force: true }); }
+  } finally { if (scratch) await rm(scratch, { recursive: true, force: true }); }
 }
 
 /** One failing case a rerun's output names: the case, where the run locates it, and the timing the runner reported. */
@@ -215,65 +174,41 @@ const tapFailure = /^\s*not ok \d+ - (.+?)(\s+#\s+(?:TODO|SKIP)\b.*)?$/i;
 const fileLevelFailure = /^tests\/[\w./-]+\.test\.ts$/;
 const testAtLine = /^\s*test at (\S+):(\d+):\d+/;
 const stackFrame = /\(([^()\s]+):(\d+):\d+\)/;
+const cleanLines = (output: string) => output.split('\n').map(raw => raw.replace(rerunTimestamp, '').replace(rerunAnsi, ''));
 const failureMarker = (line: string): { name: string; durationMs: number | null } | null => {
   const spec = specFailure.exec(line), tap = spec ? null : tapFailure.exec(line);
   const name = (spec?.[1] ?? (tap && !tap[2] ? tap[1] : null))?.trim() ?? null;
   if (!name || name.length > 500 || fileLevelFailure.test(name)) return null;
   return { name, durationMs: spec ? Math.round(Number(spec[2]!)) : null };
 };
-/** Where a run located a failing case, as a refusal names it. */
 export const locateRerunCase = (found: RerunCase) => `${found.case}${found.file ? ` at ${found.file}:${found.line}` : ''}`;
 
-/**
- * GY-2968: the failing cases a rerun's runner output names, in order, without the file-level
- * `not ok tests/x.test.ts` lines. Each case carries the file and line the run itself reports —
- * node's failing-tests summary pairs a `test at file:line` line with the case printed under it,
- * and a stack frame naming one of the run's files locates a case the summary does not — and the
- * timing the spec marker carries. A case located in none of the rerun's own files stays
- * unlocated; the refusal keeps the run's output beside it, so what this run failed is named
- * either way.
- */
+/** Parse failing cases and their file/line locations from node/TAP runner output. */
 export function rerunFailingCases(output: string, files: readonly string[]): RerunCase[] {
-  const lines = output.split('\n').map(raw => raw.replace(rerunTimestamp, '').replace(rerunAnsi, ''));
+  const lines = cleanLines(output);
   const cases: RerunCase[] = [], byName = new Map<string, RerunCase>();
   let current: RerunCase | null = null;
   for (let index = 0; index < lines.length; index++) {
-    const marker = failureMarker(lines[index]!);
+    const line = lines[index]!;
+    const marker = failureMarker(line);
     if (marker) {
-      const known = byName.get(marker.name);
-      if (known) { current = known; continue; } // node's failing-tests summary repeats the run's own marker
-      current = { case: marker.name, file: null, line: null, durationMs: marker.durationMs };
-      cases.push(current); byName.set(marker.name, current);
+      current = byName.get(marker.name) ?? { case: marker.name, file: null, line: null, durationMs: marker.durationMs };
+      if (!byName.has(marker.name)) { cases.push(current); byName.set(marker.name, current); }
       continue;
     }
-    const target = (): RerunCase | null => {
-      // node's failing-tests summary pairs a `test at` with the case printed just below it; any
-      // other locator line belongs to the case opened above it.
-      const below = failureMarker(lines[index + 1] ?? '');
-      return (below ? byName.get(below.name) : null) ?? current;
-    };
-    const at = testAtLine.exec(lines[index]!);
-    if (at && files.includes(at[1]!)) {
-      const located = target();
-      if (located && located.file === null) { located.file = at[1]!; located.line = Number(at[2]); }
-      continue;
-    }
-    const frame = stackFrame.exec(lines[index]!);
-    if (!frame) continue;
-    const path = frame[1]!.replace(/^file:\/\//, '');
-    const file = files.find(candidate => path === candidate || path.endsWith(`/${candidate}`));
-    const located = target();
-    if (file && located && located.file === null) { located.file = file; located.line = Number(frame[2]); }
+    const at = testAtLine.exec(line), frame = at ? null : stackFrame.exec(line);
+    const file = at ? (files.includes(at[1]!) ? at[1]! : undefined)
+      : frame ? files.find(candidate => { const path = frame[1]!.replace(/^file:\/\//, ''); return path === candidate || path.endsWith(`/${candidate}`); })
+        : undefined;
+    if (!file) continue;
+    const below = failureMarker(lines[index + 1] ?? '');
+    const located = (below ? byName.get(below.name) : null) ?? current;
+    if (located && located.file === null) { located.file = file; located.line = Number((at ?? frame)![2]); }
   }
   return cases;
 }
 
-/**
- * GY-2968: run `files` on the base commit's own tree — the base extracted to a scratch tree beside
- * the worktree's `.graphyard/` state, this worktree's node_modules linked in — and answer whether
- * they fail, with the output captured. The base's own files answer, never this change's; a tree
- * that cannot be extracted answers null, and the caller refuses rather than accept unverified.
- */
+/** Extract `base` to a scratch tree with this worktree's `node_modules` linked in and run `files` there. */
 export async function rerunBaseFiles(root: string, base: string, files: readonly string[], run: ChildRun = defaultChildRun, deadline = Date.now() + rerunBound.ms): Promise<{ ok: boolean; output: string } | null> {
   let scratch: string;
   try { await mkdir(join(stateDirectory(root), 'verify'), { recursive: true }); scratch = await mkdtemp(join(stateDirectory(root), 'verify', 'rerun-')); } catch { return null; }
@@ -289,25 +224,12 @@ export async function rerunBaseFiles(root: string, base: string, files: readonly
 
 const ownProofs = (work: { criteria?: { proofs?: readonly string[] }[] }) => new Set((work.criteria ?? []).flatMap(criterion => criterion.proofs ?? []));
 
-/**
- * GY-2980: the note a rerun fault puts on the item's history — the reason the rerun could not
- * judge the head, with the run's last 20 lines. The merge trial, which runs the whole suite and
- * names failing cases, judges the head as for any submission. The note is bounded where it is
- * built, so a refusal naming many files can never make the control plane refuse its submission.
- */
 export interface RerunNote { note: string; output: string }
 const rerunNote = (reason: string, output: string): RerunNote => ({ note: `pre-submit rerun could not judge: ${reason}`.slice(0, 500), output: output.trimEnd().split('\n').slice(-20).join('\n').slice(-20000) });
-
-/**
- * The failing cases a run of `files` names — but only a run that can judge anything (GY-2980): a
- * run the bound killed, or one that failed without naming a case (the runner could not start or
- * find a file), leaves the note the submission records instead.
- */
 const judged = (rerun: { ok: boolean; output: string; timedOut?: true }, files: readonly string[], what: string): { cases: RerunCase[]; note?: RerunNote } => {
   if (rerun.timedOut) return { cases: [], note: rerunNote(`${what} exceeded ${boundText(rerunBound.ms)} and was killed`, rerun.output) };
   const cases = rerunFailingCases(rerun.output, files);
   if (!rerun.ok && !cases.length) {
-    // GY-3577: a run that never started says why — the spawn error, else the output's first error line.
     const why = rerun.output.split('\n').map(line => line.trim()).find(line => /error/i.test(line) || /\bE[A-Z]{4,}\b/.test(line));
     return { cases: [], note: rerunNote(`${what} failed without naming a failing case${why ? `: ${why}` : ''}`, rerun.output) };
   }
@@ -315,74 +237,53 @@ const judged = (rerun: { ok: boolean; output: string; timedOut?: true }, files: 
 };
 
 /**
- * What the rerun's failure means for this head, thrown as a refusal or returned as the notes the
- * submission records on the item's history. The one refusal a completed rerun names at once: a
- * failing case of the item's own proofs, the refusal naming what this run failed — never an
- * earlier refusal's text. Failing cases outside the item's proofs retry once, just their files,
- * on the head and then on the base: one that passes on the retry is a flake the history records;
- * one the base fails too is recorded as a base failure; only one that fails the head again and
- * passes on the base refuses.
- * GY-2980: a fault of the rerun itself — the run exceeded its bound, the runner could not start
- * or find a file, the output names no case, the base could not be resolved or run — is no
- * refusal: the submission carries a note (`pre-submit rerun could not judge: <reason>`, with the
- * run's last 20 lines) and the merge trial judges the head as for any submission.
+ * Judge a failing pre-submit rerun: refuse immediately on own-proof failures; retry outside cases
+ * once on head then on base to classify flakes vs base failures vs head-only regressions; record
+ * rerun faults as a note rather than refusing.
  */
 export async function judgeRerun(root: string, work: { key: string; criteria?: { proofs?: readonly string[] }[]; mergeLedger?: { baseTip?: string | null } | null }, failing: readonly string[], rerun: { ok: boolean; output: string; timedOut?: true }, run: ChildRun = defaultChildRun, deadline = Date.now() + rerunBound.ms): Promise<{ flaked: RerunCase[]; baseFailures: RerunCase[]; note?: RerunNote }> {
+  const withNote = (note: RerunNote, flaked: RerunCase[] = []) => ({ flaked, baseFailures: [] as RerunCase[], note });
+  const tail = (output: string) => output.trimEnd().slice(-4000);
   const first = judged(rerun, failing, `the rerun of ${failing.join(', ')}`);
-  if (first.note) return { flaked: [], baseFailures: [], note: first.note };
-  const cases = first.cases;
+  if (first.note) return withNote(first.note);
   const proofs = ownProofs(work);
-  const own = (found: RerunCase) => { const proof = leadingProof(found.case); return !!proof && proofs.has(proof); };
-  const outside = cases.filter(found => !own(found));
-  if (outside.length < cases.length)
-    throw new Error(`complete refused: the merge trial's failing tests still fail on this head: ${cases.map(locateRerunCase).join(', ')}:\n${rerun.output.trimEnd().slice(-4000)}`);
-  // Just the failing cases' files retry; the whole refusal list only when a case's file went unnamed.
+  const outside = first.cases.filter(found => { const proof = leadingProof(found.case); return !proof || !proofs.has(proof); });
+  if (outside.length < first.cases.length)
+    throw new Error(`complete refused: the merge trial's failing tests still fail on this head: ${first.cases.map(locateRerunCase).join(', ')}:\n${tail(rerun.output)}`);
   const retryFiles = outside.every(found => found.file) ? [...new Set(outside.map(found => found.file!))] : [...failing];
   const retryRun = await rerunTrialFiles(root, retryFiles, run, deadline);
   const retry = judged(retryRun, retryFiles, `the retry of ${retryFiles.join(', ')}`);
-  if (retry.note) return { flaked: [], baseFailures: [], note: retry.note };
-  const flaked = outside.filter(found => !retry.cases.some(repeated => repeated.case === found.case));
-  const still = outside.filter(found => retry.cases.some(repeated => repeated.case === found.case));
+  if (retry.note) return withNote(retry.note);
+  const retryNames = new Set(retry.cases.map(entry => entry.case));
+  const flaked = outside.filter(found => !retryNames.has(found.case));
+  const still = outside.filter(found => retryNames.has(found.case));
   if (!still.length) return { flaked, baseFailures: [] };
-  // A case that failed twice on the head is judged against the base: the refused trial's own base
-  // tip, else the merge base with the base branch's remote tip.
   const base = typeof work.mergeLedger?.baseTip === 'string' && /^[0-9a-f]{40}$/.test(work.mergeLedger.baseTip) ? work.mergeLedger.baseTip.toLowerCase() : changeBase(root);
-  if (!base) return { flaked, baseFailures: [], note: rerunNote('the base to compare the failing cases against could not be resolved here', retryRun.output) };
+  if (!base) return withNote(rerunNote('the base to compare the failing cases against could not be resolved here', retryRun.output), flaked);
   const onBase = await rerunBaseFiles(root, base, retryFiles, run, deadline);
-  if (!onBase) return { flaked, baseFailures: [], note: rerunNote(`the base ${base.slice(0, 12)} could not be run to compare`, retryRun.output) };
+  if (!onBase) return withNote(rerunNote(`the base ${base.slice(0, 12)} could not be run to compare`, retryRun.output), flaked);
   const baseRun = judged(onBase, retryFiles, `the base run of ${retryFiles.join(', ')}`);
-  if (baseRun.note) return { flaked, baseFailures: [], note: baseRun.note };
-  const headOnly = still.filter(found => !baseRun.cases.some(repeated => repeated.case === found.case));
-  if (headOnly.length) throw new Error(`complete refused: ${headOnly.map(locateRerunCase).join(', ')} ${headOnly.length === 1 ? 'fails' : 'fail'} on this head again and ${headOnly.length === 1 ? 'passes' : 'pass'} on the base ${base.slice(0, 12)}:\n${retryRun.output.trimEnd().slice(-4000)}`);
+  if (baseRun.note) return withNote(baseRun.note, flaked);
+  const baseNames = new Set(baseRun.cases.map(entry => entry.case));
+  const headOnly = still.filter(found => !baseNames.has(found.case));
+  if (headOnly.length) throw new Error(`complete refused: ${headOnly.map(locateRerunCase).join(', ')} ${headOnly.length === 1 ? 'fails' : 'fail'} on this head again and ${headOnly.length === 1 ? 'passes' : 'pass'} on the base ${base.slice(0, 12)}:\n${tail(retryRun.output)}`);
   return { flaked, baseFailures: still };
 }
 
-/**
- * `complete GY-N EPOCH [--head [SHA]]` (GY-1523): submit the commit and end the lease; nothing is
- * pushed, since the shared object store already holds it. Beside the control plane's answer it
- * reports the worker's own verification of HEAD (`mainworks verify GY-N`): which
- * mechanical proofs were run and their outcome, which proofs are outstanding, or that none was run.
- * The report never changes what is submitted — the gates decide from trusted evidence alone — but a
- * head whose proof failed here is the head the control plane returns before review.
- */
 /** Run the refused trial files inside the caller's private checkout. */
 export async function completionRerun(root: string, work: any) {
-    const failing = trialFailureTests(work.mergeLedger?.refusal, root);
-    let rerun: { flaked: RerunCase[]; baseFailures: RerunCase[]; note?: RerunNote } = { flaked: [], baseFailures: [] };
-    if (failing.length) {
-      console.error(`complete re-runs the merge trial's failing tests on this head before submitting: ${failing.join(', ')}`);
-      const deadline = Date.now() + rerunBound.ms;
-      const first = await rerunTrialFiles(root, failing, defaultChildRun, deadline);
-      // GY-2968: a failing case outside the item's proofs retries once on the head and once on the
-      // base before anything is refused — a flake or a base failure is recorded, not a refusal.
-      // GY-2980: a fault of the rerun itself is no refusal either — the note travels with the
-      // submission and the merge trial judges the head.
-      if (!first.ok) rerun = await judgeRerun(root, work, failing, first, defaultChildRun, deadline);
-      if (rerun.note) console.error(rerun.note.note);
-      if (rerun.flaked.length) console.error(`complete records the flaked ${rerun.flaked.map(locateRerunCase).join(', ')} on ${work.key}'s history`);
-      if (rerun.baseFailures.length) console.error(`complete records the base failures ${rerun.baseFailures.map(locateRerunCase).join(', ')} on ${work.key}'s history`);
-    }
-    return rerun;
+  const failing = trialFailureTests(work.mergeLedger?.refusal, root);
+  if (!failing.length) return { flaked: [] as RerunCase[], baseFailures: [] as RerunCase[] };
+  console.error(`complete re-runs the merge trial's failing tests on this head before submitting: ${failing.join(', ')}`);
+  const deadline = Date.now() + rerunBound.ms;
+  const first = await rerunTrialFiles(root, failing, defaultChildRun, deadline);
+  const rerun: { flaked: RerunCase[]; baseFailures: RerunCase[]; note?: RerunNote } = first.ok
+    ? { flaked: [], baseFailures: [] }
+    : await judgeRerun(root, work, failing, first, defaultChildRun, deadline);
+  if (rerun.note) console.error(rerun.note.note);
+  if (rerun.flaked.length) console.error(`complete records the flaked ${rerun.flaked.map(locateRerunCase).join(', ')} on ${work.key}'s history`);
+  if (rerun.baseFailures.length) console.error(`complete records the base failures ${rerun.baseFailures.map(locateRerunCase).join(', ')} on ${work.key}'s history`);
+  return rerun;
 }
 
 export interface CompletePreflightOptions {
@@ -390,14 +291,18 @@ export interface CompletePreflightOptions {
   baseBranch?: string;
   /** Child runner for git and fast-gate invocations; defaults to `defaultChildRun`. */
   run?: ChildRun;
-  /** GY-3850: the install's recorded owner; when given, every commit the head adds over the base must be authored by them. */
+  /** Install's recorded owner; when given, every commit the head adds over the base must be authored by them. */
   owner?: CheckInOwner;
-  /** GY-3912: the owner in force when the attempt was claimed; commits authored with it are accepted too. */
+  /** Owner in force when the attempt was claimed; commits authored with it are accepted too. */
   claimOwner?: CheckInOwner | null;
 }
 
 const fullSha = /^[0-9a-f]{40}$/i;
 type Git = (args: string[]) => Promise<string>;
+const showFile = (git: Git, rev: string, path: string) => git(['show', `${rev}:${path}`]).catch(() => '');
+const nameStatus = (out: string) => out.split('\n').filter(line => line.trim()).map(line => line.trim().split('\t') as [string, string]).filter(([, path]) => Boolean(path));
+const changedFiles = async (git: Git, from: string | null, to: string) =>
+  nameStatus(await git(from ? ['diff', '--name-status', '--no-renames', from, to] : ['diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '--root', to]));
 
 async function fetchedBaseTip(git: Git, baseBranch?: string): Promise<string | null> {
   const candidates = baseBranch ? [`refs/remotes/origin/${baseBranch}`] : ['refs/remotes/origin/main', 'refs/remotes/origin/HEAD'];
@@ -410,7 +315,7 @@ async function fetchedBaseTip(git: Git, baseBranch?: string): Promise<string | n
   return null;
 }
 
-/** GY-3892: the fast static rule test files the trial always adds (GY-3826). */
+/** Fast static rule test files the trial always adds. */
 const staticRuleTests = [
   'tests/architecture.test.ts',
   'tests/architecture-pinned.test.ts',
@@ -421,9 +326,9 @@ const staticRuleTests = [
   'tests/owner-asks-only-for-passwords-money-credentials.test.ts',
 ] as const;
 
-/** First failing detail line from a static-rule test run: an offending `path:line:...` line if present, else the first assertion/error line. */
+/** First failing detail line from a static-rule test run: an offending `path:line:...` line, else the first assertion/error line. */
 function firstFailingLine(output: string): string | null {
-  const cleaned = output.split('\n').map(raw => raw.replace(rerunTimestamp, '').replace(rerunAnsi, '').trim());
+  const cleaned = cleanLines(output).map(line => line.trim());
   const slice = cleaned.slice(Math.max(0, cleaned.findIndex(line => failureMarker(line) !== null)));
   for (const line of slice) {
     const match = /^[-+]?\s*['"]?([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+:\d+:[^'"]*)/.exec(line);
@@ -432,8 +337,9 @@ function firstFailingLine(output: string): string | null {
   return slice.find(line => /^(?:AssertionError\b|Error:|\+ |actual:)/.test(line)) ?? slice.find(line => line && !failureMarker(line)) ?? null;
 }
 
-/** Run a set of rule test files as the trial would, answering the trial's own refusal for a failing run, else null. */
+/** Run rule test files as the trial would, returning the trial's refusal for a failing run, else null. */
 async function ruleTestFailure(root: string, files: readonly string[], run: ChildRun, detailLine: boolean): Promise<string | null> {
+  if (!files.length) return null;
   const result = await rerunTrialFiles(root, files, run);
   if (result.ok) return null;
   const cases = rerunFailingCases(result.output, files);
@@ -443,21 +349,13 @@ async function ruleTestFailure(root: string, files: readonly string[], run: Chil
 }
 
 const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** Whether a commit message rules `path` with one of `words` ("PATH — out of scope: WHY"). */
 const ruledPath = (path: string, words: string, messages: string) => new RegExp(`(?:^|[^\\w./-])${escapeRegex(path)}\\s*(?:[-–—:]\\s*)?(?:${words})\\b`, 'i').test(messages);
-/** `git diff --name-status` output as [status, path] pairs. */
-const nameStatus = (out: string) => out.split('\n').filter(line => line.trim()).map(line => line.trim().split('\t') as [string, string]).filter(([, path]) => Boolean(path));
-
 const commandCall = '(?:mainworks|\\$?\\{[^}]*(?:COMMAND_NAME|cli|cliPath)[^}]*\\})\\s+';
 const commandCallPattern = new RegExp(`${commandCall}([a-z][a-z0-9-]{2,})(?=[:\\s'"\`/<]|$)`, 'g');
 const commandFor = (name: string) => new RegExp(`${commandCall}${escapeRegex(name)}(?=[:\\s'"\`/<]|$)`);
 const siblingSweepScope = /^(?:src|web|docs)\//;
 
-/**
- * GY-4054: incomplete sweeps leaving untouched sibling callers/surfaces behind was the top shared
- * review and product-review rework cause in the 6 h before filing. Detects CLI command renames
- * (`mainworks OLD` -> `mainworks NEW`, `${cli} OLD` -> `${cli} NEW`, etc.) in non-test hunks.
- */
+/** Detect CLI command renames (`mainworks OLD` -> `mainworks NEW`) in non-test diff hunks. */
 function detectCommandRenames(diff: string): { from: string; to: string }[] {
   const renames = new Map<string, { from: string; to: string }>();
   let inScope = false, removed = new Set<string>(), added = new Set<string>();
@@ -477,11 +375,7 @@ function detectCommandRenames(diff: string): { from: string; to: string }[] {
   return [...renames.values()];
 }
 
-/**
- * GY-4054: when a head renames a CLI command, refuses untouched sibling callers and user-facing
- * surfaces under `src/`, `web/`, and `docs/` that still reference only the old command, unless
- * updated to include the new command or ruled out of scope (`PATH — out of scope: WHY`).
- */
+/** Refuse untouched sibling callers/surfaces under `src/`, `web/`, `docs/` when a head renames a CLI command. */
 async function validateSiblingCommandSweep(git: Git, head: string, diff: string, commitMessages: string): Promise<string | null> {
   for (const { from, to } of detectCommandRenames(diff)) {
     let grepOut = '';
@@ -492,13 +386,12 @@ async function validateSiblingCommandSweep(git: Git, head: string, diff: string,
     for (const raw of grepOut.split('\n')) {
       if (!raw.startsWith(`${head}:`)) continue;
       const [, path, lineNo, text] = /^([^:]*):([^:]*):(.*)$/s.exec(raw.slice(head.length + 1)) ?? [];
-      if (path === undefined || firstByFile.has(path)) continue;
-      if (oldPattern.test(text!)) firstByFile.set(path, `${path}:${lineNo}: ${text!.trim()}`);
+      if (path !== undefined && !firstByFile.has(path) && oldPattern.test(text!)) firstByFile.set(path, `${path}:${lineNo}: ${text!.trim()}`);
     }
     const missed: string[] = [];
     for (const [path, detail] of firstByFile) {
       if (ruledPath(path, 'out\\s+of\\s+scope|kept\\s+old\\s+command', commitMessages)) continue;
-      if (!newPattern.test(await git(['show', `${head}:${path}`]).catch(() => ''))) missed.push(detail);
+      if (!newPattern.test(await showFile(git, head, path))) missed.push(detail);
     }
     if (missed.length) {
       return `complete refused: this head renames command \`${from}\` to \`${to}\`, but untouched sibling files still reference \`${from}\`:\n`
@@ -511,18 +404,9 @@ async function validateSiblingCommandSweep(git: Git, head: string, diff: string,
 
 const trialAbsentBinaryCall = /\blocalTransport\s*\(|\b(?:spawn|spawnSync|execFile|execFileSync|exec|execSync)\s*\(\s*['"`](?:docker|mise)\b|['"`]mise['"`]\s*,\s*\[/;
 
-/**
- * GY-4119: flawed or trial-incompatible proof / regression tests were the largest review rework
- * cause in the 6 h after GY-4054 went live (6 of 13 review reworks). Extends step 2's bound-proof
- * check with two fast git-only checks on bound proof files:
- * 1. Added/modified bound proofs must not invoke host-only binaries absent from the private
- *    merge-trial container (`docker` via `localTransport()`, `docker`/`mise` via child_process)
- *    unless ruled `PATH — trial-safe: WHY`.
- * 2. A head that only modifies existing bound proof file(s) in place cannot fail on the base tip
- *    because the trial overlays those files onto base; move flake pins to a new `*-pinned.test.ts`.
- */
+/** Refuse bound proofs that only edit existing bound files in place or invoke host-only `docker`/`mise` binaries. */
 async function validateBoundProofFiles(git: Git, head: string, baseFrom: string, boundFiles: ReadonlySet<string>, commitMessages: string): Promise<string | null> {
-  const changed = nameStatus(await git(['diff', '--name-status', '--no-renames', baseFrom, head]));
+  const changed = await changedFiles(git, baseFrom, head);
   const modifiedExistingBound = changed.filter(([status, path]) => status === 'M' && boundFiles.has(path)).map(([, path]) => path);
   if (modifiedExistingBound.length && changed.every(([, path]) => boundFiles.has(path))) {
     return `complete refused: this head only edits existing bound proof file(s) in place (${modifiedExistingBound.join(', ')}), so the merge trial's base-tip check overlays the fix onto base and the proof will pass before the change.\n`
@@ -531,7 +415,7 @@ async function validateBoundProofFiles(git: Git, head: string, baseFrom: string,
   const hostOnlyCalls: string[] = [];
   for (const [status, path] of changed) {
     if ((status !== 'A' && status !== 'M') || !boundFiles.has(path) || ruledPath(path, 'trial-safe', commitMessages)) continue;
-    const lines = (await git(['show', `${head}:${path}`]).catch(() => '')).split('\n').map(line => line.trim());
+    const lines = (await showFile(git, head, path)).split('\n').map(line => line.trim());
     const index = lines.findIndex(line => !line.startsWith('//') && !line.startsWith('/*') && !line.startsWith('*') && trialAbsentBinaryCall.test(line));
     if (index >= 0) hostOnlyCalls.push(`${path}:${index + 1}: ${lines[index]}`);
   }
@@ -541,13 +425,7 @@ async function validateBoundProofFiles(git: Git, head: string, baseFrom: string,
     + '\nStub or inject the transport/binary so the proof runs in the trial container, or add a line "PATH — trial-safe: WHY" to a commit message if it is stubbed/gated, then complete again.';
 }
 
-/**
- * GY-4038: unmet acceptance criteria was code review's largest rework cause after GY-3939.
- * Requires a commit-message ruling "AC-N — met: HOW" for each non-bootstrap criterion, and refuses
- * any criterion left unruled or whose latest ruling is unmet/not met. Expects commitMessages in
- * chronological order (`git log --reverse --format=%B`) so a later commit or line supersedes an
- * earlier mention.
- */
+/** Require a chronological commit-message ruling "AC-N — met: HOW" for each non-bootstrap criterion. */
 function validateCriteriaRulings(commitMessages: string, criteria: readonly { id: string; text?: string; bootstrap?: unknown }[]): string | null {
   const lines = commitMessages.split('\n');
   const unmet: typeof criteria[number][] = [], unruled: typeof criteria[number][] = [];
@@ -570,45 +448,23 @@ function validateCriteriaRulings(commitMessages: string, criteria: readonly { id
     + '\nVerify each criterion above against your diff (code, callers, edge cases and proofs) and add a line "AC-N — met: HOW" for each to a commit message, then complete again.';
 }
 
-/**
- * GY-4524: parse each added or modified `e2e/cases/*.json` (and `<case>.d/*.json`) in the merged
- * tree with the case schema the trial uses and refuse with the trial's own sentence.
- */
+/** Parse added/modified `e2e/cases/*.json` and `<case>.d/*.json` in `tree` with the trial's case schema. */
 async function validateAddedOrModifiedCases(git: Git, tree: string, addedOrModified: readonly string[]): Promise<string | null> {
   for (const path of addedOrModified) {
-    const caseMatch = /^e2e\/cases\/([^/]+)\.json$/.exec(path);
-    const stepMatch = caseMatch ? null : /^e2e\/cases\/([^/]+)\.d\/[^/]+\.json$/.exec(path);
-    const name = caseMatch?.[1] ?? stepMatch?.[1];
-    if (!name) continue;
+    const match = /^e2e\/cases\/([^/]+)(?:\.json|\.d\/[^/]+\.json)$/.exec(path);
+    if (!match) continue;
     const source = await git(['show', `${tree}:${path}`]);
     try {
-      if (caseMatch) parseCase(path, source);
-      else parseStepFile(path, source);
+      if (path.includes('.d/')) parseStepFile(path, source);
+      else parseCase(path, source);
     } catch (error) {
-      return trialFailureReason({
-        run: {
-          build: 'pass',
-          tests: { passed: 0, failed: [], files: 0 },
-          e2e: [{ proof: `e2e:${name}`, case: name, executed: 0, failed: 1, failingStep: messageOf(error) }],
-        },
-      });
+      return trialFailureReason({ run: { build: 'pass', tests: { passed: 0, failed: [], files: 0 }, e2e: [{ proof: `e2e:${match[1]}`, case: match[1]!, executed: 0, failed: 1, failingStep: messageOf(error) }] } });
     }
   }
   return null;
 }
 
-/**
- * GY-3638: fast local preflight before `complete` submits a head. Refuses in seconds what the
- * merge writer would refuse after review, the queue and trial start-up — reusing the executor's
- * own functions and sentences so the two can never disagree:
- * 1. `git merge-tree --write-tree` against the fetched base (`refs/remotes/origin/<baseBranch>`);
- * 2. `requiredProofFailure` over `proofTestFiles` for each non-bootstrap unit/integration proof;
- * 3. `featureCaseFailure` over the files added or modified by the head;
- * 4. `workerFastGates` when the repository carries them (`workerFastGatesPresent`);
- * 5. Changed source/test relative imports resolve in the head, then `staticRuleTests` when present;
- * 6. GY-3939: each changed assertion in an existing test is ruled "kept meaning" in a commit message;
- * 7. GY-4038: each non-bootstrap acceptance criterion is ruled "AC-N — met: HOW" in a commit message.
- */
+/** Fast local preflight before `complete` submits a head, reusing the merge-writer executor's own checks and sentences. */
 export async function completePreflight(
   root: string,
   work: { key: string; type?: string; criteria?: { id: string; text?: string; proofs: string[]; bootstrap?: unknown }[] },
@@ -638,17 +494,13 @@ export async function completePreflight(
     }
   }
 
-  // GY-3850: every commit the head adds is authored by the owner's 'NAME (Mainworks)'; GY-3912: or the claim-time owner's, or the install default.
   if (baseTip && options.owner)
     refuse(foreignAuthor(await git(['log', '--format=%H%x09%an%x09%ae', `${baseTip}..${head}`]), options.owner, options.baseBranch ? `origin/${options.baseBranch}` : baseTip.slice(0, 12), options.claimOwner));
 
-  const diffOut = baseTip && mergedTree
-    ? await git(['diff', '--name-status', '--no-renames', baseTip, mergedTree])
-    : await git(['diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '--root', head]);
-  const addedOrModified = nameStatus(diffOut).filter(([status]) => status === 'A' || status === 'M').map(([, path]) => path);
+  const addedOrModified = (await changedFiles(git, baseTip && mergedTree ? baseTip : null, mergedTree ?? head))
+    .filter(([status]) => status === 'A' || status === 'M').map(([, path]) => path);
   refuse(await validateAddedOrModifiedCases(git, mergedTree ?? head, addedOrModified));
 
-  // GY-3939: a weakened assertion was review's largest rework cause; the worker rules on each changed one first, as the reviewer will.
   let baseFrom: string | null = null, baseDiff = '', commitMessages = '';
   if (baseTip) {
     baseFrom = (await git(['merge-base', baseTip, head])).trim();
@@ -662,39 +514,27 @@ export async function completePreflight(
     }
   }
 
-  // 2. Required unit/integration proof ids must appear in tests/*.test.ts on the head
-  // (only for repositories that carry tests/*.test.ts; Go or custom-runner fixtures have none).
+  // 2. Required unit/integration proof ids and bound proof checks; 3. Feature E2E case check.
   if (criteria.length) {
     const tsTests = await git(['ls-tree', '--name-only', head, 'tests/']).then(out => out.split('\n').some(line => /^tests\/[^/]+\.test\.ts$/.test(line.trim())), () => false);
     if (tsTests) {
-      const counts: Record<string, { executed: number; failed: number; skipped: number }> = {};
-      const unitProofs = criterionProofs({ criteria: criteria.filter(entry => !entry.bootstrap) as any });
-      const found = await Promise.all(unitProofs.map(async proof => [proof, await proofTestFiles(run, root, head, [proof])] as const));
-      for (const proof of criteria.filter(entry => !entry.bootstrap).flatMap(entry => entry.proofs).filter(proof => /^e2e:/.test(proof))) counts[proof] = { executed: 1, failed: 0, skipped: 0 };
-      for (const [proof, files] of found) if (files.length) counts[proof] = { executed: 1, failed: 0, skipped: 0 };
-      refuse(requiredProofFailure({ criteria: criteria as any }, { proofs: counts }));
+      const activeCriteria = criteria.filter(entry => !entry.bootstrap);
+      const found = await Promise.all(criterionProofs({ criteria: activeCriteria as any }).map(async proof => [proof, await proofTestFiles(run, root, head, [proof])] as const));
+      const passed = [...activeCriteria.flatMap(entry => entry.proofs).filter(proof => /^e2e:/.test(proof)), ...found.filter(([, files]) => files.length).map(([proof]) => proof)];
+      refuse(requiredProofFailure({ criteria: criteria as any }, { proofs: Object.fromEntries(passed.map(proof => [proof, { executed: 1, failed: 0, skipped: 0 }])) }));
       const boundProofFiles = new Set(found.flatMap(([, files]) => files));
       if (baseFrom && boundProofFiles.size) refuse(await validateBoundProofFiles(git, head, baseFrom, boundProofFiles, commitMessages));
     }
-
-    // 3. Feature E2E case check via featureCaseFailure.
-    if (work.type === 'feature' && e2eProofsOf({ criteria: criteria as any }).length) {
+    if (work.type === 'feature' && e2eProofsOf({ criteria: criteria as any }).length)
       refuse(featureCaseFailure({ type: 'feature', criteria: criteria as any }, addedOrModified));
-    }
   }
 
-  // 4. Fast gates, when the repository carries them.
+  // 4. Fast gates; 5. Relative imports and static rule tests.
   if (workerFastGatesPresent(root)) refuse(await ruleTestFailure(root, workerFastGates.tests, run, false));
-
-  // 5. GY-3892: static rule test files the trial always adds (GY-3826).
   await checkRelativeImports(git, head, baseTip);
-  const presentStaticRules = staticRuleTests.filter(file => existsSync(join(root, file)));
-  if (presentStaticRules.length) refuse(await ruleTestFailure(root, presentStaticRules, run, true));
+  refuse(await ruleTestFailure(root, staticRuleTests.filter(file => existsSync(join(root, file))), run, true));
 
-  // 6. GY-4038: unmet acceptance criteria was code review's largest rework cause after GY-3939;
-  // the worker checks and rules each criterion met in a commit message first, as the reviewer will.
-  // 7. GY-4054: incomplete sweeps leaving untouched sibling callers/surfaces behind was the top
-  // shared review and product-review rework cause in the 6 h before filing.
+  // 6. Criterion rulings; 7. Sibling command sweep.
   if (baseFrom) {
     refuse(validateCriteriaRulings(commitMessages, criteria));
     refuse(await validateSiblingCommandSweep(git, head, baseDiff, commitMessages));
@@ -706,17 +546,10 @@ export const completeCommand: CliCommand = {
   scope: 'work',
   help: [],
   run: async (context, work) => {
-    // GY-3330: one idempotency key for this attempt and head — a caller's GRAPHYARD_REQUEST_ID,
-    // else derived — so every retry of a submission the control plane did not answer repeats the
-    // same request: one the server applied is answered from its receipt, never duplicated.
-    // A misused complete is refused by the arguments alone first, then GY-3344: a reporter outside
-    // a checkout (another install's Master, which may only file items and message this Master) is
-    // told so plainly, before git's raw error, whatever way --head was given.
     completeArgs(context.args);
     await checkoutRoot(context, `mainworks complete ${work.key}`);
     const root = context.repositoryRoot();
     const body = completionBody(context.args, () => worktreeHead(root)), requestId = setting('REQUEST_ID') ?? `complete:${work.id}:${body.epoch}:${body.head}`;
-    // GY-3850 / GY-4503: read the install's base branch and owner from status; with none recorded, or a control plane that cannot name them, baseBranch falls back to origin/main and authors are unchecked.
     const status = await Promise.resolve(context.api('status')).catch(() => undefined);
     const baseBranch = typeof status?.baseBranch === 'string' && status.baseBranch.trim() ? status.baseBranch.trim() : undefined;
     const owner = status?.owner ? { name: String(status.owner.name), email: String(status.owner.email) } : undefined;

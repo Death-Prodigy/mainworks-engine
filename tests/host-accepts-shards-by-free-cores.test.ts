@@ -7,7 +7,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { heavyJobBudget, hostShardRoom, slotsDirectoryVariable, takeHostSlot, writeMachines, type HeldSlot, type Machine } from '../src/master/verification-slots.js';
 import { HostBusyError, runShardsOnHosts, type PlacedHost } from '../src/merge-writer/remote-shards.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { withEnv } from './helpers/env.js';
 
 // GY-3706: one shard per six cores left the hosts idle while this machine carried the trial. A host
@@ -74,8 +74,7 @@ test('unit:host-accepts-shards-by-free-cores — master status shows each host\'
   mkdirSync(join(root, '.graphyard'));
   const credentialFile = join(root, 'token');
   writeFileSync(credentialFile, 'fixture-token', { mode: 0o600 });
-  const master = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', cliPath: process.execPath, repository: 'acme/app', baseBranch: 'main', hostId: 'loop-host',
-    masterAgentName: 'graphyard-master-app', workers: [], credentialFile, run: {} }) as never;
+  const master = loopConfig({ cliPath: process.execPath, repository: 'acme/app', hostId: 'loop-host', masterAgentName: 'graphyard-master-app', credentialFile, run: {} });
   writeFileSync(join(root, '.graphyard/master.json'), JSON.stringify(master), { mode: 0o600 });
   const status = (now: Date) => masterStatusReport(root, master, async () => ({ work: [], now: now.toISOString() }), async () => { throw new Error('no git in the fixture'); });
   const imbalance = (attention: { subject: string; text: string }[]) => attention.filter(line => line.subject === 'shard placement');

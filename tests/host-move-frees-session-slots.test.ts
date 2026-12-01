@@ -2,14 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gitRepo } from './helpers/git-repo.js';
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterProfile } from '../src/master/master-session.js';
@@ -52,10 +50,7 @@ const select = (role: string, host: string, principal: string | null = null) => 
 useTestStore('host-move-frees-session-slots', { leaseSeconds: 7200, repository: 'owner/host-move', credentials: credentials }, ctx => { ({ url } = ctx); });
 
 test(`${proof} — one loop cycle on host 'new' ends the master and worker sessions recorded on 'old', launches the master into the freed slot, frees the worker slots and leaves this host's live session alone`, async () => {
-  const directory = await temporaryDirectory('host-move');
-  await writeFile(join(directory, 'coordinator.token'), token(coordinator.id), { mode: 0o600 });
-  const config = masterConfigSchema.parse({ version: 1, url, credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard',
-    repository: 'owner/host-move', baseBranch: 'main', githubAppId: 1234, hostId: 'new', masterAgentName: MASTER, workers: [] });
+  const { config } = await loopConfigWithToken('host-move', { url, cliPath: '/bin/graphyard', repository: 'owner/host-move', hostId: 'new', masterAgentName: MASTER }, token(coordinator.id));
   const fleet = httpFleetClient({ url, credentialFile: config.credentialFile });
 
   // Before the move: a master and three workers run on 'old'.
