@@ -1,169 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { mkdir } from 'node:fs/promises';
-import { emptyDaemonState } from '../src/daemon/state.js';
-import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
-import { runPlanner } from '../src/master/planner.js';
 import type { Work } from '../src/model.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { makeWork as sharedMakeWork, plannerCycleFixture, runningSession as sharedRunningSession } from './helpers/planner-fixture.js';
 
 const proof = 'integration:planner-wakes-below-four-ready';
 const start = Date.parse('2026-11-30T10:00:00Z');
 const minute = 60_000;
 
-function makeWork(key: string, overrides: Partial<Work> = {}): Work {
-  const createdAt = new Date(start).toISOString();
-  return {
-    id: `id-${key}`,
-    key,
-    title: `Work ${key}`,
-    stage: 'ready',
-    ready: true,
-    epoch: 0,
-    revision: 1,
-    policyRevision: 1,
-    priority: 1,
-    type: 'feature',
-    criteria: [{ id: 'AC-1', text: 'Works', proofs: ['e2e:fixture'] }],
-    dependencies: [],
-    evidence: [],
-    gates: [],
-    workspaces: [],
-    sessions: [],
-    createdAt,
-    updatedAt: createdAt,
-    ...overrides,
-  } as unknown as Work;
-}
+const makeWork = (key: string, overrides: Partial<Work> = {}) => sharedMakeWork(key, overrides, start);
+const runningSession = (id: string) => sharedRunningSession(id, start);
 
-function workerProfiles(count: number): WorkerProfile[] {
-  return Array.from({ length: count }, (_, i) => ({
-    name: `w${i + 1}`,
-    principal: `worker-${i + 1}`,
-    agentName: `agent-w${i + 1}`,
-    mode: 'launch',
-    kind: 'claude',
-    credentialFile: `/outside/w${i + 1}.token`,
-    agentArgs: [],
-    environment: {},
-  } as unknown as WorkerProfile));
-}
-
-function runningSession(id: string): NonNullable<Work['sessions']>[number] {
-  return {
-    id,
-    kind: 'implementation',
-    principal: 'worker-1',
-    runtime: 'claude',
-    host: 'planner-host',
-    subject: id,
-    state: 'running',
-    startedAt: new Date(start).toISOString(),
-    updatedAt: new Date(start).toISOString(),
-  } as unknown as NonNullable<Work['sessions']>[number];
-}
-
-async function fixture(options: { work?: Work[]; workers?: number } = {}) {
-  const directory = await temporaryDirectory('planner-wakes-below-four-ready');
-  await mkdir(join(directory, '.graphyard'), { recursive: true });
-  const workers = workerProfiles(options.workers ?? 4);
-  const config: MasterConfig = masterConfigSchema.parse({
-    version: 1,
-    url: 'https://graphyard.example',
+const fixture = (options: { work?: Work[]; workers?: number } = {}) =>
+  plannerCycleFixture({
+    label: 'planner-wakes-below-four-ready',
     repository: 'owner/planner-wakes-below-four-ready',
-    credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/graphyard',
-    hostId: 'planner-host',
-    baseBranch: 'main',
-    githubAppId: 1234,
-    masterAgentName: 'master',
-    workers,
+    start,
+    nextNum: 4400,
+    ...options,
   });
-  const state = emptyDaemonState(config);
-  state.lock = {
-    id: 'lock',
-    pid: 1,
-    host: 'planner-host',
-    startedAt: new Date(start).toISOString(),
-    heartbeatAt: new Date(start).toISOString(),
-  };
-  state.projectMemory.brief = {
-    markdown: 'Keep the line fed at 4 to 6 merges an hour.',
-    updatedAt: new Date(start).toISOString(),
-    by: 'lead',
-    why: 'seed',
-    history: [],
-  };
-
-  let now = start;
-  let work = options.work ?? [];
-  let nextNum = 4400;
-  let pass = 0;
-  const prompts: string[] = [];
-  const createdPayloads: Record<string, unknown>[] = [];
-
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work, now: new Date(now).toISOString() }),
-    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }],
-    credentials: async () => Object.fromEntries(workers.map(w => [w.name, { available: true, reason: null }])),
-    closeSession: () => {},
-    persist: async () => {},
-    dispatch: async () => ({ pane: 'p1', epoch: 1 }),
-    masterSession: {
-      wake: async () => {},
-      launch: async () => ({ agentName: 'master', pane: 'pM', runtime: 'codex', account: 'a', session: 's' }),
-    },
-    planner: input =>
-      runPlanner(directory, config, input, {
-        flow: async () => null,
-        select: async () => ({
-          account: { name: 'planner-acct', kind: 'claude', environment: {} } as any,
-          health: null,
-          skipped: [],
-          release: async () => true,
-        }),
-        headless: async (_command, args, opts) => {
-          pass += 1;
-          prompts.push(opts.stdin ?? args.at(-1) ?? '');
-          return JSON.stringify([
-            { title: `Pass ${pass} draft 1`, why: 'Feeds idle builders.', simplest: 'Small change 1.' },
-            { title: `Pass ${pass} draft 2`, why: 'Feeds idle builders.', simplest: 'Small change 2.' },
-            { title: `Pass ${pass} draft 3`, why: 'Feeds idle builders.', simplest: 'Small change 3.' },
-            { title: `Pass ${pass} draft 4 over cap`, why: 'Must be dropped.', simplest: 'Over cap of 3.' },
-          ]);
-        },
-        createWork: async payload => {
-          createdPayloads.push(payload);
-          const key = `GY-${++nextNum}`;
-          const item = makeWork(key, {
-            title: String(payload.title),
-            why: String(payload.why),
-            simplest: String(payload.simplest),
-            stage: 'backlog',
-            ready: false,
-            criteria: [],
-            origin: payload.origin as Work['origin'],
-            createdAt: new Date(now).toISOString(),
-            updatedAt: new Date(now).toISOString(),
-          });
-          work = [...work, item];
-          return { key };
-        },
-      }),
-  };
-
-  return {
-    prompts,
-    createdPayloads,
-    work: () => work,
-    setWork: (next: Work[]) => { work = next; },
-    cycle: () => runCycle(config, state, effects, () => now),
-    advance: (minutes: number) => { now += minutes * minute; },
-  };
-}
 
 test(`${proof} — wakes with three ready items and free slots, skips with four ready items, and preserves cooldown, draft cap and do-not-redraft lists`, async () => {
   const delivered = makeWork('GY-4100', {

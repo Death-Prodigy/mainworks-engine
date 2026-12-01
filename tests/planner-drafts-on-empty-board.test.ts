@@ -1,62 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { emptyDaemonState, daemonStatePath, type DaemonState } from '../src/daemon/state.js';
-import { runCycle } from '../src/daemon/cycle.js';
-import { daemonEffects, type DaemonEffects } from '../src/daemon/effects.js';
+import { daemonEffects } from '../src/daemon/effects.js';
 import { stallAlarmKey } from '../src/daemon/stall-alarm.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
-import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
-import { masterStatusReport } from '../src/cli/master-status.js';
 import { runPlanner } from '../src/master/planner.js';
 import type { FlowReport } from '../src/server/flow.js';
 import type { Work } from '../src/model.js';
-import { gitRepo } from './helpers/git-repo.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { recordTrialTimings } from '../src/merge-writer/trial-timings.js';
+import { makeWork as sharedMakeWork, plannerCycleFixture, plannerMasterStatus } from './helpers/planner-fixture.js';
 
 const proof = 'integration:planner-drafts-on-empty-board';
 const start = Date.parse('2026-11-25T08:00:00Z');
-const minute = 60_000;
 
-function makeWork(key: string, overrides: Partial<Work> = {}): Work {
-  const createdAt = new Date(start).toISOString();
-  return {
-    id: `id-${key}`,
-    key,
-    title: 'Sample work',
-    stage: 'ready',
-    ready: true,
-    epoch: 0,
-    revision: 1,
-    policyRevision: 1,
-    priority: 1,
-    type: 'feature',
-    criteria: [{ id: 'AC-1', text: 'Works', proofs: ['e2e:fixture'] }],
-    dependencies: [],
-    evidence: [],
-    gates: [],
-    workspaces: [],
-    sessions: [],
-    createdAt,
-    updatedAt: createdAt,
-    ...overrides,
-  } as unknown as Work;
-}
-
-function workerProfiles(count: number): WorkerProfile[] {
-  return Array.from({ length: count }, (_, i) => ({
-    name: `w${i + 1}`,
-    principal: `worker-${i + 1}`,
-    agentName: `agent-w${i + 1}`,
-    mode: 'launch',
-    kind: 'claude',
-    credentialFile: `/outside/w${i + 1}.token`,
-    agentArgs: [],
-    environment: {},
-  } as unknown as WorkerProfile));
-}
+const makeWork = (key: string, overrides: Partial<Work> = {}) => sharedMakeWork(key, overrides, start);
 
 const sampleFlow: FlowReport = {
   asOf: new Date(start).toISOString(),
@@ -105,133 +60,45 @@ const sampleFlow: FlowReport = {
 
 const sampleBrief = '## Problem\nKeep the line fed overnight without manual drafting.\n## What success looks like\n4 to 6 merged changes an hour.';
 
+const defaultOutput = JSON.stringify([
+  { title: 'Speed up slow trial test A', why: 'Cuts merge trial wait for every PR.', simplest: 'Split the slow test fixture.', criteria: [{ id: 'AC-1', text: 'Should be stripped', proofs: ['unit:x'] }] },
+  { title: 'Reduce base-moved rework', why: 'Improves first-pass yield for builders.', simplest: 'Auto-sync before trial starts.' },
+  { title: 'Fix flaky review timeout', why: 'Stops review retries from stalling merges.', simplest: 'Raise the idle probe grace by 10s.' },
+  { title: 'Fourth draft over the cap', why: 'Must not be filed.', simplest: 'Should be dropped by the cap of 3.' },
+  { title: 'Fifth draft over the cap', why: 'Also must not be filed.', simplest: 'Also dropped.' },
+]);
+
 async function fixture(options: {
   work?: Work[];
   workers?: number;
   plannerOutput?: string;
   createWork?: (payload: Record<string, unknown>) => Promise<{ key?: string } | null>;
 } = {}) {
-  const directory = await temporaryDirectory('planner-drafts-empty-board');
-  // GY-3838, GY-4297: the planner reads the critical-path files from stored trial timings.
-  await mkdir(join(directory, '.graphyard'));
-  const files = Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((name, index) => [`tests/${name}.test.ts`, (index + 1) * 1000]));
-  await recordTrialTimings(directory, { at: new Date().toISOString(), run: 'merge trial', commit: 'a'.repeat(40),
-    files, lastShard: { shard: 1, machine: 'local', durationMs: 21_000, files } });
-  const workers = workerProfiles(options.workers ?? 4);
-  const config: MasterConfig = masterConfigSchema.parse({
-    version: 1,
-    url: 'https://graphyard.example',
+  const f = await plannerCycleFixture({
+    label: 'planner-drafts-empty-board',
     repository: 'owner/planner-drafts',
-    credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/graphyard',
-    hostId: 'planner-host',
-    baseBranch: 'main',
-    githubAppId: 1234,
-    masterAgentName: 'master',
-    workers,
+    start,
+    brief: sampleBrief,
+    flow: async () => sampleFlow,
+    plannerOutput: options.plannerOutput ?? defaultOutput,
+    nextNum: 4000,
+    work: options.work,
+    workers: options.workers,
+    createWork: options.createWork,
   });
-  const state = emptyDaemonState(config);
-  state.lock = {
-    id: 'lock',
-    pid: 1,
-    host: 'planner-host',
-    startedAt: new Date(start).toISOString(),
-    heartbeatAt: new Date(start).toISOString(),
-  };
-  state.projectMemory.brief = {
-    markdown: sampleBrief,
-    updatedAt: new Date(start).toISOString(),
-    by: 'lead',
-    why: 'seed',
-    history: [],
-  };
-
-  let now = start;
-  let work = options.work ?? [];
-  let nextNum = 4000;
-  const prompts: string[] = [];
-  const createdPayloads: Record<string, unknown>[] = [];
-  const plannerOutput = options.plannerOutput ?? JSON.stringify([
-    { title: 'Speed up slow trial test A', why: 'Cuts merge trial wait for every PR.', simplest: 'Split the slow test fixture.', criteria: [{ id: 'AC-1', text: 'Should be stripped', proofs: ['unit:x'] }] },
-    { title: 'Reduce base-moved rework', why: 'Improves first-pass yield for builders.', simplest: 'Auto-sync before trial starts.' },
-    { title: 'Fix flaky review timeout', why: 'Stops review retries from stalling merges.', simplest: 'Raise the idle probe grace by 10s.' },
-    { title: 'Fourth draft over the cap', why: 'Must not be filed.', simplest: 'Should be dropped by the cap of 3.' },
-    { title: 'Fifth draft over the cap', why: 'Also must not be filed.', simplest: 'Also dropped.' },
-  ]);
-
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work, now: new Date(now).toISOString() }),
-    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }],
-    credentials: async () => Object.fromEntries(workers.map(w => [w.name, { available: true, reason: null }])),
-    closeSession: () => {},
-    persist: async () => {},
-    dispatch: async () => ({ pane: 'p1', epoch: 1 }),
-    masterSession: {
-      wake: async () => {},
-      launch: async () => ({ agentName: 'master', pane: 'pM', runtime: 'codex', account: 'a', session: 's' }),
-    },
-    planner: input =>
-      runPlanner(directory, config, input, {
-        flow: async () => sampleFlow,
-        select: async () => ({
-          account: { name: 'planner-acct', kind: 'claude', environment: {} } as any,
-          health: null,
-          skipped: [],
-          release: async () => true,
-        }),
-        headless: async (_command, args, options) => {
-          prompts.push(options.stdin ?? args.at(-1) ?? '');
-          return plannerOutput;
-        },
-        createWork: async payload => {
-          createdPayloads.push(payload);
-          if (options.createWork) return options.createWork(payload);
-          const key = `GY-${++nextNum}`;
-          const item = makeWork(key, {
-            title: String(payload.title),
-            why: String(payload.why),
-            simplest: String(payload.simplest),
-            stage: 'backlog',
-            ready: false,
-            criteria: (payload.criteria as Work['criteria']) ?? [],
-            origin: payload.origin,
-            createdAt: new Date(now).toISOString(),
-            updatedAt: new Date(now).toISOString(),
-          });
-          work = [...work, item];
-          return { key };
-        },
-      }),
-  };
-
-  return {
-    config,
-    state,
-    prompts,
-    createdPayloads,
-    work: () => work,
-    setWork: (next: Work[]) => { work = next; },
-    cycle: () => runCycle(config, state, effects, () => now),
-    advance: (minutes: number) => { now += minutes * minute; },
-  };
+  // GY-3838, GY-4297: the planner reads the critical-path files from stored trial timings.
+  const files = Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((name, index) => [`tests/${name}.test.ts`, (index + 1) * 1000]));
+  await recordTrialTimings(f.directory, {
+    at: new Date().toISOString(),
+    run: 'merge trial',
+    commit: 'a'.repeat(40),
+    files,
+    lastShard: { shard: 1, machine: 'local', durationMs: 21_000, files },
+  });
+  return f;
 }
 
-async function status(config: MasterConfig, state: DaemonState, work: Work[]) {
-  await writeFile(daemonStatePath(config), JSON.stringify(state));
-  const { root } = await gitRepo({ label: 'planner-drafts-status' });
-  const run = async (command: string, args: string[]) =>
-    isHerdrCommand(command)
-      ? herdrSubcommand(args)[1] === 'list'
-        ? JSON.stringify({ agents: [] })
-        : ''
-      : `${'c'.repeat(40)}\n`;
-  return masterStatusReport(
-    root,
-    config,
-    (async (path: string) => (path === 'work-snapshot' ? { work, now: new Date().toISOString() } : { messages: [] })) as any,
-    run,
-  );
-}
+const status = plannerMasterStatus;
 
 test(`${proof} — empty board with free builder slots launches one planner session with brief, 6h flow, rework causes and 5 slowest trial test files; files at most 3 unreleased drafts with why/simplest and no criteria; listed in master status attention`, async () => {
   const f = await fixture({ work: [], workers: 4 });

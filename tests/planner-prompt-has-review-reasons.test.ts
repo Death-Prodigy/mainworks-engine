@@ -1,18 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { emptyDaemonState } from '../src/daemon/state.js';
-import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { plannerPrompt } from '../src/daemon/planner.js';
 import { flowNumbers, type FlowItem } from '../src/flow-numbers.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { bootstrapGate, gateRecordPath, writeGateRecord } from '../src/batch-gate.js';
-import { runPlanner } from '../src/master/planner.js';
 import type { Work } from '../src/model.js';
 import type { FlowReport } from '../src/server/flow.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { workFixture } from './helpers/work-fixture.js';
+import { makeWork, plannerCycleFixture } from './helpers/planner-fixture.js';
 
 // GY-4422: the planner prompt includes the top review refusal reasons with counts for 6 h and 24 h
 // from the same flow numbers lead status shows, and says none when there were no refusals.
@@ -137,73 +130,29 @@ test(`${proof} — planner cycle passes 6 h and 24 h review refusal reasons from
   const base = Date.now();
   const { six, day, week } = flowFixture(base);
   const stamp = new Date(base).toISOString();
-  const directory = await temporaryDirectory('planner-prompt-has-review-reasons');
-  const workers: WorkerProfile[] = Array.from({ length: 2 }, (_, i) => ({
-    name: `w${i + 1}`,
-    principal: `worker-${i + 1}`,
-    agentName: `agent-w${i + 1}`,
-    mode: 'launch',
-    kind: 'claude',
-    credentialFile: `/outside/w${i + 1}.token`,
-    agentArgs: [],
-    environment: {},
-  } as unknown as WorkerProfile));
-  const config: MasterConfig = masterConfigSchema.parse({
-    version: 1,
-    url: 'https://mainworks.example',
+  const work: Work[] = [
+    makeWork('GY-10', { title: 'Recent review refusals', stage: 'test', stageEnteredAt: stamp, submission: { epoch: 1, pr: 7 } as any }, base),
+  ];
+  const report: FlowReport = { asOf: stamp, ageSeconds: 0, onboarding: [], attention: null, '6h': six, '24h': day, '7d': week };
+  const f = await plannerCycleFixture({
+    label: 'planner-prompt-has-review-reasons',
     repository: 'owner/planner-prompt-has-review-reasons',
-    credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/mainworks',
-    hostId: 'planner-host',
-    baseBranch: 'main',
-    githubAppId: 1234,
-    masterAgentName: 'master',
-    workers,
+    start: base,
+    workers: 2,
+    brief: 'Cut rework at the source.',
+    work,
+    flow: async () => report,
+    workSnapshot: true,
+    plannerOutput: '[]',
+    createWork: async () => ({ key: 'GY-4500' }),
   });
   const main = bootstrapGate('owner/planner-prompt-has-review-reasons', 'main-tip');
   main.diagnosticsAt = stamp;
   main.diagnosticsRun = { at: stamp, outcome: 'passed', reason: null };
-  await writeGateRecord(gateRecordPath(directory), main);
+  await writeGateRecord(gateRecordPath(f.directory), main);
 
-  const work: Work[] = [
-    workFixture({ key: 'GY-10', title: 'Recent review refusals', stage: 'test', stageEnteredAt: stamp, submission: { epoch: 1, pr: 7 } }),
-  ];
-  const state = emptyDaemonState(config);
-  state.lock = { id: 'lock', pid: 1, host: 'planner-host', startedAt: stamp, heartbeatAt: stamp };
-  state.projectMemory.brief = { markdown: 'Cut rework at the source.', updatedAt: stamp, by: 'lead', why: 'seed', history: [] };
-  const report: FlowReport = { asOf: stamp, ageSeconds: 0, onboarding: [], attention: null, '6h': six, '24h': day, '7d': week };
-
-  const prompts: string[] = [];
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work, now: stamp }),
-    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }],
-    credentials: async () => Object.fromEntries(workers.map(w => [w.name, { available: true, reason: null }])),
-    closeSession: () => {},
-    persist: async () => {},
-    dispatch: async () => ({ pane: 'p1', epoch: 1 }),
-    masterSession: {
-      wake: async () => {},
-      launch: async () => ({ agentName: 'master', pane: 'pM', runtime: 'codex', account: 'a', session: 's' }),
-    },
-    planner: input =>
-      runPlanner(directory, config, input, {
-        flow: async () => report,
-        workSnapshot: async () => ({ work, now: stamp }),
-        select: async () => ({
-          account: { name: 'planner-acct', kind: 'claude', environment: {} } as any,
-          health: null,
-          skipped: [],
-          release: async () => true,
-        }),
-        headless: async (_command, args, options) => {
-          prompts.push(options.stdin ?? args.at(-1) ?? '');
-          return '[]';
-        },
-        createWork: async () => ({ key: 'GY-4500' }),
-      }),
-  };
-
-  await runCycle(config, state, effects, () => base);
+  await f.cycle();
+  const { prompts } = f;
 
   assert.equal(prompts.length, 1, 'planner ran once');
   const prompt = prompts[0]!;
