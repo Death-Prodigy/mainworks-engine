@@ -9,7 +9,7 @@ import { mergeOne, type MergePorts, type MergeRecordEvent, type MergeTrialRun } 
 import { openPreview, previewCheckoutPrefix, previewConcurrency, previewReasonLimit, previewSlots, previewWithheld, sweepPreviewCheckouts, type PreviewInput } from '../src/merge-writer/preview.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { previewVerdictSchema } from '../src/model-boundary/merge-ledger.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import type { PreviewableApplication as Application } from '../src/project-applications.js';
 import { tempOwnerMarker, tmpReclaimMinAgeMs, writeTempOwner } from '../src/tmp-reclaim.js';
 import type { Work } from '../src/model.js';
@@ -76,8 +76,7 @@ function ports() {
 }
 
 test('unit:merge-preview — a merge is served and tested once, by its trial: the merge writer\'s ports hold no per-merge preview, even for a repository naming GRAPHYARD_UAT_STATIC, and a passing trial lands with no preview recorded', async () => {
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = loopConfig();
   const reads = mergeWriterReads(config, '/repo', async () => '', { base: '/worktrees', record: async () => ({}), environment: { GRAPHYARD_UAT_STATIC: 'dist', GRAPHYARD_UAT_BUILD: 'npm run build:site' } });
   assert.equal('preview' in reads, false, 'the merge writer previews no merge on its own');
   const landing = ports();

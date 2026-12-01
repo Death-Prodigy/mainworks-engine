@@ -1,32 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { boundedPersist } from '../src/daemon/liveness.js';
-import { emptyDaemonState, readDaemonState, writeDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { readDaemonState, writeDaemonState } from '../src/daemon/state.js';
+import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 
 const start = Date.parse('2030-09-01T00:00:00Z');
 const iso = new Date(start).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 
 test('unit:merge-writer-step-label-clamped — a 300-character in-flight step and over-long merge-writer labels are clamped with an ellipsis so the cycle persists', async () => {
-  const directory = await temporaryDirectory('merge-writer-step-label-clamped');
-  const config = masterConfigSchema.parse({
-    version: 1,
-    url: 'https://graphyard.example',
-    credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/graphyard',
-    repository: 'owner/project',
-    baseBranch: 'main',
-    githubAppId: 1234,
-    hostId: 'machine-a',
-    masterAgentName: 'graphyard-master-project',
-    workers: [],
-  });
+  const { config } = await loopConfigWithToken('merge-writer-step-label-clamped');
 
   const longStep = `running remote shard ${'x'.repeat(279)}`;
   assert.equal(longStep.length, 300);
@@ -36,7 +21,7 @@ test('unit:merge-writer-step-label-clamped — a 300-character in-flight step an
   const longCase = `case-${'c'.repeat(600)}`;
   const longHeld = `held-${'k'.repeat(250)}`;
 
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   state.mergeWriter.queue = [{ key: 'GY-1', id: 'w1', head: sha('h1'), submittedAt: iso, waitingMs: 0, waiting: longWaiting }];
   state.mergeWriter.inFlight = {
     key: 'GY-2', id: 'w2', head: sha('h2'), startedAt: iso, attempt: 'att-1',
@@ -61,14 +46,7 @@ test('unit:merge-writer-step-label-clamped — a 300-character in-flight step an
     answered: null,
   };
 
-  const effects: DaemonEffects = boundedPersist({
-    snapshot: async () => ({ work: [], now: iso }),
-    agents: () => [],
-    credentials: async () => ({}),
-    closeSession: () => {},
-    dispatch: async () => ({ pane: 'p1', epoch: 1 }),
-    persist: next => writeDaemonState(config, next),
-  });
+  const effects = boundedPersist(loopEffects({ snapshot: async () => ({ work: [], now: iso }), dispatch: async () => ({ pane: 'p1', epoch: 1 }), persist: next => writeDaemonState(config, next) }));
 
   await runCycle(config, state, effects, () => start);
 

@@ -7,12 +7,11 @@ import { gateLimitMs, gateSummary } from '../src/batch-gate.js';
 import { batchGateStep, noteBatchGateStopping } from '../src/daemon/cycle-batch-gate.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import { batchGateFlights } from '../src/daemon/trial-slots.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { trialStartOrder, trialStartOwner } from '../src/merge-writer/trial-load.js';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import type { WorkerProfile } from '../src/master/profiles.js';
+import { loopFixture } from './helpers/loop-fixture.js';
 import { gateWorld, iso, passingTrial as passing, type Land } from './helpers/gate-world.js';
 import { until } from './helpers/until.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -32,8 +31,6 @@ async function workerDuringGate(hold: 'heat' | 'pressure' | 'capacity' | null = 
   const world = await gateWorld(`worker-during-gate-${hold ?? 'free'}`, { start, files: { 'README.md': 'base\n' }, change: firstMerge });
   const tip = world.tip;
   const worker = { name: 'w1', principal: 'w1-principal', agentName: 'agent-w1', mode: 'launch', kind: 'claude', credentialFile: '/outside/w1.token', agentArgs: [], environment: {} } as unknown as WorkerProfile;
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository, baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [worker], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
   const gates = (passed: string[]) => ['ready', 'build', 'review', 'test', 'merge'].map(name => ({ name, passed: passed.includes(name), reasons: passed.includes(name) ? [] : [`${name} refused`] }));
   const item = (fields: Record<string, unknown>) => workFixture({ priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }],
     createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start - 60_000), sessions: [], gates: gates(['ready']), ...fields });
@@ -55,23 +52,19 @@ async function workerDuringGate(hold: 'heat' | 'pressure' | 'capacity' | null = 
     trial: async commit => { if (commit === tip) { started(); await gateHold; } else seen.trials += 1; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } }; },
     holds: async () => false,
   });
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work, now: iso(start) }),
-    cpuPressure: async () => ({ pressure: hold === 'pressure' ? 'some avg60=90.00' : 'some avg60=0.00', stat: null, celsius: hold === 'heat' ? 96 : 60 }),
-    agents: () => [], herdr: () => ({ agents: hold === 'capacity' ? [{ name: worker.agentName, agent_status: 'working' }] : [], available: true }),
-    credentials: async () => ({ w1: { available: true, reason: null } }),
-    closeSession: () => {},
-    dispatch: async target => { seen.dispatched.push(target.key); return { pane: 'p1', epoch: 1 }; },
-    // The dispatcher's tick launches the reviewer and producer sessions; a held launch would name its line.
-    dispatchTick: async (_snapshot, held) => {
-      if (hold === 'pressure') assert.match(held ?? '', /CPU pressure/, 'saturation holds reviews too');
-      else assert.equal(held, undefined, 'reviews are not held by the gate');
-      seen.ticks += 1;
+  const { config, state, effects } = loopFixture({
+    config: { repository, workers: [worker], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } },
+    effects: {
+      snapshot: async () => ({ work, now: iso(start) }),
+      cpuPressure: async () => ({ pressure: hold === 'pressure' ? 'some avg60=90.00' : 'some avg60=0.00', stat: null, celsius: hold === 'heat' ? 96 : 60 }),
+      herdr: () => ({ agents: hold === 'capacity' ? [{ name: worker.agentName, agent_status: 'working' }] : [], available: true }),
+      credentials: async () => ({ w1: { available: true, reason: null } }),
+      dispatch: async target => { seen.dispatched.push(target.key); return { pane: 'p1', epoch: 1 }; },
+      // The dispatcher's tick launches the reviewer and producer sessions; a held launch would name its line.
+      dispatchTick: async (_snapshot, held) => { if (hold === 'pressure') assert.match(held ?? '', /CPU pressure/, 'saturation holds reviews too'); else assert.equal(held, undefined, 'reviews are not held by the gate'); seen.ticks += 1; },
+      mergeWriter: ports,
     },
-    mergeWriter: ports,
-    persist: async () => {},
-  };
-  const state = emptyDaemonState(config);
+  });
   const flights = await batchGateStep({ state, effects, snapshot: { work, now: iso(start) }, now: () => start, log: () => {} });
   try {
     await Promise.race([gateStarted, flights!.gate!.then(() => { throw new Error('Gate ended before starting its checks'); })]);

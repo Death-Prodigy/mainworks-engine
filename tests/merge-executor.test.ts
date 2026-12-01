@@ -22,7 +22,7 @@ import { defaultDeployKeyFile, defaultMergeWriterParallel, mergeWriterSettings, 
 import { deliveredReason, otherHeadRefusal, unheldShaRefusal, unintendedShaRefusal } from '../src/server/merge-record.js';
 import { trialFailedGround } from '../src/model/rework-ground.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig, loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import { mergeLedgerRefusals, pushRefusal, trialRefusal, type Principal, type Work } from '../src/model.js';
 import { Store, save } from '../src/store.js';
 import { lockedWork } from '../src/store/locked-read.js';
@@ -51,8 +51,7 @@ const minute = 60_000;
 const iso = (at: number) => new Date(at).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const tip = sha('main-tip'), newerTip = sha('newer-tip');
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = loopConfig({ run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 const gates = (passed: Record<string, boolean>) => ['ready', 'build', 'review', 'test', 'merge'].map(name => ({ name, passed: passed[name] ?? false, reasons: passed[name] ?? false ? [] : [`${name} refused`] }));
 const item = (fields: Record<string, unknown>) => workFixture({ priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works', 'integration:item-holds', 'manual:item-looks'] }],
   policy: { checks: ['test', 'typecheck'], review: true }, createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start), epoch: 1,
@@ -253,7 +252,7 @@ test('unit:executor-push-leased-deploy-key-only — the push is `git push origin
   assert.deepEqual(mergeWriterSettings({ mergeWriter: mergeWriterSettingsSchema.parse({ retrials: 11 }) }, 'owner-project', '/home/loop').parallel, defaultMergeWriterParallel, 'the retired retrials key still loads and is ignored');
   assert.throws(() => mergeWriterSettingsSchema.parse({ parallel: 7 }));
   assert.deepEqual(mergeWriterSettingsSchema.parse({ futureSetting: '/k', retrials: 'retired' }), { futureSetting: '/k' }, 'future settings survive normalization; retired values do not');
-  assert.equal(masterConfigSchema.parse({ ...config, run: { mergeWriter: { deployKeyFile: '/k' } } }).run.mergeWriter?.deployKeyFile, '/k', 'run.mergeWriter is a master.json setting');
+  assert.equal(loopConfig({ run: { mergeWriter: { deployKeyFile: '/k' } } }).run.mergeWriter?.deployKeyFile, '/k', 'run.mergeWriter is a master.json setting');
 });
 
 test('unit:executor-trial-runs-criterion-tests — the trial\'s selection is the affected pre-merge files plus every test file whose cases carry one of the item\'s unit:/integration: proof ids (found by git grep at the merge commit), the run is read as TAP, and the record stores per-proof executed and failed counts beside the failing files', async () => {
@@ -357,15 +356,8 @@ test('unit:base-failure-reason-carries-crash-detail — a trial whose base run e
 /** The key of the merge in flight, read without narrowing the state for the assertions that follow. */
 const inFlightKey = (state: DaemonState) => (state.mergeWriter.inFlight as { key: string } | null)?.key ?? null;
 const githubDouble = new Proxy({}, { get: (_, name) => { throw new Error(`the merge writer step called GitHub (${String(name)})`); } });
-function effectsFor(world: { work: () => Work[] | Promise<Work[]>; now: () => number; mergeWriter: MergeWriterReads | null | undefined; rework?: DaemonEffects['rework'] }) {
-  return {
-    agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-    snapshot: async () => ({ work: await world.work(), now: iso(world.now()) }),
-    closeSession: () => {}, dispatch: async () => {},
-    persist: async () => {},
-    github: githubDouble, merge: githubDouble, mergeWriter: world.mergeWriter, ...(world.rework ? { rework: world.rework } : {}),
-  } as unknown as DaemonEffects;
-}
+const effectsFor = (world: { work: () => Work[] | Promise<Work[]>; now: () => number; mergeWriter: MergeWriterReads | null | undefined; rework?: DaemonEffects['rework'] }) =>
+  loopEffects({ snapshot: async () => ({ work: await world.work(), now: iso(world.now()) }), github: githubDouble, merge: githubDouble, mergeWriter: world.mergeWriter, ...(world.rework ? { rework: world.rework } : {}) } as Partial<DaemonEffects>);
 
 test('unit:merge-executor — the step runs right after the merge step and does nothing without its reads; under control-plane it reconciles open intents, reports the queue and merges one head beside the cycle, then requests the rework a failed trial grounds', async () => {
   const work = [submitted(2, 5), submitted(1, 30)], now = () => start;
@@ -482,9 +474,8 @@ test('unit:merge-writer-status — master status and the daemon summary show mer
   // The loop's effects: the reads over the coordinator checkout, each step posted as the coordinator under its own key.
   const posted: { path: string; data: unknown; key?: string }[] = [];
   const git = recordingRun(() => `${tip}\n`);
-  const credentialFile = join(await temporaryDirectory('merge-writer-credential'), 'coordinator.token');
-  await writeFile(credentialFile, `${'c'.repeat(48)}\n`, { mode: 0o600 });
-  const wired = daemonEffects('/coordinator', { ...config, credentialFile }, { snapshot: async () => ({ work: [], now: iso(start) }), mutate: async (path, data, key) => { posted.push({ path, data, key }); return {}; }, run: git.run, fetcher: (async () => { throw new Error('the merger is never read from the plane'); }) as typeof fetch });
+  const { config: wiredConfig } = await loopConfigWithToken('merge-writer-credential', { run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } }, `${'c'.repeat(48)}\n`);
+  const wired = daemonEffects('/coordinator', wiredConfig, { snapshot: async () => ({ work: [], now: iso(start) }), mutate: async (path, data, key) => { posted.push({ path, data, key }); return {}; }, run: git.run, fetcher: (async () => { throw new Error('the merger is never read from the plane'); }) as typeof fetch });
   assert.ok(wired.mergeWriter, 'the loop wires the merge writer reads');
   const event: MergeRecordEvent = { kind: 'pushed', mergeSha: sha('merge1'), pushedAt: iso(start) };
   await wired.mergeWriter!.record(item({ id: 'w1', key: 'GY-1' }), event);
@@ -643,7 +634,7 @@ async function isolatedFixture(label: string) {
       return result;
     };
     const trial = options.trial ?? (async (given: Parameters<typeof runMergeTrial>[0]): Promise<MergeTrialRun> => { const input = { ...given, proofFiles: [...given.proofFiles, ...(await given.discoverProofFiles?.({}) ?? [])] }; trials.push(input); return { build: 'pass', tests: { passed: input.proofFiles.length, failed: [], files: input.proofFiles.length }, durationMs: 5, logTail: 'ok', files: [...input.proofFiles], proofs: Object.fromEntries([...input.proofs, ...(input.e2eProofs ?? [])].map(proof => [proof, { executed: 1, failed: 0 }])) }; });
-    const fixtureConfig = masterConfigSchema.parse({ ...config, run: { mergeWriter: { deployKeyFile: join(root, 'deploy-key') } } });
+    const fixtureConfig = loopConfig({ run: { mergeWriter: { deployKeyFile: join(root, 'deploy-key') } } });
     const reads = mergeWriterReads(fixtureConfig, repo.checkout, run, { base: repo.worktreeBase, record: options.record ?? ep.record, trial });
     return { reads, pushes, trials };
   };
@@ -693,7 +684,7 @@ function fixtureReads(options: { record?: MergePorts['record']; trial?: (input: 
   const pushes: { args: string[]; env?: NodeJS.ProcessEnv }[] = [], trials: Parameters<typeof runMergeTrial>[0][] = [];
   const run: ChildRun = (command, args, runOptions) => { if (command === 'git' && args.includes('push')) pushes.push({ args, env: runOptions?.env }); return defaultChildRun(command, args, runOptions); };
   const trial = options.trial ?? (async (given: Parameters<typeof runMergeTrial>[0]): Promise<MergeTrialRun> => { const input = { ...given, proofFiles: [...given.proofFiles, ...(await given.discoverProofFiles?.({}) ?? [])] }; trials.push(input); return { build: 'pass', tests: { passed: input.proofFiles.length, failed: [], files: input.proofFiles.length }, durationMs: 5, logTail: 'ok', files: [...input.proofFiles], proofs: Object.fromEntries([...input.proofs, ...(input.e2eProofs ?? [])].map(proof => [proof, { executed: 1, failed: 0 }])) }; });
-  const fixtureConfig = masterConfigSchema.parse({ ...config, run: { mergeWriter: { deployKeyFile: join(fixtureRoot, 'deploy-key') } } });
+  const fixtureConfig = loopConfig({ run: { mergeWriter: { deployKeyFile: join(fixtureRoot, 'deploy-key') } } });
   const reads = mergeWriterReads(fixtureConfig, checkout, run, { base: worktreeBase, record: options.record ?? record,  trial });
   return { reads, pushes, trials };
 }

@@ -7,7 +7,7 @@ import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { launchTrialRun, readTrialRunSpec, trialRunFiles, trialRunsDirectory } from '../src/merge-writer/trial-run.js';
 import { runFiles } from '../src/runner/pi.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { gateWorld, iso, passingTrial as passing } from './helpers/gate-world.js';
 import { until } from './helpers/until.js';
 
@@ -17,8 +17,7 @@ import { until } from './helpers/until.js';
 
 const repository = 'owner/project', minute = 60_000, ceilingMs = 5_400_000;
 const start = Date.parse('2026-11-18T08:00:00Z');
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository, baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = loopConfig({ repository, run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 
 /** A main with one merge past its verified commit, a gate record whose history says hundreds of minutes, and a loop with two merge trials in flight beside the gate. */
 async function world(label: string, t: TestContext) {

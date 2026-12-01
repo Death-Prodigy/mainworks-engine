@@ -11,7 +11,6 @@ import { Store, save } from '../src/store.js';
 import type { Engine } from '../src/engine.js';
 import { evaluate } from '../src/model-boundary/gates.js';
 import { type Principal, type Work } from '../src/model.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { mergeRecordKey, mergeWriterIdle, mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
@@ -20,7 +19,7 @@ import type { MergePorts, MergeTrialRun, runMergeTrial } from '../src/merge-writ
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { completionBody } from '../src/cli/complete.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { reconcileReviews, saveReviewLedger } from '../src/reviewer.js';
 import { neededRework } from '../src/daemon/rework.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -113,15 +112,8 @@ useTestStore('merge-writer-compatibility', { repository, credentials }, async ct
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
 });
 
-const config = () => masterConfigSchema.parse({ version: 1, url, credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard', repository, baseBranch: 'main', githubAppId: 1234,
-  hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { worktreeRoot: managed, mergeWriter: { deployKeyFile: deployKey } } });
-const baseEffects = (work: () => Promise<Work[]>, at: () => number) => ({
-  agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-  snapshot: async () => ({ work: await work(), now: new Date(at()).toISOString() }),
-  closeSession: () => {}, dispatch: async () => {},
-  decisions: async () => ({ decisions: [] }), persist: async () => {},
-  github: trap('the GitHub client'), merge: trap('GitHub\'s merge'), shadow: trap('the shadow gate'),
-});
+const config = () => loopConfig({ url, repository, run: { worktreeRoot: managed, mergeWriter: { deployKeyFile: deployKey } } });
+const baseEffects = (work: () => Promise<Work[]>, at: () => number) => loopEffects({ snapshot: async () => ({ work: await work(), now: new Date(at()).toISOString() }), decisions: async () => ({ decisions: [] }), github: trap('the GitHub client'), merge: trap('GitHub\'s merge'), shadow: trap('the shadow gate') } as Partial<DaemonEffects>);
 
 test('unit:pr-era-history-loads — a work item whose history carries pull-request observations, PR numbers and GitHub check results loads and evaluates; it progresses through the merge writer\'s trial and merge with no GitHub request; master status shows no Main guard or GitHub budget line', { timeout: 300_000 }, async () => {
   // Submitted as today's workers submit, then rewritten as a release that still observed GitHub left it.
@@ -172,7 +164,7 @@ test('unit:pr-era-history-loads — a work item whose history carries pull-reque
     if (response.status >= 300) throw new Error(`merge-record refused (${response.status}): ${JSON.stringify(response.body)}`);
     return response.body;
   };
-  const master = config(), state = emptyDaemonState(master);
+  const master = config(), state = loopState(master);
   const reads = mergeWriterReads(master, checkout, run, { base: managed, record,  trial });
   const effects = { ...baseEffects(async () => [(await store.workDocument(work.id))!], () => clock), mergeWriter: reads } as unknown as DaemonEffects;
   const realFetch = globalThis.fetch, requested: string[] = [];
@@ -222,7 +214,7 @@ test('unit:pr-era-history-loads — a work item whose history carries pull-reque
 });
 
 test('unit:merge-writer-idle-cycle — an empty board runs no trial and retired shadow routes return 404', { timeout: 120_000 }, async () => {
-  const master = config(), state = emptyDaemonState(master);
+  const master = config(), state = loopState(master);
   const children: string[][] = [];
   const run: ChildRun = (command, args, options) => { children.push([command, ...args]); return defaultChildRun(command, args, options); };
   const reads = mergeWriterReads(master, checkout, run, { base: managed, record: async () => { throw new Error('nothing to record'); },  trial: async () => { throw new Error('nothing to trial'); } });

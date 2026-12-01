@@ -3,11 +3,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { runCycle } from '../src/daemon/cycle.js';
 import { mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import { batchGateFlights } from '../src/daemon/trial-slots.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopFixture } from './helpers/loop-fixture.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
@@ -24,9 +22,6 @@ const tip = sha('main-tip');
 // The host's heavy-job budget is this test's own, so the host's real load never holds a trial here.
 async function world(t: TestContext, options: { mergeDelayMs?: number } = {}) {
   patchEnv({ [slotsDirectoryVariable]: await temporaryDirectory('gate-not-a-merge-trial-slots') }, t);
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [],
-    run: { mergeWriter: { deployKeyFile: '/keys/deploy' }, trialCap: { value: 1, until: iso(start + 3_600_000) } } });
   const gates = ['ready', 'build', 'review', 'test', 'merge'].map(name => ({ name, passed: name !== 'merge', reasons: name !== 'merge' ? [] : ['merge refused'] }));
   const queued = (n: number) => {
     const candidate = { sha: sha(`head${n}`), baseSha: tip, pr: n, branch: `graphyard/gy-${n}-1`, author: 'worker' };
@@ -47,12 +42,7 @@ async function world(t: TestContext, options: { mergeDelayMs?: number } = {}) {
     trial: async (mergeSha: string) => { started.push(mergeSha); return new Promise<MergeTrialRun>(() => {}); },
     push: async () => 'pushed', holds: async () => false, record: async () => {},
   } as unknown as MergeWriterReads;
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work, now: iso(start) }), agents: () => [], herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}), closeSession: () => {}, dispatch: async () => null, dispatchTick: async () => {},
-    mergeWriter: reads, persist: async () => {},
-  } as unknown as DaemonEffects;
-  const state = emptyDaemonState(config);
+  const { config, state, effects } = loopFixture({ config: { run: { mergeWriter: { deployKeyFile: '/keys/deploy' }, trialCap: { value: 1, until: iso(start + 3_600_000) } } }, effects: { snapshot: async () => ({ work, now: iso(start) }), dispatchTick: async () => {}, mergeWriter: reads } });
   // A gate run in flight beside the loop, as batchGateStep leaves it; it never settles here.
   batchGateFlights.set(state, { gate: new Promise<void>(() => {}), diagnostics: null });
   const waitFor = (expected: number) => until(() => started.length >= expected, `${expected} trial(s) start`, 10_000, 10);

@@ -15,7 +15,7 @@ import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeOne, reconcileIntents, runMergeTrial, type MergeRecordEvent } from '../src/merge-writer/executor.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { defaultRepositoryPolicy } from '../src/model/repository-policy.js';
 import { setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
@@ -84,7 +84,7 @@ test('unit:declared', () => assert.ok(!(fs.existsSync('change-0.txt') && fs.exis
         }
         return defaultChildRun(command, args, options);
       };
-      const config = masterConfigSchema.parse({ version: 1, repository: 'owner/proofs', baseBranch: 'main', url, credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', workers: [], run: { mergeWriter: { deployKeyFile: join(directory, 'unused-key') } } });
+      const config = loopConfig({ repository: 'owner/proofs', url, hostId: 'fixture', masterAgentName: 'fixture', run: { mergeWriter: { deployKeyFile: join(directory, 'unused-key') } } });
       const production = daemonEffects(checkout, config, { snapshot: async () => ({ work: await Promise.all(works.map(async work => (await store!.workDocument(work.id))!)), now: new Date().toISOString() }), mutate: async () => { throw new Error('unused'); } });
       let started!: () => void, release!: () => void, trials = 0;
       const pending = new Promise<void>(resolve => { started = resolve; });

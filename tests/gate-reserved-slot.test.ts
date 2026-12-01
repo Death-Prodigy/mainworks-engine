@@ -5,11 +5,9 @@ import { join } from 'node:path';
 import { batchGateStep, gateStallKey, gateStartStallMs } from '../src/daemon/cycle-batch-gate.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { heavyTrial, mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { acquireVerificationSlot, declarationSlot, gateSlot, heldSlots, readHeavyDrain, requestHeavyDrain, resumeHeavyDrain } from '../src/master/verification-slots.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopFixture } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
 import { gateWorld, iso, passingTrial as passing } from './helpers/gate-world.js';
 
@@ -112,11 +110,7 @@ test('e2e:gate-reserved-slot — while item trials fill the host budget and a dr
   const first = itemJob('GY-1'), second = itemJob('GY-2');
   await until(() => first.started() && second.started(), 'two item trials fill the host budget');
   requestHeavyDrain(yard.slots, 'quiet window for the gate', 'graphyard-master');
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository, baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
-  const state = emptyDaemonState(config);
-  const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}), snapshot: async () => ({ work: [], now: iso(yard.now()) }),
-    closeSession: () => {}, dispatch: async () => {}, dispatchTick: async () => {}, persist: async () => {}, mergeWriter: yard.reads } as unknown as DaemonEffects;
+  const { config, state, effects } = loopFixture({ config: { repository, run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } }, effects: { snapshot: async () => ({ work: [], now: iso(yard.now()) }), dispatchTick: async () => {}, mergeWriter: yard.reads } });
   await runCycle(config, state, effects, yard.now);
   await until(() => yard.verified() === yard.tip, 'the batch gate verifies main under item load and a drain', 15_000);
   assert.equal(yard.checks(), 1, 'the gate check ran');

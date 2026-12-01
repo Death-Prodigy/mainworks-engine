@@ -1,16 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { gateChecks, gateSummary, mergeFilings, readGateRecord, writeGateRecord, type GateRecord } from '../src/batch-gate.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import { daemonStatePath } from '../src/daemon/state.js';
-import type { MasterConfig } from '../src/master/profiles.js';
 import type { ServeLanding } from '../src/merge-writer/serve-revert.js';
 import type { Work } from '../src/model.js';
 import { mainworksRepository } from '../src/scenarios.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { git } from './helpers/git-repo.js';
 import { gateWorld as world, iso, passingTrial } from './helpers/gate-world.js';
 
@@ -93,16 +91,7 @@ test('e2e:gate-notes-clear — on a running test install a verified commit with 
     if (shouldFail) throw new Error('Command failed: git push origin refs/graphyard/verified');
     git(coordinator, 'push', '-q', 'origin', `${sha}:refs/graphyard/verified`);
   });
-  const credentials = await temporaryDirectory('gate-notes-clear-credentials');
-  const master = {
-    url: 'http://127.0.0.1:1',
-    repository: mainworksRepository,
-    credentialFile: join(credentials, 'coordinator.token'),
-    hostId: 'yard-box',
-    baseBranch: 'main',
-    workers: [],
-    run: { intervalSeconds: 30 },
-  } as unknown as MasterConfig;
+  const { config: master } = await loopConfigWithToken('gate-notes-clear-credentials', { url: 'http://127.0.0.1:1', repository: mainworksRepository, hostId: 'yard-box', run: { intervalSeconds: 30 } });
   await writeFile(daemonStatePath(master), JSON.stringify({ version: 1, url: master.url, repository: master.repository }));
   const status = () => masterStatusReport(world.coordinator, master, async () => ({ work: [], now: iso(start) }), async (command, args) => command === 'git' ? git(world.coordinator, ...args.slice(2)) : '');
 
