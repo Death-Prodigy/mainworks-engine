@@ -26,6 +26,8 @@ export const selectedRetentionMs = 14 * 24 * 60 * 60 * 1000;
 export const boundedKinds = ['github.observed', 'github.queue', 'heartbeat', 'merge-writer.trial-step'] as const;
 
 export const compactionStatementTimeoutMs = 4_500;
+export const vacuumAfterRows = 1_000;
+export const vacuumStatementTimeoutMs = 30_000;
 const maxDependents = 100;
 const moveBasesSpanChunk = 250;
 const moveBasesDepRows = 100;
@@ -103,8 +105,8 @@ const batchWholeSql = `${batchItems}
 const saveProgressSql = `INSERT INTO ledger_compaction_cursor(id, seq, progress) VALUES(true, $1, $2)
   ON CONFLICT (id) DO UPDATE SET seq = EXCLUDED.seq, progress = EXCLUDED.progress`;
 
-export interface LedgerCompaction { removed: Record<string, number>; total: number; batches: number; cutoff: string; cursor: number; skipped?: 'busy'; slowestBatchMs?: number }
-export interface CompactionRun { at: string; rows: number; bytes: number; removed: Record<string, { rows: number; bytes: number }> }
+export interface LedgerCompaction { removed: Record<string, number>; total: number; batches: number; cutoff: string; cursor: number; skipped?: 'busy'; slowestBatchMs?: number; vacuumed?: boolean }
+export interface CompactionRun { at: string; rows: number; bytes: number; removed: Record<string, { rows: number; bytes: number }>; vacuumed?: boolean }
 let lastRun: CompactionRun | null = null;
 let lastFailure: { at: string; message: string } | null = null;
 export const lastCompaction = () => lastRun;
@@ -115,14 +117,14 @@ export function compactionLine(run: CompactionRun | null, now = Date.now(), fail
   const failed = failure && (!run || failure.at > run.at) ? `Compaction failed ${ago(failure.at)}: ${failure.message}` : '';
   if (!run) return failed || 'Compaction has not run since the server started';
   const top = Object.entries(run.removed).sort((a, b) => b[1].bytes - a[1].bytes).slice(0, 4).map(([kind, k]) => `${kind} ${k.rows} rows ${size(k.bytes)}`);
-  return `Compaction ran ${ago(run.at)}: removed ${run.rows} rows, ${size(run.bytes)}${top.length ? ` (${top.join(', ')})` : ''}${failed ? `. ${failed}` : ''}`;
+  return `Compaction ran ${ago(run.at)}: removed ${run.rows} rows, ${size(run.bytes)}${top.length ? ` (${top.join(', ')})` : ''}${run.vacuumed ? ', vacuumed events' : ''}${failed ? `. ${failed}` : ''}`;
 }
 
 type DependentDelta = { base_seq: string; seq: string; payload: Record<string, unknown> };
 type SpanRow = { seq: string; work_id: string; next_seq: string | null; span_count: number };
 type StepContext = { step: string; kind: string; batch: number };
 type CompactionProgress = { kind: string; afterAt: string | null; keptAtSame: string[]; retentionMs: number };
-type CompactionOptions = { retentionMs?: number; batch?: number; batches?: number; budgetMs?: number; actor?: string; pauseMs?: number };
+type CompactionOptions = { retentionMs?: number; batch?: number; batches?: number; budgetMs?: number; actor?: string; pauseMs?: number; vacuumAfterRows?: number; vacuumTimeoutMs?: number };
 type DeletedRow = { seq?: string; kind: string; bytes: number };
 type Candidate = { seq: string; work_id: string | null; created_at_text: string };
 type Target = { kind: string; window: 'bounded' | 'retention'; unowned: boolean };
@@ -321,9 +323,9 @@ async function compactBatches(pool: pg.Pool, options: CompactionOptions): Promis
   let measured = false, loadedProgress = false, lastSeq = '0', stoppedEarly = false;
   let cursor: Cursor = { index: 0, afterAt: null, keptAtSame: [] };
 
-  const recordRun = () => {
+  const recordRun = (vacuumed = false) => {
     const byKind = Object.fromEntries(Object.entries(removed).map(([kind, rows]) => [kind, { rows, bytes: bytes[kind] }]));
-    lastRun = { at: new Date().toISOString(), rows: total, bytes: Object.values(bytes).reduce((sum, n) => sum + n, 0), removed: byKind };
+    lastRun = { at: new Date().toISOString(), rows: total, bytes: Object.values(bytes).reduce((sum, n) => sum + n, 0), removed: byKind, ...(vacuumed ? { vacuumed: true } : {}) };
   };
 
   while (cursor.index < targets.length) {
@@ -402,13 +404,37 @@ async function compactBatches(pool: pg.Pool, options: CompactionOptions): Promis
     }
   }
 
+  let rewritten = false;
   if (!stoppedEarly) {
     const expired = await expireEvents(pool, { pauseMs });
     addTotals(removed, expired.removed); addTotals(bytes, expired.bytes);
     total += expired.total;
+    rewritten = expired.rewritten;
   }
-  recordRun();
-  return { removed, total, batches: ran, cutoff: new Date(cutoff).toISOString(), cursor: stoppedEarly ? Number(lastSeq) || 1 : 0, slowestBatchMs };
+  const vacuumThreshold = Math.max(1, Math.floor(options.vacuumAfterRows ?? vacuumAfterRows));
+  const vacuumed = !rewritten && total >= vacuumThreshold
+    ? await vacuumEvents(pool, options.vacuumTimeoutMs ?? vacuumStatementTimeoutMs)
+    : false;
+  recordRun(vacuumed);
+  return { removed, total, batches: ran, cutoff: new Date(cutoff).toISOString(), cursor: stoppedEarly ? Number(lastSeq) || 1 : 0, slowestBatchMs, vacuumed };
+}
+
+/** Run a bounded, online VACUUM (ANALYZE) on events outside any transaction so dead space is reclaimed without blocking queries (GY-4485). */
+async function vacuumEvents(pool: pg.Pool, timeoutMs = vacuumStatementTimeoutMs): Promise<boolean> {
+  const db = await pool.connect();
+  let failed: Error | undefined;
+  try {
+    await db.query(`SET statement_timeout = '${Math.max(1, Math.floor(timeoutMs))}ms'`);
+    await db.query("SET lock_timeout = '5s'");
+    await db.query('VACUUM (ANALYZE) events');
+    return true;
+  } catch (error) {
+    failed = error as Error;
+    console.error('events online vacuum failed', failed.message);
+    return false;
+  } finally {
+    db.release(failed ?? true);
+  }
 }
 
 let freedSinceRewrite = 0;
