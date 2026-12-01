@@ -106,6 +106,12 @@ test('integration:smoke-steps-from-directory — existing smoke.json steps keep 
   const cases = await loadCases(process.cwd());
   const smoke = cases.find(entry => entry.definition.id === 'smoke');
   assert.ok(smoke, 'smoke case must load');
+  for (const entry of cases) {
+    for (const step of entry.definition.steps) {
+      if (step.kind !== 'command') continue;
+      assert.doesNotMatch(step.run, /--file-timeout(?:=|\s+)2500\b/, 'the 2.5 s trial-file target is measured by trial records, never a smoke deadline (GY-4508)');
+    }
+  }
   assert.deepEqual(
     smoke.definition.steps.slice(0, rawSmoke.steps.length).map(step => step.name),
     rawSmoke.steps.map(step => step.name),
