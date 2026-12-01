@@ -1435,6 +1435,18 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       return await body();
     } finally { ({ env, wrapper } = outer); await started.close(); }
   };
+  const remoteTrialReady = async (checkLabel: string): Promise<boolean> => {
+    if (!remoteTrial) return false;
+    const fresh = (await readHostsFor(remoteTrial.transport)([remoteTrial.host]))[1];
+    if (!fresh || fresh.away || !underHeatLimit(fresh) || !underLoadLimit(fresh)) {
+      const why = !fresh ? 'away' : fresh.away ? (fresh.reason ?? 'away') : !underHeatLimit(fresh) ? `too hot (${fresh.sensor ? `${fresh.sensor} ` : ''}${fresh.celsius}°C, limit ${fresh.limit}°C)` : overloadedHostReason(fresh);
+      log.push(`[remote] check ${checkLabel} runs on this machine: ${remoteTrial.host} is ${why}`);
+      if (fresh && isOverloadedHost(fresh)) input.onTiming?.(`placement: skipped ${remoteTrial.shortHost} (${overloadedHostReason(fresh)})`, 0);
+      return false;
+    }
+    remoteTrial.reading = fresh;
+    return true;
+  };
   // GY-3645: run a Compose-service check without selection whole on a ready compute host, else fall back locally.
   const onHost = async (check: RepositoryTrialCheck): Promise<Ended | null> => {
     const here = (reason: string, from: readonly string[] = []) => {
@@ -1462,7 +1474,10 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         throw error;
       }
     };
-    if (remoteTrial?.reading.compose) return runCheckOnHost(remoteTrial.session, remoteTrial.host, remoteTrial.shortHost, remoteTrial.reading.cores);
+    if (remoteTrial?.reading.compose) {
+      if (!await remoteTrialReady(check.check)) return null;
+      return runCheckOnHost(remoteTrial.session, remoteTrial.host, remoteTrial.shortHost, remoteTrial.reading.cores);
+    }
     const hosts = input.remote?.hosts ?? await shardHosts();
     if (!hosts.length) return here('no compute host is added');
     const transport = input.remote?.transport ?? shardSshSession(run);
@@ -1576,8 +1591,9 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         continue;
       }
       files++;
-      enterStep(stepLabelFor(`tests: ${check.check}`, localOnly));
-      const ran = (!localOnly && remoteTrial && !check.services?.length)
+      const useRemoteCheck = !localOnly && !!remoteTrial && !check.services?.length && await remoteTrialReady(check.check);
+      enterStep(stepLabelFor(`tests: ${check.check}`, localOnly || !useRemoteCheck));
+      const ran = useRemoteCheck
         ? await remoteStep('tests', check.argv, undefined, { network: true })
         : (!localOnly && check.services?.length ? await onHost(check) : null) ?? await withLocalFallbackSlot(async () => { await ensureLocalReady({ build: true }); return withServices(check, () => onThisMachine(() => child('tests', check.argv[0]!, check.argv.slice(1)))); });
       if ('services' in ran) { failServices(check.check, ran.services); break; }
@@ -1690,6 +1706,8 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     const hosts = localOnly ? [] : wholeRemote ? [wholeRemote.host] : (input.remote?.hosts ?? await shardHosts());
     const transport = wholeRemote ? wholeRemote.transport : hosts.length ? shardSshSession(run) : undefined;
     const readHosts = transport ? readHostsFor(transport, cores, input.remote?.hostsFile) : null;
+    const freshWholeReading = wholeRemote ? ((await readHosts!([wholeRemote.host]))[1] ?? wholeRemote.reading) : null;
+    if (wholeRemote && freshWholeReading) wholeRemote.reading = freshWholeReading;
     const initialReadings = wholeRemote
       ? [{ name: hostname(), cores, busy: 0, steal: 0, celsius: null, limit: Infinity, away: false }, wholeRemote.reading]
       : hosts.length ? await readHosts!(hosts) : [];
@@ -1708,7 +1726,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     if (split.browserLocalOnly) log.push('browser tests stay on this machine: the trial image lacks a browser');
     const durations = await checkoutDurations(localPrepared ? worktree : null, input.root, strategy.durations, { baseTip: input.baseTip, mergeSha: input.mergeSha, selectorApproved: input.selectorApproved, run });
     const shards: string[][] = [], pinned: boolean[] = [], load: boolean[] = [];
-    for (const pool of [{ files: split.remoteable, lanes: wholeRemote ? Math.max(1, remoteLanes) : trialShardLanes(cores) + remoteLanes, local: false }, { files: split.localOnly, lanes: trialShardLanes(cores), local: true }]) {
+    for (const pool of [{ files: split.remoteable, lanes: wholeRemote ? Math.max(1, remoteLanes || trialShardLanes(cores)) : trialShardLanes(cores) + remoteLanes, local: false }, { files: split.localOnly, lanes: trialShardLanes(cores), local: true }]) {
       const loadFiles = pool.files.filter(isLoadTestFile).sort((a, b) => (durations[b] ?? 0) - (durations[a] ?? 0) || a.localeCompare(b));
       const regularFiles = pool.files.filter(file => !isLoadTestFile(file));
       for (const file of loadFiles) { shards.push([file]); pinned.push(pool.local); load.push(true); }
