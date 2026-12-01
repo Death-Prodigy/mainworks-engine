@@ -25,8 +25,8 @@ import { apiOk } from './helpers/api.js';
 
 // GY-3285: an install runs as many workers as its registry's worker role allows. The real control
 // plane, agent registry, loop cycle, worker-pool growth, per-worker claim/workspace/submit and
-// headless dispatch; the only substitute is the runtime session executor, which waits until
-// released and then submits its head under its own lease.
+// headless dispatch. Claim/workspace setup uses the worker API directly; the runtime
+// executor waits until released and then submits its head under its own lease.
 const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
 const worker: Principal = { id: 'worker-a', role: 'worker' };
 const token = (principal: Principal) => `${principal.id}-token-${'x'.repeat(32)}`;
@@ -159,7 +159,6 @@ async function finish(from: number) {
 test('e2e:workers-follow-registry — one worker profile and a worker role of 3 accounts at concurrency 2: six ready items run as six concurrent headless workers, each under its own identity; master workers 1 limits it to three', async () => {
   const state = emptyDaemonState(await loadMasterConfig(root));
   await readyItems(9700);
-  // A launch that loses a race for the shared Git store costs nothing and is retried on the next cycle, as in the loop.
   for (let cycles = 0; cycles < 6 && workerRuns().length < 6; cycles++) await cycle(state);
 
   // Six worker sessions at once, each item claimed under a worker identity of its own.
@@ -174,7 +173,7 @@ test('e2e:workers-follow-registry — one worker profile and a worker role of 3 
   assert.equal((await status()).workers, '6/6', 'master status shows running/allowed');
 
   // The six sessions each submit their own head and end.
-  // A launch retried after a shared Git store race holds epoch > 1, so match each item's leased epoch.
+  // Match each submission to the epoch its worker actually leased.
   const leasedEpochs = new Map(leased.map(item => [item.key, item.lease!.epoch]));
   await finish(9700);
   assert.ok((await items(9700)).every(item => item.submission?.epoch === leasedEpochs.get(item.key)), 'every worker submitted its head');
