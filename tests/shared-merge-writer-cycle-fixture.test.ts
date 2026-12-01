@@ -6,7 +6,8 @@ import { join, resolve } from 'node:path';
 // GY-4467: the merge-writer cycle tests build their config, test-stage items and ledger through
 // tests/helpers/merge-writer-cycle.ts; none keeps a copy.
 const files = ['merge-writer-refills-slots', 'hot-trial-cap', 'collect-finished-trial', 'trial-survives-loop-restart', 'loop-hand-offs-happen-in-the-same-cycle',
-  'merge-writer-batched-inflights-save', 'merge-writer-trial-timeout-queue', 'merge-trial-cancel', 'hold-cancels-trial', 'merge-trial-step-visibility'];
+  'merge-writer-batched-inflights-save', 'merge-writer-trial-timeout-queue', 'merge-trial-cancel', 'hold-cancels-trial', 'merge-trial-step-visibility',
+  'push-passed-trials-at-once', 'trial-image-self-heal', 'pipeline-trial-survives-restart', 'clean-base-move-goes-to-trial', 'control-plane-switches'];
 
 test('merge-writer cycle tests build config, test-stage items and ledgers through the shared helper', () => {
   const copies = /\b(masterConfigSchema|foldMergeLedger|mergeRecordKinds|workFixture\(\{ id: `w|class Run\b)/;

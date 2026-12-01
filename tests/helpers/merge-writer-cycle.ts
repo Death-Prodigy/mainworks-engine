@@ -25,6 +25,9 @@ export function ledgerRow(key: string, event: MergeRecordEvent): LedgerRow {
   return { kind: mergeRecordKinds[kind], payload: kind === 'intent' ? { key, ...fields } : kind === 'refused' ? { ...fields, kind: 'merge' } : fields, work: key };
 }
 
+/** The ledger `key` folds to once `events` went through the record route. */
+export const ledgerOf = (key: string, events: MergeRecordEvent[]) => foldMergeLedger(events.map(event => ledgerRow(key, event)) as never)[key] ?? null;
+
 /** The candidate `key` submits: `head` on `baseSha`. */
 export const candidateOf = (key: string, head = sha(`head:${key}`), baseSha = base) => ({ sha: head, baseSha, pr: 7, branch: `graphyard/${key.toLowerCase()}-1`, author: 'worker' });
 
