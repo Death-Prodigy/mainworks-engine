@@ -11,6 +11,12 @@
   "steps": [
     {
       "kind": "command",
+      "name": "See src/host-shim.ts at least 120 lines shorter than its 797-line base with one helper-request, signature-check and SSH pipe path each (GY-4451)",
+      "run": "node --import tsx tests/helpers/run-tests.ts tests/host-shim-shrink.test.ts",
+      "timeoutSeconds": 120
+    },
+    {
+      "kind": "command",
       "name": "Prepare one host fixture once from factory A, then run factory B's trial, builder placement, helper/signer update, host add and remove with no sudo (GY-4243)",
       "run": "node --import tsx tests/helpers/run-tests.ts tests/one-machine-every-factory-no-repeat-setup.test.ts",
       "timeoutSeconds": 300
