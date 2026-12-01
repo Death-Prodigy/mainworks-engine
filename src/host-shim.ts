@@ -522,7 +522,9 @@ else:
     if verb in ('run-shard', 'run-e2e', 'run-check'):
         try: request = json.load(sys.stdin)
         except ValueError: refuse()
-        needs, may = ({'file', 'services', 'argv', 'cpus', 'deadline'}, {'hotCelsius'}) if verb == 'run-check' else ({'files', 'argv', 'cpus', 'deadline'}, {'nonce', 'hotCelsius'})
+        needs, may = {'file', 'services', 'argv', 'cpus', 'deadline'}, {'hotCelsius'}
+        if verb in ('run-shard', 'run-e2e'):
+            needs, may = {'files', 'argv', 'cpus', 'deadline'}, {'nonce', 'hotCelsius'}
         if not isinstance(request, dict) or not needs <= set(request) <= needs | may: refuse()
         argv, cpus, deadline = request['argv'], request['cpus'], request['deadline']
         strings = lambda values, forbidden: isinstance(values, list) and 0 < len(values) <= 5000 and all(isinstance(value, str) and not set(forbidden) & set(value) for value in values)
