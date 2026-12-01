@@ -1,0 +1,1 @@
+{ "kind": "command", "name": "upgrade-keeps-old-names and managed-worktree-root keep every assertion and each finish under 2.5 s on the trial path (GY-4508)", "run": "node --import tsx tests/helpers/run-tests.ts --test-concurrency=1 --file-timeout 2500 tests/upgrade-keeps-old-names.test.ts tests/managed-worktree-root.test.ts", "timeoutSeconds": 60 }

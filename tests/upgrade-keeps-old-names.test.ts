@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -52,6 +53,9 @@ useTestStore('upgrade-keeps-old-names', { storeOptions: { migrated: true }, leas
   ({ store, url } = ctx);
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
   const scratch = await temporaryDirectory('upgrade-keeps-old-names', join(process.cwd(), '.graphyard'));
+  // Let the old launcher load the built CLI directly, as the trial's warmed
+  // NODE_COMPILE_CACHE does, instead of spawning another Node process.
+  process.env.NODE_COMPILE_CACHE ??= await temporaryDirectory('compile-cache', scratch);
   root = await temporaryDirectory('coordinator', scratch);
   bin = await temporaryDirectory('bin', scratch); const home = await temporaryDirectory('home', scratch);
   ctx.engine.gitRunner = gitRunnerFor(root);
@@ -117,7 +121,11 @@ async function cycle(state: ReturnType<typeof emptyDaemonState>) {
   const effects: DaemonEffects = {
     snapshot, agents: () => [], herdr: production.herdr, credentials: production.credentials, closeSession: () => {}, recordSession: production.recordSession,
     cpuPressure: async () => ({ pressure: null, stat: null, celsius: null }), registry: production.registry, growWorkers: production.growWorkers, persist: async () => {},
-    dispatch: (work, profile, _agents, read, launch) => dispatchWork(root, work, profile, { allWork: read.work, observedAt: read.now, headless: spawnHeadless, startupMs: async () => { await until(() => existsSync(join(runtimeHome, 'started-' + work.key)), 'worker starts', 500, 5); },
+    dispatch: (work, profile, _agents, read, launch) => dispatchWork(root, work, profile, { allWork: read.work, observedAt: read.now, headless: spawnHeadless, startupMs: async () => {
+      // Startup is an observation window, as in production: reaching its end
+      // registers the live run. A slow supervisor must not reject and orphan it.
+      for (const deadline = Date.now() + 500; Date.now() < deadline && !existsSync(join(runtimeHome, 'started-' + work.key));) await sleep(5);
+    },
       prepare: (at, key, name, _run, claimBy, keep, fetched) => prepareWorkerLaunch(at, key, name, fixtureCommand, claimBy, keep, fetched),
       capacity: event => mutate(`work/${work.id}/capacity`, event), ...launch }),
   };
@@ -181,5 +189,6 @@ esac
     await writeFile(join(runtimeHome, 'release-GY-9911'), '');
     await until(() => !running().length, 'all worker runs stop', 30_000, 50);
     assert.deepEqual(running(), []);
+    assert.ok(existsSync(join(runtimeHome, 'started-GY-9911')), 'the worker actually started');
   });
 });
