@@ -20,6 +20,9 @@ export const ledgerCompactionIntervalMs = 10 * 60_000;
 export const ledgerCompactedKind = 'ledger.compacted';
 export const expiringKinds = ['agent-registry.observed', 'agent-registry.session-ended', 'agent-registry.sessions-settled'] as const;
 export const expiringRetentionMs = 7 * 24 * 60 * 60 * 1000;
+/** Registry selections expire after the fortnight reviewDiversity reads back (GY-4471). */
+export const selectedKind = 'agent-registry.selected';
+export const selectedRetentionMs = 14 * 24 * 60 * 60 * 1000;
 export const boundedKinds = ['github.observed', 'github.queue', 'heartbeat', 'merge-writer.trial-step'] as const;
 
 export const compactionStatementTimeoutMs = 4_500;
@@ -44,7 +47,7 @@ const routineOnlyKinds = [
 ];
 
 const literal = (list: readonly string[]) => `ARRAY[${list.map(kind => `'${kind}'`).join(',')}]::text[]`;
-const kinds = literal([...new Set([...routineSaveKinds, ...bookkeepingKinds, ...expiringKinds, ...boundedKinds])]);
+const kinds = literal([...new Set([...routineSaveKinds, ...bookkeepingKinds, ...expiringKinds, selectedKind, ...boundedKinds])]);
 
 /** Events immutability trigger: allows only compactable DELETEs and delta-rewrite UPDATEs inside compaction. */
 export const eventsImmutableDdl = `CREATE OR REPLACE FUNCTION graphyard_events_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -72,14 +75,18 @@ const batchItems = `WITH items AS MATERIALIZED (SELECT w.work_id,
       ORDER BY x.work_id, x.seq LIMIT 1) AS cited,
     (SELECT n.seq FROM events n
       WHERE n.work_id >= w.work_id AND n.work_id <= w.work_id AND (n.payload ? 'work' OR n.payload ? 'delta')
-      ORDER BY n.work_id DESC, n.seq DESC LIMIT 1) AS newest
+      ORDER BY n.work_id DESC, n.seq DESC LIMIT 1) AS newest,
+    -- Each item keeps its latest github.observed whatever its age (GY-4471).
+    (SELECT o.seq FROM events o
+      WHERE o.work_id >= w.work_id AND o.work_id <= w.work_id AND o.kind = 'github.observed'
+      ORDER BY o.work_id DESC, o.seq DESC LIMIT 1) AS observed
     FROM (SELECT DISTINCT work_id FROM events WHERE seq = ANY($1::bigint[]) AND work_id IS NOT NULL) w JOIN work_index i ON i.id = w.work_id
     WHERE NOT COALESCE(i.pr_state = 'merged' AND i.stage IS DISTINCT FROM 'done', false))`;
 const batchLooseSql = `${batchItems}
   SELECT e.seq FROM events e JOIN items c ON c.work_id = e.work_id
   WHERE e.seq = ANY($1::bigint[]) AND NOT (e.payload ? 'work')
     AND c.cited IS DISTINCT FROM (e.payload->'delta'->>'revision')
-    AND e.seq < c.newest
+    AND e.seq < c.newest AND e.seq IS DISTINCT FROM c.observed
   UNION ALL
   SELECT seq FROM events WHERE seq = ANY($1::bigint[]) AND work_id IS NULL`;
 const batchWholeSql = `${batchItems}
@@ -90,7 +97,7 @@ const batchWholeSql = `${batchItems}
     AND c.cited IS DISTINCT FROM (e.payload->'work'->>'revision')
     AND prev.stage IS NOT DISTINCT FROM e.payload->'work'->'stage'
     AND prev.delivery IS NOT DISTINCT FROM e.payload->'work'->'delivery'
-    AND e.seq < c.newest
+    AND e.seq < c.newest AND e.seq IS DISTINCT FROM c.observed
     AND NOT EXISTS (SELECT 1 FROM events x WHERE x.seq = e.seq AND ${DELIVERY_EVENT_PREDICATE})
   ORDER BY e.seq`;
 const saveProgressSql = `INSERT INTO ledger_compaction_cursor(id, seq, progress) VALUES(true, $1, $2)
@@ -405,15 +412,16 @@ async function compactBatches(pool: pg.Pool, options: CompactionOptions): Promis
 }
 
 let freedSinceRewrite = 0;
-/** Delete expired `expiringKinds` rows in short audited batches; rewrites the events table once a large catch-up finishes. */
+/** Delete expired `expiringKinds` (and, after 14 days, `agent-registry.selected`) rows in short audited batches; rewrites the events table once a large catch-up finishes. */
 export async function expireEvents(pool: pg.Pool, options: { retentionMs?: number; batch?: number; batches?: number; pauseMs?: number; rewriteAfterBytes?: number } = {}) {
-  const retentionMs = options.retentionMs ?? expiringRetentionMs;
+  const expiringMs = options.retentionMs ?? expiringRetentionMs;
   let batch = Math.max(1, Math.floor(options.batch ?? expiringBatch));
   const maxBatches = options.batches ?? ledgerCompactionBatches;
   const removed: Record<string, number> = {}, bytes: Record<string, number> = {};
+  const expiries = [...expiringKinds.map(kind => ({ kind, retentionMs: expiringMs })), { kind: selectedKind, retentionMs: selectedRetentionMs }];
   let total = 0, ran = 0, kindIndex = 0;
-  while (ran < maxBatches && kindIndex < expiringKinds.length) {
-    const kind = expiringKinds[kindIndex];
+  while (ran < maxBatches && kindIndex < expiries.length) {
+    const { kind, retentionMs } = expiries[kindIndex];
     const ctx: StepContext = { step: 'expire', kind, batch };
     let rows: DeletedRow[];
     try {
@@ -445,7 +453,7 @@ export async function expireEvents(pool: pg.Pool, options: { retentionMs?: numbe
     if (rows.length < batch) kindIndex++;
     else if (ran < maxBatches) await sleep(options.pauseMs ?? ledgerCompactionPauseMs);
   }
-  const done = kindIndex >= expiringKinds.length;
+  const done = kindIndex >= expiries.length;
   let rewritten = false;
   if (done && freedSinceRewrite >= (options.rewriteAfterBytes ?? rewriteAfterBytes)) {
     const db = await pool.connect();

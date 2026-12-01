@@ -97,6 +97,8 @@ export const schemaGenerations: readonly (string | null)[] = [
   'sha256:ade3c62b42bcf0e04117fd0ae5a10d9250bb5d07a5de9367919ab46581001723',
   // GY-4284: ledger_compaction_cursor stores structured progress so compaction resumes across restarts.
   'sha256:e6c9166525a256774a1b16102dfed833f75a12e9dcf3ccadb7baf3180fbe5284',
+  // GY-4471: the events trigger lets compaction remove agent-registry.selected rows past the fortnight.
+  'sha256:258fbf0d439819ba3a937e09097fec08c61fac0b51a0c475eeded637f129b758',
 ];
 /** The schema generation the code in this process expects: its table definitions' place in the lineage. */
 export const schemaVersion = schemaGenerations.length - 1;

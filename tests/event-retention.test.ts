@@ -67,14 +67,16 @@ test('integration:event-retention-keeps-item-history — on a seeded ledger the 
 
   // The 60,000 rows free about 20 MB here; core's whole-document rows free gigabytes against the 1 GB default.
   const result = await expireEvents(store.pool, { batches: 1_000, pauseMs: 0, rewriteAfterBytes: 10e6 });
-  assert.equal(result.total, 60_000);
-  assert.deepEqual(result.removed, Object.fromEntries(named.map(kind => [kind, 20_000])));
+  // GY-4471: registry selections past the fortnight go too.
+  assert.equal(result.total, 70_000);
+  assert.deepEqual(result.removed, { ...Object.fromEntries(named.map(kind => [kind, 20_000])), 'agent-registry.selected': 10_000 });
   assert.equal(result.done, true);
   const after = await counts();
   for (const kind of named) assert.equal(after[kind], 10_000, `${kind} keeps every row inside the window`);
-  for (const kind of [...history, 'agent-registry.selected', 'agent-registry.refused']) assert.equal(after[kind], before[kind], `${kind} is untouched`);
+  assert.equal(after['agent-registry.selected'], undefined, 'selections past the fortnight are gone');
+  for (const kind of [...history, 'agent-registry.refused']) assert.equal(after[kind], before[kind], `${kind} is untouched`);
   const audits = (await store.pool.query('SELECT payload FROM events WHERE kind=$1', [ledgerCompactedKind])).rows.map(row => row.payload.details.total as number);
-  assert.equal(audits.reduce((sum, n) => sum + n, 0), 60_000, 'every removal is audited');
+  assert.equal(audits.reduce((sum, n) => sum + n, 0), 70_000, 'every removal is audited');
   assert.ok(audits.every(n => n <= 1_000), 'each batch removes at most 1,000 rows');
   assert.equal(result.rewritten, true, 'a catch-up this large rewrites the table');
   assert.ok(await size() < sizeBefore, 'the events table is smaller than before');
