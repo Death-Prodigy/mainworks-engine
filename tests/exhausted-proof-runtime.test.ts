@@ -1,12 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
+import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
 import { exhaustedProofRework, type ExhaustedProof } from '../src/daemon/rework.js';
 import { describeAttempts, instantExitReason, isUnactedProducerAttempt, unactedProducerAttempts } from '../src/dispatch/attempts.js';
 import { dispatchFailureLimit, emptyDispatchCursor } from '../src/dispatch/cursor.js';
@@ -19,7 +18,6 @@ import { observationFixture } from './helpers/observation-fixture.js';
 // do not spend a request on a healthy account.
 // AC-1: unit:never-started-producers-request-no-rework
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const sha40 = (label: string) => label.replace(/[^a-f0-9]/g, '0').padEnd(40, 'f').slice(0, 40);
 const H = sha40('a1'), B = sha40('b1');
 const at = '2026-10-03T11:27:00.000Z';
@@ -48,9 +46,8 @@ const requested = (proof: string) => {
 };
 
 function masterConfig(credentialFile: string, producers: MasterConfig['producers'] = []): MasterConfig {
-  return masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project',
-    autoMerge: true, workers: [],
+  return loopConfig({
+    credentialFile, autoMerge: true,
     producers: producers.length ? producers : [{ name: 'agy', principal: 'proof-runner', agentName: 'produce-agy', kind: 'agy', credentialFile: join(credentialFile, '..', 'agy.token') }],
   });
 }
@@ -69,9 +66,7 @@ function dispatchEffects(items: () => Work[], log: string[], producers: any[]): 
 }
 
 test('unit:never-started-producers-request-no-rework — replays GY-1127\'s three never-started attempts and asserts no rework is requested and the request is relaunched on a healthy account', async () => {
-  const root = await temporaryDirectory('exhausted-proof-runtime-unstarted');
-  const token = join(root, 'coordinator.token');
-  await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
+  const { directory: root, credentialFile: token } = await loopConfigWithToken('exhausted-proof-runtime-unstarted');
   const agyToken = join(root, 'agy.token');
   await writeFile(agyToken, 'agy-token-'.padEnd(40, 'x'), { mode: 0o600 });
 
@@ -102,7 +97,7 @@ test('unit:never-started-producers-request-no-rework — replays GY-1127\'s thre
   // Relaunch the request once an eligible producer account exists
   const healthyToken = join(root, 'claude-healthy.token');
   await writeFile(healthyToken, 'token-claude-'.padEnd(40, 'x'), { mode: 0o600 });
-  const configWithHealthy = masterConfigSchema.parse({
+  const configWithHealthy = loopConfig({
     ...config,
     producers: [
       ...config.producers,
@@ -117,9 +112,7 @@ test('unit:never-started-producers-request-no-rework — replays GY-1127\'s thre
 });
 
 test('GY-1153 review follow-ups — a sole profile keeps its unstarted retries, mid-run limits still count as acted', async () => {
-  const root = await temporaryDirectory('exhausted-proof-runtime-followups');
-  const token = join(root, 'coordinator.token');
-  await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
+  const { directory: root, credentialFile: token } = await loopConfigWithToken('exhausted-proof-runtime-followups');
   await writeFile(join(root, 'agy.token'), 'agy-token-'.padEnd(40, 'x'), { mode: 0o600 });
   const config = masterConfig(token);
   const item = requested('unit:never-started-producers-request-no-rework');
@@ -155,9 +148,7 @@ test('GY-1227 review follow-ups — shared unacted wording, unacknowledged sessi
   assert.equal(unactedProducerAttempts([]), false);
   assert.ok(exhaustedProofRework(work(), [empty]), 'the rework the escalation announced is delivered');
 
-  const root = await temporaryDirectory('exhausted-proof-runtime-gy1227');
-  const token = join(root, 'coordinator.token');
-  await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
+  const { directory: root, credentialFile: token } = await loopConfigWithToken('exhausted-proof-runtime-gy1227');
   const profile = (name: string) => ({ name, principal: `proof-${name}`, agentName: `produce-${name}`, kind: 'agy' as const, credentialFile: join(root, `${name}.token`) }) as MasterConfig['producers'][number];
   for (const name of ['agy', 'claude-b', 'claude-c']) await writeFile(join(root, `${name}.token`), `${name}-token-`.padEnd(40, 'x'), { mode: 0o600 });
 

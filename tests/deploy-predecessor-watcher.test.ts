@@ -15,7 +15,7 @@ import { deployOnce, deployRecordPath, readDeployRecord } from '../src/deploy-wa
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { alignLoopUnit, deployUnitText, loopUnitText } from '../src/install/loop-unit.js';
 import { perInstallUnits, deployUnitOf } from '../src/install/units.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { restartCause } from '../src/daemon/run.js';
 import { listen } from './helpers/http-server.js';
 
@@ -198,10 +198,8 @@ test('integration:deploy-predecessor-watcher — a running predecessor watcher u
     // Start the real predecessor entry on A, then change its file on disk. Its
     // loaded functions would still npm-ci deploy/build on the next poll.
     await mkdir(join(checkout, '.graphyard'), { recursive: true });
-    await writeFile(join(checkout, '.graphyard/master.json'), JSON.stringify(masterConfigSchema.parse({
-      version: 1, url, credentialFile: secret, cliPath: join(checkout, 'bin/graphyard.mjs'),
-      repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'test-host',
-      masterAgentName: 'test-master', workers: [], run: { intervalSeconds: 300 },
+    await writeFile(join(checkout, '.graphyard/master.json'), JSON.stringify(loopConfig({
+      url, credentialFile: secret, cliPath: join(checkout, 'bin/graphyard.mjs'), hostId: 'test-host', masterAgentName: 'test-master', run: { intervalSeconds: 300 },
     })), { mode: 0o600 });
     const upgrade = join(checkout, 'src/cli/upgrade.ts');
     await cp(join(source, 'tests/fixtures/deploy-predecessor/upgrade.ts.txt'), upgrade);

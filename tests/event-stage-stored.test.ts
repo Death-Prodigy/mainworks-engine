@@ -7,7 +7,7 @@ import type { Work } from '../src/model.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { itemLedger, masterStatusReport } from '../src/cli/master-status.js';
 import { eventHistorySql, parseEventHistoryQuery } from '../src/events-history.js';
@@ -128,8 +128,7 @@ test('e2e:event-stage-stored — after an item changes stage on a running test i
   await store.pool.query('UPDATE work_items SET document=$2 WHERE id=$1', [id, merged]);
 
   const directory = await temporaryDirectory('event-stage-stored');
-  const config = masterConfigSchema.parse({ version: 1, url, repository: 'owner/project', credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main',
-    githubAppId: 1234, masterAgentName: 'master', workers: [], run: { masterHeartbeatMinutes: 240 } });
+  const config = loopConfig({ url, credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 } });
   const { root } = await gitRepo({ label: 'event-stage-stored-root' });
   const masterApi = (path: string) => apiOk(url, coordinatorToken, path, { headers: { 'X-Mainworks-Command': 'master status' }, signal: AbortSignal.timeout(60_000) });
   const status = await masterStatusReport(root, config, masterApi, async (command, args) => isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : '') : `${'b'.repeat(40)}\n`);

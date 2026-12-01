@@ -4,7 +4,7 @@ import { gitRepo } from './helpers/git-repo.js';
 import { join } from 'node:path';
 import { databaseBoundWarning } from '../src/server/plane-health.js';
 import { healthRoutes } from '../src/server/routes/health.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { withEnv } from './helpers/env.js';
@@ -39,8 +39,7 @@ test('unit:health-warns-at-80-percent-of-database-bound — past 80% of the boun
 
   const directory = await temporaryDirectory('database-bound-warning');
   const { root } = await gitRepo({ root: join(directory, 'checkout') });
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', repository: 'owner/project', credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main', githubAppId: 1234, masterAgentName: 'master', workers: [] });
+  const config = loopConfig({ credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master' });
   const status = (warning: string | null) => masterStatusReport(root, config, async (path: string) => path === 'database-bound' ? { warning } : { work: [], now: new Date().toISOString() }, async () => '');
   const shown = (await status(line)).attention.filter((entry: any) => (entry.text ?? entry) === line);
   assert.equal(shown.length, 1, 'master status shows the line once');

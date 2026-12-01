@@ -14,7 +14,7 @@ import type { Store } from '../src/store.js';
 import { completeCommand } from '../src/cli/complete.js';
 import type { CliContext } from '../src/cli/context.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { acquireVerificationSlot, heldSlots, slotsDirectoryVariable, heldVariable } from '../src/master/verification-slots.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
@@ -58,7 +58,7 @@ for (const proof of ['integration:drop-worker-host-verification', 'e2e:drop-work
     engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
     let work = await lifecycle(engine, operator, { type: 'chore', title: 'Submit without host verification', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:fixture', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'test', path: worktree, branch } });
     const api = (path: string, body?: unknown, token = coordinator.token, requestId: string = randomUUID()) => apiOk(url, token, path, { body, key: requestId });
-    const config = masterConfigSchema.parse({ version: 1, repository: 'owner/project', baseBranch: 'main', url, credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'test', masterAgentName: 'fixture', workers: [], run: { mergeWriter: { deployKeyFile: join(root, 'unused-key') } } });
+    const config = loopConfig({ url, credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'test', masterAgentName: 'fixture', run: { mergeWriter: { deployKeyFile: join(root, 'unused-key') } } });
     const status = () => masterStatusReport(root, config, path => api(path), async () => { throw new Error('no runtime in fixture'); });
     patchEnv({ [slotsDirectoryVariable]: slots, [heldVariable]: undefined }, t);
     const holders: Awaited<ReturnType<typeof acquireVerificationSlot>>[] = [];

@@ -5,7 +5,7 @@ import { Store } from '../src/store.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { Principal, Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -52,10 +52,7 @@ test('integration:ended-old-host-session — a Done item\'s session left running
   // The current attempt: leased, running on this host.
   const live = await claimed(workerB, 'GY-82', 'loop-host');
 
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository, baseBranch: 'main', githubAppId: 1234, hostId: 'loop-host', masterAgentName: 'graphyard-master-old-host', workers: [],
-  }) as MasterConfig;
+  const config = loopConfig({ cliPath: '/bin/graphyard', repository, hostId: 'loop-host', masterAgentName: 'graphyard-master-old-host' });
   // This host's runtime lists only the live worker; the departed host answers nothing.
   const herdr = [{ name: 'worker-b', pane_id: 'pane-GY-82', agent_status: 'working', agent: 'claude' }];
   const closedPanes: string[] = [];

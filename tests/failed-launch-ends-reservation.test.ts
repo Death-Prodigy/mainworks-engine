@@ -1,10 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { api as request } from './helpers/api.js';
 import type { Engine } from '../src/engine.js';
 import type { Store } from '../src/store.js';
@@ -12,7 +9,7 @@ import type { Principal, Work } from '../src/model.js';
 import type { SessionHandleInput } from '../src/model/sessions.js';
 import { httpFleetClient, type FleetClient } from '../src/fleet.js';
 import { onSelectedSession, selectAccount } from '../src/master/environments.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { proposedRuntimes, type AgentRegistry } from '../src/model/registry.js';
@@ -41,12 +38,11 @@ const call = async (bearer: string, path: string, body?: unknown) => {
 };
 
 async function setup() {
-  const secrets = await temporaryDirectory('reservation-secrets'), credentialFile = join(secrets, 'coordinator.token');
-  await writeFile(credentialFile, token(coordinator.id), { mode: 0o600 });
-  const config: MasterConfig = masterConfigSchema.parse({ version: 1, url, credentialFile, cliPath: '/bin/graphyard', repository: 'owner/project', baseBranch: 'main', githubAppId: 1234,
-    hostId: 'machine-a', masterAgentName: 'graphyard-master-project', herdrWorkspace: 'wA',
+  const { credentialFile, config } = await loopConfigWithToken('reservation-secrets', {
+    url, cliPath: '/bin/graphyard', herdrWorkspace: 'wA',
     reviewer: { appId: 4242, installationId: 99, slug: 'graphyard-reviewer', credentialFile: '/outside/reviewer.json', boundAt: '2026-09-01T00:00:00.000Z' },
-    reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude', kind: 'claude', approvals: 'auto' }], run: { reviewerProfile: 'claude-reviewer' } });
+    reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude', kind: 'claude', approvals: 'auto' }], run: { reviewerProfile: 'claude-reviewer' },
+  }, token(coordinator.id));
   await call(token(operator.id), 'agent-registry/apply', {
     runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'), models: [{ name: 'default', id: null }],
     accounts: [{ name: 'claude-fixture', runtime: 'claude', model: 'default', credential: { host: 'machine-a', home: null } }],
