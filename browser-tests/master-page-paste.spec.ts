@@ -1,9 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, realpath, rm, stat, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, realpath, rm, stat, symlink } from 'node:fs/promises';
 import { delimiter, join, resolve } from 'node:path';
+import { temporaryDirectory } from '../tests/helpers/temp-dirs';
 import { signInDatabase } from '../tests/helpers/sign-in-database';
 import { serveXterm } from './xterm';
 
@@ -22,7 +22,7 @@ const paste = (page: Page, text: string, image: boolean) => page.locator('.xterm
 test('e2e:master-page-paste — Ctrl+V text arrives as one bracketed paste, a PNG is saved to the inbox and its path pasted, a viewer is refused', async ({ browser }) => {
   test.setTimeout(90_000);
   const database = await signInDatabase();
-  const site = await mkdtemp(join(tmpdir(), 'graphyard-master-paste-'));
+  const site = await temporaryDirectory('master-paste');
   const log = join(site, 'herdr.log');
   await symlink(process.env.GRAPHYARD_BROWSER_DIST!, join(site, 'dist'));
   const child = fork(resolve('tests/helpers/terminal-server.ts'), [database.url, site], { execArgv: ['--import', 'tsx'], stdio: ['ignore', 'inherit', 'inherit', 'ipc'],

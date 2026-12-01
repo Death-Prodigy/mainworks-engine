@@ -1,10 +1,10 @@
 import { test, expect } from '@playwright/test';
 import { execFile } from 'node:child_process';
-import { mkdtemp, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { temporaryDirectory } from '../tests/helpers/temp-dirs';
 import { signInDatabase } from '../tests/helpers/sign-in-database';
 import { signInProcess } from '../tests/helpers/sign-in-process';
 
@@ -46,7 +46,7 @@ test('e2e:dashboard-live-new-item — an item filed through the CLI, and its sta
     remote = true;
     await sleep(6_000);
 
-    const cwd = await mkdtemp(join(tmpdir(), 'dashboard-live-'));
+    const cwd = await temporaryDirectory('dashboard-live');
     const env: NodeJS.ProcessEnv = { ...process.env, GRAPHYARD_URL: http.url, GRAPHYARD_TOKEN: 'test-human-operator' };
     delete env.GRAPHYARD_TOKEN_FILE;
     const cli = async (...args: string[]) => JSON.parse((await exec(process.execPath, [launcher, ...args], { cwd, env })).stdout);

@@ -1,9 +1,9 @@
 import { test, expect } from '@playwright/test';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, symlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { temporaryDirectory } from '../tests/helpers/temp-dirs';
 import { signInDatabase } from '../tests/helpers/sign-in-database';
 
 const settled = { timeout: 15_000 };
@@ -12,7 +12,7 @@ test('e2e:headless-workers — the item page lists worker runs by attempt and sh
   // Boots embedded Postgres and a forked control plane: a loaded trial host spends most of 30 s there.
   test.setTimeout(120_000);
   const database = await signInDatabase();
-  const site = await mkdtemp(join(tmpdir(), 'graphyard-worker-runs-'));
+  const site = await temporaryDirectory('worker-runs');
   await symlink(process.env.GRAPHYARD_BROWSER_DIST!, join(site, 'dist'));
   const child = fork(resolve('tests/helpers/worker-runs-server.ts'), [database.url, site], { execArgv: ['--import', 'tsx'], stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   const [{ url, key }] = await once(child, 'message') as [{ url: string; key: string }];

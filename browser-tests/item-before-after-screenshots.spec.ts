@@ -1,10 +1,10 @@
 import { test, expect } from '@playwright/test';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { temporaryDirectory } from '../tests/helpers/temp-dirs';
 import { signInDatabase } from '../tests/helpers/sign-in-database';
 import { trialShotServer } from '../tests/helpers/trial-shot-server';
 import { runTrialE2eGroup } from '../src/merge-writer/e2e-trial';
@@ -48,7 +48,7 @@ const call = async (url: string, token: string, path: string, method: 'GET' | 'P
 
 /** A fixture repository holding main and one change branch per item, its head the worker submits. */
 async function fixtureRepo() {
-  const repo = await mkdtemp(join(tmpdir(), 'gy-3267-repo-'));
+  const repo = await temporaryDirectory('gy-3267-repo');
   await git(repo, 'init', '-q', '-b', 'main');
   await writeFile(join(repo, 'src.ts'), 'export const a = 1;\n');
   await git(repo, 'add', '-A');
@@ -91,7 +91,7 @@ test('e2e:item-before-after-screenshots — the item page shows a browser case\'
   const plane = await trialShotServer(database.url, repo);
   // The case's checkout sits inside this repository, so its browser step resolves Playwright from it.
   await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
-  const cases = await mkdtemp(join(process.cwd(), '.graphyard', 'gy-3267-cases-'));
+  const cases = await temporaryDirectory('gy-3267-cases', join(process.cwd(), '.graphyard'));
   try {
     await mkdir(join(cases, 'e2e/cases'), { recursive: true });
     await writeFile(join(cases, 'e2e/cases/item-before-after-screenshots.json'), JSON.stringify({ id: 'item-before-after-screenshots', title: 'The changed page', target: 'any',

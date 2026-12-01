@@ -1,10 +1,10 @@
 import { test, expect } from '@playwright/test';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
+import { temporaryDirectory } from '../tests/helpers/temp-dirs';
 import { signInDatabase } from '../tests/helpers/sign-in-database';
 import { trialShotServer } from '../tests/helpers/trial-shot-server';
 
@@ -46,7 +46,7 @@ const pngShots = (() => {
 
 /** A fixture repository holding main and one change branch, its head the worker submits. */
 async function fixtureRepo() {
-  const repo = await mkdtemp(join(tmpdir(), 'gy-3392-repo-'));
+  const repo = await temporaryDirectory('gy-3392-repo');
   await git(repo, 'init', '-q', '-b', 'main');
   await writeFile(join(repo, 'src.ts'), 'export const a = 1;\n');
   await git(repo, 'add', '-A');

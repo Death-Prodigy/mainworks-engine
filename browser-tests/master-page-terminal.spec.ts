@@ -2,10 +2,10 @@ import { test, expect, type Page } from '@playwright/test';
 import { fork } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { readFile, rm, symlink } from 'node:fs/promises';
 import { request } from 'node:http';
-import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
+import { temporaryDirectory } from '../tests/helpers/temp-dirs';
 import { signInDatabase } from '../tests/helpers/sign-in-database';
 import { serveXterm } from './xterm';
 
@@ -29,7 +29,7 @@ test('e2e:master-page-terminal — the operator types into the master pane live;
   // carries a budget that load cannot eat.
   test.setTimeout(90_000);
   const database = await signInDatabase();
-  const site = await mkdtemp(join(tmpdir(), 'graphyard-master-terminal-'));
+  const site = await temporaryDirectory('master-terminal');
   const log = join(site, 'herdr.log');
   // The server serves ./dist: the bundle Playwright's web server built.
   await symlink(process.env.GRAPHYARD_BROWSER_DIST!, join(site, 'dist'));

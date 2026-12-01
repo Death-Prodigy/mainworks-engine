@@ -1,9 +1,9 @@
 import { test, expect } from '@playwright/test';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFile, mkdtemp, rm, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { appendFile, rm, symlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { temporaryDirectory } from '../tests/helpers/temp-dirs';
 import { signInDatabase } from '../tests/helpers/sign-in-database';
 import { serveXterm } from './xterm';
 
@@ -18,7 +18,7 @@ const settled = { timeout: 15_000 };
 test('e2e:workers-page-live-session — one compact row per agent; opening it shows the run\'s live output, read-only; the master\'s row opens the Master page', async ({ browser }) => {
   test.setTimeout(120_000);
   const database = await signInDatabase();
-  const site = await mkdtemp(join(tmpdir(), 'mainworks-workers-page-'));
+  const site = await temporaryDirectory('workers-page');
   await symlink(process.env.GRAPHYARD_BROWSER_DIST!, join(site, 'dist'));
   const child = fork(resolve('tests/helpers/workers-page-server.ts'), [database.url, site], { execArgv: ['--import', 'tsx'], stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   const [{ url, first, session, master }] = await once(child, 'message') as [{ url: string; first: string; session: string; master: string }];
