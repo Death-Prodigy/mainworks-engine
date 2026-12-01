@@ -3,16 +3,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { availableParallelism } from 'node:os';
 import { mergeWriterReads, trialShareAllowance } from '../src/daemon/cycle-merge-writer.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { trialTimeoutMinutes } from '../src/master/merge-writer-settings.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
+import { cycleConfig } from './helpers/merge-writer-cycle.js';
 
 // GY-3183: three trials sharing a 24-core host each ran on 8 cores under the 20-minute deadline a
 // trial alone has on all 24, and timed out during tests. A trial given 1/share of the cores now
 // gets share times the deadline; a trial alone keeps the default.
 
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = cycleConfig({ run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 const item = { key: 'GY-1', criteria: [], type: 'bug' as const };
 const defaultMs = trialTimeoutMinutes * 60_000;
 

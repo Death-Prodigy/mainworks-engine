@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -8,10 +7,10 @@ import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeOne, runMergeTrial, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { keptBaseBuild, keptBaseBuildMarker, keptBaseBuildSha, keptBuildLimit, runTrialAttempt } from '../src/merge-writer/trial.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
+import { git as gitIn, gitRepo } from './helpers/git-repo.js';
+import { cycleConfig, gitIdentity, localNpmTestRunner, trialPolicy } from './helpers/merge-writer-cycle.js';
 
 // GY-3589: a merge trial's base-tip pass reuses the base tip's kept built tree, so two trials
 // against one base commit build that commit once — the second base pass records a reused build
@@ -21,17 +20,13 @@ import { gitRepo } from './helpers/git-repo.js';
 const treeOf = (entry: string) => realpathSync(entry);
 
 const proof = 'integration:trial-reuses-base-build';
-const identity = { GIT_AUTHOR_NAME: 'Someone', GIT_AUTHOR_EMAIL: 'someone@example.com', GIT_COMMITTER_NAME: 'Someone', GIT_COMMITTER_EMAIL: 'someone@example.com', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-const gitIn = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { ...process.env, ...identity } }).trim();
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
-const policy = { mode: 'local', mergeGate: { preMerge: [{ check: 'test', command: 'npm run test', source: 'script', reason: 'fixture' }], perCandidate: [] }, candidateSchedule: null, deploy: { adapter: 'command', project: null, uat: null, production: null } };
+const config = cycleConfig({ run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 
 /** A repository whose proof fails on the base tip (the fix is absent there) and passes on every head (each adds it). */
 async function repository() {
   const { root } = await gitRepo({ label: 'base-build-repo', files: {
     'package.json': JSON.stringify({ name: 'fixture', scripts: { build: 'true', test: 'node test.js' } }),
-    'graphyard.json': JSON.stringify({ delivery: policy }),
+    'graphyard.json': JSON.stringify({ delivery: trialPolicy }),
     'test.js': `const { existsSync } = require('node:fs');\nconst ok = existsSync('src/fixed');\nconsole.log((ok ? 'ok' : 'not ok') + ' 1 - ${proof} the fix holds');\nprocess.exit(ok ? 0 : 1);\n`,
   } });
   const write = (path: string, content: string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), content); };
@@ -65,17 +60,7 @@ async function repository() {
 // These trusted fixtures run real checks locally; container isolation is covered separately.
 // npm's install and build are stood in for, and each build names the tree it ran in.
 const builds: string[] = [];
-const run: ChildRun = async (command, args, options) => {
-  options = { ...options, wrapper: undefined };
-  if (command === 'git') return defaultChildRun(command, args, { ...options, env: { ...process.env, ...identity, ...options?.env } });
-  if (command !== 'npm') return defaultChildRun(command, args, options);
-  if (args[0] === 'run' && args[1] === 'build') { builds.push(options?.cwd ?? ''); return ''; }
-  if (args[0] === 'test' || (args[0] === 'run' && args[1] === 'test')) {
-    try { return await defaultChildRun('node', ['test.js'], options); }
-    catch (error) { throw Object.assign(new Error('Command failed: npm run test'), { status: 1, signal: null, stdout: (error as { stdout?: string }).stdout ?? '', stderr: '' }); }
-  }
-  return '';
-};
+const run = localNpmTestRunner(cwd => builds.push(cwd));
 
 type TrialEvent = Extract<MergeRecordEvent, { kind: 'trial'; outcome: 'verdict' }> & { proofs?: Record<string, { executed: number; failed: number }> };
 interface Merged { outcome: Awaited<ReturnType<typeof mergeOne>>; trial: TrialEvent | undefined; steps: string[]; timings: [string, number][] }
@@ -206,7 +191,7 @@ test(`${proof} — bare unbuilt kept directory is reclaimed when main moves, a c
     'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
     'packages/a/package.json': JSON.stringify({ name: 'pkg-a', scripts: { build: 'true' } }),
     'packages/b/package.json': JSON.stringify({ name: 'pkg-b', scripts: { build: 'true' } }),
-    'graphyard.json': JSON.stringify({ delivery: policy }),
+    'graphyard.json': JSON.stringify({ delivery: trialPolicy }),
     'test.js': `console.log('ok 1 - pass');\n`,
   } });
   const pnpmBase = gitIn(pnpmRepo, 'rev-parse', 'HEAD');
@@ -214,7 +199,7 @@ test(`${proof} — bare unbuilt kept directory is reclaimed when main moves, a c
   const pnpmBuildCalls: string[][] = [];
   const pnpmRun: ChildRun = async (command, args, options) => {
     options = { ...options, wrapper: undefined };
-    if (command === 'git') return defaultChildRun(command, args, { ...options, env: { ...process.env, ...identity, ...options?.env } });
+    if (command === 'git') return defaultChildRun(command, args, { ...options, env: { ...process.env, ...gitIdentity, ...options?.env } });
     if (command === 'npm' && args.includes('build')) { pnpmBuildCalls.push(args); return ''; }
     if (command === 'npm' && args.includes('test')) return 'ok 1 - pass\n';
     return '';
@@ -240,7 +225,7 @@ test(`${proof} — a kept tree that took the warm dependency image keeps its nod
     'package.json': JSON.stringify({ name: 'fixture', scripts: { build: 'true', test: 'node test.js' } }),
     'package-lock.json': JSON.stringify({ name: 'fixture', lockfileVersion: 3 }),
     '.gitignore': 'node_modules\n',
-    'graphyard.json': JSON.stringify({ delivery: policy }),
+    'graphyard.json': JSON.stringify({ delivery: trialPolicy }),
     'test.js': `const ok = require('node:fs').existsSync('node_modules/dep.js');\nconsole.log((ok ? 'ok' : 'not ok') + ' 1 - dependencies installed');\nprocess.exit(ok ? 0 : 1);\n`,
   } });
   const write = (path: string, content: string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), content); };
@@ -270,7 +255,7 @@ test(`${proof} — a kept tree that took the warm dependency image keeps its nod
 test(`${proof} — a base pass with e2eFrom overlay holds exclusive access to the kept tree so a concurrent base pass never sees candidate files`, { timeout: 300_000 }, async () => {
   const { root } = await gitRepo({ label: 'base-build-e2e-from', files: {
     'package.json': JSON.stringify({ name: 'fixture', scripts: { build: 'true', test: 'node test.js' } }),
-    'graphyard.json': JSON.stringify({ delivery: policy, e2e: { serve: { command: 'true', url: 'http://127.0.0.1:1', readySeconds: 1 } } }),
+    'graphyard.json': JSON.stringify({ delivery: trialPolicy, e2e: { serve: { command: 'true', url: 'http://127.0.0.1:1', readySeconds: 1 } } }),
     'e2e/cases/demo.json': JSON.stringify({ id: 'demo', title: 'base', steps: [] }),
     'test.js': `const { existsSync, readFileSync } = require('node:fs');
 const title = JSON.parse(readFileSync('e2e/cases/demo.json', 'utf8')).title;
