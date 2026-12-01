@@ -19,10 +19,11 @@ const proof = 'integration:host-add';
 let hosts: Awaited<ReturnType<typeof fakeHosts>>, config: string, restoreEnv: (() => void) | undefined, url = '';
 useTestStore('host_add', { repository: 'fixture/hosts', credentials: [{ id: 'operator', role: 'admin', sessionKind: 'human', token: 'host-add-operator-token-xxxxxxxxxxxxxxxx' }, { id: 'loop', role: 'coordinator', sessionKind: 'ai', token: 'host-add-loop-token-xxxxxxxxxxxxxxxxxxxxx' }] }, ctx => { ctx.engine.gitRunner = null; url = ctx.url; });
 
+// GY-4448: every probe sampled the CPU sensors five times 0.5 s apart (~2 s a probe); one sample reads the same lines.
 before(async () => {
   hosts = await fakeHosts('host-add', [{ name: 'box' }, { name: 'bare', docker: false }]);
   config = join(hosts.root, 'config');
-  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: config });
+  restoreEnv = patchEnv({ PATH: `${hosts.bin}:${process.env.PATH}`, GRAPHYARD_CONFIG_HOME: config, GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' });
 });
 after(() => restoreEnv?.());
 

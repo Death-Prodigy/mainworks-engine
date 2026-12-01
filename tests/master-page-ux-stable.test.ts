@@ -50,12 +50,15 @@ async function startSharedMasterUxServers(count: number) {
 
   interface Slot { site: string; url: string; close: () => Promise<void>; sockets: Set<Duplex>; stopBridge(): void; reset(logFile: string): Promise<void>; dropTerminals(): void }
   const slots: Slot[] = [];
+  let boots = 0;
   for (let index = 0; index < count; index++) {
     const site = await temporaryDirectory(`master-ux-s${index}`);
     const stateFile = join(site, 'master.daemon.json');
     await writeFile(stateFile, JSON.stringify(initialMaster()));
     let logFile = join(site, 'herdr-0.log');
     const http = server(engine, principals);
+    // GY-4450: each GET / is one boot of the whole dashboard in the slot's browser.
+    http.on('request', req => { if (req.method === 'GET' && (req.url === '/' || req.url?.startsWith('/?'))) boots++; });
     const sockets = new Set<Duplex>();
     http.on('upgrade', (req, socket) => { if (req.url?.startsWith('/api/terminal?')) { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); } });
     const { url, close } = await listen(http);
@@ -96,6 +99,7 @@ async function startSharedMasterUxServers(count: number) {
 
   return {
     config: JSON.stringify({ controlUrl, slots: slots.map(({ site, url }) => ({ site, url })) }),
+    boots: () => boots,
     close: async () => {
       await closeControl();
       for (const slot of slots) {
@@ -134,6 +138,9 @@ test('unit:master-page-ux-stable — master-page-ux passes 20 of 20 runs on para
       stdio: 'pipe',
     });
     assert.equal(finished.code, 0, `a run of master-page-ux failed; 20 of 20 must pass:\n${finished.stderr.slice(-4_000)}\n${finished.stdout.slice(-6_000)}`);
+    // GY-4450: 95.6 s in trials went to Chromium booting the dashboard for each of the 40 runs; a
+    // worker signs in and loads it once, and each run only remounts the Lead page.
+    assert.ok(shared.boots() <= playwrightWorkers, `the dashboard booted ${shared.boots()} times for ${playwrightWorkers} workers; each worker loads it once`);
   } finally {
     restoreAffinity();
     await shared.close();
