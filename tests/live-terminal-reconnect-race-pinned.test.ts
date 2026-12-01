@@ -9,7 +9,7 @@ let page: Page;
 // Browser startup and bundling share the runner's file budget, not the race's five seconds.
 before(async () => {
   const bundle = await build({ entryPoints: ['tests/helpers/live-terminal-race.tsx'], bundle: true,
-  write: false, format: 'iife', globalName: 'proof', define: { 'process.env.NODE_ENV': '"production"' } });
+    write: false, format: 'iife', globalName: 'proof', define: { 'process.env.NODE_ENV': '"production"' } });
   browser = await chromium.launch();
   page = await browser.newPage();
   await page.addScriptTag({ content: bundle.outputFiles[0]!.text });

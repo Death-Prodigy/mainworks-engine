@@ -11,7 +11,7 @@ import { withEnv } from './helpers/env.js';
 import { canonical, sandboxExec, seatbeltPlan } from '../bin/seatbelt.mjs';
 import { socketConfinementWords } from '../src/master/socket-confinement.js';
 import { bwrapOnPath, coordinatorConfinement, coordinatorConfinementRefusal, macosBwrap } from '../src/master/confinement.js';
-import { sessionConfinement } from '../src/master/launch.js';
+import { headlessConfinementWrapper, sessionConfinement } from '../src/master/launch.js';
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe', encoding: 'utf8' });
 
@@ -169,5 +169,13 @@ test('unit:seatbelt-profile-from-bwrap-words — Seatbelt profile translates bwr
       /never starts a session unconfined/,
       'sessionConfinement never turns off on MAINWORKS_SANDBOX=off',
     );
+    assert.throws(() => headlessConfinementWrapper(missingRepo, missingRepo, '/usr/bin/bwrap'),
+      /not a git repository.*never starts a session unconfined/,
+      'the synchronous headless launcher refuses the same missing Git metadata');
+    git(missingRepo, 'init', '-b', 'main');
+    assert.equal(await coordinatorConfinementRefusal({
+      kind: 'claude', args: [], coordinatorRoot: missingRepo, sessionDirectory: missingRepo,
+      platform: 'linux', bwrap: '/usr/bin/bwrap', mountNamespaceWorks: true,
+    }), null, 'initializing the checkout repairs the refusal without changing the off settings');
   });
 });
