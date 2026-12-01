@@ -1,8 +1,9 @@
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
-import { hostname, tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
+import { temporaryDirectory } from '../tests/helpers/temp-dirs';
 import { withDatabase } from '../tests/helpers/postgres';
 import { Engine } from '../src/engine';
 import { pointRepositoryRoot } from '../tests/helpers/repository-root';
@@ -18,7 +19,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd,
 
 /** A managed repository whose main holds CONFIG as graphyard.json and whose serve pass serves main. */
 async function repository(config: object) {
-  const root = await mkdtemp(join(tmpdir(), 'where-it-runs-'));
+  const root = await temporaryDirectory('where-it-runs');
   git(root, 'init', '-q', '-b', 'main');
   await writeFile(join(root, 'graphyard.json'), JSON.stringify(config));
   git(root, 'add', '.');

@@ -1,8 +1,8 @@
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { temporaryDirectory } from '../tests/helpers/temp-dirs';
 import { withDatabase } from '../tests/helpers/postgres';
 import { Engine } from '../src/engine';
 import { pointRepositoryRoot } from '../tests/helpers/repository-root';
@@ -21,7 +21,7 @@ const principalId = 'owner-principal-7';
 
 /** A managed repository with no deploy, whose batch gate is running on main's commit. */
 async function repository() {
-  const root = await mkdtemp(join(tmpdir(), 'header-plain-'));
+  const root = await temporaryDirectory('header-plain');
   git(root, 'init', '-q', '-b', 'main');
   await writeFile(join(root, 'README.md'), 'shop\n');
   git(root, 'add', '.');

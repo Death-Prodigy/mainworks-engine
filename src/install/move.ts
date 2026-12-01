@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync, type Stats } from 'node:fs';
 import { chmod, cp, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readCredentialFile } from '../private-file.js';
@@ -17,6 +17,7 @@ import { masterConfigSchema } from '../master/profiles.js';
 import { runtimeAdapter } from '../master/runtimes.js';
 import type { AgentRegistry } from '../model/registry.js';
 import { publishedSourceImages } from './adapters.js';
+import { DEPLOY_KEY_FILE } from './deploy-key.js';
 import { installDirectory, installRecordSchema, readInstallRecord } from './secrets.js';
 import { installIdFor } from './types.js';
 import { deployUnitOf, readInstallUnits, userUnitDirectory } from './units.js';
@@ -30,6 +31,8 @@ import { recordedCommit } from '../release.js';
 import { cliCommit } from '../protocol-version.js';
 import { tailnetShare } from '../up.js';
 import { servesInstall, type ServeStatus } from '../team-access.js';
+import { sshOrigin } from '../merger-mode.js';
+import { probeRemoteWithDeployKey } from '../merge-writer/executor.js';
 
 export interface MoveApi { read(path: string): Promise<any>; write(path: string, data: unknown): Promise<any> }
 export interface MoveDependencies {
@@ -43,7 +46,8 @@ type Exec = (program: string, args: string[]) => Promise<void>;
 type RemoteExec = (program: string, args: string[], options?: RunOptions) => Promise<CommandResult>;
 type CopyOptions = { dest?: string; exclude?: string[]; mode?: number; contents?: boolean };
 type Semver = readonly [number, number, number];
-type TargetCheck = readonly [program: string, args: string[], check: (r: CommandResult) => [string, string] | null, needsSystemd?: boolean, warn?: boolean];
+type TargetCheck = readonly [program: string | ((exec: RemoteExec) => Promise<CommandResult>), args: string[], check: (r: CommandResult) => [string, string] | null, requires?: 'systemd' | 'git', warn?: boolean];
+type GitRemoteCheck = { remote: string; repository: string; keyFile: string; deployKey: string };
 
 const firstLine = (text: string) => text.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? '';
 const detailOf = (result: CommandResult) => { const d = firstLine(result.stderr || result.stdout); return d ? ` (${d})` : ''; };
@@ -52,12 +56,13 @@ const special = (entry: Stats) => !entry.isFile() && !entry.isDirectory() && !en
 const existingAncestor = (dir: string) => `p=${shellQuote(dir)}; while [ ! -e "$p" ] && [ ! -L "$p" ]; do parent=$(dirname "$p"); [ "$parent" = "$p" ] && break; p=$parent; done;`;
 
 const capture = (program: string, args: string[], options: RunOptions = {}): Promise<CommandResult> => new Promise(accept => {
-  const child = spawn(program, args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: options.timeout });
+  const child = spawn(program, args, { stdio: [options.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'], timeout: options.timeout });
   let stdout = '', stderr = '';
   child.stdout?.on('data', chunk => { stdout += chunk; });
   child.stderr?.on('data', chunk => { stderr += chunk; });
   child.on('error', error => accept({ stdout, stderr: `${stderr}${stderr ? '\n' : ''}${error.message}`, code: 1 }));
   child.on('close', code => accept({ stdout, stderr, code: code ?? 1 }));
+  if (options.input !== undefined) { child.stdin?.on('error', () => {}); child.stdin?.end(options.input); }
 });
 
 const run: Exec = async (program, args) => {
@@ -243,9 +248,23 @@ function accountRuntimeClis(registry: AgentRegistry, from: string): string[] {
     }))];
 }
 
+async function gitRemoteCheck(root: string, directory: string, config: ReturnType<typeof masterConfigSchema.parse>): Promise<GitRemoteCheck | null> {
+  const writer = config.run?.mergeWriter;
+  if (writer?.tokenFile || writer?.pushAuth) return null;
+  if (!writer?.deployKeyFile && existsSync(join(directory, 'merge-writer.token'))) return null;
+  const raw = writer?.deployKeyFile;
+  const keyFile = raw ? (raw === '~' ? homedir() : raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw) : join(directory, DEPLOY_KEY_FILE);
+  if (!existsSync(keyFile)) return null;
+  const deployKey = await readFile(keyFile, 'utf8').catch(() => null);
+  if (!deployKey) return null;
+  const res = await capture('git', ['-C', root, 'remote', 'get-url', '--push', 'origin']);
+  const remote = (res.code === 0 ? firstLine(res.stdout) : '') || sshOrigin(config.repository);
+  return { remote, repository: config.repository, keyFile, deployKey };
+}
+
 async function probeTargetPrerequisites(
   to: string, targetDirectory: string, requiredNode: { raw: string; min: Semver } | null,
-  requireCompose: boolean, requireHerdr: boolean, runtimeClis: string[], volume: string | null, port: number | null, units: string[], checkTargetTailscale: boolean, remoteExec: RemoteExec,
+  requireCompose: boolean, requireHerdr: boolean, runtimeClis: string[], volume: string | null, port: number | null, units: string[], checkTargetTailscale: boolean, gitRemote: GitRemoteCheck | null, remoteExec: RemoteExec,
 ): Promise<{ refusals: string[]; warnings: string[] }> {
   const missingTool = (tool: string): TargetCheck => ['sh', ['-c', `command -v ${tool} >/dev/null 2>&1`], r => r.code ? [`is missing ${tool}`, `install ${tool} on ${to} (e.g. apt install ${tool}) and rerun`] : null];
   const portScript = "const net=require('node:net'),s=net.createServer();s.once('error',e=>{if(e&&e.code==='EADDRINUSE'){process.stdout.write('occupied\\n');process.exit(0);}process.exit(1);});s.listen(Number(process.argv[1]),'127.0.0.1',()=>s.close(()=>process.exit(1)));";
@@ -255,15 +274,24 @@ async function probeTargetPrerequisites(
     ...(requireCompose ? [['docker', ['compose', 'version'], r => r.code ? [`is missing the Docker Compose plugin${detailOf(r)}`, `install the Docker Compose plugin on ${to} (e.g. apt install docker-compose-plugin) and rerun`] : null] as TargetCheck] : []),
     ['sh', ['-c', `${existingAncestor(targetDirectory)} [ -d "$p" ] && [ -w "$p" ] && [ -x "$p" ]`], r => r.code ? [`cannot write the install directory ${targetDirectory}`, `create or grant write permission on ${targetDirectory} (or its parent) on ${to}, then rerun`] : null],
     missingTool('git'),
+    ...(gitRemote ? [[
+      (exec: RemoteExec) => probeRemoteWithDeployKey(gitRemote.remote, gitRemote.deployKey, exec),
+      [],
+      r => r.code ? [
+        `cannot reach Git remote ${gitRemote.remote} with the merge writer's deploy key${detailOf(r)}`,
+        `check network/SSH access to ${gitRemote.remote} from ${to} and that ${gitRemote.keyFile}.pub is registered on ${gitRemote.repository}, then rerun`,
+      ] : null,
+      'git',
+    ] as TargetCheck] : []),
     ['systemctl', ['--user', 'show-environment'], r => r.code ? [`has no reachable user systemd${detailOf(r)}`, `enable user systemd on ${to} (e.g. \`sudo loginctl enable-linger $USER\` and verify \`systemctl --user show-environment\`) and rerun`] : null],
     ['sh', ['-c', 'loginctl show-user "${USER:-$(id -un)}" -p Linger'], r => {
       const line = r.stdout.split(/\r?\n/).map(s => s.trim()).find(s => s.startsWith('Linger=')) ?? firstLine(r.stdout);
       return r.code || line !== 'Linger=yes' ? [`has user systemd linger off${r.code ? detailOf(r) : line ? ` (${line})` : ''}`, `enable linger on ${to} with \`loginctl enable-linger $USER\` (or \`sudo loginctl enable-linger $USER\`) and rerun`] : null;
-    }, true],
+    }, 'systemd'],
     ...units.map((unit): TargetCheck => ['systemctl', ['--user', 'is-active', unit], r => {
       const s = firstLine(r.stdout);
       return /^(active|activating|reloading)$/.test(s) ? [`already has ${unit} ${s}`, `stop it on ${to} with \`systemctl --user stop ${unit}\` before moving, then rerun`] : null;
-    }, true]),
+    }, 'systemd']),
     ['node', ['-v'], r => {
       if (r.code) return [`is missing node${requiredNode ? ` (needs ${requiredNode.raw})` : ''}`, `install Node${requiredNode ? ` ${requiredNode.raw}` : ''} on ${to} and rerun`];
       if (!requiredNode) return null;
@@ -282,14 +310,15 @@ async function probeTargetPrerequisites(
       return self && self.Online !== false
         ? null
         : [`has Tailscale missing or offline${r.code ? detailOf(r) : ''}, so people reaching this install over Tailscale will lose access after the move`, `install Tailscale on ${to} and sign in (\`tailscale up\`) before moving`];
-    }, false, true] as TargetCheck] : []),
+    }, undefined, true] as TargetCheck] : []),
   ];
-  let systemdOk = true;
+  let systemdOk = true, gitOk = true;
   const refusals: string[] = [], warnings: string[] = [];
-  for (const [program, args, check, needsSystemd, warn] of checks) {
-    if (needsSystemd && !systemdOk) continue;
-    const result = await remoteExec(program, args);
+  for (const [program, args, check, requires, warn] of checks) {
+    if ((requires === 'systemd' && !systemdOk) || (requires === 'git' && !gitOk)) continue;
+    const result = typeof program === 'function' ? await program(remoteExec) : await remoteExec(program, args);
     if (program === 'systemctl' && args[1] === 'show-environment') systemdOk = result.code === 0;
+    if (program === 'sh' && args[1] === 'command -v git >/dev/null 2>&1') gitOk = result.code === 0;
     const failure = check(result);
     if (failure) (warn ? warnings : refusals).push(`${to} ${failure[0]}; ${failure[1]}`);
   }
@@ -444,7 +473,7 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     const probed = await probeTargetPrerequisites(
       to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, requireHerdr,
       accountRuntimeClis(registry, from), local ? null : volume, serverPort, unitNames,
-      await sourceServedOnTailscale(serverPort), remoteExec,
+      await sourceServedOnTailscale(serverPort), await gitRemoteCheck(root, directory, config), remoteExec,
     );
     targetRefusals.push(...probed.refusals);
     targetWarnings.push(...probed.warnings);
