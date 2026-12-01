@@ -10,7 +10,8 @@
 import { createHash } from 'node:crypto';
 import { trialLauncher } from './merge-writer/trial-container.js';
 import { trialAppArmorProfile } from './merge-writer/trial-apparmor.js';
-import { cpuSensorNames, defaultDiskFloorGb, k10tempTctlHotCelsius, minimumTrialContainers, trialFaultLine, trialHotCelsius, trialPressureBoundSeconds, trialStartOrder } from './merge-writer/trial-load.js';
+import { cpuSensorNames, defaultDiskFloorGb, k10tempTctlHotCelsius, minimumTrialContainers, trialCpuShares, trialFaultLine, trialHotCelsius, trialPressureBoundSeconds, trialStartOrder } from './merge-writer/trial-load.js';
+import { sessionNice } from './session-share.js';
 
 /** GY-4008: the CPU's sysfs directory; the fixture points it elsewhere. */
 export const cpuSysfs = '${GRAPHYARD_CPU_SYSFS:-/sys/devices/system/cpu}';
@@ -36,13 +37,13 @@ const warmImagePattern = /^graphyard-warm:[0-9a-f]{12}-(?:[0-9a-f]{12}|none)(?:-
 /** GY-3405: no agent session runs longer on a host; Mainworks ends every session well before. */
 const sessionHours = 8;
 /** GY-3517: the verbs this shim speaks, each with a revision; bump only when a release changes behaviour a trial relies on. */
-export const hostShimVerbs = ['probe:1', 'probe:2', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'run-shard:4', 'run-shard:5', 'run-e2e:1', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1', 'share:2', 'shares:1'];
+export const hostShimVerbs = ['probe:1', 'probe:2', 'receive-pack:1', 'receive-image:3', 'receive-image:4', 'prepare-run:2', 'run-shard:3', 'run-shard:4', 'run-shard:5', 'run-shard:6', 'run-e2e:1', 'fetch-records:1', 'clean:1', 'run-session:1', 'update-shim:2', 'share:1', 'share:2', 'shares:1'];
 /** The verbs a merge trial uses: a host whose shim lacks any of them (and every older form the coordinator still speaks) takes no shards until prepare runs again there. */
 export const trialVerbs = hostShimVerbs.filter(verb => !/^(?:run-session|update-shim|shares?|run-e2e):/.test(verb));
 /** GY-3804: older verb revisions the coordinator still speaks beside the current one in `hostShimVerbs`. */
 const olderTrialVerbs: Readonly<Record<string, readonly string[]>> = {
   'probe:2': ['probe:1'], 'prepare-run:2': ['prepare-run:1'], 'receive-image:3': ['receive-image:2', 'receive-image:1'], 'receive-image:4': ['receive-image:3', 'receive-image:2', 'receive-image:1'],
-  'run-shard:3': ['run-shard:2'], 'run-shard:4': ['run-shard:3', 'run-shard:2'], 'run-shard:5': ['run-shard:4', 'run-shard:3', 'run-shard:2'],
+  'run-shard:3': ['run-shard:2'], 'run-shard:4': ['run-shard:3', 'run-shard:2'], 'run-shard:5': ['run-shard:4', 'run-shard:3', 'run-shard:2'], 'run-shard:6': ['run-shard:5', 'run-shard:4', 'run-shard:3', 'run-shard:2'],
 };
 type ShimProbe = { shim: string | null; verbs: string[] | null };
 /** Shims released before the probe listed its verbs, by digest: the verbs each speaks (GY-3549's shim). */
@@ -481,11 +482,11 @@ elif verb == 'run-session':
     held_share = acquire_shares(('sessions',))
     name = 'mainworks-session-' + args[0][len('trial-'):]
     create = ['docker', 'create', '-i', '--init', '--name', name, '--user', '1000:0', '--workdir', cwd, '--log-driver', 'none', '--memory', '%dm' % max(1024, mem_total_mb() // 2),
-              '--pids-limit', '4096', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--security-opt', 'seccomp=unconfined', '--tmpfs', '/tmp:mode=1777']
+              '--cpu-shares', '${trialCpuShares}', '--pids-limit', '4096', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--security-opt', 'seccomp=unconfined', '--tmpfs', '/tmp:mode=1777']
     if has_apparmor(): create += ['--security-opt', 'apparmor=${trialAppArmorProfile}']
     create += [word for h in homes for word in ('--tmpfs', h + ':uid=1000,gid=0,mode=0700')] + ['--mount', 'type=bind,src=' + os.path.join(run, 'repo') + ',dst=' + cwd]
     create += [word for key, value in sorted(env.items()) for word in ('--env', key + '=' + value)]
-    create += ['--entrypoint', '/usr/bin/timeout', require_run_image(run), '--kill-after=10', '${sessionHours}h'] + argv
+    create += ['--entrypoint', '/usr/bin/timeout', require_run_image(run), '--kill-after=10', '${sessionHours}h', 'nice', '-n', '${sessionNice}'] + argv
     if not quiet(*create):
         release_shares(held_share)
         sys.exit('graphyard-host-shim: the session container could not be created')

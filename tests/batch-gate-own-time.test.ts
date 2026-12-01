@@ -5,7 +5,7 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gateLimitMs, runGate, type GatePorts, type GateRecord } from '../src/batch-gate.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
-import { gateCpuShares, trialLoad, trialStartOrder, trialStartWaiting } from '../src/merge-writer/trial-load.js';
+import { gateCpuShares, trialCpuShares, trialLoad, trialStartOrder, trialStartWaiting } from '../src/merge-writer/trial-load.js';
 import { gateRecord } from './helpers/gate-world.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
@@ -92,7 +92,7 @@ exit 0
     assert.ok(trialStartOrder.gate < trialStartOrder.merge);
     const merge = await launch('merge');
     await until(async () => (await creates()).length === 1, 'the merge trial takes the one slot', 15_000, 50);
-    assert.doesNotMatch((await creates())[0]!, /--cpu-shares/, 'a merge trial keeps Docker\'s default CPU weight');
+    assert.match((await creates())[0]!, new RegExp(`--cpu-shares=${trialCpuShares}`), 'a merge trial runs under the low trial CPU weight');
     assert.equal(trialStartWaiting('gate', slots), false, 'no gate start waits yet');
     const gate = await launch('gate');
     await until(() => gate.said().includes('waiting'), 'the gate start waits for the slot', 15_000, 50);
