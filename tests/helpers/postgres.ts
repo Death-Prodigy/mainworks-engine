@@ -54,8 +54,17 @@ export async function databaseUrl(label: string, { migrated = false }: { migrate
   await client.connect();
   try {
     if (migrated) {
-      try { await client.query(`CREATE DATABASE "${name}" TEMPLATE "${templateDatabase}"`); }
-      catch { await client.query(`CREATE DATABASE "${name}"`); }
+      let cloned = false;
+      for (let attempt = 0; attempt < 20 && !cloned; attempt++) {
+        try {
+          await client.query(`CREATE DATABASE "${name}" TEMPLATE "${templateDatabase}"`);
+          cloned = true;
+        } catch (error) {
+          if ((error as { code?: string }).code !== '55006' || attempt === 19) break;
+          await new Promise(resolve => setTimeout(resolve, 5 + Math.floor(Math.random() * 10)));
+        }
+      }
+      if (!cloned) await client.query(`CREATE DATABASE "${name}"`);
     } else {
       await client.query(`CREATE DATABASE "${name}"`);
     }
