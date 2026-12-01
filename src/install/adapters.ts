@@ -405,5 +405,52 @@ const secretVariableNames = new Set(['GRAPHYARD_PRINCIPALS', 'GITHUB_PRIVATE_KEY
 export const carriesCredential = (name: string) => secretVariableNames.has(name);
 export const variableMarker = (name: string, value: string) => carriesCredential(name) ? `sha:${fingerprint(value)}` : value;
 
+// ---------------------------------------------------------------------------
+// The database bound from disk headroom (GY-4491)
+// ---------------------------------------------------------------------------
+
+/** GY-4491: the most a database bound is ever sized at, however much the volume has free. */
+export const databaseBoundMaxBytes = 100e9;
+export interface DatabaseBound { bytes: number; reason: string }
+
+/** Free bytes as `df -Pk` reports them for one path: the Available column (1 KiB blocks) of its line; null when unreadable. */
+export function dfFreeBytes(stdout: string): number | null {
+  const columns = stdout.trim().split('\n').at(-1)?.trim().split(/\s+/) ?? [];
+  const capacity = columns.findIndex((column, index) => index >= 4 && /^(?:\d+%|-)$/.test(column));
+  const available = Number(capacity >= 4 ? columns[capacity - 1] : NaN);
+  return Number.isFinite(available) && available > 0 ? available * 1024 : null;
+}
+/** `sh -c` words that leave PATH's first existing ancestor in `$p`. */
+const existingAncestor = (path: string) => `p=${shellQuote(path)}; while [ ! -e "$p" ] && [ ! -L "$p" ]; do parent=$(dirname "$p"); [ "$parent" = "$p" ] && break; p=$parent; done; `;
+
+/**
+ * GY-4491: the database volume's free space — the filesystem Docker keeps a Compose install's named
+ * volume on (its data root), or the one the local provider's cluster directory will live on — as `df`
+ * reports it on the path's first existing ancestor. Null when it cannot be read: the default bound stands.
+ */
+export async function databaseVolumeFreeBytes(ctx: Pick<AdapterContext, 'provider' | 'local' | 'transport'>): Promise<{ path: string; freeBytes: number } | null> {
+  const path = ctx.provider === 'compose'
+    ? (await ctx.transport.exec('docker', ['info', '--format', '{{.DockerRootDir}}'], { allowFailure: true, timeout: 30_000 })).stdout.trim()
+    : ctx.local?.paths.postgres;
+  if (!path) return null;
+  const result = await ctx.transport.exec('sh', ['-c', `${existingAncestor(path)}df -Pk "$p"`], { allowFailure: true, timeout: 30_000 });
+  const freeBytes = result.code === 0 ? dfFreeBytes(result.stdout) : null;
+  return freeBytes === null ? null : { path, freeBytes };
+}
+
+/**
+ * GY-4491: the database bound from the volume's headroom — half of its free space in whole GB, never
+ * more than `databaseBoundMaxBytes` — and the one line saying how it was chosen. The free space is
+ * rounded down to whole GB so an unchanged disk plans the same bound on every rerun.
+ */
+export function databaseBoundFromHeadroom(volume: { path: string; freeBytes: number } | null): DatabaseBound | null {
+  if (!volume) return null;
+  const freeBytes = Math.floor(volume.freeBytes / 1e9) * 1e9;
+  if (!freeBytes) return null;
+  const gb = (bytes: number) => `${Number((bytes / 1e9).toFixed(1))} GB`;
+  const bytes = Math.min(freeBytes / 2, databaseBoundMaxBytes);
+  return { bytes, reason: bytes < freeBytes / 2 ? `the ${gb(databaseBoundMaxBytes)} maximum; ${gb(freeBytes)} free on ${volume.path} at install` : `half of the ${gb(freeBytes)} free on ${volume.path} at install` };
+}
+
 // Looked up when called: local.ts imports this module, so a record entry would read it before it is defined.
 export const adapterFor = (provider: Provider): ProviderAdapter => provider === 'local' ? localAdapter : composeAdapter;

@@ -10,7 +10,7 @@ import { collectScanInput, detectDeploy, detectStack, discover, proposeDelivery 
 import { parseRepositoryConfig } from '../model-boundary/documentation.js';
 import { repositoryConfigFile } from '../model/documentation.js';
 import { requiredPullRequestChecks, type DeliveryPolicy } from '../model/delivery-policy.js';
-import { adapterFor, carriesCredential, publishedPort, readRemote, variableMarker, type AdapterContext, type AdapterObservation, type ProviderAdapter } from './adapters.js';
+import { adapterFor, carriesCredential, databaseBoundFromHeadroom, databaseVolumeFreeBytes, publishedPort, readRemote, variableMarker, type AdapterContext, type AdapterObservation, type DatabaseBound, type ProviderAdapter } from './adapters.js';
 import { orgDeployKeysPreflight } from './org-deploy-keys.js';
 import { githubCli, type GitHubCli } from './github.js';
 import { DEPLOY_KEY_FILE, ensureDeployKey } from './deploy-key.js';
@@ -163,6 +163,8 @@ export interface InstallSession {
   generatedFiles: { assignment: GeneratedFilesAssignment | null; error: string | null };
   repositoryPolicy?: { assignment: ReturnType<typeof repositoryPolicyAssignment> | null; error: string | null };
   delivery: { policy: DeliveryPolicy; committed: boolean; merger?: InstallRecord['merger'] };
+  /** GY-4491: the database bound measured from the database volume's free space once per session, so the plan and the apply write the same one; null when the volume could not be read. */
+  databaseBound: DatabaseBound | null;
 }
 
 /** Merger an install proposes delivery under (GY-1833, GY-1901): control-plane for new installs, existing record kept, null for observe-only. */
@@ -268,6 +270,7 @@ export async function prepareInstall(cwd: string, rawInputs: InstallRequest & Ob
     root, inputs, installId, directory, adapter: dependencies.adapter ?? adapterFor(provider), context, principals, tokens, vault, record,
     mode, materialized: isMaterialized(tokens, principals, context.databasePassword), generatedFiles, repositoryPolicy,
     delivery: { ...delivery, merger }, reviewPolicy,
+    databaseBound: databaseBoundFromHeadroom(await databaseVolumeFreeBytes(context)),
     deps: { fetch: dependencies.fetch ?? fetch, now: dependencies.now ?? Date.now, wait, log: dependencies.log ?? (() => {}), ...dependencies },
   };
 }
@@ -315,6 +318,11 @@ export function coreEnv(session: InstallSession): EnvValue[] {
     ...(session.generatedFiles.assignment ? [{ name: session.generatedFiles.assignment.variable, value: session.generatedFiles.assignment.value, secret: false }] : []),
     ...(session.repositoryPolicy?.assignment ? [{ name: session.repositoryPolicy.assignment.variable, value: session.repositoryPolicy.assignment.value, secret: false }] : []),
     { name: projectDeliveryVariable, value: projectDeliveryAssignment(session.delivery.policy).value, secret: false },
+    // GY-4491: the database bound from the volume's headroom, and the line lead status shows for how it was chosen.
+    ...(session.databaseBound ? [
+      { name: 'GRAPHYARD_DATABASE_MAX_BYTES', value: String(session.databaseBound.bytes), secret: false },
+      { name: 'GRAPHYARD_DATABASE_MAX_BYTES_REASON', value: session.databaseBound.reason, secret: false },
+    ] : []),
     ...(context.repoCheckout ? [{ name: 'GRAPHYARD_REPOSITORY_ROOT', value: '/repo', secret: false }] : []),
   ];
 }

@@ -27,6 +27,8 @@ export const boundedKinds = ['github.observed', 'github.queue', 'heartbeat', 'me
 
 export const compactionStatementTimeoutMs = 4_500;
 const vacuumAfterRows = 1_000;
+/** GY-4491: a round that removed this many bytes vacuums as well: a few large rows free what 1,000 small ones do. */
+const vacuumAfterBytes = 50 * 1e6;
 const vacuumStatementTimeoutMs = 30_000;
 const maxDependents = 100;
 const moveBasesSpanChunk = 250;
@@ -319,13 +321,14 @@ async function compactBatches(pool: pg.Pool, options: CompactionOptions): Promis
   const startedAt = Date.now();
 
   const removed: Record<string, number> = {}, bytes: Record<string, number> = {};
+  const freedBytes = () => Object.values(bytes).reduce((sum, n) => sum + n, 0);
   let total = 0, ran = 0, inspected = 0, slowestBatchMs = 0, cutoff = new Date(startedAt - retentionMs), boundedCutoff = new Date(startedAt - boundedMs);
   let measured = false, loadedProgress = false, lastSeq = '0', stoppedEarly = false;
   let cursor: Cursor = { index: 0, afterAt: null, keptAtSame: [] };
 
   const recordRun = (vacuumed = false) => {
     const byKind = Object.fromEntries(Object.entries(removed).map(([kind, rows]) => [kind, { rows, bytes: bytes[kind] }]));
-    lastRun = { at: new Date().toISOString(), rows: total, bytes: Object.values(bytes).reduce((sum, n) => sum + n, 0), removed: byKind, ...(vacuumed ? { vacuumed: true } : {}) };
+    lastRun = { at: new Date().toISOString(), rows: total, bytes: freedBytes(), removed: byKind, ...(vacuumed ? { vacuumed: true } : {}) };
   };
 
   while (cursor.index < targets.length) {
@@ -412,15 +415,18 @@ async function compactBatches(pool: pg.Pool, options: CompactionOptions): Promis
     rewritten = expired.rewritten;
   }
   const vacuumThreshold = Math.max(1, Math.floor(options.vacuumAfterRows ?? vacuumAfterRows));
-  const vacuumed = !rewritten && total >= vacuumThreshold
+  const vacuumed = !rewritten && (total >= vacuumThreshold || freedBytes() >= vacuumAfterBytes)
     ? await vacuumEvents(pool, options.vacuumTimeoutMs ?? vacuumStatementTimeoutMs)
     : false;
   recordRun(vacuumed);
   return { removed, total, batches: ran, cutoff: new Date(cutoff).toISOString(), cursor: stoppedEarly ? Number(lastSeq) || 1 : 0, slowestBatchMs, vacuumed };
 }
 
-/** Run a bounded, online VACUUM (ANALYZE) on events outside any transaction so dead space is reclaimed without blocking queries (GY-4485). */
-async function vacuumEvents(pool: pg.Pool, timeoutMs = vacuumStatementTimeoutMs): Promise<boolean> {
+/**
+ * Run a bounded, online VACUUM (ANALYZE) on events outside any transaction so dead space is reclaimed
+ * without blocking queries (GY-4485). The server also runs it once after each start (GY-4491).
+ */
+export async function vacuumEvents(pool: pg.Pool, timeoutMs = vacuumStatementTimeoutMs): Promise<boolean> {
   const db = await pool.connect();
   let failed: Error | undefined;
   try {

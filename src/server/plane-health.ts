@@ -4,7 +4,7 @@ import { setting } from '../setting.js';
 // The plane's own health (GY-132), which /healthz reports (routes/health.ts) and the loop reads before it dispatches.
 
 /** `advisory`: the bound is a default nobody configured, so reaching it warns but does not fail health. */
-export interface PlaneReading { used: number | null; bound: number | null; detail?: string | null; advisory?: boolean; tables?: { table: string; bytes: number }[] }
+export interface PlaneReading { used: number | null; bound: number | null; detail?: string | null; advisory?: boolean; tables?: { table: string; bytes: number }[]; /** GY-4491: how the bound was chosen, in one line for lead status. */ source?: string }
 /** The plane's database bound when GRAPHYARD_DATABASE_MAX_BYTES is unset. */
 export const defaultDatabaseMaxBytes = 10 * 1024 ** 3;
 
@@ -50,6 +50,7 @@ async function readDatabaseVolumeBytes(pool: { query(sql: string): Promise<{ row
  * a guess at a volume nobody sized, so it alone is advisory: `master status` warns on it, but a
  * configured or measured bound fails health.
  */
+const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 export async function readDatabaseCapacity(pool: { query(sql: string): Promise<{ rows: any[] }> }, env: NodeJS.ProcessEnv = process.env): Promise<PlaneReading> {
   const configured = Number(setting('DATABASE_MAX_BYTES', env));
   const set = Number.isFinite(configured) && configured > 0;
@@ -57,21 +58,23 @@ export async function readDatabaseCapacity(pool: { query(sql: string): Promise<{
   const bound = set ? configured : volume?.bytes ?? defaultDatabaseMaxBytes;
   const advisory = !set && !volume;
   const against = set ? 'GRAPHYARD_DATABASE_MAX_BYTES' : volume ? `the size of the database volume at ${volume.path}` : 'the default bound (GRAPHYARD_DATABASE_MAX_BYTES unset and the database volume not readable from the plane; it warns but does not fail health)';
+  // GY-4491: the installer's reason when it sized the bound from the volume's free space, else what the bound is.
+  const sized = set ? setting('DATABASE_MAX_BYTES_REASON', env)?.trim() : undefined;
+  const source = sized || (set ? 'MAINWORKS_DATABASE_MAX_BYTES' : volume ? `the ${gb(volume.bytes)} database volume at ${volume.path}` : `the ${gb(defaultDatabaseMaxBytes)} default; the database volume is not readable from the plane`);
   try {
     const used = Number((await pool.query('SELECT pg_database_size(current_database()) AS size')).rows[0].size);
     // The largest tables, so growth is attributed from outside the database (a catalogue read, no scan).
     const tables = await pool.query(`SELECT relname AS table, pg_total_relation_size(c.oid) AS bytes FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE c.relkind = 'r' AND n.nspname = 'public' ORDER BY pg_total_relation_size(c.oid) DESC LIMIT 6`).then(r => r.rows.map(row => ({ table: String(row.table), bytes: Number(row.bytes) })), () => undefined);
-    return { used, bound, advisory, ...(tables ? { tables } : {}), detail: `pg_database_size against ${against}` };
-  } catch (error) { return { used: null, bound, advisory, detail: `pg_database_size could not be read: ${error instanceof Error ? error.message : String(error)}` }; }
+    return { used, bound, advisory, source, ...(tables ? { tables } : {}), detail: `pg_database_size against ${against}` };
+  } catch (error) { return { used: null, bound, advisory, source, detail: `pg_database_size could not be read: ${error instanceof Error ? error.message : String(error)}` }; }
 }
 
-const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
-/** GY-4408: one line with database used, bound and largest table, or null when unreadable. */
+/** GY-4408: one line with database used, bound and largest table; GY-4491: and how the bound was chosen. Null when unreadable. */
 export function databaseSizeLine(reading: PlaneReading | null): string | null {
   if (!reading || reading.used === null || !reading.bound) return null;
   const largest = reading.tables?.[0];
-  return `${gb(reading.used)} of ${gb(reading.bound)} (${Math.floor(100 * reading.used / reading.bound)}%)${largest ? `, largest table ${largest.table} ${gb(largest.bytes)}` : ''}`;
+  return `${gb(reading.used)} of ${gb(reading.bound)} (${Math.floor(100 * reading.used / reading.bound)}%)${largest ? `, largest table ${largest.table} ${gb(largest.bytes)}` : ''}${reading.source ? ` (bound: ${reading.source})` : ''}`;
 }
 /**
  * GY-4005: one line once the database passes 80% of its bound: used, bound, the largest table and
