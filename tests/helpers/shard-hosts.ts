@@ -22,7 +22,7 @@ import { harnessModules } from '../../src/merge-writer/trial-container.js';
 
 const executable = async (path: string, text: string) => { await writeFile(path, text); await chmod(path, 0o755); };
 
-/** A Docker CLI keeping its state under `state` (fast POSIX sh path for info/ps/image-inspect/images/start/rm; Python for state mutations). */
+/** A Docker CLI keeping its state under `state` (fast POSIX sh path for info/ps/image-inspect/images/start; Python for state mutations). */
 const dockerStandIn = (state: string) => `#!/bin/sh
 STATE=${JSON.stringify(state)}
 [ -d "$STATE" ] || mkdir -p "$STATE"
@@ -66,33 +66,6 @@ case "$cmd" in
       printf 'start\\n' >> "$STATE/every-call.log"
       exec /bin/sh "$STATE/containers/$last.sh"
     fi
-    ;;
-  rm)
-    if [ "$1" = --host ]; then shift 2; fi
-    fast=1; seen=0
-    shift
-    for arg; do
-      case "$arg" in -*) continue ;; esac
-      seen=1
-      if [ ! -f "$STATE/containers/$arg.sh" ]; then fast=0; break; fi
-    done
-    if [ "$fast" = 1 ] && [ "$seen" = 1 ]; then
-      printf 'rm\\n' >> "$STATE/every-call.log"
-      for arg; do
-        case "$arg" in -*) continue ;; esac
-        if [ -f "$STATE/containers/$arg.pid" ]; then
-          IFS= read -r pid < "$STATE/containers/$arg.pid"
-          [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true
-        fi
-        if [ -f "$STATE/containers/$arg.tmp" ]; then
-          IFS= read -r tdir < "$STATE/containers/$arg.tmp"
-          case "$tdir" in /dev/shm/standin-tmp-*) rm -rf "$tdir" ;; esac
-        fi
-        rm -f "$STATE/containers/$arg.sh" "$STATE/containers/$arg.pid" "$STATE/containers/$arg.tmp"
-      done
-      exit 0
-    fi
-    set -- rm "$@"
     ;;
 esac
 exec /usr/bin/python3 -S /dev/fd/3 "$@" 3<<'DOCKER_PY'
@@ -318,16 +291,31 @@ elif command == 'commit':
         s['deps'][tag] = deps_dir
     save()
 elif command == 'rm':
+    cdir = os.path.join(STATE, 'containers')
     for name in args[1:]:
+        if name.startswith('-'):
+            continue
         gone = s['containers'].pop(name, None) or {}
-        if isinstance(gone, dict) and gone.get('pid'):
+        pid = gone.get('pid') if isinstance(gone, dict) else None
+        pid_file = os.path.join(cdir, name + '.pid')
+        if not pid and os.path.isfile(pid_file):
             try:
-                os.kill(gone['pid'], 15)
+                pid = int(open(pid_file).read().strip())
+            except (OSError, ValueError):
+                pid = None
+        if pid:
+            try:
+                os.kill(pid, 15)
             except OSError:
                 pass
         if isinstance(gone, dict) and gone.get('env', {}).get('TMPDIR', '').startswith('/dev/shm/standin-tmp-'):
             import shutil
             shutil.rmtree(gone['env']['TMPDIR'], ignore_errors=True)
+        for suffix in ('.sh', '.pid'):
+            try:
+                os.unlink(os.path.join(cdir, name + suffix))
+            except OSError:
+                pass
     save()
 elif command == 'create':
     at = args.index('--entrypoint')
@@ -397,8 +385,6 @@ elif command == 'create':
         + 'exec /usr/bin/env -i ' + env_words + ' ' + cmd_line + '\\n'
     )
     open(os.path.join(cdir, cname + '.sh'), 'w').write(script)
-    if env.get('TMPDIR', '').startswith('/dev/shm/standin-tmp-'):
-        open(os.path.join(cdir, cname + '.tmp'), 'w').write(env['TMPDIR'] + '\\n')
     open(os.path.join(STATE, 'creates.jsonl'), 'a').write(json.dumps(sys.argv[1:]) + '\\n')
     save()
 elif command == 'start':
