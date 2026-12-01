@@ -1,89 +1,27 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { mkdirSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { gitRepo } from './helpers/git-repo.js';
+import { directTrialRunner, timingsFixtureRepo, trialStatusOf } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { runTrial } from '../src/merge-writer/trial.js';
 import { gateTrialKey } from '../src/merge-writer/trial-load.js';
 import { readTrialTimings, recordTrialTimings, type TrialTimings } from '../src/merge-writer/trial-timings.js';
-import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
-import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { machineName } from '../src/model/machine-load.js';
 
 const allFiles = ['alpha', 'beta', 'gamma', 'delta', 'epsilon'].map(name => `tests/${name}.test.ts`);
 
-/** A repository whose test runner sleeps per-file from delays.json and reports durations from durations.json. */
-async function fixtureRepo() {
-  const base = await temporaryDirectory('trial-critical-path-base');
-  const { root, git } = await gitRepo({ label: 'trial-critical-path-repo', files: {
-    '.gitignore': 'node_modules\n.graphyard\n',
-    'package.json': JSON.stringify({ name: 'critical-path-fixture', scripts: { build: 'node -e ""' } }),
-    'package-lock.json': '{"lockfileVersion":3}\n',
-    'graphyard.json': JSON.stringify({ delivery: { mergeGate: { perCandidate: [], preMerge: [{
-      check: 'test', command: 'node scripts/run-tests.mjs', source: 'script', reason: 'fixture',
-      selection: { command: 'node scripts/select.mjs', pattern: '^tests/[\\w./-]+\\.test\\.ts$' },
-    }] } } }),
-    'scripts/select.mjs': 'console.log("tests/alpha.test.ts");\n',
-    'scripts/run-tests.mjs': `import { readFileSync, writeFileSync } from 'node:fs';
-import { setTimeout as delay } from 'node:timers/promises';
-const files = readFileSync(process.argv[process.argv.indexOf('--files-from') + 1], 'utf8').split('\\n').filter(Boolean);
-const durations = JSON.parse(readFileSync('durations.json', 'utf8'));
-const delays = JSON.parse(readFileSync('delays.json', 'utf8'));
-const waitMs = Math.max(0, ...files.map(file => delays[file] ?? 0));
-if (waitMs > 0) await delay(waitMs);
-const results = files.map(file => ({ file, durationMs: durations[file] ?? 50, passed: true }));
-for (const r of results) console.log('ok - ' + r.file);
-writeFileSync(process.argv[process.argv.indexOf('--durations') + 1], results.map(r => JSON.stringify(r)).join('\\n') + '\\n');
-`,
-    ...Object.fromEntries(allFiles.map(file => [file, '// fixture\n'])),
-  } });
-  mkdirSync(join(root, '.graphyard'));
-  const commit = (durations: Record<string, number>, delays: Record<string, number>) => {
-    writeFileSync(join(root, 'durations.json'), JSON.stringify(durations));
-    writeFileSync(join(root, 'delays.json'), JSON.stringify(delays));
-    git('add', '-A');
-    git('commit', '-qm', 'timings');
-    return git('rev-parse', 'HEAD');
-  };
-  return { root, base, commit };
-}
-
-const directRunner = (): ChildRun => async (command, args, { wrapper: _wrapper, ...options } = {}) => {
-  if (command === 'npm' && args[0] === 'ci') { mkdirSync(join(options.cwd!, 'node_modules'), { recursive: true }); return 'added 0 packages'; }
-  return defaultChildRun(command, args, options);
-};
-
 const runShardedTrial = (repo: { root: string; base: string }, mergeSha: string, key: string, selected: string[]) => runTrial({
   root: repo.root, base: repo.base, mergeSha, changedFiles: selected, timeoutMs: 120_000, key,
-  caches: false, retries: 0, run: directRunner(), selectFiles: async () => selected,
+  caches: false, retries: 0, run: directTrialRunner(), selectFiles: async () => selected,
   groupSize: 2, cores: 4, memory: async () => ({ availableBytes: 32 * 1024 ** 3, totalBytes: 32 * 1024 ** 3 }),
   remote: { hosts: [] },
 });
 
-async function statusOf(root: string) {
-  const credentials = await temporaryDirectory('trial-critical-path-creds');
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'http://127.0.0.1:9', credentialFile: join(credentials, 'coordinator.token'), cliPath: '/bin/graphyard',
-    repository: 'owner/timings', baseBranch: 'main', githubAppId: 1234, hostId: 'timings-host', masterAgentName: 'graphyard-master-timings', workers: [],
-  });
-  await writeFile(daemonStatePath(config), JSON.stringify(emptyDaemonState(config)));
-  const run = async (command: string, args: string[]) =>
-    isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : '') : `${'b'.repeat(40)}\n`;
-  return masterStatusReport(root, config, async path => {
-    if (path === 'work-snapshot') return { work: [], now: new Date().toISOString() };
-    throw Object.assign(new Error('absent'), { status: 404 });
-  }, run);
-}
-
 test('integration:trial-critical-path-shown — lead status ranks the file most often on the last shard first even when another file is slower overall, and names each trial\'s last shard machine and duration', { timeout: 180_000 }, async () => {
-  const repo = await fixtureRepo();
-  const empty = await statusOf(repo.root);
+  const repo = await timingsFixtureRepo('trial-critical-path', allFiles);
+  const empty = await trialStatusOf(repo.root, 'trial-critical-path-creds');
   assert.equal(empty.trialCriticalPath, null, 'no trial yet, no critical path');
 
   // Trial 1: shard 1 [alpha(30s), beta(0.5s)] finishes fast; shard 2 [gamma(4s), delta(2s)] finishes last.
@@ -109,7 +47,7 @@ test('integration:trial-critical-path-shown — lead status ranks the file most 
   const stored = readTrialTimings(repo.root);
   assert.equal(stored.length, 3);
 
-  const report = await statusOf(repo.root);
+  const report = await trialStatusOf(repo.root);
 
   // alpha is slowest overall, but gamma sat on the last shard in 2 of 3 trials and must rank first.
   assert.equal(report.slowestTrialFiles?.files[0]?.file, 'tests/alpha.test.ts');
@@ -146,7 +84,7 @@ test('unit:trial-critical-path-bounds — ignores legacy records without lastSha
 
   // Legacy records without lastShard produce null trialCriticalPath while slowestTrialFiles still works.
   await recordTrialTimings(dir, { at: '2026-11-29T00:00:00.000Z', run: 'merge trial', commit: 'a'.repeat(40), files: { 'tests/old.test.ts': 9000 } });
-  const legacy = await statusOf(dir);
+  const legacy = await trialStatusOf(dir);
   assert.ok(legacy.slowestTrialFiles);
   assert.equal(legacy.trialCriticalPath, null);
 
@@ -168,7 +106,7 @@ test('unit:trial-critical-path-bounds — ignores legacy records without lastSha
     await recordTrialTimings(dir, entry);
   }
 
-  const report = await statusOf(dir);
+  const report = await trialStatusOf(dir);
   assert.ok(report.trialCriticalPath);
   assert.equal(report.trialCriticalPath.trials, 20);
   assert.equal(report.trialCriticalPath.recentTrials.length, 20);

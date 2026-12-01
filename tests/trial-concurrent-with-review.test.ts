@@ -1,12 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import { awaitsMerge } from '../src/model/merge-queue.js';
-import type { MergeLedgerState } from '../src/model/merge-ledger.js';
-import { mergeCandidateHold, mergeCandidateHoldCause, mergeOne, mergeOpeningHold, mergeRecordKinds, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
+import { mergeCandidateHold, mergeCandidateHoldCause, mergeOne, mergeOpeningHold, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import { keptTrialAheadOfReview, trialAheadOfReviewReason } from '../src/model/merge-queue.js';
 import type { Work } from '../src/model.js';
+import { iso, ledgerOf, sha } from './helpers/merge-writer-cycle.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3164 AC-1: the merge writer starts a head's trial once its build gate passed (worker
@@ -17,8 +15,6 @@ import { workFixture } from './helpers/work-fixture.js';
 
 const start = Date.parse('2030-05-01T00:00:00Z');
 const minute = 60_000;
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const tip = sha('main-tip');
 const head = (seed: string) => sha(seed);
 const mergeOf = (commit: string, base: string) => sha(`merge:${commit}:${base}`);
@@ -37,14 +33,7 @@ class World {
   gate: Record<string, boolean> = { ready: true, build: true, review: false, test: false, merge: false };
   candidate = head('head1');
   failing = false;
-  ledger(): MergeLedgerState | null {
-    const rows = this.events.map(event => {
-      const { kind: _kind, ...fields } = event as Record<string, unknown> as { kind: string } & Record<string, unknown>;
-      return { kind: mergeRecordKinds[event.kind], work: 'GY-1',
-        payload: event.kind === 'intent' ? { key: 'GY-1', ...fields } : event.kind === 'refused' ? { ...fields, kind: 'merge' } : fields };
-    });
-    return foldMergeLedger(rows)['GY-1'] ?? null;
-  }
+  ledger() { return ledgerOf('GY-1', this.events); }
   item(): Work {
     const candidate = { sha: this.candidate, baseSha: tip, pr: 1, branch: 'graphyard/gy-1-1', author: 'worker' };
     return workFixture({ id: 'w1', key: 'GY-1', title: undefined, priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }],
