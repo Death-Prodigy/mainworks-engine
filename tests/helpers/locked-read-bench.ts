@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
+import { templateDatabase } from '../../src/e2e/warm-postgres.js';
 import type { Store } from '../../src/store.js';
 import { advisoryLocks } from '../../src/store/locks.js';
 import type { Work } from '../../src/model.js';
@@ -71,12 +72,19 @@ export async function insertInto(target: Store, documents: Work[]) {
 }
 
 /** Create a fresh database on an explicit Postgres cluster URL. */
-export async function createDatabaseOnCluster(clusterUrl: string, label: string): Promise<string> {
+export async function createDatabaseOnCluster(clusterUrl: string, label: string, { migrated = false }: { migrated?: boolean } = {}): Promise<string> {
   const url = new URL(clusterUrl);
   const name = `${label.replace(/[^a-z0-9_]/gi, '_').slice(0, 24)}_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Client({ connectionString: url.href });
   await admin.connect();
-  try { await admin.query(`CREATE DATABASE "${name}"`); } finally { await admin.end(); }
+  try {
+    if (migrated) {
+      try { await admin.query(`CREATE DATABASE "${name}" TEMPLATE "${templateDatabase}"`); }
+      catch { await admin.query(`CREATE DATABASE "${name}"`); }
+    } else {
+      await admin.query(`CREATE DATABASE "${name}"`);
+    }
+  } finally { await admin.end(); }
   url.pathname = `/${name}`;
   return url.href;
 }
