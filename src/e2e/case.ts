@@ -114,7 +114,7 @@ export function parseCase(file: string, source: string): E2eCase {
 const stepListSchema = z.array(step).min(1);
 
 /** Validate one step file under `<case>.d/` (a single step object or a non-empty array of steps). */
-function parseStepFile(file: string, source: string): E2eStep[] {
+export function parseStepFile(file: string, source: string): E2eStep[] {
   let raw: unknown;
   try { raw = JSON.parse(source); } catch (error) { throw new Error(`${file}: (step): not valid JSON: ${(error as Error).message}`); }
   const parsed = Array.isArray(raw) ? stepListSchema.safeParse(raw) : step.safeParse(raw);
