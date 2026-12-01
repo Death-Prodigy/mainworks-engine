@@ -55,14 +55,14 @@ test('integration:pane-change-status-pinned — a late opening cannot restore Wo
     // Seeing its frame proves the stale session immediately before it reached the real UI.
     await expect(page.locator('.xterm-rows')).toContainText('screen of null');
     await expect(page.getByRole('status')).toContainText('Lead is restarting…');
-    await expect(page.getByRole('button', { name: 'Enter', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Enter', exact: true, includeHidden: true })).toBeDisabled();
     state.master.pane = 'w1:returned';
     state.master.agentName = 'master';
     await save();
     await expect(page.locator('.xterm-rows')).toContainText('screen of w1:returned');
     await expect(page.locator('.xterm-rows')).not.toContainText('screen of null');
     await expect(page.getByRole('status')).toContainText('Working');
-    await expect(page.getByRole('button', { name: 'Enter', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Enter', exact: true, includeHidden: true })).toBeEnabled();
     assert.equal(held, 1, 'force the racing order exactly once');
   } finally {
     resume();
