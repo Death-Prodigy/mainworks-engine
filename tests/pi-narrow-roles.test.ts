@@ -2,7 +2,7 @@ import { masterRunSchema } from '../src/master/profiles.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
@@ -18,6 +18,7 @@ import { gitRepo } from './helpers/git-repo.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { patchEnv } from './helpers/env.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { writePiExtensionStub } from './helpers/pi-fixture.js';
 
 // GY-169 AC-3, proof integration:pi-narrow-roles. The master config selects the runtime of each
 // narrow role; with `pi` the unit proof producer runs through the headless runner
@@ -27,43 +28,10 @@ import { workFixture } from './helpers/work-fixture.js';
 // own credential. Without the setting it launches in Herdr as today.
 
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-const tsx = import.meta.resolve('tsx');
 const coordinatorToken = 'coordinator-token-'.padEnd(40, 'x'), producerToken = 'producer-token-'.padEnd(40, 'x');
 const coordinatorStatus = (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch;
 const H = 'c'.repeat(40), B = 'd'.repeat(40);
 const durable: FilesystemProbe = async path => ({ probed: path, volatile: null, freeBytes: 200e9 });
-
-/** A Pi stand-in: loads the extension named by --extension and runs the scenario's tool calls through its guard and tools, printing Pi's JSONL. */
-const fakePi = `import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
-const args = process.argv.slice(2);
-const scenario = JSON.parse(readFileSync(process.env.FAKE_PI_SCENARIO, 'utf8'));
-const git = (...words) => { try { return execFileSync('git', words, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
-const clone = process.cwd() + '/checkout';
-writeFileSync(process.env.FAKE_PI_SCENARIO + '.launched', JSON.stringify({ args, cwd: process.cwd(), role: process.env.GRAPHYARD_PI_ROLE ?? null, tokenFile: process.env.GRAPHYARD_TOKEN_FILE ?? null,
-  clone: existsSync(clone + '/README.md') ? { remotes: git('-C', clone, 'remote'), branch: git('-C', clone, 'symbolic-ref', '-q', 'HEAD'), toplevel: git('-C', clone, 'rev-parse', '--show-toplevel') } : null }));
-const out = record => process.stdout.write(JSON.stringify(record) + '\\n');
-const tools = new Map(), handlers = {};
-(await import(pathToFileURL(args[args.indexOf('--extension') + 1]).href)).default({ registerTool: tool => tools.set(tool.name, tool), on: (event, handler) => (handlers[event] ??= []).push(handler) });
-const sections = {};
-for (const handler of handlers.before_agent_start ?? []) await handler({ prompt: args.at(-1), systemPromptOptions: { sections } }, { cwd: process.cwd() });
-out({ type: 'session', version: 3, id: 'fake', cwd: process.cwd() });
-out({ type: 'message_end', message: { role: 'system', content: [{ type: 'text', text: Object.values(sections).join('\\n') }] } });
-let n = 0;
-for (const call of scenario.calls) {
-  const id = 'call-' + ++n;
-  out({ type: 'tool_execution_start', toolCallId: id, toolName: call.tool, args: call.input });
-  let result, isError = false;
-  const blocked = (await Promise.all((handlers.tool_call ?? []).map(handler => handler({ toolName: call.tool, toolCallId: id, input: call.input }, { cwd: process.cwd() })))).find(answer => answer?.block);
-  if (blocked) { result = { content: [{ type: 'text', text: blocked.reason }], details: {} }; isError = true; }
-  else if (!tools.has(call.tool)) { result = { content: [{ type: 'text', text: 'ran' }], details: {} }; }
-  else try { result = await tools.get(call.tool).execute(id, call.input); } catch (error) { result = { content: [{ type: 'text', text: error.message }], details: {} }; isError = true; }
-  out({ type: 'tool_execution_end', toolCallId: id, toolName: call.tool, result, isError });
-}
-out({ type: 'agent_end', messages: [], willRetry: false });
-out({ type: 'agent_settled' });
-`;
 
 async function installation(runtimes?: { producer?: 'herdr' | 'pi' }) {
   const scratch = await realpath(await temporaryDirectory('pi-roles'));
@@ -75,13 +43,7 @@ async function installation(runtimes?: { producer?: 'herdr' | 'pi' }) {
   const producerFile = join(credentials, 'producer.token');
   await writeFile(producerFile, producerToken, { mode: 0o600 });
   await saveProducerProfile(root, { name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'codex', credentialFile: producerFile }, async () => ({ actor: { id: 'proof-runner', role: 'producer', proofs: ['unit:*', 'integration:*'] } }));
-  // The Pi environment wrapper, as `pi-a` is: one command that runs Pi with its account.
-  const script = join(scratch, 'fake-pi.mjs'), wrapper = join(scratch, 'pi-fake'), scenario = join(scratch, 'scenario.json');
-  await writeFile(script, fakePi);
-  await writeFile(wrapper, `#!/bin/sh\nFAKE_PI_SCENARIO='${scenario}' exec '${process.execPath}' --import '${tsx}' '${script}' "$@"\n`); await chmod(wrapper, 0o755);
-  // A registry Pi account runs its runtime's own `pi` (GY-3030): the same wrapper, under that name.
-  const bin = join(scratch, 'bin'); await mkdir(bin);
-  await writeFile(join(bin, 'pi'), await readFile(wrapper, 'utf8')); await chmod(join(bin, 'pi'), 0o755);
+  const { wrapper, bin, scenario } = await writePiExtensionStub(scratch);
   const file = join(root, '.graphyard/master.json'), config = JSON.parse(await readFile(file, 'utf8'));
   if (runtimes) config.run = { ...config.run, runtimes, pi: { command: wrapper, model: 'zai/glm-5.3-flash' } };
   await writeFile(file, JSON.stringify(masterConfigSchema.parse(config), null, 2), { mode: 0o600 });

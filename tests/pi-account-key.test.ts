@@ -1,14 +1,14 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, realpath, stat } from 'node:fs/promises';
 import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { needsSmoke, selectFleetSession, type FleetClient, type FleetProbe, type FleetSelection } from '../src/fleet.js';
+import { needsSmoke, selectFleetSession, type FleetProbe } from '../src/fleet.js';
 import { inspectProfileAccounts } from '../src/master/environments.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
-import { RegistryError, chooseSession, emptyRegistry, endRegistrySession, fleetView, foldObservations, proposedRuntimes, recordRunOutcome, smokeRetestMs, supersededByRequest, unjudgedHoldMs, type AgentRegistry, type FleetSession, type RegistryMutation } from '../src/model/registry.js';
+import { RegistryError, chooseSession, endRegistrySession, fleetView, recordRunOutcome, smokeRetestMs, unjudgedHoldMs, type FleetSession } from '../src/model/registry.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { looksLikeSecret } from '../src/model/registry-keys.js';
 import { accountKeyEnvironment } from '../src/runner/roles.js';
@@ -16,6 +16,7 @@ import { registryCommand } from '../src/cli/master-registry.js';
 import { clearRuns } from '../src/runner/registry.js';
 import type { FilesystemProbe } from '../src/install/worktree-root.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { piHome as createPiHome, piMemoryRegistry, piRegistry, piRegistryApply, writePiStub } from './helpers/pi-fixture.js';
 // Time-bomb allowance (GY-1694): the 2026-09-25/26 instants are past and are the explicit `at` handed, with offsets, to recordRunOutcome, chooseSession and needsSmoke; Date.now() stamps and judges only real-clock records.
 
 /**
@@ -36,37 +37,6 @@ const scratch = await realpath(await temporaryDirectory('pi-key'));
 const restoreKey = patchEnv({ ZAI_API_KEY: undefined });
 after(() => { clearRuns(); restoreKey(); });
 
-/**
- * The control plane's registry in memory, through the same pure functions the server runs, with its
- * ledger: every change appends the change and the whole resulting document, as src/agent-registry.ts does.
- */
-function memoryRegistry(host: string) {
-  let registry: AgentRegistry = emptyRegistry();
-  const ledger: { kind: string; change: unknown; registry: AgentRegistry }[] = [];
-  const at = () => new Date().toISOString();
-  const append = (kind: string, change: unknown) => ledger.push({ kind, change: structuredClone(change), registry: structuredClone(registry) });
-  const mutate = (kind: RegistryMutation, input: unknown) => { registry = applyRegistryMutation(registry, kind, input, { actor: 'operator', at: at() }).registry; append(kind, input); return registry.revision; };
-  const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    observe: async request => { foldObservations(registry, request, { actor: 'coordinator', at: at() }); },
-    select: async request => {
-      for (const superseded of supersededByRequest(registry, request)) Object.assign(superseded, { endedAt: at(), endReason: 'superseded' });
-      foldObservations(registry, request, { actor: 'coordinator', at: at() });
-      const choice = chooseSession(registry, request, Date.now());
-      if (!choice.account) { append('refused', { reason: choice.reason }); return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision } satisfies FleetSelection; }
-      const session: FleetSession = { id: crypto.randomUUID(), role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host, work: request.work, principal: request.principal, group: request.group,
-        selectedAt: at(), selectedBy: 'coordinator', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-      registry.sessions.push(session); registry.revision++; append('selected', { session });
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-    },
-    end: async (id, reason, outcome) => {
-      const session = registry.sessions.find(entry => entry.id === id);
-      if (session && endRegistrySession(registry, session, reason, outcome, at())) { registry.revision++; append('session-ended', { session: id, reason, outcome }); }
-    },
-  };
-  return { client, mutate, ledger, current: () => registry };
-}
-
 async function installation() {
   const root = join(scratch, `repository-${crypto.randomUUID().slice(0, 8)}`), credentials = join(root, '..', `credentials-${crypto.randomUUID().slice(0, 8)}`);
   await mkdir(credentials, { mode: 0o700 });
@@ -76,51 +46,20 @@ async function installation() {
   return { root, credentials, config: await loadMasterConfig(root) };
 }
 
-/**
- * A stand-in `pi` on PATH, as the real one behaves: with no ZAI_API_KEY it prints Pi's own error and
- * exits 1. With one it answers the smoke prompt. It records
- * every start — its home and the key it saw — in the test's own record, outside every Mainworks log.
- */
-async function fakePi() {
-  const bin = join(scratch, `bin-${crypto.randomUUID().slice(0, 8)}`), record = join(bin, 'launched.jsonl');
-  await mkdir(bin);
-  await writeFile(join(bin, 'fake-pi.mjs'), `import { appendFileSync } from 'node:fs';
-const args = process.argv.slice(2), home = process.env.PI_CODING_AGENT_DIR ?? '', prompt = args.at(-1), smoke = prompt === 'Reply with the single word OK.';
-appendFileSync(${JSON.stringify(record)}, JSON.stringify({ home, smoke, key: process.env.ZAI_API_KEY ?? null }) + '\\n');
-const out = record => process.stdout.write(JSON.stringify(record) + '\\n');
-out({ type: 'session', id: 's' });
-if (!process.env.ZAI_API_KEY) { process.stderr.write('No API key found for zai.\\n\\nUse /login to log into a provider.\\n'); process.exit(1); }
-if (smoke) { out({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'OK' }] } }); out({ type: 'agent_settled' }); process.exit(0); }
-out({ type: 'agent_settled' });
-`);
-  await writeFile(join(bin, 'pi'), `#!/bin/sh\nexec '${process.execPath}' '${join(bin, 'fake-pi.mjs')}' "$@"\n`); await chmod(join(bin, 'pi'), 0o755);
-  const restore = patchEnv({ PATH: `${bin}${delimiter}${process.env.PATH}` });
-  return { record, restore, runs: async () => (await readFile(record, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) };
-}
-
-/** A Pi login home: Pi's own auth.json is empty, as in the incident, and the key lives in `zai.key`. */
-async function piHome(name: string, key: string | null, options: { silent?: boolean } = {}) {
-  const home = join(scratch, `${name}-${crypto.randomUUID().slice(0, 8)}`);
-  await mkdir(home, { recursive: true }); await writeFile(join(home, 'auth.json'), '{}');
-  if (key !== null) await writeFile(join(home, 'zai.key'), `${key}\n`, { mode: 0o600 });
-  if (options.silent) await writeFile(join(home, 'silent'), '');
-  return home;
-}
+const fakePi = () => writePiStub({ binDir: join(scratch, `bin-${crypto.randomUUID().slice(0, 8)}`), expectedKey: 'any', requireAuthFile: false, model: 'glm-5.3-flash', record: true, emitSession: true, patchPath: true });
+const piHome = (name: string, key: string | null, options: { silent?: boolean } = {}) =>
+  createPiHome({ dir: join(scratch, `${name}-${crypto.randomUUID().slice(0, 8)}`), authKey: null, keyFile: key, silent: options.silent });
 const zaiKey = { file: 'zai.key', variable: 'ZAI_API_KEY' };
 const secret = () => `zai-fixture-${crypto.randomUUID()}`;
 
-function piFleet(registry: ReturnType<typeof memoryRegistry>, host: string, accounts: { name: string; home: string; key?: typeof zaiKey }[]) {
-  registry.mutate('apply', {
-    runtimes: proposedRuntimes.filter(runtime => runtime.name === 'pi'),
-    models: [{ name: 'glm-flash', id: 'zai/glm-5.3-flash' }],
-    accounts: accounts.map(account => ({ name: account.name, runtime: 'pi', model: 'glm-flash', credential: { host, home: account.home, ...(account.key ? { key: account.key } : {}) } })),
-    roles: [{ name: 'producer', accounts: accounts.map(account => account.name), concurrency: 4 }],
-    reason: 'Producers on Pi',
-  });
+function piFleet(registry: ReturnType<typeof piMemoryRegistry>, host: string, accounts: { name: string; home: string; key?: typeof zaiKey }[], concurrency = 4) {
+  registry.mutate('apply', piRegistryApply({
+    host, model: { name: 'glm-flash', id: 'zai/glm-5.3-flash' }, accounts, role: 'producer', concurrency, reason: 'Producers on Pi',
+  }));
 }
 
 test('unit:pi-account-key-by-reference — a Pi account names its key file and variable; the key is read into a run\'s environment only, and no registry document or ledger event holds the key', async () => {
-  const { config } = await installation(), registry = memoryRegistry(config.hostId), key = secret();
+  const { config } = await installation(), registry = piMemoryRegistry(config.hostId), key = secret();
   const home = await piHome('pi-a', key);
   piFleet(registry, config.hostId, [{ name: 'pi-a', home, key: zaiKey }]);
   assert.deepEqual(registry.current().accounts[0].credential.key, zaiKey, 'the registry stores the reference');
@@ -136,7 +75,7 @@ test('unit:pi-account-key-by-reference — a Pi account names its key file and v
 });
 
 test('unit:pi-account-key-by-reference — a registry write that carries a key-like value is refused, in any field; only the reference is stored', () => {
-  let registry = applyRegistryMutation(emptyRegistry(), 'apply', { runtimes: proposedRuntimes.filter(runtime => runtime.name === 'pi'), models: [{ name: 'glm-flash', id: 'zai/glm-5.3-flash' }], reason: 'fixture' }, { actor: 'operator', at: new Date().toISOString() }).registry;
+  let registry = piRegistry({ host: 'h', model: { name: 'glm-flash', id: 'zai/glm-5.3-flash' }, reason: 'fixture' }, new Date().toISOString());
   const account = (credential: object, extra: object = {}) => ({ account: { name: 'pi-a', runtime: 'pi', model: 'glm-flash', credential: { host: 'h', home: '/home/pi-a', ...credential }, ...extra }, reason: 'Pi account' });
   const refuses = (input: object, pattern: RegExp | ((error: unknown) => boolean)) => assert.throws(() => applyRegistryMutation(registry, 'account.set', input, { actor: 'operator', at: new Date().toISOString() }), pattern, JSON.stringify(input));
   // The key itself, wherever it is pasted: as the key file, as a note, as the reason.
@@ -165,7 +104,7 @@ test('unit:pi-account-key-by-reference — a registry write that carries a key-l
 });
 
 test('unit:account-smoke-gate — an account is smoke-tested before it is first chosen and after any change to it; a failure makes it ineligible with the runtime\'s own error and nothing launches on it', async () => {
-  const { config } = await installation(), registry = memoryRegistry(config.hostId);
+  const { config } = await installation(), registry = piMemoryRegistry(config.hostId);
   // The incident: the account names no key, so Pi finds none in its empty auth.json.
   const keyless = await piHome('pi-a', secret());
   piFleet(registry, config.hostId, [{ name: 'pi-a', home: keyless }]);
@@ -200,7 +139,7 @@ test('unit:account-smoke-gate — an account is smoke-tested before it is first 
   } finally { pi.restore(); }
 
   // The executor side, alone: an injected smoke test is run once per untested account and reported.
-  const tested: string[] = [], alone = memoryRegistry(config.hostId);
+  const tested: string[] = [], alone = piMemoryRegistry(config.hostId);
   piFleet(alone, config.hostId, [{ name: 'pi-x', home: await piHome('pi-x', null) }, { name: 'pi-y', home: await piHome('pi-y', null) }]);
   const chosen = await selectFleetSession(config, 'producer', { name: 'producer' }, { registry: alone.client, quota: false, cacheMs: 0, smoke: async account => { tested.push(account.name); return account.name === 'pi-x' ? { ok: false, error: '401 invalid api key' } : { ok: true, error: null }; } });
   assert.deepEqual(tested.sort(), ['pi-x', 'pi-y']);
@@ -209,7 +148,7 @@ test('unit:account-smoke-gate — an account is smoke-tested before it is first 
 
   // Concurrent launches that each read the registry before the first result is folded share one
   // smoke test of the untested account and report the same result (GY-463).
-  const shared = memoryRegistry(config.hostId), prompted: string[] = [];
+  const shared = piMemoryRegistry(config.hostId), prompted: string[] = [];
   piFleet(shared, config.hostId, [{ name: 'pi-z', home: await piHome('pi-z', null) }]);
   const slowSmoke = async (account: { name: string }) => { prompted.push(account.name); await new Promise(resolve => setTimeout(resolve, 50)); return { ok: true, error: null }; };
   const both = await Promise.all([1, 2].map(() => selectFleetSession(config, 'producer', { name: 'producer' }, { registry: shared.client, quota: false, cacheMs: 0, smoke: slowSmoke }).catch(error => error as Error)));
@@ -219,7 +158,7 @@ test('unit:account-smoke-gate — an account is smoke-tested before it is first 
 });
 
 test('unit:account-smoke-gate — two consecutive producer runs on one account that end without a result hold it from the role for an hour, and the loop falls through to the next account', async () => {
-  const { config } = await installation(), registry = memoryRegistry(config.hostId);
+  const { config } = await installation(), registry = piMemoryRegistry(config.hostId);
   const silent = await piHome('pi-a', secret(), { silent: true }), judging = await piHome('pi-b', secret());
   piFleet(registry, config.hostId, [{ name: 'pi-a', home: silent, key: zaiKey }, { name: 'pi-b', home: judging, key: zaiKey }]);
   // A run on pi-a ends without a result; one on pi-b judges.
@@ -278,7 +217,7 @@ test('unit:account-smoke-gate — two consecutive producer runs on one account t
 });
 
 test('unit:account-smoke-gate — a failed smoke test is retested once its delay has passed, so a transient provider outage does not keep a sound account out (GY-515)', async () => {
-  const { config } = await installation(), registry = memoryRegistry(config.hostId);
+  const { config } = await installation(), registry = piMemoryRegistry(config.hostId);
   piFleet(registry, config.hostId, [{ name: 'pi-r', home: await piHome('pi-r', null) }]);
   let outage = true;
   const tested: number[] = [], smoke = async () => { tested.push(1); return outage ? { ok: false, error: '503 provider unavailable' } : { ok: true, error: null }; };
@@ -302,14 +241,8 @@ test('unit:account-smoke-gate — a failed smoke test is retested once its delay
 });
 
 test('unit:account-smoke-gate — the producer preflight reads an expired smoke failure as retestable, so its next live check can run (GY-515)', async () => {
-  const { config } = await installation(), registry = memoryRegistry(config.hostId);
-  registry.mutate('apply', {
-    runtimes: proposedRuntimes.filter(runtime => runtime.name === 'pi'),
-    models: [{ name: 'glm-flash', id: 'zai/glm-5.3-flash' }],
-    accounts: [{ name: 'pi-p', runtime: 'pi', model: 'glm-flash', credential: { host: config.hostId, home: await piHome('pi-p', null) } }],
-    roles: [{ name: 'producer', accounts: ['pi-p'], concurrency: 1 }],
-    reason: 'Pi producer',
-  });
+  const { config } = await installation(), registry = piMemoryRegistry(config.hostId);
+  piFleet(registry, config.hostId, [{ name: 'pi-p', home: await piHome('pi-p', null) }], 1);
   let outage = true;
   const smoke = async () => (outage ? { ok: false, error: '503 provider unavailable' } : { ok: true, error: null });
   // The first launch fails the smoke test, and the failure folds into the registry.
@@ -348,7 +281,7 @@ test('unit:account-smoke-gate — the producer preflight reads an expired smoke 
 
 test('unit:registry-account-key — --no-key combined with --key-file or --key-variable is refused rather than silently winning (GY-515)', async () => {
   const writes: unknown[] = [];
-  const api = { read: async () => emptyRegistry(), write: async (_path: string, data: unknown) => { writes.push(data); return data; } };
+  const api = { read: piMemoryRegistry('h').client.document, write: async (_path: string, data: unknown) => { writes.push(data); return data; } };
   await assert.rejects(registryCommand({ hostId: 'h' }, ['account', 'set', 'pi-a', '--runtime', 'pi', '--model', 'glm', '--no-key', '--key-file', 'zai.key', '--key-variable', 'ZAI_API_KEY', '--reason', 'r'], api), /--no-key .*cannot be combined with --key-file or --key-variable/);
   await assert.rejects(registryCommand({ hostId: 'h' }, ['account', 'set', 'pi-a', '--runtime', 'pi', '--model', 'glm', '--no-key', '--key-variable', 'ZAI_API_KEY', '--reason', 'r'], api), /cannot be combined/);
   assert.equal(writes.length, 0);
