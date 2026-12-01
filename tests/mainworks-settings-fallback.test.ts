@@ -14,6 +14,9 @@ import type { ChildRun } from '../src/child-runner.js';
 import { readHostReadings, readTailnetPeers, tailnetPeersFile } from '../src/hosts.js';
 import { templateCluster } from '../src/e2e/warm-postgres.js';
 import { reserveTestPorts } from '../src/cli/test-isolation.js';
+import { writeUserLauncher } from '../src/install/cli-release.js';
+import { changedDeclarations, changedExports, dependencyMap, listTestFiles, selectAffected } from '../scripts/ci-tests.mjs';
+import { git, gitRepo } from './helpers/git-repo.js';
 import { withEnv } from './helpers/env.js';
 
 // GY-3573: every setting reads MAINWORKS_X before GRAPHYARD_X through one helper.
@@ -229,4 +232,79 @@ test('unit:mainworks-settings-fallback-pinned — templateCluster reads POSTGRES
     );
     assert.equal(byEmptyOverride, join(fallbackRoot, templateName), 'empty MAINWORKS_POSTGRES_TEMPLATE_ROOT shadows GRAPHYARD_POSTGRES_TEMPLATE_ROOT through setting()');
   } finally { reservation.release(); }
+});
+
+test('unit:mainworks-settings-fallback-pinned — userLauncherScript avoids direct process.env.GRAPHYARD_* reads while honouring MAINWORKS_CONFIG_HOME before GRAPHYARD_CONFIG_HOME', async () => {
+  const base = await temporaryDirectory('launcher-settings-fallback');
+  const home = join(base, 'home'), outside = join(base, 'outside');
+  const mainworksConfig = join(base, 'mainworks-config'), legacyConfig = join(base, 'legacy-config');
+  const defaultConfig = join(home, '.config', 'mainworks');
+  await mkdir(home, { recursive: true });
+  await mkdir(outside, { recursive: true });
+
+  const writeInstall = async (configRoot: string, label: string) => {
+    const cliFile = join(configRoot, 'owner-project', 'bin', 'graphyard.mjs');
+    await mkdir(dirname(cliFile), { recursive: true });
+    await writeFile(cliFile, `#!/usr/bin/env node\nconsole.log(${JSON.stringify(label)});\n`);
+    await chmod(cliFile, 0o755);
+  };
+  await writeInstall(mainworksConfig, 'from-mainworks');
+  await writeInstall(legacyConfig, 'from-legacy');
+  await writeInstall(defaultConfig, 'from-default');
+
+  const launcher = await writeUserLauncher({ home });
+  const script = await readFile(launcher, 'utf8');
+  assert.doesNotMatch(
+    script,
+    /(?:\benv|environment|variables|process\.env)\??\.(?:\[['"])?GRAPHYARD_[A-Z0-9_]+/,
+    'standalone user launcher avoids direct process.env.GRAPHYARD_* reads',
+  );
+
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GRAPHYARD_|MAINWORKS_)/.test(name)));
+  const runLauncher = (env: Record<string, string>) =>
+    exec(process.execPath, [launcher, 'version'], { cwd: outside, env: { ...clean, HOME: home, ...env } })
+      .then(r => r.stdout.trim());
+
+  assert.equal(await runLauncher({ MAINWORKS_CONFIG_HOME: mainworksConfig }), 'from-mainworks', 'MAINWORKS_CONFIG_HOME selects the install');
+  assert.equal(await runLauncher({ GRAPHYARD_CONFIG_HOME: legacyConfig }), 'from-legacy', 'GRAPHYARD_CONFIG_HOME fallback selects the install');
+  assert.equal(
+    await runLauncher({ MAINWORKS_CONFIG_HOME: mainworksConfig, GRAPHYARD_CONFIG_HOME: legacyConfig }),
+    'from-mainworks',
+    'MAINWORKS_CONFIG_HOME wins when both are set',
+  );
+  assert.equal(
+    await runLauncher({ MAINWORKS_CONFIG_HOME: '', GRAPHYARD_CONFIG_HOME: legacyConfig }),
+    'from-default',
+    'empty MAINWORKS_CONFIG_HOME shadows GRAPHYARD_CONFIG_HOME and falls back to default config home',
+  );
+
+  // GY-4461: prevent repeat known-red regressions (GY-4346, GY-4400, GY-4461) by ensuring narrowed
+  // item trials and release checks always select tests/mainworks-settings-fallback.test.ts for any src/ edit.
+  const { root: repoRoot, head: repoBase } = await gitRepo({
+    label: 'settings-fallback-selection',
+    files: {
+      'package.json': '{"type":"module"}\n',
+      'src/unrelated.ts': 'export const value = () => 1;\n',
+      'tests/mainworks-settings-fallback.test.ts': '// static rule test\n',
+      'tests/unrelated.test.ts': '// unrelated test so affected mode stays narrow\n',
+    },
+  });
+  await writeFile(join(repoRoot, 'src/unrelated.ts'), 'export const value = () => 2;\n');
+  git(repoRoot, 'commit', '-qam', 'unrelated src edit');
+  const changed = ['src/unrelated.ts'];
+  const tests = listTestFiles(repoRoot);
+  const map = dependencyMap(repoRoot, tests);
+  const declarations = changedDeclarations(changed, repoBase, repoRoot, 'HEAD');
+  const exports = changedExports(changed, repoBase, repoRoot, 'HEAD');
+  for (const [label, selection] of [
+    ['item trial', selectAffected(changed, map, tests, declarations, exports)],
+    ['release check (with base)', selectAffected(changed, map, tests, declarations)],
+    ['release check (no base)', selectAffected(changed, map, tests)],
+  ] as const) {
+    assert.equal(selection.mode, 'affected', `${label}: ${selection.reason}`);
+    assert.ok(
+      selection.files.includes('tests/mainworks-settings-fallback.test.ts'),
+      `${label} must always select tests/mainworks-settings-fallback.test.ts: ${selection.files.join(', ')}`,
+    );
+  }
 });

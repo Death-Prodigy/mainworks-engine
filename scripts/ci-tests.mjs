@@ -69,6 +69,7 @@ const staticRuleTests = [
   'tests/knip-clean.test.ts',
   'tests/schema-generation-guard.test.ts',
   'tests/owner-asks-only-for-passwords-money-credentials.test.ts',
+  'tests/mainworks-settings-fallback.test.ts',
 ];
 const staticRuleSet = new Set(staticRuleTests);
 
