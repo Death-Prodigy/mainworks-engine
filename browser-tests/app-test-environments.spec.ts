@@ -15,11 +15,18 @@ import { temporaryDirectory } from '../tests/helpers/temp-dirs';
 // limit, instances in use and a recoverable fault folded behind details. No Settings entry is added.
 
 const commit = '3296aaaabbbbccccddddeeeeffff000011112222';
+const FIXED_NOW = Date.parse('2026-11-28T12:00:00Z');
 
 test('e2e:app-test-environments — the Tests view\'s Where tests run block shows local and named environments at desktop and phone widths', async ({ page, context, baseURL }) => {
   // One stack for both widths (GY-3293: embedded Postgres setup alone takes ~40 s on a loaded trial
   // host that runs the whole browser suite beside it; two parallel stacks outran 90 s there).
   test.setTimeout(180_000);
+  const late = Number(process.env.BROWSER_BURST_LATE_LOAD_MS ?? 0);
+  const clockStep = Number(process.env.BROWSER_BURST_CLOCK_STEP_MS ?? 0);
+  let lateLogged = false;
+  // Pin the browser clock so relative times ("5 min ago") never drift to "6 min ago" on a slow run (GY-4482).
+  await page.clock.setFixedTime(FIXED_NOW);
+  if (clockStep) console.log(`app-test-environments: clock step ${clockStep} ms`);
   await page.setViewportSize({ width: 1280, height: 900 });
   const store = await withDatabase('app_test_environments');
   await store.init();
@@ -30,13 +37,18 @@ test('e2e:app-test-environments — the Tests view\'s Where tests run block show
   const url = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
   await context.route('**/*', async route => {
     const { pathname, search } = new URL(route.request().url());
+    if (pathname === '/api/tests' && late && !lateLogged) {
+      lateLogged = true;
+      console.log(`app-test-environments: late load ${late} ms`);
+      await new Promise(resolve => setTimeout(resolve, late));
+    }
     await route.fetch(pathname.startsWith('/api/') ? { url: url + pathname + search } : {}).then(response => route.fulfill({ response }), () => route.abort('connectionrefused')).catch(() => {});
   });
   // The checkout the control plane serves: a declared environment, the loop's environment state and its batch gate record.
   const checkout = await temporaryDirectory('app-test-environments-ui');
   mkdirSync(join(checkout, '.graphyard'), { recursive: true });
   writeFileSync(join(checkout, 'graphyard.json'), JSON.stringify({ e2e: { environments: { staging: { up: 'sh env/up.sh', down: 'sh env/down.sh', list: 'sh env/list.sh', maxConcurrent: 2 } } } }));
-  const at = new Date(Date.now() - 5 * 60_000).toISOString();
+  const at = new Date(FIXED_NOW - 5 * 60_000).toISOString();
   writeFileSync(environmentStatePath(checkout), JSON.stringify({
     instances: [{ environment: 'staging', runId: 'gy-stranded', instance: 'inst-stranded', commit, url: 'https://staging.example.test', loop: 'old', at }],
     runs: { staging: { commit, runId: 'gy-run-1', url: 'https://staging.example.test', at, ms: 42_000, outcome: 'fault', detail: 'teardown failed: exited 1: provider unavailable' } },
@@ -50,7 +62,9 @@ test('e2e:app-test-environments — the Tests view\'s Where tests run block show
     await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible({ timeout: 15_000 });
     const mainNav = page.getByRole('navigation', { name: 'Main' });
     const tabs = page.getByRole('navigation', { name: 'Pages in this section' });
+    const testsLoadedDesktop = page.waitForResponse(response => new URL(response.url()).pathname === '/api/tests');
     await tabs.getByRole('button', { name: 'Tests', exact: true }).click();
+    await testsLoadedDesktop;
 
     // GY-3485: the block sits in the Tests page's Details fold.
     await page.getByRole('main').getByText('Details', { exact: true }).click();
@@ -82,7 +96,9 @@ test('e2e:app-test-environments — the Tests view\'s Where tests run block show
     // The same block answers at phone width: every row still readable, nothing overflows, and it still adds no Settings page.
     await page.setViewportSize({ width: 390, height: 844 });
     await mainNav.getByRole('link', { name: 'Work', exact: true }).click();
+    const testsLoadedPhone = page.waitForResponse(response => new URL(response.url()).pathname === '/api/tests');
     await tabs.getByRole('button', { name: 'Tests', exact: true }).click();
+    await testsLoadedPhone;
     await page.getByRole('main').getByText('Details', { exact: true }).click();
     await expect(block).toBeVisible({ timeout: 15_000 });
     await expect(local).toContainText('Every merge trial and batch gate');

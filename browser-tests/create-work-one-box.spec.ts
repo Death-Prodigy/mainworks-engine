@@ -42,11 +42,25 @@ test('e2e:create-work-one-box — one-box filing waits for master requirements, 
   try {
     await post('operator-agents', { id: 'master', displayName: 'Master', capabilities: [], scope: { repositories: ['owner/project'], workItems: ['*'] }, token: 'browser-master-token-long-enough-123456789', reason: 'Write criteria and release eligible work' });
     const masterToken = 'browser-master-token-long-enough-123456789';
+    const late = Number(process.env.BROWSER_BURST_LATE_LOAD_MS ?? 0);
+    let createdCount = 0, lateApplied = false;
     await page.route('**/api/**', async route => {
       const { pathname, search } = new URL(route.request().url());
+      if (pathname === '/api/work' && route.request().method() === 'POST') createdCount++;
+      if (pathname === '/api/work-snapshot' && createdCount > 0 && late && !lateApplied) {
+        lateApplied = true;
+        console.log(`create-work-one-box: late load ${late} ms`);
+        await new Promise(resolve => setTimeout(resolve, late));
+      }
       // A dashboard poll still in flight when the test tears the server down is answered by nobody.
       const response = await route.fetch({ url: url + pathname + search }).catch(() => null);
       await (response ? route.fulfill({ response }) : route.abort()).catch(() => {});
+    });
+    const waitForSnapshot = (predicate: (items: Work[]) => boolean) => page.waitForResponse(async response => {
+      if (new URL(response.url()).pathname !== '/api/work-snapshot') return false;
+      const body = await response.json().catch(() => null) as { work?: Work[]; changed?: Work[] } | null;
+      const items = Array.isArray(body?.work) ? body.work : Array.isArray(body?.changed) ? body.changed : null;
+      return items !== null && predicate(items);
     });
     await page.goto('/?sign-in#work');
     await page.getByLabel('Access token').fill('browser-operator');
@@ -59,8 +73,10 @@ test('e2e:create-work-one-box — one-box filing waits for master requirements, 
     await form.getByLabel('Why it helps users').fill('Owners find exports where they look.');
     await form.getByLabel('Why it is the simplest thing that works').fill('One link on the page they already use.');
     const created = page.waitForResponse(response => response.url().endsWith('/api/work') && response.request().method() === 'POST');
+    const createdShown = waitForSnapshot(items => items.some(item => item.title === 'Make exports easier to find'));
     await form.getByRole('button', { name: 'Create work item', exact: true }).click();
     let draft = await (await created).json() as Work;
+    await createdShown;
     await expect(page.locator('article.item-page')).toContainText(waiting);
     expect(draft.criteria).toEqual([]); expect(draft.ready).toBe(false);
     expect(draft.lease).toBeNull(); expect(draft.candidate).toBeNull();
@@ -118,11 +134,13 @@ test('e2e:create-work-one-box — one-box filing waits for master requirements, 
     draft = await post(`work/${draft.id}/requirements`, requirements, masterToken);
     expect(draft.ready).toBe(false); expect(masterCauses([draft])).toEqual([]);
     // The release takes its response document, so the same cycle's dispatch offers the item.
+    const dispatchedShown = waitForSnapshot(items => items.some(item => item.id === draft.id && item.criteria.length > 0));
     await runCycle(config, state, effects);
     expect(released).toEqual([draft.id]); expect(dispatched).toEqual([draft.id]);
     expect((await reload(draft.id)).lease?.owner).toBe('worker');
-    // The page reads every 5 s, so the change can land just after a read: allow a full poll cycle.
-    await expect(page.locator('article.item-page')).not.toContainText(waiting, { timeout: 15_000 });
+    // Wait for the dashboard's next snapshot carrying the criteria before asserting the updated item page.
+    await dispatchedShown;
+    await expect(page.locator('article.item-page')).not.toContainText(waiting);
 
     await page.getByRole('button', { name: '← Back' }).click();
     await page.getByRole('button', { name: '＋ New work item' }).click();
@@ -133,9 +151,11 @@ test('e2e:create-work-one-box — one-box filing waits for master requirements, 
     await form.getByLabel('Acceptance criterion').fill(criteria[0].text);
     await form.getByLabel('Required proof').fill(criteria[0].proofs[0]);
     const advanced = page.waitForResponse(response => response.url().endsWith('/api/work') && response.request().method() === 'POST');
+    const advancedShown = waitForSnapshot(items => items.some(item => item.title === 'Advanced export change'));
     await form.getByRole('button', { name: 'Create work item', exact: true }).click();
     const specified = await (await advanced).json();
     expect(specified.criteria).toEqual(criteria); expect(specified.ready).toBe(false);
+    await advancedShown;
     await expect(page.locator('article.item-page')).not.toContainText(waiting);
 
     // Advanced holds delivery rules too: opening it alone never requires criteria, and within a
@@ -159,10 +179,12 @@ test('e2e:create-work-one-box — one-box filing waits for master requirements, 
     expect(await required(proof)).toBe(false);
     await form.getByLabel(/CI checks/).fill('test');
     const rulesOnly = page.waitForResponse(response => response.url().endsWith('/api/work') && response.request().method() === 'POST');
+    const rulesShown = waitForSnapshot(items => items.some(item => item.title === 'Export checks change'));
     await form.getByRole('button', { name: 'Create work item', exact: true }).click();
     const rulesDraft = await (await rulesOnly).json() as Work;
     expect(rulesDraft.criteria).toEqual([]); expect(rulesDraft.ready).toBe(false);
     expect(rulesDraft.policy).toEqual({ review: true, checks: ['test'] });
+    await rulesShown;
     await expect(page.locator('article.item-page')).toContainText(waiting);
   } finally {
     // GY-3362: 'wait' hung to the test timeout when a dashboard poll was in flight at teardown: Playwright
