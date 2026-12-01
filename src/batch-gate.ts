@@ -211,8 +211,7 @@ const checkFailure = (kind: 'flake' | 'known-red' | 'diagnostic', check: string,
 
 /** Files the item owning one gate failure once per key, refiling when the recorded item is closed (GY-3147, GY-3973). */
 async function fileFailure(ports: Pick<GatePorts, 'file' | 'faultDedup' | 'open'>, record: Pick<GateRecord, 'filed' | 'notes'>, at: string, input: { title: string; description: string; key: string }) {
-  const recorded = record.filed?.[input.key]?.item;
-  const refile = recorded && ports.open && !ports.open(recorded) ? recorded : null;
+  const recorded = record.filed?.[input.key]?.item, refile = recorded && ports.open && !ports.open(recorded) ? recorded : null;
   if (!refile && !ports.faultDedup?.(input.key) && input.key in (record.filed ?? {})) { clearGateNote(record, input.key); return; }
   let item: string | null = null;
   try { item = (await ports.file(refile ? { ...input, refile } : input))?.item ?? null; }
@@ -231,8 +230,7 @@ function partitionChecks<T>(checks: readonly string[], match: (check: string) =>
 
 /** Files ordinary failures before host causes, once per cause (GY-4121). */
 async function fileWithHostCauses(
-  ports: Pick<GatePorts, 'file' | 'faultDedup' | 'open'>, record: Pick<GateRecord, 'filed' | 'notes'>, at: () => string,
-  checks: readonly string[], textFor: (check: string) => string, context: string,
+  ports: Pick<GatePorts, 'file' | 'faultDedup' | 'open'>, record: Pick<GateRecord, 'filed' | 'notes'>, at: () => string, checks: readonly string[], textFor: (check: string) => string, context: string,
   failures: (rest: readonly string[]) => Failure[], hostTail: (hit: readonly string[]) => string = () => '',
 ) {
   const { groups, rest } = partitionChecks(checks, check => { const cause = hostCause(textFor(check)); return cause ? { key: cause.key, value: cause } : null; });
@@ -316,9 +314,7 @@ function gatedCases(flight: GateRecord['inFlight']): Record<string, 'pass' | 'fa
 /** Runs one gate from the last verified commit to main's tip (or adopts an in-flight batch), updating `record` in place. */
 export async function runGate(ports: GatePorts, record: GateRecord): Promise<GateOutcome> {
   let keepInFlight = false;
-  const settle = (tip: string | null, outcome: GateLastOutcome['outcome'], reason: string | null, cases = gatedCases(record.inFlight)) => {
-    record.lastOutcome = { tip, outcome, reason, finishedAt: iso(ports.now()), ...(cases ? { cases } : {}) };
-  };
+  const settle = (tip: string | null, outcome: GateLastOutcome['outcome'], reason: string | null, cases = gatedCases(record.inFlight)) => { record.lastOutcome = { tip, outcome, reason, finishedAt: iso(ports.now()), ...(cases ? { cases } : {}) }; };
   try {
     const outcome = await gateFlight(ports, record, () => { keepInFlight = true; });
     if (outcome.outcome !== 'idle') settle(outcome.tip, outcome.outcome, gateOutcomeReason(outcome));
@@ -339,32 +335,27 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
   if (held) { record.held = null; record.attempt = { recuts: 0, timeouts: 0 }; }
   if (!adopted && gateFailedNamingNoTest(record, tip) && ports.now() - Date.parse(record.lastOutcome!.finishedAt) < gateNoTestRetryMs) return { outcome: 'idle' };
   const at = () => iso(ports.now());
-  const landings = await ports.landings(verified, tip);
-  const files = adopted?.files?.length ? adopted.files : await ports.files(verified, tip);
+  const landings = await ports.landings(verified, tip), files = adopted?.files?.length ? adopted.files : await ports.files(verified, tip);
   const whole = adopted?.checks?.length ? adopted.whole ?? false : catalogFits(record, ports.now());
   const checks = adopted?.checks?.length ? adopted.checks : await gateChecks(ports, record, tip, landings, whole);
   const finished: Record<string, string[]> = adopted?.results ?? {};
   const patchFlight = (patch: Partial<NonNullable<GateRecord['inFlight']>>) => { record.inFlight = { ...record.inFlight!, ...patch }; };
-  record.inFlight = adopted ? { ...adopted, files, checks, results: finished, whole } : { tip, startedAt: at(), files, checks, results: finished, whole };
+  record.inFlight = { ...(adopted ?? { tip, startedAt: at() }), files, checks, results: finished, whole };
   if (adopted?.seenAt) patchFlight({ seenAt: at(), waitedMs: (adopted.waitedMs ?? 0) + Math.max(0, ports.now() - Date.parse(adopted.seenAt)) });
   await ports.checkpoint?.();
   const step = async (label: string) => { patchFlight({ step: label.slice(0, 200) }); await ports.checkpoint?.(); };
   const bound = gateBoundMs(record), deadline = () => Date.parse(record.inFlight!.startedAt) + bound + (record.inFlight!.waitedMs ?? 0);
   const mainKey = stepKey(tip, checks), mainCached = mainKey in finished, mainStarted = ports.now();
   const measure = (ms: number) => { if (whole) record.gateRuns = pushBounded(record.gateRuns, [{ ms, at: at() }], gateRunsWindow); };
-  const noteFlake = (file: string) => {
-    if (!record.flakes?.some(flake => flake.file === file && flake.tip === tip))
-      record.flakes = pushBounded(record.flakes, [{ file, tip, at: at(), assertion: ports.seen?.assertions[file] ?? null }], 200);
-  };
-  const run = (commit: string, runChecks: readonly string[], perFile = false) => {
+  const noteFlake = (file: string) => { if (!record.flakes?.some(flake => flake.file === file && flake.tip === tip)) record.flakes = pushBounded(record.flakes, [{ file, tip, at: at(), assertion: ports.seen?.assertions[file] ?? null }], 200); };
+  const run = async (commit: string, runChecks: readonly string[], perFile = false) => {
     const key = stepKey(commit, runChecks);
-    if (key in finished) return Promise.resolve(finished[key]!);
+    if (key in finished) return finished[key]!;
     const left = deadline() - ports.now();
-    if (left <= 0) return Promise.reject(new GateTimeout());
+    if (left <= 0) throw new GateTimeout();
     let last = ports.now(), saved = last, timer: NodeJS.Timeout | undefined, testsAt: number | null = null;
     let setupMs = 0, reachedRunner = false, waitingSlot = false;
-    const probe = perFile && commit === verified;
-    const testFiles = runChecks.filter(check => check.startsWith('test:')).length, fileBound = trialFileTimeoutMs * testFiles;
+    const probe = perFile && commit === verified, testFiles = runChecks.filter(check => check.startsWith('test:')).length, fileBound = trialFileTimeoutMs * testFiles;
     const onStep = probe || (perFile && testFiles) ? (line: string) => {
       waitingSlot = line.startsWith('waiting ');
       if (line === 'tests' || line.startsWith('tests:')) reachedRunner = true;
@@ -378,24 +369,24 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
       if (now - saved >= 30_000) { saved = now; void ports.checkpoint?.(); }
     };
     const stop = new AbortController();
-    return Promise.race([ports.run(commit, runChecks, files, left, stop.signal, onStep), new Promise<string[]>((resolve, reject) => { timer = setInterval(() => {
-      tick();
-      if (ports.now() > deadline()) { reject(new GateTimeout()); stop.abort(new GateTimeout()); }
-      else if (probe && !reachedRunner && setupMs > trialFileTimeoutMs) { resolve([...runChecks]); stop.abort(new Error(`the verified-commit probe setup ran past the ${minutes(trialFileTimeoutMs)}-minute per-step timeout`)); }
-      else if (testsAt !== null && ports.now() - testsAt > fileBound) { resolve([...runChecks]); stop.abort(new Error(`a test file ran past the ${minutes(trialFileTimeoutMs)}-minute per-file timeout`)); }
-    }, 1000); })])
-      .then(async failed => {
+    try {
+      const failed = await Promise.race([ports.run(commit, runChecks, files, left, stop.signal, onStep), new Promise<string[]>((resolve, reject) => { timer = setInterval(() => {
         tick();
-        for (const file of ports.seen?.flaked ?? []) noteFlake(file);
-        ports.seen?.flaked.clear();
-        if (ports.now() > deadline()) throw new GateTimeout();
-        finished[key] = failed;
-        await ports.checkpoint?.();
-        return failed;
-      })
-      .finally(() => clearInterval(timer));
+        if (ports.now() > deadline()) { reject(new GateTimeout()); stop.abort(new GateTimeout()); }
+        else if (probe && !reachedRunner && setupMs > trialFileTimeoutMs) { resolve([...runChecks]); stop.abort(new Error(`the verified-commit probe setup ran past the ${minutes(trialFileTimeoutMs)}-minute per-step timeout`)); }
+        else if (testsAt !== null && ports.now() - testsAt > fileBound) { resolve([...runChecks]); stop.abort(new Error(`a test file ran past the ${minutes(trialFileTimeoutMs)}-minute per-file timeout`)); }
+      }, 1000); })]);
+      tick();
+      for (const file of ports.seen?.flaked ?? []) noteFlake(file);
+      ports.seen?.flaked.clear();
+      if (ports.now() > deadline()) throw new GateTimeout();
+      finished[key] = failed;
+      await ports.checkpoint?.();
+      return failed;
+    } finally { clearInterval(timer); }
   };
-  const runStep = async (label: string, commit: string, checks: readonly string[], perFile = false) => { await step(label); return run(commit, checks, perFile); };
+  const inStep = async <T>(label: string, action: () => Promise<T>) => { await step(label); return action(); };
+  const runStep = (label: string, commit: string, checks: readonly string[], perFile = false) => inStep(label, () => run(commit, checks, perFile));
   const hold = (reason: string): GateOutcome => { record.held = { tip, reason, at: at() }; return { outcome: 'held', tip, reason }; };
   try {
     const failed = await runStep(`running ${checks.length} check(s) on ${short(tip)}`, tip, checks);
@@ -435,23 +426,18 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
       let outright: Set<string> | null = null;
       const mustPass = async () => outright ??= new Set(['e2e:smoke', ...(await ports.core(tip)).map(id => `e2e:${id}`), ...boundCases(record, landings).map(bound => `e2e:${bound.id}`)]);
       const probed: string[] = [];
-      for (const check of again)
-        if (check === 'e2e:graphyard-feature-map' || check.startsWith('test:') || (check.startsWith('e2e:') && !(await mustPass()).has(check))) probed.push(check);
+      for (const check of again) if (check === 'e2e:graphyard-feature-map' || check.startsWith('test:') || (check.startsWith('e2e:') && !(await mustPass()).has(check))) probed.push(check);
       await probe(probed);
       for (const check of again) (probed.includes(check) && record.results[verified]![check] ? knownRed : confirmed).push(check);
       if (knownRed.includes('e2e:graphyard-feature-map')) return hold(`Master fault: ${record.repository}'s real application feature check already fails on the verified commit; repair its serve and feature map before verifying this batch.`);
       await fileWithHostCauses(ports, record, at, knownRed, seenAssertion, `The batch gate on ${short(tip)} and verified commit ${short(verified)}`, rest =>
         rest.map(check => checkFailure('known-red', check, `${check.startsWith('test:') ? `The test ${check.slice(5)}` : `The E2E case ${check.slice(4)}`} fails on the verified commit ${short(verified)} and on ${short(tip)}. The batch gate exempts it until it is fixed.`)));
     }
-
     const verifiedPasses = async (check: string): Promise<boolean> => { await probe([check]); return !record.results[verified]![check]; };
     const exemptFlaky = async (check: string, description: string) => {
-      await fileFailure(ports, record, at(), checkFailure('flake', check, description));
-      noteFlaky(check, record.filed?.[`flake:${check}`]?.item);
-    };
+      await fileFailure(ports, record, at(), checkFailure('flake', check, description)); noteFlaky(check, record.filed?.[`flake:${check}`]?.item); };
     record.sweeps = pushBounded((record.sweeps ?? []).filter(sweep => sweep.tip !== tip), [{
-      at: at(), tip, items: landings.flatMap(landing => landing.item ? [landing.item.key] : []),
-      failed: confirmed.filter(check => check.startsWith('test:')).map(check => check.slice(5)),
+      at: at(), tip, items: landings.flatMap(landing => landing.item ? [landing.item.key] : []), failed: confirmed.filter(check => check.startsWith('test:')).map(check => check.slice(5)),
     }], 20);
     // GY-4337: re-check failing checks on main's newest tip before bisecting and between bisect steps.
     const checkedNewest = new Set<string>();
@@ -460,26 +446,20 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
       if (latest === tip || latest === verified || visitedTips.has(latest) || checkedNewest.has(latest)) return;
       checkedNewest.add(latest);
       const stillFailing = await runStep(`re-checking ${confirmed.join(', ')} on newest main ${short(latest)}`, latest, confirmed);
-      if (!stillFailing.length) {
-        ports.log?.(`Batch gate on ${short(tip)}: ${confirmed.join(', ')} passed on newest main ${short(latest)}; stopping bisect to verify ${short(latest)}`);
-        throw new SwitchTip(latest);
-      }
-      ports.log?.(`Batch gate on ${short(tip)}: ${stillFailing.join(', ')} still failed on newest main ${short(latest)}; continuing bisect`);
+      ports.log?.(`Batch gate on ${short(tip)}: ${stillFailing.length ? `${stillFailing.join(', ')} still failed on newest main ${short(latest)}; continuing bisect` : `${confirmed.join(', ')} passed on newest main ${short(latest)}; stopping bisect to verify ${short(latest)}`}`);
+      if (!stillFailing.length) throw new SwitchTip(latest);
     };
     if (confirmed.length) await checkNewestTip();
     if (confirmed.length && record.attempt.recuts >= 1) await probe(confirmed);
     for (const check of confirmed) {
-      const reverted = revertedShas(record);
-      const withItem = landings.filter((landing): landing is OwnedLanding => !!landing.item);
-      const alreadyReverted = withItem.filter(landing => reverted.has(landing.sha));
-      const owned = withItem.filter(landing => !reverted.has(landing.sha));
-      if (record.attempt.recuts >= 1) {
-        if (!(await verifiedPasses(check))) return hold(`the recut batch ${short(tip)} still fails ${check}; ${short(verified)} stays served`);
-        if (!owned.length) {
-          await exemptFlaky(check, `The batch gate's check ${check} passes on ${short(verified)} and still fails on ${short(tip)} with every culprit reverted. The batch gate exempts it; make it deterministic.`);
-          continue;
-        }
-      } else if (!owned.length) return hold(`${short(tip)} fails ${check} and no merged item in the batch is left to revert`);
+      const reverted = revertedShas(record), withItem = landings.filter((landing): landing is OwnedLanding => !!landing.item);
+      const alreadyReverted = withItem.filter(landing => reverted.has(landing.sha)), owned = withItem.filter(landing => !reverted.has(landing.sha));
+      if (record.attempt.recuts >= 1 && !(await verifiedPasses(check))) return hold(`the recut batch ${short(tip)} still fails ${check}; ${short(verified)} stays served`);
+      if (!owned.length) {
+        if (!(record.attempt.recuts >= 1)) return hold(`${short(tip)} fails ${check} and no merged item in the batch is left to revert`);
+        await exemptFlaky(check, `The batch gate's check ${check} passes on ${short(verified)} and still fails on ${short(tip)} with every culprit reverted. The batch gate exempts it; make it deterministic.`);
+        continue;
+      }
       // GY-3409: start bisect at the landing that introduced a new e2e case, and use it as revert fallback.
       const id = check.startsWith('e2e:') ? check.slice(4) : null;
       let introduced: OwnedLanding | undefined;
@@ -500,12 +480,8 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
         return candidates[lo] ?? null;
       };
       const pendingReverts: OwnedLanding[] = [];
-      let remaining = introduced ? owned.slice(owned.indexOf(introduced)) : owned;
-      let culprit = await bisect(remaining, alreadyReverted, tip, false);
-      const tryRevert = async (target: OwnedLanding, label: string) => {
-        await step(label);
-        return ports.revert(target, tip, check, pendingReverts, line => void step(`${label}: ${line}`).catch(() => undefined));
-      };
+      let remaining = introduced ? owned.slice(owned.indexOf(introduced)) : owned, culprit = await bisect(remaining, alreadyReverted, tip, false);
+      const tryRevert = (target: OwnedLanding, label: string) => inStep(label, () => ports.revert(target, tip, check, pendingReverts, line => void step(`${label}: ${line}`).catch(() => undefined)));
       while (culprit) {
         let revertedOut = await tryRevert(culprit, `reverting ${culprit.item.key} for ${check}`), fallback: string | undefined;
         if ('held' in revertedOut && introduced && introduced !== culprit && !pendingReverts.length) {
@@ -524,8 +500,7 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
           continue;
         }
         if ('retry' in revertedOut) return { outcome: 'retry', tip, reason: revertedOut.retry };
-        const revertedAll = [...pendingReverts, culprit];
-        const revertedSet = new Set(revertedAll.map(entry => entry.sha));
+        const revertedAll = [...pendingReverts, culprit], revertedSet = new Set(revertedAll.map(entry => entry.sha));
         record.merges = pushBounded(record.merges.filter(merge => !revertedSet.has(merge.sha)), revertedAll.map(entry => ({ sha: entry.sha, item: entry.item.key, reverted: true })), revertRateWindow);
         record.reverts = pushBounded(record.reverts, revertedAll.map(entry => ({ item: entry.item.key, at: at() })), 50);
         record.attempt = { ...record.attempt, recuts: record.attempt.recuts + 1 };
@@ -574,20 +549,14 @@ export async function runDiagnostics(ports: Pick<GatePorts, 'now' | 'file' | 'fa
   record.diagnosticFailures = Object.fromEntries(failed.map(check => [check, { commit: verified, detail: details[check]?.slice(0, trialAssertionBound) ?? null, at }]));
   if (record.notes?.length) record.notes = record.notes.filter(note => !isDiagnosticNote(note));
   const formatOutput = (check: string) => outputs[check]?.length ? `\n\nThe last lines of its output:\n\n\`\`\`\n${outputs[check]!.join('\n').slice(-12_000)}\n\`\`\`` : '';
-  const detailOf = (check: string) => record.diagnosticFailures![check]!.detail;
-  await fileWithHostCauses(
-    ports, record, () => at, failed,
-    check => [detailOf(check) ?? '', ...(outputs[check] ?? [])].join('\n'),
-    `The scheduled full run against the verified commit ${verified}`,
+  const detailOf = (check: string) => record.diagnosticFailures![check]!.detail, context = `The scheduled full run against the verified commit ${verified}`;
+  await fileWithHostCauses(ports, record, () => at, failed, check => [detailOf(check) ?? '', ...(outputs[check] ?? [])].join('\n'), context,
     rest => {
       const { groups, rest: individual } = partitionChecks(rest, check => { const step = sharedBuildStep(detailOf(check)); return step ? { key: step, value: step } : null; }, 2);
-      return [
-        ...individual.map(check => checkFailure('diagnostic', check, `The scheduled full run against the verified commit ${verified} failed ${check}${detailOf(check) ? `: ${detailOf(check)}` : ''}. It never blocks a gate or a merge; fix it at its cause.${formatOutput(check)}`)),
-        ...groups.map(({ value: step, checks: hit }) => ({
+      return individual.map(check => checkFailure('diagnostic', check, `${context} failed ${check}${detailOf(check) ? `: ${detailOf(check)}` : ''}. It never blocks a gate or a merge; fix it at its cause.${formatOutput(check)}`)).concat(groups.map(({ value: step, checks: hit }) => ({
           key: sharedBuildKey(step), title: `Diagnostic failure on main: ${step} (${hit.length} cases)`,
-          description: `The scheduled full run against the verified commit ${verified} failed at ${step}, stopping ${hit.length} cases: ${hit.join(', ')}.${detailOf(hit[0]!) ? ` ${detailOf(hit[0]!)}.` : ''} It never blocks a gate or a merge; fix it at its cause.${formatOutput(hit[0]!)}`,
-        })),
-      ];
+          description: `${context} failed at ${step}, stopping ${hit.length} cases: ${hit.join(', ')}.${detailOf(hit[0]!) ? ` ${detailOf(hit[0]!)}.` : ''} It never blocks a gate or a merge; fix it at its cause.${formatOutput(hit[0]!)}`,
+        })));
     },
     hit => `${detailOf(hit[0]!) ? ` First failure: ${detailOf(hit[0]!)}.` : ''}${formatOutput(hit[0]!)}`,
   );
