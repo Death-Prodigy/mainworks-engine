@@ -140,6 +140,7 @@ export function createInProcessHerdrStream(
     skipScrollbackPanes?: ReadonlySet<string>;
     delayFirstFrameMs?: (pane: string, attachCount: number) => number;
     delayEmitMs?: number;
+    beforeOpening?: (pane: string) => Promise<void>;
   } = {},
 ): {
   open: typeof terminalStream;
@@ -205,7 +206,8 @@ export function createInProcessHerdrStream(
             const master = state.master ?? { account: 'master-agent', runtime: 'claude', agentName: 'master' };
             const attachCount = (attachCounts.get(pane) ?? 0) + 1;
             attachCounts.set(pane, attachCount);
-            const emitOpening = () => {
+            const emitOpening = async () => {
+              await options.beforeOpening?.(pane!);
               if (stopped || activePane !== pane) return;
               emit({ type: 'session', session: { pane, account: master.account ?? null, runtime: master.runtime ?? null, state: state.status ?? 'working', since: state.since ?? null } });
               frame(`\x1b[?2004hscreen of ${pane}\r\n`);
