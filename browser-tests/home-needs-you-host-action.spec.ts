@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardFromStatus } from '../src/model/board';
+import { openSignedIn } from './signed-in';
 
 // e2e:home-needs-you-host-action — GY-3827: a test machine whose helper is older than this release
 // takes no test work until its owner runs a one-time prepare. Home's Needs you shows one card per such
@@ -17,17 +17,7 @@ const noSideScroll = (page: Page) => page.evaluate(() => document.documentElemen
 
 test('e2e:home-needs-you-host-action — one Needs you card per outdated test machine with the command and gain, gone once current, at 1280 and 390 px', async ({ page }) => {
   test.setTimeout(120_000);
-  await page.route('**/api/**', async route => {
-    const { pathname } = new URL(route.request().url());
-    const now = new Date().toISOString();
-    if (pathname.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, repository: 'fixture/repository', jobs: [], hosts, now } });
-    if (pathname.endsWith('/work-snapshot')) return route.fulfill({ json: { work, now } });
-    if (pathname.endsWith('/board')) return route.fulfill({ json: boardFromStatus(work as never, Date.parse(now), null) });
-    return route.fulfill({ json: [] });
-  });
-  await page.goto('/?sign-in#home');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page, { work, now: () => new Date().toISOString(), status: () => ({ actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, hosts, now: new Date().toISOString() }), hash: '#home' });
   for (const width of [1280, 390]) {
     hosts = [{ host: 'vishrog', local: true, away: false }, old('gy-compute@vish-msi'), old('gy-compute@omarchypc')];
     await page.setViewportSize({ width, height: 900 });

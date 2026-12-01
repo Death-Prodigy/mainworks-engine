@@ -3,23 +3,21 @@ import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { sessionHarnessPlan } from '../src/master/harness.js';
 import { type MasterConfig } from '../src/master/profiles.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
-import { readReviewLedger, reconcileReviews, reviewIdleGraceMs, reviewPrompt, reviewRetryPrompt, saveReviewerProfile, staleReviewReason, type ReviewRecord } from '../src/reviewer.js';
+import { readReviewLedger, reconcileReviews, reviewIdleGraceMs, reviewPrompt, reviewRetryPrompt, staleReviewReason, type ReviewRecord } from '../src/reviewer.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import type { Work } from '../src/model.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
-import { gitRepo } from './helpers/git-repo.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { hostname } from 'node:os';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
+import { productReviewLauncher as launcher, setupReviewMaster } from './helpers/product-review-fixture.js';
 
 // Each test is named for the proof it produces, so acceptance evidence maps to one executed
 // case per required proof: integration:review-ledger-reconcile and
@@ -27,22 +25,17 @@ import { observationFixture } from './helpers/observation-fixture.js';
 // always settles its ledger record, a superseded head never blocks the current head's review,
 // and a session that stops before posting is retried by the dispatch loop itself.
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const sha40 = (label: string) => label.replace(/[^a-f0-9]/g, '0').padEnd(40, 'f').slice(0, 40);
 const H = sha40('a1'), H2 = sha40('a2'), B = sha40('b1');
-const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
 const registerLaunch = async () => ({ launch: 'fixture-launch' });
 /** GY-3030: the registry is the only authority for a reviewer's slot; each launch takes one from a fresh in-memory registry. */
 const fleet = () => registryFixture(hostname(), ['claude'], ['reviewer']).probe;
 const verdict = (state = 'APPROVED') => ({ state, reviewer: 'graphyard-reviewer[bot]', reviewId: 77, submittedAt: new Date().toISOString() });
 
-async function boundMaster() {
-  const { root, git } = await gitRepo({ label: 'review-ledger' }), credentialDirectory = await temporaryDirectory('review-ledger-credentials');
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'wE' }, coordinatorStatus as typeof fetch);
-  await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
-  return { root, credentialDirectory };
-}
+const boundMaster = () => setupReviewMaster('review-ledger', {
+  herdrWorkspace: 'wE',
+  profile: { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] },
+});
 
 function work(overrides: Partial<Work> = {}): Work {
   const candidate = { sha: H, baseSha: B, pr: 64, branch: 'graphyard/gy-64-1', author: 'implementer' };

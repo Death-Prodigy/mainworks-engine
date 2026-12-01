@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page, type Route } from '@playwright/test';
 import { boardFromStatus } from '../src/model/board';
 import { VERIFY_TIMEOUT_MS } from '../web/pages/login';
+import { FIXTURE_TOKEN, installApiFixture, signIn } from './signed-in';
 
 // GY-4066: a sign-in may take as long as the page itself allows it (VERIFY_TIMEOUT_MS), so each test's
 // budget covers one sign-in and the test after it.
@@ -42,14 +43,18 @@ async function fixture(page: Page, role = 'admin', extra: Record<string, unknown
     } catch { /* ignore non-URL responses */ }
   });
   const state = { offline: false, unauthorized: false, writes: 0, pause: false, initialPoll };
-  await page.route('**/api/**', async route => {
-    if (state.offline) return route.abort();
-    if (state.pause) await new Promise(r => setTimeout(r, 500));
-    if (route.request().headers().authorization !== 'Bearer browser-fixture' || state.unauthorized) return route.fulfill({ status: 401, json: { error: 'Rejected', code: 'session_expired' } });
-    if (route.request().method() !== 'GET') state.writes++;
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/board')) return serveBoard(route, latestSnapshot);
-    return route.fulfill({ json: path.endsWith('/status') ? { ...extra, actor: { id: 'fixture', role, sessionKind: role === 'admin' ? 'human' : 'ai' }, github: true, reviewProviders: ['github'], repository: 'fixture/repository', jobs: [], delegation: { limits: { maxLeads: 3, minReviewers: 1, maxReviewers: 2 }, slices: [{ id: 'product', name: 'Product', lead: { id: 'product-lead', displayName: 'Pine', role: 'slice-lead', sessionKind: 'ai' }, engineers: [{ id: 'engineer-a', displayName: 'Atlas', role: 'worker', sessionKind: 'ai' }, { id: 'human-pair', displayName: 'Rivera', role: 'worker', sessionKind: 'human' }], workers: [{ key: 'GY-1', id: 'engineer-a', displayName: 'Atlas', role: 'worker', sessionKind: 'ai' }, { key: 'GY-2', id: 'human-pair', displayName: 'Rivera', role: 'worker', sessionKind: 'human' }, { key: 'GY-3', id: 'engineer-a', displayName: 'Atlas', role: 'worker', sessionKind: 'ai' }], bottlenecks: [{ key: 'GY-1', reason: 'Independent review required' }] }, { id: 'infrastructure', name: 'Infrastructure', lead: null, workers: [], bottlenecks: [] }, { id: 'docs-experience', name: 'Docs/experience', lead: null, workers: [], bottlenecks: [] }], reviewers: [{ id: 'reviewer-a', displayName: 'Rowan', role: 'producer', sessionKind: 'ai' }, { id: 'legacy-proof', displayName: null, role: 'producer', sessionKind: 'undeclared' }] } } : path.endsWith('/work-snapshot') ? {work:[work],now:'2026-01-01T00:00:00Z'} : path.endsWith('/work') ? [work] : [] });
+  await installApiFixture(page, {
+    token: null,
+    work: [work],
+    status: { ...extra, actor: { id: 'fixture', role, sessionKind: role === 'admin' ? 'human' : 'ai' }, delegation: { limits: { maxLeads: 3, minReviewers: 1, maxReviewers: 2 }, slices: [{ id: 'product', name: 'Product', lead: { id: 'product-lead', displayName: 'Pine', role: 'slice-lead', sessionKind: 'ai' }, engineers: [{ id: 'engineer-a', displayName: 'Atlas', role: 'worker', sessionKind: 'ai' }, { id: 'human-pair', displayName: 'Rivera', role: 'worker', sessionKind: 'human' }], workers: [{ key: 'GY-1', id: 'engineer-a', displayName: 'Atlas', role: 'worker', sessionKind: 'ai' }, { key: 'GY-2', id: 'human-pair', displayName: 'Rivera', role: 'worker', sessionKind: 'human' }, { key: 'GY-3', id: 'engineer-a', displayName: 'Atlas', role: 'worker', sessionKind: 'ai' }], bottlenecks: [{ key: 'GY-1', reason: 'Independent review required' }] }, { id: 'infrastructure', name: 'Infrastructure', lead: null, workers: [], bottlenecks: [] }, { id: 'docs-experience', name: 'Docs/experience', lead: null, workers: [], bottlenecks: [] }], reviewers: [{ id: 'reviewer-a', displayName: 'Rowan', role: 'producer', sessionKind: 'ai' }, { id: 'legacy-proof', displayName: null, role: 'producer', sessionKind: 'undeclared' }] } },
+    onRoute: async (route, path, _url, fallback) => {
+      if (state.offline) return route.abort();
+      if (state.pause) await new Promise(r => setTimeout(r, 500));
+      if (route.request().headers().authorization !== `Bearer ${FIXTURE_TOKEN}` || state.unauthorized) return route.fulfill({ status: 401, json: { error: 'Rejected', code: 'session_expired' } });
+      if (route.request().method() !== 'GET') state.writes++;
+      if (path === 'board') return serveBoard(route, latestSnapshot);
+      return fallback();
+    },
   });
   await page.goto('/?sign-in#work'); return state;
 }
@@ -64,9 +69,8 @@ const cardSelect = (page: Page) => page.getByRole('link', { name: /Browser fixtu
  * here, where every sign-in passes. A sign-in its test watches itself (a refused token, a read it holds open)
  * is judged while the page still verifies and returns at once.
  */
-async function login(page: Page, value = 'browser-fixture', { dashboard = true }: { dashboard?: boolean } = {}) {
-  await page.getByLabel('Access token').fill(value);
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+async function login(page: Page, value = FIXTURE_TOKEN, { dashboard = true }: { dashboard?: boolean } = {}) {
+  await signIn(page, null, value);
   if (dashboard) await expect(page.locator('header.main-top-bar')).toBeVisible({ timeout: VERIFY_TIMEOUT_MS });
 }
 // The one navigation (GY-161): the sidebar holds Work, Lead, Workers, Tests and
@@ -110,14 +114,7 @@ for (const viewport of [{ name: 'desktop', width: 1280, height: 900 }, { name: '
     const item = (key: string, stage: string, minutesAgo: number) => ({ ...work, id: `fixture-${key.toLowerCase()}`, key, stage, stageEnteredAt: at(minutesAgo) });
     const items = [item('GY-2', 'ready', 45), item('GY-3', 'review', 894), item('GY-4', 'review', 890), item('GY-5', 'build', 3060), item('GY-6', 'build', 3055)];
     await page.setViewportSize(viewport);
-    await page.route('**/api/**', async route => {
-      if (route.request().headers().authorization !== 'Bearer browser-fixture') return route.fulfill({ status: 401, json: { error: 'Rejected', code: 'session_expired' } });
-      const path = new URL(route.request().url()).pathname;
-      if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'fixture', role: 'admin' }, github: true, reviewProviders: ['github'], repository: 'fixture/repository', jobs: [] } });
-      if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work: items, now: new Date().toISOString() } });
-      if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus(items as any, Date.now(), null) });
-      return route.fulfill({ json: [] });
-    });
+    await installApiFixture(page, { work: items, now: () => new Date().toISOString() });
     await page.goto('/?sign-in#work'); await login(page);
     // Every fixture item is handed in and waiting for review, so each is a Moving row with its
     // clock; the per-stage percentile strip went with the stage row (GY-161).
@@ -147,14 +144,7 @@ for (const viewport of [{ name: 'desktop', width: 1280, height: 900 }, { name: '
     const status = { actor: { id: 'fixture', role: 'admin', sessionKind: 'human' }, github: true, reviewProviders: ['github'], repository: 'fixture/repository', jobs: [],
       production: { observedAt: at(1), serving: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345a6b', error: null, pending: ['GY-9'], incidents: [] } };
     await page.setViewportSize(viewport);
-    await page.route('**/api/**', async route => {
-      if (route.request().headers().authorization !== 'Bearer browser-fixture') return route.fulfill({ status: 401, json: { error: 'Rejected', code: 'session_expired' } });
-      const path = new URL(route.request().url()).pathname;
-      if (path.endsWith('/status')) return route.fulfill({ json: status });
-      if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work: items, now: new Date().toISOString() } });
-      if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus(items as any, Date.now(), status) });
-      return route.fulfill({ json: [] });
-    });
+    await installApiFixture(page, { work: items, now: () => new Date().toISOString(), status, routes: { board: () => boardFromStatus(items as any, Date.now(), status) } });
     await page.goto('/?sign-in#work'); await login(page);
     // The release line: the live commit and the merged change it does not carry yet; health is named only when ill.
     const release = page.locator('[data-release-line="serving"]');
@@ -207,14 +197,7 @@ test('every moving row carries how long it has held its status, in red past thir
   const item = (key: string, title: string, minutesAgo: number) => ({ ...work, id: `fixture-${key.toLowerCase()}`, key, title,
     createdAt: at(30 * 24 * 60), stageEnteredAt: at(minutesAgo) });
   const items = [item('GY-20', 'Just moved', 29), item('GY-21', 'Stopped moving', 31)];
-  await page.route('**/api/**', async route => {
-    if (route.request().headers().authorization !== 'Bearer browser-fixture') return route.fulfill({ status: 401, json: { error: 'Rejected', code: 'session_expired' } });
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'fixture', role: 'admin' }, github: true, reviewProviders: ['github'], repository: 'fixture/repository', jobs: [] } });
-    if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work: items, now: new Date().toISOString() } });
-    if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus(items as any, Date.now(), null) });
-    return route.fulfill({ json: [] });
-  });
+  await installApiFixture(page, { work: items, now: () => new Date().toISOString() });
   await page.goto('/?sign-in#work'); await login(page);
   const age = (key: string) => row(page, key).locator('.status-age');
   const colour = (key: string) => age(key).evaluate(element => getComputedStyle(element).color);

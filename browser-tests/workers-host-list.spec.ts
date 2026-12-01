@@ -1,14 +1,12 @@
-import { test, expect, type BrowserContext, type Page } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { withDatabase } from '../tests/helpers/postgres';
 import { fakeHosts } from '../tests/helpers/fake-hosts';
 import { readHostReadings, type HostReading } from '../src/hosts';
 import { defaultChildRun } from '../src/child-runner';
-import { Engine } from '../src/engine';
-import { server } from '../src/server';
 import { encodeLoopHosts, loopHostsHeader, loopPresenceHeader, loopSupervisionHeader } from '../src/model/loop-presence';
 import { coordinationViewHeader } from '../src/server/work-view';
+import { openLivePlane, signInWithLink } from './signed-in';
 
 // e2e:workers-host-list — GY-3407: on a served dashboard whose loop names its hosts on its
 // coordination read exactly as `master run` sends them (X-Graphyard-Loop-Hosts), the Workers page
@@ -16,27 +14,6 @@ import { coordinationViewHeader } from '../src/server/work-view';
 // unreachable host as away — on a desktop viewport and on a phone's. The added host is the fixture
 // tests/helpers/fake-hosts.ts prepares by running the script `mainworks host prepare` prints, and
 // the readings below are read from it through its shim, not invented.
-
-/** The real control plane serving the built dashboard, proxying the page's API reads to it. */
-async function plane(context: BrowserContext) {
-  const store = await withDatabase('workers_host_list');
-  await store.init();
-  const engine = new Engine(store, 120, 'fixture/shop');
-  engine.gitRunner = null;
-  const http = server(engine, [
-    { id: 'operator', role: 'admin', sessionKind: 'human', token: 'test-human-operator' },
-    { id: 'loop', role: 'coordinator', sessionKind: 'ai', token: 'test-loop' },
-  ]);
-  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
-  const url = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
-  await context.route('**/*', async route => {
-    const { pathname, search } = new URL(route.request().url());
-    await route.fetch(pathname.startsWith('/api/') ? { url: url + pathname + search } : {})
-      .then(response => route.fulfill({ response }), () => route.abort('connectionrefused'));
-  });
-  const close = async () => { await context.unrouteAll(); await new Promise<void>(resolve => http.close(() => resolve())); await store.close(); };
-  return { url, close };
-}
 
 /** This machine and the prepared fixture host, as two cycles of the loop really read them. */
 async function prepareAndRead(label: string) {
@@ -60,10 +37,7 @@ async function seedLoopRead(url: string, readings: HostReading[]) {
 }
 
 async function openWorkers(page: Page, url: string) {
-  const signIn = await fetch(`${url}/api/sign-in-links`, { method: 'POST', headers: { Authorization: 'Bearer test-human-operator' } });
-  expect(signIn.status).toBe(200);
-  const { code } = await signIn.json() as { code: string };
-  await page.goto(`/#sign-in=${code}&work`);
+  await signInWithLink(page, url);
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible({ timeout: 15_000 });
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings', exact: true }).click();
   await page.getByRole('navigation', { name: 'Pages in this section' }).getByRole('button', { name: 'Workers', exact: true }).click();
@@ -76,7 +50,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     test.setTimeout(90_000);
     await page.setViewportSize(viewport);
     const readings = await prepareAndRead(`workers_host_list_${viewport.width}`);
-    const { url, close } = await plane(context);
+    const { url, close } = await openLivePlane(context, 'workers_host_list');
     try {
       await seedLoopRead(url, readings);
       await openWorkers(page, url);

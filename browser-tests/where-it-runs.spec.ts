@@ -4,11 +4,9 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { temporaryDirectory } from '../tests/helpers/temp-dirs';
-import { withDatabase } from '../tests/helpers/postgres';
-import { Engine } from '../src/engine';
 import { pointRepositoryRoot } from '../tests/helpers/repository-root';
-import { server } from '../src/server';
 import { gitRunnerFor } from '../src/merge-writer/local-observation';
+import { openLivePlane, signInWithLink } from './signed-in';
 
 // e2e:where-it-runs — GY-3434: on a served dashboard whose repository's main declares app.url in
 // graphyard.json and serves a commit, the top bar's Open app button and the Work page's Where it
@@ -34,30 +32,12 @@ async function repository(config: object) {
 /** The real control plane reading that repository, serving the built dashboard's API reads. */
 async function plane(context: BrowserContext, root: string) {
   const restoreRoot = pointRepositoryRoot(root);
-  const store = await withDatabase(`where_it_runs_${Date.now()}`);
-  await store.init();
-  const engine = new Engine(store, 120, 'fixture/shop');
-  engine.gitRunner = gitRunnerFor(root);
-  const http = server(engine, [{ id: 'operator', role: 'admin', sessionKind: 'human', token: 'test-human-operator' }]);
-  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
-  const url = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
-  await context.route('**/*', async route => {
-    const { pathname, search } = new URL(route.request().url());
-    await route.fetch(pathname.startsWith('/api/') ? { url: url + pathname + search } : {})
-      .then(response => route.fulfill({ response }), () => route.abort('connectionrefused'));
-  });
-  const close = async () => {
-    await context.unrouteAll(); await new Promise<void>(resolve => http.close(() => resolve())); await store.close();
-    restoreRoot();
-  };
-  return { url, close };
+  const { url, close } = await openLivePlane(context, `where_it_runs_${Date.now()}`, { gitRunner: gitRunnerFor(root) });
+  return { url, close: async () => { await close(); restoreRoot(); } };
 }
 
 async function openWork(page: Page, url: string) {
-  const signIn = await fetch(`${url}/api/sign-in-links`, { method: 'POST', headers: { Authorization: 'Bearer test-human-operator' } });
-  expect(signIn.status).toBe(200);
-  const { code } = await signIn.json() as { code: string };
-  await page.goto(`/#sign-in=${code}&work`);
+  await signInWithLink(page, url);
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible({ timeout: 15_000 });
 }
 /** GY-3600: the Where it runs card sits under Settings → Delivery, beside the declared applications. */

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardFromStatus } from '../src/model/board';
+import { openSignedIn } from './signed-in';
 
 // e2e:first-time-panel-dismiss-and-reopen — GY-4066, re-landed as GY-4071: Got it hides the day-one checklist
 // and it stays hidden after a reload; Settings → Help shows the guide link line at its top and has one Show the
@@ -44,17 +44,7 @@ async function reopenedFromHelp(page: Page) {
 
 test('e2e:first-time-panel-dismiss-and-reopen — Got it hides the checklist for good; Help shows the guide link line at its top, and its button opens Home with the checklist again', async ({ page }) => {
   test.setTimeout(120_000);
-  await page.route('**/api/**', async route => {
-    const { pathname } = new URL(route.request().url());
-    const now = new Date().toISOString();
-    if (pathname.endsWith('/status')) return route.fulfill({ json: { ...status, now } });
-    if (pathname.endsWith('/work-snapshot')) return route.fulfill({ json: { work, now } });
-    if (pathname.endsWith('/board')) return route.fulfill({ json: boardFromStatus(work as never, Date.parse(now), null) });
-    return route.fulfill({ json: [] });
-  });
-  await page.goto('/?sign-in#home');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page, { work, now: () => new Date().toISOString(), status: () => ({ ...status, now: new Date().toISOString() }), hash: '#home' });
   await homeShown(page);
   await expect(panel(page).getByRole('listitem')).toHaveCount(7);
 

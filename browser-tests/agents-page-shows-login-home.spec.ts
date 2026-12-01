@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { emptyRegistry, fleetView, foldObservations, proposedRuntimes, type AgentRegistry } from '../src/model/registry';
+import { openSignedIn } from './signed-in';
 
 const LOGIN_HOME = 'login-host-a';
 const OTHER_HOST = 'lead-host-b';
@@ -54,34 +55,33 @@ async function openAgents(page: Page, reachable: boolean) {
   const view = fleetView(buildRegistry(reachable), NOW);
   const late = Number(process.env.BROWSER_BURST_LATE_LOAD_MS ?? 0);
   let lateLogged = false;
-  await page.route('**/api/**', async route => {
-    const url = new URL(route.request().url());
-    if (route.request().headers().authorization !== 'Bearer browser-fixture') return route.fulfill({ status: 401, json: { error: 'Rejected' } });
-    if (route.request().method() === 'POST') {
-      const body = route.request().postDataJSON() as Record<string, unknown>;
-      posted.push({ path: url.pathname, body });
-      return route.fulfill({ json: { id: '00000000-0000-4000-8000-000000000001', host: body.host, provider: body.provider, state: 'pending' } });
-    }
-    if (url.pathname === '/api/agent-registry') {
-      if (late) {
-        if (!lateLogged) { lateLogged = true; console.log(`agents-page-shows-login-home: late load ${late} ms`); }
-        await new Promise(resolve => setTimeout(resolve, late));
+  await openSignedIn(page, {
+    now: NOW,
+    status: late ? {} : { fleet: view },
+    routes: {
+      'agent-registry/connect': { connects: [] },
+      'agent-registry/connect/providers': { providers: [{ id: 'claude', label: 'Claude', kind: 'subscription', tier: 'strong', help: 'Claude subscription' }] },
+    },
+    onRoute: async (route, path, url, fallback) => {
+      if (route.request().method() === 'POST') {
+        const body = route.request().postDataJSON() as Record<string, unknown>;
+        posted.push({ path: url.pathname, body });
+        return route.fulfill({ json: { id: '00000000-0000-4000-8000-000000000001', host: body.host, provider: body.provider, state: 'pending' } });
       }
-      return route.fulfill({ json: view });
-    }
-    if (url.pathname === '/api/agent-registry/connect') return route.fulfill({ json: { connects: [] } });
-    if (url.pathname === '/api/agent-registry/connect/providers') return route.fulfill({ json: { providers: [{ id: 'claude', label: 'Claude', kind: 'subscription', tier: 'strong', help: 'Claude subscription' }] } });
-    if (url.pathname === '/api/agent-registry/connect/host-key') {
-      if (late) await new Promise(resolve => setTimeout(resolve, late));
-      return route.fulfill({ json: { hosts: [{ host: OTHER_HOST, registeredAt: at(-60_000) }, { host: LOGIN_HOME, registeredAt: at(-60_000) }] } });
-    }
-    if (url.pathname.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'fixture', role: 'admin' }, github: true, reviewProviders: ['github'], repository: 'fixture/repository', jobs: [], ...(late ? {} : { fleet: view }) } });
-    if (url.pathname.endsWith('/work-snapshot')) return route.fulfill({ json: { work: [], now: new Date(NOW).toISOString(), jobs: [] } });
-    return route.fulfill({ json: [] });
+      if (path === 'agent-registry') {
+        if (late) {
+          if (!lateLogged) { lateLogged = true; console.log(`agents-page-shows-login-home: late load ${late} ms`); }
+          await new Promise(resolve => setTimeout(resolve, late));
+        }
+        return route.fulfill({ json: view });
+      }
+      if (path === 'agent-registry/connect/host-key') {
+        if (late) await new Promise(resolve => setTimeout(resolve, late));
+        return route.fulfill({ json: { hosts: [{ host: OTHER_HOST, registeredAt: at(-60_000) }, { host: LOGIN_HOME, registeredAt: at(-60_000) }] } });
+      }
+      return fallback();
+    },
   });
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('browser-fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
   const settingsLink = page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings', exact: true });
   await settingsLink.waitFor({ state: 'visible' });
   const agentsLoaded = Promise.all([

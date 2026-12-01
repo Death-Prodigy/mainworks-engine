@@ -1,19 +1,13 @@
 import { test, expect, type Page } from '@playwright/test';
-import { NOW, boardApi } from './ui-board';
+import { NOW } from './ui-board';
+import { openSignedIn } from './signed-in';
 
 // GY-3850: Settings shows who every commit is authored by — the owner's name and email in its
 // Identity section — and, with none named, the form that names them (GY-3995). Nothing scrolls sideways.
 
 async function open(page: Page, owner: { name: string; email: string } | null) {
   await page.clock.setFixedTime(new Date(NOW));
-  await page.route('**/api/**', route => {
-    const url = new URL(route.request().url()), path = url.pathname.slice('/api/'.length);
-    const json = boardApi(url.pathname.slice(1) + url.search) as any;
-    return route.fulfill({ json: path === 'status' ? { ...json, owner } : json });
-  });
-  await page.goto('/?sign-in');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page, { board: true, hash: '', status: { owner } });
   await expect(page.getByRole('heading', { name: 'Work', level: 1 })).toBeVisible();
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /^Settings(\s+\d+)?$/ }).click();
   await page.getByRole('navigation', { name: 'Pages in this section' }).getByRole('button', { name: 'Delivery', exact: true }).click();

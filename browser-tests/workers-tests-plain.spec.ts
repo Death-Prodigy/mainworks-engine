@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardApi, boardStatus } from './ui-board';
+import { boardStatus } from './ui-board';
+import { openSignedIn } from './signed-in';
 import { costSummary, type UsageRow } from '../src/model/token-costs';
 import { emptyRegistry, type AgentRegistry } from '../src/model/registry';
 
@@ -31,17 +32,7 @@ const tests = { window: 20, manual: [], cases: [testCase('board-loads', 'The boa
   environments: [{ name: 'local', where: 'On this host, inside the trial', when: 'Every merge trial and batch gate', lifecycle: null, limit: null, inUse: 0, last: null }] };
 
 async function open(page: Page, role = 'admin') {
-  await page.route('**/api/**', route => {
-    const url = new URL(route.request().url());
-    if (url.pathname === '/api/status') return route.fulfill({ json: status(role) });
-    if (url.pathname === '/api/costs') return route.fulfill({ json: costs });
-    if (url.pathname === '/api/tests') return route.fulfill({ json: tests });
-    if (url.pathname === '/api/scenarios') return route.fulfill({ json: [] });
-    return route.fulfill({ json: boardApi(url.pathname.slice(1) + url.search, role) });
-  });
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page, { board: role, routes: { status: status(role), costs, tests, scenarios: [] } });
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible({ timeout: 15_000 });
 }
 // GY-3598's four places: Workers and Costs sit under Settings, Tests and Test cases (Advanced) under Work.

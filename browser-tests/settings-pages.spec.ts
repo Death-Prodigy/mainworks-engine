@@ -1,7 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { emptyRegistry, fleetView, foldObservation, proposedRuntimes, type AgentRegistry } from '../src/model/registry';
-import { NOW, boardApi } from './ui-board';
+import { NOW } from './ui-board';
+import { openSignedIn } from './signed-in';
 
 // GY-978 AC-3: the Agents, Settings and Operator automation pages are built from the shared layout
 // (web/components/page-layout.tsx), show no raw JSON or internal id until a disclosure is opened,
@@ -38,17 +39,12 @@ async function open(page: Page, errors: string[]) {
   page.on('pageerror', error => errors.push(error.message));
   await page.clock.setFixedTime(new Date(NOW));
   const view = fleetView(registry(), NOW);
-  await page.route('**/api/**', route => {
-    const route_ = new URL(route.request().url()).pathname.slice('/api/'.length);
-    if (route_ === 'agent-registry') return route.fulfill({ json: view });
-    if (route_ === 'operator-agents') return route.fulfill({ json: operatorAgents });
-    if (route_.startsWith('agent-registry/connect')) return route.fulfill({ json: { connects: [], providers: [], hosts: [] } });
-    const url = new URL(route.request().url());
-    return route.fulfill({ json: boardApi(url.pathname.slice(1) + url.search) });
+  await openSignedIn(page, {
+    token: null,
+    board: true,
+    routes: { 'agent-registry': view, 'operator-agents': operatorAgents },
+    onRoute: (route, path, _url, fallback) => path.startsWith('agent-registry/connect') ? route.fulfill({ json: { connects: [], providers: [], hosts: [] } }) : fallback(),
   });
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
   await expect(page.getByRole('heading', { name: 'Work', level: 1 })).toBeVisible();
 }
 

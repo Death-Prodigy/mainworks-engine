@@ -1,4 +1,5 @@
 import { test, expect, type Locator } from '@playwright/test';
+import { signIn } from './signed-in';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { withDatabase } from '../tests/helpers/postgres';
@@ -62,9 +63,7 @@ test('e2e:create-work-one-box — one-box filing waits for master requirements, 
       const items = Array.isArray(body?.work) ? body.work : Array.isArray(body?.changed) ? body.changed : null;
       return items !== null && predicate(items);
     });
-    await page.goto('/?sign-in#work');
-    await page.getByLabel('Access token').fill('browser-operator');
-    await page.getByRole('button', { name: 'Open control plane' }).click();
+    await signIn(page, '#work', 'browser-operator');
     await page.getByRole('button', { name: '＋ New work item' }).click();
     const form = page.getByRole('dialog', { name: 'New work item' });
     await expect(form.getByText('Advanced', { exact: true })).toBeVisible();
