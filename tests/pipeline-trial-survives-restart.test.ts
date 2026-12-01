@@ -8,13 +8,11 @@ import { git, gitRepo } from './helpers/git-repo.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { mergeWriterIdle, mergeWriterStep, mergeWriterReads, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { trialRunsDirectory, type TrialRunHandle } from '../src/merge-writer/trial-run.js';
-import { mergeRecordKinds, type MergeRecordEvent } from '../src/merge-writer/executor.js';
-import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
+import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { defaultChildRun } from '../src/child-runner.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import type { DaemonState } from '../src/daemon/state.js';
-import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { cycleConfig, workLedger } from './helpers/merge-writer-cycle.js';
 import { until } from './helpers/until.js';
 
 // GY-3159, end to end: the real merge writer's flight launches its trial as a real detached `node`
@@ -34,27 +32,20 @@ test('e2e:pipeline-trial-survives-restart — a merge trial in progress when the
   const head = git(checkout, 'rev-parse', 'HEAD');
   git(checkout, 'checkout', '-q', '--detach', baseTip);
 
-  const config = masterConfigSchema.parse({ version: 1, repository: 'owner/project', baseBranch: 'main', url: 'https://graphyard.example', credentialFile: '/unused', cliPath: '/unused',
-    githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', workers: [], run: { mergeWriter: { deployKeyFile: join(directory, 'unused-key') } } });
+  const config = cycleConfig({ run: { mergeWriter: { deployKeyFile: join(directory, 'unused-key') } } });
   const candidate = { sha: head, baseSha: baseTip, pr: 1, branch: 'graphyard/gy-1-1', author: 'worker' };
-  const ledgerEvents: { kind: string; payload: unknown; work: string }[] = [], recorded: MergeRecordEvent[] = [];
+  const recorded: MergeRecordEvent[] = [];
   const work = workFixture({ id: 'w1', title: 'The item', priority: 1, epoch: 1, stage: 'build', submission: { epoch: 1, pr: 1 }, candidate,
     criteria: [{ id: 'AC-1', text: 'The pipeline survives a loop restart under a merge trial', proofs: ['manual:pipeline-trial-survives-restart'] }],
     observation: { source: 'control-plane', candidate, files: ['item.txt'], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, baseTip, baseTipContained: true, at: new Date().toISOString() } as never,
     gates: ['ready', 'build', 'review'].map(name => ({ name, passed: true, reasons: [] })) });
-  const snapshot = () => {
-    const ledger = foldMergeLedger(ledgerEvents as never)['GY-1'] ?? null, delivered = ledger?.state === 'reconciled';
-    const item = { ...work, mergeLedger: ledger, ...(delivered ? { stage: 'done', delivery: { mergedAt: ledger!.pushedAt!, mergeSha: ledger!.mergeSha!, authorizationRevision: 1 },
-      observation: { ...(work.observation as object), merged: true, mergeSha: ledger!.mergeSha } } : {}) } as unknown as Work;
-    return { work: [structuredClone(item)], now: new Date().toISOString() };
-  };
+  const ledger = workLedger([work]);
+  const snapshot = () => ({ work: [structuredClone(work)], now: new Date().toISOString() });
 
   /** The production reads over the real checkout: its merge flights launch real detached trial runs. */
   const readsOf = (): MergeWriterReads => {
     const production = mergeWriterReads(config, checkout, defaultChildRun, { base: join(directory, 'managed'),
-      record: async (item, event) => { recorded.push(event); const { kind, ...fields } = event as typeof event & { kind: string };
-        const payload = kind === 'intent' ? { key: item.key, ...fields } : kind === 'refused' ? { ...fields, kind: 'merge' } : fields;
-        ledgerEvents.push({ kind: mergeRecordKinds[kind], payload, work: item.key }); } });
+      record: async (item, event) => { recorded.push(event); await ledger.record(item, event); } });
     return production;
   };
   const launched: TrialRunHandle[] = [];
@@ -87,7 +78,7 @@ test('e2e:pipeline-trial-survives-restart — a merge trial in progress when the
   assert.deepEqual(readdirSync(trialRunsDirectory(checkout)).length, 1, 'exactly one detached trial run exists for the whole restart');
 
   const landing = git(origin, 'rev-parse', 'main');
-  const mergeSha = foldMergeLedger(ledgerEvents as never)['GY-1']?.mergeSha!;
+  const mergeSha = work.mergeLedger?.mergeSha!;
   assert.equal(landing, mergeSha, 'the merge the trial verified is the merge that landed');
   assert.equal(snapshot().work[0]!.stage, 'done', 'the item is delivered');
 });

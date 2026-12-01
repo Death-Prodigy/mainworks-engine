@@ -9,7 +9,8 @@ import { mergeWriterStateSchema, emptyMergeWriterState } from '../src/daemon/mer
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
+import { cycleConfig, ledgerRow } from './helpers/merge-writer-cycle.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import { relandItemFor, runServeRevert, selectServeCulprit, serveRangeCommits, type RelandInput, type ServeRevertPorts } from '../src/merge-writer/serve-revert.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
@@ -20,7 +21,6 @@ import { createSchema } from '../src/model-boundary/work.js';
 import type { Work } from '../src/model.js';
 import { archiveDaemonCursor, writeDaemonState, readDaemonState } from '../src/daemon/state.js';
 import type { MergeLedgerEvent } from '../src/model/merge-ledger.js';
-import { mergeRecordKinds } from '../src/merge-writer/executor.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 
@@ -259,8 +259,7 @@ test('unit:revert-only-the-failing-item — a failing case no item names reverts
 test('unit:serve-revert — the loop step drives the production path: the served commit fails the case one item names, the writer pushes the revert and files one re-land', async () => {
   const { origin, coordinator, verified, served, work } = await fixture('serve-revert-loop');
   const start = Date.parse('2030-06-01T00:00:00Z');
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = cycleConfig();
   const servedFile = join(coordinator, '.graphyard', 'served.json');
   const tried: unknown[] = [], filed: RelandInput[] = [];
   // The loop's own ports over the temporary origin: real git and the served.json fixture through
@@ -346,7 +345,7 @@ function loopReads(coordinator: string, origin: string, servedFile: string, stat
   };
 }
 
-function loopState(config: ReturnType<typeof masterConfigSchema.parse>, clock: { nowMs: number }) {
+function loopState(config: MasterConfig, clock: { nowMs: number }) {
   const state = emptyDaemonState(config);
   const cycle = (work: Work[]) => ({ state, effects: null as never, now: () => clock.nowMs,
     snapshot: { work, now: new Date(clock.nowMs).toISOString() }, performed: [] as never[] }) as unknown as Cycle;
@@ -356,8 +355,7 @@ function loopState(config: ReturnType<typeof masterConfigSchema.parse>, clock: {
 test('unit:revert-only-the-failing-item — a revert whose trial fails only where the base fails backs off: the next cycle starts no trial and leaves the queue free', async () => {
   const { origin, coordinator, verified, served, work } = await fixture('serve-revert-backoff');
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = cycleConfig();
   const servedFile = join(coordinator, '.graphyard', 'served.json');
   const tried: unknown[] = [], filed: RelandInput[] = [];
   // The revert's trial fails only a repository check the base tip fails too: the revert proves nothing yet.
@@ -408,8 +406,7 @@ test('unit:revert-only-the-failing-item — a revert whose trial fails only wher
 test('unit:revert-only-the-failing-item — a revert trial that throws settles as a retry, not as the culprit’s merge failure', async () => {
   const { origin, coordinator, verified, served, work } = await fixture('serve-revert-throw');
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = cycleConfig();
   const servedFile = join(coordinator, '.graphyard', 'served.json');
   const tried: unknown[] = [], filed: RelandInput[] = [];
   const reads = loopReads(coordinator, origin, servedFile, clock, () => {
@@ -445,8 +442,7 @@ test('unit:revert-only-the-failing-item — a serve still failing on its answere
   const revertSha = first.outcome === 'reverted' ? first.revertSha : '';
 
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = cycleConfig();
   const servedFile = join(coordinator, '.graphyard', 'served.json');
   const tried: unknown[] = [], relands: RelandInput[] = [];
   const reads = loopReads(coordinator, origin, servedFile, clock, () => passTrial, tried, relands);
@@ -473,8 +469,7 @@ test('unit:revert-only-the-failing-item — a serve still failing on its answere
 test('unit:revert-only-the-failing-item — a re-land whose filing failed is filed once the pushed revert serves and passes', async () => {
   const { origin, coordinator, verified, served, work } = await fixture('serve-revert-owed-reland');
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = cycleConfig();
   const servedFile = join(coordinator, '.graphyard', 'served.json');
   const tried: unknown[] = [], filed: RelandInput[] = [];
   const reads = loopReads(coordinator, origin, servedFile, clock, () => passTrial, tried, filed);
@@ -511,8 +506,7 @@ test('unit:revert-only-the-failing-item — a re-land whose filing failed is fil
 test('unit:revert-only-the-failing-item — a re-land filing whose reply is lost files one item: every retry carries the same idempotency key', async () => {
   const { origin, coordinator, verified, served, work } = await fixture('serve-revert-lost-reply');
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = cycleConfig();
   const reads = loopReads(coordinator, origin, join(coordinator, '.graphyard', 'served.json'), clock, () => passTrial, [], []);
   // The control plane's receipts: a key it holds answers its stored item; the first reply is lost after the commit.
   const receipts = new Map<string, { key: string }>(), posts: string[] = [];
@@ -554,8 +548,7 @@ const restarted = (state: DaemonState) => ({ ...state, mergeWriter: mergeWriterS
 test('unit:revert-only-the-failing-item — a restart after the push settles the revert from its persisted entry: one re-land, and no second revert, even once the revert serves and passes', async () => {
   const { origin, coordinator, verified, served, work } = await fixture('serve-revert-restart-pushed');
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = cycleConfig();
   const tried: unknown[] = [], filed: RelandInput[] = [];
   const effects = { mergeWriter: restartReads(coordinator, origin, clock, () => passTrial, tried, filed), persist: async () => {} } as unknown as DaemonEffects;
   const { state, cycle } = loopState(config, clock);
@@ -587,8 +580,7 @@ test('unit:revert-only-the-failing-item — a restart after the push settles the
 test('unit:revert-only-the-failing-item — a restart before the push starts the revert afresh, and an unreadable base starts nothing until it reads', async () => {
   const { origin, coordinator, verified, served, work } = await fixture('serve-revert-restart-unpushed');
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = cycleConfig();
   const tried: unknown[] = [], filed: RelandInput[] = [];
   // The first process's trial never ends: the loop dies inside it.
   let dying = true;
@@ -628,9 +620,7 @@ test('unit:revert-only-the-failing-item — the production filing route sends th
   const { root } = await gitRepo({ label: 'serve-revert-filing-root' }), outside = await temporaryDirectory('serve-revert-filing-token');
   const credentialFile = join(outside, 'operator.token');
   await writeFile(credentialFile, `${'o'.repeat(40)}\n`, { mode: 0o600 });
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: join(outside, 'coordinator.token'), cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [],
-    operatorAgent: { id: 'graphyard-master-operator', credentialFile } });
+  const config = cycleConfig({ credentialFile: join(outside, 'coordinator.token'), operatorAgent: { id: 'graphyard-master-operator', credentialFile } });
   const sent: (string | null)[] = [];
   const fetcher = (async (_url: string, init: RequestInit) => { sent.push(new Headers(init.headers).get('Idempotency-Key')); return new Response(JSON.stringify({ key: 'GY-3003' })); }) as unknown as typeof fetch;
   const effects = daemonEffects(root, config, { snapshot: async () => ({ work: [], now: '' }), mutate: async () => ({}), fetcher });
@@ -676,8 +666,7 @@ test('unit:revert-only-the-failing-item — an original at the 50-criterion limi
 test('unit:revert-only-the-failing-item — revert history is retained beyond the old cursor bound and owed re-lands do not stop another revert', async () => {
   const { origin, coordinator, verified, served, work } = await fixture('serve-revert-owed-kept');
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = cycleConfig();
   const tried: unknown[] = [], filed: RelandInput[] = [];
   const reads = loopReads(coordinator, origin, join(coordinator, '.graphyard', 'served.json'), clock, () => passTrial, tried, filed);
   const createWork = reads.createWork!;
@@ -721,8 +710,7 @@ test('unit:revert-only-the-failing-item — revert history is retained beyond th
 for (const upgrade of ['current', 'legacy-owed', 'legacy-filed'] as const)
 for (const outcome of ['reverted', 'refused'] as const) test(`unit:revert-survives-reinstall — a ${outcome} revert survives archiving the daemon cursor (${upgrade})`, async () => {
   const { base, origin, coordinator, verified, served, work } = await fixture('revert-survives-reinstall');
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: join(base, 'coordinator.token'), cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = cycleConfig({ credentialFile: join(base, 'coordinator.token'), githubAppId: undefined });
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
   const tried: unknown[] = [], filed: RelandInput[] = [];
   const reads = loopReads(coordinator, origin, join(coordinator, '.graphyard', 'served.json'), clock, () => outcome === 'reverted' ? passTrial : { ...passTrial, build: 'fail' }, tried, filed);
@@ -731,8 +719,7 @@ for (const outcome of ['reverted', 'refused'] as const) test(`unit:revert-surviv
   const initialLedger = Object.fromEntries(work.map(item => [item.key, structuredClone(item.mergeLedger!)]));
   const rows: MergeLedgerEvent[] = [];
   reads.record = async (item, event) => {
-    const { kind, ...payload } = event;
-    rows.push({ kind: mergeRecordKinds[kind], work: item.key, payload });
+    rows.push(ledgerRow(item.key, event) as MergeLedgerEvent);
     const ledger = foldServeReverts(structuredClone(initialLedger), rows);
     for (const entry of work) entry.mergeLedger = ledger[entry.key];
   };

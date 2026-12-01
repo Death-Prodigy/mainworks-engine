@@ -9,7 +9,7 @@ import type { Cycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { cycleConfig } from './helpers/merge-writer-cycle.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { encodeLoopCpu, loopCpu } from '../src/model/loop-presence.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -35,8 +35,7 @@ test('e2e:heat-limit-laptop — with a fixture hwmon reporting package 95C and c
   await writeFile(join(sensors, 'hwmon1', 'temp1_input'), '110000\n');
 
   const credentials = await temporaryDirectory('heat-limit-laptop');
-  const config = masterConfigSchema.parse({ version: 1, url: 'http://127.0.0.1:9', credentialFile: join(credentials, 'coordinator.token'), cliPath: '/bin/graphyard',
-    repository: 'owner/laptop', baseBranch: 'main', githubAppId: 1234, hostId: 'laptop-host', masterAgentName: 'graphyard-master-laptop', workers: [] });
+  const config = cycleConfig({ url: 'http://127.0.0.1:9', credentialFile: join(credentials, 'coordinator.token'), repository: 'owner/laptop', hostId: 'laptop-host', masterAgentName: 'graphyard-master-laptop' });
   const state = emptyDaemonState(config), now = () => Date.parse('2030-01-01T00:00:00Z'), snapshot = { work: [], now: new Date(now()).toISOString() };
   const ports = { baseBranch: 'main', now, fetch: async () => 'a'.repeat(40), merge: async () => { throw new Error('nothing to merge'); }, trial: async () => { throw new Error('nothing to trial'); },
     push: async () => 'pushed', holds: async () => false, record: async () => {}, parallel: 4, cores: 24 } as unknown as MergeWriterReads;

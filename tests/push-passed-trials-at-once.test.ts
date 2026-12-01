@@ -1,53 +1,26 @@
 import './helpers/temp-dirs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import { mergeWriterIdle, mergeWriterStep, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { itemLine } from '../src/cli/master-status.js';
-import { mergeRecordKinds, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
+import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { trialAheadOfReviewReason } from '../src/model/merge-queue.js';
 import type { Cycle } from '../src/daemon/cycle.js';
-import type { Observation, Work } from '../src/model/work.js';
-import { workFixture } from './helpers/work-fixture.js';
+import { base, cycleConfig, iso, sha, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
 import { until } from './helpers/until.js';
 
 const start = Date.parse('2030-05-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
-const base = sha('base');
-const item = (key: string, ageMinutes: number): Work => {
-  const head = sha(`head:${key}`);
-  return workFixture({
-    id: `w-${key}`, key, priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }], stage: 'build', epoch: 1, submission: { epoch: 1, pr: 7 },
-    candidate: { sha: head, baseSha: base, pr: 7, branch: `graphyard/${key.toLowerCase()}-1`, author: 'worker' },
-    observation: { source: 'control-plane', candidate: { sha: head, baseSha: base, pr: 7, branch: `graphyard/${key.toLowerCase()}-1`, author: 'worker' }, checks: [], reviews: [], merged: false, mergeSha: null,
-      mergeable: true, protected: true, files: ['src/app.ts'], at: iso(start), baseTip: base } as unknown as Observation,
-    gates: ['build', 'review'].map(name => ({ name, passed: true, reasons: [] })), createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start - ageMinutes * 60_000),
-  });
-};
+const config = cycleConfig();
+const item = (key: string, ageMinutes: number) => testStageItem(key, ageMinutes, start);
 
 const pass: MergeTrialRun = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: ['src/app.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
 async function world(verdict = pass) {
   const slow = item('GY-1', 30), ready = item('GY-2', 20), work = [slow];
-  const state = emptyDaemonState(config), events: { kind: string; payload: unknown; work: string }[] = [];
+  const state = emptyDaemonState(config), { record } = workLedger([slow, ready]);
   let held: string | null = null;
   let tip = base, release!: (run: MergeTrialRun) => void, running = false;
   const trials: string[] = [], pushes: string[] = [];
-  const record = async (target: Pick<Work, 'id' | 'key'>, event: MergeRecordEvent) => {
-    const { kind, ...fields } = event;
-    events.push({ kind: mergeRecordKinds[kind], payload: kind === 'intent' ? { key: target.key, ...fields } : kind === 'refused' ? { ...fields, kind: 'merge' } : fields, work: target.key });
-    const ledger = foldMergeLedger(events);
-    for (const entry of [slow, ready]) entry.mergeLedger = ledger[entry.key];
-    if (kind === 'reconciled') {
-      const entry = work.find(entry => entry.key === target.key)!;
-      entry.stage = 'done'; entry.observation = { ...entry.observation!, merged: true };
-    }
-  };
   const reads: MergeWriterReads = {
     parallel: 1, baseBranch: 'main', now: () => start, fetch: async () => tip,
     merge: async head => ({ mergeSha: sha(`merge:${head}`), files: ['src/app.ts'] }),

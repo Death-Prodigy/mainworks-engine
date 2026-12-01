@@ -1,19 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runCycle, type Cycle } from '../src/daemon/cycle.js';
 import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { releaseAdoptionBoundMs, runDaemon } from '../src/daemon/run.js';
-import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
-import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import type { Work } from '../src/model.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
-import { workFixture } from './helpers/work-fixture.js';
+import { loopEffects, loopState } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
+import { CycleWorld, cycleConfig, iso, ledgerOf, sha } from './helpers/merge-writer-cycle.js';
 
 // GY-3148: the deploy unit serves a new release while the merge writer's concurrent per-head
 // trials keep it never idle. The loop still restarts onto the served release within a bound — its
@@ -24,50 +21,27 @@ import { until } from './helpers/until.js';
 // longer await a merge are dropped instead of aging into a stall nothing clears.
 
 const start = Date.parse('2030-07-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const githubDouble = new Proxy({}, { get: (_, name) => { throw new Error(`the merge writer step called GitHub (${String(name)})`); } });
-const config = loopConfig({ cliPath: '/bin/graphyard', run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = cycleConfig({ run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 
 /** main's first-parent chain, what the writer recorded, every trial, and per-item snapshot overrides. */
-class World {
-  main = [sha('base')];
+class World extends CycleWorld {
   pushes: string[] = [];
   heads = new Map<string, number>();
-  recorded = new Map<number, MergeRecordEvent[]>();
   trials: { n: number; head: string }[] = [];
   /** While true (the loop has not restarted) a trial never settles on its own. */
   held = true;
   overrides: Record<number, Record<string, unknown>> = {};
-  constructor(readonly count: number, readonly parallel = 2) {}
+  constructor(readonly count: number, readonly parallel = 2) { super(count, start); }
   head(n: number) { return sha(`head${n}`); }
-  ledger(n: number) {
-    let ledger = null as MergeLedgerState | null;
-    for (const event of this.recorded.get(n) ?? []) {
-      if (event.kind === 'intent') ledger = { key: `GY-${n}`, state: 'intent', head: event.head, baseTip: event.baseTip, mergeSha: event.mergeSha, risk: event.risk, intentAt: event.at, pushedAt: null, observedTip: null, refusal: null, events: (ledger?.events ?? 0) + 1 };
-      else if (event.kind === 'pushed' && ledger) ledger = { ...ledger, state: 'pushed', pushedAt: event.pushedAt, events: ledger.events + 1 };
-      else if (event.kind === 'reconciled' && ledger) ledger = { ...ledger, state: 'reconciled', observedTip: event.observedTip, events: ledger.events + 1 };
-      else if (event.kind === 'refused') ledger = { key: `GY-${n}`, head: event.head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, events: 1, ...ledger, state: 'refused', refusal: { kind: 'merge', reason: event.reason, ...(event.cause ? { cause: event.cause } : {}) } };
-    }
-    return ledger;
+  ledger(n: number) { return ledgerOf(`GY-${n}`, this.recorded.get(n) ?? []); }
+  override snapshot(): Work[] {
+    return super.snapshot().map((work, index) => ({ ...work, ...this.overrides[index + 1] }) as Work);
   }
-  snapshot(): Work[] {
-    return Array.from({ length: this.count }, (_, index) => index + 1).map(n => {
-      const ledger = this.ledger(n), delivered = ledger?.state === 'reconciled';
-      const candidate = { sha: this.head(n), baseSha: sha('base'), pr: n, branch: `graphyard/gy-${n}-1`, author: 'worker' };
-      return workFixture({ id: `w${n}`, key: `GY-${n}`, priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }], systemDriven: undefined,
-        createdAt: iso(start + n * 1000), updatedAt: iso(start), stageEnteredAt: iso(start + n * 1000), epoch: 1, submission: { epoch: 1, pr: n }, candidate, mergeLedger: ledger,
-        observation: { source: 'control-plane', candidate, files: ['src/app.ts'], checks: [], reviews: [], merged: delivered, mergeSha: delivered ? ledger!.mergeSha : null, mergeable: true, protected: false, baseTip: this.main[0], baseTipContained: true, at: iso(start) },
-        gates: ['ready', 'build', 'review', 'test', 'merge'].map(name => ({ name, passed: name !== 'test' && name !== 'merge', reasons: [] })),
-        ...(delivered ? { stage: 'done', delivery: { mergedAt: ledger!.pushedAt!, mergeSha: ledger!.mergeSha!, authorizationRevision: 1 } } : { stage: 'build' }), ...this.overrides[n],
-      } as never);
-    });
-  }
-  ports(extra: Partial<MergeWriterReads> = {}): MergeWriterReads {
+  reads(extra: Partial<MergeWriterReads> = {}): MergeWriterReads {
     const world = this;
     return {
-      baseBranch: 'main', now: () => start, parallel: this.parallel, cores: 8,
-      fetch: async () => world.main[0]!,
+      ...this.ports(), parallel: this.parallel, cores: 8,
       merge: async (head, baseTip) => {
         const n = Array.from({ length: world.count }, (_, index) => index + 1).find(entry => world.head(entry) === head)!;
         const mergeSha = sha(`merge:${head}:${baseTip}`);
@@ -87,8 +61,6 @@ class World {
         world.pushes.push(mergeSha);
         return 'pushed';
       },
-      holds: async commit => world.main.includes(commit),
-      record: async (item, event) => { const n = Number(item.key.slice(3)); world.recorded.set(n, [...(world.recorded.get(n) ?? []), event]); },
       ...extra,
     };
   }
@@ -96,7 +68,7 @@ class World {
 
 const harness = (world: World, loadedRelease?: { commit: string; dirty: boolean | null }) => ({
   state: loopState(config),
-  effects: loopEffects({ snapshot: async () => ({ work: world.snapshot(), now: iso(start) }), decisions: async () => ({ decisions: [] }), github: githubDouble, merge: githubDouble, mergeWriter: world.ports(), ...(loadedRelease ? { loadedRelease } : {}) } as never),
+  effects: loopEffects({ snapshot: async () => ({ work: world.snapshot(), now: iso(start) }), decisions: async () => ({ decisions: [] }), github: githubDouble, merge: githubDouble, mergeWriter: world.reads(), ...(loadedRelease ? { loadedRelease } : {}) } as never),
 });
 const kinds = (world: World, n: number) => (world.recorded.get(n) ?? []).map(event => event.kind);
 
@@ -157,7 +129,7 @@ test('unit:loop-adopts-release-under-trials — the deploy unit serves a release
   adopted.mergeWriter.inFlight = { key: 'GY-1', id: 'w1', head: stale.head(1), startedAt: iso(start - 24 * 60_000), step: 'build', stepStartedAt: iso(start - 24 * 60_000) };
   adopted.mergeWriter.inFlights = [1, 2, 3, 4].map(n => ({ key: `GY-${n}`, id: `w${n}`, head: stale.head(n), startedAt: iso(start - 24 * 60_000), step: 'build', stepStartedAt: iso(start - 24 * 60_000) }));
   const performed: never[] = [];
-  await mergeWriterStep({ state: adopted, effects: { ...adoptEffects, mergeWriter: stale.ports({ admit: () => false }) }, now: () => start, snapshot: { work: stale.snapshot(), now: iso(start) }, performed } as unknown as Cycle);
+  await mergeWriterStep({ state: adopted, effects: { ...adoptEffects, mergeWriter: stale.reads({ admit: () => false }) }, now: () => start, snapshot: { work: stale.snapshot(), now: iso(start) }, performed } as unknown as Cycle);
   assert.deepEqual(adopted.mergeWriter.inFlights?.map(entry => entry.key), ['GY-1'], 'only the head that still awaits its merge keeps its entry');
   assert.equal(adopted.mergeWriter.inFlight?.key, 'GY-1');
   const dropped = adopted.actions['merge-writer-inflight-adopted'];
@@ -169,7 +141,7 @@ test('unit:loop-adopts-release-under-trials — the deploy unit serves a release
   // The same inside a live flight: the head returned to a worker loses its entry at once, while the
   // flight's other head runs on and keeps reporting its steps under its own entry.
   const live = new World(2);
-  const ports = live.ports({ trial: async (mergeSha, _files, _item, _baseTip, onStep) => { const n = live.heads.get(mergeSha)!; steps.set(n, onStep!); return new Promise(() => {}); } });
+  const ports = live.reads({ trial: async (mergeSha, _files, _item, _baseTip, onStep) => { const n = live.heads.get(mergeSha)!; steps.set(n, onStep!); return new Promise(() => {}); } });
   const steps = new Map<number, (step: string) => void>();
   const { state: flying, effects: flyingEffects } = harness(live);
   const step = (work: Work[]) => mergeWriterStep({ state: flying, effects: { ...flyingEffects, mergeWriter: ports }, now: () => start, snapshot: { work, now: iso(start) }, performed: [] } as unknown as Cycle);

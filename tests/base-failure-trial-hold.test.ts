@@ -1,16 +1,13 @@
 import './helpers/temp-dirs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { mergeWriterIdle, mergeWriterReads, mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { baseFailureReason, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { ChildRun } from '../src/child-runner.js';
 import type { Cycle } from '../src/daemon/cycle.js';
-import type { MergeLedgerState } from '../src/model/merge-ledger.js';
-import type { Observation, Work } from '../src/model/work.js';
-import { workFixture } from './helpers/work-fixture.js';
+import type { Work } from '../src/model/work.js';
+import { cycleConfig, refusedLedger, sha, testStageItem } from './helpers/merge-writer-cycle.js';
 
 // GY-3140: main failed unit:model-purity and the merge writer kept trialling unrelated heads for
 // 20-30 minutes each, only to refuse every one with the base failure. While a base failure is
@@ -18,25 +15,17 @@ import { workFixture } from './helpers/work-fixture.js';
 // (GY-3563): it is refused at once with the base failure and trialled once main moves on.
 
 const start = Date.parse('2030-06-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const broken = sha('broken-main'), repaired = sha('repaired-main');
 const unrelated = sha('unrelated-head'), repair = sha('repair-head'), earlier = sha('earlier-head');
 const failingTest = 'tests/failing.test.ts';
 
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = cycleConfig({ run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 
 const reason = baseFailureReason({ tip: broken, files: [failingTest], tests: ['unit:failing'] });
-const refusedOn = (key: string, head: string, why: string): MergeLedgerState => ({ key, state: 'refused', head, baseTip: null, mergeSha: null, risk: null, intentAt: null, pushedAt: null, observedTip: null, refusal: { kind: 'merge', reason: why, cause: 'host-fault' }, events: 1 });
+const refusedOn = (key: string, head: string, why: string) => refusedLedger(key, head, broken, why, 'host-fault');
 
-const item = (id: string, key: string, head: string, created: number, extra: Partial<Work> = {}): Work => workFixture({
-  id, key, priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }], stage: 'build', epoch: 1, submission: { epoch: 1, pr: 7 },
-  candidate: { sha: head, baseSha: broken, pr: 7, branch: `graphyard/${key.toLowerCase()}-1`, author: 'worker' },
-  observation: { source: 'control-plane', candidate: { sha: head, baseSha: broken }, checks: [], reviews: [], merged: false, mergeSha: null, at: iso(start), baseTip: broken } as unknown as Observation,
-  gates: ['build', 'review'].map(name => ({ name, passed: true, reasons: [] })),
-  createdAt: iso(created), updatedAt: iso(start), stageEnteredAt: iso(start - 60_000), ...extra,
-} as Partial<Work>);
+const item = (id: string, key: string, head: string, created: number, extra: Partial<Work> = {}): Work =>
+  ({ ...testStageItem(key, 1, start, { createdAt: created, head, baseTip: broken, files: [] }), id, ...extra });
 
 /** A git host whose main tip is `tip.at`; the failing test imports src/lib.ts, which the repair head changes and the unrelated head does not. */
 function substitutedGit(tip: { at: string }): ChildRun {

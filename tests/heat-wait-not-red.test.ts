@@ -11,7 +11,7 @@ import type { Cycle } from '../src/daemon/cycle.js';
 import { trialRefusalHeld } from '../src/model/merge-queue.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { cycleConfig } from './helpers/merge-writer-cycle.js';
 import { withDatabase } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -83,8 +83,7 @@ async function trialWithHeat(heat: string, cycles: number, stdout = testTimeout)
         await apiOk(url, token, `work/${item.id}/merge-record`, { body: event });
       },
     };
-    const config = masterConfigSchema.parse({ version: 1, url, credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-      repository: 'owner/project', baseBranch: 'main', hostId: 'fixture', masterAgentName: 'master', workers: [] });
+    const config = cycleConfig({ url, hostId: 'fixture', masterAgentName: 'master' });
     const state = emptyDaemonState(config);
     const reworks: Work[] = [], after: { work: Work; queued: boolean; attempts: number }[] = [];
     const effects = { mergeWriter: ports as MergeWriterReads, persist: async () => {}, rework: async (item: Work) => { reworks.push(item); } };

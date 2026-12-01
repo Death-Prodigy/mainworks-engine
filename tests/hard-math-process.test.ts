@@ -7,7 +7,7 @@ import { boundedChildRun, command, git } from '../benchmarks/hard-math/process.j
 import { ChildProcessError } from '../src/child-runner.js';
 import { mergeWriterReads, mergeWriterStep, mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { cycleConfig } from './helpers/merge-writer-cycle.js';
 import { type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model/work.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -51,7 +51,7 @@ test('hard math real Git conflict through the daemon bounded adapter records nat
   await writeFile(join(root,'shared.txt'),'concurrent main edit\n');await git(root,'commit','-qam','main');
   await git(root,'push','-q','origin','main');
   const tip=await git(root,'rev-parse','HEAD'),at=new Date().toISOString();
-  const config=masterConfigSchema.parse({version:1,url:'http://unused',credentialFile:'/fixture/coordinator.token',cliPath:'/bin/graphyard',repository:'scratch/hard-math',baseBranch:'main',githubAppId:0,hostId:'fixture',masterAgentName:'fixture-master',workers:[]});
+  const config=cycleConfig({url:'http://unused',credentialFile:'/fixture/coordinator.token',repository:'scratch/hard-math',githubAppId:0,hostId:'fixture',masterAgentName:'fixture-master'});
   const item=workFixture({id:'component',title:'Component',type:'chore',priority:1,criteria:[{id:'AC-1',text:'Works',proofs:['unit:component']}],stage:'build',epoch:1,submission:{epoch:1,pr:1},candidate:{sha:head,baseSha:base,pr:1,branch:'component',author:'worker'} as never,
     observation:{source:'control-plane',candidate:{sha:head,baseSha:base},checks:[],reviews:[],merged:false,mergeSha:null,mergeable:true,files:['shared.txt'],at,baseTip:tip} as never,gates:['ready','build','review'].map(name=>({name,passed:true,reasons:[]}))});
   const events:MergeRecordEvent[]=[],reworked:{head:string;reason:string}[]=[];
