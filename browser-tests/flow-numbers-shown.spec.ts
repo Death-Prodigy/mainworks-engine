@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardFromStatus } from '../src/model/board';
 import { flowAttention, flowNumbers, flowWindows, type FlowItem } from '../src/flow-numbers';
+import { openSignedIn } from './signed-in';
 
 // GY-3624: the Work page's header shows merges an hour; the flow line under it shows attempts an hour and first-pass yield, and its
 // fold opens each station's median and slowest-tenth wait and the rework causes; a station whose
@@ -22,19 +22,11 @@ const work = seeded.map(item => ({ dependencies: [], scenarioRequirements: [], i
   ...(item.mergedAt ? { delivery: { mergedAt: item.mergedAt, mergeSha: 'a'.repeat(40), authorizationRevision: 1 } } : {}) }));
 
 async function serve(page: Page) {
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    const stamp = new Date().toISOString();
-    if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, repository: 'fixture/repository', jobs: [], live: { commit: 'c'.repeat(40), waiting: [] }, checksRunning: 0,
-      pipelineTime: { merged24h: 0, median: null, p90: null, samples: 0, lastMergeAt: null, oldest: null } } });
-    if (path.endsWith('/flow')) return route.fulfill({ json: flow });
-    if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work, now: stamp } });
-    if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus(work as never, Date.parse(stamp), null) });
-    return route.fulfill({ json: [] });
+  await openSignedIn(page, {
+    work, now: () => new Date().toISOString(), routes: { flow },
+    status: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, live: { commit: 'c'.repeat(40), waiting: [] }, checksRunning: 0,
+      pipelineTime: { merged24h: 0, median: null, p90: null, samples: 0, lastMergeAt: null, oldest: null } },
   });
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible();
 }
 const noSideScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);

@@ -1,13 +1,11 @@
-import { test, expect, type BrowserContext, type Page } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from '../tests/helpers/postgres';
 import { temporaryDirectory } from '../tests/helpers/temp-dirs';
-import { Engine } from '../src/engine';
-import { server } from '../src/server';
 import { checkAccountLive } from '../src/fleet';
 import { hostAccountsVariable } from '../src/host-accounts';
 import { applyRegistryMutation } from '../src/model-boundary/registry';
 import { emptyRegistry, proposedRuntimes } from '../src/model/registry';
+import { openLivePlane, signInWithLink } from './signed-in';
 
 // e2e:account-held-reason-plain — GY-3591 AC-2: an account held with the 2026-11-21 Claude probe
 // JSON fixture renders on the Accounts page (Settings › Agents) as its plain sentence and
@@ -26,25 +24,9 @@ const claudeJsonFixture = JSON.stringify({
   usage: { input_tokens: 0, output_tokens: 0, depth_limit: 0 },
 });
 
-async function plane(context: BrowserContext) {
-  const store = await withDatabase(`held_reason_${randomUUID().slice(0, 8).replace(/-/g, '')}`);
-  await store.init();
-  const engine = new Engine(store, 120, 'fixture/shop');
-  engine.gitRunner = null;
-  const http = server(engine, [
-    { id: 'operator', role: 'admin', sessionKind: 'human', token: 'test-human-operator' },
-    { id: 'executor', role: 'coordinator', sessionKind: 'ai', token: 'test-executor' },
-  ]);
-  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
-  const url = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
-  await context.route('**/*', async route => {
-    const { pathname, search } = new URL(route.request().url());
-    await route.fetch(pathname.startsWith('/api/') ? { url: url + pathname + search } : {})
-      .then(response => route.fulfill({ response }), () => route.abort('connectionrefused'));
-  });
-  const close = async () => { await context.unrouteAll(); await new Promise<void>(resolve => http.close(() => resolve())); await store.close(); };
-  return { url, close };
-}
+const plane = (context: Parameters<typeof openLivePlane>[0]) => openLivePlane(context, `held_reason_${randomUUID().slice(0, 8).replace(/-/g, '')}`, {
+  principals: [{ id: 'operator', role: 'admin', sessionKind: 'human', token: 'test-human-operator' }, { id: 'executor', role: 'coordinator', sessionKind: 'ai', token: 'test-executor' }],
+});
 
 async function post(url: string, token: string, path: string, body: unknown) {
   const response = await fetch(`${url}/api/${path}`, {
@@ -56,10 +38,7 @@ async function post(url: string, token: string, path: string, body: unknown) {
 }
 
 async function openAccounts(page: Page, url: string) {
-  const signIn = await fetch(`${url}/api/sign-in-links`, { method: 'POST', headers: { Authorization: 'Bearer test-human-operator' } });
-  expect(signIn.status).toBe(200);
-  const { code } = await signIn.json() as { code: string };
-  await page.goto(`/#sign-in=${code}&work`);
+  await signInWithLink(page, url);
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible({ timeout: 15_000 });
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /^Settings(\s+\d+)?$/ }).click();
   await expect(page.getByRole('heading', { name: 'Agents', exact: true, level: 1 })).toBeVisible({ timeout: 15_000 });

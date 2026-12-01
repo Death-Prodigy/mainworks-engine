@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardFromStatus } from '../src/model/board';
+import { openSignedIn } from './signed-in';
 
 // e2e:home-incidents — GY-3601: Home says in ten seconds whether work is moving and what broke.
 // The status snapshot is seeded with a release check wedged 28 hours and half the Builder accounts held.
@@ -56,18 +56,8 @@ test('e2e:home-incidents — the status line and both incident cards at 1280 and
   test.setTimeout(120_000);
   const work = [merged('GY-1', 'Earlier change', at(hour)), item('GY-2', 'Rows are one line', { lease: { owner: 'graphyard-claude-1', epoch: 1, expiresAt: at(-hour) } })];
   await page.clock.setFixedTime(NOW);
-  await page.route('**/api/**', async route => {
-    const { pathname } = new URL(route.request().url());
-    const now = NOW_ISO;
-    if (pathname.endsWith('/status')) return route.fulfill({ json: { ...status, now } });
-    if (pathname.endsWith('/work-snapshot')) return route.fulfill({ json: { work, now } });
-    if (pathname.endsWith('/board')) return route.fulfill({ json: boardFromStatus(work as never, NOW, null) });
-    return route.fulfill({ json: [] });
-  });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page, { work, now: NOW_ISO, status: { ...status, now: NOW_ISO } });
   await expect(page.locator('header.main-top-bar')).toBeVisible();
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /^Home(\s+\d+)?$/ }).click();
   await expect(page).toHaveURL(/#home$/);

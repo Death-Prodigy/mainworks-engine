@@ -1,16 +1,11 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardApi, boardStatus } from './ui-board';
+import { installApiFixture, signIn } from './signed-in';
 
 // GY-3306: the browser tab names the project the dashboard serves, so an operator's tabs tell
 // installs apart. Two distinct configured identities each keep Mainworks · OWNER/REPO as the document
 // title through navigation and reload; Mainworks stands until the identity loads — and returns
 // after sign-out — never undefined and never a stale other project's name.
-async function install(page: Page, repository: () => string) {
-  await page.route('**/api/**', route => {
-    const path = new URL(route.request().url()).pathname;
-    return route.fulfill({ json: path.endsWith('/status') ? { ...boardStatus(), repository: repository() } : boardApi(path.slice(1)) });
-  });
-}
+const install = (page: Page, repository: () => string) => installApiFixture(page, { board: true, status: () => ({ repository: repository() }) });
 
 // GY-3430: the dashboard's first render after sign-in or a reload is CPU-bound; on a loaded trial host it
 // took past the 5 s default (the page painted no frame for seconds), so those waits allow the suite's settled time.
@@ -20,8 +15,7 @@ const open = async (page: Page) => {
   // The sign-in page is the pre-identity state: the plain fallback every install shares.
   await page.goto('/?sign-in#work');
   await expect(page).toHaveTitle('Mainworks');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await signIn(page, null);
 };
 
 /** What one install's tab owes everywhere: its own project's title, on every page and after a reload. */

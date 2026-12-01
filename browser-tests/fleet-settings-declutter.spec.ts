@@ -2,7 +2,8 @@ import { mkdirSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { emptyRegistry, fleetView, foldObservation, proposedRuntimes, type AgentRegistry, type FleetSession } from '../src/model/registry';
-import { NOW, boardApi } from './ui-board';
+import { NOW } from './ui-board';
+import { openSignedIn } from './signed-in';
 
 // GY-1325 AC-5: Settings › Agents over a production-sized fleet — 17 accounts, 4 roles, six of them
 // spent until the same day — stays readable. At 1440px the page is at most half the height it
@@ -49,16 +50,14 @@ function registry(): AgentRegistry {
 async function openAgents(page: Page, phone: boolean) {
   await page.clock.setFixedTime(new Date(NOW));
   const view = fleetView(registry(), NOW);
-  await page.route('**/api/**', route => {
-    const path = new URL(route.request().url()).pathname.slice('/api/'.length);
-    if (path === 'agent-registry') return route.fulfill({ json: view });
-    if (path.startsWith('agent-registry/connect')) return route.fulfill({ json: { connects: [], providers: [], hosts: [] } });
-    const url = new URL(route.request().url());
-    return route.fulfill({ json: boardApi(url.pathname.slice(1) + url.search) });
+  await openSignedIn(page, {
+    board: true,
+    onRoute: (route, path, _url, fallback) => {
+      if (path === 'agent-registry') return route.fulfill({ json: view });
+      if (path.startsWith('agent-registry/connect')) return route.fulfill({ json: { connects: [], providers: [], hosts: [] } });
+      return fallback();
+    },
   });
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
   await expect(page.getByRole('heading', { name: 'Work', level: 1 })).toBeVisible();
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings', exact: true }).click();
   await page.getByRole('navigation', { name: 'Pages in this section' }).getByRole('button', { name: 'Agents', exact: true }).click();

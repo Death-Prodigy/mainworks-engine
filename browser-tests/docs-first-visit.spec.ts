@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
+import { openSignedIn } from './signed-in';
 
 // e2e:docs-first-visit — GY-3295: a newcomer opens Docs (Help at the foot of the sidebar) on the served
 // dashboard at desktop and phone widths, follows the page's own links from the overview through the first
@@ -7,21 +8,10 @@ import { mkdirSync } from 'node:fs';
 // answers. The page never scrolls sideways, diagram labels are at least 14 CSS px, and no card or label
 // overlaps another. A full-page screenshot per width is kept for an independent look.
 
-const now = '2026-01-01T00:00:00Z';
 const shots = 'test-results/screenshots/docs-first-visit';
 
 async function signedIn(page: Page) {
-  await page.route('**/api/**', async route => {
-    if (route.request().headers().authorization !== 'Bearer browser-fixture') return route.fulfill({ status: 401, json: { error: 'Rejected' } });
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'fixture', role: 'admin', sessionKind: 'human' }, github: true, reviewProviders: ['github'], repository: 'fixture/repository', jobs: [] } });
-    if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work: [], now } });
-    if (path.endsWith('/board')) return route.fulfill({ json: { groups: [], now } });
-    return route.fulfill({ json: [] });
-  });
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('browser-fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page);
   await expect(page.getByRole('heading', { name: 'Work', exact: true })).toBeVisible({ timeout: 15_000 });
 }
 

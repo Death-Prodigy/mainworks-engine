@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardFromStatus } from '../src/model/board';
 import { friendlyName } from '../web/fun';
+import { openSignedIn } from './signed-in';
 
 // GY-3599: the Task page shows the evidence. A task whose merge trial failed on one slow file opens on its
 // title, state, pull request, Builder, model, diff stats and one action; a pipeline row says where the
@@ -45,24 +45,20 @@ async function open(page: Page, width: number, task: typeof item = item, trialTi
   const writes: string[] = [];
   let log = { run: { account: 'claude-a', kind: 'claude' }, lines: [{ at: at(1), stream: 'stdout', text: '$ npm run test:affected -- tests/remote-shards.test.ts' }], cursor: 1, ended: false };
   page.on('websocket', socket => writes.push(`websocket ${socket.url()}`));
-  await page.route('**/api/**', async route => {
-    const request = route.request(), url = new URL(request.url()), path = url.pathname;
-    if (request.method() !== 'GET') { writes.push(`${request.method()} ${path}`); return route.fulfill({ json: {} }); }
-    const now = at(0);
-    if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, repository: 'fixture/repository', jobs: [], pipelineTime: { merged24h: 31, median: 29, p90: 95, samples: 10, lastMergeAt: at(12), oldest: null } } });
-    if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work: [task], now } });
-    if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus([task] as never, Date.parse(now), null) });
-    if (path.endsWith('/events')) return route.fulfill({ json: events });
-    if (path.endsWith('/costs')) return route.fulfill({ json: { builder: { account: 'claude-a', model: 'claude-opus-5-5', accountModel: 'claude-sonnet-5-5', differs: true } } });
-    if (path.endsWith('/w-3588/timings')) return route.fulfill({ json: trialTimings });
-    if (path.endsWith('/w-3588/diff')) return route.fulfill({ json: url.searchParams.get('path') ? { diff: patch } : { files } });
-    if (path.endsWith(`/runs/${run}/log`)) return route.fulfill({ json: Number(url.searchParams.get('cursor')) ? { ...log, lines: [] } : log });
-    return route.fulfill({ json: [] });
-  });
   await page.setViewportSize({ width, height: 900 });
-  await page.goto('/?sign-in#GY-3588');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page, {
+    work: [task], now: at(0), hash: '#GY-3588',
+    status: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, pipelineTime: { merged24h: 31, median: 29, p90: 95, samples: 10, lastMergeAt: at(12), oldest: null } },
+    onRoute: (route, path, url, fallback) => {
+      if (route.request().method() !== 'GET') { writes.push(`${route.request().method()} ${url.pathname}`); return route.fulfill({ json: {} }); }
+      if (path.endsWith('events')) return route.fulfill({ json: events });
+      if (path.endsWith('costs')) return route.fulfill({ json: { builder: { account: 'claude-a', model: 'claude-opus-5-5', accountModel: 'claude-sonnet-5-5', differs: true } } });
+      if (path.endsWith('w-3588/timings')) return route.fulfill({ json: trialTimings });
+      if (path.endsWith('w-3588/diff')) return route.fulfill({ json: url.searchParams.get('path') ? { diff: patch } : { files } });
+      if (path.endsWith(`runs/${run}/log`)) return route.fulfill({ json: Number(url.searchParams.get('cursor')) ? { ...log, lines: [] } : log });
+      return fallback();
+    },
+  });
   await expect(page.locator('article.item-page')).toBeVisible();
   writes.length = 0;
   return { writes, end: () => { log = { ...log, ended: true }; } };

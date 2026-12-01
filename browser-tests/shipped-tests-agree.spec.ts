@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardFromStatus } from '../src/model/board';
+import { openSignedIn } from './signed-in';
 
 // e2e:shipped-tests-agree — GY-3559: Shipped pages its long list 50 rows at a time, Tests shows one
 // failing count that matches its matrix and one row of chips, and Test cases reads each step by name
@@ -50,18 +50,7 @@ const scenarios = [{
 async function open(page: Page, width: number) {
   await page.setViewportSize({ width, height: 900 });
   const now = Date.now(), work = shipped(now);
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, repository: 'fixture/repository', jobs: [] } });
-    if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work, now: new Date(now).toISOString() } });
-    if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus(work as never, now, null) });
-    if (path.endsWith('/api/tests')) return route.fulfill({ json: testsRead });
-    if (path.endsWith('/api/scenarios')) return route.fulfill({ json: scenarios });
-    return route.fulfill({ json: [] });
-  });
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page, { work, now, status: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' } }, routes: { tests: testsRead, scenarios } });
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible();
 }
 const goTo = async (page: Page, hash: string) => { await page.evaluate(next => { location.hash = next; }, hash); };

@@ -13,6 +13,6 @@ test('unit:test-browser-tests-night-yard-theme-spec-ts-pinned — the theme spec
   assert.match(spec, /getByRole\('navigation', \{ name: 'Main' \}\)\.getByRole\('link', \{ name: 'Work', exact: true \}\)\.click\(\)/, 'the spec returns to Work by the top bar');
   assert.match(spec, /const live = \{ timeout: 15_000 \}/);
   const work = "getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible";
-  assert.ok(spec.includes(`click();\n  await expect(page.${work}(live)`), 'the sign-in load waits with the live timeout');
+  assert.match(spec, new RegExp(`openSignedIn\\([^\\n]+\\);\n  await expect\\(page\\.${work.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\(live\\)`), 'the sign-in load waits with the live timeout');
   assert.ok(spec.includes(`reload();\n  await expect(page.${work}(live)`), 'the reload waits with the live timeout');
 });

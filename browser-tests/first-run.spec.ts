@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { signIn } from './signed-in';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { rmSync, writeFileSync } from 'node:fs';
@@ -98,9 +99,7 @@ test('e2e:first-run — a fresh install opens on the first-run page and walks st
 
     await page.setViewportSize({ width: 1280, height: 900 });
     // The install's own address, with no page named: a fresh install opens on the first-run page.
-    await page.goto('/?sign-in');
-    await page.getByLabel('Access token').fill(adminToken);
-    await page.getByRole('button', { name: 'Open control plane' }).click();
+    await signIn(page, '', adminToken);
     await expect(page.locator('header.main-top-bar')).toBeVisible({ timeout: 15_000 });
 
     // AC-1: An install with no merged work opens on the first-run page instead of an empty Home,
