@@ -360,7 +360,6 @@ const countHostSlots = (directory: string, host: string, min: number, max = Infi
 export const trialsOnHost = (directory: string, host: string) => countHostSlots(directory, host, hostTrialSlot, hostSlot);
 /** The shards every install on this machine has placed on `host` now. */
 export const shardsOnHost = (directory: string, host: string) => countHostSlots(directory, host, hostSlot);
-const usedHostTrialSlots = (directory: string, host: string, shards = shardsOnHost(directory, host)) => trialsOnHost(directory, host) + Math.ceil(shards / 6);
 
 async function tryTakeBoundedHostSlot(
   directory: string, firstSlot: number, count: number, host: string, label: string, project: string | undefined, withinBound: () => boolean | Promise<boolean>,
@@ -372,16 +371,19 @@ async function tryTakeBoundedHostSlot(
   return null;
 }
 
-/** GY-4176: ready, cool build machines with free cores and their heavy-job trial slots from the existing budget. */
+/**
+ * GY-4176: ready, cool build machines with free cores and their heavy-job trial slots from the existing budget.
+ * GY-4536: only whole trials spend a host's trial slots, and its free cores are its measured load's: shards placed there
+ * last minutes and yield to whole trials (hostShardRoom), so counting them made a host with most cores free read full.
+ */
 export function readyTrialHosts(directory: string): { name: string; slots: number; freeSlots: number; freeCores: number }[] {
   const machines = scaledMachines(directory);
   if (!machines) return [];
   return readyHosts(machines).flatMap(machine => {
     if (machine.celsius !== null && machine.celsius >= (machine.limit ?? trialHotCelsius)) return [];
-    const slots = machineSlots(machine.cores), busyShards = shardsOnHost(directory, machine.name);
-    const freeCores = Math.max(0, machine.cores - (machine.busy ?? 0) - busyShards);
+    const slots = machineSlots(machine.cores), freeCores = Math.max(0, machine.cores - (machine.busy ?? 0));
     if (slots <= 0 || freeCores <= 0) return [];
-    return [{ name: machine.name, slots, freeSlots: Math.max(0, slots - usedHostTrialSlots(directory, machine.name, busyShards)), freeCores }];
+    return [{ name: machine.name, slots, freeSlots: Math.max(0, slots - trialsOnHost(directory, machine.name)), freeCores }];
   });
 }
 /** GY-4176: the sum of heavy-job trial slots across ready, cool build machines. */
@@ -393,7 +395,7 @@ export async function tryTakeHostTrialSlot(directory: string, label: string, pro
   await reclaimStaleSlots(directory, entry => entry.slot >= hostTrialSlot);
   const candidates = readyTrialHosts(directory).filter(host => host.freeSlots > 0).sort((a, b) => b.freeSlots - a.freeSlots || b.freeCores - a.freeCores);
   for (const candidate of candidates) {
-    const held = await tryTakeBoundedHostSlot(directory, hostTrialSlot, hostSlot - hostTrialSlot, candidate.name, label, project, () => usedHostTrialSlots(directory, candidate.name) <= candidate.slots);
+    const held = await tryTakeBoundedHostSlot(directory, hostTrialSlot, hostSlot - hostTrialSlot, candidate.name, label, project, () => trialsOnHost(directory, candidate.name) <= candidate.slots);
     if (held) return { ...held, host: candidate.name };
   }
   return null;
