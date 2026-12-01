@@ -4,44 +4,22 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { Launcher, runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import { hostShimDigest, hostShimScript } from '../src/host-shim.js';
 import * as hostsModule from '../src/hosts.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { encodeLoopHosts, loopHosts, loopHostsHeader, loopPresenceHeader, loopSupervisionHeader } from '../src/model/loop-presence.js';
 import { apiOk } from './helpers/api.js';
 import { patchEnv } from './helpers/env.js';
 import { fakeHosts, type FakeHosts } from './helpers/fake-hosts.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { authorizedKeys, installVishMsiHelper, vishMsiHelperDigest, vishMsiHelperName } from './helpers/old-helper.js';
 import { shardHosts } from './helpers/shard-hosts.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { useTestStore } from './helpers/test-store.js';
 
-const config = masterConfigSchema.parse({
-  version: 1,
-  url: 'https://graphyard.example',
-  credentialFile: '/outside/coordinator.token',
-  cliPath: '/bin/graphyard',
-  repository: 'owner/project',
-  baseBranch: 'main',
-  githubAppId: 1234,
-  hostId: 'vishrog',
-  masterAgentName: 'graphyard-master-project',
-  workers: [],
-  run: {},
-});
-
-const baseEffects = (now: () => number): DaemonEffects => ({
+const config = loopConfig({ cliPath: '/bin/graphyard', hostId: 'vishrog', run: {} });
+const baseEffects = (now: () => number, overrides: Parameters<typeof loopEffects>[0] = {}) => loopEffects({
   snapshot: async () => ({ work: [], now: new Date(now()).toISOString() }),
-  agents: () => [],
-  credentials: async () => ({}),
-  closeSession: () => {},
-  dispatch: async () => {},
-  persist: async () => {},
-  dispatchTick: async () => {},
-  recordSession: async () => {},
-  removeWorktree: async () => true,
+  dispatchTick: async () => {}, recordSession: async () => {}, removeWorktree: async () => true, ...overrides,
 });
 
 const loopToken = 'older-host-helper-loop-token-xxxxxxxxxxxx';
@@ -85,15 +63,14 @@ test('unit:older-host-helper-refreshed — a host reading with older:true reques
   const requests: string[] = [];
   let finishRefresh!: (result: string | null) => void;
   const launcher = new Launcher();
-  const state = emptyDaemonState(config);
-  const effects: DaemonEffects = {
-    ...baseEffects(now),
+  const state = loopState(config);
+  const effects = baseEffects(now, {
     hostReadings: async () => [refreshed ? currentReading : olderReading],
     refreshHostHelper: async host => {
       requests.push(host);
       return await new Promise<string | null>(resolve => { finishRefresh = resolve; });
     },
-  };
+  });
 
   // Pass 1: sees older:true and starts a single in-flight refresh.
   await runCycle(config, state, effects, now, launcher, () => {});
@@ -115,17 +92,16 @@ test('unit:older-host-helper-refreshed — a host reading with older:true reques
   assert.equal(cleared.updateError, undefined);
 
   // Failure path: records updateError with the command's own message and shows it in status.
-  const failedState = emptyDaemonState(config);
+  const failedState = loopState(config);
   const failedRequests: string[] = [];
   const commandMessage = 'graphyard-host-shim refuses the update: no key this host was prepared with signed it';
-  const failedEffects: DaemonEffects = {
-    ...baseEffects(now),
+  const failedEffects = baseEffects(now, {
     hostReadings: async () => [{ ...olderReading, at: new Date(clock).toISOString() }],
     refreshHostHelper: async host => {
       failedRequests.push(host);
       return commandMessage;
     },
-  };
+  });
   await runCycle(config, failedState, failedEffects, now, undefined, () => {});
   assert.deepEqual(failedRequests, [target]);
   const failedHost = failedState.hosts.find(h => h.host === target)!;
@@ -190,13 +166,12 @@ test('unit:real-old-helper-refresh-or-asks-owner — the helper vish-msi-compute
 
   let clock = Date.parse('2026-11-30T07:34:00.000Z');
   const now = () => clock;
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   const launcher = new Launcher();
-  const effects: DaemonEffects = {
-    ...baseEffects(now),
+  const effects = baseEffects(now, {
     hostReadings: previous => hostsModule.readHostReadings(previous, { file, knownHosts, run, local: 'here', update: true }),
     refreshHostHelper: (host, hostLogin) => hostsModule.refreshHostHelper(host, { run, knownHosts, login: hostLogin }),
-  };
+  });
   const status = async () => {
     await apiOk(serverUrl, loopToken, 'work-snapshot', {
       headers: { [loopPresenceHeader]: '15', [loopSupervisionHeader]: 'autonomous', [loopHostsHeader]: encodeLoopHosts(state.hosts) },
@@ -247,7 +222,7 @@ test('e2e:older-host-helper-refreshed — registers a build machine with an olde
 
   let staleClock = Date.parse('2026-11-30T03:32:00.000Z');
   const staleNow = () => staleClock;
-  const staleState = emptyDaemonState(config);
+  const staleState = loopState(config);
   // Simulate state persisted from the prior serving release (e731e84e) where KeyError MAINWORKS_SIGNERS was recorded.
   staleState.hosts = [{
     host: stale.target,
@@ -264,11 +239,10 @@ test('e2e:older-host-helper-refreshed — registers a build machine with an olde
     busy: 1,
     stat: null,
   }];
-  const staleEffects: DaemonEffects = {
-    ...baseEffects(staleNow),
+  const staleEffects = baseEffects(staleNow, {
     hostReadings: previous => hostsModule.readHostReadings(previous, { file: staleFile, knownHosts: staleKnownHosts, run: staleRun, local: 'here', update: true }),
     refreshHostHelper: (host, login) => hostsModule.refreshHostHelper(host, { run: staleRun, knownHosts: staleKnownHosts, login }),
-  };
+  });
 
   const staleLauncher = new Launcher();
   await runCycle(config, staleState, staleEffects, staleNow, staleLauncher, () => {});
@@ -323,12 +297,11 @@ exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" SSH_ORIGINAL_COMMAND="$SSH_ORIGIN
   assert.equal(typeof refresh, 'function', 'refreshHostHelper is exported');
   let clock = Date.parse('2026-11-29T16:05:00.000Z');
   const now = () => clock;
-  const state = emptyDaemonState(config);
-  const effects: DaemonEffects = {
-    ...baseEffects(now),
+  const state = loopState(config);
+  const effects = baseEffects(now, {
     hostReadings: previous => hostsModule.readHostReadings(previous, { file, knownHosts, run, local: 'here', update: true }),
     refreshHostHelper: (host, login) => refresh!(host, { run, knownHosts, login }),
-  };
+  });
 
   await runCycle(config, state, effects, now, undefined, () => {});
   // Next host reading picks up the refreshed helper and clears older:true.
@@ -351,12 +324,11 @@ exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" SSH_ORIGINAL_COMMAND="$SSH_ORIGIN
     }
     return run(command, args, options);
   };
-  const failedState = emptyDaemonState(config);
-  const failedEffects: DaemonEffects = {
-    ...baseEffects(now),
+  const failedState = loopState(config);
+  const failedEffects = baseEffects(now, {
     hostReadings: previous => hostsModule.readHostReadings(previous, { file, knownHosts, run: refusingRun, local: 'here', update: true }),
     refreshHostHelper: (host, login) => refresh!(host, { run: refusingRun, knownHosts, login }),
-  };
+  });
   await runCycle(config, failedState, failedEffects, now, undefined, () => {});
   await apiOk(serverUrl, loopToken, 'work-snapshot', {
     headers: { [loopPresenceHeader]: '15', [loopSupervisionHeader]: 'autonomous', [loopHostsHeader]: encodeLoopHosts(failedState.hosts) },

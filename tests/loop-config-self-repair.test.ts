@@ -11,8 +11,8 @@ import { AgentRegistry } from '../src/agent-registry.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { runCycle, stepFailureKey, stepFailureThreshold, standingStepFailures } from '../src/daemon/cycle.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
+import { writeDaemonState } from '../src/daemon/state.js';
+import { loopEffects, loopState } from './helpers/loop-fixture.js';
 import { loadMasterConfig, saveWorkerProfile, setupMaster } from '../src/master/config.js';
 import { MAX_WORKER_PROFILES } from '../src/master/profiles.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
@@ -64,23 +64,23 @@ const call = (method: 'GET' | 'POST', path: string, body?: unknown, headers: Rec
 const snapshot = () => call('GET', 'work-snapshot', undefined, { [coordinationViewHeader]: 'coordination' }) as Promise<{ work: Work[]; now: string }>;
 
 /** One loop cycle over the real config load (repair included), registry read, worker-pool growth, credentials and session records. */
-async function cycle(state: ReturnType<typeof emptyDaemonState>, options: { failCloseStep?: boolean } = {}) {
+async function cycle(state: ReturnType<typeof loopState>, options: { failCloseStep?: boolean } = {}) {
   const config = await loadMasterConfig(root);
   const mutate = (path: string, data: unknown) => call('POST', path, data);
   const production = daemonEffects(root, () => config, { snapshot, mutate, headless: spawnHeadless });
-  const effects: DaemonEffects = {
-    snapshot, agents: () => [], herdr: production.herdr,
+  const effects = loopEffects({
+    snapshot, herdr: production.herdr,
     // Inspecting 100 profiles' credentials takes seconds a cycle; the step-failure cycles need none of them.
-    credentials: options.failCloseStep ? async () => ({}) : production.credentials, closeSession: () => {}, recordSession: production.recordSession,
+    credentials: options.failCloseStep ? async () => ({}) : production.credentials, recordSession: production.recordSession,
     registry: production.registry, growWorkers: production.growWorkers, dispatch: production.dispatch, persist: async value => { await writeDaemonState(config, value); },
     // A failing volumes read fails the close step identically every cycle, while the rest of the cycle runs.
     diskVolumes: options.failCloseStep ? async () => { throw new Error('cannot read the volumes: fixture'); } : async () => [{ path: root, freeBytes: 1e12 }],
-  };
+  });
   return await runCycle(config, state, effects);
 }
 
 test('a worker role allowing 128 grows the pool only to the schema maximum, and the config still loads', async () => {
-  const state = emptyDaemonState(await loadMasterConfig(root));
+  const state = loopState(await loadMasterConfig(root));
   await cycle(state);
   await cycle(state);
   const config = await loadMasterConfig(root);
@@ -120,7 +120,7 @@ test('an upgrade from a pre-GY-3285 registry converts a total concurrency of 16 
 });
 
 test('a config with 101 loop-minted profiles is repaired by the next cycle, which then completes', async () => {
-  const state = emptyDaemonState(await loadMasterConfig(root));
+  const state = loopState(await loadMasterConfig(root));
   // The outage's file: growWorkerPool kept minting past the schema bound until the file would not
   // parse. One more minted profile past the limit, written the way the unvalidated writer wrote it.
   const config = await loadMasterConfig(root);
@@ -143,7 +143,7 @@ test('a config with 101 loop-minted profiles is repaired by the next cycle, whic
 });
 
 test(`a step failing identically for ${stepFailureThreshold} cycles shows a Needs you alert`, async () => {
-  const state = emptyDaemonState(await loadMasterConfig(root));
+  const state = loopState(await loadMasterConfig(root));
   for (let n = 0; n < stepFailureThreshold; n++) await cycle(state, { failCloseStep: true });
   const row = state.actions[stepFailureKey('close')];
   assert.equal(row?.state, 'failed');

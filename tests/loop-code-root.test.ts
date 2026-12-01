@@ -4,9 +4,10 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { type MasterConfig } from '../src/master/profiles.js';
 import { loopCodeRoot } from '../src/daemon/checkout-state.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 
@@ -25,8 +26,7 @@ const at = new Date(now).toISOString();
 const run = (command: string, args: string[]) => execFileSync(command, args, { encoding: 'utf8' });
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 
-const config = (cliPath: string): MasterConfig => masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath,
-  repository: 'owner/managed', baseBranch: 'main', githubAppId: 1234, hostId: 'host-a', masterAgentName: 'graphyard-master-managed', autoMerge: true, mergeMethod: 'merge', workers: [] });
+const config = (cliPath: string): MasterConfig => loopConfig({ cliPath, repository: 'owner/managed', hostId: 'host-a', masterAgentName: 'graphyard-master-managed', autoMerge: true, mergeMethod: 'merge' });
 
 /**
  * A separate Mainworks checkout with an origin of its own: `main` holds `tip` (one loaded-code

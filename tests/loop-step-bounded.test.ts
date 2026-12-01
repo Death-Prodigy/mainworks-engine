@@ -1,25 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { gateRecordPath, readGateRecord } from '../src/batch-gate.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import { Launcher, runCycle, tickWaitMs } from '../src/daemon/cycle.js';
 import { diskHeadroomKey, reclaimWaitMs } from '../src/daemon/disk-headroom.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
-import { daemonEffects, type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { daemonEffects } from '../src/daemon/effects.js';
 import type { Work } from '../src/model.js';
 import { mainworksRepository } from '../src/scenarios.js';
 import { gateFixture } from './helpers/publish-tag-fixture.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfig, loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 
 // GY-3397: removing an ended attempt's worktree (its dependency install included) can outlast the
 // close step's timeout; the removal runs beside the cycle, so the close step settles at once.
 
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+const config = loopConfig({ cliPath: '/bin/graphyard' });
 
 test('unit:loop-step-bounded — a slow worktree removal runs beside the cycle: the close step settles, the removal is not started twice, and its outcome is recorded when it ends', async () => {
   const now = Date.parse('2030-04-02T12:00:00Z');
@@ -28,12 +23,12 @@ test('unit:loop-step-bounded — a slow worktree removal runs beside the cycle: 
     workspaces: [{ host: 'machine-a', epoch: 1, path, owner: 'worker', branch: 'graphyard/gy-1-1' }] }] as unknown as Work[];
   let finish!: () => void;
   const removals: string[] = [];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: new Date(now).toISOString() }),
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, persist: async () => {}, dispatchTick: async () => {},
+    dispatchTick: async () => {},
     removeWorktree: target => { removals.push(target); return new Promise<boolean>(resolve => { finish = () => resolve(true); }); },
-  };
-  const state = emptyDaemonState(config), launcher = new Launcher(), lines: string[] = [];
+  });
+  const state = loopState(config), launcher = new Launcher(), lines: string[] = [];
   const cycle = () => Promise.race([runCycle(config, state, effects, () => now, launcher, line => lines.push(line)),
     new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the cycle waited on the worktree removal')), 2_000).unref())]);
   await cycle();
@@ -53,11 +48,8 @@ test('unit:loop-step-bounded — a slow worktree removal runs beside the cycle: 
 // pool, again for the checkout-trust check — each under the 30 s registry bound, so a registry that
 // did not answer took the step past its 60 s timeout. It now reads the document once per cycle.
 test('unit:loop-step-bounded — an unanswering agent registry costs the dispatch step one bounded read, not two', async () => {
-  const { root } = await gitRepo({ label: 'gy3410-root-' }), outside = await temporaryDirectory('gy3410-cred-');
-  const credentialFile = join(outside, 'coordinator.token');
-  await writeFile(credentialFile, 't'.repeat(40) + '\n', { mode: 0o600 });
-  const registryConfig = masterConfigSchema.parse({ version: 1, url: 'https://plane.invalid', credentialFile, cliPath: '/bin/graphyard', repository: 'o/r', baseBranch: 'main', githubAppId: 1,
-    hostId: 'm', masterAgentName: 'graphyard-master-project', workers: [] });
+  const { root } = await gitRepo({ label: 'gy3410-root-' });
+  const { config: registryConfig } = await loopConfigWithToken('gy3410-cred-', { url: 'https://plane.invalid', cliPath: '/bin/graphyard', repository: 'o/r', githubAppId: 1, hostId: 'm' }, 't'.repeat(40) + '\n');
   const delayMs = 400;
   let reads = 0;
   const original = globalThis.fetch;
@@ -69,15 +61,10 @@ test('unit:loop-step-bounded — an unanswering agent registry costs the dispatc
   }) as typeof fetch;
   try {
     const production = daemonEffects(root, registryConfig, { snapshot: async () => ({ work: [], now: '' }), mutate: async () => ({}), run: (async () => '') as never });
-    const effects: DaemonEffects = {
-      snapshot: async () => ({ work: [], now: new Date().toISOString() }),
-      agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-      dispatch: async () => {}, closeSession: () => {}, persist: async () => {},
-      registry: production.registry, checkoutTrust: production.checkoutTrust,
-    };
+    const effects = loopEffects({ registry: production.registry, checkoutTrust: production.checkoutTrust });
     const lines: string[] = [];
     const started = performance.now();
-    await runCycle(registryConfig, emptyDaemonState(registryConfig), effects, Date.now, undefined, line => lines.push(line));
+    await runCycle(registryConfig, loopState(registryConfig), effects, Date.now, undefined, line => lines.push(line));
     const elapsed = performance.now() - started;
     assert.equal(reads, 1, 'the dispatch step reads the registry document once a cycle');
     assert.ok(elapsed < 2 * delayMs, `the cycle waits on one registry bound, not two (${Math.round(elapsed)} ms)`);
@@ -92,14 +79,14 @@ test('unit:loop-step-bounded — an unanswering agent registry costs the dispatc
 test('unit:loop-step-bounded — a dispatcher tick still launching a session runs beside the cycle: the dispatch step settles and the rest of the cycle goes on', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let ticks = 0, persisted = 0;
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [], now: '2030-04-02T12:00:00.000Z' }),
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, persist: async () => { persisted++; },
+    persist: async () => { persisted++; },
     dispatchTick: () => { ticks++; return new Promise(() => {}); },
-  };
+  });
   const lines: string[] = [];
   let done = false;
-  const cycle = runCycle(config, emptyDaemonState(config), effects, () => Date.parse('2030-04-02T12:00:00Z'), undefined, line => lines.push(line)).finally(() => { done = true; });
+  const cycle = runCycle(config, loopState(config), effects, () => Date.parse('2030-04-02T12:00:00Z'), undefined, line => lines.push(line)).finally(() => { done = true; });
   const settle = async () => { for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve)); };
   await settle();
   assert.equal(ticks, 1, 'the tick started');
@@ -140,14 +127,13 @@ test('unit:loop-step-bounded — a slow disk-use-by-kind reading runs beside the
   const now = Date.parse('2030-04-02T12:00:00Z');
   let finish!: (kinds: { kind: string; bytes: number }[]) => void;
   let reads = 0, persisted = 0;
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [], now: new Date(now).toISOString() }),
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {},
     persist: async () => { persisted++; },
     diskVolumes: async () => [{ path: '/home', freeBytes: 100e9 }],
     diskUseByKind: () => { reads++; return new Promise(resolve => { finish = resolve; }); },
-  };
-  const state = emptyDaemonState(config), launcher = new Launcher(), lines: string[] = [];
+  });
+  const state = loopState(config), launcher = new Launcher(), lines: string[] = [];
   const cycle = () => Promise.race([runCycle(config, state, effects, () => now, launcher, line => lines.push(line)),
     new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the cycle waited on diskUseByKind')), 2_000).unref())]);
   await cycle();
@@ -175,13 +161,12 @@ test('unit:loop-step-bounded — slow hourly job-leftovers reclaim and CLI relea
   let finishLeftovers!: (removed: string[]) => void;
   let finishReleases!: (result: { removed: string[]; bytes: number; left: string[] }) => void;
   let leftoverRuns = 0, releaseRuns = 0;
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [], now: new Date(now).toISOString() }),
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, persist: async () => {},
     reclaimJobLeftovers: () => { leftoverRuns++; return new Promise(resolve => { finishLeftovers = resolve; }); },
     sweepCliReleases: () => { releaseRuns++; return new Promise(resolve => { finishReleases = resolve; }); },
-  };
-  const state = emptyDaemonState(config), launcher = new Launcher(), lines: string[] = [];
+  });
+  const state = loopState(config), launcher = new Launcher(), lines: string[] = [];
   const cycle = () => Promise.race([runCycle(config, state, effects, () => now, launcher, line => lines.push(line)),
     new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the cycle waited on hourly close-step cleanup')), 2_000).unref())]);
   await cycle();
@@ -213,14 +198,13 @@ test('unit:loop-step-bounded — a slow disk headroom reclaim runs beside the cy
   const now = Date.parse('2030-04-02T12:00:00Z');
   let freeBytes = 12e9, reclaims = 0, persisted = 0;
   let finish!: (removed: string[]) => void;
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [], now: new Date(now).toISOString() }),
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {},
     persist: async () => { persisted++; },
     diskVolumes: async () => [{ path: '/home', freeBytes }],
     reclaimDisk: () => { reclaims++; return new Promise<string[]>(resolve => { finish = resolve; }); },
-  };
-  const state = emptyDaemonState(config), launcher = new Launcher(), lines: string[] = [];
+  });
+  const state = loopState(config), launcher = new Launcher(), lines: string[] = [];
   const settle = async () => { for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve)); };
   let firstDone = false;
   const first = runCycle(config, state, effects, () => now, launcher, line => lines.push(line)).finally(() => { firstDone = true; });

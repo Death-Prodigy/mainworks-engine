@@ -1,35 +1,24 @@
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
+import { writeDaemonState } from '../src/daemon/state.js';
 import { runDaemon } from '../src/daemon/run.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { ChildRunOptions } from '../src/child-runner.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 
 // GY-2966: on 2026-10-27 both compose servers exited and stayed down 32 hours while the loops
 // printed only 'fetch failed'. A loop that cannot reach its compose install's control plane for two
 // minutes now runs `docker compose up -d` in the install's compose directory, logs it, and master
 // status says since when, why the server last exited and how much disk is free.
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-
 test('unit:loop-restarts-stopped-compose-server — over 2 minutes unreachable, the loop runs one docker compose up -d in the compose directory, logs it, and master status names since when, the last exit and the free disk', async () => {
   // Imported in the test so the base commit, which has no such module, fails this case rather than the file.
   const { composeServer } = await import('../src/daemon/compose-recovery.js');
   const { root } = await gitRepo({ label: 'compose-recovery-root' });
-  const credentials = await temporaryDirectory('compose-recovery-credentials');
-  const credentialFile = join(credentials, 'coordinator.token');
-  await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const config = masterConfigSchema.parse({ version: 1, url: 'http://127.0.0.1:5', credentialFile, cliPath: launcher,
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a',
-    masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
+  const { directory: credentials, config } = await loopConfigWithToken('compose-recovery-credentials', { url: 'http://127.0.0.1:5', autoMerge: true, mergeMethod: 'merge' });
   const composeDirectory = join(credentials, 'compose');
 
   // The host's Docker, faked: every command is recorded with the directory it ran in.
@@ -46,13 +35,12 @@ test('unit:loop-restarts-stopped-compose-server — over 2 minutes unreachable, 
 
   let clock = Date.parse('2030-01-01T00:00:00Z');
   const started = clock, log: string[] = [];
-  const state = emptyDaemonState(config), host = new EventEmitter() as unknown as NodeJS.Process;
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {},
+  const state = loopState(config), host = new EventEmitter() as unknown as NodeJS.Process;
+  const effects = loopEffects({
     snapshot: async () => { throw new TypeError('fetch failed'); },
     persist: current => writeDaemonState(config, current),
     composeServer: () => composeServer(composeDirectory, run),
-  };
+  });
   const result = await runDaemon(config, state, effects, {
     intervalMs: 30_000, identity: { pid: process.pid, host: 'machine-a' }, process: host, log: line => log.push(line), now: () => clock,
     // Each wait passes on the fake clock; the loop is stopped after 4 minutes 30 seconds unreachable.
