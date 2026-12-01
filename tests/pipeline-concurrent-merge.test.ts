@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { gateRecordPath, readGateRecord } from '../src/batch-gate.js';
@@ -7,6 +7,8 @@ import { deployRecordPath, readDeployRecord } from '../src/deploy-watch.js';
 import { coordinatorToken, cycleUntil, deployPass, git, pipelineWorld, rollout, worldLoop } from './helpers/pipeline-world.js';
 import { apiOk } from './helpers/api.js';
 
+// GY-4448: the two cases run at once, each on its own world (database, checkout, remote and serve port).
+describe('pipeline-concurrent-merge', { concurrency: true }, () => {
 // GY-3152 AC-1 (GY-3120, GY-3151): two reviewed heads are in flight at once on the real loop.
 // GY-3625: their changes are normal risk and disjoint, so one trial validates both on their combined
 // tip, and the second lands on the first one's tip: never refused as "candidate changed", never trialled again.
@@ -40,7 +42,8 @@ test('e2e:pipeline-concurrent-merge — two reviewed heads are in flight at once
     // The batch gate verifies the tip both landed on, and only then does the deploy watch serve it.
     assert.equal(await deployPass(world), 'unchanged', 'the unverified tip is not served');
     loop.gating(true);
-    await cycleUntil(loop, 'the gate verifies main', () => readGateRecord(gateRecordPath(world.checkout))?.verified === world.main());
+    const tip = world.main();
+    await cycleUntil(loop, 'the gate verifies main', () => readGateRecord(gateRecordPath(world.checkout))?.verified === tip);
     assert.equal(await deployPass(world), 'deployed');
     assert.equal(readDeployRecord(deployRecordPath(world.checkout))?.tip, world.main());
   } finally { await world.close(); }
@@ -86,4 +89,5 @@ test('e2e:pipeline-concurrent-merge — a build-passed head whose review gate ha
     assert.notEqual(world.main(), world.base, 'the approved head landed');
     assert.ok(git(world.origin, 'show', `${done.delivery!.mergeSha}:Dockerfile`) !== null, 'main holds the change');
   } finally { await world.close(); }
+});
 });

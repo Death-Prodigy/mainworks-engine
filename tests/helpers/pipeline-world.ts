@@ -50,7 +50,7 @@ export const commandCase = (id: string, run: string) => JSON.stringify({ id, tit
  */
 function fixtureFiles(extra: Record<string, string>, port: number): Record<string, string> {
   return {
-    'package.json': JSON.stringify({ name: 'pipeline-fixture', scripts: { build: 'true', test: 'node --test --test-reporter=tap proof.cjs' } }),
+    'package.json': JSON.stringify({ name: 'pipeline-fixture', scripts: { build: 'true', test: 'node --test-reporter=tap proof.cjs' } }),
     'proof.cjs': `const { test } = require('node:test');\ntest('unit:declared', () => {});\n`,
     'graphyard.json': JSON.stringify({ e2e: { pendingOutcomes: 'non-blocking', serve: { command: `node -e "require('http').createServer((q,r)=>r.end(require('fs').readFileSync('site/index.html'))).listen(${port},'127.0.0.1')"`, url: `http://127.0.0.1:${port}/`, readySeconds: 30 } }, featureMap: [{ name: 'Home', url: '/', traps: [] }], gate: { core: ['smoke'] }, delivery: { mode: 'local', cases: Object.fromEntries(['fixture', 'smoke', ...Object.keys(extra).filter(file => file.startsWith('e2e/cases/')).map(file => file.slice('e2e/cases/'.length, -5))].map(id => [id, 'site'])), applications: [{ id: 'site', kind: 'static', directory: 'site', build: null }] } }),
     'site/index.html': '<!doctype html><title>fixture</title>\n',
@@ -89,7 +89,7 @@ export async function pipelineWorld(label: string, extra: Record<string, string>
   const root = await temporaryDirectory(label);
   const checkout = join(root, 'checkout'), trials = join(root, 'trials');
   const [store, { origin }] = await Promise.all([
-    withDatabase(label).then(async s => { await s.init(); return s; }),
+    withDatabase(label, { migrated: true }).then(async s => { await s.init(); return s; }),
     freePort().then(port => gitRepo({ root: checkout, label, origin: true, files: { '.gitignore': '.graphyard/\n', ...fixtureFiles(extra, port) } })),
   ]);
   const database = store.pool.options.connectionString!;

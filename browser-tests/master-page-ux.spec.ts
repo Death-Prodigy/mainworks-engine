@@ -106,16 +106,23 @@ const test = base.extend<{}, { server: SharedServer }>({
 });
 
 async function fixture(shared: SharedServer, phone = false) {
-  const { site, url, context, page } = shared;
+  const { site, context, page } = shared;
   await context.setOffline(false);
   await page.setViewportSize(phone ? { width: 390, height: 844 } : { width: 1280, height: 900 });
-  await page.goto('about:blank');
+  // GY-4450: the worker's page stays signed in and loaded; each run leaves the Lead page for Help,
+  // which unmounts its terminal, and comes back, instead of booting the whole dashboard again.
+  // A previous run's offline step can leave the reconnecting notice up until the next 5 s poll; a tab
+  // that becomes visible reads at once, so the page reads now and the run starts connected.
+  await page.evaluate(() => { location.hash = '#guide'; document.dispatchEvent(new Event('visibilitychange')); });
+  await expect(page.locator('.live-terminal')).toHaveCount(0, settled);
+  await expect(page.getByRole('alert')).toHaveCount(0, settled);
+  await page.evaluate(() => { (window as any).terminalStates.length = 0; });
   const logFile = join(site, `herdr-${randomUUID()}.log`);
   const current = initialMaster();
   const save = () => saveMasterState(join(site, 'master.daemon.json'), current);
   await save();
   await shared.reset(logFile);
-  await gotoDashboardReady(page, `${url}/#master`);
+  await page.evaluate(() => { location.hash = '#master'; });
   await openLiveSession(page);
   const calls = async () => (await readFile(logFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const inputs = async () => (await calls()).filter(entry => entry.command?.type === 'terminal.input').map(entry => entry.command.text);
