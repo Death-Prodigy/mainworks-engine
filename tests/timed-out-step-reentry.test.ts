@@ -175,6 +175,39 @@ test('unit:timed-out-step-reentry-pinned — a loop that does not hang its merge
   }
 });
 
+test('unit:timed-out-step-reentry-pinned — a hanging loop only applies its shortened stuck bound to the merge writer step once the trial reaches tests, never to earlier steps', { timeout: 60_000 }, async () => {
+  const world = await pipelineWorld('stuck-step-hanging-bound-scope');
+  const cursor = join(world.root, 'cursor.json');
+  await mkdir(world.trials, { recursive: true });
+  await world.submit('Slow trial before hang', { 'item.txt': 'item\n' });
+  // The race, injected: a stuck bound of 0 ms means every non-hanging step (snapshot, initial merge writer,
+  // persist) outlasts it, as a busy host makes a 1.5 s bound do before the trial reaches tests.
+  const proc = spawn(process.execPath, [
+    '--import', 'tsx',
+    fileURLToPath(new URL('./helpers/stuck-step-process.ts', import.meta.url)),
+    JSON.stringify({ checkout: world.checkout, trials: world.trials, url: world.url, config: world.config, database: world.database, cursor, hangMergeAfterTrialStart: true, stuckBoundMs: 0 }),
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let logs = '';
+  proc.stderr!.on('data', data => { logs += String(data); });
+  const readCursor = async () => { try { return JSON.parse(await readFile(cursor, 'utf8')); } catch { return null; } };
+  try {
+    const [code] = await Promise.race([
+      once(proc, 'exit'),
+      delay(45_000, undefined, { ref: false }).then(() => { throw new Error(`hanging loop did not exit on stuck merge writer; stderr: ${logs}`); }),
+    ]);
+    assert.ok(typeof code === 'number' && code !== 0, `expected non-zero exit code, got ${code}; stderr: ${logs}`);
+    assert.ok(logs.includes('merge writer'), `expected stuck merge writer logged, not an earlier step; stderr: ${logs}`);
+    const saved = await readCursor();
+    assert.equal(saved?.mergeWriter?.inFlight?.step, 'tests', `expected trial to reach tests before exit; stderr: ${logs}`);
+    assert.ok(saved?.mergeWriter?.inFlight?.run, `expected detached trial run persisted before exit; stderr: ${logs}`);
+  } finally {
+    if (proc.exitCode === null && proc.signalCode === null) { const gone = once(proc, 'exit'); proc.kill('SIGKILL'); await gone; }
+    for (const name of await readdir(trialRunsDirectory(world.checkout)).catch(() => []))
+      await stopTrialRun({ directory: join(trialRunsDirectory(world.checkout), name) });
+    await world.close();
+  }
+});
+
 test('integration:stuck-step-exits-and-trial-is-adopted-once — a first loop whose merge step never settles exits non-zero after the bound while a trial runs, a second loop adopts it, and the trial reaches one verdict', { timeout: 120_000 }, async () => {
   const world = await pipelineWorld('stuck-step-adopt');
   const cursor = join(world.root, 'cursor.json');
