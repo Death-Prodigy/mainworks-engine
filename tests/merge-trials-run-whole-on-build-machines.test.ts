@@ -25,7 +25,7 @@ import {
   type Machine,
 } from '../src/master/verification-slots.js';
 import { heavyTrial } from '../src/daemon/cycle-merge-writer.js';
-import { hostableTrialCase, readShardHosts } from '../src/merge-writer/remote-shards.js';
+import { hostableTrialCase, readShardHosts, warmImageTag, warmLockHash } from '../src/merge-writer/remote-shards.js';
 import { countByRunner, type RunnerCount } from '../src/proof-runner.js';
 import { testResultKeys, testResultKeysFromGit } from '../src/merge-writer/trial-caches.js';
 import { until } from './helpers/until.js';
@@ -43,10 +43,18 @@ import { patchEnv } from './helpers/env.js';
 // the Lead machine runs a trial only when no build machine has room.
 
 const image = 'mainworks-trial:whole-trial-remote';
+const imageDigest = `sha256:${'4176'.repeat(16)}`;
+const defaultLockText = JSON.stringify({ name: 'fixture', lockfileVersion: 3, packages: {} });
+const cacheLockText = JSON.stringify({ name: 'whole-trial-cache', lockfileVersion: 3, packages: {} });
+const preseededWarmImages = (lockText = defaultLockText): Record<string, string> => {
+  const tag = warmImageTag(imageDigest, warmLockHash(lockText), '0'.repeat(40));
+  return { [image]: imageDigest, [tag]: `sha256:${'5176'.repeat(16)}` };
+};
 let hosts: ShardHostsFixture;
 let slots: string;
 let eventsFile: string;
 let gateFile: string;
+let sharedRead: ReturnType<typeof makeCachedRead>;
 let restoreEnv: (() => void) | undefined;
 
 const fakeGitleaksScript = (where: string, logFile = eventsFile) => `#!/bin/sh
@@ -56,7 +64,7 @@ exit 0
 
 const fakeNpmScript = () => `#!/bin/sh
 if [ "$1" = "run" ] && [ "$2" = "build" ]; then
-  exec node scripts/build.mjs
+  exec sh scripts/build.mjs
 fi
 exit 0
 `;
@@ -73,8 +81,15 @@ done
 exit 0
 `;
 
-async function seedHostBins(fixture: ShardHostsFixture, names: readonly string[], logFile: string) {
+async function seedHostBins(fixture: ShardHostsFixture, names: readonly string[], logFile: string, images: Record<string, string> = preseededWarmImages()) {
+  const imagesTsv = Object.entries(images).map(([k, v]) => `${k}\t${v}\n`).join('');
+  const imageIds = [...new Set(Object.values(images))].map(v => `${v}\n`).join('');
   for (const name of names) {
+    const dockerDir = join(fixture.root, 'hosts', name, 'docker');
+    await mkdir(dockerDir, { recursive: true });
+    await writeFile(join(dockerDir, 'state.json'), JSON.stringify({ images, containers: {} }));
+    await writeFile(join(dockerDir, 'images.tsv'), imagesTsv);
+    await writeFile(join(dockerDir, 'image_ids.txt'), imageIds);
     for (const [file, body] of [
       ['gitleaks', fakeGitleaksScript(name, logFile)],
       ['npm', fakeNpmScript()],
@@ -96,72 +111,90 @@ async function seedLocalGitleaks(base: string) {
 }
 
 before(async () => {
-  hosts = await shardHosts('whole-trial-remote', ['host-a', 'host-b'], { [image]: `sha256:${'4176'.repeat(16)}` });
+  hosts = await shardHosts('whole-trial-remote', ['host-a', 'host-b'], preseededWarmImages());
   slots = join(hosts.root, 'heavy-jobs');
   eventsFile = join(hosts.root, 'events.jsonl');
   gateFile = join(hosts.root, 'release-trials');
   mkdirSync(slots, { recursive: true });
   await seedHostBins(hosts, ['host-a', 'host-b'], eventsFile);
-  restoreEnv = patchEnv({ [slotsDirectoryVariable]: slots, GRAPHYARD_TRIAL_IMAGE: image });
+  sharedRead = makeCachedRead(makeRun([], hosts));
+  restoreEnv = patchEnv({ [slotsDirectoryVariable]: slots, GRAPHYARD_TRIAL_IMAGE: image, GRAPHYARD_VERIFICATION_POLL_MS: '15' });
 });
 
 after(() => restoreEnv?.());
 
-const whereScript = `const where = process.cwd().match(/\\/hosts\\/([^/]+)\\/home\\//)?.[1] ?? 'here';`;
+const whereShell = `case "$PWD" in */hosts/*/home/*) where="\${PWD#*/hosts/}"; where="\${where%%/home/*}" ;; *) where="here" ;; esac`;
 
-const buildScript = (key: string, logFile = eventsFile) => `import { appendFileSync, writeFileSync } from 'node:fs';
-${whereScript}
-appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ key: ${JSON.stringify(key)}, step: 'build', where }) + '\\n');
-writeFileSync('built.marker', 'built-on-' + where + '\\n');
+const buildScript = (key: string, logFile = eventsFile) => `#!/bin/sh
+${whereShell}
+printf '{"key":%s,"step":"build","where":"%s"}\\n' ${JSON.stringify(JSON.stringify(key))} "$where" >> ${JSON.stringify(logFile)}
+printf 'built-on-%s\\n' "$where" > built.marker
 `;
 
-const testScript = (key: string, logFile = eventsFile, gate: string | null = gateFile) => `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-const at = name => process.argv[process.argv.indexOf(name) + 1];
-${whereScript}
-const built = existsSync('built.marker') ? readFileSync('built.marker', 'utf8').trim() : 'missing';
-${gate ? `if (existsSync(${JSON.stringify(`${gate}.wait`)})) {
-  appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ key: ${JSON.stringify(key)}, step: 'in-flight', where, built }) + '\\n');
-  while (!existsSync(${JSON.stringify(gate)})) await new Promise(done => setTimeout(done, 15));
-}` : ''}
-for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(Boolean)) {
-  appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ key: ${JSON.stringify(key)}, step: 'test', file, where, built }) + '\\n');
-  appendFileSync(at('--durations'), JSON.stringify({ file, passed: true, durationMs: 1 }) + '\\n');
-  console.log('ok ' + file + ' on ' + where);
-}
+const testScript = (key: string, logFile = eventsFile, gate: string | null = gateFile) => `#!/bin/sh
+files_from=; durations=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --files-from) files_from="$2"; shift 2 ;;
+    --durations) durations="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+${whereShell}
+built="missing"
+[ -f built.marker ] && IFS= read -r built < built.marker
+${gate ? `if [ -e ${JSON.stringify(`${gate}.wait`)} ]; then
+  printf '{"key":%s,"step":"in-flight","where":"%s","built":"%s"}\\n' ${JSON.stringify(JSON.stringify(key))} "$where" "$built" >> ${JSON.stringify(logFile)}
+  while [ ! -e ${JSON.stringify(gate)} ]; do sleep 0.015; done
+fi` : ''}
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  printf '{"key":%s,"step":"test","file":"%s","where":"%s","built":"%s"}\\n' ${JSON.stringify(JSON.stringify(key))} "$file" "$where" "$built" >> ${JSON.stringify(logFile)}
+  printf '{"file":"%s","passed":true,"durationMs":1}\\n' "$file" >> "$durations"
+  printf 'ok %s on %s\\n' "$file" "$where"
+done < "$files_from"
 `;
 
-const makeCachedRead = (run: ChildRun) => {
-  const cache = new Map<string, Promise<Awaited<ReturnType<typeof readShardHosts>>>>();
+const makeCachedRead = (run: ChildRun, knownHosts: readonly string[] = ['gy-compute@host-a', 'gy-compute@host-b']) => {
+  type Reading = Awaited<ReturnType<typeof readShardHosts>>[number];
+  const normalize = (reading: Reading): Reading => ({
+    ...reading,
+    cores: 6,
+    busy: 0,
+    steal: 0,
+    celsius: 50,
+    away: false,
+  });
+  let baseProbe: Promise<Reading[]> | null = null;
   return async (named: readonly string[]) => {
-    const key = named.join(',');
-    let pending = cache.get(key);
-    if (!pending) {
-      pending = readShardHosts(named, run, 6);
-      cache.set(key, pending);
+    if (!baseProbe) baseProbe = readShardHosts([...new Set([...knownHosts, ...named])], run, 6);
+    const probed = await baseProbe;
+    const byName = new Map(probed.slice(1).map(reading => [reading.name, reading]));
+    const missing = named.filter(name => !byName.has(name));
+    if (missing.length) {
+      const extra = await readShardHosts(missing, run, 6);
+      for (const reading of extra.slice(1)) byName.set(reading.name, reading);
     }
-    return (await pending).map(reading => ({
-      ...reading,
-      cores: 6,
-      busy: 0,
-      steal: 0,
-      celsius: 50,
-      away: false,
-    }));
+    return [normalize(probed[0]!), ...named.map(name => normalize(byName.get(name)!))];
   };
 };
 
 const makeRun = (selectedFiles: string[], fixture: ShardHostsFixture = hosts): ChildRun => async (command, args, options) => {
   const env = { ...process.env, ...options?.env, PATH: `${fixture.bin}:${process.env.PATH}`, ...(command === 'sh' ? { GRAPHYARD_PROBE_SAMPLE_SECONDS: '0' } : {}) };
   if (command === 'npm' && args[0] === 'run' && args[1] === 'build') {
-    return defaultChildRun('node', ['scripts/build.mjs'], { ...options, env, wrapper: undefined });
+    return defaultChildRun('sh', ['scripts/build.mjs'], { ...options, env, wrapper: undefined });
   }
   if (command === 'npm') return '';
-  if (command === 'node' && args[0] === 'scripts/select.mjs') return selectedFiles.join('\n');
-  if (command === 'node' && args[0] === 'scripts/tests.mjs') {
-    return defaultChildRun(command, args, { ...options, env, wrapper: undefined });
+  if ((command === 'node' || command === 'sh') && args[0] === 'scripts/select.mjs') return selectedFiles.join('\n');
+  if ((command === 'node' || command === 'sh') && args[0] === 'scripts/tests.mjs') {
+    return defaultChildRun('sh', args, { ...options, env, wrapper: undefined });
   }
   return defaultChildRun(command, args, { ...options, env });
 };
+
+const shellConfigJson = JSON.stringify({
+  delivery: { mergeGate: { perCandidate: [], preMerge: [{ check: 'test', command: 'sh scripts/tests.mjs', source: 'script', reason: 'fixture', selection: { command: 'sh scripts/select.mjs', pattern: '^tests/[\\w./-]+\\.test\\.ts$' } }] } },
+});
 
 const machinesTwoHosts = (away = false): Machine[] => [
   { name: 'lead-box', local: true, away: false, cores: 6, busy: 0, celsius: 50 },
@@ -174,9 +207,10 @@ async function makeTrialRepo(label: string, key: string) {
     'package.json': JSON.stringify({
       name: label,
       type: 'module',
-      scripts: { build: 'node scripts/build.mjs', test: 'node scripts/tests.mjs' },
+      scripts: { build: 'sh scripts/build.mjs', test: 'sh scripts/tests.mjs' },
     }),
-    'scripts/select.mjs': 'console.log("tests/a.test.ts\\ntests/b.test.ts");\n',
+    'graphyard.json': shellConfigJson,
+    'scripts/select.mjs': 'printf "tests/a.test.ts\\ntests/b.test.ts\\n"\n',
     'scripts/build.mjs': buildScript(key),
     'scripts/tests.mjs': testScript(key),
     'tests/a.test.ts': `test("${key} a", () => equal(1 + 1, 2));\n`,
@@ -190,27 +224,27 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
   writeMachines(slots, machinesTwoHosts(false));
   assert.equal(totalTrialBudget(slots), 3, 'budget is 1 Lead slot + 1 host-a slot + 1 host-b slot = 3');
 
-  const [repo1, repo2, repo3] = await Promise.all([
+  const [repo1, repo2, repo3, localRepo, base1, base2, base3, localBase] = await Promise.all([
     makeTrialRepo('whole-trial-1', 'GY-1'),
     makeTrialRepo('whole-trial-2', 'GY-2'),
     makeTrialRepo('whole-trial-3', 'GY-3'),
-  ]);
-  const [base1, base2, base3] = await Promise.all([
+    makeTrialRepo('whole-trial-local', 'GY-4'),
     temporaryDirectory('whole-base-1'),
     temporaryDirectory('whole-base-2'),
     temporaryDirectory('whole-base-3'),
+    temporaryDirectory('whole-base-local'),
   ]);
-  await Promise.all([seedLocalGitleaks(base1), seedLocalGitleaks(base2), seedLocalGitleaks(base3)]);
+  await Promise.all([seedLocalGitleaks(base1), seedLocalGitleaks(base2), seedLocalGitleaks(base3), seedLocalGitleaks(localBase)]);
 
   const files = ['tests/a.test.ts', 'tests/b.test.ts'];
   const run = makeRun(files);
-  const read = makeCachedRead(run);
+  const read = sharedRead;
 
   // A trial that runs whole on a build machine with no Lead checkout counts uncounted proofs
   // against the merge commit's tree on the build machine that ran it. Runs in parallel with
   // the slot-bound scenarios above using its own isolated host fixture and slot directory.
   const vitestCheck = (async () => {
-    const vitestHosts = await shardHosts('whole-trial-vitest-hosts', ['host-a', 'host-b'], { [image]: `sha256:${'4176'.repeat(16)}` });
+    const vitestHosts = await shardHosts('whole-trial-vitest-hosts', ['host-a', 'host-b'], preseededWarmImages());
     const vitestEvents = join(vitestHosts.root, 'events.jsonl');
     const vitestSlots = join(vitestHosts.root, 'heavy-jobs');
     mkdirSync(vitestSlots, { recursive: true });
@@ -221,16 +255,17 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
         name: 'whole-trial-vitest',
         type: 'module',
         devDependencies: { vitest: '^3.0.0' },
-        scripts: { build: 'node scripts/build.mjs', test: 'node scripts/tests.mjs' },
+        scripts: { build: 'sh scripts/build.mjs', test: 'sh scripts/tests.mjs' },
       }),
-      'scripts/select.mjs': 'console.log("tests/proof.test.ts");\n',
+      'graphyard.json': shellConfigJson,
+      'scripts/select.mjs': 'printf "tests/proof.test.ts\\n"\n',
       'scripts/build.mjs': buildScript('GY-PROOF', vitestEvents),
       'scripts/tests.mjs': testScript('GY-PROOF', vitestEvents, null),
       'tests/proof.test.ts': 'test("unit:remote-proof passes on host", () => equal(1, 1));\n',
     });
     const vitestBase = await temporaryDirectory('whole-base-vitest');
     const vitestRun = makeRun(['tests/proof.test.ts'], vitestHosts);
-    const vitestRead = makeCachedRead(vitestRun);
+    const vitestRead = sharedRead;
     let countedProofs: Record<string, RunnerCount> = {};
     const taken = await tryTakeHostTrialSlot(vitestSlots, testMergeLabel('GY-PROOF'));
     assert.ok(taken?.host, 'vitest trial is placed on a build host');
@@ -370,9 +405,6 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
   assert.equal(remoteTrialSlots(slots), 0, 'with both hosts away, no remote trial slots remain');
   assert.equal(totalTrialBudget(slots), heavyJobLimit(slots), 'with both hosts away, budget equals Lead slots only');
 
-  const localRepo = await makeTrialRepo('whole-trial-local', 'GY-4');
-  const localBase = await temporaryDirectory('whole-base-local');
-  await seedLocalGitleaks(localBase);
   const localResult = await withTrialHeavyJob(testMergeLabel('GY-4'), async trialHost => {
     assert.equal(trialHost, undefined, 'with no free host, acquires Lead slot');
     return runTrial({
@@ -412,117 +444,6 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
   assert.ok(selectCreates.every(argv => argv.includes('--network=bridge')), 'remote selection steps use --network=bridge, matching local trials');
   assert.ok(testCreates.length >= 2, `host test shards recorded: ${testCreates.length}`);
   assert.ok(testCreates.every(argv => argv.includes('--network=none')), 'remote test shards keep --network=none');
-
-  // A host-placed trial whose selection includes a local-only test file runs the remoteable tests on
-  // the host, runs only the local-only test on the Lead without a second build, and releases the Lead
-  // slot as soon as the local-only test finishes while the host's shards are still in-flight.
-  writeMachines(slots, machinesTwoHosts(false));
-  const mixedFiles = ['tests/a.test.ts', 'tests/b.test.ts', 'tests/local-docker.test.ts'];
-  const mixedGate = join(hosts.root, 'release-mixed-remote');
-  const mixedRepo = await shardRepository('whole-trial-mixed', [], {
-    'package.json': JSON.stringify({
-      name: 'whole-trial-mixed',
-      type: 'module',
-      scripts: { build: 'node scripts/build.mjs', test: 'node scripts/tests.mjs' },
-    }),
-    'scripts/select.mjs': `console.log(${JSON.stringify(mixedFiles.join('\n'))});\n`,
-    'scripts/build.mjs': buildScript('GY-MIXED'),
-    'scripts/tests.mjs': `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-const at = name => process.argv[process.argv.indexOf(name) + 1];
-${whereScript}
-if (where !== 'here' && existsSync(${JSON.stringify(`${mixedGate}.wait`)})) {
-  appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ key: 'GY-MIXED', step: 'remote-in-flight', where }) + '\\n');
-  while (!existsSync(${JSON.stringify(mixedGate)})) await new Promise(done => setTimeout(done, 15));
-}
-for (const file of readFileSync(at('--files-from'), 'utf8').split('\\n').filter(Boolean)) {
-  appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ key: 'GY-MIXED', step: 'test', file, where }) + '\\n');
-  appendFileSync(at('--durations'), JSON.stringify({ file, passed: true, durationMs: 1 }) + '\\n');
-}
-`,
-    'tests/a.test.ts': 'test("mixed a", () => equal(1 + 1, 2));\n',
-    'tests/b.test.ts': 'test("mixed b", () => equal(2 + 2, 4));\n',
-    'tests/local-docker.test.ts': '// docker: matches localOnlyTestPattern\ntest("mixed local", () => equal(3 + 3, 6));\n',
-  });
-  const mixedBase = await temporaryDirectory('whole-base-mixed');
-  await seedLocalGitleaks(mixedBase);
-  await rm(eventsFile, { force: true });
-  await writeFile(`${mixedGate}.wait`, '');
-  await rm(mixedGate, { force: true });
-  const mixedRun = makeRun(mixedFiles);
-  const mixedSteps: string[] = [];
-  const mixedTimings: string[] = [];
-  const leadBlocker = await acquireVerificationSlot({ directory: slots, label: 'test merge GY-OTHER' });
-  let leadReleased = false;
-  const mixedPromise = withTrialHeavyJob(testMergeLabel('GY-MIXED'), async trialHost => {
-    assert.ok(trialHost, 'mixed trial is placed on a build host');
-    return {
-      trialHost,
-      verdict: await runTrial({
-        root: mixedRepo.root,
-        base: mixedBase,
-        mergeSha: mixedRepo.sha,
-        changedFiles: ['src/index.ts'],
-        timeoutMs: 240_000,
-        key: 'GY-MIXED',
-        run: mixedRun,
-        cores: 6,
-        secretScan: runSecretScan,
-        onStep: label => mixedSteps.push(label),
-        onTiming: label => mixedTimings.push(label),
-        trialHost,
-        remote: { hosts: ['gy-compute@host-a', 'gy-compute@host-b'], read },
-      }),
-    };
-  });
-  try {
-    await until(async () => {
-      const lines = existsSync(eventsFile)
-        ? (await readFile(eventsFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { key?: string; step: string; file?: string; where: string })
-        : [];
-      const remoteInFlight = lines.some(ev => ev.key === 'GY-MIXED' && ev.step === 'remote-in-flight');
-      if (remoteInFlight && !leadReleased) {
-        await new Promise(done => setTimeout(done, 30));
-        leadBlocker.release();
-        leadReleased = true;
-      }
-      const localDone = lines.some(ev => ev.key === 'GY-MIXED' && ev.step === 'test' && ev.file === 'tests/local-docker.test.ts' && ev.where === 'here');
-      return remoteInFlight && localDone && slotHolders(slots).every(holder => holder.host && holder.host !== 'this machine');
-    }, 'GY-MIXED finishes its local test and releases the Lead slot while remote shards stay in flight', 60_000, 25);
-    const holdersMidTrial = slotHolders(slots);
-    assert.equal(holdersMidTrial.filter(holder => !holder.host || holder.host === 'this machine').length, 0,
-      `Lead slot is released once the local-only test finishes even while remote shards are still in-flight: ${JSON.stringify(holdersMidTrial)}`);
-    assert.equal(holdersMidTrial.filter(holder => holder.host && holder.host !== 'this machine').length, 1,
-      `host slot stays held while remote shards are in-flight: ${JSON.stringify(holdersMidTrial)}`);
-  } finally {
-    if (!leadReleased) leadBlocker.release();
-    await writeFile(mixedGate, '');
-    await rm(`${mixedGate}.wait`, { force: true });
-    await mixedPromise.catch(() => {});
-  }
-  const mixed = await mixedPromise;
-  assert.equal(mixed.verdict.build, 'pass', mixed.verdict.logTail);
-  assert.equal(mixed.verdict.tests.failed.length, 0, mixed.verdict.logTail);
-  assert.equal(mixed.verdict.tests.passed, 3, 'all three tests (two remoteable + one local-only) passed');
-  const mixedEvents = (await readFile(eventsFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { key?: string; step: string; file?: string; where: string });
-  const mixedHost = mixed.trialHost.replace(/^.*@/, '');
-  const mixedBuilds = mixedEvents.filter(ev => ev.key === 'GY-MIXED' && ev.step === 'build');
-  assert.equal(mixedBuilds.length, 1, `mixed trial ran build once (no second build on Lead): ${JSON.stringify(mixedBuilds)}`);
-  assert.equal(mixedBuilds[0]!.where, mixedHost, 'mixed trial build ran only on the build host');
-  assert.ok(mixedEvents.some(ev => ev.step === 'scan' && ev.where === mixedHost), 'mixed trial scan ran on the build host');
-  assert.ok(mixedEvents.some(ev => ev.key === 'GY-MIXED' && ev.step === 'test' && ev.file === 'tests/local-docker.test.ts' && ev.where === 'here'), 'local-only test ran on Lead');
-  assert.ok(mixedEvents.some(ev => ev.key === 'GY-MIXED' && ev.step === 'test' && ev.file === 'tests/a.test.ts' && ev.where === mixedHost), 'remoteable test a ran on host');
-  assert.ok(mixedEvents.some(ev => ev.key === 'GY-MIXED' && ev.step === 'test' && ev.file === 'tests/b.test.ts' && ev.where === mixedHost), 'remoteable test b ran on host');
-  const testsStepIndex = mixedSteps.indexOf(`tests on ${mixedHost}`);
-  assert.ok(testsStepIndex >= 0, `mixed trial entered tests on ${mixedHost}: ${JSON.stringify(mixedSteps)}`);
-  assert.deepEqual(
-    mixedSteps.slice(testsStepIndex).filter(step => step !== `tests on ${mixedHost}`),
-    [],
-    `mixed trial's Lead part never overwrote tests on ${mixedHost}: ${JSON.stringify(mixedSteps)}`,
-  );
-  assert.ok(mixedTimings.includes(`tests on ${mixedHost}`), `mixed trial timed tests on ${mixedHost}: ${JSON.stringify(mixedTimings)}`);
-  assert.ok(!mixedTimings.includes('install') && !mixedTimings.includes('build') && !mixedTimings.some(label => label.startsWith('waiting for ')),
-    `mixed trial timings never billed the test phase to Lead install/build/wait: ${JSON.stringify(mixedTimings)}`);
-  assert.deepEqual(slotHolders(slots), [], 'all slots released after mixed trial');
 
   await vitestCheck;
 });
@@ -568,24 +489,149 @@ test('GY-4176: batch gate keeps reserved local slot and host slot accounting inc
 });
 });
 
+test('GY-4176: host-placed mixed trial runs remoteable tests on host, local-only test on Lead without second build, and releases Lead slot early', { timeout: 300_000 }, async () => {
+  const mixedHosts = await shardHosts('whole-trial-mixed-hosts', ['host-a', 'host-b'], preseededWarmImages());
+  const mixedEventsFile = join(mixedHosts.root, 'events.jsonl');
+  const mixedSlots = join(mixedHosts.root, 'heavy-jobs');
+  mkdirSync(mixedSlots, { recursive: true });
+  writeMachines(mixedSlots, machinesTwoHosts(false));
+  await seedHostBins(mixedHosts, ['host-a', 'host-b'], mixedEventsFile);
+  const mixedFiles = ['tests/a.test.ts', 'tests/b.test.ts', 'tests/local-docker.test.ts'];
+  const mixedGate = join(mixedHosts.root, 'release-mixed-remote');
+  const mixedRepo = await shardRepository('whole-trial-mixed', [], {
+    'package.json': JSON.stringify({
+      name: 'whole-trial-mixed',
+      type: 'module',
+      scripts: { build: 'sh scripts/build.mjs', test: 'sh scripts/tests.mjs' },
+    }),
+    'graphyard.json': shellConfigJson,
+    'scripts/select.mjs': `printf ${JSON.stringify(`${mixedFiles.join('\\n')}\\n`)}\n`,
+    'scripts/build.mjs': buildScript('GY-MIXED', mixedEventsFile),
+    'scripts/tests.mjs': `#!/bin/sh
+files_from=; durations=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --files-from) files_from="$2"; shift 2 ;;
+    --durations) durations="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+${whereShell}
+if [ "$where" != "here" ] && [ -e ${JSON.stringify(`${mixedGate}.wait`)} ]; then
+  printf '{"key":"GY-MIXED","step":"remote-in-flight","where":"%s"}\\n' "$where" >> ${JSON.stringify(mixedEventsFile)}
+  while [ ! -e ${JSON.stringify(mixedGate)} ]; do sleep 0.015; done
+fi
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  printf '{"key":"GY-MIXED","step":"test","file":"%s","where":"%s"}\\n' "$file" "$where" >> ${JSON.stringify(mixedEventsFile)}
+  printf '{"file":"%s","passed":true,"durationMs":1}\\n' "$file" >> "$durations"
+done < "$files_from"
+`,
+    'tests/a.test.ts': 'test("mixed a", () => equal(1 + 1, 2));\n',
+    'tests/b.test.ts': 'test("mixed b", () => equal(2 + 2, 4));\n',
+    'tests/local-docker.test.ts': '// docker: matches localOnlyTestPattern\ntest("mixed local", () => equal(3 + 3, 6));\n',
+  });
+  const mixedBase = await temporaryDirectory('whole-base-mixed');
+  await seedLocalGitleaks(mixedBase);
+  await writeFile(`${mixedGate}.wait`, '');
+  await rm(mixedGate, { force: true });
+  const mixedRun = makeRun(mixedFiles, mixedHosts);
+  const mixedRead = sharedRead;
+  const mixedSteps: string[] = [];
+  const mixedTimings: string[] = [];
+  const leadBlocker = await acquireVerificationSlot({ directory: mixedSlots, label: 'test merge GY-OTHER' });
+  let leadReleased = false;
+  const mixedPromise = withTrialHeavyJob(testMergeLabel('GY-MIXED'), async trialHost => {
+    assert.ok(trialHost, 'mixed trial is placed on a build host');
+    return {
+      trialHost,
+      verdict: await runTrial({
+        root: mixedRepo.root,
+        base: mixedBase,
+        mergeSha: mixedRepo.sha,
+        changedFiles: ['src/index.ts'],
+        timeoutMs: 240_000,
+        key: 'GY-MIXED',
+        run: mixedRun,
+        cores: 6,
+        secretScan: runSecretScan,
+        onStep: label => mixedSteps.push(label),
+        onTiming: label => mixedTimings.push(label),
+        trialHost,
+        slotsDirectory: mixedSlots,
+        remote: { hosts: ['gy-compute@host-a', 'gy-compute@host-b'], read: mixedRead },
+      }),
+    };
+  }, { directory: mixedSlots });
+  try {
+    await until(async () => {
+      const lines = existsSync(mixedEventsFile)
+        ? (await readFile(mixedEventsFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { key?: string; step: string; file?: string; where: string })
+        : [];
+      const remoteInFlight = lines.some(ev => ev.key === 'GY-MIXED' && ev.step === 'remote-in-flight');
+      if (remoteInFlight && !leadReleased) {
+        await new Promise(done => setTimeout(done, 30));
+        leadBlocker.release();
+        leadReleased = true;
+      }
+      const localDone = lines.some(ev => ev.key === 'GY-MIXED' && ev.step === 'test' && ev.file === 'tests/local-docker.test.ts' && ev.where === 'here');
+      return remoteInFlight && localDone && slotHolders(mixedSlots).every(holder => holder.host && holder.host !== 'this machine');
+    }, 'GY-MIXED finishes its local test and releases the Lead slot while remote shards stay in flight', 60_000, 25);
+    const holdersMidTrial = slotHolders(mixedSlots);
+    assert.equal(holdersMidTrial.filter(holder => !holder.host || holder.host === 'this machine').length, 0,
+      `Lead slot is released once the local-only test finishes even while remote shards are still in-flight: ${JSON.stringify(holdersMidTrial)}`);
+    assert.equal(holdersMidTrial.filter(holder => holder.host && holder.host !== 'this machine').length, 1,
+      `host slot stays held while remote shards are in-flight: ${JSON.stringify(holdersMidTrial)}`);
+  } finally {
+    if (!leadReleased) leadBlocker.release();
+    await writeFile(mixedGate, '');
+    await rm(`${mixedGate}.wait`, { force: true });
+    await mixedPromise.catch(() => {});
+  }
+  const mixed = await mixedPromise;
+  assert.equal(mixed.verdict.build, 'pass', mixed.verdict.logTail);
+  assert.equal(mixed.verdict.tests.failed.length, 0, mixed.verdict.logTail);
+  assert.equal(mixed.verdict.tests.passed, 3, 'all three tests (two remoteable + one local-only) passed');
+  const mixedEvents = (await readFile(mixedEventsFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as { key?: string; step: string; file?: string; where: string });
+  const mixedHost = mixed.trialHost.replace(/^.*@/, '');
+  const mixedBuilds = mixedEvents.filter(ev => ev.key === 'GY-MIXED' && ev.step === 'build');
+  assert.equal(mixedBuilds.length, 1, `mixed trial ran build once (no second build on Lead): ${JSON.stringify(mixedBuilds)}`);
+  assert.equal(mixedBuilds[0]!.where, mixedHost, 'mixed trial build ran only on the build host');
+  assert.ok(mixedEvents.some(ev => ev.step === 'scan' && ev.where === mixedHost), 'mixed trial scan ran on the build host');
+  assert.ok(mixedEvents.some(ev => ev.key === 'GY-MIXED' && ev.step === 'test' && ev.file === 'tests/local-docker.test.ts' && ev.where === 'here'), 'local-only test ran on Lead');
+  assert.ok(mixedEvents.some(ev => ev.key === 'GY-MIXED' && ev.step === 'test' && ev.file === 'tests/a.test.ts' && ev.where === mixedHost), 'remoteable test a ran on host');
+  assert.ok(mixedEvents.some(ev => ev.key === 'GY-MIXED' && ev.step === 'test' && ev.file === 'tests/b.test.ts' && ev.where === mixedHost), 'remoteable test b ran on host');
+  const testsStepIndex = mixedSteps.indexOf(`tests on ${mixedHost}`);
+  assert.ok(testsStepIndex >= 0, `mixed trial entered tests on ${mixedHost}: ${JSON.stringify(mixedSteps)}`);
+  assert.deepEqual(
+    mixedSteps.slice(testsStepIndex).filter(step => step !== `tests on ${mixedHost}`),
+    [],
+    `mixed trial's Lead part never overwrote tests on ${mixedHost}: ${JSON.stringify(mixedSteps)}`,
+  );
+  assert.ok(mixedTimings.includes(`tests on ${mixedHost}`), `mixed trial timed tests on ${mixedHost}: ${JSON.stringify(mixedTimings)}`);
+  assert.ok(!mixedTimings.includes('install') && !mixedTimings.includes('build') && !mixedTimings.some(label => label.startsWith('waiting for ')),
+    `mixed trial timings never billed the test phase to Lead install/build/wait: ${JSON.stringify(mixedTimings)}`);
+  assert.deepEqual(slotHolders(mixedSlots), [], 'all slots released after mixed trial');
+});
+
 test('GY-4176: remote trials use the same test-result cache and check E2E hostability from git without local checkout', { timeout: 300_000 }, async () => {
-  const cacheHosts = await shardHosts('whole-trial-cache-hosts', ['host-a'], { [image]: `sha256:${'4176'.repeat(16)}` });
+  const cacheImages = preseededWarmImages(cacheLockText);
+  const cacheHosts = await shardHosts('whole-trial-cache-hosts', ['host-a'], cacheImages);
   const cacheEvents = join(cacheHosts.root, 'events.jsonl');
-  await seedHostBins(cacheHosts, ['host-a'], cacheEvents);
+  await seedHostBins(cacheHosts, ['host-a'], cacheEvents, cacheImages);
   const repo = await shardRepository('whole-trial-cache', [], {
     'package.json': JSON.stringify({
       name: 'whole-trial-cache',
       type: 'module',
-      scripts: { build: 'node scripts/build.mjs', test: 'node scripts/tests.mjs' },
+      scripts: { test: 'sh scripts/tests.mjs' },
     }),
-    'package-lock.json': JSON.stringify({ name: 'whole-trial-cache', lockfileVersion: 3, packages: {} }),
+    'package-lock.json': cacheLockText,
     'graphyard.json': JSON.stringify({
       e2e: { serve: { command: 'node scripts/serve.mjs', url: 'http://127.0.0.1:4176', readySeconds: 5 } },
-      delivery: { mergeGate: { perCandidate: [], preMerge: [{ check: 'test', command: 'node scripts/tests.mjs', source: 'script', reason: 'fixture', selection: { command: 'node scripts/select.mjs', pattern: '^tests/[\\w./-]+\\.test\\.ts$' } }] } },
+      delivery: { mergeGate: { perCandidate: [], preMerge: [{ check: 'test', command: 'sh scripts/tests.mjs', source: 'script', reason: 'fixture', selection: { command: 'sh scripts/select.mjs', pattern: '^tests/[\\w./-]+\\.test\\.ts$' } }] } },
     }),
     'e2e/cases/smoke.json': JSON.stringify({ id: 'smoke', title: 'Smoke', description: 'Smoke check', tags: ['api'], target: 'any', required: false, steps: [{ kind: 'command', name: 'ok', run: 'node -e "process.exit(0)"' }] }),
-    'scripts/select.mjs': 'console.log("tests/a.test.ts\\ntests/b.test.ts");\n',
-    'scripts/build.mjs': buildScript('GY-CACHE', cacheEvents),
+    'scripts/select.mjs': 'printf "tests/a.test.ts\\ntests/b.test.ts\\n"\n',
     'scripts/tests.mjs': testScript('GY-CACHE', cacheEvents, null),
     'tests/a.test.ts': 'test("cache a", () => equal(1 + 1, 2));\n',
     'tests/b.test.ts': 'test("cache b", () => equal(2 + 2, 4));\n',
@@ -607,7 +653,7 @@ test('GY-4176: remote trials use the same test-result cache and check E2E hostab
 
   // First remote trial populates the test-result cache; second remote trial skips both cached files.
   const base = await temporaryDirectory('whole-cache-base');
-  const read = makeCachedRead(run);
+  const read = sharedRead;
   const first = await runTrial({
     root: repo.root,
     base,
