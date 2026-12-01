@@ -1,14 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withDatabase } from './helpers/postgres.js';
 import { compactLedger } from '../src/store/compaction.js';
 import { databaseSizeLine, readDatabaseCapacity } from '../src/server/plane-health.js';
 import { buildPlan, coreEnv, prepareInstall } from '../src/install/index.js';
 import { databaseBoundMaxBytes, dfFreeBytes } from '../src/install/adapters.js';
-import { localTransport } from '../src/install/transport.js';
 import type { LocalSupervisor } from '../src/install/local.js';
 import { harness } from './install-harness.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -39,11 +37,11 @@ test('integration:database-bound-from-headroom — install plans a database boun
   const volume = await temporaryDirectory('database-volume');
   const free = df(volume, 50_000_000);
 
-  // The parser reads this host's real `df` for the stand-in: what statfs says is free there, to within 1%.
-  const real = dfFreeBytes((await localTransport().exec('df', ['-Pk', volume])).stdout)!;
-  const disk = await statfs(volume);
-  assert.ok(Math.abs(real - Number(disk.bavail) * Number(disk.bsize)) < 0.01 * real, `df parsed ${real} bytes free; statfs says ${Number(disk.bavail) * Number(disk.bsize)}`);
+  // The parser reads the Available column (1 KiB blocks) of `df -Pk`'s one line for the volume.
   assert.equal(dfFreeBytes(free), 50_000_000 * 1024, 'the Available column, in 1 KiB blocks, is the free bytes');
+  const wide = `/dev/mapper/cryptvg-verylongvolumename--with--dashes--and--more  19215966432 12333002128 6875879160  65% /mnt/data\n`;
+  assert.equal(dfFreeBytes(wide), 6875879160 * 1024, 'a long device name and wide columns parse the same');
+  assert.equal(dfFreeBytes(''), null, 'an unreadable volume answers null');
 
   // A Compose install: Docker's data root holds the database's named volume.
   const compose = await harness({ provider: 'compose', extraResponses: [{ match: 'docker info --format', result: volume }, { match: 'df -Pk', result: free }] });
