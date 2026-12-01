@@ -9,7 +9,7 @@ import { defaultChildRun } from '../child-runner.js';
 import { carryUndeclared } from './state.js';
 import { actionLine, acquireDaemonLock, masterSummary, type DaemonAction, type DaemonState, message, storeAction } from './state.js';
 export { actionLine } from './state.js';
-import { boundedPersist, cycleFailureCeiling, describeFailingCall, loopHeartbeat, loopLiveness, markedEffects, namedEffects, noteCycleFailure, noteCycleSuccess, noteUnhandled, watchdogPlan, type LoopHeartbeat } from './liveness.js';
+import { boundedPersist, cycleFailureCeiling, cycleFailureIncidentThreshold, describeFailingCall, loopLiveness, markedEffects, namedEffects, noteCycleFailure, noteCycleSuccess, noteUnhandled, watchdogPlan } from './liveness.js';
 import type { DaemonEffects } from './effects.js';
 import { Launcher, defaultLaunchConcurrency, runCycle } from './cycle.js';
 import { awaitSupervisorRestart, detectLoopSupervisorUnit, loopUnitDirectory, repointDeployUnit, restartEndedBySupervisorStop } from '../install/loop-unit.js';
@@ -191,29 +191,22 @@ export async function runDaemon(config: MasterConfig, state: DaemonState, raw: D
   for (const signal of signals) host.on(signal, stop);
   const unlisten = () => { for (const signal of signals) host.off(signal, stop); };
   try {
-    // GY-3341: the supervisor's watchdog is fed on progress — every effect that answers, every step
-    // that settles, every cycle that completes — so a slow but progressing cycle outlasts its
-    // watchdog window without being killed, and only a loop that makes no progress at all goes silent.
+    // GY-4489: the supervisor's watchdog is fed only when a cycle completes, so a loop whose cycles
+    // all fail for longer than the watchdog window is restarted by its supervisor. In-cycle progress
+    // still stamps state.lock.heartbeatAt so loopLiveness sees a slow progressing cycle as running.
     const watchdog = watchdogPlan(options.environment ?? process.env, interval());
     if (watchdog.refusal) log(`[mainworks-master] ${watchdog.refusal}`);
     const supervisorNotify = async (beat: 'ready' | 'alive') => { if (!watchdog.supervised) return; try { await raw.notify?.(beat); } catch (error) { log(`[mainworks-master] supervisor notification failed: ${message(error)}`); } };
-    // Progress, once the loop has told its supervisor it is ready (systemd takes WATCHDOG=1 only
-    // after READY=1): recorded on the lock — persisted at each step's settle, so `master status`
-    // reads it — and told to the supervisor as a keep-alive.
     let progress: () => void = () => {};
-    let heartbeat: LoopHeartbeat | undefined;
     let cycling = true;
     const effects = boundedPersist(namedEffects(markedEffects(raw, () => progress())));
     acquireDaemonLock(state, options.identity, now(), interval());
     state.release = carryUndeclared(state.release, raw.loadedRelease ?? null);
     await effects.persist(state);
     await supervisorNotify('ready');
-    heartbeat = loopHeartbeat(() => void supervisorNotify('alive'), watchdog.windowMs, { log });
     progress = () => {
       if (cycling && state.lock) state.lock = { ...state.lock, heartbeatAt: new Date(now()).toISOString() };
-      heartbeat!.mark();
     };
-    progress();
     await adoptHeadlessRuns(effects, log);
     const unhandled = (origin: 'unhandledRejection' | 'uncaughtException') => (error: unknown) => {
       const entry = noteUnhandled(state, error, origin, now());
@@ -242,13 +235,15 @@ export async function runDaemon(config: MasterConfig, state: DaemonState, raw: D
         return woke;
       } catch { return false; }
     };
+    const restartPending = () => !!options.root && existsSync(loopRestartRequestPath(config));
     const sleep = async (ms: number) => {
       if (!options.events) return pause(ms);
       const end = now() + ms;
       if (seen === null) await fresh();
       while (!stopping && now() < end) {
+        if (restartPending()) return;
         await pause(Math.min(end - now(), options.events.pollMs ?? 2_000));
-        if (!stopping && await fresh()) return;
+        if (!stopping && (restartPending() || await fresh())) return;
       }
     };
     const launcher = new Launcher(config.run.launchConcurrency ?? defaultLaunchConcurrency);
@@ -266,6 +261,9 @@ export async function runDaemon(config: MasterConfig, state: DaemonState, raw: D
           await noteControlPlane(state, null, now(), effects.composeServer, log);
           const recovered = noteCycleSuccess(state);
           if (recovered) await effects.persist(state);
+          // GY-4489: feed the supervisor watchdog only after a cycle completes.
+          await supervisorNotify('alive');
+          if (recovered >= cycleFailureIncidentThreshold) await raw.reportCycleFailure?.().catch(() => {});
           cycles.push({ cycle: result.metrics.cycle, actions: result.actions.length });
           for (const action of result.actions) log(actionLine(result.metrics.cycle, action));
           log(`[mainworks-master] cycle ${result.metrics.cycle} complete with ${result.metrics.open} open and ${result.actions.length} action(s)${recovered ? `; recovered after ${recovered} failed cycle(s)` : ''}`);
@@ -276,10 +274,9 @@ export async function runDaemon(config: MasterConfig, state: DaemonState, raw: D
           wait = failure.delayMs;
           await noteControlPlane(state, { ...failure, answered: typeof (error as { status?: unknown })?.status === 'number' }, now(), effects.composeServer, log);
           if (state.controlPlane) await effects.persist(state).catch(() => {});
+          if (state.failures.consecutive >= cycleFailureIncidentThreshold) await raw.reportCycleFailure?.().catch(() => {});
         }
         cycling = false;
-        // The cycle ended, failed or completed: either way the loop is alive and moving (GY-3341).
-        progress();
         const deploy = options.root && !stopping ? (options.deployUnit ?? readDeployUnitProcess)() : null;
         // GY-3756: the watch's release, read from its process, against the served one; status warns past 10 minutes apart.
         if (deploy) noteDeployRelease(state, deploy.commit, readDeployRecord(deployRecordPath(options.root!))?.tip ?? null, now());
@@ -315,7 +312,7 @@ export async function runDaemon(config: MasterConfig, state: DaemonState, raw: D
         }
         const trialsInFlight = mergeWriterInFlight(state);
         if (!cause || !trialsInFlight) restartWaitedFrom = null;
-        if (cause && (!trialsInFlight || movedCli || now() - (restartWaitedFrom ??= now()) >= releaseAdoptionBoundMs)) {
+        if (cause && (!trialsInFlight || immediate || now() - (restartWaitedFrom ??= now()) >= releaseAdoptionBoundMs)) {
           const running = state.mergeWriter.inFlights?.map(entry => entry.key) ?? [];
           log(`[mainworks-master] restarting through the supervisor unit${running.length ? `; the merge trial(s) of ${running.join(', ')} run on, detached, and the next loop adopts them` : ''}: ${cause}`);
           try { rmSync(loopRestartRequestPath(config), { force: true }); await (options.restartLoop ?? restartThroughUnit)(); }
@@ -323,12 +320,16 @@ export async function runDaemon(config: MasterConfig, state: DaemonState, raw: D
         }
         if (options.once || stopping) break;
         try { await sleep(wait); } catch { /* woken to stop */ }
+        if (!stopping && restartPending()) {
+          log(`[mainworks-master] restarting through the supervisor unit: ${restartRequestedCause}`);
+          try { rmSync(loopRestartRequestPath(config), { force: true }); await (options.restartLoop ?? restartThroughUnit)(); }
+          catch (error) { log(`[mainworks-master] the restart could not be asked: ${message(error)}`); }
+        }
       }
     } finally {
       if (launcher.pending) log(`[mainworks-master] waiting for ${launcher.pending} launch(es) in flight before stopping`);
       await launcher.idle();
       for (const action of launcher.drain()) log(`[mainworks-master] launch ${action.kind} ${action.state}: ${action.detail}`);
-      heartbeat?.stop();
       unlisten();
       host.off('unhandledRejection', onRejection); host.off('uncaughtException', onException);
       log(`[mainworks-master] stopping: left ${detachRuns()} headless run(s) running, detached, for the next loop to adopt`);
