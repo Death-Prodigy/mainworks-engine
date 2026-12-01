@@ -12,7 +12,8 @@ import type { FleetClient } from '../src/fleet.js';
 import { masterMission, masterPrompt } from '../src/master/harness.js';
 import { launchMasterSession } from '../src/master/master-session.js';
 import { masterConfinementVariable } from '../src/master/confinement.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { patchEnv } from './helpers/env.js';
@@ -21,10 +22,7 @@ import { patchEnv } from './helpers/env.js';
 // prepended once to the master prompt; the rest of the prompt is unchanged.
 
 const words = (text: string) => text.split(/\s+/).filter(Boolean).length;
-const base = {
-  repository: 'owner/project', cliPath: '/bin/graphyard.mjs', url: 'https://graphyard.example', credentialFile: '/credentials/master.token',
-  hostId: 'host', baseBranch: 'main', workers: [], reviewers: [], producers: [], run: {},
-} as unknown as MasterConfig;
+const base = loopConfig({ cliPath: '/bin/graphyard.mjs', credentialFile: '/credentials/master.token', hostId: 'host' });
 // Each config's prompt word count beside the mission paragraph (GY-3491 cut the duplicated rules; GY-3530 added ask).
 const configs: [MasterConfig, number][] = [
   [base, 196],
@@ -64,7 +62,7 @@ test('e2e:master-mission-line — a started master session\'s first message cont
   await writeFile(join(binary, 'bwrap'), '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do if [ "$1" = "--" ]; then shift; exec "$@"; fi; shift; done\nexit 1\n', { mode: 0o700 });
   const home = await temporaryDirectory('claude-a', homes);
   const account = { name: 'claude-a', runtime: 'claude', model: 'test', credential: { host: 'test-host', home }, enabled: true, maxSessions: null, quota: { ...unobservedQuota } };
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', repository: 'owner/mission', baseBranch: 'main', hostId: 'test-host', credentialFile: join(credentials, 'coordinator.token'), cliPath: '/bin/graphyard', githubAppId: 1, workers: [], masterAgentName: 'mission-master', run: { launchStartSeconds: 10 } });
+  const config = loopConfig({ repository: 'owner/mission', hostId: 'test-host', credentialFile: join(credentials, 'coordinator.token'), cliPath: '/bin/graphyard', githubAppId: 1, masterAgentName: 'mission-master', run: { launchStartSeconds: 10 } });
   const registry: AgentRegistry = { ...emptyRegistry(), accounts: [account],
     runtimes: proposedRuntimes.filter(entry => entry.name === 'claude').map(entry => ({ ...entry, launch: { ...entry.launch, args: [...entry.launch.args, '--setting-sources', 'user'], environment: { PATH: `${binary}:${process.env.PATH}`, GY_RUNTIME: entry.name } } })),
     models: [{ name: 'test', id: null, cost: { inputPerMTok: null, outputPerMTok: null }, capability: { tier: 'strong', contextTokens: null } }],

@@ -8,10 +8,8 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listHerdrAgents, observeHerdrAgents } from '../src/master/herdr.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { setupMaster } from '../src/master/config.js';
 import { daemonEffects } from '../src/daemon/effects.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import { runDaemon } from '../src/daemon/run.js';
 import { ChildProcessError, childRunner, defaultChildTimeoutMs } from '../src/child-runner.js';
 import { alignLoopUnit, installLoopSupervisor, LoopSupervisorRefusal, loopStopTimeoutSeconds, loopUnitDirectory, loopUnitText, loopWatchdogSeconds, supervisorSupport, testSuiteHomeGuard } from '../src/install/loop-unit.js';
@@ -19,6 +17,7 @@ import { temporaryDirectories, underTestRunner } from '../src/runtime-environmen
 import { deployUnitOf, legacyLoopUnit, perInstallUnits } from '../src/install/units.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { loopConfig, loopState } from './helpers/loop-fixture.js';
 // Time-bomb allowance (GY-1694): Date.now() only measures how long the bounded runs took.
 
 /**
@@ -49,11 +48,6 @@ async function repository() {
   const { root, git } = await gitRepo({ label: 'supervision' });
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   return root;
-}
-function config(credentialFile: string, overrides: Record<string, unknown> = {}): MasterConfig {
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher,
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a',
-    masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [], ...overrides });
 }
 
 /**
@@ -208,7 +202,7 @@ test('integration:runtime-calls-bounded — a hung agent runtime fails its step,
 
     const credential = join(directory, 'coordinator.token');
     await writeFile(credential, coordinatorToken, { mode: 0o600 });
-    const master = config(credential, { run: { intervalSeconds: 5 } });
+    const master = loopConfig({ credentialFile: credential, autoMerge: true, mergeMethod: 'merge', run: { intervalSeconds: 5 } });
     let cycles = 0;
     const effects = daemonEffects(root, master, {
       snapshot: async () => { if (++cycles >= 2) process.emit('SIGUSR2' as NodeJS.Signals); return { work: [], now: new Date().toISOString() }; },
@@ -218,7 +212,7 @@ test('integration:runtime-calls-bounded — a hung agent runtime fails its step,
     assert.deepEqual(await effects.agents(), []);
 
     const runStarted = Date.now();
-    const result = await runDaemon(master, emptyDaemonState(master), effects,
+    const result = await runDaemon(master, loopState(master), effects,
       { intervalMs: 5, identity: { pid: process.pid, host: master.hostId }, signals: ['SIGUSR2'], log: () => {} });
     const elapsed = Date.now() - runStarted;
     assert.ok(result.cycles.length >= 2, `a hung runtime call ends its step, not the cycle: ${JSON.stringify(result.cycles)}`);

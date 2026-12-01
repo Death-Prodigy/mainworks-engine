@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { acquireDaemonLock, actionDetailMax, daemonStatePath, daemonStateSchema, emptyDaemonState, pruneDaemonState, readDaemonState, retainedActions, writeDaemonState, type DaemonState } from '../src/daemon/state.js';
+import { acquireDaemonLock, actionDetailMax, daemonStatePath, daemonStateSchema, pruneDaemonState, readDaemonState, retainedActions, writeDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { dispatchKey, reconcilePendingActions } from '../src/daemon/reconcile.js';
 import { cycleFailureDelay, cycleFailureStart, noteCycleFailure } from '../src/daemon/liveness.js';
 import { daemonSummary, runDaemon } from '../src/daemon/run.js';
@@ -13,29 +13,23 @@ import { profileHealth } from '../src/daemon/sessions.js';
 import { retriedSnapshot, type DaemonEffects } from '../src/daemon/effects.js';
 import { snapshotRetryDelayMs } from '../src/daemon/snapshot-retry.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { masterConfigSchema, type MasterConfig, type MasterRun, type WorkerProfile } from '../src/master/profiles.js';
+import type { WorkerProfile } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { loopConfig, loopConfigWithToken, loopEffects, loopState, type LoopConfigOverrides } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const workerToken = 'worker-token-'.padEnd(40, 'x');
-
-async function privateDirectory() {
-  const directory = await temporaryDirectory('daemon');
-  const token = join(directory, 'coordinator.token');
-  await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  return { directory, token };
-}
-function config(credentialFile: string, overrides: Partial<Omit<MasterConfig, 'run'>> & { run?: Partial<MasterRun> } = {}): MasterConfig {
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher,
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a',
-    masterAgentName: 'graphyard-master-project', mergeMethod: 'merge', workers: [], ...overrides });
-}
 function profile(name: string, credentialFile: string, overrides: Partial<WorkerProfile> = {}): WorkerProfile {
   return { name, principal: `${name}-principal`, agentName: `agent-${name}`, mode: 'launch', kind: 'codex',
     credentialFile, agentArgs: [], environment: {}, ...overrides } as WorkerProfile;
+}
+async function workerConfig(names: string[], overrides: LoopConfigOverrides = {}) {
+  const { directory, credentialFile } = await loopConfigWithToken('daemon');
+  const workers = await Promise.all(names.map(async name => {
+    const file = join(directory, `${name}.token`); await writeFile(file, workerToken, { mode: 0o600 }); return profile(name, file);
+  }));
+  return { directory, credentialFile, workers, master: loopConfig({ credentialFile, workers, ...overrides }) };
 }
 const hour = 3_600_000;
 const iso = (offsetMs: number) => new Date(Date.parse('2030-01-01T00:00:00Z') + offsetMs).toISOString();
@@ -52,35 +46,30 @@ const submitted = (overrides: Partial<Work> = {}) => work({
   ...overrides,
 });
 
-function effects(overrides: Partial<DaemonEffects> = {}, log: string[] = []): DaemonEffects {
-  return {
-    agents: () => [],
-    credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
-    snapshot: async () => ({ work: [], now: iso(0) }),
-    closeSession: pane => { log.push(`close:${pane}`); },
-    dispatch: async item => { log.push(`dispatch:${item.key}`); },
-    persist: async () => {},
-    ...overrides,
-  };
-}
+const effects = (overrides: Partial<DaemonEffects> = {}, log: string[] = []): DaemonEffects => loopEffects({
+  credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
+  snapshot: async () => ({ work: [], now: iso(0) }),
+  closeSession: pane => { log.push(`close:${pane}`); },
+  dispatch: async item => { log.push(`dispatch:${item.key}`); },
+  ...overrides,
+});
 
 test('the daemon cursor lives beside the coordinator credential, stays private, and refuses another repository', async () => {
-  const { directory, token } = await privateDirectory();
-  const master = config(token);
+  const { directory, credentialFile, config: master } = await loopConfigWithToken('daemon');
   assert.equal(daemonStatePath(master), join(directory, 'coordinator.daemon.json'));
   const { root } = await gitRepo({ label: 'daemon-root' });
   assert.equal((await readDaemonState(root, master)).cycle, 0, 'a missing cursor is an empty cursor, not a failure');
-  const state = emptyDaemonState(master); state.cycle = 7;
+  const state = loopState(master); state.cycle = 7;
   await writeDaemonState(master, state);
   assert.equal((await stat(daemonStatePath(master))).mode & 0o777, 0o600);
   assert.equal((await readDaemonState(root, master)).cycle, 7);
-  await writeDaemonState(config(token, { repository: 'owner/other' }), emptyDaemonState(config(token, { repository: 'owner/other' })));
+  const other = loopConfig({ credentialFile, repository: 'owner/other' });
+  await writeDaemonState(other, loopState(other));
   await assert.rejects(readDaemonState(root, master), /another Mainworks server or repository/);
 });
 
 test('only one loop owns a repository, and a killed daemon reclaims its own lock immediately', async () => {
-  const { token } = await privateDirectory();
-  const master = config(token); const state = emptyDaemonState(master);
+  const state = loopState((await loopConfigWithToken('daemon')).config);
   acquireDaemonLock(state, { pid: process.pid, host: 'machine-a' }, clock, 20_000);
   assert.equal(state.lock!.pid, process.pid);
   // A live process on this host owns the loop; a second daemon must not double-dispatch.
@@ -97,8 +86,7 @@ test('only one loop owns a repository, and a killed daemon reclaims its own lock
 });
 
 test('an interrupted cursor entry is resolved against Mainworks, never repeated from the cursor alone', async () => {
-  const { token } = await privateDirectory();
-  const master = config(token); const state = emptyDaemonState(master);
+  const state = loopState((await loopConfigWithToken('daemon')).config);
   const landed = work({ id: 'landed', key: 'GY-1', epoch: 1, lease: { owner: 'codex-principal', epoch: 1, expiresAt: iso(60_000) } });
   const lost = work({ id: 'lost', key: 'GY-2' });
   const merged = work({ id: 'merged', key: 'GY-3', stage: 'done', observation: { merged: true } as any });
@@ -131,10 +119,7 @@ test('an interrupted cursor entry is resolved against Mainworks, never repeated 
 });
 
 test('restarting the loop resumes the cursor without dispatching twice', async () => {
-  const { directory, token } = await privateDirectory();
-  const workerCredential = join(directory, 'worker.token');
-  await writeFile(workerCredential, workerToken, { mode: 0o600 });
-  const master = config(token, { workers: [profile('codex', workerCredential)] });
+  const { master } = await workerConfig(['codex']);
   const ready = work();
   const review = submitted({ id: 'work-2', key: 'GY-43', policy: { checks: ['test'], review: true } });
   const calls: string[] = [];
@@ -147,7 +132,7 @@ test('restarting the loop resumes the cursor without dispatching twice', async (
       snapshotWork = snapshotWork.map(entry => entry.id === item.id ? { ...entry, epoch: 1, stage: 'build', lease: { owner: 'codex-principal', epoch: 1, expiresAt: iso(120_000) } } as Work : entry);
     },
   }, calls);
-  let state = emptyDaemonState(master);
+  let state = loopState(master);
   const persisted: DaemonState[] = [];
   const recording = { ...shared, persist: async (value: DaemonState) => { persisted.push(JSON.parse(JSON.stringify(value))); } };
   await runCycle(master, state, recording, () => clock);
@@ -163,10 +148,7 @@ test('restarting the loop resumes the cursor without dispatching twice', async (
 });
 
 test('a dispatch of operator-authorized rework interrupted by a kill is dispatched again on restart', async () => {
-  const { directory, token } = await privateDirectory();
-  const workerCredential = join(directory, 'worker.token');
-  await writeFile(workerCredential, workerToken, { mode: 0o600 });
-  const master = config(token, { workers: [profile('codex', workerCredential)] });
+  const { master } = await workerConfig(['codex']);
   // An operator requested rework: the lease is gone and the build gate is open again, but Mainworks
   // keeps the earlier attempt's submission and PR so the new attempt reuses the same branch.
   const rework = submitted({ stage: 'build', reworkRequested: true, lease: null,
@@ -183,7 +165,7 @@ test('a dispatch of operator-authorized rework interrupted by a kill is dispatch
         : entry);
     },
   }, calls);
-  const state = emptyDaemonState(master);
+  const state = loopState(master);
   // The kill landed between the two cursor writes, so the dispatch is still open against this attempt.
   state.actions[dispatchKey(rework)] = { kind: 'dispatch', work: rework.key, principal: 'codex-principal', epoch: rework.epoch, state: 'started', detail: `Dispatching ${rework.key} to codex`, attempts: 1, cycle: 0, at: iso(0) };
 
@@ -197,10 +179,7 @@ test('a dispatch of operator-authorized rework interrupted by a kill is dispatch
 });
 
 test('one cycle closes finished sessions, dispatches, leaves proofs to CI and the green candidate to GitHub, and measures', async () => {
-  const { directory, token } = await privateDirectory();
-  const workerCredential = join(directory, 'worker.token');
-  await writeFile(workerCredential, workerToken, { mode: 0o600 });
-  const master = config(token, { workers: [profile('codex', workerCredential)], run: { intervalSeconds: 20, proofWorkflow: 'acceptance.yml', deploymentShaField: 'commit' } });
+  const { master } = await workerConfig(['codex'], { run: { intervalSeconds: 20, proofWorkflow: 'acceptance.yml', deploymentShaField: 'commit' } });
   const finished = work({ id: 'finished', key: 'GY-10', stage: 'done', delivery: { mergedAt: iso(-hour), mergeSha: 'c'.repeat(40), authorizationRevision: 5 },
     sessions: [{ id: 'codex-principal:1', kind: 'implementation', principal: 'codex-principal', epoch: 1, runtime: 'codex', host: 'machine-a', pane: 'pane-1', subject: 'GY-10', state: 'running' }] as Work['sessions'] });
   const ready = work();
@@ -214,7 +193,7 @@ test('one cycle closes finished sessions, dispatches, leaves proofs to CI and th
     closeSession: pane => { closed = true; log.push(`close:${pane}`); },
     snapshot: async () => ({ work: [closed ? { ...finished, sessions: [] } : finished, ready, acceptance, mergeable], now: iso(0) }),
   }, log);
-  const state = emptyDaemonState(master);
+  const state = loopState(master);
   const result = await runCycle(master, state, deps, () => clock);
   // GY-1235: no proof is requested (CI runs the unit tests, UAT the end-to-end ones) and GitHub merges the green candidate.
   assert.deepEqual(log, ['close:pane-1', 'dispatch:GY-42']);
@@ -233,11 +212,10 @@ test('one cycle closes finished sessions, dispatches, leaves proofs to CI and th
 });
 
 test('a disabled automatic merge keeps the loop cycling, never merges, and asks no operator for a merge GitHub makes', async () => {
-  const { token } = await privateDirectory();
-  const master = config(token, {});
+  const { config: master } = await loopConfigWithToken('daemon');
   const mergeable = submitted({ id: 'mergeable', key: 'GY-45', stage: 'merge', gates: [{ name: 'merge', passed: true, reasons: [] }] });
   const log: string[] = [];
-  const state = emptyDaemonState(master);
+  const state = loopState(master);
   const result = await runCycle(master, state, effects({ snapshot: async () => ({ work: [mergeable], now: iso(0) }) }, log), () => clock);
   assert.deepEqual(log.filter(entry => entry.startsWith('merge')), []);
   assert.deepEqual(result.actions.filter(action => action.kind === 'merge' || action.kind === 'attention'), [], 'GY-1235: GitHub merges on its branch protection');
@@ -245,12 +223,10 @@ test('a disabled automatic merge keeps the loop cycling, never merges, and asks 
 });
 
 test('an unhealthy profile is routed around', async () => {
-  const { directory, token } = await privateDirectory();
-  const first = join(directory, 'first.token'), second = join(directory, 'second.token');
-  await writeFile(first, workerToken, { mode: 0o600 }); await writeFile(second, workerToken, { mode: 0o600 });
-  const profiles = [profile('broken', first), profile('spare', second), profile('observed', second, { mode: 'existing' })];
-  const master = config(token, { workers: profiles });
-  const state = emptyDaemonState(master);
+  const { credentialFile, workers } = await workerConfig(['broken', 'spare']);
+  const profiles = [...workers, profile('observed', workers[1].credentialFile!, { mode: 'existing' })];
+  const master = loopConfig({ credentialFile, workers: profiles });
+  const state = loopState(master);
   const health = profileHealth(profiles, { broken: { available: false, reason: 'Worker credential file is unreadable' }, spare: { available: true, reason: null }, observed: { available: true, reason: null } },
     [], state, clock);
   assert.deepEqual(health.map(entry => entry.healthy), [false, true, false]);
@@ -268,11 +244,8 @@ test('an unhealthy profile is routed around', async () => {
 });
 
 test('a failed launch backs its item off for a minute instead of cooling off the profile (GY-3103)', async () => {
-  const { directory, token } = await privateDirectory();
-  const first = join(directory, 'first.token'), second = join(directory, 'second.token');
-  await writeFile(first, workerToken, { mode: 0o600 }); await writeFile(second, workerToken, { mode: 0o600 });
-  const master = config(token, { workers: [profile('flaky', first), profile('spare', second)] });
-  const state = emptyDaemonState(master);
+  const { master } = await workerConfig(['flaky', 'spare']);
+  const state = loopState(master);
   const attempted: string[] = [];
   const items = [work({ id: 'one', key: 'GY-61' })];
   let at = clock;
@@ -294,8 +267,7 @@ test('a failed launch backs its item off for a minute instead of cooling off the
 });
 
 test('the cursor stays bounded without discarding an unresolved action, and status reports the loop', () => {
-  const { directory: _ } = { directory: '' };
-  const state = emptyDaemonState(masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project' }));
+  const state = loopState();
   for (let index = 0; index < retainedActions + 50; index++) state.actions[`done:${index}`] = { kind: 'review', work: `GY-${index}`, principal: null, epoch: null, state: 'done', detail: 'recorded', attempts: 1, cycle: index, at: iso(index) };
   state.actions.stuck = { kind: 'proof', work: 'GY-9', principal: null, epoch: null, state: 'indeterminate', detail: 'interrupted', attempts: 1, cycle: 0, at: iso(-hour) };
   for (let index = 0; index < 150; index++) state.metrics.push({ cycle: index, at: iso(index), open: 1, actions: 0 });
@@ -313,9 +285,8 @@ test('the cursor stays bounded without discarding an unresolved action, and stat
 });
 
 test('runDaemon holds the lock while cycling, releases it on exit, and stops on a signal', async () => {
-  const { token } = await privateDirectory();
-  const master = config(token);
-  const state = emptyDaemonState(master);
+  const { config: master } = await loopConfigWithToken('daemon');
+  const state = loopState(master);
   const locks: (DaemonState['lock'])[] = [];
   const deps = effects({ persist: async value => { locks.push(value.lock); } });
   const once = await runDaemon(master, state, deps, { once: true, intervalMs: 20_000, identity: { pid: process.pid, host: 'machine-a' }, signals: [], log: () => {} });
@@ -325,7 +296,7 @@ test('runDaemon holds the lock while cycling, releases it on exit, and stops on 
 
   const cycles: number[] = [];
   const continuous = effects({ snapshot: async () => { cycles.push(cycles.length); if (cycles.length >= 2) process.emit('SIGUSR2' as NodeJS.Signals); return { work: [], now: iso(0) }; } });
-  const stopped = await runDaemon(master, emptyDaemonState(master), continuous, { intervalMs: 5, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: () => {} });
+  const stopped = await runDaemon(master, loopState(master), continuous, { intervalMs: 5, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: () => {} });
   assert.ok(stopped.stopped);
   assert.ok(stopped.cycles.length >= 2);
 });
@@ -335,11 +306,8 @@ test('dispatch cursor keys change with the attempt', () => {
 });
 
 test('record() bounds an over-long action detail instead of failing the cycle', async () => {
-  const { directory, token } = await privateDirectory();
-  const worker = join(directory, 'worker.token');
-  await writeFile(worker, workerToken, { mode: 0o600 });
-  const master = config(token, { workers: [profile('verbose', worker)] });
-  const state = emptyDaemonState(master);
+  const { master } = await workerConfig(['verbose']);
+  const state = loopState(master);
   const item = work({ id: 'long', key: 'GY-179' });
   const error = `Herdr refused the operation: ${'x'.repeat(actionDetailMax * 2)}`;
   const result = await runCycle(master, state, effects({
@@ -357,10 +325,7 @@ test('record() bounds an over-long action detail instead of failing the cycle', 
 });
 
 test('unit:state-bounded-at-persist — no value over a schema bound can fail the cursor write or the cycle', async () => {
-  const { directory, token } = await privateDirectory();
-  const credential = join(directory, 'worker.token');
-  await writeFile(credential, workerToken, { mode: 0o600 });
-  const master = config(token, { workers: [profile('codex', credential)], run: { proofWorkflow: 'acceptance.yml' } });
+  const { master } = await workerConfig(['codex'], { run: { proofWorkflow: 'acceptance.yml' } });
   const ready = work({ id: 'ready', key: 'GY-7' });
   const mergeable = submitted({ id: 'mergeable', key: 'GY-8', stage: 'merge', gates: [{ name: 'merge', passed: true, reasons: [] }] });
   // A proof list long enough that the silence subject quoting it runs past its 500-character bound.
@@ -370,7 +335,7 @@ test('unit:state-bounded-at-persist — no value over a schema bound can fail th
   // Every write is judged by the schema exactly as the cursor file is.
   const persist = async (next: DaemonState) => { written.push(daemonStateSchema.parse(JSON.parse(JSON.stringify(next)))); };
   const deps = effects({ snapshot: async () => ({ work: [ready, mergeable, proving], now: iso(0) }), persist });
-  const state = emptyDaemonState(master);
+  const state = loopState(master);
   // An attempt counter one short of its bound, due for a retry: the retry is attempt 1001.
   state.cycle = 40;
   state.actions[dispatchKey(ready)] = { kind: 'dispatch', work: ready.key, principal: 'codex-principal', epoch: 0, state: 'failed', detail: 'Dispatch failed', attempts: 1000, cycle: 0, at: iso(-hour) };
@@ -390,12 +355,11 @@ test('unit:state-bounded-at-persist — no value over a schema bound can fail th
 });
 
 test('unit:fast-failure-backoff — a transient read failure costs seconds, not the idle interval', async () => {
-  const { token } = await privateDirectory();
   // Backoff starts from min(interval, the 30 s actionable interval) and doubles to the ceiling.
   const interval = 300_000;
   assert.equal(cycleFailureStart(interval), 30_000);
-  const master = config(token);
-  const state = emptyDaemonState(master);
+  const { config: master } = await loopConfigWithToken('daemon');
+  const state = loopState(master);
   const delays: number[] = [];
   for (let failure = 0; failure < 5; failure++) delays.push((await noteCycleFailure(state, new Error('The operation was aborted due to timeout'), 'cycle', { now: clock, intervalMs: interval, persist: async () => {} })).delayMs);
   assert.ok(delays[0] <= 30_000, `the first failure waits at most 30 s (waited ${delays[0]}ms)`);
@@ -408,7 +372,7 @@ test('unit:fast-failure-backoff — a transient read failure costs seconds, not 
   // A snapshot GET that fails once and then answers is retried inside the cycle: not a failed cycle.
   let reads = 0;
   const flaky = async () => { reads += 1; if (reads === 1) throw new Error('The operation was aborted due to timeout'); return { work: [], now: iso(0) }; };
-  const fresh = emptyDaemonState(master);
+  const fresh = loopState(master);
   const once = { once: true, intervalMs: interval, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2' as NodeJS.Signals], now: () => clock, log: () => {} };
   const recovered = await runDaemon(master, fresh, effects({ snapshot: retriedSnapshot(flaky, () => 1) }), once);
   assert.equal(reads, 2, 'the read was tried again');
@@ -417,7 +381,7 @@ test('unit:fast-failure-backoff — a transient read failure costs seconds, not 
   assert.equal(fresh.failures.total, 0);
   // Two failures in a row fail the cycle, and that failure waits seconds, not the 300 s interval.
   let down = 0;
-  const failing = emptyDaemonState(master);
+  const failing = loopState(master);
   const outage = await runDaemon(master, failing, effects({ snapshot: retriedSnapshot(async () => { down += 1; throw new Error('connect ECONNREFUSED'); }, () => 1) }), once);
   assert.equal(down, 2, 'a read is retried once, not more');
   assert.equal(outage.failed.length, 1);
@@ -429,8 +393,7 @@ test('unit:fast-failure-backoff — a transient read failure costs seconds, not 
   const start = Date.parse('2030-01-10T00:00:00Z');
   const iso = (at: number) => new Date(at).toISOString();
   const sha = (n: number) => String(n).padStart(40, 'c');
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = loopConfig({ cliPath: '/bin/graphyard' });
   const flakyName = 'unit:fleet-panel-renders — the fleet panel renders';
 
   /** An item as the snapshot lists it, around the fields the old flake filer read. */
@@ -438,19 +401,16 @@ test('unit:fast-failure-backoff — a transient read failure costs seconds, not 
     policy: { checks: ['test', 'typecheck'], review: true }, createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start), epoch: 1, gates: [], ...fields });
 
   test('unit:daemon-passed-reruns — a day of loop cycles over passed reruns and recorded trial flakes files no work item, though the filing effect and the failed-log read stand ready', async () => {
-    const state = emptyDaemonState(config);
+    const state = loopState(config);
     const work: Work[] = [], filed: string[] = [], reads: number[] = [];
     let now = start;
-    const effects = {
-      agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
+    const effects = loopEffects({
       snapshot: async () => ({ work, now: iso(now) }),
-      closeSession: () => {}, dispatch: async () => {},
       decide: async () => { throw new Error('the soak decides nothing'); }, decisions: async () => ({ decisions: [] }),
-      persist: async () => {},
       // What the old filer consumed: each passed rerun's failed log read, and the operator-agent filing route.
       failedTests: async (job: number) => { reads.push(job); return [flakyName]; },
       fileFaultClass: async (input: { title: string }) => { filed.push(input.title); throw new Error(`no work item is filed for a flake (GY-2086): ${input.title}`); },
-    } as unknown as DaemonEffects;
+    } as unknown as Partial<DaemonEffects>);
     // One merged item whose `test` check failed and passed on its rerun, one whose merge ledger keeps
     // a trial flake (the trial's test files failed and passed on their rerun of the same merge commit),
     // and one with a main guard flake: every shape the flake filer once read.
@@ -480,8 +440,6 @@ test('unit:fast-failure-backoff — a transient read failure costs seconds, not 
   const start = Date.parse('2030-05-01T00:00:00Z'), iso = (at: number) => new Date(at).toISOString();
   const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
   const tip = sha('main-tip');
-  const configFor = (credentialFile: string) => masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
   const passed = ['ready', 'build', 'review', 'test'];
   const submitted = (n: number, minutesAgo: number) => {
     const candidate = { sha: sha(`head${n}`), baseSha: tip, pr: n, branch: `graphyard/gy-${n}-1`, author: 'worker' };
@@ -494,9 +452,7 @@ test('unit:fast-failure-backoff — a transient read failure costs seconds, not 
   };
 
   test('unit:daemon-single-merge-trial — a cycle with submitted heads starts exactly one trial (the merge writer\'s), a cursor preserves old shadow verdicts as passive data, and master status has no shadowGate', async () => {
-
-    const directory = await temporaryDirectory('no-shadow-trial');
-    const config = configFor(join(directory, 'coordinator.token'));
+    const { config } = await loopConfigWithToken('no-shadow-trial', { cliPath: '/bin/graphyard', run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
     const work = [submitted(2, 5), submitted(1, 30)];
     const trials: string[] = [];
     const mergeWriter: MergeWriterReads = {
@@ -509,20 +465,15 @@ test('unit:fast-failure-backoff — a transient read failure costs seconds, not 
     // An effects object still carrying the old `shadow` reads: the cycle never touches them.
     const shadow = new Proxy({}, { get: (_, name) => { throw new Error(`the cycle read the deleted shadow gate (${String(name)})`); } });
     const github = new Proxy({}, { get: (_, name) => { throw new Error(`the cycle called GitHub (${String(name)})`); } });
-    const effects = {
-      agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}), snapshot: async () => ({ work, now: iso(start) }),
-      closeSession: () => {}, dispatch: async () => {},
-      decisions: async () => ({ decisions: [] }), persist: async () => {},
-      github, merge: github, shadow, mergeWriter,
-    } as unknown as DaemonEffects;
-    const state = emptyDaemonState(config), now = () => start;
+    const effects = loopEffects({ snapshot: async () => ({ work, now: iso(start) }), decisions: async () => ({ decisions: [] }), github, merge: github, shadow, mergeWriter } as unknown as Partial<DaemonEffects>);
+    const state = loopState(config), now = () => start;
     await runCycle(config, state, effects, now);
     await mergeWriterIdle(state);
     assert.deepEqual(trials, [sha(`merge:${sha('head1')}`)], 'one trial, the merge writer\'s, of the oldest head');
     assert.ok(!('shadowGate' in daemonSummary(state, start, 60_000, config.hostId)), 'the loop summary has no shadowGate');
 
     // A cursor an older loop wrote preserves its shadow verdicts as passive unknown data.
-    const legacy = { ...emptyDaemonState(config), shadow: [{ key: 'GY-1', id: 'w1', head: sha('head1'), baseTip: tip, mergeSha: null, risk: 'normal', build: 'pass', tests: { passed: 0, failed: [], files: 0 }, conflict: [], durationMs: 1, at: iso(start), outcome: 'pending' }] };
+    const legacy = { ...loopState(config), shadow: [{ key: 'GY-1', id: 'w1', head: sha('head1'), baseTip: tip, mergeSha: null, risk: 'normal', build: 'pass', tests: { passed: 0, failed: [], files: 0 }, conflict: [], durationMs: 1, at: iso(start), outcome: 'pending' }] };
     await writeFile(daemonStatePath(config), JSON.stringify(legacy));
     const loaded = await readDaemonState(root, config);
     assert.deepEqual((loaded as unknown as typeof legacy).shadow, legacy.shadow, 'the old verdicts are preserved as passive data');

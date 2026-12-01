@@ -1,13 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
 import { selectFleetSession, type FleetClient, type FleetSelection } from '../src/fleet.js';
 import { masterProfile } from '../src/master/master-session.js';
 import { chooseSession, emptyRegistry, proposedRuntimes, unobservedQuota, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 
 /**
  * GY-3091: on 2026-11-04 the master pane closed on a provider limit, but a master-role registry
@@ -20,11 +18,7 @@ const HOST = 'machine-a', MASTER = 'graphyard-master-project';
 const clock = Date.parse('2026-11-05T02:00:00Z');
 const iso = (at: number) => new Date(at).toISOString();
 
-async function config(): Promise<MasterConfig> {
-  const directory = await temporaryDirectory('master-orphan');
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: `${directory}/coordinator.token`, cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: HOST, masterAgentName: MASTER, workers: [] });
-}
+const config = async () => (await loopConfigWithToken('master-orphan', { cliPath: '/bin/graphyard' })).config;
 
 /** A master role on one codex account, concurrency 1, with the orphaned session holding its slot. */
 function registryFixture() {
@@ -55,11 +49,9 @@ function registryFixture() {
 /** The loop's effects with the production session listing and end over the fixture registry, and the real role selection behind the launch. */
 function effectsFor(master: MasterConfig, registry: ReturnType<typeof registryFixture>, herdr: { agents: { name?: string; pane_id?: string; agent_status?: string }[]; available: boolean }) {
   const launched: string[] = [], ended: { session: string; reason: string }[] = [];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [], now: iso(clock) }),
     agents: () => herdr.agents, herdr: () => herdr,
-    credentials: async () => ({}),
-    closeSession: () => undefined,
     dispatch: async () => { throw new Error('no worker dispatch in this test'); },
     masterSession: {
       launch: async () => {
@@ -71,15 +63,14 @@ function effectsFor(master: MasterConfig, registry: ReturnType<typeof registryFi
       // Imported when called, so the test fails as a test case on a base that lacks the listing.
       live: async () => (await import('../src/master/registry-slot.js')).liveMasterSessions(master, registry.client),
     },
-    persist: async () => undefined,
-  };
+  });
   return { effects, launched, ended };
 }
 
 test('e2e:master-orphan-slot-released — a live master session the loop does not name, with no Herdr pane, is ended and the master launches', async () => {
   const master = await config(), registry = registryFixture();
   const { effects, launched, ended } = effectsFor(master, registry, { agents: [{ name: 'graphyard-claude-1', pane_id: 'p21A', agent_status: 'working' }], available: true });
-  const state = emptyDaemonState(master);
+  const state = loopState(master);
   // The loop's own record names an older session, already gone from the registry, and its pane.
   state.master = { ...state.master, agentName: MASTER, pane: 'pOld', runtime: 'codex', account: 'codex', session: 'session-ended-long-ago', startedAt: iso(clock - 10 * 3_600_000) };
   await runCycle(master, state, effects, () => clock);
@@ -97,7 +88,7 @@ test('unit:master-slot-end-failure-recorded — a failed end is a failed action 
   {
     const registry = registryFixture();
     const { effects, launched } = effectsFor(master, registry, { agents: [], available: true });
-    const state = emptyDaemonState(master);
+    const state = loopState(master);
     state.master = { ...state.master, agentName: MASTER, pane: 'pOld', session: 'orphan-4e18' };
     registry.failing('The agent registry at https://graphyard.example answered 503');
     await runCycle(master, state, effects, () => clock);
@@ -114,7 +105,7 @@ test('unit:master-slot-end-failure-recorded — a failed end is a failed action 
   {
     const registry = registryFixture();
     const { effects, launched, ended } = effectsFor(master, registry, { agents: [], available: false });
-    await runCycle(master, emptyDaemonState(master), effects, () => clock);
+    await runCycle(master, loopState(master), effects, () => clock);
     assert.deepEqual(ended, [], 'an unreadable Herdr inventory ends nothing');
     assert.deepEqual(launched, []);
     assert.deepEqual(registry.live(), ['orphan-4e18']);
@@ -122,7 +113,7 @@ test('unit:master-slot-end-failure-recorded — a failed end is a failed action 
   {
     const registry = registryFixture();
     const { effects, launched, ended } = effectsFor(master, registry, { agents: [{ name: MASTER, pane_id: 'pLive', agent_status: 'working' }], available: true });
-    await runCycle(master, emptyDaemonState(master), effects, () => clock);
+    await runCycle(master, loopState(master), effects, () => clock);
     assert.deepEqual(ended, [], 'a master session with a live pane keeps its slot');
     assert.deepEqual(launched, []);
     assert.deepEqual(registry.live(), ['orphan-4e18']);

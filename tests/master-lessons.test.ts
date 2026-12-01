@@ -12,7 +12,7 @@ import type { FleetClient } from '../src/fleet.js';
 import { launchMasterSession } from '../src/master/master-session.js';
 import { masterConfinementVariable } from '../src/master/confinement.js';
 import { lessonCommand } from '../src/master/lessons.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { workerPrompt } from '../src/master/dispatch.js';
 import { emptyProjectMemory, masterLessons, recordNoteInMemory, reconcileMasterMemory } from '../src/model/project-memory.js';
 import { readProjectMemory, recordedMasterMemory } from '../src/project-memory.js';
@@ -49,7 +49,7 @@ test('e2e:master-lessons — lesson add stores a lesson the next master launch p
   await writeFile(join(binary, 'bwrap'), '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do if [ "$1" = "--" ]; then shift; exec "$@"; fi; shift; done\necho "fixture bwrap stub: no -- separator" >&2\nexit 1\n', { mode: 0o700 });
   const home = await temporaryDirectory('claude-a', homes);
   const account = { name: 'claude-a', runtime: 'claude', model: 'test', credential: { host: 'test-host', home }, enabled: true, maxSessions: null, quota: { ...unobservedQuota } };
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', repository: 'owner/lessons', baseBranch: 'main', hostId: 'test-host', credentialFile: join(credentials, 'coordinator.token'), cliPath: '/bin/graphyard', githubAppId: 1, workers: [], masterAgentName: 'lessons-master', run: { launchStartSeconds: 10 } });
+  const config = loopConfig({ repository: 'owner/lessons', hostId: 'test-host', credentialFile: join(credentials, 'coordinator.token'), cliPath: '/bin/graphyard', githubAppId: 1, masterAgentName: 'lessons-master', run: { launchStartSeconds: 10 } });
   const registry: AgentRegistry = { ...emptyRegistry(), accounts: [account],
     runtimes: proposedRuntimes.filter(entry => entry.name === 'claude').map(entry => ({ ...entry, launch: { ...entry.launch, args: [...entry.launch.args, '--setting-sources', 'user'], environment: { PATH: `${binary}:${process.env.PATH}`, GY_RUNTIME: entry.name } } })),
     models: [{ name: 'test', id: null, cost: { inputPerMTok: null, outputPerMTok: null }, capability: { tier: 'strong', contextTokens: null } }],

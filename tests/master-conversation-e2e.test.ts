@@ -10,10 +10,9 @@ import { emptyRegistry, proposedRuntimes, unobservedQuota, type AgentRegistry, t
 import type { FleetClient } from '../src/fleet.js';
 import { launchMasterSession, masterSessionEffects } from '../src/master/master-session.js';
 import { captureConversation } from '../src/master/conversation.js';
-import { emptyDaemonState, readDaemonState, writeDaemonState } from '../src/daemon/state.js';
+import { readDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 
@@ -35,7 +34,7 @@ async function fixture() {
     await writeFile(join(home, 'login-marker'), name);
     return { name, runtime: name.split('-')[0], model: 'test', credential: { host: 'test-host', home }, enabled: true, maxSessions: null, quota: { ...unobservedQuota } };
   }));
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', repository: 'owner/repo', baseBranch: 'main', hostId: 'test-host', credentialFile: join(credentials, 'coordinator.token'), cliPath: '/bin/graphyard', githubAppId: 1, workers: [], masterAgentName: 'test-master', run: { launchStartSeconds: 10 } });
+  const config = loopConfig({ repository: 'owner/repo', hostId: 'test-host', credentialFile: join(credentials, 'coordinator.token'), cliPath: '/bin/graphyard', githubAppId: 1, masterAgentName: 'test-master', run: { launchStartSeconds: 10 } });
   const registry: AgentRegistry = { ...emptyRegistry(), accounts, runtimes: proposedRuntimes.filter(runtime => ['claude', 'codex'].includes(runtime.name)).map(runtime => ({ ...runtime, launch: { ...runtime.launch, args: [...runtime.launch.args, ...(runtime.name === 'claude' ? ['--setting-sources', 'user'] : [])], environment: { PATH: `${binary}:${process.env.PATH}`, GY_RUNTIME: runtime.name } } })),
     models: [{ name: 'test', id: null, cost: { inputPerMTok: null, outputPerMTok: null }, capability: { tier: 'strong', contextTokens: null } }], roles: [{ name: 'master', accounts: accounts.map(account => account.name), concurrency: 1 }] };
   let accountIndex = 0, allocation = 0, paneId = 0, stallPrompt = false;
@@ -98,16 +97,15 @@ async function fixture() {
     const child = panes.get(pane)?.child;
     if (child && child.exitCode === null) { child.stdin.end(); const [code] = await once(child, 'exit'); assert.equal(code, 0, panes.get(pane)!.error); }
   };
-  let state = emptyDaemonState(config);
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work: [], now: new Date().toISOString() }), agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}), closeSession: stop,
-    dispatch: async () => { throw new Error('No workers in the continuity fixture'); }, persist: state => writeDaemonState(config, state),
+  let state = loopState(config);
+  const effects = loopEffects({
+    closeSession: stop, dispatch: async () => { throw new Error('No workers in the continuity fixture'); }, persist: state => writeDaemonState(config, state),
     masterSession: { ...masterSessionEffects(root, () => config, run), initialize: undefined, pendingCauses: async () => [], end: client.end,
       launch: async (handover, previous) => {
         const { delivery: _, ...launched } = await launchMasterSession(root, config, { agents: [], available: true }, handover, run, { registry: client, quota: false, smoke: async () => ({ ok: true, error: null }) }, previous);
         return launched;
       } },
-  };
+  });
   return { root, config, accounts, ended, get state() { return state; }, select: (index: number) => { accountIndex = index; },
     fail: (value: boolean) => { for (const runtime of registry.runtimes) runtime.launch.environment.GY_FAIL_RESUME = value ? '1' : '0'; },
     launch: async () => { await runCycle(config, state, effects); assert.equal(state.actions['master:launch']?.state, 'done', state.actions['master:launch']?.detail); return state.master; },

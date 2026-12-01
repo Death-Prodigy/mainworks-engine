@@ -10,10 +10,9 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { largeTranscript } from './helpers/large-transcript.js';
 import { adoptConversation, captureConversation, masterInputs } from '../src/master/conversation.js';
 import { masterSessionEffects } from '../src/master/master-session.js';
-import { emptyDaemonState, daemonStateSchema } from '../src/daemon/state.js';
+import { daemonStateSchema } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { listen } from './helpers/http-server.js';
 
@@ -33,25 +32,24 @@ test('e2e:master-large-transcript-wake — live native process receives incident
     await largeTranscript(transcript, [user('launch', 'Original launch')], [user('person', 'Keep this exact pending question')]);
     await appendFile(transcript, '\n');
     await assert.rejects(readFile(transcript), { code: 'ERR_FS_FILE_TOO_LARGE' });
-    const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', repository: 'owner/project', baseBranch: 'main',
-      hostId: 'test', masterAgentName: 'master', credentialFile: join(root, 'coordinator.token'), cliPath: '/bin/graphyard', workers: [] });
+    const config = loopConfig({ hostId: 'test', masterAgentName: 'master', credentialFile: join(root, 'coordinator.token'), cliPath: '/bin/graphyard' });
     let now = Date.now(), broken = true, deliveries = 0, retries = 0;
-    let state = emptyDaemonState(config);
+    let state = loopState(config);
     const work = [{ id: 'item', key: 'GY-1', title: 'Repair incident', stage: 'build', ready: false, epoch: 0, revision: 1, policyRevision: 1,
       type: 'bug', criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }], dependencies: [], evidence: [], gates: [], workspaces: [], blocker: 'Deployment incident', createdAt: new Date(now).toISOString() }] as unknown as Work[];
     const native = masterSessionEffects(root, () => config, async (_command, args) => {
       if (args[0] === 'agent' && args[1] === 'prompt') { deliveries++; await send({ input: args[3], partial: true }); return JSON.stringify({ result: {} }); }
       throw new Error(`Unexpected Herdr call: ${args.join(' ')}`);
     });
-    const effects: DaemonEffects = {
-      snapshot: async () => ({ work, now: new Date(now).toISOString() }), agents: () => [{ name: 'master', pane_id: 'live', agent_status: 'working' }],
-      credentials: async () => ({}), closeSession: () => assert.fail('keep the live master'), dispatch: async () => assert.fail('no worker'), persist: async () => {},
+    const effects = loopEffects({
+      snapshot: async () => ({ work, now: new Date(now).toISOString() }), agents: () => [{ name: 'master', pane_id: 'live', agent_status: 'working' }], herdr: undefined,
+      closeSession: () => assert.fail('keep the live master'), dispatch: async () => assert.fail('no worker'),
       masterSession: { wake: native.wake, launch: async () => assert.fail('retain the live conversation'), initialize: async () => {
         retries++;
         return adoptConversation(root, { runtime: 'claude', account: 'account', environment: { CLAUDE_CONFIG_DIR: broken ? join(home, 'unavailable') : home },
           origins: masterInputs(root, config.masterAgentName), prompts: [{ origin: 'launch', text: 'Original launch' }] });
       } },
-    };
+    });
     await runCycle(config, state, effects, () => now);
     assert.equal(deliveries, 1);
     assert.match(state.actions['master:continuity'].detail, /Cannot recover/);
@@ -79,8 +77,7 @@ test('e2e:master-large-transcript-wake — live native process receives incident
 
 for (const initialized of [false, true]) test(`integration:master-large-transcript-wake — absent master launches once after actual native read failure (continuity ${initialized})`, async t => {
   const root = await temporaryDirectory('absent-unreadable-master'), home = await temporaryDirectory('absent-master-login');
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', repository: 'owner/project', baseBranch: 'main',
-    hostId: 'test', masterAgentName: 'master', credentialFile: join(root, 'coordinator.token'), cliPath: '/bin/graphyard', workers: [] });
+  const config = loopConfig({ hostId: 'test', masterAgentName: 'master', credentialFile: join(root, 'coordinator.token'), cliPath: '/bin/graphyard' });
   const folder = join(home, 'projects', root.replace(/[^A-Za-z0-9]/g, '-'));
   await mkdir(folder, { recursive: true });
   const original = join(root, 'original.jsonl'), transcript = join(folder, 'old.jsonl');
@@ -91,7 +88,7 @@ for (const initialized of [false, true]) test(`integration:master-large-transcri
   await mkdir(join(root, '.graphyard/launch'), { recursive: true });
   await writeFile(origins, JSON.stringify({ origin: 'launch', event: 'launch' }) + '\n');
   const adopt = () => adoptConversation(root, { runtime: 'claude', account: 'old-account', environment: { CLAUDE_CONFIG_DIR: home }, origins, prompts: [] });
-  let state = emptyDaemonState(config);
+  let state = loopState(config);
   state.master = { ...state.master, agentName: 'master', account: 'old-account', runtime: 'claude', session: 'old-session', startedAt: new Date().toISOString(), continuity: initialized ? await adopt() : null };
   const requestFile = join(root, '.graphyard/launch/master.request');
   await writeFile(requestFile, 'Original operator goal');
@@ -112,9 +109,9 @@ for (const initialized of [false, true]) test(`integration:master-large-transcri
   const work = [{ id: 'item', key: 'GY-1', title: 'Ship the operator goal', priority: 1, stage: 'build', ready: false, epoch: 0, revision: 1, policyRevision: 1,
     type: 'bug', criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }], dependencies: [], evidence: [], gates: [], workspaces: [], blocker: 'Delivery blocked on repair', candidate: { sha: 'candidate-head' },
     humanRequest: { kind: 'goals-and-priorities', needed: 'Finish the current release', answer: 'Go ahead' }, createdAt: new Date().toISOString() }] as unknown as Work[];
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work, now: new Date().toISOString() }), agents: () => present ? [{ name: 'master', pane_id: 'replacement', agent_status: 'working' }] : [],
-    credentials: async () => ({}), closeSession: () => assert.fail('do not close a healthy replacement'), dispatch: async () => assert.fail('no worker'), persist: async () => {},
+  const effects = loopEffects({
+    snapshot: async () => ({ work, now: new Date().toISOString() }), agents: () => present ? [{ name: 'master', pane_id: 'replacement', agent_status: 'working' }] : [], herdr: undefined,
+    closeSession: () => assert.fail('do not close a healthy replacement'), dispatch: async () => assert.fail('no worker'),
     masterSession: { initialize, end: async session => { assert.equal(session, 'old-session'); ended++; }, launch: async (handoff, previous) => {
       launches++;
       await writeFile(requestFile, handoff);
@@ -135,7 +132,7 @@ for (const initialized of [false, true]) test(`integration:master-large-transcri
         prompts: [{ origin: 'launch', text: handoff }] });
       return { agentName: 'master', pane: 'replacement', runtime: 'claude', account: 'new-account', session: 'new-session', continuity };
     } },
-  };
+  });
   try {
     await runCycle(config, state, effects);
     assert.equal(launches, 1);
