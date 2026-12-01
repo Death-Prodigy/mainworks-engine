@@ -60,6 +60,8 @@ test('unit:seatbelt-profile-from-bwrap-words — Seatbelt profile translates bwr
   ];
   const plan = seatbeltPlan(fixedArgv, { PATH: '/usr/bin', HOME: scratch });
   const keychains = canonical(join(userInfo().homedir, 'Library', 'Keychains'));
+  const loginKeychain = canonical(join(userInfo().homedir, 'Library', 'Keychains', 'login.keychain-db'));
+  assert.ok(loginKeychain.startsWith(`${keychains}/`), '~/Library/Keychains/login.keychain-db is covered by the denied Keychains subpath');
   const keychainDenial = `(deny file-read* file-write* (subpath ${JSON.stringify(keychains)}))`;
 
   assert.deepEqual(plan.command, ['claude', '--print'], 'Landlock socket words are consumed and the command is kept');
@@ -157,13 +159,12 @@ test('unit:seatbelt-profile-from-bwrap-words — Seatbelt profile translates bwr
     });
     assert.ok(stillConfined && stillConfined.wrapper[0] === '/usr/bin/bwrap', 'coordinatorConfinement never turns off');
     const missingRepo = join(repoBase, 'not-a-repo');
-    mkdirSync(missingRepo, { recursive: true });
     const missingGit = await coordinatorConfinementRefusal({
       kind: 'claude', args: [], coordinatorRoot: missingRepo, sessionDirectory: missingRepo,
       platform: 'linux', bwrap: '/usr/bin/bwrap', mountNamespaceWorks: true,
     });
     assert.match(missingGit ?? '', /not a git repository.*never starts a session unconfined/,
-      'an existing directory without .git is refused even when namespaces work');
+      'a missing checkout is refused even when namespaces work');
     await assert.rejects(
       () => sessionConfinement('claude', [], { directory: missingRepo, maskProbe: null }, missingRepo),
       /never starts a session unconfined/,
@@ -172,6 +173,13 @@ test('unit:seatbelt-profile-from-bwrap-words — Seatbelt profile translates bwr
     assert.throws(() => headlessConfinementWrapper(missingRepo, missingRepo, '/usr/bin/bwrap'),
       /not a git repository.*never starts a session unconfined/,
       'the synchronous headless launcher refuses the same missing Git metadata');
+    mkdirSync(missingRepo, { recursive: true });
+    assert.equal(await coordinatorConfinementRefusal({
+      kind: 'claude', args: [], coordinatorRoot: missingRepo, sessionDirectory: missingRepo,
+      platform: 'linux', bwrap: '/usr/bin/bwrap', mountNamespaceWorks: true,
+    }), null, 'Linux can confine an existing directory before Git initialization');
+    assert.ok(headlessConfinementWrapper(missingRepo, missingRepo, '/usr/bin/bwrap').includes('--ro-bind'),
+      'headless sessions keep their read-only wrapper before Git initialization');
     git(missingRepo, 'init', '-b', 'main');
     assert.equal(await coordinatorConfinementRefusal({
       kind: 'claude', args: [], coordinatorRoot: missingRepo, sessionDirectory: missingRepo,

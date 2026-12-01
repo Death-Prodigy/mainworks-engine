@@ -1,6 +1,6 @@
 {
   "kind": "command",
-  "name": "macOS session confinement translates bwrap words into a Seatbelt profile with denied Keychain files, operator logins and no off switch; a checkout without Git metadata is refused even when namespaces work (GY-4523)",
+  "name": "macOS confinement denies ~/Library/Keychains/login.keychain-db and operator logins with no off switch; Linux confinement still supports directories before Git initialization (GY-4523)",
   "run": "node --import tsx tests/helpers/run-tests.ts tests/seatbelt-profile-from-bwrap-words.test.ts",
   "timeoutSeconds": 60
 }
