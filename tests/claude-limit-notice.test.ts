@@ -4,7 +4,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { detectRuntimeExhaustion } from '../src/master/runtime-prompt.js';
 import { providerLimit } from '../src/model/capacity.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import type { WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { recordObservedExhaustion, selectAccount } from '../src/master/environments.js';
 import type { FleetClient } from '../src/fleet.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
@@ -94,11 +95,10 @@ test('unit:claude-limit-wordings-recognised — Claude\'s session, usage and Fab
     await writeFile(join(root, name, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'x', refreshToken: 'x' } }));
   }
   const worker = (accounts: string[]) => ({ name: 'builder', principal: 'worker-a', agentName: 'agent-builder', mode: 'launch', kind: 'claude', credentialFile: join(root, 'builder.token'), accounts }) as unknown as WorkerProfile;
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile, cliPath: 'graphyard', repository: 'owner/project', baseBranch: 'main',
-    githubAppId: 1, hostId: 'machine-a', masterAgentName: 'gy-master', workers: [worker(['claude-a', 'claude-b'])],
+  const config = loopConfig({
+    credentialFile, cliPath: 'graphyard', githubAppId: 1, masterAgentName: 'gy-master', workers: [worker(['claude-a', 'claude-b'])],
     environments: [{ name: 'claude-a', kind: 'claude', home: join(root, 'claude-a') }, { name: 'claude-b', kind: 'claude', home: join(root, 'claude-b') }],
-  }) as MasterConfig;
+  });
   const fleet = memoryRegistry('machine-a', now, ['claude-a', 'claude-b'].map(name => ({ name, runtime: 'claude', home: join(root, name) })), ['claude-a', 'claude-b']);
   await recordObservedExhaustion(config, 'claude-a', { at: new Date(now).toISOString(), resetsAt: fableSignal.resetsAt, reason: fableSignal.reason, role: 'worker', profile: 'builder', work: 'GY-48' }, now, { registry: fleet.client, smoke: async () => ({ ok: false, error: `Usage limit reached; resets at ${fableSignal.resetsAt}` }) });
   const document = await fleet.client.document();
@@ -109,7 +109,7 @@ test('unit:claude-limit-wordings-recognised — Claude\'s session, usage and Fab
   const chosen = await selectAccount(config, 'worker', config.workers[0], probe);
   assert.equal(chosen.account?.name, 'claude-b', "the fleet's next selection fails over to the healthy account");
   await chosen.release?.('fixture');
-  const solo = masterConfigSchema.parse({ ...config, workers: [worker(['claude-a'])] }) as MasterConfig;
+  const solo = loopConfig({ ...config, workers: [worker(['claude-a'])] });
   fleet.workerAccounts(['claude-a']);
   // GY-3092: a role whose only account is held fails over to a usable fleet account, never the held one.
   const failover = await selectAccount(solo, 'worker', solo.workers[0], probe);

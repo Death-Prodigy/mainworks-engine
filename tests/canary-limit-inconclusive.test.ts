@@ -2,13 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { masterCauses } from '../src/daemon/master-stalled-delivery.js';
 import { daemonSummary } from '../src/daemon/run.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import type { WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import type { AgentRegistry, CanaryOffer, FleetRuntime } from '../src/model/registry.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -28,8 +28,7 @@ const token = join(scratch, 'coordinator.token'), workerToken = join(scratch, 'w
 await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
 await writeFile(workerToken, 'worker-token-'.padEnd(40, 'x'), { mode: 0o600 });
 const profiles = Array.from({ length: 3 }, (_, index): WorkerProfile => ({ name: `opencode-${index}`, principal: `worker-${index}`, agentName: `agent-${index}`, mode: 'launch', kind: 'claude', credentialFile: workerToken, agentArgs: [], environment: {} }) as unknown as WorkerProfile);
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: token, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)),
-  repository: 'owner/project', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: profiles });
+const config = loopConfig({ credentialFile: token, workers: profiles });
 const runtime: FleetRuntime = { name: 'opencode', launch: { kind: 'opencode', args: [], environment: { PATH: `${join(installs, '2.2.4', 'bin')}:/usr/bin:/bin` }, homeVariable: 'XDG_DATA_HOME', modelFlag: null, login: null, loginFile: null } } as unknown as FleetRuntime;
 const registry = { runtimes: [runtime], accounts: [{ name: 'oc-a', runtime: 'opencode' }, { name: 'oc-b', runtime: 'opencode' }] as AgentRegistry['accounts'],
   roles: [{ name: 'worker', accounts: ['oc-a', 'oc-b'], concurrency: 5 }] as AgentRegistry['roles'] } as Pick<AgentRegistry, 'runtimes' | 'accounts' | 'roles'>;

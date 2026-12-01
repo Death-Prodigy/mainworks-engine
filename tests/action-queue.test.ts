@@ -21,7 +21,7 @@ import { launchedSessionHandle } from '../src/dispatch/session-sweep.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { runWorkerPull, workerPullIntervalMs } from '../src/dispatch/worker-pull.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { localRequest } from './helpers/local-request.js';
 import { api, apiOk } from './helpers/api.js';
 // @ts-expect-error Dependency-free worker entry point.
@@ -216,9 +216,9 @@ test('integration:typed-next-action — the control plane names one typed action
 // ---- AC-2: durable rows, leased claims, idempotency ------------------------------------------
 
 /** A master configuration with one worker profile per worker, one reviewer profile and one independent producer profile. */
-const fleetConfig = masterConfigSchema.parse({
-  version: 1, url: 'https://graphyard.example', credentialFile: '/outside/master.token', cliPath: '/outside/graphyard.mjs',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 15368, hostId: 'host-1', masterAgentName: 'm', herdrWorkspace: 'wF',
+const fleetConfig = loopConfig({
+  credentialFile: '/outside/master.token', cliPath: '/outside/graphyard.mjs',
+  githubAppId: 15368, hostId: 'host-1', masterAgentName: 'm', herdrWorkspace: 'wF',
   workers: [
     { name: 'claude-worker', principal: worker.id, agentName: 'work-claude', mode: 'launch', kind: 'claude', credentialFile: '/outside/worker.token', approvals: 'auto' },
     { name: 'cursor-worker', principal: otherWorker.id, agentName: 'work-cursor', mode: 'launch', kind: 'cursor', credentialFile: '/outside/worker-2.token', approvals: 'auto' },

@@ -12,7 +12,8 @@ import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
 import { listHerdrAgents } from '../src/master/herdr.js';
-import { masterConfigSchema, type MasterConfig, type MasterRun, type ProducerProfile } from '../src/master/profiles.js';
+import { type MasterConfig, type MasterRun, type ProducerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { startAgentSession } from '../src/master/launch.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import type { DispatchRequest } from '../src/model/dispatch.js';
@@ -30,9 +31,7 @@ const clock = Date.parse('2030-01-01T00:00:00Z');
 const iso = (offsetMs: number) => new Date(clock + offsetMs).toISOString();
 
 function config(credentialFile: string, overrides: Partial<Omit<MasterConfig, 'run'>> & { run?: Partial<MasterRun> } = {}): MasterConfig {
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher,
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a',
-    masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [], ...overrides });
+  return loopConfig({ credentialFile, cliPath: launcher, autoMerge: true, mergeMethod: 'merge', ...overrides });
 }
 function work(overrides: Partial<Work> = {}): Work {
   return workFixture({ id: 'work-1', key: 'GY-125', title: 'Never block the loop on a child', type: 'bug', priority: 1,

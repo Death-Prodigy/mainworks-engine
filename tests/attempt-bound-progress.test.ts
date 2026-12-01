@@ -5,7 +5,8 @@ import { Store } from '../src/store.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, masterRunSchema, type MasterConfig } from '../src/master/profiles.js';
+import { masterRunSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { workerPrompt } from '../src/master/dispatch.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { defaultAttemptBoundMinutes, defaultAttemptCeilingMinutes } from '../src/master/attempt-bound.js';
@@ -54,10 +55,7 @@ test('unit:attempt-bound-extends-while-progressing — an attempt whose worktree
   const now = Date.now(), minute = 60_000;
   const progressing = await item('GY-71', 'Commits every ten minutes');
   const idle = await item('GY-72', 'Idle from the claim');
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository, baseBranch: 'main', githubAppId: 1234, hostId: 'loop-host', masterAgentName: 'graphyard-master-bound', workers: [],
-  }) as MasterConfig;
+  const config = loopConfig({ cliPath: '/bin/graphyard', repository, hostId: 'loop-host', masterAgentName: 'graphyard-master-bound' });
   const herdr = [
     { name: 'worker-a', pane_id: 'pane-gy-71', agent_status: 'working' },
     { name: 'worker-a', pane_id: 'pane-gy-72', agent_status: 'working' },
@@ -155,10 +153,7 @@ test('unit:brief-and-status-name-attempt-bound — the launch brief names the se
     workspaces: [{ host: 'loop-host', path: '/srv/worktrees/GY-73-1', epoch: 1, owner: 'worker-a', branch: 'graphyard/gy-73-1' }],
     sessions: [{ id: 'worker-a:1', kind: 'implementation', principal: 'worker-a', epoch: 1, runtime: 'claude', host: 'loop-host', pane: 'pane-73', subject: 'GY-73: Names the bound', state: 'running', startedAt: claimedAt, updatedAt: claimedAt, endedAt: null, outcome: null, agentName: null, role: null, head: null, workspace: null, tab: null, attach: null, transcript: null }],
   });
-  const master = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository, baseBranch: 'main', githubAppId: 1234, hostId: 'loop-host', masterAgentName: 'graphyard-master-bound', workers: [],
-  }) as MasterConfig;
+  const master = loopConfig({ cliPath: '/bin/graphyard', repository, hostId: 'loop-host', masterAgentName: 'graphyard-master-bound' });
   const report = await masterStatusReport(root, master, async () => ({ work: [item], now: new Date(now).toISOString() }), async () => { throw new Error('no git in the fixture'); });
   const attempt = report.sessions.find(session => session.id === 'worker-a:1')?.attempt;
   assert.ok(attempt, 'master status names a live attempt\'s bound');
