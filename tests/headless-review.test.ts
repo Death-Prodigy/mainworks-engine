@@ -1,14 +1,18 @@
 import { AgentRegistry } from '../src/agent-registry.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { headlessInventory } from '../src/session-inventory.js';
-import { test } from './helpers/loop-state.js';
+import { test as nodeTest, after, before } from 'node:test';
+import { loopStateContext } from '../src/loop-state.js';
+import { storedLoopState } from '../src/server/loop-state.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { useTestStore } from './helpers/test-store.js';
+import { listen } from './helpers/http-server.js';
+import { withDatabase } from './helpers/postgres.js';
+import { Engine } from '../src/engine.js';
 import { Store } from '../src/store.js';
 import type { Principal, Work } from '../src/model.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
@@ -42,27 +46,49 @@ const now = () => new Date().toISOString();
 let store: Store, url: string;
 let root: string, credentials: string, base: string, head: string;
 
-useTestStore('headless-review', { credentials: [{ ...coordinator, token: coordinatorToken }] }, async ctx => {
-  ({ store, url } = ctx);
-  ctx.engine.gitRunner = null;
+let closeServer: (() => Promise<void>) | undefined;
+before(async () => {
+  // Run DB provisioning, server module load and fixture repo setup concurrently.
+  const [db, { server }, repo, credDir, worktreeRoot] = await Promise.all([
+    withDatabase('headless-review', { migrated: true }).then(async s => { await s.init(); return s; }),
+    import('../src/server.js'),
+    gitRepo({ label: 'headless-review-root', files: { 'README.md': 'Named spec file.\n' } }),
+    temporaryDirectory('headless-review-credentials'),
+    mkdir(join(process.cwd(), '.graphyard'), { recursive: true }).then(() => temporaryDirectory('headless-review-checkouts', join(process.cwd(), '.graphyard'))),
+  ]);
+  store = db;
+  const engine = new Engine(store, 120, 'owner/project');
+  engine.gitRunner = null;
+  const bound = await listen(server(engine, [{ ...coordinator, token: coordinatorToken }]));
+  url = bound.url; closeServer = bound.close;
   // A master over a real repository: the base, and a head that changes one file.
-  const repo = await gitRepo({ label: 'headless-review-root', files: { 'README.md': 'Named spec file.\n' } }), git = repo.git;
-  root = repo.root; base = repo.head; credentials = await temporaryDirectory('headless-review-credentials');
+  const git = repo.git;
+  root = repo.root; base = repo.head; credentials = credDir;
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   git('update-ref', 'refs/remotes/origin/main', base);
   await writeFile(join(root, 'feature.ts'), 'export const flag = "headless-diff-marker";\n');
   git('add', 'feature.ts'); git('commit', '-qm', 'head');
   head = git('rev-parse', 'HEAD');
   git('checkout', '-q', base);
-  // A fresh checkout (the private trial's) has no .graphyard directory yet.
-  await mkdir(join(process.cwd(), '.graphyard'), { recursive: true });
-  await setupMaster(root, { url, token: coordinatorToken, cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'w', run: { worktreeRoot: await temporaryDirectory('headless-review-checkouts', join(process.cwd(), '.graphyard')) } });
+  await setupMaster(root, { url, token: coordinatorToken, cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'w', run: { worktreeRoot } });
   const config = await loadMasterConfig(root);
-  await new AgentRegistry(store).mutate(coordinator, 'apply', { runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'),
-    models: [{ name: 'opus', id: 'opus' }], accounts: [{ name: 'reviewer-account', runtime: 'claude', model: 'opus', credential: { host: config.hostId, home: null } }],
-    roles: [{ name: 'reviewer', accounts: ['reviewer-account'], concurrency: 4, policy: { args: ['--setting-sources', 'user'] } }], reason: 'headless test registry' }, randomUUID());
-  await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: reviewer, kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
+  await Promise.all([
+    new AgentRegistry(store).mutate(coordinator, 'apply', { runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'),
+      models: [{ name: 'opus', id: 'opus' }], accounts: [{ name: 'reviewer-account', runtime: 'claude', model: 'opus', credential: { host: config.hostId, home: null } }],
+      roles: [{ name: 'reviewer', accounts: ['reviewer-account'], concurrency: 4, policy: { args: ['--setting-sources', 'user'] } }], reason: 'headless test registry' }, randomUUID()),
+    saveReviewerProfile(root, { name: 'reviewer-claude', agentName: reviewer, kind: 'claude', agentArgs: ['--setting-sources', 'user'] }),
+  ]);
 });
+after(async () => { await closeServer?.(); await store?.close(); });
+
+const test: typeof nodeTest = ((...args: any[]) => {
+  const fn = args.at(-1);
+  if (typeof fn === 'function') args[args.length - 1] = (...context: any[]) => loopStateContext.run(scope => ({
+    read: kind => storedLoopState(store, coordinator, scope).read(kind),
+    write: (kind, records, removed, migrate) => storedLoopState(store, coordinator, scope).write(kind, records, removed, migrate),
+  }), () => fn(...context));
+  return (nodeTest as any)(...args);
+}) as typeof nodeTest;
 
 const stored = async (id: string) => (await store.pool.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document as Work;
 const insert = async (work: Work) => { await store.pool.query('INSERT INTO work_items(id, document) VALUES ($1,$2)', [work.id, JSON.stringify(work)]); return work; };
@@ -93,20 +119,24 @@ function runtime(answers: string[], gate?: Promise<void>) {
   return { exec, runs };
 }
 const settled = async (id: string) => {
-  await until(async () => (await readReviewLedger(root)).reviews.some(record => record.id === id && !liveRun(record.agentName) && (record.verdict || record.state !== 'pending')), 'the review run to end', 5_000, 25);
-  return (await readReviewLedger(root)).reviews.find(record => record.id === id)!;
+  let found: Awaited<ReturnType<typeof readReviewLedger>>['reviews'][number] | undefined;
+  await until(async () => {
+    found = (await readReviewLedger(root)).reviews.find(record => record.id === id && !liveRun(record.agentName) && (record.verdict || record.state !== 'pending'));
+    return !!found;
+  }, 'the review run to end', 5_000, 5);
+  return found!;
 };
 
 test('integration:headless-review — a review request is one headless run whose JSON verdict is recorded under the reviewer identity, with no Herdr pane, while the run is listed as a working session', async () => {
   const work = await insert(reviewItem('GY-9101'));
   let open!: () => void;
   const fake = runtime([`Judged it.\n{"verdict": "APPROVE", "body": "Reviewed head ${head} against base ${base}. AC-1 met: feature.ts sets the flag.", "findings": []}`], new Promise<void>(resolve => { open = resolve; }));
-  const launched = await launchReview(root, work, 'reviewer-claude', [], now(), { run, headless: fake.exec, requestId: 'headless-request-1' });
+  const launched = await launchReview(root, work, 'reviewer-claude', [], now(), { run, headless: fake.exec, headlessStartupMs: 0, requestId: 'headless-request-1' });
   assert.equal(launched.pane, null, 'no pane');
   assert.equal(launched.delivery, 'request');
   assert.deepEqual(commands.filter(([command]) => command !== 'git'), [], 'no Herdr command ran');
   // While it runs, the run is a working session under its name, so slots and supervision see it.
-  await until(() => fake.runs.length === 1, 'the run to start', 5_000, 25);
+  await until(() => fake.runs.length === 1, 'the run to start', 5_000, 5);
   assert.deepEqual(headlessInventory().sessions.find(session => session.name === launched.agentName), { name: launched.agentName, runtime: 'claude', state: 'working', pane: null, workspace: null });
   const [running] = (await readReviewLedger(root)).reviews;
   const token = JSON.parse(await readFile(join(running!.sessionDirectory, reviewBindingFile), 'utf8')).verdictToken as string;
@@ -178,9 +208,12 @@ test('integration:headless-review — each runtime runs its one-shot form, and t
   assert.deepEqual(headlessArgs('muse', [], 'REQUEST'), ['exec', 'REQUEST']);
   assert.throws(() => headlessArgs('gemini', [], 'REQUEST'), /headlessArgs/);
   assert.deepEqual(headlessArgs('gemini', ['--tools', 'read'], 'REQUEST', { args: [], headlessArgs: ['once', '--prompt', '{request}'] }), ['once', '--tools', 'read', '--prompt', 'REQUEST']);
-  const options = { cwd: root, env: { PATH: process.env.PATH ?? '' }, timeoutMs: 10_000, signal: new AbortController().signal, run: join(root, '.graphyard', 'exec-probe', randomUUID()), detached: new AbortController().signal };
-  assert.equal(await spawnHeadless(process.execPath, ['-e', 'process.stdin.on("data", () => process.exit(3)); process.stdin.on("end", () => console.log("{}"))'], options), '{}\n', 'stdin is closed: nothing waits on a person');
-  await assert.rejects(spawnHeadless(process.execPath, ['-e', 'console.error("limit reached"); process.exit(2)'], options), /exited with code 2: limit reached/);
+  const options = () => ({ cwd: root, env: { PATH: process.env.PATH ?? '' }, timeoutMs: 10_000, signal: new AbortController().signal, run: join(root, '.graphyard', 'exec-probe', randomUUID()), detached: new AbortController().signal });
+  const [closedStdin] = await Promise.all([
+    spawnHeadless(process.execPath, ['-e', 'process.stdin.on("data", () => process.exit(3)); process.stdin.on("end", () => console.log("{}"))'], options()),
+    assert.rejects(spawnHeadless(process.execPath, ['-e', 'console.error("limit reached"); process.exit(2)'], options()), /exited with code 2: limit reached/),
+  ]);
+  assert.equal(closedStdin, '{}\n', 'stdin is closed: nothing waits on a person');
 });
 
 test('integration:headless-run-survives-loop-restart — a headless review in flight when the loop stops keeps running, the stop line counts it, and the next loop posts its verdict', async () => {
@@ -193,11 +226,11 @@ test('integration:headless-run-survives-loop-restart — a headless review in fl
   const scratch = await temporaryDirectory('headless-loop-restart');
   const script = join(scratch, 'fake-reviewer.mjs'), release = join(scratch, 'release');
   const answer = `{"verdict": "APPROVE", "body": "Reviewed head ${head} against base ${base}. AC-1 met: feature.ts sets the flag.", "findings": []}`;
-  await writeFile(script, `import { existsSync } from 'node:fs';\nwhile (!existsSync(${JSON.stringify(release)})) await new Promise(resolve => setTimeout(resolve, 50));\nconsole.log(${JSON.stringify(answer)});\n`);
+  await writeFile(script, `import { existsSync } from 'node:fs';\nwhile (!existsSync(${JSON.stringify(release)})) await new Promise(resolve => setTimeout(resolve, 10));\nconsole.log(${JSON.stringify(answer)});\n`);
   const exec: HeadlessExec = (_command, _args, options) => spawnHeadless(process.execPath, [script], options);
-  const launched = await launchReview(root, work, 'reviewer-claude', [], now(), { run, headless: exec, requestId: 'headless-request-restart' });
+  const launched = await launchReview(root, work, 'reviewer-claude', [], now(), { run, headless: exec, headlessStartupMs: 0, requestId: 'headless-request-restart' });
   const runs = headlessRunsDirectory(root);
-  await until(() => existsSync(runs) && readdirSync(runs).some(name => { const m = readRunMeta(join(runs, name)); return !!m && runAlive(m); }), 'the detached child to start', 5_000, 25);
+  await until(() => existsSync(runs) && readdirSync(runs).some(name => { const m = readRunMeta(join(runs, name)); return !!m && runAlive(m); }), 'the detached child to start', 5_000, 10);
   const directory = readdirSync(runs).map(name => join(runs, name)).find(dir => { const m = readRunMeta(dir); return !!m && runAlive(m); });
   const meta = readRunMeta(directory!)!;
   assert.ok(runAlive(meta), 'the child is live');
@@ -211,7 +244,7 @@ test('integration:headless-run-survives-loop-restart — a headless review in fl
   await runDaemon(config, emptyDaemonState(config), effects, { once: true, intervalMs: 5, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: line => lines.push(line) });
   assert.ok(lines.some(line => /stopping: left 1 headless run\(s\) running, detached/.test(line)), lines.join('\n'));
   assert.equal(liveRun(launched.agentName), null, 'the stopped loop no longer holds the run');
-  await new Promise(resolve => setTimeout(resolve, 200));
+  await new Promise(resolve => setTimeout(resolve, 50));
   assert.ok(runAlive(meta), 'the child survived the loop\'s stop');
   assert.equal((await readReviewLedger(root)).reviews.find(record => record.id === launched.review)!.verdict ?? null, null, 'no verdict yet');
 
