@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { NOW, boardApi } from './ui-board';
+import { openSignedIn } from './signed-in';
 
 // GY-3560: Settings, Invite and the Product brief read plainly: no config instructions, no
 // highlighter badges, rendered Markdown, and nothing scrolls sideways at 1280px or 390px.
@@ -11,16 +12,11 @@ const guidance = 'Turn on Tailscale Funnel so the link opens outside your tailne
 
 async function open(page: Page) {
   await page.clock.setFixedTime(new Date(NOW));
-  await page.route('**/api/**', route => {
-    const url = new URL(route.request().url()), path = url.pathname.slice('/api/'.length);
-    if (path === 'product-brief') return route.fulfill({ json: { brief } });
-    if (path === 'team-access') return route.fulfill({ json: { installUrl: null, public: false, hostSynced: false, publicLink: { on: true }, guidance, teammates: [] } });
-    const json = boardApi(url.pathname.slice(1) + url.search) as any;
-    return route.fulfill({ json: path === 'status' ? { ...json, app, project: { delivery }, setup: { ...json.setup, loop: true } } : json });
+  await openSignedIn(page, {
+    board: true, hash: '',
+    status: { app, project: { delivery }, setup: { ...(boardApi('status') as any).setup, loop: true } },
+    routes: { 'product-brief': { brief }, 'team-access': { installUrl: null, public: false, hostSynced: false, publicLink: { on: true }, guidance, teammates: [] } },
   });
-  await page.goto('/?sign-in');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
   await expect(page.getByRole('heading', { name: 'Work', level: 1 })).toBeVisible();
 }
 

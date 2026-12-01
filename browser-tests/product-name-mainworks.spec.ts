@@ -1,7 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardApi, boardStatus, boardWork, NOW } from './ui-board';
+import { boardStatus, boardWork, NOW } from './ui-board';
 import { boardFromStatus } from '../src/model/board';
 import { onboardingBranch, onboardingWorkRequest } from '../src/model/onboarding-work';
+import { FIXTURE_TOKEN, installApiFixture, signIn } from './signed-in';
 
 // GY-3572: the dashboard names the product Mainworks on every page a person reads, and in the tab title.
 // The board every fresh install shows: the onboarding change `up` files is on it, waiting to merge.
@@ -11,12 +12,13 @@ function work() {
   return [...board, { ...template, ...request, id: '00000000-0000-4000-8000-000000000099', key: 'GY-99', humanRequest: null, blocker: null, workspaces: [{ branch: onboardingBranch }] }];
 }
 async function serve(page: Page) {
-  await page.route('**/api/**', route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/sign-in')) return route.fulfill({ json: { token: 'fixture' } });
-    if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work: work(), jobs: [], now: new Date(NOW).toISOString() } });
-    if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus(work() as any, NOW, boardStatus()) });
-    return route.fulfill({ json: path.endsWith('/status') ? boardStatus() : boardApi(path.slice(1)) });
+  await installApiFixture(page, {
+    board: true,
+    routes: {
+      'sign-in': { token: FIXTURE_TOKEN },
+      'work-snapshot': () => ({ work: work(), jobs: [], now: new Date(NOW).toISOString() }),
+      board: () => boardFromStatus(work() as any, NOW, boardStatus()),
+    },
   });
 }
 const settled = { timeout: 15_000 };
@@ -36,8 +38,7 @@ test('e2e:product-name-mainworks — sign-in, home and an invite link say Mainwo
   await expect(page.getByLabel('Access token')).toBeVisible();
   await namesMainworks(page);
 
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await signIn(page, null);
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible(settled);
   await expect(page.locator('body')).toContainText('Add Mainworks onboarding');
   await namesMainworks(page);

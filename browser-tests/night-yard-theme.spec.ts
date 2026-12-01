@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boardFromStatus } from '../src/model/board';
 import { boardStatus, boardWork, NOW } from './ui-board';
+import { openSignedIn } from './signed-in';
 import { serveXterm } from './xterm';
 
 // GY-3272 AC-1: Night Yard is the default look, Daylight is selectable and remembered, both hold
@@ -16,19 +16,8 @@ const live = { timeout: 15_000 };
 
 async function serve(page: Page, work: any[]) {
   const state = { work };
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/status')) return route.fulfill({ json: boardStatus('admin') });
-    if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work: state.work, now: new Date(NOW).toISOString() } });
-    if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus(state.work, NOW, null) });
-    if (path.endsWith('/events')) return route.fulfill({ json: [] });
-    if (path.includes('/work/')) return route.fulfill({ json: state.work.find(w => path.endsWith(w.id)) ?? {} });
-    return route.fulfill({ json: [] });
-  });
   await serveXterm(page); // the Lead page's xterm.js, served locally (GY-3357)
-  await page.goto('/?sign-in#work');
-  await page.getByLabel('Access token').fill('fixture');
-  await page.getByRole('button', { name: 'Open control plane' }).click();
+  await openSignedIn(page, { work: () => state.work, now: NOW, status: boardStatus('admin') });
   await expect(page.getByRole('heading', { name: 'Work', exact: true, level: 1 })).toBeVisible(live);
   await expect(page.locator('.task-row').first()).toBeVisible();
   return state;

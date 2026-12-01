@@ -1,36 +1,14 @@
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
-import { withDatabase } from '../tests/helpers/postgres';
-import { Engine } from '../src/engine';
-import { server } from '../src/server';
 import { encodeLoopCheckoutTrust, loopPresenceHeader, loopStallAlarmHeader, loopSupervisionHeader } from '../src/model/loop-presence';
 import { coordinationViewHeader } from '../src/server/work-view';
 import { serveXterm } from './xterm';
 import { proposedRuntimes } from '../src/model/registry';
 import { VERIFY_TIMEOUT_MS } from '../web/pages/login';
+import { openLivePlane } from './signed-in';
 
-async function plane(context: BrowserContext, label: string) {
-  const store = await withDatabase(label);
-  await store.init();
-  const engine = new Engine(store, 120, 'fixture/shop');
-  engine.gitRunner = null;
-  const http = server(engine, [
-    { id: 'operator', displayName: 'Avery', role: 'admin', sessionKind: 'human', token: 'test-human-operator' },
-    { id: 'loop', role: 'coordinator', sessionKind: 'ai', token: 'test-loop' },
-  ]);
-  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
-  const url = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
-  await context.route('**/*', async route => {
-    const { pathname, search } = new URL(route.request().url());
-    await route.fetch(pathname.startsWith('/api/') ? { url: url + pathname + search } : {})
-      .then(response => route.fulfill({ response }), () => route.abort('connectionrefused'));
-  });
-  const close = async () => {
-    await context.unrouteAll();
-    await new Promise<void>(resolve => http.close(() => resolve()));
-    await store.close();
-  };
-  return { url, close };
-}
+const plane = (context: BrowserContext, label: string) => openLivePlane(context, label, {
+  principals: [{ id: 'operator', displayName: 'Avery', role: 'admin', sessionKind: 'human', token: 'test-human-operator' }, { id: 'loop', role: 'coordinator', sessionKind: 'ai', token: 'test-loop' }],
+});
 
 async function loopRead(url: string, alarm: string | null) {
   const read = await fetch(`${url}/api/work-snapshot`, {

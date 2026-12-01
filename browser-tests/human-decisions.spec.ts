@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { boardFromStatus } from '../src/model/board';
 import { openHumanOnly } from '../src/model/human-request';
 import { fixture, now, parked, request } from './human-decisions-fixture';
+import { installApiFixture } from './signed-in';
 
 // GY-738: the operator opens the one-time sign-in link, lands in a human session without a token,
 // and answers a money request with one click, at desktop width and at 375 px.
@@ -43,13 +44,10 @@ test('integration:sign-in-screen-command the sign-in screen names the one comman
 });
 
 test('the local viewer sees the dashboard without a login wall and is offered Sign in for a human-only decision', async ({ page }) => {
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (route.request().method() !== 'GET') return route.fulfill({ status: 401, json: { error: 'A valid Mainworks bearer token is required' } });
-    if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'local-viewer', role: 'reader', displayName: 'Local viewer' }, humanOnly: openHumanOnly([{ work: parked as never }], Date.parse(now)), repository: 'fixture/repository', jobs: [] } });
-    if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work: [parked], now } });
-    if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus([parked as never], Date.parse(now), null) });
-    return route.fulfill({ json: path.endsWith('/work') ? [parked] : [] });
+  await installApiFixture(page, {
+    token: null, work: [parked], now,
+    status: { actor: { id: 'local-viewer', role: 'reader', displayName: 'Local viewer' }, humanOnly: openHumanOnly([{ work: parked as never }], Date.parse(now)) },
+    onRoute: (route, _path, _url, fallback) => route.request().method() !== 'GET' ? route.fulfill({ status: 401, json: { error: 'A valid Mainworks bearer token is required' } }) : fallback(),
   });
   await page.goto('/#work');
   await expect(page.getByRole('button', { name: 'Every request and answer →' })).toBeVisible();
@@ -79,14 +77,12 @@ test('a real-world check keeps the photo the person chose: a 1 MiB image posts w
   const check = { id: '6c1d9f5e-8e9b-4a7f-8b66-1d2e3f4a5b6c', proof: 'human:receipt-prints', criterion: 'AC-1', sha: 'a'.repeat(40), baseSha: 'b'.repeat(40), policyRevision: 1, ask: 'A receipt prints on the shop printer', steps: ['Make this check on commit aaaaaaaaaaaa'], at: '2026-01-01T00:00:00Z', requestedBy: 'graphyard', answer: null };
   const work = { ...parked, blocker: null, humanRequest: null, humanRequests: [], humanProofs: [check] };
   const posted: any[] = [];
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === '/api/sign-in') return route.fulfill({ json: { token: 'browser-human', actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, expiresAt: '2026-01-01T14:00:00Z' } });
-    if (route.request().method() === 'POST') { posted.push(route.request().postDataJSON()); return route.fulfill({ json: work }); }
-    if (path.endsWith('/status')) return route.fulfill({ json: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, humanOnly: openHumanOnly([{ work: work as never }], Date.parse(now)), github: true, reviewProviders: ['github'], repository: 'fixture/repository', jobs: [] } });
-    if (path.endsWith('/work-snapshot')) return route.fulfill({ json: { work: [work], now } });
-    if (path.endsWith('/board')) return route.fulfill({ json: boardFromStatus([work as never], Date.parse(now), { humanOnly: openHumanOnly([{ work: work as never }], Date.parse(now)) }) });
-    return route.fulfill({ json: path.endsWith('/work') ? [work] : [] });
+  const humanOnly = openHumanOnly([{ work: work as never }], Date.parse(now));
+  await installApiFixture(page, {
+    token: 'browser-human', work: [work], now,
+    status: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, humanOnly },
+    routes: { 'sign-in': { token: 'browser-human', actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, expiresAt: '2026-01-01T14:00:00Z' }, board: boardFromStatus([work as never], Date.parse(now), { humanOnly }) },
+    onRoute: (route, _path, _url, fallback) => route.request().method() === 'POST' ? (posted.push(route.request().postDataJSON()), route.fulfill({ json: work })) : fallback(),
   });
   await page.goto('/#sign-in=one-time-code-from-mainworks-login&work');
   await page.getByRole('button', { name: 'Every request and answer →' }).click();
