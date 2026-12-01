@@ -6,17 +6,15 @@ import { fileURLToPath } from 'node:url';
 import { dispatchWork } from '../src/master/dispatch.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
-import type { FleetClient } from '../src/fleet.js';
 import { appendFileSync } from 'node:fs';
 import type { HeadlessExec } from '../src/headless-session.js';
 import { coordinatorConfinementRefusal } from '../src/master/confinement.js';
 import { runtimeSandboxes, verifyWorkerSandbox, WorkerSandboxError } from '../src/worker-sandbox.js';
-import { applyRegistryMutation } from '../src/model-boundary/registry.js';
-import { chooseSession, emptyRegistry, proposedRuntimes, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
-import { foldObservations } from '../src/model/registry-sessions.js';
+import { chooseSession, type AgentRegistry } from '../src/model/registry.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { piMemoryRegistry, piRegistry } from './helpers/pi-fixture.js';
 
 /**
  * GY-1746: Pi is a first-class worker runtime. Its launch is confined as any runtime without a
@@ -28,16 +26,18 @@ import { gitRepo } from './helpers/git-repo.js';
 
 const host = 'host-1';
 function fleet(): AgentRegistry {
-  const home = (name: string) => ({ host, home: `/homes/${name}` });
-  return applyRegistryMutation(emptyRegistry(), 'apply', {
-    runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude' || runtime.name === 'codex' || runtime.name === 'pi'),
-    models: [{ name: 'opus', id: 'claude-opus-5' }, { name: 'gpt', id: 'gpt-5' }, { name: 'glm', id: 'zai/glm-5.3' }],
-    accounts: [{ name: 'claude-b', runtime: 'claude', model: 'opus', credential: home('claude-b') }, { name: 'codex-a', runtime: 'codex', model: 'gpt', credential: home('codex-a') },
-      { name: 'pi-a', runtime: 'pi', model: 'glm', credential: home('pi-a') }, { name: 'pi-b', runtime: 'pi', model: 'glm', credential: home('pi-b') }],
+  return piRegistry({
+    host, extraRuntimes: ['claude', 'codex'],
+    extraModels: [{ name: 'opus', id: 'claude-opus-5' }, { name: 'gpt', id: 'gpt-5' }],
+    model: { name: 'glm', id: 'zai/glm-5.3' },
+    extraAccounts: [
+      { name: 'claude-b', runtime: 'claude', model: 'opus', credential: { host, home: '/homes/claude-b' } },
+      { name: 'codex-a', runtime: 'codex', model: 'gpt', credential: { host, home: '/homes/codex-a' } },
+    ],
+    accounts: [{ name: 'pi-a', home: '/homes/pi-a' }, { name: 'pi-b', home: '/homes/pi-b' }],
     // The stored order names the strong accounts first: the preference, not the stored order, puts Pi ahead.
-    roles: [{ name: 'worker', accounts: ['claude-b', 'pi-a', 'codex-a', 'pi-b'], concurrency: 4 }],
-    reason: 'fixture',
-  }, { actor: 'operator', at: new Date().toISOString() }).registry;
+    roleAccounts: ['claude-b', 'pi-a', 'codex-a', 'pi-b'], concurrency: 4, reason: 'fixture',
+  }, new Date().toISOString());
 }
 // Imported when a case runs, so a checkout without the rule fails the case rather than the file.
 const { workerPreference } = await import('../src/model-boundary/worker-preference.js').then(module => module as unknown as { workerPreference?: (work: object, startFailures?: number) => 'fast' | 'strong' }).then(module => ({ workerPreference: module.workerPreference ?? (() => 'fast' as const) }));
@@ -136,31 +136,16 @@ test('unit:pi-launch-failure-falls-back — a Pi run that stops at once on its l
   const dispatch = async (piAccounts = ['pi-a', 'pi-b']) => {
     const at = new Date().toISOString();
     await mkdir(dirname(master.credentialFile), { recursive: true });
-    let registry: AgentRegistry = applyRegistryMutation(emptyRegistry(), 'apply', { runtimes: proposedRuntimes.filter(runtime => ['pi', 'claude'].includes(runtime.name)),
-      models: [{ name: 'glm', id: 'zai/glm-5.3' }, { name: 'opus', id: 'claude-opus-5' }],
-      accounts: [{ name: 'claude-b', runtime: 'claude', model: 'opus', credential: { host: hostId, home: null } }, ...piAccounts.map(name => ({ name, runtime: 'pi', model: 'glm', credential: { host: hostId, home: null } }))],
-      roles: [{ name: 'worker', accounts: ['claude-b', ...piAccounts], concurrency: 4 }], reason: 'fixture' }, { actor: 'operator', at }).registry;
-    const chosen: string[] = [], ended: string[] = [];
-    const client: FleetClient = {
-      document: async () => structuredClone(registry),
-      observe: async request => { foldObservations(registry, request, { actor: 'executor', at }); },
-      select: async request => {
-        foldObservations(registry, { host: request.host, observations: request.observations }, { actor: 'executor', at });
-        const choice = chooseSession(registry, request, Date.now());
-        if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision };
-        const session: FleetSession = { id: `session-${chosen.length + 1}`, role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host: request.host, work: request.work, principal: request.principal, group: request.group,
-          selectedAt: at, selectedBy: 'master', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-        registry = { ...registry, sessions: [...registry.sessions, session] };
-        chosen.push(choice.account.name);
-        return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-      },
-      end: async id => { ended.push(id); registry = { ...registry, sessions: registry.sessions.map(session => session.id === id ? { ...session, endedAt: at, endReason: 'ended' } : session) }; },
-    };
+    const registry = piMemoryRegistry(hostId, {
+      extraRuntimes: ['claude'], extraModels: [{ name: 'opus', id: 'claude-opus-5' }], model: { name: 'glm', id: 'zai/glm-5.3' },
+      extraAccounts: [{ name: 'claude-b', runtime: 'claude', model: 'opus', credential: { host: hostId, home: null } }],
+      accounts: piAccounts.map(name => ({ name, home: null })), roleAccounts: ['claude-b', ...piAccounts], concurrency: 4, reason: 'fixture',
+    });
     let claims = 0;
     const prepare = async () => ({ epoch: ++claims, path: join(root, 'assigned'), base: 'c'.repeat(40) });
     const worker = runs();
-    const dispatched = await dispatchWork(root, item, profile, { allWork: [item], prepare, release: async () => {}, observedAt: at, headless: worker.exec, probe: { registry: client, quota: false, cacheMs: 0, smoke: async () => ({ ok: !worker.kinds.includes('pi'), error: 'Weekly/Monthly Limit Exhausted. Your limit will reset at 2030-10-17 08:27:35' }), now: () => Date.parse(at) } as never });
-    return { dispatched, kinds: worker.kinds, chosen, ended, claims };
+    const dispatched = await dispatchWork(root, item, profile, { allWork: [item], prepare, release: async () => {}, observedAt: at, headless: worker.exec, probe: { registry: registry.client, quota: false, cacheMs: 0, smoke: async () => ({ ok: !worker.kinds.includes('pi'), error: 'Weekly/Monthly Limit Exhausted. Your limit will reset at 2030-10-17 08:27:35' }), now: () => Date.parse(at) } as never });
+    return { dispatched, kinds: worker.kinds };
   };
 
   // Both Pi accounts stop at once on their limit: each is recorded and the strong account takes the same dispatch.

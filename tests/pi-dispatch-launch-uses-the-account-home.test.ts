@@ -2,21 +2,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { proposedRuntimes } from '../src/model/registry.js';
 import { readOnlyMountWrapper } from '../src/master/confinement.js';
 import { workerSessionLaunch } from '../src/runner/pi-launch.js';
+import { piHome, piRuntime } from './helpers/pi-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3738: pi-b's auth.json names its Z.AI key by a `!` command that reads an OpenCode account's
 // home. The worker sandbox masks every other account's home, so the command read nothing there and
 // every Pi worker exited "No API key found for zai" while the unconfined role smoke passed.
 test('unit:pi-dispatch-launch-uses-the-account-home — a Pi launch claimed by a Claude-named worker runs on the account home, bound and keyed in its sandbox', async () => {
-  const root = await temporaryDirectory('pi-dispatch'), home = join(root, 'pi-b'), opencode = join(root, 'opencode-b');
-  await mkdir(home, { recursive: true });
+  const root = await temporaryDirectory('pi-dispatch'), opencode = join(root, 'opencode-b');
   await mkdir(opencode, { recursive: true });
   await writeFile(join(opencode, 'key'), 'fixture-zai-key\n', { mode: 0o600 });
-  await writeFile(join(home, 'auth.json'), JSON.stringify({ zai: { type: 'api_key', key: `!cat ${join(opencode, 'key')}` } }), { mode: 0o600 });
-  const pi = proposedRuntimes.find(runtime => runtime.name === 'pi')!;
+  const home = await piHome({ dir: join(root, 'pi-b'), authKey: `!cat ${join(opencode, 'key')}` });
+  const pi = piRuntime();
   const account = { name: 'pi-b', kind: 'pi', home, key: null,
     fleet: { runtime: 'pi', contract: pi.launch, model: 'pi-glm-5.4', modelId: 'zai/glm-5.4', session: 'session-1', reason: 'worker', role: 'worker' } } as const;
   const config = { credentialFile: join(root, 'config', 'master.token'), environments: [{ name: 'opencode-b', kind: 'opencode' as const, home: opencode }] };
