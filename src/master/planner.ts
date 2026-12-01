@@ -16,6 +16,9 @@ import {
   type PlannerInput,
   type PlannerOutcome,
 } from '../daemon/planner.js';
+import { readDaemonState } from '../daemon/state.js';
+import { starvedShare } from '../daemon/supply-history.js';
+import type { FlowNumbers } from '../flow-numbers.js';
 import { fleetRequest } from '../fleet.js';
 import { defaultHeadlessExec, headlessRunMs, startHeadlessWorker, type HeadlessExec } from '../headless-session.js';
 import { runtimeReport } from '../model/token-costs.js';
@@ -77,7 +80,13 @@ export async function runPlanner(
     const trialCriticalPath = plannerTrialCriticalPath(root);
     const growingSourceFiles = deps.growingSourceFiles ? await deps.growingSourceFiles() : await growingSourceFilesInRepo(root, config.baseBranch ?? 'main');
     const testSelection = plannerTestSelection(root);
-    const prompt = plannerPrompt({ main: readGateRecord(gateRecordPath(root)), brief, flow6h: flowReport?.['6h'] ?? null, flow24h: flowReport?.['24h'] ?? null, trialCriticalPath, growingSourceFiles, testSelection, openTitles: input.openTitles, deliveredTitles, closedDrafts });
+    const needStarved = (flowReport?.['6h'] && flowReport['6h'].starvedShare === undefined && input.starvedShare6h === undefined)
+      || (flowReport?.['24h'] && flowReport['24h'].starvedShare === undefined && input.starvedShare24h === undefined);
+    const daemonState = needStarved ? await readDaemonState(root, config).catch(() => null) : null;
+    const starvedNow = Date.now();
+    const withStarved = (window: FlowNumbers | undefined, hours: number, fromInput: number | null | undefined): FlowNumbers | null =>
+      window ? { ...window, starvedShare: window.starvedShare !== undefined ? window.starvedShare : fromInput !== undefined ? fromInput : starvedShare(daemonState?.supplyHistory ?? [], hours, starvedNow) } : null;
+    const prompt = plannerPrompt({ main: readGateRecord(gateRecordPath(root)), brief, flow6h: withStarved(flowReport?.['6h'], 6, input.starvedShare6h), flow24h: withStarved(flowReport?.['24h'], 24, input.starvedShare24h), trialCriticalPath, growingSourceFiles, testSelection, openTitles: input.openTitles, deliveredTitles, closedDrafts });
 
     let captured = '';
     const baseExec = deps.headless ?? defaultHeadlessExec();
