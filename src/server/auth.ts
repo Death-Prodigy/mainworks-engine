@@ -245,7 +245,7 @@ export class HumanSignIn {
   async redeem(code: string) {
     const now = this.prune(), key = digest(code), link = this.links.get(key);
     this.links.delete(key);
-    demand(link && link.expiresAt > now, 'This sign-in link was already used or has expired. Run mainworks login for a new one.', 401);
+    demand(link && link.expiresAt > now, 'This sign-in link was already used or has expired.', 401);
     const token = `gyh_${randomBytes(32).toString('base64url')}`;
     const actor: Principal = { ...link.principal, sessionKind: 'human' }, expiresAt = new Date(now + signInSessionTtlMs);
     await this.store.transaction(async db => {

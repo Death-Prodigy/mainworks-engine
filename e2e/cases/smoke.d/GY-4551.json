@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "an install is reached only locally or on its owner's tailnet: no public link (Funnel), invite or teammate route, command or control remains, up serves with tailscale serve, and the owner's sign-in and agent principals work as before (GY-4551)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/install-reached-only-on-its-tailnet.test.ts tests/terminal-open-only-to-permitted-roles.test.ts",
+  "timeoutSeconds": 120
+}
