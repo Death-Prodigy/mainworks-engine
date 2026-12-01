@@ -12,7 +12,7 @@ import { briefSection } from '../model/project-memory.js';
 import { percent, reworkCauses, type FlowNumbers } from '../flow-numbers.js';
 import { readTestSelections, testSelectionSummary } from '../merge-writer/test-selection.js';
 import { readTrialTimings, trialCriticalPath, type TrialCriticalPath } from '../merge-writer/trial-timings.js';
-import { isOpenUnheld, isReadyOrReleasedUnclaimed, supplyLowWater } from './supply-history.js';
+import { isOpenUnheld, isReadyOrReleasedUnclaimed, starvedShare, supplyLowWater } from './supply-history.js';
 
 const plannerHoldMs = 30 * 60_000;
 const plannerCooldownMs = 2 * 60 * 60_000;
@@ -25,7 +25,7 @@ const plannerLowWater = supplyLowWater;
 
 export interface PlannerDraft { title: string; why: string; simplest: string; goal?: string; type?: 'feature' | 'bug' | 'chore'; priority?: number }
 
-export interface PlannerInput { brief: string | null; openTitles: string[]; deliveredTitles?: string[]; closedDrafts?: string[] }
+export interface PlannerInput { brief: string | null; openTitles: string[]; deliveredTitles?: string[]; closedDrafts?: string[]; starvedShare6h?: number | null; starvedShare24h?: number | null }
 
 export type PlannerOutcome = { skipped: string } | { filed: string[]; result: string };
 
@@ -90,7 +90,7 @@ function mainCheck(check: string, main: GateRecord | null | undefined) {
 /** GY-4069: one window's flow block: its numbers, rework causes, and failing and flaky checks, each failing check with how long ago it last failed. */
 const flowLines = (hours: number, flow: FlowNumbers | null, now: number, main?: GateRecord | null): string[] => flow
   ? [
-      `${hours}-hour flow: ${flow.mergesPerHour.toFixed(1)} merges/h (${flow.merges} merges), ${flow.attemptsPerHour.toFixed(1)} attempts/h (${flow.attempts} attempts), first-pass yield ${percent(flow.firstPassYield)}, trials ${flow.trials}, flaky ${flow.flaky} (${percent(flow.flakyRate)}), reverts ${flow.reverts}.`,
+      `${hours}-hour flow: ${flow.mergesPerHour.toFixed(1)} merges/h (${flow.merges} merges), ${flow.attemptsPerHour.toFixed(1)} attempts/h (${flow.attempts} attempts), first-pass yield ${percent(flow.firstPassYield)}, trials ${flow.trials}, flaky ${flow.flaky} (${percent(flow.flakyRate)}), reverts ${flow.reverts}, starved ${percent(flow.starvedShare ?? null)}.`,
       `Rework causes (${hours}h): ${reworkCauses.map(cause => `${cause}: ${flow.rework[cause] ?? 0}`).join(', ')}; top review reasons: ${flow.reviewReasons?.length ? flow.reviewReasons.map(reason => `${reason.label} (${reason.count})`).join(', ') : 'none'}.`,
       ...(flow.trialFailures?.length ? [`Failing checks (${hours}h): ${flow.trialFailures.map(failing => {
         const mainResult = mainCheck(failing.check, main);
@@ -251,6 +251,8 @@ export function plannerStep(
     openTitles: work.filter(item => item.stage !== 'done').map(item => `${item.key}: ${item.title}`),
     deliveredTitles: recentlyDeliveredTitles(work, clock),
     closedDrafts: recentlyClosedDrafts(work, clock),
+    starvedShare6h: starvedShare(state.supplyHistory, 6, clock),
+    starvedShare24h: starvedShare(state.supplyHistory, 24, clock),
   };
   const priorFiledAt = prior?.filedAt ?? null, priorFailures = prior?.failures ?? 0;
   state.planner = { at, filedAt: priorFiledAt, result: 'Running', failures: priorFailures, nextAt: prior?.nextAt ?? null };
