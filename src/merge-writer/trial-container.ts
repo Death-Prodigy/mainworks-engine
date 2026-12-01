@@ -11,7 +11,7 @@ import { addressPoolsSpent, composeBounds, composeProjectName, composeServiceCon
 import { execFileSync } from 'node:child_process';
 import { mkdtemp } from 'node:fs/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { trialAdmission, trialFaultLine, type TrialLoad } from './trial-load.js';
+import { trialAdmission, trialCpuShares, trialFaultLine, type TrialLoad } from './trial-load.js';
 import { appArmorEnabled, trialAppArmorProfile } from './trial-apparmor.js';
 import { setting } from '../setting.js';
 import { allowedCpus } from '../reserved-cpus.js';
@@ -51,7 +51,7 @@ args = docker + ['create', '--name', container_name, '-i', '--init',
         '--security-opt=seccomp=unconfined', '--security-opt=systempaths=unconfined',
         *(['--cpus=' + str(limits['cpus']), '--pids-limit=' + str(limits['pids'])] if limits else []), '--network=' + spec['network'],
         *(['--security-opt=apparmor=' + spec['apparmor']] if spec.get('apparmor') else []),
-        *(['--cpu-shares=' + str(load['cpuShares'])] if load and load.get('cpuShares') else []),
+        '--cpu-shares=' + str((load and load.get('cpuShares')) or ${trialCpuShares}),
         '--ulimit', 'core=0', '--user', spec.get('user') or str(os.getuid()) + ':' + str(os.getgid()),
         '--tmpfs', '/tmp:rw,nosuid,nodev,exec,mode=1777',
         '--tmpfs', '/run:rw,nosuid,nodev,mode=1777', '--workdir', os.getcwd()]

@@ -332,8 +332,11 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
   const linkAttention = linkOff ? [{ subject: 'team access', text: `${publicLinkOffLine}. ${lastPublic(linkOff.lastPublic, now)} ${linkOff.doing}`, next: 'Do what the line names if the loop cannot; it clears once the link is public' }] : [];
   const overloadAttention = overloaded(state?.sessions ?? [], now).map(session => ({ subject: session.name ?? session.unit, text: `Overload: ${overloadAlarm(session, now)}`, next: 'The session is only held to its share, not stopped; see what it runs on the Workers page' }));
   // GY-3757: the slowest database query of the last 10 minutes, by name, when it ran past 3 s.
-  const slowRead: { slowest?: SlowQuery | null; lockHold?: LockHold | null } = unreachable ? {} : await Promise.resolve().then(() => masterApi('slowest-query')).then(body => body ?? {}, () => ({}));
+  // GY-4490: with the server's last reconciliation tick duration, flagged when over 10 s.
+  const slowRead: { slowest?: SlowQuery | null; lockHold?: LockHold | null; lastReconcile?: LastReconcile | null } = unreachable ? {} : await Promise.resolve().then(() => masterApi('slowest-query')).then(body => body ?? {}, () => ({}));
   const slowest = slowRead.slowest ?? null;
+  const lastReconcile = slowRead.lastReconcile ?? null;
+  const reconciliation = reconciliationLine(lastReconcile, now);
   // GY-4005: one line once the database passes 80% of its bound. GY-4408: database size and five largest event kinds.
   const databaseRead: { warning?: string | null; size?: string | null; compaction?: string; largestEventKinds?: string } | null = unreachable ? null : await Promise.resolve().then(() => masterApi('database-bound')).then(body => body ?? null, () => null);
   const databaseBound = databaseRead?.warning ?? null;
@@ -360,6 +363,8 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     // GY-4046: items deliberately held by the Lead with a reason, shown separately from notMoving.
     ...(held.length ? { held } : {}),
     // GY-3593: when the caretaker last ran, and its result line.
+    // GY-4490: the server's last reconciliation time in one line, flagged when over 10 s.
+    ...(reconciliation ? { reconciliation } : {}),
     // GY-4408: database size and the five event kinds taking the most space (bytes, rows, oldest row age).
     ...(databaseRead?.size ? { database: databaseRead.size } : {}),
     ...(databaseRead?.largestEventKinds ? { largestEventKinds: databaseRead.largestEventKinds } : {}),
@@ -386,7 +391,7 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     }),
     // GY-3095: the pipeline has stopped where a role cannot launch; each line names the role, the refusal, how long it has lasted and the next command.
     // GY-3204: and each application whose versionUrl lags main or fails to answer.
-    attention: [...cycleFailureAttention, ...signoffAttention(open, now), ...plannerDrafts, ...humanAttention, ...reworkCaps, ...leaseLosses, ...blockerAttention, ...drained, ...fixedLimitAttention, ...imbalanceAttention, ...growth, ...trialImageFault, ...leadRepairAttention(state), ...unconfirmedWriteAttention(state?.mergeWriter, now), ...trialFloorAttention(), ...trialMemoryAttention(), ...stopped, ...launchFailures, ...reworked, ...couldNotRunReviews, ...containedFailureAttention, ...(cursor ? reviewLaunchAttention(open, cursor, now, reviews) : []), ...(cursor ? hostCauseAttention(cursor) : []), ...backedOff, ...unlaunchableWorkerAttention(fleet), ...unspecifiedModelAttention(fleet), ...loggedOutAttention(fleet), ...wrongModelAttention(fleet), ...checkFaultAttention(fleet), ...allowanceAttention(fleet, now), ...applicationAttention(observed), ...(declarationError ? [{ subject: 'delivery.applications', text: `Applications not observed: ${declarationError}`, next: `Fix graphyard.json delivery on ${master.baseBranch}` }] : []), ...stepFailureAttention, ...messageAttention, ...fetchRefused, ...launchBackoff, ...heldGateAttention, ...outdatedShimAttention(stateHosts, listedMachines), ...benchedHostAttention(stateHosts), ...connectionResetAttention(remoteRuns), ...zeroRemoteShareAttention(remoteRuns, stateHosts), ...gateStalled, ...deployReleaseAttention(state, now), ...controlPlaneUpdateAttention(controlRecord), ...overloadAttention, ...flowAttention, ...databaseAttention, ...slowQueryAttention(slowest, now), ...lockHoldAttention(slowRead.lockHold ?? null, now), ...linkAttention, ...ownerAttention, ...(bench?.attention ? [bench.attention] : []), ...slowPullAttention(readImagePulls()), ...repeatedFailureAttention(snapshot.work, now),
+    attention: [...cycleFailureAttention, ...signoffAttention(open, now), ...plannerDrafts, ...humanAttention, ...reworkCaps, ...leaseLosses, ...blockerAttention, ...drained, ...fixedLimitAttention, ...imbalanceAttention, ...growth, ...trialImageFault, ...leadRepairAttention(state), ...unconfirmedWriteAttention(state?.mergeWriter, now), ...trialFloorAttention(), ...trialMemoryAttention(), ...stopped, ...launchFailures, ...reworked, ...couldNotRunReviews, ...containedFailureAttention, ...(cursor ? reviewLaunchAttention(open, cursor, now, reviews) : []), ...(cursor ? hostCauseAttention(cursor) : []), ...backedOff, ...unlaunchableWorkerAttention(fleet), ...unspecifiedModelAttention(fleet), ...loggedOutAttention(fleet), ...wrongModelAttention(fleet), ...checkFaultAttention(fleet), ...allowanceAttention(fleet, now), ...applicationAttention(observed), ...(declarationError ? [{ subject: 'delivery.applications', text: `Applications not observed: ${declarationError}`, next: `Fix graphyard.json delivery on ${master.baseBranch}` }] : []), ...stepFailureAttention, ...messageAttention, ...fetchRefused, ...launchBackoff, ...heldGateAttention, ...outdatedShimAttention(stateHosts, listedMachines), ...benchedHostAttention(stateHosts), ...connectionResetAttention(remoteRuns), ...zeroRemoteShareAttention(remoteRuns, stateHosts), ...gateStalled, ...deployReleaseAttention(state, now), ...controlPlaneUpdateAttention(controlRecord), ...overloadAttention, ...flowAttention, ...databaseAttention, ...slowReconcileAttention(lastReconcile, now), ...slowQueryAttention(slowest, now), ...lockHoldAttention(slowRead.lockHold ?? null, now), ...linkAttention, ...ownerAttention, ...(bench?.attention ? [bench.attention] : []), ...slowPullAttention(readImagePulls()), ...repeatedFailureAttention(snapshot.work, now),
       // GY-4070: observation polling slowed at the share of the hourly GitHub limit.
       ...(github?.slowed ? [{ subject: 'GitHub API', text: github.detail!, next: 'Nothing is owed: polling speeds up as the hour drains. To give this install more of the token, mainworks lead config githubCallSharePercent=N; the rest stays for whoever shares it' }] : []), ...(report.onboarding.fault ? [{ subject: 'e2e.serve', text: `${report.onboarding.fault} Master fault: ${master.repository} is not onboarded.`, next: 'The Master must declare the real application serve and feature map on main.' }] : [])] as (Partial<StoppedRole> & Pick<StoppedRole, 'subject' | 'text' | 'next'>)[],
     // GY-3199: the control plane's own update record — the Mainworks commit this install runs, its
@@ -506,6 +511,19 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
 export const hostCauseAttention = (cursor: Pick<DispatchCursor, 'hostCauses' | 'failures'>) => standingHostCauses(cursor).map(cause => ({ subject: 'this host',
   text: `${cause.key[0]!.toUpperCase()}${cause.key.slice(1)} blocks ${cause.items.length} item${cause.items.length === 1 ? '' : 's'} (${cause.items.join(', ')}); their retries are paused`,
   next: cause.tool ? `${cause.fix}, or mainworks master host-causes clear once fixed` : cause.fix }));
+/** GY-4490: the server's last reconciliation time in one line, flagged when it exceeds 10 seconds. */
+export interface LastReconcile { at: string; ms: number }
+export const slowReconcileBoundMs = 10_000;
+export const reconciliationLine = (last: LastReconcile | null, now: number): string | null => {
+  if (!last || !Number.isFinite(last.ms)) return null;
+  const duration = last.ms >= 1000 ? `${(last.ms / 1000).toFixed(1)} s` : `${Math.round(last.ms)} ms`;
+  return `Last reconciliation: ${duration} (${formatAge(Date.parse(last.at), now)} ago)${last.ms > slowReconcileBoundMs ? ' — slow, over 10 s bound' : ''}`;
+};
+export const slowReconcileAttention = (last: LastReconcile | null, now: number) =>
+  last && last.ms > slowReconcileBoundMs
+    ? [{ subject: 'reconciliation', text: `The server's last reconciliation took ${(last.ms / 1000).toFixed(1)} s (${formatAge(Date.parse(last.at), now)} ago), over the 10 s bound`,
+      next: 'Check CPU contention on the control-plane host; trial containers and builder sessions must run at lower priority than the server' }]
+    : [];
 /** GY-3757: one line naming the slowest database query of the last 10 minutes, when the server reports one past 3 s. */
 export const slowQueryAttention = (slowest: SlowQuery | null, now: number) => slowest ? [{ subject: 'database',
   text: `The slowest database query of the last 10 minutes took ${(slowest.ms / 1000).toFixed(1)} s, ${formatAge(slowest.at, now)} ago${slowest.caller ? `, asked by ${slowest.caller}` : ''}: ${slowest.name}`,

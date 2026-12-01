@@ -72,7 +72,10 @@ export const statusRoutes = defineRoutes('status', [
     const database = await readDatabaseCapacity(services.engine.store.pool);
     return { warning: databaseBoundWarning(database), size: databaseSizeLine(database), compaction: compactionLine(lastCompaction()), largestEventKinds: largestEventKindsLine(lastLargestEventKinds()) };
   } },
-  { method: 'GET', path: '/api/slowest-query', handle: async ({ url }) => ({ slowest: slowestQuery(Date.now(), url.searchParams.get('name') ?? ''), lockHold: longestLockHold() }) },
+  { method: 'GET', path: '/api/slowest-query', handle: async ({ url, services }) => {
+    const tick = services.engine.reconcileTicks.at(-1);
+    return { slowest: slowestQuery(Date.now(), url.searchParams.get('name') ?? ''), lockHold: longestLockHold(), lastReconcile: tick ? { at: tick.at, ms: tick.ms } : null };
+  } },
   {
     method: 'GET', path: '/api/status',
     async handle({ actor, req, url, services, operatorVisible }) {
@@ -181,6 +184,8 @@ export const statusRoutes = defineRoutes('status', [
           panes: loopRegistry(engine).live(observedAt) ? loopPanesRegistry(engine).latest : null,
           // GY-3277: and where this install's parts run as it last named them — units, containers, port, URL, directories, CLI — for the Setup page's panel.
           where: loopRegistry(engine).live(observedAt) ? loopWhereRegistry(engine).latest : null },
+        // GY-4490: the server's last reconciliation tick time, so status flags CPU starvation past 10 s.
+        lastReconcile: (tick => tick ? { at: tick.at, ms: tick.ms } : null)(engine.reconcileTicks.at(-1)),
         now: observedAt.toISOString(), release: releaseInfo(), schema: schemaVersion };
     },
   },
