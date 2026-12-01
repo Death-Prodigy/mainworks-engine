@@ -69,15 +69,15 @@ export async function rereadHotHosts(readings: readonly HostReading[], read: (ta
 /** GY-3419/3522/3612/4036: words naming capabilities a remote shard lacks. */
 export const localOnlyTestPattern = /docker|bwrap|unshare|landlock|hard-math|delivery-pipeline|npm exec|\/var\/tmp|npm_config_cache|worktreeRoot|setupMaster/i;
 export const hostSafeMarker = '// mainworks: runs on a test machine; its local-only words are text, not use.';
-/** GY-4315: load-generating test files; at most one runs on any machine at a time. */
+/** GY-4315 / GY-4574: load-generating test files (at most one per machine, never alongside a browser shard) and browser-launching test files (capped per machine). */
 export const loadTestFiles: readonly string[] = [
-  'tests/browser-specs-stable-under-load.test.ts', 'tests/db-speed-tests-assert-plans.test.ts',
-  'tests/events-retention-bounded.test.ts', 'tests/image-lock-step-under-load.test.ts',
-  'tests/locked-read-holds-under-db-load.test.ts', 'tests/master-page-ux-pane-change-under-load.test.ts',
-  'tests/master-page-ux-stable.test.ts', 'tests/reconcile-contention.test.ts', 'tests/session-fair-share-live.test.ts',
+  'tests/browser-burst-cause-pinned.test.ts', 'tests/browser-specs-stable-under-load.test.ts', 'tests/db-speed-tests-assert-plans.test.ts', 'tests/events-retention-bounded.test.ts',
+  'tests/human-decisions-pinned.test.ts', 'tests/image-lock-step-under-load.test.ts', 'tests/locked-read-holds-under-db-load.test.ts', 'tests/master-page-ux-flakes-pinned.test.ts',
+  'tests/master-page-ux-load-bounded.test.ts', 'tests/master-page-ux-pane-change-under-load.test.ts', 'tests/master-page-ux-stable.test.ts', 'tests/pane-change-injected-delays.test.ts',
+  'tests/reconcile-contention.test.ts', 'tests/session-fair-share-live.test.ts',
 ];
-const loadTestFileSet = new Set(loadTestFiles);
-export const isLoadTestFile = (file: string) => loadTestFileSet.has(file);
+const loadTestFileSet = new Set(loadTestFiles), browserTestPattern = /\bchromium\.launch\b|\bbrowser:\s*true\b|@playwright\/test\/cli|master-page-ux-(?:stable|pane-change-under-load)\.test\.ts/;
+export const isLoadTestFile = (file: string) => loadTestFileSet.has(file), maxBrowserShardsPerHost = 2, isBrowserTestFile = (file: string, text: string) => /^browser-tests\/.*\.spec\.[cm]?[jt]sx?$/i.test(file) || browserTestPattern.test(text);
 export const remoteableTestFile = (text: string) => text.includes(hostSafeMarker) || !localOnlyTestPattern.test(text);
 
 export async function testFileRemoteable(file: string, read: (file: string) => Promise<string>): Promise<boolean> {
@@ -130,25 +130,25 @@ export async function readShardHosts(targets: readonly string[], run: ChildRun, 
   } finally { if (!transport) await ssh.close(); }
 }
 
-/** Place `count` shards across `hosts` (local first), preferring cool remote hosts with room and most free CPU; isolates `pinned` and `load` shards. */
-export async function runShardsOnHosts<R>(input: { count: number; hosts: readonly PlacedHost<R>[]; breadth: number; run: (host: PlacedHost<R>, index: number) => Promise<void>; stopped?: () => boolean; pinned?: readonly boolean[]; load?: readonly boolean[] }): Promise<ShardPlacement> {
+/** Place `count` shards across `hosts` (local first), preferring cool remote hosts with room and most free CPU; isolates `pinned`, `load`, and `browser` shards. */
+export async function runShardsOnHosts<R>(input: { count: number; hosts: readonly PlacedHost<R>[]; breadth: number; run: (host: PlacedHost<R>, index: number) => Promise<void>; stopped?: () => boolean; pinned?: readonly boolean[]; load?: readonly boolean[]; browser?: readonly boolean[]; maxBrowserPerHost?: number }): Promise<ShardPlacement> {
   const local = input.hosts[0], queue = Array.from({ length: input.count }, (_, index) => index), ran: string[] = [], dropped = new Set<string>(), busy = new Set<string>();
-  const slots = new Map(input.hosts.map(host => [host.name, { run: 0, load: 0 }])), inFlight = new Set<Promise<void>>();
+  const browserCap = Math.max(1, input.maxBrowserPerHost ?? maxBrowserShardsPerHost), slots = new Map(input.hosts.map(host => [host.name, { run: 0, load: 0, browser: 0 }])), inFlight = new Set<Promise<void>>();
   let queuedWhileIdle = 0, failure: { error: unknown } | null = null;
   const usable = (host: PlacedHost<R>) => host === local || !dropped.has(host.name) && !busy.has(host.name) && readyHost(host.reading);
   const left = (host: PlacedHost<R>) => realFreeCores(host.reading) - slots.get(host.name)!.run * input.breadth;
   const pick = (index: number) => {
-    const open = input.hosts.filter(host => usable(host) && (!input.pinned?.[index] || host === local) && slots.get(host.name)!.run < host.room && (!input.load?.[index] || slots.get(host.name)!.load === 0)), others = open.filter(host => host !== local);
+    const isLoad = Boolean(input.load?.[index]), isBrowser = !isLoad && Boolean(input.browser?.[index]), open = input.hosts.filter(host => { const slot = slots.get(host.name)!; return usable(host) && (!input.pinned?.[index] || host === local) && slot.run < host.room && (!isLoad || !slot.load && !slot.browser) && (!isBrowser || !slot.load && slot.browser < browserCap); }), others = open.filter(host => host !== local);
     return (others.length ? others : open).reduce<PlacedHost<R> | undefined>((best, host) => !best || left(host) > left(best) ? host : best, undefined);
   };
   const start = (host: PlacedHost<R>, index: number) => {
-    const isLoad = Boolean(input.load?.[index]), slot = slots.get(host.name)!;
-    slot.run++; if (isLoad) slot.load++;
+    const isLoad = Boolean(input.load?.[index]), isBrowser = !isLoad && Boolean(input.browser?.[index]), slot = slots.get(host.name)!;
+    slot.run++; if (isLoad) slot.load++; if (isBrowser) slot.browser++;
     const flight: Promise<void> = input.run(host, index).then(() => { ran[index] = host.name; busy.clear(); }, error => {
       if (error instanceof HostBusyError && host !== local) { busy.add(host.name); queue.unshift(index); }
       else if (error instanceof HostDroppedError && host !== local) { dropped.add(host.name); busy.clear(); queue.unshift(index); }
       else failure ??= { error };
-    }).finally(() => { slot.run--; if (isLoad) slot.load--; inFlight.delete(flight); });
+    }).finally(() => { slot.run--; if (isLoad) slot.load--; if (isBrowser) slot.browser--; inFlight.delete(flight); });
     inFlight.add(flight);
   };
   while (queue.length || inFlight.size) {
