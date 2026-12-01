@@ -185,11 +185,6 @@ export async function repositoryDelivery(root: string, merger: string | null = n
   return { policy: proposeDelivery(input, detectDeploy(input, stack), stack, { merger }), committed: false };
 }
 
-const CORE_HUMAN_STEPS = [
-  'Authenticate the provider CLI and GitHub CLI once (the installer prints the exact command when either is missing).',
-  'Approve the printed plan before rerunning with --apply.',
-];
-
 export function repositoryRoot(cwd: string) {
   try { return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
   catch { throw new Error('Run mainworks install from the checkout of the repository being managed'); }
@@ -298,10 +293,6 @@ async function stableDatabasePassword(directory: string, create: boolean, file =
   return password;
 }
 
-// ---------------------------------------------------------------------------
-// Variables & env writes
-// ---------------------------------------------------------------------------
-
 export function coreEnv(session: InstallSession): EnvValue[] {
   const { context, inputs } = session;
   const local = context.provider === 'local';
@@ -347,25 +338,19 @@ async function deployedBundle(session: InstallSession): Promise<EnvValue[]> {
 /** Shared env-write path for full deploys (`replace`) and partial updates (`merge`, e.g. roster edits). */
 async function writeDeploymentEnv(session: InstallSession, values: EnvValue[], mode: 'replace' | 'merge'): Promise<{ rewritten: boolean }> {
   const { adapter, context } = session;
-  if (mode === 'replace') {
-    await adapter.setEnv(context, values);
-    await adapter.deploy(context);
-    return { rewritten: true };
+  if (mode === 'merge') {
+    if (context.provider === 'compose') context.port = publishedPort(await readRemote(context.transport, `${context.workdir}/compose.yaml`)) ?? context.port;
+    if (typeof adapter.applyVariables === 'function') {
+      await adapter.applyVariables(context, values);
+      return { rewritten: false };
+    }
+    const names = new Set(values.map(value => value.name));
+    values = [...(await deployedBundle(session)).filter(value => !names.has(value.name)), ...values];
   }
-  if (context.provider === 'compose') context.port = publishedPort(await readRemote(context.transport, `${context.workdir}/compose.yaml`)) ?? context.port;
-  if (typeof adapter.applyVariables === 'function') {
-    await adapter.applyVariables(context, values);
-    return { rewritten: false };
-  }
-  const names = new Set(values.map(value => value.name));
-  await adapter.setEnv(context, [...(await deployedBundle(session)).filter(value => !names.has(value.name)), ...values]);
+  await adapter.setEnv(context, values);
   await adapter.deploy(context);
   return { rewritten: true };
 }
-
-// ---------------------------------------------------------------------------
-// Self-provisioning an existing installation (GY-1416)
-// ---------------------------------------------------------------------------
 
 export interface DerivedVariable extends EnvValue { source: string }
 export interface SelfProvisionAudit { at: string; variable: string; secret: boolean; fingerprint: string; source: string; provider: Provider; service: string }
@@ -380,9 +365,8 @@ export interface PendingSetup { redeploy: string[]; audit: SelfProvisionAudit[] 
 export interface PendingRedeploy { read(): Promise<PendingSetup>; write(staged: PendingSetup): Promise<void> }
 export const derivedFrom = (values: EnvValue[], source: string): DerivedVariable[] => values.map(value => ({ ...value, source }));
 
-export async function derivedVariables(session: InstallSession): Promise<DerivedVariable[]> {
-  return session.materialized ? derivedFrom(coreEnv(session), `the install plan's credentials under ${session.directory}`) : [];
-}
+export const derivedVariables = async (session: InstallSession): Promise<DerivedVariable[]> =>
+  session.materialized ? derivedFrom(coreEnv(session), `the install plan's credentials under ${session.directory}`) : [];
 
 const presentOn = (variables: Record<string, string>, name: string) => variables[name] !== undefined || variables[`${name}_FILE`] !== undefined;
 
@@ -440,10 +424,6 @@ function variableDrift(session: InstallSession, action: string, values: EnvValue
     return current === expected ? [] : [{ action, field: value.name, expected, observed: current }];
   });
 }
-
-// ---------------------------------------------------------------------------
-// Preflight & Plan
-// ---------------------------------------------------------------------------
 
 export const GITHUB_CLI_SCOPES = ['repo'] as const;
 
@@ -509,9 +489,10 @@ function existingDeployKeyRegistered(session: Pick<InstallSession, 'record' | 'd
   return !!session.record?.deployment && !session.inputs.observeOnly && !session.inputs.mergeToken && !session.inputs.pushAuth && existsSync(resolve(session.directory, DEPLOY_KEY_FILE));
 }
 
-/** Single preflight pass shared by `buildPlan` and `applyInstall`. */
-async function collectPreflight(session: InstallSession): Promise<PreflightItem[]> {
-  const { adapter, context } = session;
+/** Observe preflight once; apply refuses the same plan before writing anything. */
+export async function buildPlan(session: InstallSession): Promise<InstallPlan> {
+  const { adapter, context, record } = session;
+  const observeOnly = !!session.inputs.observeOnly;
   const preflight = await adapter.preflight(context);
   const gh = githubCli(context.transport);
   if (!existingDeployKeyRegistered(session)) {
@@ -528,21 +509,12 @@ async function collectPreflight(session: InstallSession): Promise<PreflightItem[
     ? { name: 'Generated-file manifest', ok: false, detail: session.generatedFiles.error, fix: `Fix ${generatedManifestScript} so \`node ${generatedManifestScript} --manifest\` prints the generated files as JSON, then rerun` }
     : { name: 'Generated-file manifest', ok: true, detail: session.generatedFiles.assignment ? `declares ${session.generatedFiles.assignment.value}` : 'the repository declares no generated files' });
   if (session.repositoryPolicy?.error) preflight.push({ name: 'Repository policy', ok: false, detail: session.repositoryPolicy.error, fix: `Correct the risk, review and e2e sections of ${repositoryConfigFile}, then rerun` });
-  return preflight;
-}
-
-export async function buildPlan(session: InstallSession): Promise<InstallPlan> {
-  const { adapter, context, record } = session;
-  const observeOnly = !!session.inputs.observeOnly;
-  const preflight = await collectPreflight(session);
-  const herdr = await observeHerdr(session);
+  const herdr = await herdrAction(session);
   const observation = preflight.every(item => item.ok) ? await adapter.observe(context) : { installed: false, compute: false, database: false, app: false, url: null, variables: {}, detail: ['provider preflight is incomplete; the installation was not inspected'] } as AdapterObservation;
-
   const core = coreEnv(session);
   const drift: PlanDrift[] = [];
   const actions: PlanAction[] = [];
   const existing = !!record || observation.installed;
-
   actions.push({
     id: 'local.credentials', target: 'local', state: (observeOnly ? session.materialized || !!record : !!record) ? 'satisfied' : 'create',
     title: `Generate one credential per principal under ${session.directory} (mode 0600) and never write it to the repository`,
@@ -554,7 +526,6 @@ export async function buildPlan(session: InstallSession): Promise<InstallPlan> {
     }),
   });
   actions.push(...adapter.plan(context, observation));
-
   const coreDrift = variableDrift(session, 'provider.env.core', core, observation.variables);
   drift.push(...coreDrift);
   const namesUnknown = observation.installed && observation.variablesObserved !== true && observeOnly;
@@ -564,7 +535,15 @@ export async function buildPlan(session: InstallSession): Promise<InstallPlan> {
   actions.push({ id: 'verify.health', target: 'graphyard', state: 'update', title: 'Verify GET /healthz returns {"ok":true}' });
   actions.push(deployKeyAction(session));
   actions.push({ id: 'verify.status', target: 'graphyard', state: 'update', title: 'Verify authenticated GET /api/status reports the admin actor and the managed repository' });
-  actions.push(await ownerAction(session, existing));
+  const change = 'change it with mainworks config owner "NAME" EMAIL';
+  if (existing) actions.push({ id: 'graphyard.owner', target: 'graphyard', state: 'satisfied', title: `Keep the owner commits are authored by; ${change}` });
+  else {
+    const read = async (key: string) => (await session.context.transport.exec('git', ['config', '--global', key], { allowFailure: true })).stdout.trim();
+    const [name, email] = [await read('user.name'), await read('user.email')];
+    if (!name || !email) actions.push({ id: 'graphyard.owner', target: 'graphyard', state: 'held', held: 'git config names no user.name and user.email', title: `Author commits as Mainworks until the owner is named: ${change}` });
+    else actions.push({ id: 'graphyard.owner', target: 'graphyard', state: 'create', title: `Author every commit as '${name} (Mainworks) <${email}>'; ${change}`,
+      values: [{ name: 'owner name', value: name, secret: false }, { name: 'owner email', value: email, secret: false }] });
+  }
   const launcher = userLauncherPath(session.deps.home);
   actions.push({
     id: 'local.launcher', target: 'local', state: userLauncherState(session.deps.home),
@@ -583,9 +562,8 @@ export async function buildPlan(session: InstallSession): Promise<InstallPlan> {
         title: 'Run the master loop under graphyard-master.service (master run) and the continuous deploy under graphyard-deploy.service (upgrade --watch: each new base tip built, restarted, health-checked, rolled back on failure); master init installs both',
         values: [{ name: 'graphyard-master.service', value: units.master, secret: false }, { name: 'graphyard-deploy.service', value: deployUnitOf(units), secret: false }] });
     }
-    actions.push(herdrAction(session, herdr));
+    actions.push(herdr);
   }
-
   if (record && record.provider !== context.provider) drift.push({ action: 'local.credentials', field: 'provider', expected: context.provider, observed: record.provider });
   if (record && record.repository.toLowerCase() !== session.inputs.repository.toLowerCase()) drift.push({ action: 'local.credentials', field: 'repository', expected: session.inputs.repository, observed: record.repository });
   if (record && (record.domain ?? null) !== (context.domain ?? null)) drift.push({ action: 'provider.url', field: 'domain', expected: context.domain ?? 'provider-assigned', observed: record.domain ?? 'provider-assigned' });
@@ -596,43 +574,32 @@ export async function buildPlan(session: InstallSession): Promise<InstallPlan> {
     drift.push({ action: 'local.credentials', field: 'sessionKind', expected: `${planned.id} declared sessionKind human`,
       observed: `${deployed.id} declares ${deployed.sessionKind ? `sessionKind ${deployed.sessionKind}` : 'no sessionKind'}; human-only requests have no one who can answer them` });
   }
-
-  const plan: InstallPlan = {
+  const { policy, committed } = session.delivery;
+  return scrubClean<InstallPlan>(session.vault, {
     version: 1, repository: session.inputs.repository, provider: context.provider, installId: session.installId,
     installDirectory: session.directory, baseBranch: session.inputs.baseBranch, reviewPolicy: session.reviewPolicy,
     domain: context.domain, url: observation.url ?? record?.url ?? null, existing, secretsRedacted: true,
     preflight, principals: session.principals, actions, drift,
-    humanSteps: [...CORE_HUMAN_STEPS],
-    delivery: deliverySummary(session), ...(observeOnly ? { observeOnly: true } : {}),
-  };
-  return scrubClean(session.vault, plan, 'the installation plan');
+    humanSteps: [
+    'Authenticate the provider CLI and GitHub CLI once (the installer prints the exact command when either is missing).',
+    'Approve the printed plan before rerunning with --apply.',
+    ],
+    delivery: { mode: policy.mode, committed, preMerge: requiredPullRequestChecks(policy),
+      perCandidate: policy.mode === 'per-pr' ? [] : policy.mergeGate.perCandidate.map(entry => entry.check) }, ...(observeOnly ? { observeOnly: true } : {}),
+  }, 'the installation plan');
 }
 
-function deliverySummary(session: InstallSession): InstallPlan['delivery'] {
-  const { policy, committed } = session.delivery;
-  return { mode: policy.mode, committed, preMerge: requiredPullRequestChecks(policy),
-    perCandidate: policy.mode === 'per-pr' ? [] : policy.mergeGate.perCandidate.map(entry => entry.check) };
-}
-
-async function observeHerdr(session: InstallSession) {
-  const { deps, context } = session;
+async function herdrAction(session: InstallSession): Promise<PlanAction> {
+  const { deps, context, inputs } = session;
   const state = await (deps.detectHerdr ?? detectHerdr)(context.transport);
-  if (!state.available || session.inputs.herdr === 'skip') return { state, binding: null };
   const run = deps.runHerdr ?? (async (args: string[]) => { const call = herdrViaEnv(args, null); const result = await context.transport.exec(call.command, call.args, { allowFailure: true, timeout: 30_000 }); return result.code === 0 ? result.stdout : ''; });
-  return { state, binding: await herdrPluginBinding(run, undefined, session.installId) };
+  const binding = state.available && inputs.herdr !== 'skip' ? await herdrPluginBinding(run, undefined, session.installId) : null;
+  const title = inputs.herdr === 'skip' ? 'Leave Herdr untouched (--no-herdr): the mainworks plugin is neither linked nor reconfigured'
+    : !state.available ? 'Herdr is not installed on this machine; nothing to link, and workers start from the CLI'
+    : binding ? `Herdr's mainworks plugin is already bound to ${binding.bound}; it keeps that server`
+    : "Link and enable Herdr's mainworks plugin for this repository (herdr plugin link, write the plugin config.json installs entry, herdr plugin enable)";
+  return { id: 'local.herdr', target: 'local', state: inputs.herdr === 'skip' || !state.available || binding ? 'satisfied' : 'create', title };
 }
-
-function herdrAction(session: InstallSession, herdr: Awaited<ReturnType<typeof observeHerdr>> | null): PlanAction {
-  const steps = 'herdr plugin link, write the plugin config.json installs entry, herdr plugin enable';
-  if (session.inputs.herdr === 'skip') return { id: 'local.herdr', target: 'local', state: 'satisfied', title: 'Leave Herdr untouched (--no-herdr): the mainworks plugin is neither linked nor reconfigured' };
-  if (!herdr?.state.available) return { id: 'local.herdr', target: 'local', state: 'satisfied', title: 'Herdr is not installed on this machine; nothing to link, and workers start from the CLI' };
-  if (herdr.binding) return { id: 'local.herdr', target: 'local', state: 'satisfied', title: `Herdr's mainworks plugin is already bound to ${herdr.binding.bound}; it keeps that server` };
-  return { id: 'local.herdr', target: 'local', state: 'create', title: `Link and enable Herdr's mainworks plugin for this repository (${steps})` };
-}
-
-// ---------------------------------------------------------------------------
-// Apply & Lock
-// ---------------------------------------------------------------------------
 
 export interface InstallSummary {
   repository: string; provider: Provider; installId: string; installDirectory: string;
@@ -654,7 +621,9 @@ async function refuseMovedRoster(session: InstallSession) {
 
 export async function applyInstall(session: InstallSession, plan: InstallPlan): Promise<InstallSummary> {
   try {
-    refuseUnready(session, plan);
+    if (session.mode !== 'apply') throw new Error('Apply requires a session prepared in apply mode; --plan sessions create nothing');
+    const blocked = plan.preflight.filter(item => !item.ok);
+    if (blocked.length) throw new Error(`Preflight is incomplete; the installer changed nothing.\n${blocked.map(item => `- ${item.name}: ${item.detail}${item.fix ? `\n  ${item.fix.startsWith('HUMAN:') ? '' : 'Run: '}${item.fix}` : ''}`).join('\n')}`);
     await prepareInstallDirectory(session.directory, session.root);
     const release = await acquireApplyLock(session.directory, session.deps.now());
     try { await refuseMovedRoster(session); return await performInstall(session, plan); } finally { await release(); }
@@ -662,12 +631,6 @@ export async function applyInstall(session: InstallSession, plan: InstallPlan): 
     const message = session.vault.scrub(String(error?.message ?? error));
     throw message === error?.message ? error : new Error(message);
   }
-}
-
-function refuseUnready(session: InstallSession, plan: InstallPlan) {
-  if (session.mode !== 'apply') throw new Error('Apply requires a session prepared in apply mode; --plan sessions create nothing');
-  const blocked = plan.preflight.filter(item => !item.ok);
-  if (blocked.length) throw new Error(`Preflight is incomplete; the installer changed nothing.\n${blocked.map(item => `- ${item.name}: ${item.detail}${item.fix ? `\n  ${item.fix.startsWith('HUMAN:') ? '' : 'Run: '}${item.fix}` : ''}`).join('\n')}`);
 }
 
 export const applyLockFile = (directory: string) => resolve(directory, 'apply.lock');
@@ -743,13 +706,11 @@ async function performInstall(session: InstallSession, plan: InstallPlan): Promi
   const log = (line: string) => deps.log(vault.scrub(line));
   const observeOnly = !!session.inputs.observeOnly;
   await materializeInstall(session);
-
   if (usesDeployKeySsh(session) && await samlRefusedFetch(session.root, session.inputs.repository, context.transport)) {
     await context.transport.exec('git', ['-C', session.root, 'remote', 'set-url', 'origin', httpsOrigin(session.inputs.repository)]);
     await context.transport.exec('git', ['-C', session.root, 'remote', 'set-url', '--push', 'origin', sshOrigin(session.inputs.repository)]);
     log(`origin now fetches ${httpsOrigin(session.inputs.repository)} and pushes ${sshOrigin(session.inputs.repository)}: SAML SSO refused the SSH fetch`);
   }
-
   const observation = await adapter.observe(context);
   log(`Provisioning ${context.provider} for ${session.inputs.repository}`);
   await adapter.provision(context, observation);
@@ -758,13 +719,10 @@ async function performInstall(session: InstallSession, plan: InstallPlan): Promi
   const url = await adapter.url(context);
   log(`Service URL: ${url}`);
   log(`Waiting for health at ${url}`);
-  const health = await waitForHealth(session, url);
+  const health = (await pollUntil(40, deps.wait, async () => await adapter.health(context, url) ? true : null)) === true;
   if (!health) throw new Error(`The service at ${url} did not become healthy. Inspect the ${context.provider} provider logs.`);
-
-  let record = session.record ?? emptyRecord(session, url);
-  record = { ...record, url, domain: context.domain, service: context.service, provider: context.provider, baseBranch: session.inputs.baseBranch, reviewPolicy: session.reviewPolicy, merger: session.delivery.merger ?? record.merger, pushAuth: session.inputs.pushAuth, principals: principalRecords(session.principals, session.tokens), updatedAt: isoNow(deps.now) };
+  let record = installRecordSchema.parse({ version: 1, installId: session.installId, repository: session.inputs.repository, createdAt: session.record?.createdAt ?? isoNow(deps.now), ...session.record, url, domain: context.domain, service: context.service, provider: context.provider, baseBranch: session.inputs.baseBranch, reviewPolicy: session.reviewPolicy, merger: session.delivery.merger ?? session.record?.merger ?? null, pushAuth: session.inputs.pushAuth, principals: principalRecords(session.principals, session.tokens), updatedAt: isoNow(deps.now) });
   await writeInstallRecord(session.directory, record, vault);
-
   const gh = githubCli(context.transport);
   const ensure = deps.ensureDeployKey ?? ((installDir: string, repository: string, cli: GitHubCli) => ensureDeployKey(installDir, repository, cli));
   const token = !observeOnly && session.inputs.mergeToken;
@@ -776,10 +734,8 @@ async function performInstall(session: InstallSession, plan: InstallPlan): Promi
     : await ensure(session.directory, session.inputs.repository, gh);
   if (deployKey) log(`Deploy key ${deployKey} is registered read-write on ${session.inputs.repository} for the merge writer`);
   if (ghLogin) log(`The merge writer pushes with the operator's gh login (--push-auth gh); no deploy key is registered`);
-
-  const status = await authenticatedStatus(session, url);
-  await recordOwner(session, url, plan);
-  const profiles = observeOnly ? observedProfiles() : await registerProfiles(session, url);
+  const status = await verifyControlPlane(session, url, plan);
+  const profiles = await registerProfiles(session, url);
   record = installRecordSchema.parse({
     ...record,
     deployment: { local: false, port: context.port, image: session.inputs.image ?? null },
@@ -793,17 +749,15 @@ async function performInstall(session: InstallSession, plan: InstallPlan): Promi
   await writeInstallRecord(session.directory, record, vault);
   await recordInstallCliPath(session.directory, deps.cliPath ?? defaultCliPath());
   await writeUserLauncher({ ...(deps.home ? { home: deps.home } : {}) });
-
-  const summary: InstallSummary = {
+  return scrubClean<InstallSummary>(vault, {
     repository: session.inputs.repository, provider: context.provider, installId: session.installId, installDirectory: session.directory, url,
     principals: session.principals.map(principal => ({ id: principal.id, role: principal.role, fingerprint: fingerprint(session.tokens.get(principal.id)!), tokenFile: tokenFile(session.directory, principal.id) })),
     deployKey, mergeCredential: observeOnly ? null : token ? 'token' : ghLogin ? 'gh' : 'deploy-key',
     health, status, profiles, drift: plan.drift,
-    nextSteps: observeOnly ? observeOnlySteps(session, url, plan) : nextSteps(session, url, profiles),
+    nextSteps: nextSteps(session, url, profiles, plan),
     release: { mode: session.delivery.policy.mode },
     ...(observeOnly ? { held: plan.actions.filter(action => action.state === 'held').map(action => ({ id: action.id, title: action.title, held: action.held! })) } : {}),
-  };
-  return scrubClean(vault, summary, 'the installation summary');
+  }, 'the installation summary');
 }
 
 const shellWord = (value: string) => /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
@@ -868,15 +822,6 @@ export async function applyRosterChange(session: InstallSession, record: Install
 const servedAs = (listed: { role?: string; sessionKind?: string | null; grants?: string[] }, entry: RosterPrincipal) => listed.role === entry.role
   && (listed.sessionKind ?? null) === (entry.sessionKind ?? null) && [...(listed.grants ?? [])].sort().join(',') === [...(entry.grants ?? [])].sort().join(',');
 
-function emptyRecord(session: InstallSession, url: string): InstallRecord {
-  const at = isoNow(session.deps.now);
-  return installRecordSchema.parse({ version: 1, installId: session.installId, repository: session.inputs.repository, provider: session.context.provider, baseBranch: session.inputs.baseBranch, reviewPolicy: session.reviewPolicy, domain: session.context.domain, url, principals: [], github: null, reviewers: [], profiles: [], createdAt: at, updatedAt: at });
-}
-
-// ---------------------------------------------------------------------------
-// Authenticated control-plane readback & polling
-// ---------------------------------------------------------------------------
-
 async function adminRequest(session: InstallSession, baseUrl: string, path: string, options: { method?: 'GET' | 'POST'; body?: unknown; timeoutMs?: number } = {}) {
   const token = session.tokens.get(principalOfRole(session.principals, 'admin').id)!;
   const headers: Record<string, string> = { Authorization: `Bearer ${token}`, ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}) };
@@ -897,39 +842,24 @@ async function pollUntil<T>(attempts: number, wait: (ms: number) => Promise<void
   return null;
 }
 
-async function waitForHealth(session: InstallSession, url: string, attempts = 40) {
-  return (await pollUntil(attempts, session.deps.wait, async () => (await session.adapter.health(session.context, url)) ? true : null)) === true;
-}
-
-/** GY-3850: records the git config owner on a first install; existing installs keep theirs. */
-async function ownerAction(session: InstallSession, existing: boolean): Promise<PlanAction> {
-  const change = 'change it with mainworks config owner "NAME" EMAIL';
-  if (existing) return { id: 'graphyard.owner', target: 'graphyard', state: 'satisfied', title: `Keep the owner commits are authored by; ${change}` };
-  const read = async (key: string) => (await session.context.transport.exec('git', ['config', '--global', key], { allowFailure: true })).stdout.trim();
-  const [name, email] = [await read('user.name'), await read('user.email')];
-  if (!name || !email) return { id: 'graphyard.owner', target: 'graphyard', state: 'held', held: 'git config names no user.name and user.email', title: `Author commits as Mainworks until the owner is named: ${change}` };
-  return { id: 'graphyard.owner', target: 'graphyard', state: 'create', title: `Author every commit as '${name} (Mainworks) <${email}>'; ${change}`,
-    values: [{ name: 'owner name', value: name, secret: false }, { name: 'owner email', value: email, secret: false }] };
-}
-
-async function recordOwner(session: InstallSession, url: string, plan: InstallPlan) {
-  const action = plan.actions.find(entry => entry.id === 'graphyard.owner');
-  if (action?.state !== 'create') return;
-  const [name, email] = ['owner name', 'owner email'].map(field => action.values?.find(value => value.name === field)?.value);
-  const response = await adminRequest(session, url, '/api/owner', { method: 'POST', body: { name, email } });
-  if (!response.ok) throw new Error(`Recording the owner failed (${response.status}); run mainworks config owner "${name}" ${email}`);
-}
-
-async function authenticatedStatus(session: InstallSession, url: string) {
+async function verifyControlPlane(session: InstallSession, url: string, plan: InstallPlan) {
   const response = await adminRequest(session, url, '/api/status');
   if (!response.ok) throw new Error(`Authenticated /api/status failed (${response.status}); the server did not accept the generated admin credential`);
   const body = await response.json() as any;
   if (body?.actor?.role !== 'admin') throw new Error('The generated admin credential did not authenticate as an admin actor');
   if (String(body?.repository ?? '').toLowerCase() !== session.inputs.repository.toLowerCase()) throw new Error('The server is bound to a different repository than the one being installed');
+  const action = plan.actions.find(entry => entry.id === 'graphyard.owner');
+  if (action?.state === 'create') {
+    const [name, email] = ['owner name', 'owner email'].map(field => action.values?.find(value => value.name === field)?.value);
+    const response = await adminRequest(session, url, '/api/owner', { method: 'POST', body: { name, email } });
+    if (!response.ok) throw new Error(`Recording the owner failed (${response.status}); run mainworks config owner "${name}" ${email}`);
+  }
   return { actor: String(body.actor.id), role: String(body.actor.role), repository: String(body.repository) };
 }
 
 async function registerProfiles(session: InstallSession, url: string): Promise<ProfileRegistration> {
+  if (session.inputs.observeOnly) return { repository: { connected: false, herdr: false, detail: `${OBSERVE_ONLY_HELD}: the repository is not connected and Herdr is left untouched` },
+    master: { configured: false, kind: null, detail: `${OBSERVE_ONLY_HELD}: no master profile, supervisor unit or master loop is installed` }, workers: [], reviewers: [] };
   const { context, deps } = session;
   const runtimes = await (deps.detectRuntimes ?? detectRuntimes)(context.transport);
   const herdr = session.inputs.herdr === 'skip' ? { available: false, version: null, reason: '--no-herdr: Herdr was left untouched' } : await (deps.detectHerdr ?? detectHerdr)(context.transport);
@@ -948,31 +878,21 @@ async function registerProfiles(session: InstallSession, url: string): Promise<P
   return deps.registerProfiles ? deps.registerProfiles(request) : (await import('./profiles.js')).registerLocalProfiles(request);
 }
 
-function observedProfiles(): ProfileRegistration {
-  return { repository: { connected: false, herdr: false, detail: `${OBSERVE_ONLY_HELD}: the repository is not connected and Herdr is left untouched` },
-    master: { configured: false, kind: null, detail: `${OBSERVE_ONLY_HELD}: no master profile, supervisor unit or master loop is installed` }, workers: [], reviewers: [] };
-}
-
 export function fullPlanCommand(session: Pick<InstallSession, 'inputs'>) {
   const { observeOnly: _observeOnly, herdr: _herdr, ...inputs } = session.inputs;
   return resumeCommand({ inputs: inputs as InstallSession['inputs'] }).replace(/ --apply$/, ' --plan');
 }
 
-function observeOnlySteps(session: InstallSession, url: string, plan: InstallPlan) {
-  const heldIds = plan.actions.filter(action => action.state === 'held').map(action => action.id);
-  return [
-    `Open ${url} and sign in with the credential in ${adminTokenFile(session)}.`,
-    `Observation-only: the control plane is deployed and nothing ${session.inputs.repository} or its product owns was changed. Held for a later full install: ${heldIds.join(', ')}.`,
+function nextSteps(session: InstallSession, url: string, profiles: ProfileRegistration, plan: InstallPlan) {
+  const steps = [`Open ${url} and sign in with the credential in ${adminTokenFile(session)}.`];
+  if (session.inputs.observeOnly) return [...steps,
+    `Observation-only: the control plane is deployed and nothing ${session.inputs.repository} or its product owns was changed. Held for a later full install: ${plan.actions.filter(action => action.state === 'held').map(action => action.id).join(', ')}.`,
     `Rerun "${fullPlanCommand(session)}" (this install's inputs without --observe-only) to see what the full install would change before applying it.`,
   ];
-}
-
-function nextSteps(session: InstallSession, url: string, profiles: ProfileRegistration) {
-  const steps = [
-    `Open ${url} and sign in with the credential in ${adminTokenFile(session)}.`,
+  steps.push(
     'State the first goal on Home (New task); the supervised master loop plans, dispatches, reviews and merges it.',
     `The merge writer trial-merges each submitted head and pushes ${session.inputs.baseBranch} with ${session.inputs.pushAuth ? "the operator's gh login (--push-auth gh)" : 'the deploy key alone'}; no GitHub App, webhook, pull request or branch protection is involved, and reviews run as control-plane reviewer sessions (mainworks master environments --apply writes their profiles).`,
-  ];
+  );
   if (!profiles.workers.length) steps.push('No authenticated agent runtime was found on this machine; sign in to a supported runtime and rerun --apply, or add a worker profile with "mainworks master worker add".');
   if (!session.principals.some(principal => principal.role === 'producer')) steps.push('No proof producer was created. Add one with --producer-proof NAME for each proof that CI may submit; a producer must never be given to an implementation worker.');
   steps.push('Never copy an admin, coordinator, or producer credential into a worker session.');
