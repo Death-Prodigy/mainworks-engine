@@ -1,7 +1,6 @@
 import './helpers/temp-dirs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -13,22 +12,17 @@ import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergePorts, MergeRecordEvent } from '../src/merge-writer/executor.js';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import type { WorkerProfile } from '../src/master/profiles.js';
 import { trialRunsDirectory, stopTrialRun } from '../src/merge-writer/trial-run.js';
 import { pipelineWorld } from './helpers/pipeline-world.js';
 import { until } from './helpers/until.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { cycleConfig, iso, sha, testStageItem } from './helpers/merge-writer-cycle.js';
 
 const start = Date.parse('2030-04-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const tip = sha('main-tip');
 const worker = { name: 'w1', principal: 'w1-principal', agentName: 'agent-w1', mode: 'launch', kind: 'claude', credentialFile: '/outside/w1.token', agentArgs: [], environment: {} } as unknown as WorkerProfile;
-const config = masterConfigSchema.parse({
-  version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-project',
-  workers: [worker], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } },
-});
+const config = cycleConfig({ workers: [worker], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 const gates = (passed: string[]) => ['ready', 'build', 'review', 'test', 'merge'].map(name => ({ name, passed: passed.includes(name), reasons: passed.includes(name) ? [] : [`${name} refused`] }));
 const makeItem = (fields: Record<string, unknown>) => workFixture({
   priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }],
@@ -109,12 +103,7 @@ test('unit:timed-out-step-is-not-reentered — a merge step whose body takes thr
 });
 
 test('unit:a-flying-head-is-not-started-twice — a head offered twice in overlapping merge steps gets one trial, and an open intent is not started again', async () => {
-  const candidate = { sha: sha('head-overlap'), baseSha: tip, pr: 7, branch: 'graphyard/gy-7-1', author: 'worker' };
-  const work = makeItem({
-    id: 'w7', key: 'GY-7', title: 'Submitted', stage: 'build', epoch: 1, submission: { epoch: 1, pr: 7 }, candidate,
-    gates: gates(['ready', 'build', 'review', 'test']),
-    observation: { source: 'control-plane', candidate, files: ['src/app.ts'], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, baseTip: tip, baseTipContained: true, at: iso(start) },
-  });
+  const work = { ...testStageItem('GY-7', 1, start, { head: sha('head-overlap'), baseTip: tip }), id: 'w7', title: 'Submitted', gates: gates(['ready', 'build', 'review', 'test']) };
   let trials = 0, releaseServe!: () => void, serveCalls = 0;
   const gate = new Promise<null>(resolve => { releaseServe = () => resolve(null); });
   const events: MergeRecordEvent[] = [];

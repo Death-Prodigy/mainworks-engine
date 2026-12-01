@@ -1,16 +1,14 @@
 import './helpers/temp-dirs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { mergeWriterIdle, mergeWriterReads, mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { actionLine } from '../src/daemon/run.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import type { ChildRun } from '../src/child-runner.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
-import type { Observation, Work } from '../src/model/work.js';
-import { workFixture } from './helpers/work-fixture.js';
+import type { Work } from '../src/model/work.js';
+import { cycleConfig, sha, testStageItem } from './helpers/merge-writer-cycle.js';
 
 // GY-2940: the merge writer's deploy-key push failed on every cycle of a fresh install whose
 // origin was still https, and the loop logged only `Command failed: git … push …` with no stderr,
@@ -18,20 +16,13 @@ import { workFixture } from './helpers/work-fixture.js';
 // message, so the recorded failure text and the loop's log line name it.
 
 const start = Date.parse('2030-06-01T00:00:00Z');
-const iso = (at: number) => new Date(at).toISOString();
-const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const base = sha('base'), head = sha('head'), tree = sha('tree');
 const ROOT = '/repo/checkout';
 const STDERR = "fatal: could not read Username for 'https://github.com': Terminal prompts disabled";
 
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = cycleConfig({ run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 
-const item = (): Work => workFixture({ id: 'w1', priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }], stage: 'build', epoch: 1, submission: { epoch: 1, pr: 7 },
-  candidate: { sha: head, baseSha: base, pr: 7, branch: 'graphyard/gy-1-1', author: 'worker' },
-  observation: { source: 'control-plane', candidate: { sha: head, baseSha: base, pr: 7, branch: 'graphyard/gy-1-1', author: 'worker' }, checks: [], reviews: [], merged: false, mergeSha: null,
-    mergeable: true, protected: true, files: ['src/app.ts'], at: iso(start), baseTip: base } as unknown as Observation, gates: ['build', 'review'].map(name => ({ name, passed: true, reasons: [] })),
-  createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start - 60_000) });
+const item = (): Work => ({ ...testStageItem('GY-1', 1, start, { head, baseTip: base }), id: 'w1' });
 
 /** The substituted git host: every read answers from its kind, and the deploy-key push fails exactly as an https origin does. */
 function substitutedGit(): ChildRun {

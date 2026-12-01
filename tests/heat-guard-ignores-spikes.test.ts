@@ -9,7 +9,7 @@ import type { Cycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { cycleConfig } from './helpers/merge-writer-cycle.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
@@ -30,8 +30,7 @@ test('e2e:heat-guard-ignores-spikes — with a fixture hwmon whose core spikes b
   };
 
   const credentials = await temporaryDirectory('heat-guard-spikes');
-  const config = masterConfigSchema.parse({ version: 1, url: 'http://127.0.0.1:9', credentialFile: join(credentials, 'coordinator.token'), cliPath: '/bin/graphyard',
-    repository: 'owner/spikes', baseBranch: 'main', githubAppId: 1234, hostId: 'spike-host', masterAgentName: 'graphyard-master-spikes', workers: [] });
+  const config = cycleConfig({ url: 'http://127.0.0.1:9', credentialFile: join(credentials, 'coordinator.token'), repository: 'owner/spikes', hostId: 'spike-host', masterAgentName: 'graphyard-master-spikes' });
   const state = emptyDaemonState(config), start = Date.parse('2030-01-01T00:00:00Z');
   let clock = start;
   const now = () => clock, snapshot = { work: [], now: new Date(start).toISOString() };
