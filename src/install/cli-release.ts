@@ -263,7 +263,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const args = process.argv.slice(2), home = homedir();
-const override = process.env.MAINWORKS_CONFIG_HOME ?? process.env.GRAPHYARD_CONFIG_HOME;
+const override = ['MAINWORKS_CONFIG_HOME', 'GRAPHYARD_CONFIG_HOME'].map(name => process.env[name]).find(value => value !== undefined);
 const homes = override ? [resolve(override)] : [join(home, '.config', 'mainworks'), join(home, '.config', 'graphyard')].filter(existsSync);
 const git = (...a) => { try { return execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
 
