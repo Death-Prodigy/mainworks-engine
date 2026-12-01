@@ -6,7 +6,7 @@ import { trialContainerWords } from '../src/merge-writer/trial-container.js';
 import { trialEnvironment, trialHomeVariables } from '../src/merge-writer/trial.js';
 import { command, git } from '../benchmarks/hard-math/process.js';
 import { prepareWorkerLaunch } from '../src/master/dispatch.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { atomicPrivateWrite } from '../src/master/config.js';
 import { discover } from '../src/onboarding.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -78,7 +78,7 @@ test('integration:hard-math-smoke — routing retains eligible models, capabilit
 test('integration:hard-math-smoke — fresh local remote supports native preparation and real CLI claims/worktrees', {timeout:120_000},async()=>{
   let prepared=0;
   const receipt=await runFixture(python,'native-preparation',{},1000,'team',async c=>{
-    const config=masterConfigSchema.parse({version:1,url:c.plane.url,credentialFile:join(c.install,'benchmark-coordinator.token'),cliPath:join(c.config.sourceRoot,'bin/graphyard.mjs'),repository:'scratch/hard-math',baseBranch:'main',githubAppId:0,hostId:'scratch',masterAgentName:'fixture-master',herdrWorkspace:'fixture',
+    const config=loopConfig({url:c.plane.url,credentialFile:join(c.install,'benchmark-coordinator.token'),cliPath:join(c.config.sourceRoot,'bin/graphyard.mjs'),repository:'scratch/hard-math',githubAppId:0,hostId:'scratch',masterAgentName:'fixture-master',herdrWorkspace:'fixture',
       workers:c.workers.map(w=>({name:w.id,principal:w.id,agentName:w.id,mode:'launch',kind:'pi',credentialFile:join(c.install,`${w.id}.token`)}))});
     await mkdir(join(c.root,'.graphyard'),{recursive:true});
     await atomicPrivateWrite(join(c.root,'.graphyard/master.json'),config);

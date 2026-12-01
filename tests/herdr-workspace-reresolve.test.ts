@@ -3,14 +3,12 @@ import assert from 'node:assert/strict';
 import { gitRepo } from './helpers/git-repo.js';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { liveMasterConfig, loadMasterConfig } from '../src/master/config.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
-import { reresolveHerdrWorkspace } from '../src/master/config.js';
+import { liveMasterConfig, loadMasterConfig, reresolveHerdrWorkspace } from '../src/master/config.js';
+import type { MasterConfig } from '../src/master/profiles.js';
 import { herdrJson, herdrWorkspaceRefused, liveHerdrWorkspace } from '../src/master/herdr.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { noteConfigReload } from '../src/daemon/run.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 
 // Each test is named for the proof it produces (GY-2600): unit:herdr-workspace-reconfigured-when-gone,
 // unit:workspace-not-found-triggers-reconfigure and unit:herdr-workspace-switch-on-ledger.
@@ -28,13 +26,10 @@ const herdr = (workspaces: string[]) => async (_command: string, args: string[])
 
 /** A checkout whose .graphyard/master.json names the Herdr workspace WORKSPACE. */
 async function installed(workspace: string) {
-  const { root, git } = await gitRepo({ label: 'herdr-workspace' }), credentials = await temporaryDirectory('herdr-workspace-credentials');
+  const { root, git } = await gitRepo({ label: 'herdr-workspace' });
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  const credentialFile = join(credentials, 'coordinator.token');
-  await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
+  const { config } = await loopConfigWithToken('herdr-workspace-credentials', { herdrWorkspace: workspace });
   await mkdir(join(root, '.graphyard'), { recursive: true });
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), repository: 'owner/project', baseBranch: 'main',
-    githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', herdrWorkspace: workspace, workers: [] });
   await writeFile(join(root, '.graphyard/master.json'), JSON.stringify(config, null, 2), { mode: 0o600 });
   return root;
 }

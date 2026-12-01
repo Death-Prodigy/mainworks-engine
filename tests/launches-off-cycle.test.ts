@@ -2,21 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import type { WorkerProfile } from '../src/master/profiles.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { Launcher, defaultLaunchConcurrency } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 // Time-bomb allowance (GY-1694): the 2030-01-01 snapshot `now` is the cycle's own logic clock (runCycle adopts snapshot.now); Date.now() only times the cycle and the launcher waves, which nothing compares with 2030.
 
 // GY-616: a burst of session launches ran inside the master cycle, one Herdr pane and session
 // registration after another, and every merge, decision and close after them waited for the burst.
-const cli = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const clock = Date.parse('2030-01-01T12:00:00Z');
 const iso = (offsetMs: number) => new Date(clock + offsetMs).toISOString();
 const hour = 3_600_000;
@@ -29,12 +27,10 @@ function work(key: string): Work {
 const profile = (name: string, credentialFile: string): WorkerProfile => ({ name, principal: `${name}-principal`, agentName: `agent-${name}`, mode: 'launch', kind: 'codex', credentialFile, agentArgs: [], approvals: 'auto', environment: {} });
 
 test('unit:launches-off-cycle — the cycle hands 10 five-second launches to the launcher and completes in under 10 s; the launcher runs 3 at a time and all 10 finish, reported to the next cycle', async () => {
-  const directory = await temporaryDirectory('launches-off-cycle');
-  const token = join(directory, 'coordinator.token'); await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
+  const { directory, credentialFile } = await loopConfigWithToken('launches-off-cycle');
   const credential = join(directory, 'worker.token'); await writeFile(credential, 'worker-token-'.padEnd(40, 'x'), { mode: 0o600 });
   const keys = Array.from({ length: 10 }, (_, index) => `GY-${index + 1}`);
-  const master = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: token, cliPath: cli, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a',
-    masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: keys.map((_, index) => profile(`worker-${index + 1}`, credential)) });
+  const master = loopConfig({ credentialFile, autoMerge: true, mergeMethod: 'merge', workers: keys.map((_, index) => profile(`worker-${index + 1}`, credential)) });
   assert.equal(master.run.launchConcurrency, undefined, 'master.json sets no concurrency, so the default applies');
   let running = 0, peak = 0;
   const finished: string[] = [];
@@ -75,12 +71,12 @@ test('unit:launches-off-cycle — the cycle hands 10 five-second launches to the
   assert.equal(launcher.drain().length, 0);
 
   // A concurrency set in master.json is the launcher's.
-  const tuned = masterConfigSchema.parse({ ...master, run: { ...master.run, launchConcurrency: 5 } });
+  const tuned = loopConfig({ ...master, run: { ...master.run, launchConcurrency: 5 } });
   assert.equal(tuned.run.launchConcurrency, 5);
   await runCycle(tuned, emptyDaemonState(tuned), { ...effects, dispatch: async () => {} }, Date.now, launcher);
   assert.equal(launcher.concurrency, 5);
   await launcher.idle();
-  assert.throws(() => masterConfigSchema.parse({ ...master, run: { ...master.run, launchConcurrency: 0 } }));
+  assert.throws(() => loopConfig({ ...master, run: { ...master.run, launchConcurrency: 0 } }));
 });
 
 test('unit:launches-off-cycle — the launcher queues past its concurrency, runs each key once, and a launch that throws settles without holding up the rest', async () => {

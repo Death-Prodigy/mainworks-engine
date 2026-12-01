@@ -1,12 +1,11 @@
 import { test } from 'node:test';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { dispatchSort, dispatchStarvationMs, stageWaitMs } from '../src/coordination.js';
 import { hotspots } from '../src/daemon/hotspots.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import type { WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
@@ -18,8 +17,6 @@ import { workFixture } from './helpers/work-fixture.js';
 // are already changing is offered before one that does, and every ready item still dispatches in
 // the same cycle. Heat comes from in-flight items only, over the files each candidate was observed
 // to change (GY-1992).
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-const coordinatorToken = 'coordinator-token-'.padEnd(40, 'x');
 const workerToken = 'worker-token-'.padEnd(40, 'x');
 const clock = Date.parse('2030-01-01T00:00:00Z');
 const iso = (offsetMs: number) => new Date(clock + offsetMs).toISOString();
@@ -78,15 +75,11 @@ test('unit:dispatch-prefers-non-overlapping — dispatchSort offers items touchi
     assert.deepEqual(dispatchSort([a, b], heat).map(item => item.key), dispatchSort([b, a], heat).map(item => item.key), `the order of ${a.key} and ${b.key} does not depend on the input order`);
 });
 
-function daemonConfig(credentialFile: string, workers: WorkerProfile[]): MasterConfig {
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers });
-}
 const launchProfile = (name: string, credentialFile: string): WorkerProfile => ({ name, principal: `${name}-principal`, agentName: `agent-${name}`, mode: 'launch', kind: 'codex', credentialFile, agentArgs: [], approvals: 'auto', environment: {} });
 async function daemon(profiles: string[]) {
-  const directory = await temporaryDirectory('hotspot-scheduling');
-  const token = join(directory, 'coordinator.token'); await writeFile(token, coordinatorToken, { mode: 0o600 });
+  const { directory, credentialFile } = await loopConfigWithToken('hotspot-scheduling');
   const credential = join(directory, 'worker.token'); await writeFile(credential, workerToken, { mode: 0o600 });
-  const master = daemonConfig(token, profiles.map(name => launchProfile(name, credential)));
+  const master = loopConfig({ credentialFile, autoMerge: true, mergeMethod: 'merge', workers: profiles.map(name => launchProfile(name, credential)) });
   const log: string[] = [];
   let snapshotWork: Work[] = [], offsetMs = 0;
   const effects: DaemonEffects = {

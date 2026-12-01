@@ -11,7 +11,7 @@ import { operationsCommand } from '../src/cli/master/operations.js';
 import type { MasterSession } from '../src/cli/master/session.js';
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { acquireVerificationSlot, readHeavyDrain, requestHeavyDrain, resumeHeavyDrain, slotsDirectoryVariable } from '../src/master/verification-slots.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -75,8 +75,7 @@ function world(directory: string) {
 
 test('e2e:heavy-work-drain — a running trial finishes under a drain while queued merge trials wait, the batch gate runs, and the loop keeps cycling; resume admits them with every gate, and a restart keeps the drain', { timeout: 60_000 }, async () => {
   const base = await temporaryDirectory('heavy-drain'), directory = hostDirectory(base);
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { worktreeRoot: base, mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+  const config = loopConfig({ cliPath: '/bin/graphyard', run: { worktreeRoot: base, mergeWriter: { deployKeyFile: '/keys/deploy' } } });
   const yard = world(directory);
   let state = emptyDaemonState(config), effects = yard.effects();
   await runCycle(config, state, effects, () => start);

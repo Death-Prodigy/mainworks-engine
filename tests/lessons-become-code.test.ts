@@ -7,7 +7,7 @@ import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { repeatedFailureCause } from '../src/daemon/repeated-failure.js';
 import { bootstrapGate, gateRecordPath, writeGateRecord } from '../src/batch-gate.js';
 import { lessonCommand } from '../src/master/lessons.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { readProjectMemory, recordedMasterMemory, thisWeekReport, writeProjectMemory } from '../src/project-memory.js';
 import { masterLessons } from '../src/model/project-memory.js';
 import type { Work } from '../src/model/work.js';
@@ -18,8 +18,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 // one, and never twice across cycles); that item's delivery removes the lesson it turned into
 // code, and the week's gates-removed count is computed from those removals beside the week's reverts.
 
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/game', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-game', workers: [] });
+const config = loopConfig({ cliPath: '/bin/graphyard', repository: 'owner/game', masterAgentName: 'graphyard-master-game' });
 const day = 24 * 3_600_000;
 
 test('integration:lessons-become-code — the master pass files an item per enforceable lesson or rework reason, delivery removes the lesson, and the week counts the removals', async () => {
