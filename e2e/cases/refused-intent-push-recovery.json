@@ -7,7 +7,7 @@
   "steps": [{
     "kind": "command",
     "name": "real merge-record recovery and security regressions",
-    "run": "node --import tsx tests/helpers/run-tests.ts tests/merge-executor.test.ts",
+    "run": "node --import tsx tests/helpers/run-tests.ts tests/merge-executor.test.ts tests/merge-executor-push-recovery.test.ts",
     "timeoutSeconds": 600
   }]
 }
