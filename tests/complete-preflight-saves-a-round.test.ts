@@ -1,20 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { listen } from './helpers/http-server.js';
-import { git, gitRepo } from './helpers/git-repo.js';
+import { commitFiles, preflightRepo, runComplete as runCompleteCli } from './helpers/complete-preflight.js';
 
 // GY-3638 AC-2: a stub Builder submits a head whose proof id is missing from its test title.
 // complete refuses within 10 seconds naming the proof id, the item stays in build with the same
 // lease and epoch, and no review or trial is requested; after the title is fixed, the same
 // complete is accepted.
 
-const exec = promisify(execFile);
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const proofId = 'unit:stub-builder-proof';
 
 async function stubPlane() {
@@ -56,28 +49,16 @@ async function stubPlane() {
   };
 }
 
-async function runComplete(url: string, root: string, head: string) {
-  const env: NodeJS.ProcessEnv = { ...process.env, GRAPHYARD_URL: url, GRAPHYARD_TOKEN: 'stub-builder-token-0123456789abcdef' };
-  delete env.GRAPHYARD_TOKEN_FILE;
-  delete env.GRAPHYARD_REQUEST_ID;
-  try {
-    const out = await exec(process.execPath, [launcher, 'complete', 'GY-1', '1', '--head', head], { cwd: root, env, timeout: 15_000 });
-    return { ok: true as const, stdout: out.stdout, stderr: out.stderr };
-  } catch (error: any) {
-    return { ok: false as const, code: error.code, stdout: String(error.stdout ?? ''), stderr: String(error.stderr ?? '') };
-  }
-}
+const runComplete = (url: string, root: string, head: string) =>
+  runCompleteCli({ url, token: 'stub-builder-token-0123456789abcdef', root, key: 'GY-1', epoch: 1, head, timeout: 15_000, legacy: true });
 
 test('e2e:complete-preflight-saves-a-round — complete refuses a head missing its proof id within 10s without touching lease or requesting review/trial, and accepts once the title is fixed', async () => {
-  const { root, head } = await gitRepo({ label: 'complete-preflight-e2e', files: { '.gitignore': '.graphyard/\n' } });
-  git(root, 'update-ref', 'refs/remotes/origin/main', head);
-
-  git(root, 'checkout', '--quiet', '-b', 'graphyard/gy-1-1');
-  await mkdir(join(root, 'tests'), { recursive: true });
-  await writeFile(join(root, 'tests', 'stub.test.ts'), "import { test } from 'node:test';\ntest('missing the proof id', () => {});\n");
-  git(root, 'add', 'tests/stub.test.ts');
-  git(root, 'commit', '--quiet', '-m', 'unlabeled test');
-  const badHead = git(root, 'rev-parse', 'HEAD');
+  const { root, head: badHead } = await preflightRepo({
+    label: 'complete-preflight-e2e',
+    branch: 'graphyard/gy-1-1',
+    headFiles: { 'tests/stub.test.ts': "import { test } from 'node:test';\ntest('missing the proof id', () => {});\n" },
+    headMessage: 'unlabeled test',
+  });
 
   const plane = await stubPlane();
   try {
@@ -95,10 +76,9 @@ test('e2e:complete-preflight-saves-a-round — complete refuses a head missing i
     assert.equal(plane.requests.filter(req => req.method === 'POST').length, 0, 'no submit, review, or trial requested');
 
     // 2. Fix the test title, commit, and run complete again -> accepted.
-    await writeFile(join(root, 'tests', 'stub.test.ts'), `import { test } from 'node:test';\ntest('${proofId} — works', () => {});\n`);
-    git(root, 'add', 'tests/stub.test.ts');
-    git(root, 'commit', '--quiet', '-m', 'add proof id to test title\n\nAC-1 — met: proof id present');
-    const goodHead = git(root, 'rev-parse', 'HEAD');
+    const goodHead = await commitFiles(root, {
+      'tests/stub.test.ts': `import { test } from 'node:test';\ntest('${proofId} — works', () => {});\n`,
+    }, 'add proof id to test title\n\nAC-1 — met: proof id present');
 
     const accepted = await runComplete(plane.url, root, goodHead);
     assert.equal(accepted.ok, true, `complete should accept fixed head: ${accepted.ok ? '' : accepted.stderr}`);
