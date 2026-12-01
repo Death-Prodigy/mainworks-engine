@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "install move refuses, before stopping anything, when any carried destination path (repo root, worktrees, unit directory) is not writable on the target (GY-4457)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/install-move-checks-writable-paths.test.ts",
+  "timeoutSeconds": 60
+}

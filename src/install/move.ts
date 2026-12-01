@@ -263,7 +263,7 @@ async function gitRemoteCheck(root: string, directory: string, config: ReturnTyp
 }
 
 async function probeTargetPrerequisites(
-  to: string, targetDirectory: string, requiredNode: { raw: string; min: Semver } | null,
+  to: string, targetDirectory: string, writableDestinations: string[], requiredNode: { raw: string; min: Semver } | null,
   requireCompose: boolean, requireHerdr: boolean, runtimeClis: string[], volume: string | null, port: number | null, units: string[], checkTargetTailscale: boolean, gitRemote: GitRemoteCheck | null, remoteExec: RemoteExec,
 ): Promise<{ refusals: string[]; warnings: string[] }> {
   const missingTool = (tool: string): TargetCheck => ['sh', ['-c', `command -v ${tool} >/dev/null 2>&1`], r => r.code ? [`is missing ${tool}`, `install ${tool} on ${to} (e.g. apt install ${tool}) and rerun`] : null];
@@ -273,6 +273,11 @@ async function probeTargetPrerequisites(
     ['docker', ['info'], r => r.code ? [`cannot run Docker${detailOf(r)}`, `install Docker and ensure this user can run \`docker info\` on ${to}, then rerun`] : null],
     ...(requireCompose ? [['docker', ['compose', 'version'], r => r.code ? [`is missing the Docker Compose plugin${detailOf(r)}`, `install the Docker Compose plugin on ${to} (e.g. apt install docker-compose-plugin) and rerun`] : null] as TargetCheck] : []),
     ['sh', ['-c', `${existingAncestor(targetDirectory)} [ -d "$p" ] && [ -w "$p" ] && [ -x "$p" ]`], r => r.code ? [`cannot write the install directory ${targetDirectory}`, `create or grant write permission on ${targetDirectory} (or its parent) on ${to}, then rerun`] : null],
+    ...writableDestinations.map((path): TargetCheck => [
+      'sh',
+      ['-c', `${existingAncestor(path)} [ -d "$p" ] && f="$p/.mainworks-move-probe-$$" && (: > "$f") 2>/dev/null && (/bin/rm -f "$f" 2>/dev/null || rm -f "$f")`],
+      r => r.code ? [`cannot write ${path}`, `create or grant write permission on ${path} (or its parent) on ${to}, then rerun`] : null,
+    ]),
     missingTool('git'),
     ...(gitRemote ? [[
       (exec: RemoteExec) => probeRemoteWithDeployKey(gitRemote.remote, gitRemote.deployKey, exec),
@@ -468,17 +473,6 @@ export async function moveInstall(root: string, options: { to: string; into?: st
   const unitNames = [...(units ? [units.master, units.deploy] : []), ...(local ? [localUnit(installId, dirname(directory))] : [])];
   const api = dependencies.api ?? masterApi(config.url, await readCredentialFile(config.credentialFile));
   const registry = await api.read('agent-registry/document') as AgentRegistry;
-  if (!options.into && sshOk) {
-    const requireHerdr = Boolean(config.herdrWorkspace || config.herdrInstance || existingRecord?.herdrInstance);
-    const probed = await probeTargetPrerequisites(
-      to, targetDirectory, declaredNodeRequirement(config.cliPath), !local, requireHerdr,
-      accountRuntimeClis(registry, from), local ? null : volume, serverPort, unitNames,
-      await sourceServedOnTailscale(serverPort), await gitRemoteCheck(root, directory, config), remoteExec,
-    );
-    targetRefusals.push(...probed.refusals);
-    targetWarnings.push(...probed.warnings);
-  }
-
   const otherDirectory = pair ? join(targetConfigHome === pair.mainworks ? pair.legacy : pair.mainworks, installId) : null;
   const sourceMachineDir = ownerMachineDirectory(dependencies.configHome), hasMachineDir = existsSync(sourceMachineDir);
   const legacyMachine = pair ? join(pair.legacy, 'machine') : null;
@@ -487,24 +481,40 @@ export async function moveInstall(root: string, options: { to: string; into?: st
     const useLegacy = targetConfigHome === pair.mainworks && await target.hasAnyFile([join(legacyMachine!, 'hosts.json'), join(legacyMachine!, 'helper-signing-key')]);
     targetMachineDir = useLegacy ? legacyMachine! : join(targetConfigHome, 'machine');
   }
-  const warnings = [
-    ...targetWarnings,
-    ...(!options.into && sshOk && hasMachineDir ? await unreachableBuildMachines(to, sourceMachineDir, targetMachineDir, remoteExec) : []),
-  ];
-  const summary = (next: string) => [next, ...warnings].join('\n');
-
   const mapPath = (path: string) => path === directory ? targetDirectory : path.startsWith(`${directory}/`) ? join(targetDirectory, relative(directory, path)) : path;
-  const serverImage = local ? null : (composeServerImage(composeFile) ?? existingRecord?.deployment?.image ?? `mainworks-local:${installId}`);
-  const serverImageSource = [join(directory, 'deploy', 'build', '.graphyard', 'cli-published'), join(directory, 'deploy', 'build'), root, dirname(dirname(config.cliPath))].find(c => existsSync(join(c, 'Dockerfile')));
-  const mappedServerImageSource = serverImageSource ? mapPath(serverImageSource) : root;
-  const database = local ? { kind: 'directory' as const, path: postgres } : { kind: 'volume' as const, volume, archive: volumeArchive };
-
   const credentialDirectory = dirname(config.credentialFile);
   const carried = [root, directory, ...(credentialDirectory === directory || credentialDirectory.startsWith(`${directory}/`) ? [] : [credentialDirectory])];
   const worktrees = worktreeRepositories(root, carried), directories = [...carried, ...worktrees];
   const unitFiles = unitNames.map(name => join(unitDirectory, name)).filter(existsSync);
   const files = [...directories, ...(hasMachineDir && !directories.includes(sourceMachineDir) ? [sourceMachineDir] : []), ...unitFiles];
   const credentials = [...credentialFiles(stored)].sort();
+  const writableDestinations = [...new Set([
+    ...directories.map(mapPath),
+    ...(unitFiles.length ? [unitDirectory] : []),
+    ...(hasMachineDir ? [targetMachineDir] : []),
+    ...credentials.map(file => dirname(mapPath(file))),
+  ])].filter(path => path !== targetDirectory);
+
+  if (!options.into && sshOk) {
+    const requireHerdr = Boolean(config.herdrWorkspace || config.herdrInstance || existingRecord?.herdrInstance);
+    const probed = await probeTargetPrerequisites(
+      to, targetDirectory, writableDestinations, declaredNodeRequirement(config.cliPath), !local, requireHerdr,
+      accountRuntimeClis(registry, from), local ? null : volume, serverPort, unitNames,
+      await sourceServedOnTailscale(serverPort), await gitRemoteCheck(root, directory, config), remoteExec,
+    );
+    targetRefusals.push(...probed.refusals);
+    targetWarnings.push(...probed.warnings);
+  }
+  const warnings = [
+    ...targetWarnings,
+    ...(!options.into && sshOk && hasMachineDir ? await unreachableBuildMachines(to, sourceMachineDir, targetMachineDir, remoteExec) : []),
+  ];
+  const summary = (next: string) => [next, ...warnings].join('\n');
+
+  const serverImage = local ? null : (composeServerImage(composeFile) ?? existingRecord?.deployment?.image ?? `mainworks-local:${installId}`);
+  const serverImageSource = [join(directory, 'deploy', 'build', '.graphyard', 'cli-published'), join(directory, 'deploy', 'build'), root, dirname(dirname(config.cliPath))].find(c => existsSync(join(c, 'Dockerfile')));
+  const mappedServerImageSource = serverImageSource ? mapPath(serverImageSource) : root;
+  const database = local ? { kind: 'directory' as const, path: postgres } : { kind: 'volume' as const, volume, archive: volumeArchive };
   const published = publishedSourceImages(root)?.trial ?? null, trialImage = trialImagePlan({ sourceRoot: root }, published);
 
   const sourceKey = join(sourceMachineDir, 'helper-signing-key'), targetKey = join(targetMachineDir, 'helper-signing-key');
