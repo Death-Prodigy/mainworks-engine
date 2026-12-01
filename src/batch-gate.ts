@@ -221,9 +221,12 @@ async function fileFailure(ports: Pick<GatePorts, 'file' | 'faultDedup' | 'open'
 }
 
 function partitionChecks<T>(checks: readonly string[], match: (check: string) => { key: string; value: T } | null, minGroup = 1) {
-  const groups = [...Map.groupBy(checks.map(check => ({ check, hit: match(check) })), entry => entry.hit?.key).values()]
-    .filter(group => group[0]!.hit && group.length >= minGroup)
-    .map(group => ({ value: group[0]!.hit!.value, checks: group.map(entry => entry.check) }));
+  const byKey = new Map<string, { value: T; checks: string[] }>();
+  for (const check of checks) {
+    const hit = match(check), group = hit && (byKey.get(hit.key) ?? { value: hit.value, checks: [] });
+    if (hit && group) { group.checks.push(check); byKey.set(hit.key, group); }
+  }
+  const groups = [...byKey.values()].filter(group => group.checks.length >= minGroup);
   const taken = new Set(groups.flatMap(group => group.checks));
   return { groups, rest: checks.filter(check => !taken.has(check)) };
 }
@@ -240,12 +243,8 @@ async function fileWithHostCauses(
   }))]) await fileFailure(ports, record, at(), input);
 }
 
-const sharedBuildStep = (detail: string | null | undefined): string | null => {
-  if (!detail) return null;
-  const match = /^(the (?:build|install) step .+?) failed(?:\s*\([^)]*\))?:/i.exec(detail.trim())
-    ?? /^(the node application's `[^`]+`) failed(?:\s*\([^)]*\))?:/i.exec(detail.trim());
-  return match ? match[1]!.trim() : null;
-};
+const sharedBuildStep = (detail: string | null | undefined): string | null =>
+  /^(the (?:(?:build|install) step .+?|node application's `[^`]+`)) failed(?:\s*\([^)]*\))?:/i.exec(detail?.trim() ?? '')?.[1]?.trim() ?? null;
 const sharedBuildKey = (step: string) => `diagnostic:build:${createHash('sha256').update(step).digest('hex').slice(0, 12)}`;
 
 /** Merges filings of concurrent gate and diagnostics writers so neither resurrects the other's cleared notes. */
@@ -347,7 +346,8 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
   const bound = gateBoundMs(record), deadline = () => Date.parse(record.inFlight!.startedAt) + bound + (record.inFlight!.waitedMs ?? 0);
   const mainKey = stepKey(tip, checks), mainCached = mainKey in finished, mainStarted = ports.now();
   const measure = (ms: number) => { if (whole) record.gateRuns = pushBounded(record.gateRuns, [{ ms, at: at() }], gateRunsWindow); };
-  const noteFlake = (file: string) => { if (!record.flakes?.some(flake => flake.file === file && flake.tip === tip)) record.flakes = pushBounded(record.flakes, [{ file, tip, at: at(), assertion: ports.seen?.assertions[file] ?? null }], 200); };
+  const noteFlake = (file: string) => { if (!record.flakes?.some(flake => flake.file === file && flake.tip === tip))
+    record.flakes = pushBounded(record.flakes, [{ file, tip, at: at(), assertion: ports.seen?.assertions[file] ?? null }], 200); };
   const run = async (commit: string, runChecks: readonly string[], perFile = false) => {
     const key = stepKey(commit, runChecks);
     if (key in finished) return finished[key]!;
@@ -386,10 +386,9 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
     } finally { clearInterval(timer); }
   };
   const inStep = async <T>(label: string, action: () => Promise<T>) => { await step(label); return action(); };
-  const runStep = (label: string, commit: string, checks: readonly string[], perFile = false) => inStep(label, () => run(commit, checks, perFile));
   const hold = (reason: string): GateOutcome => { record.held = { tip, reason, at: at() }; return { outcome: 'held', tip, reason }; };
   try {
-    const failed = await runStep(`running ${checks.length} check(s) on ${short(tip)}`, tip, checks);
+    const failed = await inStep(`running ${checks.length} check(s) on ${short(tip)}`, () => run(tip, checks));
     if (!mainCached) measure(ports.now() - mainStarted);
     const confirmed: string[] = [], knownRed: string[] = [], knownFlaky: { check: string; item: string }[] = [];
     let flakes: string[] = [];
@@ -403,7 +402,7 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
     const probe = async (probed: readonly string[]) => {
       const needed = probed.filter(check => record.results[verified]?.[check] === undefined);
       if (!needed.length) return;
-      const failsThere = await runStep(`probing ${needed.join(', ')} on the verified commit`, verified, needed, true);
+      const failsThere = await inStep(`probing ${needed.join(', ')} on the verified commit`, () => run(verified, needed, true));
       for (const check of needed) (record.results[verified] ??= {})[check] = failsThere.includes(check);
       await ports.checkpoint?.();
     };
@@ -435,7 +434,9 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
     }
     const verifiedPasses = async (check: string): Promise<boolean> => { await probe([check]); return !record.results[verified]![check]; };
     const exemptFlaky = async (check: string, description: string) => {
-      await fileFailure(ports, record, at(), checkFailure('flake', check, description)); noteFlaky(check, record.filed?.[`flake:${check}`]?.item); };
+      await fileFailure(ports, record, at(), checkFailure('flake', check, description));
+      noteFlaky(check, record.filed?.[`flake:${check}`]?.item);
+    };
     record.sweeps = pushBounded((record.sweeps ?? []).filter(sweep => sweep.tip !== tip), [{
       at: at(), tip, items: landings.flatMap(landing => landing.item ? [landing.item.key] : []), failed: confirmed.filter(check => check.startsWith('test:')).map(check => check.slice(5)),
     }], 20);
@@ -445,7 +446,7 @@ async function gateFlight(ports: GatePorts, record: GateRecord, keepInFlight: ()
       const latest = (await ports.fetch()).toLowerCase();
       if (latest === tip || latest === verified || visitedTips.has(latest) || checkedNewest.has(latest)) return;
       checkedNewest.add(latest);
-      const stillFailing = await runStep(`re-checking ${confirmed.join(', ')} on newest main ${short(latest)}`, latest, confirmed);
+      const stillFailing = await inStep(`re-checking ${confirmed.join(', ')} on newest main ${short(latest)}`, () => run(latest, confirmed));
       ports.log?.(`Batch gate on ${short(tip)}: ${stillFailing.length ? `${stillFailing.join(', ')} still failed on newest main ${short(latest)}; continuing bisect` : `${confirmed.join(', ')} passed on newest main ${short(latest)}; stopping bisect to verify ${short(latest)}`}`);
       if (!stillFailing.length) throw new SwitchTip(latest);
     };
