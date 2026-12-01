@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "OpenCode fixtures share home, XDG, auth and stub setup, remove at least 150 lines, and preserve runtime probe and worker behavior (GY-4500)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/opencode-fixtures-shared.test.ts tests/opencode-builder-starts-with-reserved-cpus.test.ts tests/opencode-live-check.test.ts tests/opencode-login-probe.test.ts tests/opencode-model-available.test.ts tests/opencode-model-preservation.test.ts tests/opencode-probe-current-model-catalog.test.ts tests/opencode-probe-limit-sentence.test.ts tests/opencode-run-flags.test.ts tests/opencode-standalone.test.ts tests/opencode-unauthenticated-account.test.ts tests/opencode-worker-starts.test.ts",
+  "timeoutSeconds": 120
+}
