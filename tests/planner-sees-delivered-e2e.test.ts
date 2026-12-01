@@ -9,7 +9,7 @@ import { stallAlarmKey } from '../src/daemon/stall-alarm.js';
 import type { PlannerInput } from '../src/daemon/planner.js';
 import { runPlanner } from '../src/master/planner.js';
 import { recordTestSelection } from '../src/merge-writer/test-selection.js';
-import type { WorkerProfile } from '../src/master/profiles.js';
+import { workerProfiles } from './helpers/planner-fixture.js';
 import { adminToken, coordinatorToken, cycleUntil, pipelineWorld, worldLoop } from './helpers/pipeline-world.js';
 import { apiOk } from './helpers/api.js';
 
@@ -35,16 +35,7 @@ test('e2e:planner-sees-delivered — on a running test install the planner promp
     await mkdir(join(world.root, '.graphyard'), { recursive: true });
     await recordTestSelection(world.root, { selected: 6, reachable: 8, all: 12, key: submitted.key, files: ['proof.cjs'] });
 
-    const workers: WorkerProfile[] = Array.from({ length: 4 }, (_, i) => ({
-      name: `w${i + 1}`,
-      principal: `worker-${i + 1}`,
-      agentName: `agent-w${i + 1}`,
-      mode: 'launch',
-      kind: 'claude',
-      credentialFile: `/outside/w${i + 1}.token`,
-      agentArgs: [],
-      environment: {},
-    } as unknown as WorkerProfile));
+    const workers = workerProfiles(4);
     const config = { ...world.config, credentialFile, workers };
 
     const now = Date.now();

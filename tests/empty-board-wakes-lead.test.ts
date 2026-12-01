@@ -1,59 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { gitRepo } from './helpers/git-repo.js';
-import { join } from 'node:path';
-import { writeFile } from 'node:fs/promises';
-import { emptyDaemonState, daemonStatePath, type DaemonState } from '../src/daemon/state.js';
-import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import type { DaemonState } from '../src/daemon/state.js';
 import { isEmptyBoardAlarm, stallAlarmKey } from '../src/daemon/stall-alarm.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
-import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
-import { masterStatusReport } from '../src/cli/master-status.js';
 import type { Work } from '../src/model.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { makeWork as sharedMakeWork, plannerCycleFixture, plannerMasterStatus } from './helpers/planner-fixture.js';
 
 const proof = 'integration:empty-board-wakes-lead';
 const start = Date.parse('2026-11-24T08:00:00Z');
 const minute = 60_000;
 
-function makeWork(key: string, overrides: Partial<Work> = {}): Work {
-  const updatedAt = new Date(start).toISOString();
-  return {
-    id: `id-${key}`,
-    key,
-    title: 'Sample work',
-    stage: 'ready',
-    ready: true,
-    epoch: 0,
-    revision: 1,
-    policyRevision: 1,
-    priority: 1,
-    type: 'feature',
-    criteria: [{ id: 'AC-1', text: 'Works', proofs: ['e2e:fixture'] }],
-    dependencies: [],
-    evidence: [],
-    gates: [],
-    workspaces: [],
-    sessions: [],
-    createdAt: updatedAt,
-    updatedAt,
-    ...overrides,
-  } as unknown as Work;
-}
-
-function workerProfiles(count: number): WorkerProfile[] {
-  return Array.from({ length: count }, (_, i) => ({
-    name: `w${i + 1}`,
-    principal: `worker-${i + 1}`,
-    agentName: `agent-w${i + 1}`,
-    mode: 'launch',
-    kind: 'claude',
-    credentialFile: `/outside/w${i + 1}.token`,
-    agentArgs: [],
-    environment: {},
-  } as unknown as WorkerProfile));
-}
+const makeWork = (key: string, overrides: Partial<Work> = {}) => sharedMakeWork(key, overrides, start);
 
 async function fixture(options: {
   work?: Work[];
@@ -61,117 +17,44 @@ async function fixture(options: {
   masterPresent?: boolean;
   allowLaunches?: boolean;
 } = {}) {
-  const directory = await temporaryDirectory('empty-board-wakes-lead');
-  const workers = workerProfiles(options.workers ?? 4);
-  const config: MasterConfig = masterConfigSchema.parse({
-    version: 1,
-    url: 'https://graphyard.example',
+  return plannerCycleFixture({
+    label: 'empty-board-wakes-lead',
     repository: 'owner/empty-board',
-    credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/graphyard',
     hostId: 'empty-host',
-    baseBranch: 'main',
-    githubAppId: 1234,
-    masterAgentName: 'master',
-    workers,
-  });
-  const state = emptyDaemonState(config);
-  state.lock = {
-    id: 'lock',
-    pid: 1,
-    host: 'empty-host',
-    startedAt: new Date(start).toISOString(),
-    heartbeatAt: new Date(start).toISOString(),
-  };
-  let now = start;
-  let work = options.work ?? [];
-  let masterPresent = options.masterPresent ?? true;
-  const wakes: string[] = [];
-  const launches: string[] = [];
-  const dispatched: string[] = [];
-
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work, now: new Date(now).toISOString() }),
-    agents: () => (masterPresent ? [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }] : []),
-    credentials: async () =>
-      Object.fromEntries(
-        workers.map(w => [
-          w.name,
-          options.allowLaunches
-            ? { available: true, reason: null }
-            : { available: false, reason: 'held by the test' },
-        ]),
-      ),
-    closeSession: () => {},
-    persist: async () => {},
-    dispatch: async item => {
-      dispatched.push(item.key);
-      work = work.map(entry =>
-        entry.key === item.key
-          ? ({
-              ...entry,
-              stage: 'build',
-              lease: { owner: 'worker-1', epoch: 1, expiresAt: new Date(now + 60 * minute).toISOString() },
-              sessions: [
-                {
-                  id: 'worker-1:1',
-                  kind: 'implementation',
-                  state: 'running',
-                  principal: 'worker-1',
-                  host: 'empty-host',
-                  startedAt: new Date(now).toISOString(),
-                },
-              ],
-            } as unknown as Work)
-          : entry,
+    start,
+    work: options.work,
+    workers: options.workers ?? 4,
+    masterPresent: options.masterPresent ?? true,
+    allowLaunches: options.allowLaunches ?? false,
+    withPlanner: false,
+    dispatch: async (item, now, setWork, getWork) => {
+      setWork(
+        getWork().map(entry =>
+          entry.key === item.key
+            ? ({
+                ...entry,
+                stage: 'build',
+                lease: { owner: 'worker-1', epoch: 1, expiresAt: new Date(now + 60 * minute).toISOString() },
+                sessions: [
+                  {
+                    id: 'worker-1:1',
+                    kind: 'implementation',
+                    state: 'running',
+                    principal: 'worker-1',
+                    host: 'empty-host',
+                    startedAt: new Date(now).toISOString(),
+                  },
+                ],
+              } as unknown as Work)
+            : entry,
+        ),
       );
       return { pane: 'p1', epoch: 1 };
     },
-    masterSession: {
-      wake: async (_target, text) => {
-        wakes.push(text);
-      },
-      launch: async text => {
-        launches.push(text);
-        masterPresent = true;
-        return { agentName: 'master', pane: 'pM', runtime: 'codex', account: 'a', session: 's' };
-      },
-    },
-  };
-
-  return {
-    config,
-    state,
-    wakes,
-    launches,
-    dispatched,
-    now: () => now,
-    setWork: (next: Work[]) => {
-      work = next;
-    },
-    cycle: () => runCycle(config, state, effects, () => now),
-    advance: (minutes: number) => {
-      now += minutes * minute;
-    },
-  };
+  });
 }
 
-async function status(config: MasterConfig, state: DaemonState, work: Work[]) {
-  await writeFile(daemonStatePath(config), JSON.stringify(state));
-  const { root } = await gitRepo({ label: 'empty-board-status' });
-  const run = async (command: string, args: string[]) =>
-    isHerdrCommand(command)
-      ? herdrSubcommand(args)[1] === 'list'
-        ? JSON.stringify({ agents: [] })
-        : ''
-      : `${'c'.repeat(40)}\n`;
-  return masterStatusReport(
-    root,
-    config,
-    (async (path: string) => (path === 'work-snapshot' ? { work, now: new Date().toISOString() } : { messages: [] })) as any,
-    run,
-  );
-}
+const status = plannerMasterStatus;
 
 const alarmOf = (state: DaemonState) => state.actions[stallAlarmKey]?.detail;
 

@@ -8,7 +8,7 @@ import type { DaemonEffects } from '../src/daemon/effects.js';
 import { stallAlarmKey } from '../src/daemon/stall-alarm.js';
 import type { PlannerInput } from '../src/daemon/planner.js';
 import { runPlanner } from '../src/master/planner.js';
-import type { WorkerProfile } from '../src/master/profiles.js';
+import { workerProfiles } from './helpers/planner-fixture.js';
 import { adminToken, coordinatorToken, pipelineWorld } from './helpers/pipeline-world.js';
 import { apiOk } from './helpers/api.js';
 
@@ -19,16 +19,7 @@ test('e2e:planner-sees-rejected — on a running test install the planner prompt
     const credentialFile = join(world.root, 'coordinator.token');
     await writeFile(credentialFile, coordinatorToken, { mode: 0o600 });
 
-    const workers: WorkerProfile[] = Array.from({ length: 4 }, (_, i) => ({
-      name: `w${i + 1}`,
-      principal: `worker-${i + 1}`,
-      agentName: `agent-w${i + 1}`,
-      mode: 'launch',
-      kind: 'claude',
-      credentialFile: `/outside/w${i + 1}.token`,
-      agentArgs: [],
-      environment: {},
-    } as unknown as WorkerProfile));
+    const workers = workerProfiles(4);
     const config = { ...world.config, credentialFile, workers };
 
     const operatorAgentToken = `planner-operator-agent-${'z'.repeat(32)}`;
