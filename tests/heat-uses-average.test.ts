@@ -1,27 +1,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { cpuPressureStep, cpuWaiting, trialCapNow } from '../src/daemon/cpu-pressure.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
+import type { DaemonState } from '../src/daemon/state.js';
 import { heatReading } from '../src/merge-writer/trial-load.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 
 // GY-3532: short turbo spikes are normal on a CPU with a 105C limit. The heat rule compares the
 // mean of the package samples over the last 120 s (at least 4 of them) with the 85C limit, not the
 // latest sample; with fewer than 4 samples the latest still decides. Since GY-3501 the rule halves
 // trials and holds no launch.
 
-const config = masterConfigSchema.parse({ version: 1, url: 'http://127.0.0.1:9', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/heat', baseBranch: 'main', githubAppId: 1234, hostId: 'heat-host', masterAgentName: 'graphyard-master-heat', workers: [] });
+const config = loopConfig({ url: 'http://127.0.0.1:9', repository: 'owner/heat', hostId: 'heat-host', masterAgentName: 'graphyard-master-heat' });
 const pressure = 'some avg10=20.00 avg60=20.00 avg300=20.00 total=1\n';
 const start = Date.parse('2030-01-01T00:00:00Z');
 
 /** One loop cycle every 10 s reading `celsius[i]`; returns the state after the last. */
 async function cycles(celsius: number[]): Promise<DaemonState> {
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   for (const [index, value] of celsius.entries()) {
-    const effects = { cpuPressure: async () => ({ pressure, stat: null, celsius: value }) } as unknown as DaemonEffects;
-    await cpuPressureStep({ state, effects, now: () => start + index * 10_000, log: () => {} });
+    await cpuPressureStep({ state, effects: loopEffects({ cpuPressure: async () => ({ pressure, stat: null, celsius: value }) }), now: () => start + index * 10_000, log: () => {} });
   }
   return state;
 }

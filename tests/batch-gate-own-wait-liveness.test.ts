@@ -44,7 +44,7 @@ interface Run { directory: string; proofs: string[]; files: string[]; timeoutMs?
  * gate start waiting, and a loop whose gate launches its checks as detached runs the test controls.
  */
 async function world(label: string, t: TestContext) {
-  const yard = await gateWorld(label, { start, slots: { t, limit: 1 } });
+  const yard = await gateWorld(label, { start, slots: { t, limit: 1 }, files: { 'graphyard.json': '{"featureMap":[]}' } });
   // Another install's gate start waits on this machine throughout: its launcher is alive, its marker names its own install.
   await writeFile(join(yard.trialSlots, `wait-0-${process.ppid}`), trialStartOwner('/another/install', sha('theirs')));
   const runs: Run[] = [], adopted: string[] = [], merges: string[] = [];

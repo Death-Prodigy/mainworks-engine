@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicPrivateWrite, loadStoredMasterConfig, setupMaster } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 
@@ -31,7 +31,7 @@ const coordinatorStatus = (overrides: Record<string, unknown> = {}) => async () 
 /** What `master autonomy --apply` writes: the identities recorded beside the coordinator's token, re-parsed through the schema. */
 async function applyAutonomyIdentities(root: string, credentials: string, extra: Record<string, unknown> = {}) {
   const stored = await loadStoredMasterConfig(root);
-  await atomicPrivateWrite(config(root), masterConfigSchema.parse({ ...stored, supervision: 'autonomous',
+  await atomicPrivateWrite(config(root), loopConfig({ ...stored, supervision: 'autonomous',
     operatorAgent: { id: 'graphyard-master-project-operator', credentialFile: join(credentials, 'masters', 'operator.token') },
     approver: { id: 'graphyard-approver-project', credentialFile: join(credentials, 'masters', 'approver.token') }, ...extra }));
 }
@@ -73,7 +73,7 @@ test('unit:master-init-keeps-unowned-fields — every previous field init does n
     environments: [{ name: 'host-claude', kind: 'claude' as const, home: '/opt/agent-home/claude' }],
     herdrInstance: { configHome: '/opt/herdr-config', session: 'gy' },
     upstream: { url: 'https://upstream.example', credentialFile: '/opt/graphyard/upstream.token' },
-    invariants: masterConfigSchema.parse({ version: 1, url: 'u', credentialFile: 'c', cliPath: 'c', repository: 'o/p', baseBranch: 'main', githubAppId: 1, hostId: 'h', masterAgentName: 'm', invariants: {} }).invariants,
+    invariants: loopConfig({ invariants: {} }).invariants,
     deliverySpeed: { readyToMergedP90Ms: 7_200_000, mergedToProductionP90Ms: 28_800_000 },
     reviewRoundCap: 3, mergeQueue: { rerunFailedChecks: 2 },
   };

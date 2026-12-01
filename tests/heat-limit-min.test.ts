@@ -5,14 +5,14 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { apiOk } from './helpers/api.js';
-import { daemonStatePath, emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
+import { daemonStatePath, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { cpuCelsius } from '../src/daemon/cpu-pressure.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import type { MasterConfig, WorkerProfile } from '../src/master/profiles.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import type { MergePorts } from '../src/merge-writer/executor.js';
@@ -50,9 +50,6 @@ const statText = (ticks: number) => `cpu  100 100 100 ${1000 + ticks} 10 10 10 0
 const calm = (stat: number) => ({ pressure: pressureText(20), stat: statText(stat) });
 
 const profile: WorkerProfile = { name: 'w1', principal: worker.id, agentName: 'agent-w1', mode: 'launch', kind: 'claude', credentialFile: '/outside/w1.token', agentArgs: [], environment: {} } as unknown as WorkerProfile;
-let credentialsDirectory: string;
-const makeConfig = (): MasterConfig => masterConfigSchema.parse({ version: 1, url, credentialFile: join(credentialsDirectory, 'coordinator.token'), cliPath: '/bin/graphyard',
-  repository, baseBranch: 'main', githubAppId: 1234, hostId: 'heat-host', masterAgentName: 'graphyard-master-heat', workers: [profile] });
 
 /** A laptop's /sys/class/hwmon: a package and a core sensor (crit 105C) and a hotter non-CPU one the reading ignores. */
 async function laptopHwmon() {
@@ -83,9 +80,8 @@ async function status(config: MasterConfig, state: DaemonState) {
 }
 
 test(`${proof} — with crit-105C sensors the limit is 85C: at 96C (the hottest package/core reading) the worker launches with the halved trial cap; at 85C and 81C the cap stays halved; below it sustained, the full cap returns`, async () => {
-  credentialsDirectory = await temporaryDirectory('heat-limit-min-credentials');
-  const config = makeConfig();
-  const state = emptyDaemonState(config);
+  const { config } = await loopConfigWithToken('heat-limit-min-credentials', { url, repository, hostId: 'heat-host', masterAgentName: 'graphyard-master-heat', workers: [profile] });
+  const state = loopState(config);
   const readyItem = await ok(token(operator.id), 'POST', 'work', {
     title: 'Ready', why: 'w', simplest: 's', type: 'chore', priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: [proof, 'e2e:heat-limit-laptop'] }], policy: { checks: ['test'], review: true },
   }) as Work;
@@ -101,15 +97,14 @@ test(`${proof} — with crit-105C sensors the limit is 85C: at 96C (the hottest 
     merge: async () => { throw new Error('nothing to merge'); }, trial: async () => { throw new Error('nothing to trial'); },
     push: async () => 'pushed', holds: async () => false, record: async () => {},
   };
-  const daemon: DaemonEffects = {
-    snapshot: coordinationSnapshot, agents: () => [], herdr: () => ({ agents: [], available: true }),
+  const daemon = loopEffects({
+    snapshot: coordinationSnapshot,
     credentials: async () => ({ w1: { available: true, reason: null } }),
-    closeSession: () => {}, dispatch: async item => { dispatched.push(item.key); return { pane: 'pane-gy1', epoch: 1 }; },
+    dispatch: async item => { dispatched.push(item.key); return { pane: 'pane-gy1', epoch: 1 }; },
     cpuPressure: async () => ({ ...calm(stat += 1000), celsius: await cpuCelsius(sensors) }),
     dispatchTick: async (_snapshot, held) => { ticks.push(held); },
     mergeWriter: { ...ports, parallel: 4, cores: 24 } as MergeWriterReads,
-    persist: async () => {},
-  };
+  });
   // The guard averages the last 120 s, so each cycle here reads a minute after the last.
   let clock = Date.now();
   const cycle = async () => { clock += 61_000; await runCycle(config, state, daemon, () => clock); await mergeWriterIdle(state); };

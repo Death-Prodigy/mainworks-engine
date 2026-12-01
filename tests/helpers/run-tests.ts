@@ -142,6 +142,7 @@ export async function hostSuiteBreadth(environment: NodeJS.ProcessEnv = process.
  * do not OOM inside a remote trial shard (where Playwright's default `os.cpus().length / 2` reads
  * the host's CPU count, ignoring `--memory` and `--cpus`). Returns null outside a limited cgroup.
  */
+const maxCgroupBrowserWorkers = 8;
 export function cgroupBrowserWorkers(read: (path: string) => string = path => readFileSync(path, 'utf8')): number | null {
   let cap: number | null = null;
   try {
@@ -155,7 +156,7 @@ export function cgroupBrowserWorkers(read: (path: string) => string = path => re
     const [quotaRaw, periodRaw] = read('/sys/fs/cgroup/cpu.max').trim().split(/\s+/);
     const quota = Number(quotaRaw), period = Number(periodRaw);
     if (Number.isFinite(quota) && Number.isFinite(period) && quota > 0 && period > 0) {
-      const byCpu = Math.max(1, Math.floor(quota / period));
+      const byCpu = Math.min(maxCgroupBrowserWorkers, Math.max(1, Math.floor(quota / period / 2)));
       cap = cap === null ? byCpu : Math.min(cap, byCpu);
     }
   } catch { /* no cgroup v2 cpu limit */ }
@@ -351,7 +352,13 @@ export async function runTests(options: RunOptions = {}): Promise<RunResult> {
       // GY-3753: each browser run builds and serves its own bundle, removed with its scratch root.
       ...(options.browser ? { GRAPHYARD_BROWSER_DIST: options.environment?.GRAPHYARD_BROWSER_DIST ?? join(scratch, 'browser-dist') } : {}),
       ...(options.environment?.GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER ? { GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER: options.environment.GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER } : {}) };
-    const environment = isolatedTestEnvironment(options.environment ?? process.env, set);
+    const environment = isolatedTestEnvironment(options.environment ?? process.env, { ...set, COMPILED_LAUNCH_TESTS: '{}' });
+    // Both launch suites share this graph; compile it once per run, like the CLI entries above.
+    if (resolve(cwd) === resolve(repository) && selection?.bounded && selection.args.some(arg => /(?:upgrade-keeps-old-names|managed-worktree-root)\.test\.ts$/.test(arg))) {
+      const { buildLaunchTests } = await import('./compiled-launch-tests.js');
+      environment.COMPILED_LAUNCH_TESTS = JSON.stringify(await buildLaunchTests(scratch));
+    }
+
     const browserWorkers = (options.browser || !selection) && !environment.PLAYWRIGHT_WORKERS && !args.some(arg => arg === '-j' || arg === '--workers' || arg.startsWith('--workers=') || arg.startsWith('-j'))
       ? cgroupBrowserWorkers()
       : null;
