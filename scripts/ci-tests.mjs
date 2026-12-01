@@ -249,7 +249,7 @@ export function moduleShape(file, text, resolveSpecifier) {
  * load — transitively; and the paths it or anything it loads outside src/ and web/ reads as data,
  * which are not followed further. A test file maps to itself. `map.declarations` holds, per file, the
  * tests each top-level declaration is needed by; `map.readers` the tests reading each file as data; `map.listers` the tests whose
- * only link to a file is listing its directory; `map.reverse` every code file's importers, and
+ * only link to a file is listing its directory; `map.reverse` every code file's importers (built on first use), and
  * `map.texts` each test file's text, for placing a file the map does not hold.
  */
 export function dependencyMap(root = repositoryRoot, tests = listTestFiles(root)) {
@@ -388,8 +388,12 @@ export function dependencyMap(root = repositoryRoot, tests = listTestFiles(root)
   }
   map.importers = new Map();
   for (const [target, names] of importerSets) map.importers.set(target, new Map([...names].map(([at, set]) => [at, [...set]])));
-  map.reverse = new Map();
-  for (const file of tracked) for (const next of edgesOf(file).imports) push(map.reverse, next, file);
+  // Built on first use (only a file the map does not hold needs it): it parses every tracked file.
+  let reverse = null;
+  Object.defineProperty(map, 'reverse', { get() {
+    if (!reverse) { reverse = new Map(); for (const file of tracked) for (const next of edgesOf(file).imports) push(reverse, next, file); }
+    return reverse;
+  } });
   map.texts = new Map(tests.filter(test => files.has(test)).map(test => [test, text(test)]));
   return map;
 }
