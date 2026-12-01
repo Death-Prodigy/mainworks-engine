@@ -109,8 +109,8 @@ test('integration:complete-preflight-uses-base-branch — complete runs merge-tr
     return await engine.execute(worker, 'claim', item.id, {}, randomUUID());
   };
 
-  // 1. AC-2: head on graphyard-main changes no assertion and is authored by the owner -> accepted,
-  // even though graphyard-main is ahead of stale origin/main by a foreign-authored assertion change.
+  // 1. AC-2: head on baseBranch changes no assertion and is authored by the owner -> accepted,
+  // even though baseBranch is ahead of stale origin/main by a foreign-authored assertion change.
   {
     const item = await claimWork('Accept clean head on non-main base branch');
     const branch = `graphyard/${item.key.toLowerCase()}-1`;
