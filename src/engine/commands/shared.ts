@@ -73,3 +73,14 @@ export async function assertHumanOwner(engine: Engine, db: Queryable, owner: str
   if (owner == null || engine.principals.some(person => person.id === owner && person.sessionKind === 'human')) return;
   demand((await db.query('SELECT 1 FROM team_members WHERE name=$1', [owner])).rows.length, 'Owner must name a person principal (sessionKind: human) or an invited teammate');
 }
+
+/** Resolve dependency ids or display keys (GY-N) to work item ids, refusing unknown or duplicate entries (GY-4520). */
+export function resolveDependencies(refs: string[], all: Work[]): string[] {
+  const ids = refs.map(ref => {
+    const match = all.find(w => w.id === ref || w.key === ref);
+    demand(!!match, `Unknown dependency: ${ref}`);
+    return match!.id;
+  });
+  demand(new Set(ids).size === ids.length, 'Duplicate dependency');
+  return ids;
+}
