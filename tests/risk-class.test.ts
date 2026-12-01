@@ -11,12 +11,7 @@ import type { Work } from '../src/model/work.js';
 import { workCommands } from '../src/cli/work.js';
 import type { CliContext } from '../src/cli/context.js';
 import WorkDetails from '../web/pages/work-details.js';
-import type { Dashboard } from '../web/pages/dashboard.js';
-import { boardFromStatus } from '../src/model/board.js';
-import { unknownFeatures } from '../web/features.js';
-// @ts-expect-error Dependency-free fixture and screenshot script.
-import { fixtureApi, fixtureStatus, fixtureWork, NOW } from '../scripts/dashboard-fixture.mjs';
-import { live } from '../browser-tests/ui-board.js';
+import { NOW, auditBoard, auditDashboard } from './helpers/dashboard-fixture.js';
 
 // GY-1521: the risk class of a change is judged from the delta the merge would apply to main,
 // beside the path-glob lane that still gates github mode. The class is computed on read, never
@@ -133,18 +128,8 @@ test('unit:risk-class-delta-source — riskOf reads the landing files when the l
   assert.match(await read('src/model/risk-class.ts'), /declare module\s+'\.\/work\.js'/);
 });
 
-const fixture = () => (fixtureWork() as Work[]).map(live) as Work[];
-function dashboard(work: Work[], role = 'admin'): Dashboard {
-  const noop = () => {};
-  const d: Dashboard = {
-    token: 'fixture', work, status: fixtureStatus(role), error: '', connected: true, lastUpdated: '12:00:00', view: 'work', setView: noop, filter: null, setFilter: noop,
-   
-    selected: null, setSelected: noop, creating: false, setCreating: noop, busy: false, setBusy: noop, observedAt: NOW, jobs: [], query: '', setQuery: noop,
-    operatorAgents: [], operatorAgentsError: null, features: unknownFeatures, events: fixtureApi('events') as any[], editingRequirements: false, setEditingRequirements: noop,
-    sessionEpoch: { current: 0 }, api: async (path: string) => fixtureApi(path, role), refresh: async () => {}, action: async () => {}, setError: noop, signOut: noop,
-  } as Dashboard;
-  return { ...d, board: boardFromStatus(d.work, d.observedAt, d.status) };
-}
+const fixture = auditBoard;
+const dashboard = (work: Work[], role = 'admin') => auditDashboard({ work }, role);
 
 test('unit:risk-class-shown — mainworks status GY-N prints risk, its reasons and its source right after the key, and the item page shows Risk with its reasons, both computed on read', async () => {
   const status = workCommands.find(command => command.name === 'status')!;

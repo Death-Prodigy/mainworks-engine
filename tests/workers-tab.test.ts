@@ -12,7 +12,7 @@ import { fixtureWork, NOW, visibleWords } from '../scripts/dashboard-fixture.mjs
 import { views, visibleViews } from '../web/pages/index.js';
 import WorkersPage, { SessionPanel, spent } from '../web/pages/workers.js';
 import TopBar from '../web/components/top-bar.js';
-import type { Dashboard } from '../web/pages/dashboard.js';
+import { dashboard as baseDashboard } from './helpers/dashboard-fixture.js';
 
 /**
  * GY-116: a Workers tab shows every agent session as one compact line — the agent, its item with
@@ -77,12 +77,7 @@ function fixture(): Work[] {
 }
 const every = (work: Work[]) => work.flatMap(w => (w.sessions ?? []).map(h => ({ work: w, handle: h })));
 const noop = () => {};
-const dashboard = (work: Work[]): Dashboard => ({
-  token: 'fixture', work, status: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, repository: 'owner/project' }, error: '', connected: true, lastUpdated: '12:00:00', view: 'workers', setView: noop,
-  filter: null, setFilter: noop, selected: null, setSelected: noop, creating: false, setCreating: noop, busy: false, setBusy: noop, observedAt: NOW, jobs: [], query: '', setQuery: noop,
-  operatorAgents: [], operatorAgentsError: null, features: { releases: null, validation: null, automation: null, scenarios: null }, events: [], editingRequirements: false, setEditingRequirements: noop,
-  sessionEpoch: { current: 0 }, api: async () => ({}), refresh: async () => {}, action: async () => {}, setError: noop, signOut: noop,
-});
+const dashboard = (work: Work[]) => baseDashboard({ work, status: { actor: { id: 'operator', role: 'admin', sessionKind: 'human' }, repository: 'owner/project' }, view: 'workers', api: async () => ({}) });
 const render = (work: Work[]) => renderToStaticMarkup(createElement(WorkersPage, dashboard(work)));
 const unescape = (value: string) => value.replace(/&quot;/g, '"').replace(/&#x27;/g, '\'').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 /** The `data-copy` text of every copy button inside one table row, in order. */
