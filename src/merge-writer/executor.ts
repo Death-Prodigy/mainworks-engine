@@ -86,14 +86,13 @@ export function mergeTrialShots(into: readonly TrialCaseShot[], from: readonly T
   }
   return [...merged.values()].filter(shot => shot.before !== undefined || shot.after !== undefined).slice(0, trialScreenshotCasesMax);
 }
-const trialFlaked = ({ flaked, assertions = {} }: Pick<MergeTrialRun, 'assertions'> & { flaked: NonNullable<MergeTrialRun['flaked']> }, at: string): TrialFlaked => {
-  const files = flaked.files.slice(0, 100), named = files.filter(file => assertions[file]);
-  return { files, tests: flaked.tests.slice(0, 100), ...(named.length ? { assertions: Object.fromEntries(named.map(file => [file, assertions[file]!.slice(0, trialAssertionBound)])) } : {}), at };
-};
-const failedAssertions = ({ tests, assertions = {} }: Pick<MergeTrialRun, 'tests' | 'assertions'>) => {
-  const named = recordedTests(tests).failed.filter(file => assertions[file]);
+/** The bounded assertion text of each of `files` that has one, for the ledger. */
+const boundedAssertions = (files: readonly string[], assertions: Record<string, string> = {}) => {
+  const named = files.filter(file => assertions[file]);
   return named.length ? { assertions: Object.fromEntries(named.map(file => [file, assertions[file]!.slice(0, trialAssertionBound)])) } : {};
 };
+const trialFlaked = ({ flaked, assertions }: Pick<MergeTrialRun, 'assertions'> & { flaked: NonNullable<MergeTrialRun['flaked']> }, at: string): TrialFlaked =>
+  ({ files: flaked.files.slice(0, 100), tests: flaked.tests.slice(0, 100), ...boundedAssertions(flaked.files.slice(0, 100), assertions), at });
 /** What `POST /api/work/:id/merge-record` takes: one of the ledger steps, with its payload. */
 export type MergeRecordEvent =
   | ({ kind: 'serve-revert' } & MergeServeRevert)
@@ -134,11 +133,8 @@ export const mergeRecordStatus = (error: unknown) => {
   return Number(/\brefused \S+ \((\d{3})\)/.exec(error instanceof Error ? error.message : String(error))?.[1]) || null;
 };
 
-/**
- * GY-3150: the failing test names a trial step's output reports: node:test's spec and TAP entries
- * (`parseFailedTests`, file-level entries left out) and Playwright's `✘ … › FILE:L:C › title` and
- * `1) [project] › FILE:L:C › title` lines, as `FILE › title`.
- */
+/** GY-3150: the failing test names a trial step's output reports: node:test's spec and TAP entries (`parseFailedTests`, file-level entries left out) and Playwright's `✘ … › FILE:L:C › title` and `1)
+ * [project] › FILE:L:C › title` lines, as `FILE › title`. */
 function failingTestNames(log: string): string[] {
   const names = new Set(parseFailedTests(log).filter(name => !/^[\w./-]+\.(?:test|spec)\.[cm]?[jt]sx?$/.test(name)));
   for (const raw of log.split('\n')) {
@@ -149,11 +145,10 @@ function failingTestNames(log: string): string[] {
   return [...names];
 }
 const reasonBound = 2000;
-/**
- * GY-3150: a failed step's refusal carries what its output names — the failing test names not
- * already in the reason, then a credential-masked tail of the step's log — within the ledger's
- * 2,000 characters. The first line stays the reason itself, which `trialFailureTests` reads.
- */
+const testPath = /^tests\/[\w./-]+\.test\.ts$/;
+const indentOf = (line: string) => line.length - line.trimStart().length;
+/** GY-3150: a failed step's refusal carries what its output names — the failing test names not already in the reason, then a credential-masked tail of the step's log — within the ledger's 2,000
+ * characters. The first line stays the reason itself, which `trialFailureTests` reads. */
 function withStepDetail(reason: string, logTail: string | undefined): string {
   const log = logTail?.trim() ?? '';
   const names = failingTestNames(log).filter(name => !reason.includes(name));
@@ -171,18 +166,14 @@ export function trialFailureReason(trial: { conflict?: readonly string[]; run?: 
   // GY-2965: a head whose bound case is absent, or whose case failed a step, is refused naming the proof's case and the path or step.
   const missing = run.e2e?.find(entry => entry.missing);
   if (missing) return `trial failed: ${missing.proof} has no case at e2e/cases/${missing.case}.json`;
-  const failedCase = run.e2e?.find(entry => entry.failingStep);
-  if (failedCase) return withStepDetail(`trial failed: e2e case ${failedCase.case}: ${failedCase.failingStep}`, run.logTail);
-  // GY-3171: the trial's secret scan fails as the test `secret-scan` before any build runs.
-  if (run.tests.failed[0] === 'secret-scan') return withStepDetail('trial failed: secret scan (gitleaks) found leaks', run.logTail);
-  if (run.build === 'fail') return withStepDetail('trial failed: build step npm run build', run.logTail);
-  if (run.tests.failed.length) {
-    // GY-2960: a repository check names its failing files; timed-out-only failures say so, else the first case rides after the files.
-    const files = run.tests.failed.slice(0, 20).join(', ');
-    if (run.timedOut) return withStepDetail(`trial failed: tests ${files} timed out`, run.logTail);
-    if (run.failingCase) return withStepDetail(`trial failed: tests ${files}: ${run.failingCase}`, run.logTail);
-    return withStepDetail(`trial failed: tests ${files}`, run.logTail);
-  }
+  const failedCase = run.e2e?.find(entry => entry.failingStep), files = run.tests.failed.slice(0, 20).join(', ');
+  // GY-3171: the trial's secret scan fails as the test `secret-scan` before any build runs. GY-2960: a repository
+  // check names its failing files; timed-out-only failures say so, else the first case rides after the files.
+  const step = failedCase ? `e2e case ${failedCase.case}: ${failedCase.failingStep}`
+    : run.tests.failed[0] === 'secret-scan' ? 'secret scan (gitleaks) found leaks'
+    : run.build === 'fail' ? 'build step npm run build'
+    : files ? `tests ${files}${run.timedOut ? ' timed out' : run.failingCase ? `: ${run.failingCase}` : ''}` : null;
+  if (step) return withStepDetail(`trial failed: ${step}`, run.logTail);
   // GY-2984, GY-3167: a feature or bug fix whose proofs already pass on the base proves nothing it changed.
   // GY-3423: said plainly, so nobody reads it as a flaky failure: the proof shows nothing the change does.
   if (run.notReproduced) {
@@ -192,12 +183,13 @@ export function trialFailureReason(trial: { conflict?: readonly string[]; run?: 
   }
   return null;
 }
+const proofPassed = (counts?: { executed: number; failed: number }) => !!counts && counts.executed > 0 && counts.failed === 0;
 /** The declared executable proofs must satisfy the acceptance rule before main can change. */
 export function requiredProofFailure(work: Pick<Work, 'criteria'>, run: Pick<MergeTrialRun, 'proofs'>): string | null {
   for (const criterion of work.criteria.filter(entry => !entry.bootstrap)) for (const proof of criterion.proofs) {
     if (!/^(unit|integration|e2e|check):/.test(proof)) continue;
     const counts = run.proofs[proof];
-    if (counts && counts.executed > 0 && counts.failed === 0) continue;
+    if (proofPassed(counts)) continue;
     const seen = counts ? `the trial ran ${counts.executed} and ${counts.failed} failed${counts.reason ? `: ${counts.reason}` : ''}` : 'the trial counted none of its cases';
     return `trial failed: ${criterion.id}: ${proof} needs executed > 0 and failed = 0; ${seen}`;
   }
@@ -214,18 +206,11 @@ function boundedList(entries: readonly string[], separator: string, budget: numb
   }
   return kept.length || !entries.length ? kept.join(separator) : entries[0]!.slice(0, budget);
 }
-/**
- * How much of the crashed-process line and the assertion text the reason carries: enough to read
- * the cause, small enough that the files and tests keep their share of the 2,000 characters.
- */
+/** How much of the crashed-process line and the assertion text the reason carries: enough to read the cause, small enough that the files and tests keep their share of the 2,000 characters. */
 const crashDetailBound = 240;
-/**
- * The line in a base run's output that names the process whose crash took the run's database down
- * (GY-2954): systemd-coredump's `Process <pid> (postgres) of user 1000 dumped core` as the journal
- * words it, or the database's own PANIC — a journal or log timestamp ahead of it does not ride,
- * nor any line that merely starts `Process 123`. Null when the output names none: the base failed
- * its cases some other way.
- */
+/** The line in a base run's output that names the process whose crash took the run's database down (GY-2954): systemd-coredump's `Process <pid> (postgres) of user 1000 dumped core` as the journal
+ * words it, or the database's own PANIC — a journal or log timestamp ahead of it does not ride, nor any line that merely starts `Process 123`. Null when the output names none: the base failed its
+ * cases some other way. */
 export function crashedProcessLine(output: string | null | undefined): string | null {
   for (const raw of (output ?? '').split('\n')) {
     const line = raw.replace(ansiEscape, '').replace(/^\S+\s+\d+\s+\d+:\d+:\d+\s+\S+\s+/, '').replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s*/, '').trim();
@@ -236,32 +221,28 @@ export function crashedProcessLine(output: string | null | undefined): string | 
 }
 /** First failing case's assertion text from TAP (single-line when `multiline` is false, full block scalar otherwise; GY-2954, GY-4089). */
 function failingAssertionMessage(tap: string, bound = trialAssertionBound, multiline = true): string | null {
-  const lines = tap.split('\n');
+  const lines = tap.split('\n'), strip = (index: number) => lines[index]!.replace(ansiEscape, '');
   for (let index = 0; index < lines.length; index++) {
-    const entry = /^not ok \d+ - (.+?)(?:\s+#\s+(?:TODO|SKIP)\b.*)?$/i.exec(lines[index]!.replace(ansiEscape, '').trim());
-    if (!entry || /^tests\/[\w./-]+\.test\.ts$/.test(entry[1]!)) continue;
+    const entry = /^not ok \d+ - (.+?)(?:\s+#\s+(?:TODO|SKIP)\b.*)?$/i.exec(strip(index).trim());
+    if (!entry || testPath.test(entry[1]!)) continue;
     for (let next = index + 1; next < lines.length && lines[next]!.trim() !== '...'; next++) {
-      const raw = lines[next]!.replace(ansiEscape, '');
-      const field = /^\s*(?:error|message): (.*?)\s*$/.exec(raw);
+      const raw = strip(next), field = /^\s*(?:error|message): (.*?)\s*$/.exec(raw);
       if (!field) continue;
       const inline = field[1]!.replace(/^'(.*)'$/, '$1');
       if (inline && !/^[|>][-+]?$/.test(inline)) return inline.replace(/\\'/g, "'").slice(0, bound);
-      const indent = raw.length - raw.trimStart().length;
       const collected: string[] = [];
       for (let block = next + 1; block < lines.length; block++) {
-        const line = lines[block]!.replace(ansiEscape, '');
-        if (!line.trim()) { if (multiline) collected.push(''); continue; }
-        if (line.length - line.trimStart().length <= indent) break;
+        const line = strip(block);
+        if (!line.trim()) { collected.push(''); continue; }
+        if (indentOf(line) <= indentOf(raw)) break;
         if (!multiline) return line.trim().slice(0, bound);
         collected.push(line.trimEnd());
       }
-      const first = collected.findIndex(line => line.trim().length > 0);
-      if (first < 0) continue;
-      let last = collected.length - 1;
-      while (last > first && !collected[last]!.trim()) last--;
-      const slice = collected.slice(first, last + 1);
-      const baseIndent = Math.min(...slice.filter(line => line.trim()).map(line => line.length - line.trimStart().length));
-      return slice.map(line => (line ? line.slice(baseIndent) : '')).join('\n').slice(0, bound).trimEnd();
+      // The block scalar without its leading and trailing blank lines, dedented to its least-indented line.
+      const kept = collected.join('\n').replace(/^\n+|\n+$/g, '').split('\n');
+      if (!kept[0]) continue;
+      const baseIndent = Math.min(...kept.filter(Boolean).map(indentOf));
+      return kept.map(line => line.slice(baseIndent)).join('\n').slice(0, bound).trimEnd();
     }
   }
   return null;
@@ -282,13 +263,9 @@ export function assertionsByFile(tap: string, files: readonly string[]): Record<
 const baseFailureDetailLead = ' — base run: ';
 const crashDetailLead = 'crashed process: ';
 const assertionDetailLead = 'first failing case: ';
-/**
- * The reason stays within 2,000 characters by bounding its file and test lists, never by cutting
- * the whole string: the base tip and the `too` that `parseBaseFailureReason` reads always survive.
- * The base run's own report rides after the tests, each part labeled for what it is — the crashed
- * process line only when the run's output names a crash, the first failing case's assertion only
- * when the TAP names one (GY-2954) — and the lists make room for them.
- */
+/** The reason stays within 2,000 characters by bounding its file and test lists, never by cutting the whole string: the base tip and the `too` that `parseBaseFailureReason` reads always survive. The
+ * base run's own report rides after the tests, each part labeled for what it is — the crashed process line only when the run's output names a crash, the first failing case's assertion only when the
+ * TAP names one (GY-2954) — and the lists make room for them. */
 export const baseFailureReason = (base: { tip: string; files: readonly string[]; tests: readonly string[]; crash?: string | null; assertion?: string | null }) => {
   const detail = [base.crash ? `${crashDetailLead}${base.crash}` : null, base.assertion ? `${assertionDetailLead}${base.assertion}` : null].filter(Boolean).join('; ');
   const budget = detail ? 550 : 900;
@@ -311,12 +288,8 @@ export function parseBaseFailureReason(reason: string): { tip: string; files: st
     : detail.slice(atAssertion + `; ${assertionDetailLead}`.length);
   return { tip: match[2]!, files: match[1]!.split(', '), tests: tests ? tests.split('; ') : [], ...(crash ? { crash } : {}), ...(assertion ? { assertion } : {}) };
 }
-/**
- * GY-1834: whether a trial's failure is the base's: build and merge passed, every failing test file
- * failed again on its rerun and on the base tip, and every case that failed the rerun failed on the
- * base tip too: a file whose rerun fails case A while the base fails only case B of it is the head's.
- * A failing proof file never is: it is always the head's.
- */
+/** GY-1834: whether a trial's failure is the base's: build and merge passed, every failing test file failed again on its rerun and on the base tip, and every case that failed the rerun failed on the
+ * base tip too: a file whose rerun fails case A while the base fails only case B of it is the head's. A failing proof file never is: it is always the head's. */
 export const failureIsBase = (run: Pick<MergeTrialRun, 'build' | 'tests' | 'base'>) =>
   run.build === 'pass' && run.tests.failed.length > 0 && !!run.base && run.tests.failed.every(file => run.base!.files.includes(file))
   && run.base.cases.length > 0 && run.base.cases.every(test => run.base!.tests.includes(test));
@@ -325,24 +298,16 @@ export const failureIsBase = (run: Pick<MergeTrialRun, 'build' | 'tests' | 'base
 export const openFlakyItem = (work: readonly Work[], check: string) =>
   work.find(item => item.stage !== 'done' && (item.faultKey === `flake:${check}` || item.title === `Flaky check on main: ${check}`)) ?? null;
 
-/**
- * GY-3545, GY-3881: a trial's failures that are not the candidate's: the build passed, no E2E case failed,
- * and every failing test file fails on the base tip too, case for case (`failureIsBase`), where a `note`
- * can record it as a known red. An open flaky-check item never excuses a file the base tip passes.
- * Null when any failure is the candidate's.
- */
+/** GY-3545, GY-3881: a trial's failures that are not the candidate's: the build passed, no E2E case failed, and every failing test file fails on the base tip too, case for case (`failureIsBase`),
+ * where a `note` can record it as a known red. An open flaky-check item never excuses a file the base tip passes. Null when any failure is the candidate's. */
 function knownRed(ports: Pick<MergePorts, 'note'>, run: MergeTrialRun): string[] | null {
   if (run.build !== 'pass' || !run.tests.failed.length || run.tests.failed[0] === 'secret-scan' || run.e2e?.some(entry => entry.missing || entry.failingStep)) return null;
   return ports.note && failureIsBase(run) ? [...run.tests.failed] : null;
 }
 
-/**
- * GY-3735: each test file that failed a trial and passed its rerun on the same tree is flaky: the open
- * "Flaky check on main: test:FILE" item gains a note, else the batch gate's item is filed. A filing that
- * fails never touches the trial's verdict. GY-3759: a file the merge adds (`added`) is absent at the base
- * tip, so it is the item's own test and nothing is filed for it. GY-4436: three or more eligible files
- * cleared together on one trial's rerun file (or deduplicate into) one burst item for that trial.
- */
+/** GY-3735: each test file that failed a trial and passed its rerun on the same tree is flaky: the open "Flaky check on main: test:FILE" item gains a note, else the batch gate's item is filed. A
+ * filing that fails never touches the trial's verdict. GY-3759: a file the merge adds (`added`) is absent at the base tip, so it is the item's own test and nothing is filed for it. GY-4436: three or
+ * more eligible files cleared together on one trial's rerun file (or deduplicate into) one burst item for that trial. */
 async function fileFlakes(ports: Pick<MergePorts, 'flaky' | 'note' | 'fileFlaky' | 'fileFlakeBurst' | 'machines'>, run: MergeTrialRun, key: string, mergeSha: string, added: readonly string[]) {
   const eligible = (run.flaked?.files ?? []).filter(file => !added.includes(file));
   if (!eligible.length) return;
@@ -370,10 +335,7 @@ export const supersededIntentReason = (key: string, head: string, candidate: str
 
 /** The SSH command the push child runs: the deploy key alone, no agent identities, new hosts accepted on first contact. */
 export const deployKeySshCommand = (deployKeyFile: string) => `ssh -i ${deployKeyFile} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`;
-/**
- * GY-4429: probe whether a host can list a Git remote with the merge writer's deploy key.
- * The key is piped over stdin into a mode-0600 temp file removed on EXIT, never passed in argv.
- */
+/** GY-4429: probe whether a host can list a Git remote with the merge writer's deploy key. The key is piped over stdin into a mode-0600 temp file removed on EXIT, never passed in argv. */
 export function probeRemoteWithDeployKey<T>(
   remote: string,
   deployKey: string,
@@ -387,25 +349,14 @@ export function probeRemoteWithDeployKey<T>(
     { input: deployKey, timeout: 20_000 },
   );
 }
-/**
- * The variables the push child inherits, and nothing else (AC-2): what `git` and `ssh` need to find
- * their binaries, the known-hosts file and a locale. An allowlist, not a denylist: a credential
- * under any other name (GIT_ASKPASS, AWS_SECRET_ACCESS_KEY, GH_ENTERPRISE_TOKEN, …) never reaches it.
- */
+/** The variables the push child inherits, and nothing else (AC-2): what `git` and `ssh` need to find their binaries, the known-hosts file and a locale. An allowlist, not a denylist: a credential
+ * under any other name (GIT_ASKPASS, AWS_SECRET_ACCESS_KEY, GH_ENTERPRISE_TOKEN, …) never reaches it. */
 export const pushInheritedVariables = ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TMPDIR'] as const;
-/**
- * GY-3269 (`--push-auth gh`): git's one credential helper when the merge writer pushes with the
- * operator's gh login. `gh auth token` answers git's password prompt at the moment of the push, so
- * the token is never on disk, in an argument, a URL or a variable — it crosses from gh to git
- * alone, inside the push child.
- */
+/** GY-3269 (`--push-auth gh`): git's one credential helper when the merge writer pushes with the operator's gh login. `gh auth token` answers git's password prompt at the moment of the push, so the
+ * token is never on disk, in an argument, a URL or a variable — it crosses from gh to git alone, inside the push child. */
 const ghTokenCredentialHelper = `!f() { test "$1" = get && printf 'username=x-access-token\npassword=%s\n' "$(gh auth token)"; }; f`;
-/**
- * The push child's environment (AC-2): the allowlisted variables above, git's global and system
- * configuration off, no terminal prompt, and the one credential: the deploy key as GIT_SSH_COMMAND,
- * or, with a token, the askpass helper beside it, or, with the gh login, the credential helper
- * above as git's only configuration.
- */
+/** The push child's environment (AC-2): the allowlisted variables above, git's global and system configuration off, no terminal prompt, and the one credential: the deploy key as GIT_SSH_COMMAND, or,
+ * with a token, the askpass helper beside it, or, with the gh login, the credential helper above as git's only configuration. */
 export function pushEnvironment(credential: string | { deployKeyFile?: string; tokenFile?: string; pushAuth?: 'gh' }, environment: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const kept = Object.fromEntries(pushInheritedVariables.flatMap(name => typeof environment[name] === 'string' ? [[name, environment[name]!] as const] : []));
   const { deployKeyFile, tokenFile, pushAuth } = typeof credential === 'string' ? { deployKeyFile: credential, tokenFile: undefined, pushAuth: undefined } : credential;
@@ -427,29 +378,18 @@ export function pushEnvironment(credential: string | { deployKeyFile?: string; t
 }
 /** The GIT_ASKPASS helper's file name, written beside the token (`writeMergeToken`). */
 export const mergeAskpassName = 'merge-writer-askpass';
-/**
- * Where the merge writer fetches and pushes: `origin` (SSH, the deploy key) or, with a token or the
- * operator's gh login, the explicit https URL of the repository. GRAPHYARD_MERGE_WRITER_GIT_URL replaces that URL for tests.
- */
+/** Where the merge writer fetches and pushes: `origin` (SSH, the deploy key) or, with a token or the operator's gh login, the explicit https URL of the repository. GRAPHYARD_MERGE_WRITER_GIT_URL
+ * replaces that URL for tests. */
 export const mergeWriterRemote = (repository: string, credential: { tokenFile?: string; pushAuth?: string } | undefined, environment: NodeJS.ProcessEnv = process.env) =>
   credential?.tokenFile || credential?.pushAuth ? setting('MERGE_WRITER_GIT_URL', environment) || `https://github.com/${repository}.git` : 'origin';
 /** `git push origin --force-with-lease=refs/heads/BASE:<baseTip> <mergeSha>:refs/heads/BASE`: the merge commit lands only on the tip it was tested on. */
 export const pushArgs = (base: string, baseTip: string, mergeSha: string, remote = 'origin') => ['push', remote, `--force-with-lease=refs/heads/${base}:${baseTip}`, `${mergeSha}:refs/heads/${base}`];
-/**
- * Whether a failed push was rejected because the tip moved under its lease: git words exactly that
- * `! [rejected] … (stale info)`. A remote's own refusal (`! [remote rejected] … (protected branch
- * hook declined)`), a non-fast-forward without a lease or a transport failure is no stale lease,
- * and never enters the re-trial path (AC-3).
- */
+/** Whether a failed push was rejected because the tip moved under its lease: git words exactly that `! [rejected] … (stale info)`. A remote's own refusal (`! [remote rejected] … (protected branch
+ * hook declined)`), a non-fast-forward without a lease or a transport failure is no stale lease, and never enters the re-trial path (AC-3). */
 export const staleLeaseRejection = (output: string) => /\bstale info\b/i.test(output);
 
-/**
- * GY-2940: a failed push whose message stops at `Command failed: git … push …` gains git's stderr
- * (first 300 chars), so the 'failed before it was recorded' line the loop records and logs names
- * the cause. The error is thrown as it came — same object, its stdout, stderr and status intact —
- * with only the message extended; one that already carries the stderr, or a push with none, is
- * left alone.
- */
+/** GY-2940: a failed push whose message stops at `Command failed: git … push …` gains git's stderr (first 300 chars), so the 'failed before it was recorded' line the loop records and logs names the
+ * cause. The error is thrown as it came — same object, its stdout, stderr and status intact — with only the message extended; one that already carries the stderr, or a push with none, is left alone. */
 export function pushFailureWithStderr(error: unknown): Error {
   const failed = error as { message?: unknown; stderr?: unknown };
   const stderr = typeof failed.stderr === 'string' ? failed.stderr.trim().slice(0, 300) : '';
@@ -477,11 +417,8 @@ export function featureCaseFailure(work: Pick<Work, 'type' | 'criteria'>, addedO
   return `trial failed: ${proofs.join(', ')}: a feature's head must add or change one of their cases under e2e/cases/`;
 }
 
-/**
- * Every test file in the merge commit whose source names one of `proofs`, read from the object store
- * (`git grep` at the commit), so the trial runs the criterion→test bindings whatever the affected
- * selection says. No match is no file, never an error.
- */
+/** Every test file in the merge commit whose source names one of `proofs`, read from the object store (`git grep` at the commit), so the trial runs the criterion→test bindings whatever the affected
+ * selection says. No match is no file, never an error. */
 export async function proofTestFiles(run: ChildRun, root: string, mergeSha: string, proofs: readonly string[], options?: { timeoutMs?: number }): Promise<string[]> {
   if (!proofs.length) return [];
   let out: string;
@@ -491,7 +428,7 @@ export async function proofTestFiles(run: ChildRun, root: string, mergeSha: stri
     if ((error as { status?: number | null }).status === 1) return [];
     throw error;
   }
-  return [...new Set(out.split('\n').map(line => line.trim()).filter(Boolean).map(line => line.slice(line.indexOf(':') + 1)).filter(path => /^tests\/[\w./-]+\.test\.ts$/.test(path)))].sort();
+  return [...new Set(out.split('\n').map(line => line.trim()).filter(Boolean).map(line => line.slice(line.indexOf(':') + 1)).filter(path => testPath.test(path)))].sort();
 }
 
 export interface MergeTrialInput extends RunTrialInput {
@@ -507,21 +444,16 @@ export interface MergeTrialInput extends RunTrialInput {
   attribute?: boolean;
   /** GY-2984, GY-3167: the item is a feature or bug: a passing trial runs its proofs on the base tip, and at least one must fail there. */
   reproduce?: boolean;
-  /**
-   * How to discover more of them, run in each attempt's selection phase until one answers (GY-1832),
-   * so a read that fails or times out is that attempt's no-verdict, timed and retried like any host failure.
-   */
+  /** How to discover more of them, run in each attempt's selection phase until one answers (GY-1832), so a read that fails or times out is that attempt's no-verdict, timed and retried like any host
+   * failure. */
   discoverProofFiles?: (options: { timeoutMs?: number }) => Promise<readonly string[]>;
 }
-const listed = (out: string) => out.split('\n').map(line => line.trim()).filter(line => /^tests\/[\w./-]+\.test\.ts$/.test(line));
+const listed = (out: string) => out.split('\n').map(line => line.trim()).filter(line => testPath.test(line));
 const childOutput = (error: unknown) => { const failed = error as { stdout?: unknown; stderr?: unknown }; return `${typeof failed.stdout === 'string' ? failed.stdout : ''}${typeof failed.stderr === 'string' ? failed.stderr : ''}`; };
 
-/**
- * The trial (trial.ts `runTrial`) on the merge commit, with the test selection
- * widened to the files carrying the item's proofs and the run reported as TAP, so the verdict counts
- * each proof's executed and failed cases (AC-2): the declared selection gains the proof files it lacks, and every
- * shard's test run, here or on a compute host, gets the TAP reporter on stdout (`reporter`); the proofs are counted over all the shards.
- */
+/** The trial (trial.ts `runTrial`) on the merge commit, with the test selection widened to the files carrying the item's proofs and the run reported as TAP, so the verdict counts each proof's
+ * executed and failed cases (AC-2): the declared selection gains the proof files it lacks, and every shard's test run, here or on a compute host, gets the TAP reporter on stdout (`reporter`); the
+ * proofs are counted over all the shards. */
 export async function runMergeTrial(input: MergeTrialInput): Promise<MergeTrialRun> {
   const inner = input.run ?? defaultChildRun;
   let tap = '', files: string[] = [];
@@ -552,17 +484,10 @@ export async function runMergeTrial(input: MergeTrialInput): Promise<MergeTrialR
   };
   // GY-3577: every test shard, on this machine or a compute host, reports TAP on stdout, which `runTrial` still reads its failing files from.
   const reporter = { args: ['--test-reporter=tap', '--test-reporter-destination=stdout'], output: (out: string) => { tap += `${out}\n`; } };
-  const run: ChildRun = async (command, args, options) => {
-    // GY-2960: a repository check's npm test/typecheck output is the TAP the base-failure attribution reads for cases.
-    if (command === 'npm' && (args[0] === 'test' || (args[0] === 'run' && (args[1] === 'test' || args[1] === 'typecheck')))) {
-      return capture(() => inner(command, args, options));
-    }
-    return inner(command, args, options);
-  };
-  const selectFiles = async (selected: string[], timeoutMs: number) => {
-    files = [...new Set([...selected, ...await proofFiles({ timeoutMs })])];
-    return files;
-  };
+  // GY-2960: a repository check's npm test/typecheck output is the TAP the base-failure attribution reads for cases.
+  const run: ChildRun = async (command, args, options) => command === 'npm' && (args[0] === 'test' || (args[0] === 'run' && (args[1] === 'test' || args[1] === 'typecheck')))
+    ? capture(() => inner(command, args, options)) : inner(command, args, options);
+  const selectFiles = async (selected: string[], timeoutMs: number) => (files = [...new Set([...selected, ...await proofFiles({ timeoutMs })])]);
   const counted = (): ProofCounts => Object.fromEntries(input.proofs.map(proof => {
     const runner = byRunner[proof], { executed, failed } = runner ?? countProofCases(tap, proof);
     return [proof, { executed, failed, ...(runner?.reason ? { reason: runner.reason } : {}) }];
@@ -606,29 +531,23 @@ export async function runMergeTrial(input: MergeTrialInput): Promise<MergeTrialR
 /** Run a feature/bug item's proofs on the base tip; if every proof passes there, mark `notReproduced` (GY-2984, GY-3167, GY-3982). */
 async function reproduceOnBase(run: MergeTrialRun, input: MergeTrialInput, proofFiles: readonly string[], named: readonly string[], git: ChildRun,
   retest: (sha: string, files: string[], e2eProofs: readonly string[], counting: 'count', e2eFrom: string, candidateProofFiles: readonly string[]) => Promise<{ run: TrialRun; proofs: ProofCounts } | null>): Promise<MergeTrialRun> {
-  const e2eProofs = input.e2eProofs ?? [];
+  const e2eProofs = input.e2eProofs ?? [], caseOf = (proof: string) => `e2e/cases/${proof.slice(4)}.json`;
   let tip: string, files: string[], baseCases: string[];
   try {
     tip = await resolveBaseTip(input, git);
-    files = proofFiles.length ? listed(String(await git('git', ['-C', input.root, 'ls-tree', '--name-only', tip, '--', ...proofFiles]))) : [];
-    baseCases = e2eProofs.length ? String(await git('git', ['-C', input.root, 'ls-tree', '--name-only', tip, '--', ...e2eProofs.map(proof => `e2e/cases/${proof.slice(4)}.json`)])).split('\n').map(line => line.trim()) : [];
+    const onTip = async (paths: readonly string[]) => paths.length ? String(await git('git', ['-C', input.root, 'ls-tree', '--name-only', tip, '--', ...paths])) : '';
+    files = listed(await onTip(proofFiles));
+    baseCases = (await onTip(e2eProofs.map(caseOf))).split('\n').map(line => line.trim());
   } catch { return run; }
   if (proofFiles.length && !files.length) return run;
   const onBase = await retest(tip, files, e2eProofs, 'count', input.mergeSha, files.length ? files : named).catch(() => null);
   if (!onBase || onBase.run.build !== 'pass') return run;
-  const passes = ({ executed, failed }: { executed: number; failed: number }) => executed > 0 && failed === 0;
-  const checkProofs = input.checkProofs ?? [];
-  const proofs = [...input.proofs, ...e2eProofs, ...checkProofs];
-  const passingOnBase = proofs.filter(proof => proof.startsWith('e2e:')
-    ? (() => { const ran = onBase.run.e2e?.find(entry => entry.proof === proof); return baseCases.includes(`e2e/cases/${proof.slice(4)}.json`) && !!ran && passes(ran); })()
-    : proof.startsWith('check:')
-      ? onBase.run.checks?.[proof.slice('check:'.length)] === 'pass'
-      : passes(onBase.proofs[proof]!));
-  const passing = passingOnBase.length === proofs.length;
+  const proofs = [...input.proofs, ...e2eProofs, ...input.checkProofs ?? []];
+  const passingOnBase = proofs.filter(proof => proof.startsWith('e2e:') ? baseCases.includes(caseOf(proof)) && proofPassed(onBase.run.e2e?.find(entry => entry.proof === proof))
+    : proof.startsWith('check:') ? onBase.run.checks?.[proof.slice('check:'.length)] === 'pass' : proofPassed(onBase.proofs[proof]));
   const shots = mergeTrialShots(run.screenshots ?? [], onBase.run.e2e ?? [], 'before');
   const withBefore = shots.length ? { ...run, screenshots: shots } : run;
-  const caseFiles = [...(files.length ? files : named), ...e2eProofs.map(proof => `e2e/cases/${proof.slice(4)}.json`)];
-  return passing ? { ...withBefore, notReproduced: { proofs, tip, files: caseFiles } } : { ...withBefore, passingOnBase };
+  return passingOnBase.length === proofs.length ? { ...withBefore, notReproduced: { proofs, tip, files: [...(files.length ? files : named), ...e2eProofs.map(caseOf)] } } : { ...withBefore, passingOnBase };
 }
 
 /** Process-local LRU cache of usable base-tip check results for the live tip (GY-2960). */
@@ -674,14 +593,8 @@ export async function attributeFailures(first: MergeTrialRun, firstTap: string, 
   const flakedTests = named.filter(test => !again.has(test) && !own(test));
   let result: MergeTrialRun = { ...first, tests: { ...first.tests, failed: [...held, ...still], passed: first.tests.passed + flakedFiles.length } };
   if (!held.length && still.length && (still.some(file => !failed.includes(file)) || flakedFiles.length)) {
-    const caseName = rerun.run.failingCase ?? [...again][0];
-    const { failingCase: _case, timedOut: _timed, ...rest } = result;
-    result = {
-      ...rest,
-      logTail: rerun.run.logTail,
-      ...(caseName ? { failingCase: caseName } : {}),
-      ...(rerun.run.timedOut ? { timedOut: true } : {}),
-    };
+    const caseName = rerun.run.failingCase ?? [...again][0], { failingCase: _case, timedOut: _timed, ...rest } = result;
+    result = { ...rest, logTail: rerun.run.logTail, ...(caseName ? { failingCase: caseName } : {}), ...(rerun.run.timedOut ? { timedOut: true } : {}) };
   }
   if (flakedFiles.length || flakedTests.length) {
     result.flaked = { files: flakedFiles, tests: flakedTests };
@@ -696,10 +609,8 @@ export async function attributeFailures(first: MergeTrialRun, firstTap: string, 
   }
   // A base failure is matched by failing case; a rerun naming none (a browser suite's) has nothing to match on the base.
   if (!still.length || held.length || ownAgain || !again.size) return result;
-  let tip: string;
-  try { tip = await resolveBaseTip(input, git); }
-  catch { return result; }
-  if (!/^[0-9a-f]{40}$/.test(tip)) return result;
+  const tip = await resolveBaseTip(input, git).catch(() => null);
+  if (!tip || !/^[0-9a-f]{40}$/.test(tip)) return result;
   const cacheKey = `${tip}:${still.slice().sort().join(',')}`;
   let onBase = baseTipCheckCache.get(cacheKey);
   if (onBase === undefined) {
@@ -707,24 +618,16 @@ export async function attributeFailures(first: MergeTrialRun, firstTap: string, 
     if (!attempted || attempted.run.build !== 'pass') return result;
     const crash = crashedProcessLine(attempted.run.logTail) ?? crashedProcessLine(attempted.tap);
     const assertion = firstFailingAssertion(attempted.tap);
-    onBase = {
-      failed: attempted.run.tests.failed,
-      cases: casesOf(attempted.tap, attempted.run.logTail),
-      ...(crash ? { crash } : {}),
-      ...(assertion ? { assertion } : {}),
-    };
+    onBase = { failed: attempted.run.tests.failed, cases: casesOf(attempted.tap, attempted.run.logTail), ...(crash ? { crash } : {}), ...(assertion ? { assertion } : {}) };
     rememberBaseTipCheck(tip, cacheKey, onBase);
   }
-  const files = still.filter(file => onBase.failed.includes(file));
-  const cases = [...again], onBaseTests = onBase.cases.filter(test => !own(test));
+  const files = still.filter(file => onBase.failed.includes(file)), { failed: _failed, cases: baseCases, ...detail } = onBase;
+  const cases = [...again], onBaseTests = baseCases.filter(test => !own(test));
   if (!files.length || !cases.length || !cases.every(test => onBaseTests.includes(test))) return result;
-  return { ...result, base: { tip, files, tests: onBaseTests, cases, ...(onBase.crash ? { crash: onBase.crash } : {}), ...(onBase.assertion ? { assertion: onBase.assertion } : {}) } };
+  return { ...result, base: { tip, files, tests: onBaseTests, cases, ...detail } };
 }
 
-/**
- * The test file each failing case of `tap` ran in, of `files`: the case follows its file's
- * `# Subtest:` opener, at any indent, until the next file's. A case named in two files maps to neither.
- */
+/** The test file each failing case of `tap` ran in, of `files`: the case follows its file's `# Subtest:` opener, at any indent, until the next file's. A case named in two files maps to neither. */
 function caseFiles(tap: string, files: readonly string[]): Map<string, string | undefined> {
   const map = new Map<string, string | undefined>();
   let file: string | undefined;
@@ -753,11 +656,9 @@ export interface MergePorts {
   fetch(): Promise<string>;
   /** The trial merge of `head` onto `baseTip` in the object store (trial.ts `trialMerge`): a commit, or the conflict; `item` names the merge commit's subject. */
   merge(head: string, baseTip: string, item?: { key: string; title?: string | null }): Promise<MergeOutcomeOfTrial>;
-  /**
-   * The build and tests on `mergeSha` (`runMergeTrial`), `files` being what the merge changes against `baseTip`, with the item's proofs counted; a feature or bug item's proofs also run on `baseTip` (GY-2984, GY-3167).
-   * `share` is how many trials run at once (`mergeHeads`): each takes that share of the host's cores.
-   * Aborting `signal` stops the trial's children (GY-3099). `timeoutMs` bounds the whole trial; absent, the merge-trial deadline (`trialTimeoutMinutes`).
-   */
+  /** The build and tests on `mergeSha` (`runMergeTrial`), `files` being what the merge changes against `baseTip`, with the item's proofs counted; a feature or bug item's proofs also run on `baseTip`
+   * (GY-2984, GY-3167). `share` is how many trials run at once (`mergeHeads`): each takes that share of the host's cores. Aborting `signal` stops the trial's children (GY-3099). `timeoutMs` bounds
+   * the whole trial; absent, the merge-trial deadline (`trialTimeoutMinutes`). */
   trial(mergeSha: string, files: readonly string[], item: Pick<Work, 'key' | 'criteria'> & { type?: Work['type']; /** GY-3296: case id → URL of the named app environment the batch gate provisioned for it. */ environments?: Record<string, string> }, baseTip?: string, onStep?: (step: string, report?: TrialStepReport) => void, onTiming?: (step: string, durationMs: number) => void, heads?: { key: string; head: string }[], share?: number, signal?: AbortSignal, timeoutMs?: number): Promise<MergeTrialRun>;
   /** The leased push of `mergeSha` onto `baseTip`; `rejected` when the remote reported a stale lease (`staleLeaseRejection`), any other failure thrown. */
   push(mergeSha: string, baseTip: string): Promise<'pushed' | 'rejected'>;
@@ -765,10 +666,7 @@ export interface MergePorts {
   holds(sha: string): Promise<boolean>;
   /** Fresh authoritative candidate/policy/rework/ownership check at landing: the build and review gates as the control plane serves them now. */
   hold?(item: Work): Promise<MergeHold | null>;
-  /**
-   * GY-3164: the same fresh check at opening, with the build gate alone — the trial starts beside
-   * review. Absent, the landing `hold` is asked at opening too (the stricter, older rule).
-   */
+  /** GY-3164: the same fresh check at opening, with the build gate alone — the trial starts beside review. Absent, the landing `hold` is asked at opening too (the stricter, older rule). */
   holdOpening?(item: Work): Promise<string | null>;
   /** Records one step on the coordinator (`POST /api/work/:id/merge-record`), idempotent under `mergeRecordKey`, under the attempt `item` names (GY-1852). */
   record(item: Pick<Work, 'id' | 'key'> & { mergeAttempt?: MergeAttempt | null }, event: MergeRecordEvent): Promise<unknown>;
@@ -799,17 +697,16 @@ const openingHoldFor = (ports: MergePorts, item: Work) =>
   ports.holdOpening ? ports.holdOpening(item) : ports.hold ? ports.hold(item) : Promise.resolve(null);
 const recordIntent = (ports: MergePorts, item: Work, head: string, baseTip: string, mergeSha: string) =>
   ports.record(item, { kind: 'intent', head, baseTip, mergeSha, risk: riskOf(item).risk, at: timestamp(ports) });
+/** GY-4170: a fresh trial of `items` runs in the host's trial slot, observing main's tip once it holds it. */
+const inTrialSlot = <T>(ports: MergePorts, items: readonly Work[], step: ((step: string, report?: TrialStepReport) => void) | undefined, fn: () => Promise<T>) => ports.withTrialSlot
+  ? ports.withTrialSlot(items[0]!.key, fn, step, items.map(item => ({ key: item.key, head: item.candidate!.sha.toLowerCase() }))) : fn();
 
-async function refuseConflict(ports: MergePorts, item: Work, head: string, conflict: string[]): Promise<MergeOutcome> {
-  const reason = trialFailureReason({ conflict })!;
-  await ports.record(item, { kind: 'refused', head, reason, cause: 'conflict' });
-  return { outcome: 'refused', reason, cause: 'conflict', trial: null, conflict };
-}
-
-async function requeueRefusal(ports: MergePorts, item: Work, head: string, reason: string, cause: MergeRefusalCause, pushes: number): Promise<MergeOutcome> {
+/** Records the refusal of `head`: with `pushes` the head is requeued, else refused with its trial and conflict. */
+async function refuse(ports: MergePorts, item: Work, head: string, reason: string, cause: MergeRefusalCause, pushes?: number, trial: MergeTrialRun | null = null, conflict: string[] = []): Promise<MergeOutcome> {
   await ports.record(item, { kind: 'refused', head, reason, cause });
-  return { outcome: 'requeued', reason, cause, pushes };
+  return pushes === undefined ? { outcome: 'refused', reason, cause, trial, conflict } : { outcome: 'requeued', reason, cause, pushes };
 }
+const refuseConflict = (ports: MergePorts, item: Work, head: string, conflict: string[]) => refuse(ports, item, head, trialFailureReason({ conflict })!, 'conflict', undefined, null, conflict);
 
 function recordTrialVerdict(ports: MergePorts, item: Work, input: { head: string; baseTip: string; mergeSha: string; run: MergeTrialRun; batch?: string[]; own?: Set<string>; includeFlake: boolean; includeDetails: boolean }) {
   const { head, baseTip, mergeSha, run, batch, own, includeFlake, includeDetails } = input;
@@ -817,7 +714,7 @@ function recordTrialVerdict(ports: MergePorts, item: Work, input: { head: string
   const e2e = run.e2e?.length
     ? (own ? run.e2e.filter(entry => own.has(entry.proof)) : run.e2e).map(({ output: _output, screenshot: _screenshot, ...entry }) => entry)
     : undefined;
-  const tests = includeDetails ? { ...recordedTests(run.tests), ...(run.slowest ? { slowest: run.slowest } : {}), ...failedAssertions(run) } : recordedTests(run.tests);
+  const tests = includeDetails ? { ...recordedTests(run.tests), ...(run.slowest ? { slowest: run.slowest } : {}), ...boundedAssertions(recordedTests(run.tests).failed, run.assertions) } : recordedTests(run.tests);
   const flaked = includeFlake && run.flaked ? trialFlaked({ flaked: run.flaked, assertions: run.assertions }, timestamp(ports)) : null;
   return ports.record(item, {
     kind: 'trial', head, baseTip, mergeSha, outcome: 'verdict', ...(batch ? { batch } : {}), build: run.build, tests,
@@ -827,13 +724,15 @@ function recordTrialVerdict(ports: MergePorts, item: Work, input: { head: string
   });
 }
 
-async function pushAndReconcile(ports: MergePorts, item: Work, mergeSha: string, baseTip: string): Promise<string | null> {
-  if (await ports.push(mergeSha, baseTip) !== 'pushed') return null;
-  await ports.record(item, { kind: 'pushed', mergeSha, pushedAt: timestamp(ports) });
-  const observedTip = await ports.fetch();
-  await ports.record(item, { kind: 'reconciled', mergeSha, observedTip });
-  return observedTip;
+/** Records `mergeSha` pushed (unless `recordPush` is false) and reconciled on `observedTip`, else on the tip fetched after; answers that tip. */
+async function recordLanded(ports: MergePorts, item: Work, mergeSha: string, recordPush: boolean, observedTip?: string): Promise<string> {
+  if (recordPush) await ports.record(item, { kind: 'pushed', mergeSha, pushedAt: timestamp(ports) });
+  const tip = observedTip ?? await ports.fetch();
+  await ports.record(item, { kind: 'reconciled', mergeSha, observedTip: tip });
+  return tip;
 }
+const pushAndReconcile = async (ports: MergePorts, item: Work, mergeSha: string, baseTip: string): Promise<string | null> =>
+  await ports.push(mergeSha, baseTip) === 'pushed' ? recordLanded(ports, item, mergeSha, true) : null;
 
 /** One merge: intent → trial → push → pushed → fetch → reconciled, idempotent against the ledger (AC-2, GY-3120, GY-3164, GY-4170). */
 export async function mergeOne(ports: MergePorts, item: Work): Promise<MergeOutcome> {
@@ -843,72 +742,53 @@ export async function mergeOne(ports: MergePorts, item: Work): Promise<MergeOutc
   const kept = keptTrialAheadOfReview(candidate, state);
   if (state && state.head === head && state.mergeSha && (state.state === 'pushed' || state.state === 'intent')) {
     await ports.fetch();
-    if (await ports.holds(state.mergeSha)) {
-      if (state.state === 'intent') await ports.record(item, { kind: 'pushed', mergeSha: state.mergeSha, pushedAt: timestamp(ports) });
-      const observedTip = await ports.fetch();
-      await ports.record(item, { kind: 'reconciled', mergeSha: state.mergeSha, observedTip });
-      return { outcome: 'reconciled', mergeSha: state.mergeSha, observedTip };
-    }
+    if (await ports.holds(state.mergeSha)) return { outcome: 'reconciled', mergeSha: state.mergeSha, observedTip: await recordLanded(ports, item, state.mergeSha, state.state === 'intent') };
     if (state.state === 'pushed') throw new Error(`${item.key}: ${state.mergeSha.slice(0, 12)} is recorded pushed but ${ports.baseBranch} does not hold it`);
   }
   const adopted = ports.adoptedTrial?.(item.key) && state?.state === 'intent' && state.head === head ? state : null;
-  const runInSlot = <T>(fn: () => Promise<T>) => !adopted && !kept && ports.withTrialSlot
-    ? ports.withTrialSlot(item.key, fn, ports.onStep, [{ key: item.key, head }]) : fn();
-  const prepared = await runInSlot(async () => {
+  const prepare = async (): Promise<MergeOutcome | Omit<Landing, 'head' | 'trialBase'>> => {
     const baseTip = adopted?.baseTip ?? await ports.fetch();
     const opening = await openingHoldFor(ports, item);
-    if (opening) {
-      const hold = normalizeHold(opening);
-      return { outcome: { outcome: 'requeued' as const, reason: hold.reason, cause: hold.cause, pushes: 0 } };
-    }
+    if (opening) return { outcome: 'requeued', ...normalizeHold(opening), pushes: 0 };
     const merged = await ports.merge(head, baseTip, item);
-    if ('conflict' in merged) return { outcome: await refuseConflict(ports, item, head, merged.conflict) };
+    if ('conflict' in merged) return refuseConflict(ports, item, head, merged.conflict);
     const { mergeSha } = merged;
     if (!adopted) await recordIntent(ports, item, head, baseTip, mergeSha);
-    let run: MergeTrialRun | null = null, baseHeld: string | null = null, failure: string | null = null;
-    if (!kept) {
-      try { run = await ports.trial(mergeSha, merged.files, item, baseTip, ports.onStep, undefined, [{ key: item.key, head }]); }
-      catch (error) {
-        const attempts = trialAttempts(error), last = attempts.at(-1)!;
-        await ports.record(item, { kind: 'trial', head, baseTip, mergeSha, outcome: last.outcome, phase: last.phase, reason: last.reason, phases: last.phases, attempts, durationMs: Math.round(Object.values(last.phases).reduce((sum, value) => sum + value, 0)) });
-        throw error;
-      }
-      const known = knownRed(ports, run);
-      baseHeld = !known && failureIsBase(run) ? baseFailureReason(run.base!) : null;
-      failure = baseHeld ?? trialFailureReason({ run: known ? { ...run, tests: { ...run.tests, failed: [] } } : run }) ?? requiredProofFailure(item, run) ?? featureCaseFailure(item, merged.addedOrModified ?? []);
-      if (known && !failure) await ports.note?.(item, `Known red: ${known.slice(0, 10).join(', ')}${known.length > 10 ? ` and ${known.length - 10} more` : ''} also fail on main (${baseTip.slice(0, 12)}), so they were not counted against this change.`, `trial-known-red:${mergeSha}`);
-      await fileFlakes(ports, run, item.key, mergeSha, merged.added ?? []);
-      await recordTrialVerdict(ports, item, { head, baseTip, mergeSha, run, includeFlake: true, includeDetails: true });
+    if (kept) return { baseTip, mergeSha, failure: null, baseHeld: null, run: null };
+    let run: MergeTrialRun;
+    try { run = await ports.trial(mergeSha, merged.files, item, baseTip, ports.onStep, undefined, [{ key: item.key, head }]); }
+    catch (error) {
+      const attempts = trialAttempts(error), last = attempts.at(-1)!;
+      await ports.record(item, { kind: 'trial', head, baseTip, mergeSha, outcome: last.outcome, phase: last.phase, reason: last.reason, phases: last.phases, attempts, durationMs: Math.round(Object.values(last.phases).reduce((sum, value) => sum + value, 0)) });
+      throw error;
     }
+    const known = knownRed(ports, run);
+    const baseHeld = !known && failureIsBase(run) ? baseFailureReason(run.base!) : null;
+    const failure = baseHeld ?? trialFailureReason({ run: known ? { ...run, tests: { ...run.tests, failed: [] } } : run }) ?? requiredProofFailure(item, run) ?? featureCaseFailure(item, merged.addedOrModified ?? []);
+    if (known && !failure) await ports.note?.(item, `Known red: ${known.slice(0, 10).join(', ')}${known.length > 10 ? ` and ${known.length - 10} more` : ''} also fail on main (${baseTip.slice(0, 12)}), so they were not counted against this change.`, `trial-known-red:${mergeSha}`);
+    await fileFlakes(ports, run, item.key, mergeSha, merged.added ?? []);
+    await recordTrialVerdict(ports, item, { head, baseTip, mergeSha, run, includeFlake: true, includeDetails: true });
     return { baseTip, mergeSha, failure, baseHeld, run };
-  });
-  if ('outcome' in prepared && prepared.outcome) return prepared.outcome;
-  const { baseTip, mergeSha, failure, baseHeld, run } = prepared as { baseTip: string; mergeSha: string; failure: string | null; baseHeld: string | null; run: MergeTrialRun | null };
-  const trialBase = kept ? state!.trial?.passedBaseTip ?? state!.baseTip ?? baseTip : baseTip;
-  return land(ports, item, { head, baseTip, mergeSha, failure, baseHeld, run, trialBase });
+  };
+  const prepared = adopted || kept ? await prepare() : await inTrialSlot(ports, [item], ports.onStep, prepare);
+  if ('outcome' in prepared) return prepared;
+  return land(ports, item, { ...prepared, head, trialBase: kept ? state!.trial?.passedBaseTip ?? state!.baseTip ?? prepared.baseTip : prepared.baseTip });
 }
 
+type Landing = { head: string; baseTip: string; mergeSha: string; failure: string | null; baseHeld: string | null; run: MergeTrialRun | null; trialBase: string };
 /** Land one trialled head; re-merge onto a moved tip with no second trial (GY-3120, GY-4170). */
-async function land(ports: MergePorts, item: Work, landing: { head: string; baseTip: string; mergeSha: string; failure: string | null; baseHeld: string | null; run: MergeTrialRun | null; trialBase: string }): Promise<MergeOutcome> {
-  let { baseTip, mergeSha } = landing;
+async function land(ports: MergePorts, item: Work, landing: Landing): Promise<MergeOutcome> {
+  let { baseTip, mergeSha } = landing, pushes = 0;
   const { head, failure, baseHeld, run, trialBase } = landing;
-  let pushes = 0;
+  if (failure) return baseHeld ? refuse(ports, item, head, failure, 'host-fault', 0) : refuse(ports, item, head, failure, 'trial-failed', undefined, run);
   for (;;) {
-    if (failure) {
-      if (baseHeld) return requeueRefusal(ports, item, head, failure, 'host-fault', pushes);
-      await ports.record(item, { kind: 'refused', head, reason: failure, cause: 'trial-failed' });
-      return { outcome: 'refused', reason: failure, cause: 'trial-failed', trial: run, conflict: [] };
-    }
-    const rawHold = ports.hold ? await ports.hold(item) : null;
-    if (rawHold) {
-      const hold = normalizeHold(rawHold);
-      return requeueRefusal(ports, item, head, hold.reason, hold.cause, pushes);
-    }
+    const hold = ports.hold ? await ports.hold(item) : null;
+    if (hold) { const { reason, cause } = normalizeHold(hold); return refuse(ports, item, head, reason, cause, pushes); }
     pushes += 1;
     const observedTip = await pushAndReconcile(ports, item, mergeSha, baseTip);
     if (observedTip !== null) return { outcome: 'merged', mergeSha, baseTip, observedTip, pushes, ...(baseTip !== trialBase ? { untrialled: true as const } : {}) };
     const movedTo = await ports.fetch();
-    if (movedTo === baseTip) return requeueRefusal(ports, item, head, unmovedTipReason(ports.baseBranch, baseTip), 'stale', pushes);
+    if (movedTo === baseTip) return refuse(ports, item, head, unmovedTipReason(ports.baseBranch, baseTip), 'stale', pushes);
     const remerged = await ports.merge(head, movedTo, item);
     if ('conflict' in remerged) return refuseConflict(ports, item, head, remerged.conflict);
     baseTip = movedTo; mergeSha = remerged.mergeSha;
@@ -947,13 +827,12 @@ export function mergeBatches(items: readonly Work[]): Work[][] {
   return batches;
 }
 
+type IndexedStep = (index: number, step: string, report?: TrialStepReport) => void;
+const shiftedStep = (onStep: IndexedStep | undefined, offset: number): IndexedStep | undefined => onStep && ((index, step, report) => onStep(index + offset, step, report));
 /** Validate a batch with one trial and land in order; split in half on failure or conflict (GY-3625). */
-async function mergeBatch(ports: MergePorts, items: readonly Work[], onStep?: (index: number, step: string, report?: TrialStepReport) => void, knownFailing = false): Promise<HeadResult[]> {
-  const stepOf = (index: number) => onStep ? { onStep: (step: string, report?: TrialStepReport) => onStep(index, step, report) } : {};
-  if (items.length === 1) {
-    try { return [{ work: items[0]!, outcome: await mergeOne({ ...ports, ...stepOf(0) }, items[0]!) }]; }
-    catch (error) { return [{ work: items[0]!, error }]; }
-  }
+async function mergeBatch(ports: MergePorts, items: readonly Work[], onStep?: IndexedStep, knownFailing = false): Promise<HeadResult[]> {
+  const work = items[0]!;
+  if (items.length === 1) return mergeOne({ ...ports, ...(onStep ? { onStep: (step: string, report?: TrialStepReport) => onStep(0, step, report) } : {}) }, work).then(outcome => [{ work, outcome }], error => [{ work, error }]);
   if (!knownFailing) {
     const tried = await trialBatch(ports, items, onStep).catch(error => items.map(work => ({ work, error })));
     if (tried) return tried;
@@ -961,17 +840,15 @@ async function mergeBatch(ports: MergePorts, items: readonly Work[], onStep?: (i
   const middle = Math.ceil(items.length / 2);
   const first = await mergeBatch(ports, items.slice(0, middle), onStep);
   const landed = first.every(result => 'outcome' in result && result.outcome.outcome === 'merged');
-  const second = await mergeBatch(ports, items.slice(middle), onStep && ((index, step, report) => onStep(index + middle, step, report)), landed);
+  const second = await mergeBatch(ports, items.slice(middle), shiftedStep(onStep, middle), landed);
   return [...first, ...second];
 }
 
 /** One trial of a batch of two or more heads; returns results on pass, null on failure or conflict. */
-async function trialBatch(ports: MergePorts, items: readonly Work[], onStep?: (index: number, step: string, report?: TrialStepReport) => void): Promise<HeadResult[] | null> {
+async function trialBatch(ports: MergePorts, items: readonly Work[], onStep?: IndexedStep): Promise<HeadResult[] | null> {
   const keys = items.map(item => item.key);
   const step = onStep ? (name: string, report?: TrialStepReport) => items.forEach((_, index) => onStep(index, name, report)) : undefined;
-  const runInSlot = <T>(fn: () => Promise<T>) => ports.withTrialSlot
-    ? ports.withTrialSlot(items[0]!.key, fn, step, items.map(item => ({ key: item.key, head: item.candidate!.sha.toLowerCase() }))) : fn();
-  const trialled = await runInSlot(async () => {
+  const trialled = await inTrialSlot(ports, items, step, async () => {
     const baseTip = await ports.fetch();
     for (const item of items) if (await openingHoldFor(ports, item)) return null;
     const merges: { head: string; baseTip: string; mergeSha: string; files: string[]; addedOrModified: string[]; added: string[] }[] = [];
@@ -983,7 +860,7 @@ async function trialBatch(ports: MergePorts, items: readonly Work[], onStep?: (i
       tip = merged.mergeSha;
     }
     const files = [...new Set(merges.flatMap(merge => merge.files))];
-    const together = { key: items[0]!.key, criteria: items.flatMap(item => item.criteria), type: items.some(item => item.type !== 'chore') ? items.find(item => item.type !== 'chore')!.type : items[0]!.type };
+    const together = { key: items[0]!.key, criteria: items.flatMap(item => item.criteria), type: (items.find(item => item.type !== 'chore') ?? items[0]!).type };
     const run = await ports.trial(tip, files, together, baseTip, step, undefined, items.map((item, index) => ({ key: item.key, head: merges[index]!.head })));
     return { merges, tip, together, run };
   });
@@ -1005,7 +882,7 @@ async function trialBatch(ports: MergePorts, items: readonly Work[], onStep?: (i
 }
 
 /** Run queued batches concurrently with serialized git base operations (GY-3120, GY-3625, GY-3182). */
-export async function mergeHeads(ports: MergePorts, items: readonly Work[], onStep?: (index: number, step: string, report?: TrialStepReport) => void, share?: number): Promise<HeadResult[]> {
+export async function mergeHeads(ports: MergePorts, items: readonly Work[], onStep?: IndexedStep, share?: number): Promise<HeadResult[]> {
   const batches = mergeBatches(items), shares = share ?? batches.length;
   let turn: Promise<unknown> = Promise.resolve();
   const serial = <A extends unknown[], T>(call: (...args: A) => Promise<T>) => (...args: A): Promise<T> => {
@@ -1017,7 +894,7 @@ export async function mergeHeads(ports: MergePorts, items: readonly Work[], onSt
     trial: (mergeSha, files, item, baseTip, step, onTiming, heads, _share, signal) => ports.trial(mergeSha, files, item, baseTip, step, onTiming, heads, shares, signal) };
   const settled = await Promise.all(batches.map(batch => {
     const offset = items.indexOf(batch[0]!);
-    return mergeBatch(shared, batch, onStep && ((index, step, report) => onStep(index + offset, step, report)));
+    return mergeBatch(shared, batch, shiftedStep(onStep, offset));
   }));
   return settled.flat();
 }
@@ -1038,24 +915,18 @@ export async function reconcileIntents(ports: MergePorts, work: readonly Work[],
     const mergeSha = state.mergeSha!;
     const head = state.head!.toLowerCase();
     const current = item.candidate?.sha.toLowerCase() ?? null;
-    if (state.state === 'refused' && current !== head) continue;
-    if (current !== head) {
-      await ports.record(item, { kind: 'refused', head, reason: supersededIntentReason(state.key, head, current), cause: 'stale' });
-      outcomes.push({ key: state.key, mergeSha, outcome: 'requeued' });
-      continue;
-    }
-    if (await ports.holds(mergeSha)) {
-      try {
-        if (state.state !== 'pushed') await ports.record(item, { kind: 'pushed', mergeSha, pushedAt: timestamp(ports) });
-        await ports.record(item, { kind: 'reconciled', mergeSha, observedTip });
-      } catch (error) {
+    if (current === head && await ports.holds(mergeSha)) {
+      try { await recordLanded(ports, item, mergeSha, state.state !== 'pushed', observedTip); }
+      catch (error) {
         if (state.state !== 'refused' || mergeRecordStatus(error) !== 409) throw error;
         outcomes.push({ key: state.key, mergeSha, outcome: 'held', reason: error instanceof Error ? error.message : String(error) });
         continue;
       }
       outcomes.push({ key: state.key, mergeSha, outcome: 'reconciled' });
     } else if (state.state !== 'refused') {
-      await ports.record(item, { kind: 'refused', head: state.head!, reason: unpushedIntentReason(mergeSha, ports.baseBranch), cause: 'stale' });
+      // A resubmitted item's old head is superseded (GY-3039); the current head's intent was never pushed.
+      await ports.record(item, current !== head ? { kind: 'refused', head, reason: supersededIntentReason(state.key, head, current), cause: 'stale' }
+        : { kind: 'refused', head: state.head!, reason: unpushedIntentReason(mergeSha, ports.baseBranch), cause: 'stale' });
       outcomes.push({ key: state.key, mergeSha, outcome: 'requeued' });
     }
   }
