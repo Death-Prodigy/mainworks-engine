@@ -17,7 +17,7 @@ import WorkPage from '../web/pages/work.js';
 import WorkDetails from '../web/pages/work-details.js';
 // A namespace import, so the proofs fail as test cases, not as a missing export, on a tree without GY-1739.
 import * as plain from '../src/model/plain-status.js';
-import type { Dashboard } from '../web/pages/dashboard.js';
+import { dashboard as baseDashboard } from './helpers/dashboard-fixture.js';
 import { NOW, boardStatus, boardWork } from '../browser-tests/ui-board.js';
 
 /**
@@ -104,14 +104,8 @@ test('unit:board-api — GET /api/board gives each open item its group, next act
 });
 
 /** The Work page rendered from a dashboard whose board is `board`. */
-function page(work: Work[], board: Board | null, query = '') {
-  const noop = () => {};
-  const dashboard = { token: 'fixture', work, board, status: boardStatus('admin'), error: '', connected: true, lastUpdated: null, view: 'work', setView: noop, filter: null, setFilter: noop,
-    selected: null, setSelected: noop, creating: false, setCreating: noop, busy: false, setBusy: noop, observedAt: NOW, jobs: [], query, setQuery: noop, operatorAgents: [], operatorAgentsError: null,
-    features: {}, events: [], editingRequirements: false, setEditingRequirements: noop, queue: [], sessionEpoch: { current: 0 }, api: async () => ({}),
-    refresh: async () => {}, action: async () => {}, setError: noop, signOut: noop } as unknown as Dashboard;
-  return renderToStaticMarkup(createElement(WorkPage, dashboard));
-}
+const page = (work: Work[], board: Board | null, query = '') =>
+  renderToStaticMarkup(createElement(WorkPage, baseDashboard({ work, board, lastUpdated: null, query, api: async () => ({}) })));
 /** GY-3600: the keys of the Work list's rows in GROUP, in page order. */
 const rendered = (html: string, group: OpenGroup) => [...html.matchAll(/data-row="([^"]+)" data-stuck="\w+" class="task-row group-([a-z-]+)[^"]*"/g)].filter(match => match[2] === group).map(match => match[1]);
 const filterCount = (html: string, filter: string) => Number(new RegExp(`data-filter="${filter}">[^<]*<span class="count">(\\d+)</span>`).exec(html)?.[1]);
@@ -164,14 +158,8 @@ function blockedScenario(blocker: string, key = 'GY-176') {
 }
 const rowOf = (html: string, key: string) => { const start = html.indexOf(`data-row="${key}"`); return html.slice(start, html.indexOf('data-row="', start + 1) > 0 ? html.indexOf('data-row="', start + 1) : undefined); };
 const visible = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&quot;|&amp;|&lt;|&gt;/g, ' ').replace(/\s+/g, ' ').trim();
-function details(work: Work[], item: Work) {
-  const noop = () => {};
-  const dashboard = { token: 'fixture', work, status: boardStatus('admin'), error: '', connected: true, lastUpdated: null, view: 'work', setView: noop, filter: null, setFilter: noop,
-    selected: item.id, setSelected: noop, creating: false, setCreating: noop, busy: false, setBusy: noop, observedAt: NOW, jobs: [], query: '', setQuery: noop, operatorAgents: [], operatorAgentsError: null,
-    features: {}, events: [], editingRequirements: false, setEditingRequirements: noop, queue: [], sessionEpoch: { current: 0 }, api: async () => ({}),
-    refresh: async () => {}, action: async () => {}, setError: noop, signOut: noop, item } as unknown as Dashboard & { item: Work };
-  return renderToStaticMarkup(createElement(WorkDetails, dashboard));
-}
+const details = (work: Work[], item: Work) =>
+  renderToStaticMarkup(createElement(WorkDetails, { ...baseDashboard({ work, selected: item.id, lastUpdated: null, api: async () => ({}) }), item }));
 const fragments = ['0acd3d4d0a19e2f7c4b5a6d8e9f01234567890ab', 'src/master-verification.ts:447', 'verify-deployment GY-1459', 'tests/post-deploy-follow-ups.test.ts:212', 'api.github.com', 'querySelector'];
 
 test('unit:board-blocked-row-plain-summary — a blocked row shows one plain sentence of at most 25 words naming the kind of block and who clears it; the recorded reason is on no Work page row and once on the item page', async () => {

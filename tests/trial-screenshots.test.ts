@@ -6,10 +6,7 @@ import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Work } from '../src/model.js';
-// @ts-expect-error the checked-in dashboard fixture is plain JavaScript
-import { fixtureApi, fixtureStatus, fixtureWork, NOW } from '../scripts/dashboard-fixture.mjs';
-import { live } from '../browser-tests/ui-board.js';
-import type { Dashboard } from '../web/pages/dashboard.js';
+import { NOW, auditBoard, auditDashboard } from './helpers/dashboard-fixture.js';
 import WorkDetails from '../web/pages/work-details.js';
 import { useTestStore } from './helpers/test-store.js';
 import type { Store } from '../src/store.js';
@@ -148,22 +145,10 @@ test('integration:merge-one-posts-trial-screenshots — the trial record carries
   assert.deepEqual(trial.screenshots, [{ case: 'plays', after: 'after-png' }]);
 });
 
-const noop = () => {};
-function dashboard(work: Work[], overrides: Partial<Dashboard> = {}): Dashboard {
-  return {
-    token: 'fixture', work, status: fixtureStatus('admin'), error: '', connected: true, lastUpdated: '12:00:00', view: 'work', setView: noop, filter: null, setFilter: noop,
-    selected: null, setSelected: noop, creating: false, setCreating: noop, busy: false, setBusy: noop, observedAt: NOW, jobs: [], query: '', setQuery: noop,
-    operatorAgents: [], operatorAgentsError: null, features: {} as any, events: fixtureApi('events') as any[], editingRequirements: false, setEditingRequirements: noop,
-    sessionEpoch: { current: 0 }, api: async (path: string) => fixtureApi(path, 'admin'), refresh: async () => {}, action: async () => {},
-    setError: noop, signOut: noop, ...overrides,
-  } as Dashboard;
-}
-
 test('unit:item-page-trial-screenshots — the item page shows each browser case\'s before and after screenshots side by side, and an item whose trial kept none shows no screenshots section', () => {
-  const board = () => (fixtureWork() as any[]).map(live) as unknown as Work[];
   const withShots = (item: Work): Work => ({ ...item, trialScreenshots: { mergeSha: 'c'.repeat(40), baseTip: 'd'.repeat(40), at: new Date(NOW).toISOString(), cases: [{ case: 'plays', before: true, after: true }] } });
-  const all = board(), item = withShots(all[0]!);
-  const html = renderToStaticMarkup(createElement(WorkDetails, { ...dashboard([...all, item] as Work[], { selected: item.id } as Partial<Dashboard>), item }));
+  const all = auditBoard(), item = withShots(all[0]!);
+  const html = renderToStaticMarkup(createElement(WorkDetails, { ...auditDashboard({ work: [...all, item], selected: item.id }), item }));
   const section = html.indexOf('aria-label="Screenshots"');
   assert.ok(section > 0, 'the page has a Screenshots section');
   const within = html.slice(section);
@@ -172,6 +157,6 @@ test('unit:item-page-trial-screenshots — the item page shows each browser case
   assert.ok(within.includes('After'), 'the after side is labelled');
   assert.ok(within.includes('dddddddd'), 'the before label names the base tip it served');
   assert.ok(within.includes('cccccccc'), 'the after label names the merge commit it served');
-  const bare = renderToStaticMarkup(createElement(WorkDetails, { ...dashboard(all), item: all[0]! }));
+  const bare = renderToStaticMarkup(createElement(WorkDetails, { ...auditDashboard({ work: all }), item: all[0]! }));
   assert.ok(!bare.includes('aria-label="Screenshots"'), 'an item whose trial ran no browser case shows no screenshots section');
 });

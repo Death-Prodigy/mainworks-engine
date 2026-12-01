@@ -4,8 +4,9 @@ import { storedLoopState } from '../../src/server/loop-state.js';
 import { withDatabase } from './postgres.js';
 
 // Launcher fixtures still stub runtimes, but their ledger uses an isolated real Postgres database.
+// Clone the migrated template: ledger tests need the schema, not a repeated schema installation.
 let database: ReturnType<typeof withDatabase> | undefined;
-const store = () => database ??= withDatabase('loop_state_fixture').then(async store => { await store.init(); return store; });
+const store = () => database ??= withDatabase('loop_state_fixture', { migrated: true }).then(async store => { await store.init(); return store; });
 after(async () => { if (database) await (await database).close(); });
 export const test: typeof nodeTest = ((...args: any[]) => {
   const fn = args.at(-1);

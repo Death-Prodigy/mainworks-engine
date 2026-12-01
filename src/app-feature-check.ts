@@ -5,7 +5,7 @@ import { caseDirectory, loadCases, parseCase, type CaseFile } from './e2e/case.j
 import { runCases } from './e2e/runner.js';
 import type { ServeCheck } from './serve-app.js';
 
-/** Always run by the batch gate, even when the repository has no case catalog. */
+/** Run by the batch gate when the repository declares a serve or feature map, even with no case catalog. */
 export const featureMapCaseId = 'graphyard-feature-map';
 export function readAppOnboarding(root: string) {
   try { return appOnboarding(JSON.parse(readFileSync(join(root, 'graphyard.json'), 'utf8'))); }
