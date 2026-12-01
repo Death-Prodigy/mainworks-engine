@@ -7,22 +7,18 @@ import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { apiOk } from './helpers/api.js';
 import { withEnv } from './helpers/env.js';
-import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { healthCurl, launcher, moveFixture, standInSource, standInTarget, trackingSystemctl } from './helpers/install-move.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { moveInstall } from '../src/install/move.js';
 import { installDirectory } from '../src/install/secrets.js';
 import { installIdFor } from '../src/install/types.js';
-import { deployUnitOf, proposedInstallUnits, recordInstallUnits } from '../src/install/units.js';
+import { deployUnitOf } from '../src/install/units.js';
 
 const execFileAsync = promisify(execFile);
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const admin = 'move-rb-vol-admin-'.padEnd(40, 'a');
 const token = 'move-rb-vol-coordinator-'.padEnd(40, 'x');
 let url = '';
@@ -32,10 +28,6 @@ useTestStore('move_rollback_removes_volume', {
     { id: 'coordinator', role: 'coordinator', token },
   ],
 }, ctx => { url = ctx.url; });
-
-function which(name: string): string {
-  return execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-}
 
 async function reserveEphemeralPort(): Promise<number> {
   const server = createServer();
@@ -48,29 +40,7 @@ async function reserveEphemeralPort(): Promise<number> {
   return port;
 }
 
-/**
- * Stand-in target bin directory with stateful fake docker (tracks created volumes
- * and compose containers, refuses `docker volume rm` while containers still exist),
- * fake systemctl, fake curl, and real node (so the GY-4354 port check runs for real).
- */
-async function createStandInTargetBin(dir: string) {
-  await mkdir(dir, { recursive: true });
-  for (const tool of ['sh', 'true', 'test', '[', 'dirname', 'cat', 'mkdir', 'ln', 'rm', 'cp', 'touch', 'grep', 'sed', 'mktemp', 'mv']) {
-    try {
-      await symlink(which(tool), join(dir, tool));
-    } catch { /* shell builtin or absent */ }
-  }
-  await symlink(process.execPath, join(dir, 'node'));
-  const shPath = which('sh');
-  await writeFile(join(dir, 'loginctl'), `#!${shPath}\n[ "$1" = "show-user" ] && { echo "Linger=yes"; exit 0; }\nexit 1\n`, { mode: 0o755 });
-
-  await writeFile(join(dir, 'rsync'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'git'), `#!${shPath}\necho "git version 2.43.0"\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'bwrap'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(dir, 'claude'), `#!${shPath}\n[ "$1" = "--version" ] && { echo "claude 1.0.0"; exit 0; }\nexit 1\n`, { mode: 0o755 });
-
-  await writeFile(join(dir, 'docker'), `#!${shPath}
-echo "docker $*" >> "$FAKE_TARGET_LOG"
+const targetDocker = `echo "docker $*" >> "$FAKE_TARGET_LOG"
 case "$1" in
   info)
     exit 0
@@ -158,106 +128,13 @@ case "$1" in
   *)
     exit 0
     ;;
-esac
-`, { mode: 0o755 });
+esac`;
 
-  await writeFile(join(dir, 'systemctl'), `#!${shPath}
-echo "systemctl $*" >> "$FAKE_TARGET_LOG"
-[ "$1" = "--user" ] && shift
-cmd="$1"
-shift
-case "$cmd" in
-  show-environment|daemon-reload)
-    exit 0
-    ;;
-  start)
-    for u in "$@"; do
-      echo "$u" >> "$FAKE_TARGET_RUNNING"
-    done
-    exit 0
-    ;;
-  is-active)
-    if [ -f "$FAKE_TARGET_RUNNING" ] && grep -qxF "$1" "$FAKE_TARGET_RUNNING"; then
-      echo "active"
-      exit 0
-    fi
-    echo "inactive"
-    exit 3
-    ;;
-  enable)
-    for u in "$@"; do
-      [ "$u" = "--now" ] && continue
-      echo "$u" >> "$FAKE_TARGET_ENABLED"
-    done
-    exit 0
-    ;;
-  stop)
-    for u in "$@"; do
-      if [ -f "$FAKE_TARGET_RUNNING" ]; then
-        grep -vxF "$u" "$FAKE_TARGET_RUNNING" > "$FAKE_TARGET_RUNNING.tmp" || true
-        mv "$FAKE_TARGET_RUNNING.tmp" "$FAKE_TARGET_RUNNING"
-      fi
-    done
-    exit 0
-    ;;
-  *)
-    exit 1
-    ;;
-esac
-`, { mode: 0o755 });
-
-  await writeFile(join(dir, 'curl'), `#!${shPath}
-echo "curl $*" >> "$FAKE_TARGET_LOG"
-case "$FAKE_HEALTH_MODE" in
-  never)
-    echo "curl: (7) Failed to connect to 127.0.0.1: Connection refused" >&2
-    exit 7
-    ;;
-  healthy)
-    printf '{"ok":true,"healthy":true,"commit":"%s"}\\n200\\n' "$FAKE_EXPECTED_COMMIT"
-    exit 0
-    ;;
-  *)
-    exit 1
-    ;;
-esac
-`, { mode: 0o755 });
-}
-
-async function createStandInSourceBin(binDir: string) {
-  await mkdir(binDir, { recursive: true });
-  const shPath = which('sh');
-  const sshScript = `#!${shPath}
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) shift 2 ;;
-    -*) shift ;;
-    *) break ;;
-  esac
-done
-host="$1"
-shift
-cmd="$*"
-PATH="$FAKE_TARGET_BIN" exec ${shPath} -c "$cmd"
-`;
-  await writeFile(join(binDir, 'ssh'), sshScript, { mode: 0o755 });
-  await writeFile(join(binDir, 'rsync'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(binDir, 'docker'), `#!${shPath}\nexit 0\n`, { mode: 0o755 });
-}
-
-async function readLines(file: string): Promise<string[]> {
-  try {
-    return (await readFile(file, 'utf8')).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  } catch {
-    return [];
-  }
-}
+const readLines = async (file: string) => (await readFile(file, 'utf8').catch(() => '')).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
 
 test('integration:install-move-rollback-removes-volume — rollback removes target containers and created volume so retry passes occupied-target check, and never removes a pre-existing volume', async () => {
   const scratch = await temporaryDirectory('move-rollback-removes-volume');
-  const root = join(scratch, 'checkout');
   const configHome = join(scratch, 'config');
-  const units = join(scratch, 'units');
   const sourceBin = join(scratch, 'source-bin');
   const targetBin = join(scratch, 'target-bin');
   const targetVolumes = join(scratch, 'target-volumes');
@@ -267,8 +144,8 @@ test('integration:install-move-rollback-removes-volume — rollback removes targ
   const volume = `graphyard-${installId}_graphyard-data`;
   const movedPort = await reserveEphemeralPort();
 
-  const { head: movedCommit } = await gitRepo({ root, files: { 'README.md': 'fixture\n' } });
-  await mkdir(join(root, '.graphyard'), { recursive: true });
+  const { root, units, recorded, accountHost } = await moveFixture(scratch, { url, admin, token, configHome });
+  const movedCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   await mkdir(join(directory, 'compose'), { recursive: true });
   await writeFile(join(directory, 'compose', 'compose.yaml'), `name: graphyard-${installId}
 services:
@@ -280,29 +157,14 @@ services:
     ports: ["127.0.0.1:${movedPort}:3000"]
     restart: unless-stopped
 `, 'utf8');
-  await mkdir(units, { recursive: true });
   await mkdir(targetVolumes, { recursive: true });
-  await createStandInSourceBin(sourceBin);
-  await createStandInTargetBin(targetBin);
-
-  const credentialFile = join(configHome, 'coordinator.token');
-  await atomicPrivateText(credentialFile, token);
-  await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), masterConfigSchema.parse({
-    version: 1,
-    url,
-    credentialFile,
-    repository: 'owner/project',
-    baseBranch: 'main',
-    cliPath: launcher,
-    hostId: 'old-host',
-    masterAgentName: 'master',
-    workers: [],
-  }));
-  const recorded = await recordInstallUnits(root, proposedInstallUnits(root, 'owner/project', units));
+  await standInSource(sourceBin, { rsync: 'exit 0', docker: 'exit 0' });
+  // Target: docker tracks created volumes and compose containers and refuses `docker volume rm` while containers
+  // still exist; real node so the GY-4354 port check runs for real.
+  await standInTarget(targetBin, { node: null, docker: targetDocker, systemctl: trackingSystemctl('TARGET'), curl: healthCurl },
+    ['rm', 'cp', 'touch', 'grep', 'sed', 'mktemp', 'mv']);
+  await symlink(process.execPath, join(targetBin, 'node'));
   const composeUnits = [recorded.master, deployUnitOf(recorded)];
-  for (const name of composeUnits) {
-    await writeFile(join(units, name), '[Service]\n');
-  }
 
   const resetAccount = async () => {
     await apiOk(url, admin, 'agent-registry/apply', {
@@ -315,8 +177,6 @@ services:
       },
     });
   };
-  await resetAccount();
-  const accountHost = async () => (await apiOk(url, token, 'agent-registry/document')).accounts[0].credential.host as string;
   const basePath = process.env.PATH ?? '';
 
   const makeSourceTracker = () => {

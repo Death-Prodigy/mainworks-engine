@@ -1,22 +1,14 @@
 // mainworks: runs on a test machine; its local-only words are text, not use.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
-import { apiOk } from './helpers/api.js';
 import { withEnv } from './helpers/env.js';
-import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { proposedRuntimes } from '../src/model/registry.js';
+import { moveFixture, standInSource, standInTarget, stopRecorder } from './helpers/install-move.js';
+import { atomicPrivateWrite } from '../src/master/config.js';
 import { moveInstall } from '../src/install/move.js';
-import { installDirectory } from '../src/install/secrets.js';
-import { installIdFor } from '../src/install/types.js';
-import { deployUnitOf, proposedInstallUnits, recordInstallUnits } from '../src/install/units.js';
 
 const admin = 'move-node-git-admin-'.padEnd(40, 'a');
 const token = 'move-node-git-coordinator-'.padEnd(40, 'x');
@@ -28,119 +20,26 @@ useTestStore('move_checks_node_and_git', {
   ],
 }, ctx => { url = ctx.url; });
 
-function which(name: string): string {
-  return execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-}
-
-/**
- * Stand-in target bin directory containing basic POSIX tools plus the requested
- * target tools (rsync, docker, systemd, git, node at a chosen version).
- */
-async function createTargetBin(
-  dir: string,
-  options: { rsync?: boolean; docker?: boolean; systemd?: boolean; git?: boolean; node?: string | false },
-) {
-  await mkdir(dir, { recursive: true });
-  for (const tool of ['sh', 'true', 'test', '[', 'dirname', 'cat', 'mkdir', 'ln']) {
-    try {
-      await symlink(which(tool), join(dir, tool));
-    } catch { /* shell builtin or absent */ }
-  }
-  await writeFile(join(dir, 'bwrap'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  await writeFile(join(dir, 'claude'), '#!/bin/sh\n[ "$1" = "--version" ] && { echo "claude 1.0.0"; exit 0; }\nexit 1\n', { mode: 0o755 });
-  if (options.rsync) {
-    await writeFile(join(dir, 'rsync'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  }
-  if (options.docker) {
-    await writeFile(join(dir, 'docker'), '#!/bin/sh\n[ "$1" = "info" ] && exit 0\nexit 1\n', { mode: 0o755 });
-  }
-  if (options.systemd) {
-    await writeFile(join(dir, 'systemctl'), '#!/bin/sh\n[ "$1" = "--user" ] && [ "$2" = "show-environment" ] && exit 0\nexit 1\n', { mode: 0o755 });
-    await writeFile(join(dir, 'loginctl'), '#!/bin/sh\n[ "$1" = "show-user" ] && { echo "Linger=yes"; exit 0; }\nexit 1\n', { mode: 0o755 });
-  }
-  if (options.git) {
-    await writeFile(join(dir, 'git'), '#!/bin/sh\necho "git version 2.43.0"\nexit 0\n', { mode: 0o755 });
-  }
-  if (options.node) {
-    await writeFile(join(dir, 'node'), `#!/bin/sh\n[ "$1" = "-v" ] && { echo "${options.node}"; exit 0; }\nexit 1\n`, { mode: 0o755 });
-  }
-}
-
-async function createStandInSsh(binDir: string) {
-  await mkdir(binDir, { recursive: true });
-  const shPath = which('sh');
-  const script = `#!${shPath}
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) shift 2 ;;
-    -*) shift ;;
-    *) break ;;
-  esac
-done
-host="$1"
-shift
-cmd="$*"
-PATH="$FAKE_TARGET_BIN" exec ${shPath} -c "$cmd"
-`;
-  await writeFile(join(binDir, 'ssh'), script, { mode: 0o755 });
-}
+/** A ready stand-in target with git present or not and node at a chosen version or missing. */
+const nodeGitTarget = (dir: string, options: { git: boolean; node: string | false }) => standInTarget(dir, {
+  ...options.git ? {} : { git: null },
+  node: options.node ? `[ "$1" = "-v" ] && { echo "${options.node}"; exit 0; }\nexit 1` : null,
+});
 
 test('integration:install-move-checks-node-and-git — checks git and node at the declared release version before stopping anything', async () => {
   const scratch = await temporaryDirectory('move-checks-node-and-git');
-  const root = join(scratch, 'checkout');
   const configHome = join(scratch, 'config');
-  const units = join(scratch, 'units');
   const sshBin = join(scratch, 'ssh-bin');
-  const directory = installDirectory(installIdFor('owner/project'), configHome);
-
-  await gitRepo({ root, files: { 'README.md': 'fixture\n' } });
-  await mkdir(join(root, '.graphyard'), { recursive: true });
+  const { root, directory, units, accountHost } = await moveFixture(scratch, { url, admin, token, configHome });
   await mkdir(join(directory, 'postgres'), { recursive: true });
-  await mkdir(units, { recursive: true });
-  await createStandInSsh(sshBin);
-
-  const credentialFile = join(configHome, 'coordinator.token');
-  await atomicPrivateText(credentialFile, token);
-  const cliPath = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-  const writeMaster = async (overrideCliPath = cliPath) => {
-    await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), masterConfigSchema.parse({
-      version: 1,
-      url,
-      credentialFile,
-      repository: 'owner/project',
-      baseBranch: 'main',
-      cliPath: overrideCliPath,
-      hostId: 'old-host',
-      masterAgentName: 'master',
-      workers: [],
-    }));
-  };
-  await writeMaster();
-
-  const recorded = await recordInstallUnits(root, proposedInstallUnits(root, 'owner/project', units));
-  for (const name of [recorded.master, deployUnitOf(recorded)]) {
-    await writeFile(join(units, name), '[Service]\n');
-  }
-  await apiOk(url, admin, 'agent-registry/apply', {
-    body: {
-      runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'),
-      models: [{ name: 'default', id: null }],
-      accounts: [{ name: 'claude-a', runtime: 'claude', model: 'default', credential: { host: 'old-host', home: null } }],
-      roles: [{ name: 'worker', accounts: ['claude-a'], concurrency: 1 }],
-      reason: 'fixture',
-    },
-  });
-  const accountHost = async () => (await apiOk(url, token, 'agent-registry/document')).accounts[0].credential.host as string;
+  await standInSource(sshBin);
+  const masterFile = join(root, '.graphyard', 'master.json'), fixtureMaster = JSON.parse(await readFile(masterFile, 'utf8'));
+  const writeMaster = (cliPath: string) => atomicPrivateWrite(masterFile, { ...fixtureMaster, cliPath });
   const basePath = process.env.PATH ?? '';
-
-  const stopRecorder = () => {
-    const calls: string[][] = [];
-    return { calls, stop: async (commands: string[][]) => { calls.push(...commands); } };
-  };
 
   // 1. Target missing git: --plan and move refuse naming git and its fix, with no unit stopped.
   const noGitBin = join(scratch, 'target-no-git');
-  await createTargetBin(noGitBin, { rsync: true, docker: true, systemd: true, git: false, node: 'v24.0.0' });
+  await nodeGitTarget(noGitBin, { git: false, node: 'v24.0.0' });
   const stoppedNoGit = stopRecorder();
   await withEnv({ PATH: `${sshBin}:${basePath}`, FAKE_TARGET_BIN: noGitBin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
@@ -174,7 +73,7 @@ test('integration:install-move-checks-node-and-git — checks git and node at th
 
   // 2. Target missing node: --plan and move refuse naming node, declared version, and fix, with no unit stopped.
   const noNodeBin = join(scratch, 'target-no-node');
-  await createTargetBin(noNodeBin, { rsync: true, docker: true, systemd: true, git: true, node: false });
+  await nodeGitTarget(noNodeBin, { git: true, node: false });
   const stoppedNoNode = stopRecorder();
   await withEnv({ PATH: `${sshBin}:${basePath}`, FAKE_TARGET_BIN: noNodeBin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
@@ -208,7 +107,7 @@ test('integration:install-move-checks-node-and-git — checks git and node at th
 
   // 3. Target with too-old node (v20.18.0 < >=24): --plan and move refuse naming found and required versions, with no unit stopped.
   const oldNodeBin = join(scratch, 'target-old-node');
-  await createTargetBin(oldNodeBin, { rsync: true, docker: true, systemd: true, git: true, node: 'v20.18.0' });
+  await nodeGitTarget(oldNodeBin, { git: true, node: 'v20.18.0' });
   const stoppedOldNode = stopRecorder();
   await withEnv({ PATH: `${sshBin}:${basePath}`, FAKE_TARGET_BIN: oldNodeBin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
@@ -242,7 +141,7 @@ test('integration:install-move-checks-node-and-git — checks git and node at th
 
   // 4. Target missing both git and node: one line each, nothing stopped.
   const missingBothBin = join(scratch, 'target-missing-both');
-  await createTargetBin(missingBothBin, { rsync: true, docker: true, systemd: true, git: false, node: false });
+  await nodeGitTarget(missingBothBin, { git: false, node: false });
   const stoppedBoth = stopRecorder();
   await withEnv({ PATH: `${sshBin}:${basePath}`, FAKE_TARGET_BIN: missingBothBin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
@@ -260,7 +159,7 @@ test('integration:install-move-checks-node-and-git — checks git and node at th
 
   // 5. Ready target with git and node v24.0.0: --plan has no refusals.
   const readyBin = join(scratch, 'target-ready');
-  await createTargetBin(readyBin, { rsync: true, docker: true, systemd: true, git: true, node: 'v24.0.0' });
+  await nodeGitTarget(readyBin, { git: true, node: 'v24.0.0' });
   await withEnv({ PATH: `${sshBin}:${basePath}`, FAKE_TARGET_BIN: readyBin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
       configHome,
@@ -288,7 +187,7 @@ test('integration:install-move-checks-node-and-git — checks git and node at th
     assert.match(plan.refusals[0]!, /24\.0\.0/);
   });
   const node26Bin = join(scratch, 'target-node-26');
-  await createTargetBin(node26Bin, { rsync: true, docker: true, systemd: true, git: true, node: 'v26.1.0' });
+  await nodeGitTarget(node26Bin, { git: true, node: 'v26.1.0' });
   await withEnv({ PATH: `${sshBin}:${basePath}`, FAKE_TARGET_BIN: node26Bin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
       configHome,

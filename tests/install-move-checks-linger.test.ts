@@ -1,26 +1,17 @@
 // mainworks: runs on a test machine; its local-only words are text, not use.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
-import { apiOk } from './helpers/api.js';
 import { withEnv } from './helpers/env.js';
-import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
-import { proposedRuntimes } from '../src/model/registry.js';
+import { launcher, moveFixture, standInSource, standInTarget, stopRecorder } from './helpers/install-move.js';
 import { moveInstall } from '../src/install/move.js';
-import { installDirectory } from '../src/install/secrets.js';
-import { installIdFor } from '../src/install/types.js';
-import { deployUnitOf, proposedInstallUnits, recordInstallUnits } from '../src/install/units.js';
 
 const execFileAsync = promisify(execFile);
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const admin = 'move-linger-admin-'.padEnd(40, 'a');
 const token = 'move-linger-coordinator-'.padEnd(40, 'x');
 let url = '';
@@ -31,122 +22,37 @@ useTestStore('move_checks_linger', {
   ],
 }, ctx => { url = ctx.url; });
 
-function which(name: string): string {
-  return execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-}
-
-async function createTargetBin(
-  dir: string,
-  options: { linger: 'yes' | 'no' | 'fail'; rsync?: boolean },
-) {
-  await mkdir(dir, { recursive: true });
-  for (const tool of ['sh', 'true', 'test', '[', 'dirname', 'cat', 'mkdir', 'ln', 'id']) {
-    try {
-      await symlink(which(tool), join(dir, tool));
-    } catch { /* shell builtin or absent */ }
-  }
-  if (options.rsync !== false) {
-    await writeFile(join(dir, 'rsync'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  }
-  await writeFile(join(dir, 'docker'), '#!/bin/sh\n[ "$1" = "info" ] && exit 0\nexit 1\n', { mode: 0o755 });
-  await writeFile(join(dir, 'systemctl'), '#!/bin/sh\n[ "$1" = "--user" ] && [ "$2" = "show-environment" ] && exit 0\nexit 1\n', { mode: 0o755 });
-  await writeFile(join(dir, 'git'), '#!/bin/sh\necho "git version 2.43.0"\nexit 0\n', { mode: 0o755 });
-  await writeFile(join(dir, 'bwrap'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  await writeFile(join(dir, 'claude'), '#!/bin/sh\n[ "$1" = "--version" ] && { echo "claude 1.0.0"; exit 0; }\nexit 1\n', { mode: 0o755 });
-  await writeFile(join(dir, 'node'), '#!/bin/sh\n[ "$1" = "-v" ] && { echo "v24.0.0"; exit 0; }\nexit 1\n', { mode: 0o755 });
-  const loginctlScript = options.linger === 'fail'
-    ? '#!/bin/sh\necho "Failed to connect to bus: No such file or directory" >&2\nexit 1\n'
-    : `#!/bin/sh
-if [ -n "$FAKE_LOGINCTL_LOG" ]; then echo "$*" >> "$FAKE_LOGINCTL_LOG"; fi
+/** A ready stand-in target whose loginctl reports Linger=LINGER for the expanded user, or fails; RSYNC false drops rsync. */
+const lingerTarget = (dir: string, options: { linger: 'yes' | 'no' | 'fail'; rsync?: boolean }) => standInTarget(dir, {
+  ...options.rsync === false ? { rsync: null } : {},
+  loginctl: options.linger === 'fail'
+    ? 'echo "Failed to connect to bus: No such file or directory" >&2\nexit 1'
+    : `if [ -n "$FAKE_LOGINCTL_LOG" ]; then echo "$*" >> "$FAKE_LOGINCTL_LOG"; fi
 if [ "$1" = "show-user" ] && [ -n "$2" ] && [ "$2" != '$USER' ] && [ "$3" = "-p" ] && [ "$4" = "Linger" ]; then
   echo "Linger=${options.linger}"
   exit 0
 fi
-exit 1
-`;
-  await writeFile(join(dir, 'loginctl'), loginctlScript, { mode: 0o755 });
-}
-
-async function createSourceBin(binDir: string) {
-  await mkdir(binDir, { recursive: true });
-  const shPath = which('sh');
-  const sshScript = `#!${shPath}
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) shift 2 ;;
-    -*) shift ;;
-    *) break ;;
-  esac
-done
-host="$1"
-shift
-cmd="$*"
-PATH="$FAKE_TARGET_BIN" exec ${shPath} -c "$cmd"
-`;
-  await writeFile(join(binDir, 'ssh'), sshScript, { mode: 0o755 });
-  await writeFile(join(binDir, 'systemctl'), `#!${shPath}
-if [ -n "$FAKE_STOP_LOG" ]; then echo "systemctl $*" >> "$FAKE_STOP_LOG"; fi
-exit 0
-`, { mode: 0o755 });
-  await writeFile(join(binDir, 'rsync'), `#!${shPath}
-if [ -n "$FAKE_COPY_LOG" ]; then echo "rsync $*" >> "$FAKE_COPY_LOG"; fi
-exit 0
-`, { mode: 0o755 });
-  await writeFile(join(binDir, 'tailscale'), `#!${shPath}\nexit 1\n`, { mode: 0o755 });
-}
+exit 1`,
+}, ['id']);
 
 test('integration:install-move-checks-linger — refuses before stopping anything when user systemd linger is disabled on target', async () => {
   const scratch = await temporaryDirectory('move-checks-linger');
-  const root = join(scratch, 'checkout');
   const xdgConfig = join(scratch, 'xdg');
   const configHome = join(xdgConfig, 'mainworks');
-  const units = join(scratch, 'units');
   const sourceBin = join(scratch, 'source-bin');
-  const directory = installDirectory(installIdFor('owner/project'), configHome);
-
-  await gitRepo({ root, files: { 'README.md': 'fixture\n' } });
-  await mkdir(join(root, '.graphyard'), { recursive: true });
+  const { root, directory, units, accountHost } = await moveFixture(scratch, { url, admin, token, configHome });
   await mkdir(join(directory, 'postgres'), { recursive: true });
-  await mkdir(units, { recursive: true });
-  await createSourceBin(sourceBin);
-
-  const credentialFile = join(configHome, 'coordinator.token');
-  await atomicPrivateText(credentialFile, token);
-  await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), masterConfigSchema.parse({
-    version: 1,
-    url,
-    credentialFile,
-    repository: 'owner/project',
-    baseBranch: 'main',
-    cliPath: launcher,
-    hostId: 'old-host',
-    masterAgentName: 'master',
-    workers: [],
-  }));
-  const recorded = await recordInstallUnits(root, proposedInstallUnits(root, 'owner/project', units));
-  for (const name of [recorded.master, deployUnitOf(recorded)]) {
-    await writeFile(join(units, name), '[Service]\n');
-  }
-  await apiOk(url, admin, 'agent-registry/apply', {
-    body: {
-      runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'),
-      models: [{ name: 'default', id: null }],
-      accounts: [{ name: 'claude-a', runtime: 'claude', model: 'default', credential: { host: 'old-host', home: null } }],
-      roles: [{ name: 'worker', accounts: ['claude-a'], concurrency: 1 }],
-      reason: 'fixture',
-    },
+  await standInSource(sourceBin, {
+    systemctl: 'if [ -n "$FAKE_STOP_LOG" ]; then echo "systemctl $*" >> "$FAKE_STOP_LOG"; fi\nexit 0',
+    rsync: 'if [ -n "$FAKE_COPY_LOG" ]; then echo "rsync $*" >> "$FAKE_COPY_LOG"; fi\nexit 0',
+    tailscale: 'exit 1',
   });
-  const accountHost = async () => (await apiOk(url, token, 'agent-registry/document')).accounts[0].credential.host as string;
   const basePath = process.env.PATH ?? '';
-  const stopRecorder = () => {
-    const calls: string[][] = [];
-    return { calls, stop: async (commands: string[][]) => { calls.push(...commands); } };
-  };
 
   // 1. Target reporting Linger=no: --plan, move, move --start, and the CLI entrypoint all refuse
   //    in one line naming `loginctl enable-linger`, stopping nothing and re-pointing no account.
   const lingerOffBin = join(scratch, 'target-linger-off');
-  await createTargetBin(lingerOffBin, { linger: 'no' });
+  await lingerTarget(lingerOffBin, { linger: 'no' });
   const stopLog = join(scratch, 'stop.log');
   const copyLog = join(scratch, 'copy.log');
   const loginctlLog = join(scratch, 'loginctl.log');
@@ -219,7 +125,7 @@ test('integration:install-move-checks-linger — refuses before stopping anythin
 
   // 2. Target reporting Linger=yes: --plan has no refusals.
   const lingerOnBin = join(scratch, 'target-linger-on');
-  await createTargetBin(lingerOnBin, { linger: 'yes' });
+  await lingerTarget(lingerOnBin, { linger: 'yes' });
   await withEnv({ PATH: `${sourceBin}:${basePath}`, FAKE_TARGET_BIN: lingerOnBin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
       configHome,
@@ -232,7 +138,7 @@ test('integration:install-move-checks-linger — refuses before stopping anythin
 
   // 3. Target where loginctl fails: refuses naming loginctl enable-linger, stops nothing.
   const lingerFailBin = join(scratch, 'target-linger-fail');
-  await createTargetBin(lingerFailBin, { linger: 'fail' });
+  await lingerTarget(lingerFailBin, { linger: 'fail' });
   const stoppedFail = stopRecorder();
   await withEnv({ PATH: `${sourceBin}:${basePath}`, FAKE_TARGET_BIN: lingerFailBin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
@@ -249,7 +155,7 @@ test('integration:install-move-checks-linger — refuses before stopping anythin
 
   // 4. Target with both rsync missing and Linger=no: existing target checks remain unchanged alongside linger refusal.
   const missingRsyncAndLingerBin = join(scratch, 'target-no-rsync-no-linger');
-  await createTargetBin(missingRsyncAndLingerBin, { linger: 'no', rsync: false });
+  await lingerTarget(missingRsyncAndLingerBin, { linger: 'no', rsync: false });
   await withEnv({ PATH: `${sourceBin}:${basePath}`, FAKE_TARGET_BIN: missingRsyncAndLingerBin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
       configHome,

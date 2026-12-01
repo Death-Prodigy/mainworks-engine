@@ -1,22 +1,15 @@
 // mainworks: runs on a test machine; its local-only words are text, not use.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { apiOk } from './helpers/api.js';
 import { withEnv } from './helpers/env.js';
-import { atomicPrivateText, atomicPrivateWrite } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { moveFixture, standInSource, standInTarget, stopRecorder } from './helpers/install-move.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { moveInstall } from '../src/install/move.js';
-import { installDirectory } from '../src/install/secrets.js';
-import { installIdFor } from '../src/install/types.js';
-import { deployUnitOf, proposedInstallUnits, recordInstallUnits } from '../src/install/units.js';
 
 const admin = 'move-runtime-clis-admin-'.padEnd(40, 'a');
 const token = 'move-runtime-clis-coordinator-'.padEnd(40, 'x');
@@ -28,114 +21,39 @@ useTestStore('move_checks_runtime_clis', {
   ],
 }, ctx => { url = ctx.url; });
 
-function which(name: string): string {
-  return execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-}
-
-async function createTargetBin(dir: string, runtimes: readonly string[]) {
-  await mkdir(dir, { recursive: true });
-  for (const tool of ['sh', 'true', 'test', '[', 'dirname', 'cat', 'mkdir', 'ln']) {
-    try {
-      await symlink(which(tool), join(dir, tool));
-    } catch { /* shell builtin or absent */ }
-  }
-  await writeFile(join(dir, 'rsync'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  await writeFile(join(dir, 'docker'), '#!/bin/sh\n[ "$1" = "info" ] && exit 0\nexit 1\n', { mode: 0o755 });
-  await writeFile(join(dir, 'systemctl'), '#!/bin/sh\n[ "$1" = "--user" ] && [ "$2" = "show-environment" ] && exit 0\nexit 1\n', { mode: 0o755 });
-  await writeFile(join(dir, 'loginctl'), '#!/bin/sh\n[ "$1" = "show-user" ] && { echo "Linger=yes"; exit 0; }\nexit 1\n', { mode: 0o755 });
-  await writeFile(join(dir, 'git'), '#!/bin/sh\necho "git version 2.43.0"\nexit 0\n', { mode: 0o755 });
-  await writeFile(join(dir, 'node'), '#!/bin/sh\n[ "$1" = "-v" ] && { echo "v24.0.0"; exit 0; }\nexit 1\n', { mode: 0o755 });
-  await writeFile(join(dir, 'bwrap'), '#!/bin/sh\ncase "$*" in */bin/true*) exit 0 ;; *) exit 1 ;; esac\n', { mode: 0o755 });
-  for (const cli of runtimes) {
-    await writeFile(join(dir, cli), `#!/bin/sh\n[ "$1" = "--version" ] && { echo "${cli} 1.0.0"; exit 0; }\nexit 1\n`, { mode: 0o755 });
-  }
-}
-
-async function createStandInSsh(binDir: string) {
-  await mkdir(binDir, { recursive: true });
-  const shPath = which('sh');
-  const script = `#!${shPath}
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) shift 2 ;;
-    -*) shift ;;
-    *) break ;;
-  esac
-done
-host="$1"
-shift
-cmd="$*"
-if [ -n "$FAKE_SSH_LOG" ]; then
-  printf '%s\\n' "$cmd" >> "$FAKE_SSH_LOG"
-fi
-PATH="$FAKE_TARGET_BIN" exec ${shPath} -c "$cmd"
-`;
-  await writeFile(join(binDir, 'ssh'), script, { mode: 0o755 });
-}
+/** A ready stand-in target with exactly the runtime CLIs RUNTIMES. */
+const runtimesTarget = (dir: string, runtimes: readonly string[]) => standInTarget(dir, {
+  bwrap: 'case "$*" in */bin/true*) exit 0 ;; *) exit 1 ;; esac',
+  claude: null,
+  ...Object.fromEntries(runtimes.map(cli => [cli, `[ "$1" = "--version" ] && { echo "${cli} 1.0.0"; exit 0; }\nexit 1`])),
+});
 
 test('integration:install-move-checks-runtime-clis — checks configured account runtime CLIs on target before stopping anything', async () => {
   const scratch = await temporaryDirectory('move-checks-runtime-clis');
-  const root = join(scratch, 'checkout');
   const configHome = join(scratch, 'config');
-  const units = join(scratch, 'units');
   const sshBin = join(scratch, 'ssh-bin');
-  const directory = installDirectory(installIdFor('owner/project'), configHome);
-
-  await gitRepo({ root, files: { 'README.md': 'fixture\n' } });
-  await mkdir(join(root, '.graphyard'), { recursive: true });
-  await mkdir(join(directory, 'postgres'), { recursive: true });
-  await mkdir(units, { recursive: true });
-  await createStandInSsh(sshBin);
-
-  const credentialFile = join(configHome, 'coordinator.token');
-  await atomicPrivateText(credentialFile, token);
-  const cliPath = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-  await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), masterConfigSchema.parse({
-    version: 1,
-    url,
-    credentialFile,
-    repository: 'owner/project',
-    baseBranch: 'main',
-    cliPath,
-    hostId: 'old-host',
-    masterAgentName: 'master',
-    workers: [],
-  }));
-
-  const recorded = await recordInstallUnits(root, proposedInstallUnits(root, 'owner/project', units));
-  for (const name of [recorded.master, deployUnitOf(recorded)]) {
-    await writeFile(join(units, name), '[Service]\n');
-  }
-
   const agyRuntime = {
     name: 'agy',
     description: 'Antigravity CLI',
     launch: { kind: 'agy', args: [], environment: {}, homeVariable: null, modelFlag: null, login: null, loginFile: null },
   };
-  await apiOk(url, admin, 'agent-registry/apply', {
-    body: {
-      runtimes: [...proposedRuntimes.filter(r => ['claude', 'codex', 'pi'].includes(r.name)), agyRuntime],
-      models: [{ name: 'default', id: null }],
-      accounts: [
-        { name: 'claude-a', runtime: 'claude', model: 'default', credential: { host: 'old-host', home: null } },
-        { name: 'codex-a', runtime: 'codex', model: 'default', credential: { host: 'old-host', home: null } },
-      ],
-      roles: [{ name: 'worker', accounts: ['claude-a', 'codex-a'], concurrency: 1 }],
-      reason: 'fixture',
-    },
-  });
+  const { root, directory, units } = await moveFixture(scratch, { url, admin, token, configHome, registry: {
+    runtimes: [...proposedRuntimes.filter(r => ['claude', 'codex', 'pi'].includes(r.name)), agyRuntime],
+    accounts: [
+      { name: 'claude-a', runtime: 'claude', model: 'default', credential: { host: 'old-host', home: null } },
+      { name: 'codex-a', runtime: 'codex', model: 'default', credential: { host: 'old-host', home: null } },
+    ],
+    roles: [{ name: 'worker', accounts: ['claude-a', 'codex-a'], concurrency: 1 }],
+  } });
+  await mkdir(join(directory, 'postgres'), { recursive: true });
+  await standInSource(sshBin);
   const accountHosts = async () => (await apiOk(url, token, 'agent-registry/document')).accounts.map((a: any) => a.credential.host as string);
   const basePath = process.env.PATH ?? '';
-
-  const stopRecorder = () => {
-    const calls: string[][] = [];
-    return { calls, stop: async (commands: string[][]) => { calls.push(...commands); } };
-  };
 
   // 1. Target has claude but lacks codex: --plan, move, and move --start refuse naming codex only,
   // with no unit stopped, and never check unused runtimes (pi, agy).
   const noCodexBin = join(scratch, 'target-no-codex');
-  await createTargetBin(noCodexBin, ['claude']);
+  await runtimesTarget(noCodexBin, ['claude']);
   const noCodexLog = join(scratch, 'ssh-no-codex.log');
   const stoppedNoCodex = stopRecorder();
   await withEnv({ PATH: `${sshBin}:${basePath}`, FAKE_TARGET_BIN: noCodexBin, FAKE_SSH_LOG: noCodexLog }, async () => {
@@ -178,7 +96,7 @@ test('integration:install-move-checks-runtime-clis — checks configured account
 
   // 2. Target lacks both claude and codex: both refusals appear, one line each, nothing stopped.
   const noRuntimesBin = join(scratch, 'target-no-runtimes');
-  await createTargetBin(noRuntimesBin, []);
+  await runtimesTarget(noRuntimesBin, []);
   const stoppedBoth = stopRecorder();
   await withEnv({ PATH: `${sshBin}:${basePath}`, FAKE_TARGET_BIN: noRuntimesBin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
@@ -195,7 +113,7 @@ test('integration:install-move-checks-runtime-clis — checks configured account
 
   // 3. Target has both claude and codex (still lacking unused pi and agy): --plan has no refusals.
   const readyBin = join(scratch, 'target-ready');
-  await createTargetBin(readyBin, ['claude', 'codex']);
+  await runtimesTarget(readyBin, ['claude', 'codex']);
   await withEnv({ PATH: `${sshBin}:${basePath}`, FAKE_TARGET_BIN: readyBin }, async () => {
     const plan = await moveInstall(root, { to: 'target-host', plan: true }, {
       configHome,
