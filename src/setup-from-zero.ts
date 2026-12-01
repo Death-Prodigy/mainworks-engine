@@ -21,6 +21,7 @@ import { readServeRecord, serveRecordPath } from './serve-app.js';
 import { deployCheckoutOf } from './install/loop-unit.js';
 import { repositoryFromRemote } from './onboarding.js';
 import { landlockRefusal } from './landlock.js';
+import { launchdSystemctl } from './install/launchd.js';
 import { MINIMUM_NODE_MAJOR } from './install/local.js';
 import { appArmorEnabled, trialAppArmorFix, trialAppArmorProfile } from './merge-writer/trial-apparmor.js';
 import { trialContainerLaunch, trialImage } from './merge-writer/trial-container.js';
@@ -239,7 +240,7 @@ async function unitOverridesChecks(root: string, systemctl: UserSystemctl, platf
     return check('fail', `${path} overrides ${unit}, which the install did not write${sets.length ? ` (${sets.join('; ')})` : ''}: rm ${path} && systemctl --user daemon-reload && systemctl --user restart ${unit}`);
   }));
 }
-const userManager: UserSystemctl = (args, timeoutMs = 30_000) => defaultChildRun('systemctl', ['--user', ...args], { timeoutMs });
+const userManager: UserSystemctl = (args, timeoutMs = 30_000) => process.platform === 'darwin' ? launchdSystemctl(args) : defaultChildRun('systemctl', ['--user', ...args], { timeoutMs });
 
 /** Under the test runner only a unit directory under the system temporary directory is read, as loop-code guards it: the operator's real units belong to no checkout a test made. */
 const readableUnitDirectory = (directory: string) => {

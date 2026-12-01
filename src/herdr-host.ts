@@ -8,6 +8,7 @@ import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { launchdSystemctl } from './install/launchd.js';
 import { herdrInstanceEnv, herdrInvocation, herdrTarget, type HerdrInstance } from './master/herdr.js';
 
 /** The synchronous form, for the few callers that run herdr with execFileSync. */
@@ -155,6 +156,11 @@ export function hostHerdrDeps(home: string = homedir(), env: NodeJS.ProcessEnv =
   return {
     home, path: withLocalBin(env.PATH, home), user: env.USER || userInfo().username,
     exec: (command, args, options = {}) => new Promise(accept => {
+      // macOS: systemd units run as LaunchAgents (install/launchd.ts), which load at login; there is no lingering to set.
+      if (process.platform === 'darwin' && (command === 'systemctl' || command === 'loginctl')) {
+        try { const stdout = command === 'loginctl' ? (args.includes('--value') ? 'yes\n' : '') : launchdSystemctl(args, env); return accept({ code: 0, stdout, stderr: '' }); }
+        catch (error: any) { return accept({ code: 1, stdout: String(error?.stdout ?? ''), stderr: String(error?.message ?? error) }); }
+      }
       execFile(command, args, { encoding: 'utf8', timeout: options.timeoutMs ?? 60_000, maxBuffer: 8_000_000, env: { ...(options.env ?? env), PATH: withLocalBin((options.env ?? env).PATH, home) } }, (error: any, stdout, stderr) =>
         accept({ code: error ? (Number.isInteger(error.code) ? error.code : 1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? error?.message ?? '') }));
     }),
