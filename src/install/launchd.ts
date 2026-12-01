@@ -87,7 +87,13 @@ export function launchdSystemctl(args: readonly string[], env: NodeJS.ProcessEnv
     if (changed) writeFileSync(path, text, { mode: 0o644 });
     return { path, changed };
   };
-  const bootstrap = (unit: string) => { const { path } = write(unit); if (!loaded(unit)) run(['bootstrap', domain, path]); };
+  const bootstrap = (unit: string) => {
+    if (loaded(unit)) {
+      if (!existsSync(launchAgentPath(unit, env))) write(unit);
+      return;
+    }
+    run(['bootstrap', domain, write(unit).path]);
+  };
   const bootout = (unit: string) => { if (loaded(unit)) run(['bootout', `${domain}/${launchdLabel(unit)}`]); };
   switch (verb) {
     case 'show-environment': return Object.entries(env).map(([name, value]) => `${name}=${value}`).join('\n');
@@ -100,7 +106,12 @@ export function launchdSystemctl(args: readonly string[], env: NodeJS.ProcessEnv
         const was = loaded(unit), { path, changed } = write(unit), target = `${domain}/${launchdLabel(unit)}`;
         if (!was) run(['bootstrap', domain, path]);
         else if (!changed) run(['kickstart', '-k', target]);
-        else spawn('/bin/sh', ['-c', 'launchctl bootout "$1"; exec launchctl bootstrap "$2" "$3"', 'sh', target, domain, path], { detached: true, stdio: 'ignore' }).unref();
+        else if (launchdUnit(env) === unit && run === launchctl)
+          spawn('/bin/sh', ['-c', 'launchctl bootout "$1"; exec launchctl bootstrap "$2" "$3"', 'sh', target, domain, path], { detached: true, stdio: 'ignore' }).unref();
+        else {
+          try { run(['bootout', target]); } catch {}
+          run(['bootstrap', domain, path]);
+        }
       }
       return '';
     case 'is-active': {

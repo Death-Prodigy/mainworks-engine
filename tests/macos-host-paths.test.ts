@@ -100,6 +100,20 @@ test('unit:macos-host-paths — darwin writes and loads KeepAlive/RunAtLoad Laun
   launchdSystemctl(['--user', 'restart', unit], env, runLaunchctl);
   assert.deepEqual(calls.at(-1)?.slice(0, 2), ['kickstart', '-k']);
 
+  // Updating an already-loaded unit followed by enable --now and restart must reload via bootout+bootstrap, not kickstart.
+  const updatedText = text.replace('master run', 'master run --interval 30');
+  writeFileSync(join(unitDir, unit), updatedText);
+  calls.length = 0;
+  launchdSystemctl(['--user', 'enable', '--now', unit], env, runLaunchctl);
+  assert.equal(readFileSync(plistPath, 'utf8'), plist, 'enable --now leaves an already-loaded plist for restart to reload');
+  launchdSystemctl(['--user', 'restart', unit], env, runLaunchctl);
+  assert.equal(readFileSync(plistPath, 'utf8'), unitPlist(updatedText, unit, env));
+  assert.deepEqual(
+    calls.filter(args => args[0] === 'bootout' || args[0] === 'bootstrap' || args[0] === 'kickstart').map(args => args[0]),
+    ['bootout', 'bootstrap'],
+    'restarting an updated unit reloads it with bootout + bootstrap instead of kickstart',
+  );
+
   launchdSystemctl(['--user', 'disable', '--now', unit], env, runLaunchctl);
   assert.equal(existsSync(plistPath), false, 'disable removes the LaunchAgent plist');
   assert.throws(() => launchdSystemctl(['--user', 'is-active', unit], env, runLaunchctl), /inactive/);
@@ -163,10 +177,30 @@ test('unit:macos-host-paths — darwin writes and loads KeepAlive/RunAtLoad Laun
   assert.match(readFileSync(loopPlist, 'utf8'), /<key>KeepAlive<\/key><true\/>/);
   assert.match(readFileSync(deployPlist, 'utf8'), /<key>RunAtLoad<\/key><true\/>/);
 
+  // Re-running installLoopSupervisor with a changed unit reloads both loop and deploy jobs (bootout + bootstrap), not kickstart.
+  const nextCliPath = join(installHome, 'bin', 'mainworks-v2.mjs');
+  writeFileSync(nextCliPath, '#!/usr/bin/env node\n');
+  installCalls.length = 0;
+  const updatedInstall = await installLoopSupervisor(
+    { root: installRoot, cliPath: nextCliPath, execPath: process.execPath, intervalSeconds: 15, repository: 'acme/app', unit: 'mainworks-master-acme-app.service' },
+    { platform: 'darwin', env: installEnv, home: installHome, temporaryDirectories: [], run: darwinRun },
+    { replace: true },
+  );
+  assert.equal(updatedInstall.wrote, 'updated');
+  assert.equal(updatedInstall.active, true);
+  assert.match(readFileSync(loopPlist, 'utf8'), /mainworks-v2\.mjs/);
+  assert.match(readFileSync(deployPlist, 'utf8'), /mainworks-v2\.mjs/);
+  const reloadVerbs = installCalls.filter(args => args[0] === 'bootout' || args[0] === 'bootstrap' || args[0] === 'kickstart');
+  assert.deepEqual(
+    reloadVerbs.map(args => args[0]),
+    ['bootout', 'bootstrap', 'bootout', 'bootstrap'],
+    'updated deploy and loop units both reload via bootout + bootstrap through installLoopSupervisor',
+  );
+
   // supervisingUnit inspects the darwin unit rather than returning null.
   const supervised = await supervisingUnit(
     installRoot,
-    { cliPath: installCliPath },
+    { cliPath: nextCliPath },
     {
       platform: 'darwin',
       host: { home: installHome },
