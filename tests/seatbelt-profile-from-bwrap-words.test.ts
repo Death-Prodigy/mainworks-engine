@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { accessSync, constants, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { userInfo } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { withEnv } from './helpers/env.js';
-import { sandboxExec, seatbeltPlan } from '../bin/seatbelt.mjs';
+import { canonical, sandboxExec, seatbeltPlan } from '../bin/seatbelt.mjs';
 import { socketConfinementWords } from '../src/master/socket-confinement.js';
 import { bwrapOnPath, coordinatorConfinement, coordinatorConfinementRefusal, macosBwrap } from '../src/master/confinement.js';
 import { sessionConfinement } from '../src/master/launch.js';
@@ -56,7 +58,9 @@ test('unit:seatbelt-profile-from-bwrap-words — Seatbelt profile translates bwr
     '--chdir', work,
     '--', ...socketConfinementWords([work]), 'claude', '--print',
   ];
-  const plan = seatbeltPlan(fixedArgv, { PATH: '/usr/bin' });
+  const plan = seatbeltPlan(fixedArgv, { PATH: '/usr/bin', HOME: scratch });
+  const keychains = canonical(join(userInfo().homedir, 'Library', 'Keychains'));
+  const keychainDenial = `(deny file-read* file-write* (subpath ${JSON.stringify(keychains)}))`;
 
   assert.deepEqual(plan.command, ['claude', '--print'], 'Landlock socket words are consumed and the command is kept');
   assert.equal(plan.environment.HOME, join(scratch, 'home'), 'HOME moves into the scratch bound at /tmp');
@@ -76,6 +80,8 @@ test('unit:seatbelt-profile-from-bwrap-words — Seatbelt profile translates bwr
   assert.ok(order(`(deny file-read* file-write* (subpath "${operatorConfig}"))`) < order(`(allow file-read* file-write* (subpath "${own}"))`), 'own credential path is re-exposed after its mask');
   assert.ok(order(`(deny file-read* file-write* (subpath "${operatorLogin}"))`) >= 0, 'operator agent login is denied');
   assert.ok(order(`(deny file-read* file-write* (subpath "${maskedFile}"))`) >= 0, 'masked credential file is denied');
+  assert.ok(order(keychainDenial) > order('(allow file-read* (subpath "/"))'), 'host Keychain files are denied after the readable root, regardless of session HOME');
+  assert.ok(order(keychainDenial) > order(`(allow file-read* file-write* (subpath "${scratch}"))`), 'Keychain denial follows writable grants');
   assert.match(plan.profile, /\(deny job-creation\)/);
   assert.match(plan.profile, /\(deny appleevent-send\)/);
   assert.match(plan.profile, /\(deny lsopen\)/);
@@ -88,6 +94,18 @@ test('unit:seatbelt-profile-from-bwrap-words — Seatbelt profile translates bwr
   // 2. Darwin host wiring uses bin/macos/bwrap and translates real coordinatorConfinement output.
   assert.ok(macosBwrap.endsWith('/bin/macos/bwrap'), 'macosBwrap points to bin/macos/bwrap');
   accessSync(macosBwrap, constants.X_OK);
+  // Exercise the executable through its sandbox-exec handoff without needing macOS on this host.
+  const handoff = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `
+    process.execve = (file, args, env) => process.stdout.write(JSON.stringify({ file, args, env }));
+    process.argv = ['node', ${JSON.stringify(macosBwrap)}, ...${JSON.stringify(fixedArgv.slice(0, fixedArgv.indexOf('--') + 1))}, '/usr/bin/true'];
+    await import(${JSON.stringify(pathToFileURL(macosBwrap).href)});
+  `], { encoding: 'utf8', env: { ...process.env, HOME: scratch } }));
+  assert.equal(handoff.file, sandboxExec);
+  assert.equal(handoff.args[1], '-p');
+  assert.ok(handoff.args[2].includes(keychainDenial), 'real bwrap entrypoint sends the Keychain denial to sandbox-exec');
+  assert.equal(handoff.args[3], '/usr/bin/true');
+  assert.equal(handoff.env.HOME, join(scratch, 'home'));
+
   if (process.platform === 'linux') {
     assert.equal(bwrapOnPath({ PATH: '' }, 'darwin'), null, 'darwin without /usr/bin/sandbox-exec returns null');
   }
@@ -118,6 +136,7 @@ test('unit:seatbelt-profile-from-bwrap-words — Seatbelt profile translates bwr
   assert.match(livePlan.profile, new RegExp(`\\(deny file-write\\* \\(subpath "${repoRoot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\)\\)`));
   assert.match(livePlan.profile, new RegExp(`\\(allow file-read\\* file-write\\* \\(subpath "${worktree.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\)\\)`));
   assert.match(livePlan.profile, new RegExp(`\\(deny file-read\\* file-write\\* \\(subpath "${operatorLogin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\)\\)`));
+  assert.ok(livePlan.profile.includes(keychainDenial), 'real coordinator wrapper denies host Keychain files');
   assert.match(livePlan.profile, /\(deny mach-lookup \(global-name "com\.apple\.SecurityServer"\)/);
 
   // Linux confinement stays unchanged.

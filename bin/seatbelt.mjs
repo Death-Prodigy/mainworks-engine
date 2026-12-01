@@ -14,10 +14,10 @@
 // Unix sockets resolve only under its listed paths, and mDNSResponder (macOS name resolution).
 // A PID namespace becomes: signals reach only the session's own processes. Launchd job creation,
 // Apple Events and LaunchServices opens are refused, so no command starts a helper outside.
-// The login Keychain is unreachable: its securityd services are denied.
+// The login Keychain is unreachable: its files and securityd services are denied.
 // Not hidden on macOS: other same-user processes' arguments and environment (KERN_PROCARGS2).
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, statSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const sandboxExec = '/usr/bin/sandbox-exec';
@@ -143,6 +143,9 @@ export function seatbeltPlan(argv, env = process.env, scratchRoot = () => mkdtem
     const allowed = [...new Set([...socket.writable.map(place), ...socket.sockets.map(canonical)])];
     rules.push(`(deny network-outbound (require-all (remote unix-socket) (require-not (require-any (remote unix-socket (path-literal "/private/var/run/mDNSResponder"))${allowed.map(path => ` (remote unix-socket (subpath ${quote(path)}))`).join('')}))))`);
   }
+  // Use the host account, not HOME (which launchers redirect to session scratch).
+  // Keep this after mount grants so none can re-expose the operator's Keychain files.
+  rules.push(`(deny file-read* file-write* (subpath ${quote(canonical(join(userInfo().homedir, 'Library', 'Keychains')))}))`);
   return { profile: rules.join('\n'), environment, cwd: chdir ? place(chdir) : null, command };
 }
 const isDirectory = path => { try { return statSync(path).isDirectory(); } catch { return false; } };
