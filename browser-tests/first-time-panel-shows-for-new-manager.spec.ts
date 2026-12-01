@@ -17,7 +17,7 @@ const merged = { dependencies: [], scenarioRequirements: [], id: 'fixture-GY-1',
   stage: 'done', stageEnteredAt: at(hour), createdAt: at(2 * hour), ready: true, policy: { review: true, checks: ['test'] }, policyRevision: 1, revision: 1, violations: [], workspaces: [], criteria: [], evidence: [], gates: [], sessions: [], lease: null,
   delivery: { mergedAt: at(hour), mergeSha: 'a'.repeat(40) } };
 const owner = { id: 'operator', role: 'admin', sessionKind: 'human' };
-const teammate = { id: 'teammate', role: 'reader', team: 'maintainer', sessionKind: 'human' };
+const reader = { id: 'reader', role: 'reader', sessionKind: 'human' };
 const state: { work: unknown[]; actor: unknown } = { work: [merged], actor: owner };
 // The release check wedged 28 hours is one incident card, so the checklist is read under a card.
 const status = { actor: owner, repository: 'fixture/repository', jobs: [], releaseCheck: { since: at(28 * hour) } };
@@ -63,7 +63,7 @@ const laidOut = (page: Page) => page.evaluate(() => {
   };
 });
 
-test('e2e:first-time-panel-shows-for-new-manager — the checklist with its exact copy and working links at 1280 and 390 px, for a teammate too, and none on the first-run page', async ({ page }, testInfo) => {
+test('e2e:first-time-panel-shows-for-new-manager — the checklist with its exact copy and working links at 1280 and 390 px, for a reader too, and none on the first-run page', async ({ page }, testInfo) => {
   test.setTimeout(120_000);
   await serveXterm(page); // the Lead page's xterm.js, served locally (GY-3357)
   await page.routeWebSocket(/\/api\/terminal/, () => {});
@@ -103,8 +103,8 @@ test('e2e:first-time-panel-shows-for-new-manager — the checklist with its exac
   await expect(page.locator('[data-first-run-step]')).toBeVisible({ timeout: 15_000 });
   await expect(panel(page)).toHaveCount(0);
 
-  // It shows to whoever has not dismissed it on this browser: a teammate sees the same checklist.
-  state.actor = teammate; state.work = [merged];
+  // It shows to whoever has not dismissed it on this browser: a reader sees the same checklist.
+  state.actor = reader; state.work = [merged];
   await page.reload();
   await homeShown(page);
   await expect(panel(page).getByRole('listitem')).toHaveText(copy.steps);

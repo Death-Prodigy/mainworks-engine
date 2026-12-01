@@ -114,7 +114,7 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 900 }, { name: '
       ['faq-delivery', ['reviews it', 'proof', 'latest main', 'batch', 'reverts', 'rolls back', 'merges an hour', 'review to live']],
       ['faq-deploy', ['Railway', 'AWS', 'delivery.applications', 'versionUrl']],
       ['faq-app-url', ['Open app', 'Settings → Delivery', 'master status']],
-      ['faq-access', ['http://127.0.0.1:4310', 'first free port', '--port N', 'mainworks login', 'Invite someone', 'each install', 'http://HOST:PORT', 'signs them in once', 'any device']],
+      ['faq-access', ['http://127.0.0.1:4310', 'first free port', '--port N', 'mainworks login', 'each install', 'http://HOST:PORT', 'never a public address']],
     ];
     for (const [id, says] of answers) {
       const faq = docs.locator(`#${id}`);

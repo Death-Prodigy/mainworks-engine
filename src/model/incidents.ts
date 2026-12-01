@@ -31,17 +31,13 @@ export interface StatusSnapshot {
   hosts?: { host: string; away: boolean; update?: boolean; at?: string; since?: string }[];
   /** When the live commit was deployed. */
   app?: { deployedAt?: string | null } | null;
-  /** GY-3690: while the owner turned the public link on and someone is invited but the link is not public, what the loop does and when it was last public. */
-  publicLink?: { doing: string; lastPublic?: string | null } | null;
   /** GY-3833: non-blank lines in src/ and tests/ at the latest verified commit, with the seven-day change. */
   codeSize?: { source: number; tests: number; sourceChange: number | null; testsChange: number | null } | null;
   /** GY-4489: standing loop failure incident reported by the live loop after 3+ consecutive failed cycles. */
   setup?: { cycleFailure?: string | null } | null;
 }
 
-type IncidentKind = 'release-check' | 'not-pushed' | 'accounts' | 'machine-away' | 'no-merge' | 'repeated-failure' | 'public-link' | 'loop-failing';
-/** GY-3690: the incident's and `master status`'s attention line's words. */
-export const publicLinkOffLine = 'Invited people cannot open the dashboard: the public link is off although you turned it on';
+type IncidentKind = 'release-check' | 'not-pushed' | 'accounts' | 'machine-away' | 'no-merge' | 'repeated-failure' | 'loop-failing';
 /** One card: what broke, the impact, what the team is doing, and the one action — none when it heals itself. */
 export interface Incident {
   kind: IncidentKind;
@@ -193,8 +189,6 @@ export function releaseCheckSince(gate: { verifiedAt: string | null; inFlight: {
   return Number.isFinite(since) ? new Date(since).toISOString() : gate.verifiedAt ?? gate.inFlight?.startedAt ?? gate.held?.at ?? null;
 }
 
-/** GY-3690: when the install's link was last public, in words. */
-export const lastPublic = (at: string | null | undefined, now: number) => at ? `It was last public ${span(now - Date.parse(at))} ago.` : 'It has not been public yet.';
 
 /** Every open incident, by the six timers and the public link. */
 export function incidentsFromStatus(status: StatusSnapshot, work: Work[], now: number): Incident[] {
@@ -246,10 +240,7 @@ export function incidentsFromStatus(status: StatusSnapshot, work: Work[], now: n
     if (Number.isFinite(since) && now - since >= 2 * hour) incidents.push({ kind: 'no-merge', broke: `Nothing has merged for ${span(now - since)}.`,
       impact: `${plural(flying.length, 'task')} in flight ${flying.length === 1 ? 'is' : 'are'} stuck.`, doing: 'Builders keep working.', action: { label: 'Ask the Lead', open: 'lead' } });
   }
-  // 6. GY-3690: the owner turned the public link on and someone is invited, but the link is not public.
-  if (status.publicLink) incidents.push({ kind: 'public-link', broke: `${publicLinkOffLine}.`, impact: lastPublic(status.publicLink.lastPublic, now), doing: status.publicLink.doing, action: null });
-
-  // 7. The same normalised failure across three or more distinct items within 30 minutes (GY-3626).
+  // 6. The same normalised failure across three or more distinct items within 30 minutes (GY-3626).
   for (const group of repeatedFailureGroups(work, now)) {
     const filed = filedItemForFailure(work, group);
     incidents.push({
@@ -260,7 +251,7 @@ export function incidentsFromStatus(status: StatusSnapshot, work: Work[], now: n
       action: filed ? { label: 'Open the item', open: 'item', item: filed.id } : { label: 'Ask the Lead', open: 'lead' },
     });
   }
-  // 8. GY-4489: the loop has failed three or more consecutive cycles.
+  // 7. GY-4489: the loop has failed three or more consecutive cycles.
   const cycleFailure = typeof status.setup?.cycleFailure === 'string' && status.setup.cycleFailure.trim() ? status.setup.cycleFailure.trim() : null;
   if (cycleFailure) {
     incidents.push({

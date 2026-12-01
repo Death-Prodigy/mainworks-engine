@@ -159,9 +159,3 @@ export function goalOrder(work: readonly Work[], count = 3) {
     .sort((a, b) => a.priority - b.priority || Date.parse(a.createdAt) - Date.parse(b.createdAt))
     .slice(0, count).map(item => ({ id: item.id, key: item.key, title: item.title }));
 }
-
-/** Who can steer the Lead: the operator ("You" when this session is the operator's) and every maintainer. */
-export function steerers(teammates: readonly { login: string; role: string }[], operator: boolean): string[] {
-  const named = teammates.filter(teammate => teammate.role === 'maintainer').map(teammate => teammate.login.split('@')[0]);
-  return [...(operator ? ['You'] : ['The operator']), ...named];
-}

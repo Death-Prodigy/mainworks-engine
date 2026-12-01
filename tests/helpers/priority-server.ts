@@ -14,19 +14,16 @@ import { api, apiOk } from './api.js';
 export async function priorityServer() {
   const store = await withDatabase('change-priority'); await store.init();
   const engine = new Engine(store, 120, 'owner/project'); engine.gitRunner = null;
-  const tokens = { operator: 'operator-' + 'a'.repeat(32), worker: 'worker-' + 'w'.repeat(32), master: 'master-' + 'm'.repeat(32) };
+  const tokens = { operator: 'operator-' + 'a'.repeat(32), worker: 'worker-' + 'w'.repeat(32), master: 'master-' + 'm'.repeat(32), viewer: 'viewer-' + 'v'.repeat(32) };
   const { url, close } = await listen(server(engine, [
     { id: 'operator', role: 'admin', sessionKind: 'human', token: tokens.operator },
     { id: 'worker', role: 'worker', token: tokens.worker },
+    { id: 'viewer', role: 'reader', sessionKind: 'human', token: tokens.viewer },
   ]));
   const call = (path: string, body?: unknown, token = tokens.operator, key?: string) => api(url, token, path, { body, ...(key === undefined ? {} : { key }) });
   const ok = (path: string, body?: unknown, token = tokens.operator) => apiOk(url, token, path, { body });
   await ok('operator-agents', { id: 'master', displayName: 'Master', capabilities: [], scope: { repositories: ['owner/project'], workItems: ['*'] }, token: tokens.master, reason: 'Test master' });
-  const teammate = async (role: string) => {
-    const { link } = await ok('invites', { name: role, role });
-    return (await ok('sign-in', { code: new URL(link).hash.replace('#sign-in=', '') })).token as string;
-  };
-  return { store, engine, url, tokens, call, ok, teammate, close: async () => { await close(); await store.close(); } };
+  return { store, engine, url, tokens, call, ok, close: async () => { await close(); await store.close(); } };
 }
 
 /** One normal loop cycle with exactly one available worker; no forced claim or preemption. */

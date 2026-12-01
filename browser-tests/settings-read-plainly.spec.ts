@@ -2,20 +2,19 @@ import { test, expect, type Page } from '@playwright/test';
 import { NOW, boardApi } from './ui-board';
 import { openSignedIn } from './signed-in';
 
-// GY-3560: Settings, Invite and the Product brief read plainly: no config instructions, no
+// GY-3560: Settings and the Product brief read plainly: no config instructions, no
 // highlighter badges, rendered Markdown, and nothing scrolls sideways at 1280px or 390px.
 
 const brief = { markdown: '# Mainworks\n\n## Problem\n\nShipping needs a coordinator.\n\n- a bullet\n- another bullet\n\n## Users\n\nThe owner.', updatedAt: new Date(NOW).toISOString(), history: [] };
 const delivery = { previews: 'local', candidateMaxChanges: null, productionVerification: false, mode: 'local-compose', applications: [], cases: {} };
 const app = { url: null, refused: null, missing: 'No app address set: add "app": { "url": "https://..." } to graphyard.json with the tailnet or public address teammates open', machine: 'vishrog', commit: null, deployedAt: null };
-const guidance = 'Turn on Tailscale Funnel so the link opens outside your tailnet.';
 
 async function open(page: Page) {
   await page.clock.setFixedTime(new Date(NOW));
   await openSignedIn(page, {
     board: true, hash: '',
     status: { app, project: { delivery }, setup: { ...(boardApi('status') as any).setup, loop: true } },
-    routes: { 'product-brief': { brief }, 'team-access': { installUrl: null, public: false, hostSynced: false, publicLink: { on: true }, guidance, teammates: [] } },
+    routes: { 'product-brief': { brief } },
   });
   await expect(page.getByRole('heading', { name: 'Work', level: 1 })).toBeVisible();
 }
@@ -31,7 +30,7 @@ async function fits(page: Page, label: string) {
   expect(sideways, `${label} scrolls sideways`).toBe(0);
 }
 
-for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) test(`e2e:settings-read-plainly — Settings, Invite and Product read plainly at ${viewport.width}px`, async ({ page }) => {
+for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) test(`e2e:settings-read-plainly — Settings and Product read plainly at ${viewport.width}px`, async ({ page }) => {
   test.setTimeout(60_000);
   await page.setViewportSize(viewport);
   await open(page);
@@ -59,6 +58,9 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
   expect(deliveryText).not.toContain('delivery.applications');
   await expect(main.locator('[data-app-missing]')).toContainText('graphyard.json');
   await expect(main.locator('dt', { hasText: /^Mode$/ })).toHaveCount(0);
+  // GY-4551: an install is reached only locally or on its owner's tailnet: no public link setting.
+  await expect(main.getByRole('region', { name: 'Public link' })).toHaveCount(0);
+  expect(deliveryText).not.toMatch(/public link|funnel/i);
   await fits(page, 'Delivery');
 
   for (const tab of ['Workers', 'Costs', 'Help']) {
@@ -67,16 +69,8 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await fits(page, tab);
   }
 
-  // AC-4: Invite's first field is Name or email, and no Funnel or Tailscale text shows before Invite.
-  await page.getByRole('button', { name: 'Invite', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Invite' });
-  await expect(dialog.getByRole('heading', { name: 'Teammates' })).toBeVisible();
-  await expect(dialog.locator('label').first()).toHaveText('Name or email');
-  await expect(dialog.getByRole('textbox').first()).toHaveAccessibleName('Name or email');
-  const invite = await dialog.innerText();
-  expect(invite).not.toMatch(/funnel|tailscale/i);
-  await fits(page, 'Invite');
-  await dialog.getByRole('button', { name: 'Close Invite' }).click();
+  // GY-4551: no Invite in the top bar; nobody is invited to an install.
+  await expect(page.getByRole('button', { name: 'Invite', exact: true })).toHaveCount(0);
 
   // AC-5: the brief renders headings and list items; no visible line starts with '#' or '- '.
   await openTab(page, 'Lead', 'Product', 'Product');

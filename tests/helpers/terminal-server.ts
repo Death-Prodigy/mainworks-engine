@@ -30,7 +30,7 @@ const engine = new Engine(store, 120, 'owner/project');
 engine.gitRunner = null;
 const http = server(engine, [
   { ...operator, token: 'test-human-operator' } as any,
-  { id: 'watcher', role: 'reader', team: 'viewer', token: 'test-reader' } as any,
+  { id: 'watcher', role: 'coordinator', token: 'test-reader' } as any, // watches the Lead's pane read-only
   { ...worker, token: 'test-worker' } as any,
   { ...coordinator, token: 'test-coordinator' } as any,
   // GY-3345: another install's Master, messaging this one.

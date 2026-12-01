@@ -1,6 +1,6 @@
 # A shared Mainworks server on Tailscale
 
-One Linux server runs every Mainworks install you keep. Your devices — and the people you invite — reach exactly those installs, privately, over Tailscale.
+One Linux server runs every Mainworks install you keep. Your own devices reach exactly those installs, privately, over your tailnet.
 
 ## The server
 
@@ -34,9 +34,9 @@ systemctl --user restart graphyard-master-OWNER-NAME.service
 
 A running session's scope names its CPUs (`systemctl --user show -p AllowedCPUs` on it), and each of its processes says where the kernel lets it run (`Cpus_allowed_list` in `/proc/PID/status`).
 
-## Sharing the machine over Tailscale
+## Reaching the machine over Tailscale
 
-Install Tailscale on the server, sign in, rerun `mainworks up`: every install is served on the tailnet with `tailscale serve --bg --http=PORT` — never `tailscale funnel`; nothing is public. To let a person in, press **Invite** in the top bar. The first time it asks once for a Tailscale API key, which the browser seals to this machine; each invite then makes the Tailscale device invite itself (multi-use when it names several people). Until then a machine share link saved earlier (Tailscale admin console: Machines, this machine, Share) is used; Tailscale expires an unused one 30 days after it was made.
+Install Tailscale on the server, sign in, rerun `mainworks up`: every install is served on the tailnet with `tailscale serve --bg --http=PORT`; nothing is public.
 
 ## One Herdr, holding only the Master sessions
 
@@ -46,9 +46,9 @@ One shared Herdr runs on the server (`herdr` opens it; its files live under `~/.
 
 The first install serves at `127.0.0.1:4310`, each next one takes the first free port after it, and `up --port N` picks one. On the tailnet an install answers at `http://SERVER:PORT` — that port alone, as plain HTTP, because WireGuard already carries the tailnet encrypted and Mainworks asks for no tailnet HTTPS certificate.
 
-## Signing in and inviting people
+## Signing in
 
-Each install has its own sign-in; one signs you in to no other. Sign in with the one-time link `up` prints, or `mainworks login` for a fresh one. Invite someone with **Invite**: a name, a role and how long the link stays valid (1, 7 or 30 days). Invite gives one link on the install's Funnel address that opens once, on any device, with no Tailscale. The dialog lists every teammate, each with Revoke, which ends their session at once. A viewer reads everything; a maintainer also files work and types into the master. `mainworks invite NAME --role viewer|maintainer [--days N]` prints the same link.
+Each install has its own sign-in; one signs you in to no other. Sign in with the one-time link `up` prints, or `mainworks login` for a fresh one.
 
 ## The missing desktop keyring
 

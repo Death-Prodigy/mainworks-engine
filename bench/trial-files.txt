@@ -101,7 +101,6 @@ tests/merge-writer-token-http.test.ts
 tests/multi-install-isolation.test.ts
 tests/node-pin-trial.test.ts
 tests/node-pin.test.ts
-tests/one-link-invite.test.ts
 tests/opencode-model-preservation.test.ts
 tests/operator-wip-landing.test.ts
 tests/overlapping-items-run-in-sequence.test.ts
