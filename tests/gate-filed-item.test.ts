@@ -7,7 +7,7 @@ import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { gateFiledItem, pinningProof } from '../src/daemon/control-plane.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeOne, type MergePorts } from '../src/merge-writer/executor.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { proofPassesOnBasePrefix } from '../src/model/rework-ground.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -26,8 +26,7 @@ test('unit:gate-filed-item-pins-cause — a flake, known red or diagnostic filin
 
 const identity = { GIT_AUTHOR_NAME: 'Someone', GIT_AUTHOR_EMAIL: 'someone@example.com', GIT_COMMITTER_NAME: 'Someone', GIT_COMMITTER_EMAIL: 'someone@example.com', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 const servePort = 20000 + ((process.pid + 11) % 20_000);
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = loopConfig({ run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 const policy = { mode: 'local', mergeGate: { preMerge: [{ check: 'test', command: 'npm run test', source: 'script', reason: 'fixture' }], perCandidate: [] }, candidateSchedule: null, deploy: { adapter: 'command', project: null, uat: null, production: null } };
 const filing = { key: 'known-red:test:tests/board.test.ts', title: 'Known red on main: test:tests/board.test.ts', description: 'The test fails on main.' };
 const proof = pinningProof(filing.key);

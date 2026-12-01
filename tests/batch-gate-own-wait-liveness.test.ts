@@ -9,13 +9,11 @@ import { gateBoundMs, gateLimitMs, gateSummary, runGate, writeGateRecord, type G
 import { batchGateStep, noteBatchGateStopping } from '../src/daemon/cycle-batch-gate.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { trialLoad, trialStartOwner, trialStartWaiting } from '../src/merge-writer/trial-load.js';
 import { acquireVerificationSlot, declarationSlot, heldSlots } from '../src/master/verification-slots.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopFixture } from './helpers/loop-fixture.js';
 import { gateRecord, gateWorld, iso, passingTrial } from './helpers/gate-world.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -269,11 +267,7 @@ test('e2e:batch-gate-own-wait-liveness — a gate on a hot host reports its wait
     createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start), epoch: 1, submission: { epoch: 1, pr: 2 }, candidate, sessions: [], gates, stage: 'build', mergeLedger: null,
     observation: { source: 'control-plane', candidate, files: ['src/app.ts'], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, baseTip: yard.tip, baseTipContained: true, at: iso(start) },
   } as never)];
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository, baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
-  const state = emptyDaemonState(config);
-  const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}), snapshot: async () => ({ work, now: iso(yard.now()) }),
-    closeSession: () => {}, dispatch: async () => {}, dispatchTick: async () => {}, persist: async () => {}, mergeWriter: yard.reads } as unknown as DaemonEffects;
+  const { config, state, effects } = loopFixture({ config: { repository, run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } }, effects: { snapshot: async () => ({ work, now: iso(yard.now()) }), dispatchTick: async () => {}, mergeWriter: yard.reads } });
   await runCycle(config, state, effects, yard.now);
   await until(() => yard.merges.includes('GY-2'), 'the queued merge trial starts within one cycle', 15_000);
   await mergeWriterIdle(state);

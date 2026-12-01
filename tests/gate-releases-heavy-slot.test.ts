@@ -6,11 +6,9 @@ import { gateLimitMs, gateSummary } from '../src/batch-gate.js';
 import { batchGateStep, noteBatchGateStopping } from '../src/daemon/cycle-batch-gate.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { heavyTrial, mergeWriterIdle, mergeWriterSummary } from '../src/daemon/cycle-merge-writer.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { acquireVerificationSlot, declarationSlot, heldSlots } from '../src/master/verification-slots.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopFixture } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { until } from './helpers/until.js';
 import { gateWorld, iso } from './helpers/gate-world.js';
@@ -126,11 +124,7 @@ test('e2e:gate-releases-heavy-slot — after a gate timeout, a queued merge tria
     createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start), epoch: 1, submission: { epoch: 1, pr: 2 }, candidate, sessions: [], gates, stage: 'build', mergeLedger: null,
     observation: { source: 'control-plane', candidate, files: ['src/app.ts'], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, baseTip: yard.tip, baseTipContained: true, at: iso(start) },
   } as never)];
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository, baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
-  const state = emptyDaemonState(config);
-  const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}), snapshot: async () => ({ work, now: iso(yard.now()) }),
-    closeSession: () => {}, dispatch: async () => {}, dispatchTick: async () => {}, persist: async () => {}, mergeWriter: yard.reads } as unknown as DaemonEffects;
+  const { config, state, effects } = loopFixture({ config: { repository, run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } }, effects: { snapshot: async () => ({ work, now: iso(yard.now()) }), dispatchTick: async () => {}, mergeWriter: yard.reads } });
 
   // The gate runs first and holds the second slot; its first run's image build hangs past the gate's bound.
   const flight = (await batchGateStep({ ...yard.cycle, state }))!.gate!;

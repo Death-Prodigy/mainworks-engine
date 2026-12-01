@@ -7,7 +7,7 @@ import { git, gitRepo } from './helpers/git-repo.js';
 import { serveGitHttp } from './helpers/git-http-remote.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { defaultChildRun } from '../src/child-runner.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { writeMergeToken } from '../src/install/merge-token.js';
 
 // GY-3220 AC-2: a scratch bare repository served over token-authenticated git smart HTTP on loopback
@@ -27,7 +27,7 @@ async function fixture(label: string) {
   git(checkout, 'reset', '-q', '--hard', baseTip);
   // The checkout's origin is unreachable, so only the explicit URL can work.
   git(checkout, 'remote', 'set-url', 'origin', 'git@127.0.0.1:0/unreachable.git');
-  const readsFor = (run: Record<string, unknown>, environment: NodeJS.ProcessEnv) => mergeWriterReads(masterConfigSchema.parse({ version: 1, repository: 'owner/project', baseBranch: 'main', url: 'https://graphyard.example', credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', workers: [], run }),
+  const readsFor = (run: Record<string, unknown>, environment: NodeJS.ProcessEnv) => mergeWriterReads(loopConfig({ hostId: 'fixture', masterAgentName: 'fixture', run }),
     checkout, defaultChildRun, { base: join(directory, 'managed'), record: async () => {}, environment });
   return { directory, origin, checkout, baseTip, mergeSha, readsFor };
 }

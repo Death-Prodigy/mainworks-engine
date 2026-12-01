@@ -5,12 +5,11 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { acquireVerificationSlot } from '../src/master/verification-slots.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import type { WorkerProfile } from '../src/master/profiles.js';
+import { loopFixture } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { until } from './helpers/until.js';
 import { gateWorld, iso, passingTrial as passing } from './helpers/gate-world.js';
@@ -31,29 +30,20 @@ async function world(t: TestContext, label: string) {
   const checks: { resolve: (run: MergeTrialRun) => void }[] = [];
   const reads = yard.reads({ trial: () => new Promise<MergeTrialRun>(resolve => { checks.push({ resolve }); }) });
   const worker = { name: 'w1', principal: 'w1-principal', agentName: 'agent-w1', mode: 'launch', kind: 'claude', credentialFile: '/outside/w1.token', agentArgs: [], environment: {} } as unknown as WorkerProfile;
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository, baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [worker], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
   const ready = workFixture({ id: 'w1', key: 'GY-1', title: 'Clears the jam', type: 'bug', priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }],
     createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start - 60_000), sessions: [],
     gates: ['ready', 'build', 'review', 'test', 'merge'].map(name => ({ name, passed: name === 'ready', reasons: [] })) });
   const work = [ready];
   const dispatched: string[] = [];
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work, now: iso(start) }),
-    agents: () => [], herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({ w1: { available: true, reason: null } }),
-    closeSession: () => {},
-    // The worker claims the item it was launched for.
-    dispatch: async target => {
-      dispatched.push(target.key);
-      Object.assign(ready, { epoch: 1, stage: 'build', lease: { owner: 'w1-principal', epoch: 1, expiresAt: iso(start + 3_600_000) } });
-      return { pane: 'p1', epoch: 1 };
+  const { config, state, effects } = loopFixture({
+    config: { repository, workers: [worker], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } },
+    effects: {
+      snapshot: async () => ({ work, now: iso(start) }), credentials: async () => ({ w1: { available: true, reason: null } }),
+      // The worker claims the item it was launched for.
+      dispatch: async target => { dispatched.push(target.key); Object.assign(ready, { epoch: 1, stage: 'build', lease: { owner: 'w1-principal', epoch: 1, expiresAt: iso(start + 3_600_000) } }); return { pane: 'p1', epoch: 1 }; },
+      dispatchTick: async () => {}, mergeWriter: { ...reads, gate: undefined },
     },
-    dispatchTick: async () => {},
-    mergeWriter: { ...reads, gate: undefined },
-    persist: async () => {},
-  };
-  const state = emptyDaemonState(config);
+  });
   const loop = { ...yard.cycle(reads), state };
   const summary = () => gateSummary(yard.record())!.inFlight;
   return { coordinator, tip, record: yard.record, config, state, effects, loop, held, checks, dispatched, work, summary };

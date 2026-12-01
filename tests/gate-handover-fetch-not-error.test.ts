@@ -3,11 +3,9 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { gateRecordPath, readGateRecord, writeGateRecord, type GateRecord } from '../src/batch-gate.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { runDaemon } from '../src/daemon/run.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gateRecord } from './helpers/gate-world.js';
 
@@ -17,8 +15,7 @@ import { gateRecord } from './helpers/gate-world.js';
 
 const repository = 'owner/project';
 const fetchFailure = 'Command failed: git -C /checkout fetch --no-tags origin main';
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository, baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = loopConfig({ repository, run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 const unused = new Proxy({}, { get: (_, name) => { throw new Error(`the gate cycle called ${String(name)}`); } });
 
 /** One loop cycle whose gate fetch runs `interrupted` and then fails; answers the journal and the record's file. */
@@ -30,9 +27,8 @@ async function cycleWithFailingFetch(label: string, interrupted: (stop: () => vo
   const host = new EventEmitter() as unknown as NodeJS.Process, logs: string[] = [];
   const mergeWriter = { baseBranch: 'main', now: Date.now, gate: { root, repository }, git: async () => '',
     fetch: async () => { interrupted(() => host.emit('SIGUSR2')); throw new Error(fetchFailure); } } as unknown as MergeWriterReads;
-  const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}), snapshot: async () => ({ work: [], now: new Date().toISOString() }),
-    closeSession: () => {}, dispatch: async () => {}, decisions: async () => ({ decisions: [] }), persist: async () => {}, github: unused, merge: unused, mergeWriter } as unknown as DaemonEffects;
-  await runDaemon(config, emptyDaemonState(config), effects, { once: true, intervalMs: 20_000, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], process: host, log: line => logs.push(line) });
+  const effects = loopEffects({ decisions: async () => ({ decisions: [] }), github: unused, merge: unused, mergeWriter } as Record<string, unknown>);
+  await runDaemon(config, loopState(config), effects, { once: true, intervalMs: 20_000, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], process: host, log: line => logs.push(line) });
   return { file, logs, previous };
 }
 

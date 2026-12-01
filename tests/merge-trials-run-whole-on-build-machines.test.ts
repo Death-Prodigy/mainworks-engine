@@ -32,7 +32,7 @@ import { until } from './helpers/until.js';
 import { trialContainerWords } from '../src/merge-writer/trial-container.js';
 import { runTrial } from '../src/merge-writer/trial.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 import { patchEnv } from './helpers/env.js';
@@ -348,18 +348,7 @@ test('integration:merge-trials-run-whole-on-build-machines — two host fixtures
     assert.equal(statusLines.filter(line => / on host-[ab]$/.test(line)).length, 2, `two lines name build hosts: ${JSON.stringify(statusLines)}`);
     assert.equal(statusLines.filter(line => / on this machine$/.test(line)).length, 1, `one line names this machine: ${JSON.stringify(statusLines)}`);
 
-    const master = masterConfigSchema.parse({
-      version: 1,
-      url: 'https://graphyard.example',
-      cliPath: process.execPath,
-      repository: 'acme/app',
-      baseBranch: 'main',
-      hostId: 'lead-box',
-      masterAgentName: 'graphyard-master-app',
-      workers: [],
-      credentialFile: join(hosts.root, 'cred.json'),
-      run: { intervalSeconds: 20, worktreeRoot: base1 },
-    });
+    const master = loopConfig({ cliPath: process.execPath, repository: 'acme/app', hostId: 'lead-box', masterAgentName: 'graphyard-master-app', credentialFile: join(hosts.root, 'cred.json'), run: { intervalSeconds: 20, worktreeRoot: base1 } });
     const status = await masterStatusReport(repo1.root, master, async () => ({ work: [], now: new Date().toISOString() }), async () => '');
     assert.deepEqual(status.heavyJobs.trials.sort(), [...statusLines].sort(), 'master status includes the one-line trial locations');
   } finally {

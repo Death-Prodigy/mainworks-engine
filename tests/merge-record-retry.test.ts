@@ -2,13 +2,12 @@ import './helpers/temp-dirs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
+import type { DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { mergeRecordKey, mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergePorts, MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -21,8 +20,7 @@ const iso = (at: number) => new Date(at).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const tip = sha('main-tip');
 const reused = 'Idempotency key reused with different input';
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = loopConfig({ run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 const gates = ['ready', 'build', 'review', 'test', 'merge'].map(name => ({ name, passed: name !== 'merge', reasons: name !== 'merge' ? [] : ['merge refused'] }));
 const candidate = { sha: sha('head1'), baseSha: tip, pr: 1, branch: 'graphyard/gy-1-1', author: 'worker' };
 const submitted = () => workFixture({ id: 'w1', key: 'GY-1', priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }],
@@ -73,14 +71,7 @@ function coordinator(options: { loseReply?: (event: MergeRecordEvent) => boolean
   };
   const reads: MergeWriterReads = { ...ports};
   const work = () => { const item = submitted(); return [{ ...item, mergeLedger: ledger, reworkRequested: reworked, ...(ledger?.state === 'reconciled' ? { stage: 'done' } : {}) } as Work]; };
-  const effects = {
-    agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-    snapshot: async () => ({ work: work(), now: iso(start) }),
-    closeSession: () => {}, dispatch: async () => {},
-    persist: async () => {},
-    mergeWriter: reads,
-    rework: async (item: Work) => { reworks.push({ head: item.candidate?.sha }); reworked = true; },
-  } as unknown as DaemonEffects;
+  const effects = loopEffects({ snapshot: async () => ({ work: work(), now: iso(start) }), mergeWriter: reads, rework: async (item: Work) => { reworks.push({ head: item.candidate?.sha }); reworked = true; } });
   return { effects, sent, reworks, ledger: () => ledger, pushes: () => pushes };
 }
 
@@ -101,7 +92,7 @@ test('unit:merge-record-replay-identical — a merge record that reached the ser
   assert.equal(mergeRecordKey({ id: 'w1', mergeAttempt: { id: 'a1', write: 2 } }, { kind: 'pushed', mergeSha: sha('m'), pushedAt: iso(start) }), 'merge-record:w1:a1:2:pushed', 'under an attempt the key names the item, the attempt id, the write and the step');
   for (const lostKind of ['pushed', 'intent', 'trial', 'reconciled'] as const) {
     const world = coordinator({ loseReply: event => event.kind === lostKind });
-    const state = emptyDaemonState(config);
+    const state = loopState(config);
     const details = await cyclesUntilDelivered(state, world);
     assert.equal(world.ledger()?.state, 'reconciled', `${lostKind}: the merge proceeds to delivery: ${details.join(' | ')}`);
     assert.ok(!world.sent.some(entry => entry.answer === 'refused'), `${lostKind}: no key is refused as reused: ${JSON.stringify(world.sent)}`);
@@ -122,7 +113,7 @@ test('unit:merge-record-reuse-recovers — a merge record the server refuses as 
   const key = mergeRecordKey({ id: 'w1', mergeAttempt: { id: 'old', write: 2 } }, owed);
   const ledger: MergeLedgerState = { key: 'GY-1', state: 'pushed', head: sha('head1'), baseTip: tip, mergeSha, risk: 'normal', intentAt: iso(start), pushedAt: iso(start - 5000), observedTip: null, refusal: null, events: 2 };
   const world = coordinator({ receipts: [[key, { ...owed, pushedAt: iso(start - 5000) }]], ledger });
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   state.mergeWriter.unconfirmed = [{ key: 'GY-1', id: 'w1', attempt: 'old', write: 2, event: { ...owed }, sentAt: iso(start), replays: 0, lastError: 'socket hang up' }];
   const details = await cyclesUntilDelivered(state, world);
   assert.equal(world.sent.filter(entry => entry.key === key).length, 1, `the refused key is sent exactly once: ${JSON.stringify(world.sent)}`);
@@ -142,7 +133,7 @@ test('unit:merge-record-reuse-recovers — a merge record the server refuses as 
     if (event.kind === 'intent' && refuseIntent-- > 0) { refused.push(mergeRecordKey(item, event)); throw new Error(`Mainworks refused work/w1/merge-record (409): ${reused}`); }
     return record(item, event);
   };
-  const live = emptyDaemonState(config);
+  const live = loopState(config);
   const flightDetails = await cyclesUntilDelivered(live, flight);
   assert.equal(flight.ledger()?.state, 'reconciled', flightDetails.join(' | '));
   assert.ok(flightDetails.some(detail => /was refused a record key reused with different input; that key is never sent again: the item's merge ledger is adopted and the head is tried again under a new attempt id/.test(detail)), flightDetails.join(' | '));
@@ -155,7 +146,7 @@ test('unit:merge-record-persist-recovers — a persist of the attempt id that fa
   const world = coordinator();
   let failures = 1;
   world.effects.persist = async state => { if (state.mergeWriter.inFlight && failures-- > 0) throw new Error('EIO: write failed'); };
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   const details = await cyclesUntilDelivered(state, world);
   assert.ok(failures < 1, 'the pre-launch persist failed once');
   assert.ok(details.some(detail => /EIO: write failed/.test(detail)), `the failed persist is reported: ${details.join(' | ')}`);
@@ -168,7 +159,7 @@ test('unit:merge-record-persist-recovers — a persist of the attempt id that fa
 test('unit:merge-record-replay-identical — a failed trial\'s refusal whose reply was lost, or which first reached the server on replay, still has its rework requested once the replay confirms it; the request settles it and later cycles ask nothing more', async () => {
   for (const [label, fault] of [['stored, reply lost', { loseReply: (event: MergeRecordEvent) => event.kind === 'refused' }], ['first stored on replay', { dropRequest: (event: MergeRecordEvent) => event.kind === 'refused' }]] as const) {
     const world = coordinator({ failTrial: true, ...fault });
-    const state = emptyDaemonState(config);
+    const state = loopState(config);
     const details: string[] = [];
     for (let cycle = 0; cycle < 8; cycle++) {
       details.push(...(await runCycle(config, state, world.effects, () => start)).actions.map(action => action.detail));
