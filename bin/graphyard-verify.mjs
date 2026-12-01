@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { builtEntry } from './built-entry.mjs';
 
-// Ten concurrent wrappers otherwise each load the same TypeScript graph. Like the CLI,
+// Repeated wrapper launches otherwise load the same TypeScript graph. Like the CLI,
 // use the build when fresh and keep the source path for an unbuilt or edited checkout.
 const built = builtEntry(fileURLToPath(new URL('..', import.meta.url)), 'verify');
 const slots = built ? await import(pathToFileURL(built).href)
