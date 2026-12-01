@@ -32,11 +32,10 @@ test('change-priority: authenticated roles, validation, audit, CLI and next disp
     assert.deepEqual(await nextPriorityDispatch(f), [later.key]);
     assert.equal((await f.store.workDocument(later.id))!.lease, null, 'priority did not force a claim');
 
-    const maintainer = await f.teammate('maintainer'), viewer = await f.teammate('viewer');
-    for (const token of [f.tokens.worker, viewer]) {
+    for (const token of [f.tokens.worker, f.tokens.viewer]) {
       assert.equal((await f.call(path, { priority: 2, reason: 'Denied' }, token)).status, 403);
     }
-    for (const [token, actor] of [[maintainer, 'maintainer'], [f.tokens.master, 'master']]) {
+    for (const [token, actor] of [[f.tokens.master, 'master']]) {
       await f.ok(path, { priority: 2, reason: 'Caller reason' }, token);
       const event = (await f.ok(`events?work=${later.id}`)).find((row: any) => row.kind === 'priority');
       assert.equal(event.actor, actor); assert.equal(event.payload.details.reason, 'Caller reason');

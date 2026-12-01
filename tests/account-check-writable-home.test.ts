@@ -8,7 +8,8 @@ import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import type { Principal } from '../src/model.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { checkAccountLive } from '../src/fleet.js';
 import { hostAccountsVariable } from '../src/host-accounts.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
@@ -314,18 +315,7 @@ test('e2e:account-check-writable-home — on a running test install an agy accou
 
   const credFile = join(base, 'coordinator.token');
   writeFileSync(credFile, `${token(e2eCoordinator)}\n`, { mode: 0o600 });
-  const cfg: MasterConfig = masterConfigSchema.parse({
-    version: 1,
-    url,
-    credentialFile: credFile,
-    cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)),
-    repository: 'owner/e2e-agy-check',
-    baseBranch: 'main',
-    githubAppId: 1234,
-    hostId: 'e2e-host',
-    masterAgentName: 'graphyard-master-e2e',
-    workers: [],
-  });
+  const cfg: MasterConfig = loopConfig({ url, credentialFile: credFile, repository: 'owner/e2e-agy-check', hostId: 'e2e-host', masterAgentName: 'graphyard-master-e2e' });
 
   const restoreEnv = patchEnv({ TMPDIR: tmp });
   try {

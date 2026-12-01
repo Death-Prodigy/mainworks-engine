@@ -7,7 +7,7 @@ import { formatAge } from '../../src/model/duration';
 import { humanAsk } from '../../src/model/human-ask';
 import LiveTerminal, { type TerminalHandle } from '../components/live-terminal';
 import { MoreDetails, PageHeader } from '../components/page-layout';
-import { goalOrder, heldLine, leadFeed, ledgerKinds, notMovingLine, steerers, type FeedDecision, type HeldRow, type LedgerRow, type NotMovingRow, type RegistryRow, type TypedLine } from '../lead-feed';
+import { goalOrder, heldLine, leadFeed, ledgerKinds, notMovingLine, type FeedDecision, type HeldRow, type LedgerRow, type NotMovingRow, type RegistryRow, type TypedLine } from '../lead-feed';
 
 type Message = { id: number; from: string; to?: string; source?: string; thread: string; text: string; at: string; replies: { id: number; by: string; text: string; at: string }[] };
 type Entry = { id: number; who: string; text: string; at: string };
@@ -85,7 +85,6 @@ export default function MasterPage({ work, observedAt, token, api, setSelected, 
   const [typed, setTyped] = useState<TypedLine[]>([]);
   const [ledger, setLedger] = useState<LedgerRow[]>([]);
   const [registry, setRegistry] = useState<RegistryRow[]>([]);
-  const [team, setTeam] = useState<{ login: string; role: string }[] | null>(null);
   const [notMoving, setNotMoving] = useState<NotMovingRow[]>([]);
   const [heldFromApi, setHeldFromApi] = useState<HeldRow[]>([]);
   const [tab, setTab] = useState<MasterTab>(() => masterTabFromHash(typeof location === 'undefined' ? '' : location.hash));
@@ -107,7 +106,6 @@ export default function MasterPage({ work, observedAt, token, api, setSelected, 
     // `view=rows` answers with the bare event array (src/events-history.ts), not an envelope.
     void api(`events?kind=${ledgerKinds.join(',')}&payload=details&order=desc&limit=60&view=rows`).then(body => setLedger(Array.isArray(body) ? body : []), () => {});
     void api('agent-registry/history?limit=60').then(body => setRegistry(Array.isArray(body) ? body : []), () => setRegistry([]));
-    void api('team-access').then(body => setTeam(body.teammates ?? []), () => setTeam(null));
     void api('not-moving').then(body => {
       setNotMoving(Array.isArray(body?.notMoving) ? body.notMoving : []);
       setHeldFromApi(Array.isArray(body?.held) ? body.held : []);
@@ -177,16 +175,12 @@ export default function MasterPage({ work, observedAt, token, api, setSelected, 
   const stalled = [...stalledByKey.values()].sort((a, b) => b.ageMs - a.ageMs || a.key.localeCompare(b.key));
   const stalledKeys = new Set(stalled.map(entry => entry.key));
   const goals = goalOrder(work.filter(item => !stalledKeys.has(item.key) && !heldKeys.has(item.key)));
-  // Who this session is, as the conversation judges it: the operator may act on anything, an
-  // invited maintainer may steer (message and priority), and everyone else watches.
+  // Who this session is, as the conversation judges it: the operator may act on anything, and everyone else watches.
   const actor = status?.actor ?? null;
   const operator = !!actor && actor.role === 'admin' && actor.sessionKind === 'human';
-  const maySteer = operator || actor?.team === 'maintainer';
+  const maySteer = operator;
   const watchNote = 'You are watching: people who can steer the Lead may message and act.';
   const refusalFor = (row: HumanRequestRow) => humanOnlyRefusal(row.rule, actor ?? {});
-  /** A priority change any steerer may undo; a hold, a release or a role pause is the operator's alone. */
-  const mayUndo = (entry: FeedDecision) => !entry.undo ? false : entry.undo.target === 'registry' || entry.undo.command !== 'priority' ? operator : maySteer;
-  const undoNote = 'Only the operator can undo a hold or a pause.';
   /** A pasted screenshot goes to the Lead as an attachment, as pasting into the terminal does. */
   const attach = (files: File[]) => {
     if (!terminal.current) { setBoxNote('Not sent: the Lead pane is still loading; try again in a moment.'); return; }
@@ -289,9 +283,9 @@ export default function MasterPage({ work, observedAt, token, api, setSelected, 
                   <div className="lead-actions">
                     <button type="button" disabled={!maySteer || busy} title={!maySteer ? watchNote : undefined} onClick={() => prefill(`Why: ${entry.what}`)}>Ask why</button>
                     <button type="button" disabled={!maySteer || busy} title={!maySteer ? watchNote : undefined} onClick={() => prefill(`Do it differently: ${entry.what}`)}>Do it differently</button>
-                    {entry.undo && <button type="button" disabled={busy || !mayUndo(entry)} title={mayUndo(entry) || !maySteer ? undefined : undoNote} onClick={() => void undo(entry)}>Undo</button>}
+                    {entry.undo && <button type="button" disabled={busy || !maySteer} onClick={() => void undo(entry)}>Undo</button>}
                   </div>
-                  {!maySteer ? <p className="muted">{watchNote}</p> : entry.undo && !mayUndo(entry) && <p className="muted">{undoNote}</p>}
+                  {!maySteer && <p className="muted">{watchNote}</p>}
                 </article>}
                 {entry.kind === 'incident' && <article className="lead-card incident">
                   <div className="lead-kind">Incident</div>
@@ -338,7 +332,7 @@ export default function MasterPage({ work, observedAt, token, api, setSelected, 
             </div>
             <div>
               <h3>Who can steer</h3>
-              <p>{steerers(team ?? [], operator).join(', ')}</p>
+              <p>{operator ? 'You' : 'The operator'}</p>
             </div>
           </aside>
         </div>

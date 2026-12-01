@@ -1,7 +1,6 @@
 import { COMMAND_NAME, PRODUCT_NAME } from '../../src/model/product';
 import { useState } from 'react';
 import { glossary, type GlossaryTerm } from '../glossary';
-import Invite from './invite';
 import Term from './term';
 import { firstViewOfSection, sections, viewFor, visibleViews, type Section, type View } from '../pages';
 import type { Dashboard } from '../pages/dashboard';
@@ -326,7 +325,6 @@ export default function TopBar(dashboard: Dashboard & { onPalette?: () => void }
         {(view !== 'home' || selected) && <ActivityStrip work={work} observedAt={observedAt} status={status} onWork={view === 'work' && !selected}/>}
         <ShippedStrip work={work} observedAt={observedAt} live={status?.live}/>
         <OpenApp status={status}/>
-        <Invite api={dashboard.api} status={status}/>
         {!connected && <span className="connection" title={lastUpdated ? `Last update ${lastUpdated}` : undefined}><span className="dot"/>Offline · retrying</span>}
         {actor && <span className="signed-in" title="Signed in as">{[actor.displayName, roleName(actor.role)].filter(Boolean).join(' · ')}</span>}
         <button type="button" className="text-button theme-button" aria-label={`Switch theme to ${theme === 'night' ? 'Daylight' : 'Night Yard'}`} title="Night Yard is the default look; Daylight is the light one" onClick={() => setTheme(theme === 'night' ? 'daylight' : 'night')}>{theme === 'night' ? '☀' : '☾'}</button>

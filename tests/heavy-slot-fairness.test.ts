@@ -8,7 +8,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { acquireVerificationSlot, gateSlot, heldSlots, hostHeavyJobsDirectory, slotsDirectoryVariable, type HeldSlot } from '../src/master/verification-slots.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
 import { withEnv } from './helpers/env.js';
 
@@ -96,10 +96,7 @@ test('e2e:heavy-slot-fairness — two installs\' loops on one host submit merge 
   const projectOf = (id: string) => jobs.find(job => job.id === id)!.project;
   assert.deepEqual(events().map(([, id]) => projectOf(id)).sort(), ['acme/app', 'acme/site'], `one trial from each install runs: ${JSON.stringify(events())}`);
 
-  const master = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'acme/app', baseBranch: 'main', githubAppId: 1234, hostId: 'loop-host', masterAgentName: 'graphyard-master-fairness', workers: [],
-  }) as MasterConfig;
+  const master = loopConfig({ cliPath: '/bin/graphyard', repository: 'acme/app', hostId: 'loop-host', masterAgentName: 'graphyard-master-fairness' });
   await withEnv({ [slotsDirectoryVariable]: directory }, async () => {
     const report = await masterStatusReport(await temporaryDirectory('heavy-slot-fairness-status'), master, async () => ({ work: [], now: new Date().toISOString() }), async () => { throw new Error('no git in the fixture'); });
     assert.equal(report.heavyJobs.limit, 2);

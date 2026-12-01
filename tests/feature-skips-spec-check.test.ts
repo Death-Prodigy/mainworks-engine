@@ -1,9 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { access, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
 import { assertDispatchable } from '../src/master/dispatch.js';
 import { daemonStatePath, readDaemonState, emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -12,18 +11,13 @@ import { itemLine } from '../src/cli/master-status.js';
 import { sessionEnded } from '../src/model/registry-sessions.js';
 import type { FleetSession } from '../src/model/registry.js';
 import { workFixture } from './helpers/work-fixture.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 const clock = Date.parse('2030-01-01T12:00:00Z'), at = new Date(clock).toISOString();
 
 test('e2e:feature-skips-spec-check — new and legacy released features dispatch in the next cycle', async () => {
-  const directory = await temporaryDirectory('feature-skips-spec-check');
-  const credential = join(directory, 'worker.token');
-  await writeFile(credential, 'worker-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile: credential,
-    cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)),
-    repository: 'owner/project', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-project',
+  const { credentialFile: credential } = await loopConfigWithToken('feature-skips-spec-check', {}, 'worker-token-'.padEnd(40, 'x'));
+  const config = loopConfig({
+    credentialFile: credential,
     workers: [1, 2, 3].map(i => ({ name: `worker-${i}`, principal: `worker-${i}`, agentName: `worker-${i}`,
       mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {} })),
   });

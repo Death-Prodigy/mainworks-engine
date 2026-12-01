@@ -10,7 +10,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { apiOk } from './helpers/api.js';
 import { runCaretaker } from '../src/master/caretaker.js';
 import { runPlanner } from '../src/master/planner.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { startLoginHomeServer, ensureLoginHomeTokenFile } from '../src/login-home.js';
 import type { HeadlessExec } from '../src/headless-session.js';
 import type { Principal } from '../src/model.js';
@@ -87,9 +87,7 @@ writeFileSync(join(home, '.credentials.json'), JSON.stringify(credentials));
 appendFileSync(${JSON.stringify(seen)}, JSON.stringify(home) + '\\n');
 console.log('[]');
 `, { mode: 0o755 });
-    const config = masterConfigSchema.parse({ version: 1, url: plane.url, hostId: 'host-b',
-      credentialFile: masterTokenFile, cliPath: resolve('bin/graphyard.mjs'), repository: 'owner/project',
-      baseBranch: 'main', masterAgentName: 'master-b', workers: [], loginHome: { tokenFile: loginHomeTokenFile } });
+    const config = loopConfig({ url: plane.url, hostId: 'host-b', credentialFile: masterTokenFile, cliPath: resolve('bin/graphyard.mjs'), masterAgentName: 'master-b', loginHome: { tokenFile: loginHomeTokenFile } });
     let calls = 0;
     let executionError: unknown;
     const headless: HeadlessExec = async (command, args, options) => {

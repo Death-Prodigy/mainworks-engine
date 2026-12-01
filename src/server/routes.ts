@@ -30,10 +30,8 @@ export interface Services {
   responder: Responder | null;
   /** The single-use admin sign-in a self-contained install deployed (GY-717): the claim's SHA-256 and the credential it yields. */
   signinClaim?: { hash: string; principal: string; token: string } | null;
-  /** The server's clock (sign-in and invite expiry); Date.now unless an embedder controls time. */
+  /** The server's clock (sign-in expiry); Date.now unless an embedder controls time. */
   clock?: () => number;
-  /** GY-3294: the port this install is published on, for team access (routes/team-access.ts). */
-  teamAccess?: { port: string | null };
   /** GY-3515: the provider endpoints and tokens scoped infra access calls with (infra-access.ts). */
   infra?: InfraProviders;
 }

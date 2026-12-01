@@ -5,13 +5,12 @@ import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { chmod, mkdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { apiOk } from './helpers/api.js';
 import { atomicPrivateWrite, atomicPrivateText } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { readOnlyMountWrapper } from '../src/master/confinement.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { moveInstall } from '../src/install/move.js';
@@ -32,8 +31,7 @@ test('integration:install-move-skips-mask-and-never-strands-an-install — the m
   await mkdir(join(root, '.graphyard'), { recursive: true }); await mkdir(join(directory, 'postgres'), { recursive: true }); await mkdir(units, { recursive: true });
   const credentialFile = join(configHome, 'coordinator.token');
   await atomicPrivateText(credentialFile, token);
-  await atomicPrivateWrite(join(root, '.graphyard/master.json'), masterConfigSchema.parse({ version: 1, url, credentialFile, repository: 'owner/project', baseBranch: 'main',
-    cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), hostId: 'old-host', masterAgentName: 'master', workers: [] }));
+  await atomicPrivateWrite(join(root, '.graphyard/master.json'), loopConfig({ url, credentialFile, hostId: 'old-host', masterAgentName: 'master' }));
   const recorded = await recordInstallUnits(root, proposedInstallUnits(root, 'owner/project', units));
   for (const name of [recorded.master, deployUnitOf(recorded)]) await writeFile(join(units, name), '[Service]\n');
   await apiOk(url, admin, 'agent-registry/apply', { body: { runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'), models: [{ name: 'default', id: null }],

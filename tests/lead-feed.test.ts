@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Work } from '../src/model';
 import { workFixture } from './helpers/work-fixture.js';
-import { decisionFrom, goalOrder, leadFeed, pausesFrom, steerers, type LedgerRow, type RegistryRow } from '../web/lead-feed';
+import { decisionFrom, goalOrder, leadFeed, pausesFrom, type LedgerRow, type RegistryRow } from '../web/lead-feed';
 
 // GY-3602: the Lead's conversation is one time-ordered feed of what people typed and the cards the
 // control plane's own records reply with — approvals, audited decisions, incidents and filings.
@@ -69,11 +69,9 @@ test('unit:lead-feed — a registry pause reads its previous concurrency and its
   assert.equal(pausesFrom([{ seq: '4', at: iso(start + 3 * minute), actor: 'a', kind: 'role.set', change: { role: { name: 'reviewer', concurrency: 3 }, reason: 'r' } }]).length, 0);
 });
 
-test('unit:lead-feed — the side rail: goal order by priority, and who can steer', () => {
+test('unit:lead-feed — the side rail: goal order by priority', () => {
   const work = [item('a', 'GY-1', 2), item('b', 'GY-2', 1), item('c', 'GY-3', 1, start + minute), item('d', 'GY-4', 0), item('e', 'GY-5', 0, start + 5 * minute)];
   assert.deepEqual(goalOrder(work).map(goal => goal.key), ['GY-4', 'GY-5', 'GY-2']);
-  assert.deepEqual(steerers([{ login: 'ana@example.com', role: 'maintainer' }, { login: 'bo@example.com', role: 'viewer' }], true), ['You', 'ana']);
-  assert.deepEqual(steerers([], false), ['The operator']);
 });
 
 test('unit:lead-feed — the status line never says connecting when the terminal is refused', async () => {

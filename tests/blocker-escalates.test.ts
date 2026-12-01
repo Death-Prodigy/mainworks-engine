@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { emptyDaemonState, daemonStateSchema, daemonStatePath } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { buildBoard } from '../src/model/board.js';
@@ -47,9 +47,7 @@ function blockedItem(fields: Partial<Work> = {}): Work {
 
 async function fixture(visible = true) {
   const directory = await temporaryDirectory('blocker-escalates');
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', repository: 'owner/project',
-    credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main',
-    githubAppId: 1234, masterAgentName: 'master', workers: [], run: { masterHeartbeatMinutes: 240 } });
+  const config = loopConfig({ credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 } });
   const prompts: string[] = [];
   let work = [blockedItem()], now = start;
   const effects: DaemonEffects = {

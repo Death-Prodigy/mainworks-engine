@@ -1,16 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
 import type { DispatchRequest } from '../src/model/dispatch.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { assertReviewCandidate } from '../src/reviewer.js';
 import { emptyDispatchCursor, launchWaitLimit, tickWaits } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfig, loopConfigWithToken, type LoopConfigOverrides } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
 
@@ -21,7 +18,6 @@ import { observationFixture } from './helpers/observation-fixture.js';
  * exact head and base, not the observation's age, and a waiting launch is recorded.
  */
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const clock = Date.parse('2030-01-01T12:00:00Z');
 const iso = (offsetMs: number) => new Date(clock + offsetMs).toISOString();
 const minute = 60_000;
@@ -37,9 +33,8 @@ function item(observedAt: string, overrides: Partial<Work> = {}): Work {
     gates: [{ name: 'build', passed: true, reasons: [] }, { name: 'review', passed: false, reasons: ['Independent approval of the current commit is required'] }],
     autoDispatch: { review: reviewRequest(), producers: [], history: [] }, ...overrides });
 }
-function masterConfig(credentialFile: string, overrides: Record<string, unknown> = {}): MasterConfig {
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a',
-    masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [],
+function masterConfig(credentialFile: string, overrides: LoopConfigOverrides = {}) {
+  return loopConfig({ credentialFile, autoMerge: true, mergeMethod: 'merge',
     reviewer: { appId: 5678, installationId: 91011, slug: 'graphyard-reviewer', credentialFile: join(credentialFile, '..', 'reviewer.json'), boundAt: iso(-60 * minute) },
     reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' }], producers: [], ...overrides });
 }
@@ -54,8 +49,7 @@ function dispatchEffects(items: () => Work[], launched: string[]): DispatchEffec
   };
 }
 async function withToken<T>(run: (token: string) => Promise<T>) {
-  const directory = await temporaryDirectory('launch-freshness');
-  const token = join(directory, 'coordinator.token'); await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 }); return await run(token);
+  return await run((await loopConfigWithToken('launch-freshness')).credentialFile);
 }
 
 test('unit:launch-binds-head-not-age — a 20-minute-old observation of the requested head launches the review; a moved head does not', async () => {

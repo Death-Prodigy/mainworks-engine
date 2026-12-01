@@ -7,7 +7,7 @@ import { save, type Store } from '../src/store.js';
 import { runCycle, stepTimeoutMs } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
@@ -22,7 +22,7 @@ test('e2e:close-step-bounded — one hung and one failed close do not strand ten
     // Seed an ended attempt's handles; subsequent session writes use the real engine and history.
     item.sessions = Array.from({ length: 12 }, (_, index) => ({ id: `worker-${index}:1`, epoch: 1, workspace: null, tab: null, agentName: null, role: null, head: null, attach: null, transcript: null, endedAt: null, outcome: null, kind: 'implementation' as const, principal: `worker-${index}`, runtime: 'codex' as const, host: 'close-host', pane: `pane-${index}`, subject: 'Ended attempt', state: 'running' as const, startedAt: item.createdAt, updatedAt: item.createdAt }));
     await store.transaction((db, now) => save(db, item, operator.id, 'fixture', now));
-    const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/unused/token', cliPath: '/unused/cli', repository: 'owner/project', baseBranch: 'main', hostId: 'close-host', masterAgentName: 'master', workers: [] });
+    const config = loopConfig({ credentialFile: '/unused/token', cliPath: '/unused/cli', hostId: 'close-host', masterAgentName: 'master' });
     const state = emptyDaemonState(config), calls: string[] = [], lines: string[] = [];
     let cycle = 1;
     const started = performance.now();

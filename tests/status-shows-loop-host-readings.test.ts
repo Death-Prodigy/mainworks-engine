@@ -93,7 +93,6 @@ test(`${proof} — lead status reports loop host readings without probing from t
     if (path === 'not-moving') return { notMoving: [], held: [] };
     if (path.startsWith('agent-registry')) return { accounts: [], roles: [], runtimes: [] };
     if (path === 'master/messages') return { messages: [] };
-    if (path === 'team-access/host') return { publicLinkOff: null };
     if (path === 'owner') return { owner: { name: 'Vishrut' } };
     if (path === 'slowest-query') return { slowest: null, lockHold: null };
     if (path === 'database-bound') return { warning: null };

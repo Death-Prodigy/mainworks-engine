@@ -288,7 +288,7 @@ export async function startMasterUxServers(engine: Engine, options: MasterUxServ
 
   const principals = [
     { ...operator, token: 'test-human-operator' } as any,
-    { id: 'watcher', role: 'reader', team: 'viewer', token: 'test-reader' } as any,
+    { id: 'watcher', role: 'coordinator', token: 'test-reader' } as any, // watches the Lead's pane read-only
     { ...worker, token: 'test-worker' } as any,
     { ...coordinator, token: 'test-coordinator' } as any,
     { id: 'install-a', role: 'reporter', token: 'test-install-a' },

@@ -11,6 +11,7 @@ const launchTestFiles = [
   'tests/merge-executor-base-advance.test.ts',
   'tests/remote-skips-local-only.test.ts',
   'tests/workers-follow-registry.test.ts',
+  'tests/passed-trial-requeued-after-acceptance.test.ts',
 ];
 
 // Compile the tail files in one esbuild call before the shard starts them. Each still

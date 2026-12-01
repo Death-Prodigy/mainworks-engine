@@ -30,12 +30,3 @@ export const principalSchema = z.array(z.object({ id: z.string().min(1), role: z
   .refine(p => !p.grants?.includes(observeShaGrant) || p.grants.length === 1, { message: `${observeShaGrant} is held by a dedicated principal, beside no other grant`, path: ['grants'] })).min(1);
 export type Credential = Principal & { token: string };
 
-/**
- * GY-3215: the roles of a teammate the operator invites (`mainworks invite NAME --role ROLE`). Both are
- * database-backed human principals of role reader, so a viewer reads everything and acts on nothing; a
- * maintainer may also file work. Neither is admin, so neither answers a human-only decision.
- */
-export const teamRoles = ['viewer', 'maintainer'] as const;
-export type TeamRole = (typeof teamRoles)[number];
-/** Who types into the Master page (GY-3211): the operator's human session and invited maintainers; never a viewer. */
-export const canTypeIntoMasterPane = (principal: Principal) => (principal.role === 'admin' && principal.sessionKind === 'human') || principal.team === 'maintainer';

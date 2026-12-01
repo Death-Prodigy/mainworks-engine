@@ -65,7 +65,6 @@ That's it. From here you give goals; Mainworks does the rest and asks you only a
 
 - **Make tests faster.** Add another machine for tests with one command: \`mainworks host add you@other-machine\`. It asks for that machine's sudo password once.
 - **Tell Mainworks where your app runs,** so it can check each release and roll back a bad one: see [your app's address](reference.md#your-apps-address-and-live-deploys).
-- **Invite a teammate** with the Invite button in the top bar.
 - **Run several projects on one server:** see [shared server](shared-server.md).
 
 ## When something goes wrong

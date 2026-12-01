@@ -64,13 +64,13 @@ const signInCode = (hash: string) => /^#sign-in=([A-Za-z0-9_-]{16,200})(?:&[a-z-
  * Redeem a sign-in link's code for a human session token. The link is single use: the server
  * forgets it on the first attempt, whatever the outcome.
  */
-async function redeemSignIn(code: string, fetcher: typeof fetch): Promise<{ kind: 'signed-in'; token: string; owner: boolean } | { kind: 'refused' } | { kind: 'unreachable' }> {
+async function redeemSignIn(code: string, fetcher: typeof fetch): Promise<{ kind: 'signed-in'; token: string } | { kind: 'refused' } | { kind: 'unreachable' }> {
   try {
     const response = await fetcher('/api/sign-in', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
     if (response.status === 401 || response.status === 400) return { kind: 'refused' };
     if (!response.ok) return { kind: 'unreachable' };
-    const { token, actor } = await response.json() as { token?: unknown; actor?: { team?: unknown } };
-    return typeof token === 'string' ? { kind: 'signed-in', token, owner: !actor?.team } : { kind: 'unreachable' };
+    const { token } = await response.json() as { token?: unknown };
+    return typeof token === 'string' ? { kind: 'signed-in', token } : { kind: 'unreachable' };
   } catch { return { kind: 'unreachable' }; }
 }
 
@@ -89,7 +89,7 @@ async function redeemClaim(code: string, fetcher: typeof fetch): Promise<string 
 /** What the sign-in page shows: the token form, the first status read in flight, or that read gone unanswered. */
 export type LoginState = { kind: 'form' } | { kind: 'verifying' } | { kind: 'unreachable'; host: string; problem?: string };
 /** `problem`: the server answered, but with an error, in its own words (GY-3962: never called unreachable). */
-export type VerifyOutcome = { kind: 'accepted'; status: unknown } | { kind: 'rejected'; refusal?: string } | { kind: 'unreachable'; problem?: string };
+export type VerifyOutcome = { kind: 'accepted'; status: unknown } | { kind: 'rejected' } | { kind: 'unreachable'; problem?: string };
 export interface VerifyClock { setTimeout(run: () => void, ms: number): unknown; clearTimeout(timer: unknown): void }
 
 /**
@@ -107,8 +107,6 @@ export function verifyToken(token: string, fetcher: typeof fetch, clock: VerifyC
   const replied = (async (): Promise<VerifyOutcome> => {
     try {
       const response = await fetcher('/api/status', { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal });
-      // GY-3486: with no token, a Tailscale login this install has not invited is told who to ask.
-      if (response.status === 403 && !token) return { kind: 'rejected', refusal: (await response.json().catch(() => null))?.error };
       if (await endedSession(response) || (!token && response.status === 401)) return { kind: 'rejected' };
       if (response.status === 401 || response.status === 403) return { kind: 'unreachable', problem: (await response.json().catch(() => null))?.error ?? `it answered ${response.status}` };
       if (!response.ok) {
@@ -183,7 +181,7 @@ export default function LoginPage({ install, token, error, signOut, forget, setE
     const epoch = ++sessionEpoch.current;
     void redeemSignIn(code, (input, init) => fetch(input, init)).then(outcome => {
       if (epoch !== sessionEpoch.current) return;
-      if (outcome.kind === 'signed-in') { setError(''); setLinked(outcome.owner); localStorage.setItem(HUMAN_SESSION_KEY, outcome.token); setToken(outcome.token); }
+      if (outcome.kind === 'signed-in') { setError(''); setLinked(true); localStorage.setItem(HUMAN_SESSION_KEY, outcome.token); setToken(outcome.token); }
       else setError(outcome.kind === 'refused' ? LINK_REFUSED_NOTICE : `Can't reach the control plane at ${host}`);
     });
   }, []);
@@ -206,7 +204,7 @@ export default function LoginPage({ install, token, error, signOut, forget, setE
     void check.result.then(outcome => {
       if (!active || epoch !== sessionEpoch.current) return;
       if (outcome.kind === 'accepted') { if (token) offerToSavePassword(token, install); return; }
-      if (outcome.kind === 'rejected') { if (!token) { setSigningIn(true); if (outcome.refusal) setError(outcome.refusal); return; } forget(); setError(token.startsWith('gyh_') ? SESSION_ENDED : REJECTED_NOTICE); return; }
+      if (outcome.kind === 'rejected') { if (!token) { setSigningIn(true); return; } forget(); setError(token.startsWith('gyh_') ? SESSION_ENDED : REJECTED_NOTICE); return; }
       setUnreachable({ problem: outcome.problem });
       // GY-4072: a held token is kept through a refusal, an error or a restart; the read retries on its own.
       if (token) retryTimer = setTimeout(() => setAttempt(n => n + 1), 5000);

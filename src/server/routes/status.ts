@@ -37,7 +37,6 @@ import { releaseCheckSince } from '../../model/incidents.js';
 import { readFlow, sharedFlow, sharedNotMoving } from '../flow.js';
 import { boundedHistoryRead } from '../history-reads.js';
 import { longestLockHold, slowestQuery } from '../../store/slow-queries.js';
-import { publicLinkOff } from './team-access.js';
 import { checkInOwner } from '../../store/check-in-owner.js';
 import { setting } from '../../setting.js';
 
@@ -134,8 +133,6 @@ export const statusRoutes = defineRoutes('status', [
         deploys: gate?.deploy ?? null,
         // GY-3601: since when the release check on main has tried without passing, across runs and holds, for Home's incidents.
         releaseCheck: (since => since ? { since } : null)(releaseCheckSince(gate, visibleWork)),
-        // GY-3690: invited people are locked out while the install's public link is off, for Home's incidents.
-        publicLink: actor.role === 'operator-agent' ? null : await publicLinkOff(engine.store.pool, observedAt),
         // GY-3850: who every commit is authored by, for Settings and the attention line while none is named.
         owner: (owner => owner && { name: owner.name, email: owner.email })(await checkInOwner(engine.store.pool)),
         // GY-3483: the checks running now, for the header — merge trials the merge writer has in flight

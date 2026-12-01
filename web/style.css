@@ -377,7 +377,7 @@ tr.spent-summary td{padding:6px var(--space-4)}tr.spent-summary button{all:unset
 /* The full-height Master page spends its height on the pane, not on the frame around it. */
 .main:has(.master-tabs) .top-bar{min-height:0;gap:2px}
 .main:has(.master-tabs) .tab{padding:5px var(--space-3)}
-.main:has(.master-tabs) .invite-button,.main:has(.master-tabs) .text-button,.main:has(.master-tabs) .palette-button{padding:3px 10px;min-height:0}
+.main:has(.master-tabs) .text-button,.main:has(.master-tabs) .palette-button{padding:3px 10px;min-height:0}
 .main:has(.master-tabs) .page-heading{margin:0}
 .main:has(.master-tabs)>:not(.master-tabpanel){flex-shrink:0}
 .main:has(.master-tabs)>[data-not-moving],.main:has(.master-tabs)>[data-held]{max-height:28dvh;overflow-y:auto}
@@ -574,7 +574,6 @@ kbd{font-family:var(--font-mono);font-size:11px;color:var(--text);background:var
 .sessions-table.figures{font-variant-numeric:tabular-nums}.sessions-table.figures .num{text-align:right;overflow-wrap:normal}
 .sessions-table.figures th:first-child,.sessions-table.figures td:first-child{padding-left:0}.sessions-table.figures th:last-child,.sessions-table.figures td:last-child{padding-right:0}
 @media(max-width:650px){.sessions-table.figures .detail{display:none}.sessions-table.figures th,.sessions-table.figures td{padding-left:var(--space-2);padding-right:var(--space-2)}}
-.invite-button{padding:7px 13px;font-size:12px}.modal.invite fieldset{border:1px solid var(--border);border-radius:5px;display:grid;gap:8px;padding:10px 12px;min-width:0}.modal.invite legend{font-size:12px;color:var(--text-2)}.modal.invite label.check{display:flex;gap:8px;align-items:center;overflow-wrap:anywhere}.modal.invite label.check input{width:auto}.teammates{padding-left:18px;font-size:12px}.teammates li{overflow-wrap:anywhere;margin:6px 0}
 .flow-attention{color:var(--blocked);font-weight:500}.flow-line{margin:var(--space-2) 0 0;font-size:var(--type-small);color:var(--text-2);overflow-wrap:anywhere}.flow-details{display:inline}.flow-details summary{display:inline;cursor:pointer;color:var(--accent)}.flow-details[open]{display:block}.flow-fold{margin:var(--space-2) 0 0}.flow-table{margin:var(--space-2) 0 0;max-width:100%}.flow-table td,.flow-table th{overflow-wrap:anywhere}
 /* GY-3599: the Task page — header facts, the pipeline row, the evidence tabs and the terminal commands. */
 .task-header{display:flex;flex-direction:column;gap:var(--space-2)}.task-header .page-heading{flex-wrap:wrap;align-items:center}.task-header h1{flex:1 1 320px;min-width:0;overflow-wrap:anywhere}

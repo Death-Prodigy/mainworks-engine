@@ -497,7 +497,6 @@ export function demoAnswer(state, route, search = new URLSearchParams()) {
   // One task's history holds its own decisions only.
   if (route === 'events') return search.get('work') ? state.leadEvents.filter((row) => row.work_id === search.get('work')) : state.leadEvents;
   if (route === 'typed-input') return { typed: state.typed };
-  if (route === 'team-access') return { teammates: [] };
   if (route === 'master/messages') return { messages: [] };
   if (route === 'delivery') return { environments: [], releases: [], rollbacks: [], now: at(0) };
   if (route.startsWith('validation')) return { requests: [], candidates: [], nextCursor: null };

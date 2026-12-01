@@ -3,12 +3,11 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { daemonEffects, type DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
@@ -21,8 +20,6 @@ const scratchBytes = 5 * 1024 * 1024;
 
 test('e2e:finished-worktree-is-reclaimed — a done item\'s working copy with 5 MB of scratch is gone within two cycles and the reported disk figure falls by at least that much; an earlier attempt goes, the live one stays', async () => {
   const { root: install, git } = await gitRepo({ label: 'finished-worktree-install', files: { '.gitignore': '.graphyard/\n' } });
-  const credentialFile = join(await temporaryDirectory('finished-worktree-credentials'), 'coordinator.token');
-  await writeFile(credentialFile, `${'c'.repeat(40)}\n`, { mode: 0o600 });
   const worktrees = join(install, '.graphyard', 'worktrees');
   // The stub Builder: a checkout of its attempt that leaves 5 MB of scratch behind, as a test run does.
   const build = async (key: string, epoch: number) => {
@@ -41,9 +38,10 @@ test('e2e:finished-worktree-is-reclaimed — a done item\'s working copy with 5 
   const reworked = { id: 'w2', key: 'GY-2', stage: 'build', epoch: 2, lease: { owner: 'worker-a', epoch: 2, expiresAt }, sessions: [running('GY-2', 2)], workspaces: [space(earlier, 1), space(current, 2)], updatedAt: new Date().toISOString() };
   let work: unknown[] = [building, reworked];
 
-  const config = masterConfigSchema.parse({ version: 1, url: 'http://127.0.0.1:5', credentialFile, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)),
-    repository: 'owner/finished-worktree', baseBranch: 'main', hostId: HOST, masterAgentName: 'graphyard-master-finished', workers: [],
-    run: { worktreeRoot: await temporaryDirectory('finished-worktree-root') } }) as MasterConfig;
+  const { config } = await loopConfigWithToken('finished-worktree-credentials', {
+    url: 'http://127.0.0.1:5', repository: 'owner/finished-worktree', hostId: HOST, masterAgentName: 'graphyard-master-finished',
+    run: { worktreeRoot: await temporaryDirectory('finished-worktree-root') },
+  }, `${'c'.repeat(40)}\n`);
   const snapshot = async () => ({ work: work as Work[], now: new Date().toISOString() });
   const real = daemonEffects(install, config, { snapshot, mutate: async () => undefined });
   const effects: DaemonEffects = {

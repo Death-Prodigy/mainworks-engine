@@ -96,8 +96,8 @@ test('e2e:home-since-last-visit — the second visit counts exactly the merge in
     await expect(page.getByRole('status')).toHaveText('Sent to the Lead.', { timeout: VERIFY_TIMEOUT_MS });
     expect((await messages()).map(m => m.text)).toEqual(['Prioritise the release check.']);
 
-    // A signed-in teammate, whom the message route refuses, is offered no box and no decision buttons.
-    state.actor = { id: 'teammate', role: 'reader', team: 'maintainer', sessionKind: 'human' };
+    // A signed-in reader, whom the message route refuses, is offered no box and no decision buttons.
+    state.actor = { id: 'reader', role: 'reader', sessionKind: 'human' };
     await visit(page);
     await expect(page.getByRole('form', { name: 'Tell the Lead' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Ask why' })).toHaveCount(0);
