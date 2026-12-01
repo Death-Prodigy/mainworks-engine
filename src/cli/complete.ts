@@ -685,10 +685,12 @@ export const completeCommand: CliCommand = {
     await checkoutRoot(context, `mainworks complete ${work.key}`);
     const root = context.repositoryRoot();
     const body = completionBody(context.args, () => worktreeHead(root)), requestId = setting('REQUEST_ID') ?? `complete:${work.id}:${body.epoch}:${body.head}`;
-    // GY-3850: with an owner recorded, every commit must be authored by them; with none, or a control plane that cannot name one, authors are unchecked.
-    const owner = await Promise.resolve(context.api('owner')).then((answer: any) => answer?.owner ? { name: String(answer.owner.name), email: String(answer.owner.email) } : undefined, () => undefined);
+    // GY-3850 / GY-4503: read the install's base branch and owner from status; with none recorded, or a control plane that cannot name them, baseBranch falls back to origin/main and authors are unchecked.
+    const status = await Promise.resolve(context.api('status')).catch(() => undefined);
+    const baseBranch = typeof status?.baseBranch === 'string' && status.baseBranch.trim() ? status.baseBranch.trim() : undefined;
+    const owner = status?.owner ? { name: String(status.owner.name), email: String(status.owner.email) } : undefined;
     const claimOwner = work.lastAssignment?.epoch === body.epoch ? work.lastAssignment.checkInOwner : null;
-    await completePreflight(root, work, body.head, { owner, claimOwner });
+    await completePreflight(root, work, body.head, { baseBranch, owner, claimOwner });
     let verification: Awaited<ReturnType<typeof selfVerification>> | { state: 'unavailable'; reason: string };
     try { verification = await selfVerification(root, work.key); } catch (error: any) { verification = { state: 'unavailable', reason: `the worktree could not be read: ${error.message}` }; }
     const submitted = await submitUntilAnswered(() => submitThroughPause(() => context.api(`work/${work.id}/submit`, body, requestId)));

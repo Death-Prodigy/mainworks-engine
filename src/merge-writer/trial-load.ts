@@ -56,6 +56,8 @@ export const trialFileTimeoutMs = 300_000;
 export const gateTrialKey = 'batch-gate';
 /** GY-3474: the owner a trial's container starts carry in their wait markers: the install and the commit it trials. */
 export const trialStartOwner = (root: string, commit: string) => `${root} ${commit}`;
+/** GY-4490: default trial containers' CPU weight (well below Docker's default 1024), so the control plane and database always get CPU first. */
+export const trialCpuShares = 128;
 /** GY-3444: the gate's containers' CPU weight (Docker's default is 1024), so under load its checks run ahead of merge trials and worker verification. */
 export const gateCpuShares = 4096;
 /** Who starts first once a start can go: the lower number. GY-3444: the batch gate's checks first, so a loaded host never starves the deploy path. */
@@ -75,7 +77,7 @@ export interface TrialLoad { slots: string; cap: number; order: number; /** GY-3
 const hostCpu = trialCpuMonitor();
 export async function trialLoad(root: string, who: keyof typeof trialStartOrder, usable = hostCpu.cores(), cores = availableParallelism()): Promise<TrialLoad> {
   const run = await readFile(join(stateDirectory(root), 'master.json'), 'utf8').then(text => JSON.parse(text).run ?? {}, () => ({}));
-  return { slots: trialSlots(), cap: trialContainerCap(cores, usable), order: trialStartOrder[who], ...(who === 'gate' ? { cpuShares: gateCpuShares, hotCap: Math.max(1, Math.floor(trialContainerCap(cores, usable) / 2)) } : {}), hotCelsius: trialHotCelsius, floorBytes: diskFloorBytes({ run }), hwmon: '/sys/class/hwmon',
+  return { slots: trialSlots(), cap: trialContainerCap(cores, usable), order: trialStartOrder[who], cpuShares: who === 'gate' ? gateCpuShares : trialCpuShares, ...(who === 'gate' ? { hotCap: Math.max(1, Math.floor(trialContainerCap(cores, usable) / 2)) } : {}), hotCelsius: trialHotCelsius, floorBytes: diskFloorBytes({ run }), hwmon: '/sys/class/hwmon',
     pressureBoundSeconds: trialPressureBoundSeconds };
 }
 const trialSlots = (home = homedir()) => join(home, '.gy', 'trial-slots');

@@ -1,5 +1,5 @@
 import { reservedCpuPrefix, reservedCpuProperties } from '../reserved-cpus.js';
-import { sessionScopeProperties } from '../session-share.js';
+import { sessionNice, sessionScopeProperties } from '../session-share.js';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { confinedRuntimeArgs } from '../worker-sandbox.js';
 import { piModelArgs } from '../master/runtimes.js';
@@ -184,10 +184,11 @@ const quoted = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 /** Inline Node reader that tees raw stdout to `stdout.jsonl` and appends each line with an ISO `at` timestamp to `transcript.jsonl` (GY-4406). */
 const transcriptStamper = "const fs=require('node:fs'),[out,log]=process.argv.slice(1);process.on('SIGTERM',()=>{});fs.writeFileSync(out,'',{mode:0o600});let p='';const emit=l=>{if(!l)return;const at=new Date().toISOString();let r;try{const v=JSON.parse(l);r=v&&typeof v==='object'&&!Array.isArray(v)?{at,...v}:{at,text:l};}catch{r={at,text:l};}try{fs.appendFileSync(log,JSON.stringify(r)+'\\n',{mode:0o600});}catch{}};process.stdin.setEncoding('utf8');process.stdin.on('data',c=>{try{fs.appendFileSync(out,c,{mode:0o600});}catch{}const ls=(p+c).split('\\n');p=ls.pop();for(const l of ls)emit(l);});process.stdin.on('end',()=>{if(p)emit(p);});";
 
-export function detachedLaunch(directory: string, id: string, command: string, args: string[], containment: RunContainment, confinement: readonly string[] = [], boundSeconds?: number, scopeProperties: readonly string[] = [], stdinFile?: string, transcriptFile?: string) {
+export function detachedLaunch(directory: string, id: string, command: string, args: string[], containment: RunContainment, confinement: readonly string[] = [], boundSeconds?: number, scopeProperties: readonly string[] = [], stdinFile?: string, transcriptFile?: string, nice?: number) {
   if (confinement.length) args = confinedRuntimeArgs(command, args);
   const files = runFiles(directory), pending = `${files.exit}.tmp`;
   const confined = confinement.map(word => `${quoted(word)} `).join('');
+  const nicePrefix = nice ? `nice -n ${nice} ` : '';
   // A bound the run enforces on itself: a scratch run has no watcher once the process that
   // started it is gone, so nothing else would stop it. A watchdog beside Pi stops the run's whole
   // group (the shell leads it) at the bound, as a watcher would, and is stopped once Pi has exited.
@@ -202,8 +203,8 @@ export function detachedLaunch(directory: string, id: string, command: string, a
     + `for grace in 1 2 3 4 5; do kill -0 $$ 2>/dev/null || exit 0; sleep 1; done; kill -KILL -$$ ) & watchdog=$!; ` : '';
   const fifo = join(directory, 'stdout.fifo');
   const runCmd = transcriptFile
-    ? `rm -f ${quoted(fifo)}; mkfifo -m 600 ${quoted(fifo)}; ${quoted(process.execPath)} -e ${quoted(transcriptStamper)} ${quoted(files.stdout)} ${quoted(transcriptFile)} <${quoted(fifo)} & reader=$!; ${confined}"$0" "$@" <${stdinFile ? quoted(stdinFile) : '/dev/null'} >${quoted(fifo)} 2>${quoted(files.stderr)}; code=$?; wait "$reader"; rm -f ${quoted(fifo)}; `
-    : `${confined}"$0" "$@" <${stdinFile ? quoted(stdinFile) : '/dev/null'} >${quoted(files.stdout)} 2>${quoted(files.stderr)}; code=$?; `;
+    ? `rm -f ${quoted(fifo)}; mkfifo -m 600 ${quoted(fifo)}; ${quoted(process.execPath)} -e ${quoted(transcriptStamper)} ${quoted(files.stdout)} ${quoted(transcriptFile)} <${quoted(fifo)} & reader=$!; ${nicePrefix}${confined}"$0" "$@" <${stdinFile ? quoted(stdinFile) : '/dev/null'} >${quoted(fifo)} 2>${quoted(files.stderr)}; code=$?; wait "$reader"; rm -f ${quoted(fifo)}; `
+    : `${nicePrefix}${confined}"$0" "$@" <${stdinFile ? quoted(stdinFile) : '/dev/null'} >${quoted(files.stdout)} 2>${quoted(files.stderr)}; code=$?; `;
   const script = `trap : TERM INT HUP; ${watchdog}if command -v "$0" >/dev/null 2>&1; then ${runCmd}`
     + `else printf '%s: command not found\\n' "$0" >${quoted(files.stderr)}; code=spawn; fi; ${watchdog ? 'kill -TERM "$watchdog" 2>/dev/null; ' : ''}printf '%s\\n' "$code" >${quoted(pending)} && mv -f ${quoted(pending)} ${quoted(files.exit)}`;
   const shell = [...reservedCpuPrefix(), '/bin/sh', '-c', script, command, ...args];
@@ -213,7 +214,7 @@ export function detachedLaunch(directory: string, id: string, command: string, a
 
 /** GY-3438: an agent session's launch — a worker, reviewer or producer — whose scope carries the session's CPU and memory share. */
 export const sessionLaunch = (directory: string, id: string, command: string, args: string[], containment: RunContainment, confinement: readonly string[] = [], stdinFile?: string, transcriptFile?: string) =>
-  detachedLaunch(directory, id, command, args, containment, confinement, undefined, containment === 'systemd' ? sessionScopeProperties() : [], stdinFile, transcriptFile);
+  detachedLaunch(directory, id, command, args, containment, confinement, undefined, containment === 'systemd' ? sessionScopeProperties() : [], stdinFile, transcriptFile, sessionNice);
 
 /** A process's start time (/proc/PID/stat), which tells it from a later process given the same pid. */
 export function processIdentity(pid: number): string | null {

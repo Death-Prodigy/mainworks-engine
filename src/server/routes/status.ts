@@ -72,7 +72,10 @@ export const statusRoutes = defineRoutes('status', [
     const database = await readDatabaseCapacity(services.engine.store.pool);
     return { warning: databaseBoundWarning(database), size: databaseSizeLine(database), compaction: compactionLine(lastCompaction()), largestEventKinds: largestEventKindsLine(lastLargestEventKinds()) };
   } },
-  { method: 'GET', path: '/api/slowest-query', handle: async ({ url }) => ({ slowest: slowestQuery(Date.now(), url.searchParams.get('name') ?? ''), lockHold: longestLockHold() }) },
+  { method: 'GET', path: '/api/slowest-query', handle: async ({ url, services }) => {
+    const tick = services.engine.reconcileTicks.at(-1);
+    return { slowest: slowestQuery(Date.now(), url.searchParams.get('name') ?? ''), lockHold: longestLockHold(), lastReconcile: tick ? { at: tick.at, ms: tick.ms } : null };
+  } },
   {
     method: 'GET', path: '/api/status',
     async handle({ actor, req, url, services, operatorVisible }) {
@@ -122,7 +125,7 @@ export const statusRoutes = defineRoutes('status', [
       const gate = servingRoot ? readGateRecord(gateRecordPath(servingRoot)) : null;
       const released = new Map<string, number>((await engine.store.pool.query("SELECT work_id, min(created_at) AS at FROM events WHERE kind='ready' AND work_id = ANY($1::uuid[]) GROUP BY work_id", [timed.map(item => item.id)])).rows.map(row => [row.work_id, (row.at as Date).getTime()]));
       return { workerVerifications: pendingWorkerVerifications(services, actor, visibleWork), actor, humanOnly, app, delegation: delegationSnapshot(principals.map(p => p.actor), visibleWork, observedAt.getTime(), limits), repository: repository || null,
-        baseBranch: process.env.GITHUB_BASE_BRANCH ?? 'main', starvedJobs, jobs, deploy, serving, live, pipelineTime: pipelineTime(timed, released, observedAt.getTime()),
+        baseBranch: engine.baseBranch, starvedJobs, jobs, deploy, serving, live, pipelineTime: pipelineTime(timed, released, observedAt.getTime()),
         // GY-3399: the week's batch-gate reverts beside the week's gates removed, each naming its items, for the header.
         thisWeek: servingRoot && actor.role !== 'operator-agent' ? await thisWeekReport(servingRoot, observedAt.getTime()) : null,
         // GY-3833: non-blank lines in src/ and tests/ at the latest verified commit, with the seven-day change, for Home's status line.
@@ -181,6 +184,8 @@ export const statusRoutes = defineRoutes('status', [
           panes: loopRegistry(engine).live(observedAt) ? loopPanesRegistry(engine).latest : null,
           // GY-3277: and where this install's parts run as it last named them — units, containers, port, URL, directories, CLI — for the Setup page's panel.
           where: loopRegistry(engine).live(observedAt) ? loopWhereRegistry(engine).latest : null },
+        // GY-4490: the server's last reconciliation tick time, so status flags CPU starvation past 10 s.
+        lastReconcile: (tick => tick ? { at: tick.at, ms: tick.ms } : null)(engine.reconcileTicks.at(-1)),
         now: observedAt.toISOString(), release: releaseInfo(), schema: schemaVersion };
     },
   },

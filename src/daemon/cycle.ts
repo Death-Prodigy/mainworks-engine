@@ -1,28 +1,27 @@
 import { caretakerStep } from './caretaker.js';
 import { WorkerSandboxError } from '../worker-sandbox.js';
-import type { RuntimeSession } from '../model/sessions.js';
+import { endedRuntimeStates, type RuntimeSession } from '../model/sessions.js';
 import { sessionAgents } from '../session-inventory.js';
 // Concern: one coordination cycle — snapshot, close, dispatch, merge writer, persist, in that order.
 import { existsSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { basename, resolve, sep } from 'node:path';
 import { dataDirectory } from '../install/worktree-root.js';
 import { sessionName } from '../session-name.js';
 import { observationWindowHold, type Work } from '../model/work.js';
 import { parkedOnHuman } from '../model/human-request.js';
 import { formatDuration } from '../model/duration.js';
-import type { MasterConfig, WorkerProfile } from '../master/profiles.js';
+import type { MasterConfig } from '../master/profiles.js';
 import { workersAllowed } from '../master/worker-pool.js';
 import { assertDispatchable, HeadlessWorkerExit, workerRunHandle, type WorkerRun } from '../master/dispatch.js';
 import { providerLimit, type ExhaustionSignal } from '../model/capacity.js';
-import { endedRuntimeStates } from '../model/sessions.js';
-import { checkoutTrustLine, type CheckoutTrustFleet } from '../harness.js';
+import { checkoutTrustLine } from '../harness.js';
 import { detectRuntimeExhaustion } from '../master/runtime-prompt.js';
 import { dispatchSort, inPipeline, resourceConflicts, sharedPlannedTestFiles, sharedResources } from '../coordination.js';
 import { capacityRefusal } from '../fleet.js';
 import type { CoordinationRounds } from '../server/work-view.js';
 import { masterCauses, masterCausePrompt, messageCauses, notMovingWakeRepeatMs, unclaimedAttention, type MasterCause } from './master-stalled-delivery.js';
 import { accountNames, advanceFailureRuns, diagnosisSection, failureHeld, normalizeFailureReason, repeatingItems } from './repeated-failure.js';
-import { reworkCapHeld, reworkCapLabel } from '../model/rework-ground.js';
+import { reworkCapHeld } from '../model/rework-ground.js';
 import { captureConversation } from '../master/conversation.js';
 import { masterHandover } from '../master/master-session.js';
 import { stableCliPath } from '../install/cli-release.js';
@@ -30,7 +29,6 @@ import { herdrWorkspaceOf } from '../master/herdr.js';
 import { launchGraceMs, liveSessions } from '../model/registry-sessions.js';
 import { paneAlreadyGone } from '../request-settlement.js';
 import { actionDetailMax, actionLine, cycleMetricsSchema, emptyMasterSession, type DaemonAction, type DaemonActionKind, type DaemonState, type MasterSessionState, message, pruneDaemonState, storeAction, touchStanding } from './state.js';
-import { basename } from 'node:path';
 import { dispatchKey, reconcilePendingActions } from './reconcile.js';
 import { neededRework, reworkKey } from './rework.js';
 import { dueHumanProofs } from '../model/human-proof.js';
@@ -42,7 +40,7 @@ import { skipHostHelperUpdate } from '../hosts.js';
 import { attemptClaimedAt, attemptProgressFresh, attemptProgressWindowMs } from '../model/attempt-bound.js';
 import { attemptBoundMs, attemptCeilingMs, boundMinutes } from '../master/attempt-bound.js';
 import { backedOffAccounts, canaryOffer, canaryVerdict, profileHealth, recordLaunchFailure } from './sessions.js';
-import { pinnedInstall, repinRuntime, type AgentRegistry, type CanaryOffer } from '../model/registry.js';
+import { pinnedInstall, repinRuntime, type CanaryOffer } from '../model/registry.js';
 import { type DaemonEffects, record } from './effects.js';
 import { mergeWriterStep, snapshotLedger } from './cycle-merge-writer.js';
 import type { MergeWriterState } from './merge-writer-state.js';
@@ -77,7 +75,6 @@ export type CycleStep = typeof cycleSteps[number];
 export const stepFailureThreshold = 10;
 /** The cursor key of one step's standing repeated-failure line. */
 export const stepFailureKey = (step: string) => `step-failure:${step}`;
-const stepRunningKey = (step: string) => `step-running:${step}`;
 const stuckStepBoundMs = 10 * 60_000;
 const runningSteps = new WeakMap<DaemonState, Map<CycleStep, { startedAt: number; stuck?: NodeJS.Timeout }>>();
 /** Standing step-failure and still-running lines on the cursor, newest first. */
@@ -193,7 +190,7 @@ export async function runCycle(config: MasterConfig, state: DaemonState, effects
   const running = runningSteps.get(state) ?? (() => { const map = new Map<CycleStep, { startedAt: number; stuck?: NodeJS.Timeout }>(); runningSteps.set(state, map); return map; })();
   const step = async <T>(name: CycleStep, body: () => Promise<T>): Promise<T | undefined> => {
     const boundMs = (typeof stuckBoundMs === 'function' ? stuckBoundMs(name) : stuckBoundMs) ?? stuckStepBoundMs;
-    const runningKey = stepRunningKey(name), prior = running.get(name);
+    const runningKey = `step-running:${name}`, prior = running.get(name);
     const runningLine = (since: string) => `The loop's ${name} step is still running since ${since}; skipping it until it settles`;
     const exitStuck = (since: string) => { log(`[mainworks-master] cycle ${state.cycle}: the ${name} step has been running since ${since} and never settled; exiting`); process.exit(1); };
     if (prior) {
@@ -295,100 +292,82 @@ const closePane = async (effects: DaemonEffects, pane: string | null | undefined
 const recordSessionPatch = (effects: DaemonEffects, item: Work, session: NonNullable<Work['sessions']>[number], patch: { state: 'running' | 'finished'; outcome?: string; workTree?: { head: string | null; dirty: string | null; at: string } }) =>
   effects.recordSession?.(item, { id: session.id, kind: session.kind, principal: session.principal, runtime: session.runtime, host: session.host, subject: session.subject, ...patch });
 
-/** Why a running session's item no longer needs it, or null while it does. */
-function sessionEnded(item: Work, session: NonNullable<Work['sessions']>[number], clock: number): string | null {
-  if (item.stage === 'done') return `${item.key} is done`;
-  if (session.kind !== 'implementation') return null;
-  const epoch = sessionEpoch(session), lease = item.lease;
-  if (!lease || lease.owner !== session.principal || lease.epoch !== epoch) return `${item.key}'s attempt ${epoch} has ended`;
-  if (Date.parse(lease.expiresAt) <= clock) return `${item.key}'s lease for attempt ${epoch} lapsed`;
-  return null;
-}
-
-/** GY-2956: attempt whose lapsed lease control-plane reconciliation already cleared, returned as owner+epoch if its worktree is on this host. */
-function reconciledAttempt(item: Work, hostId: string): Pick<NonNullable<Work['lease']>, 'epoch' | 'owner'> | null {
-  const end = (item as Work & CoordinationRounds).attemptEnd;
-  if (!end || end.end !== 'expired' || end.epoch !== item.epoch) return null;
-  if ((item.capacity?.exhaustions ?? []).some(entry => entry.role === 'worker' && entry.epoch === end.epoch)) return null;
-  const space = item.workspaces?.find(entry => entry.epoch === end.epoch && entry.host === hostId);
-  return space ? { owner: space.owner, epoch: end.epoch } : null;
-}
-
-/** The ended attempts' worktrees on this host: no live lease and no running session holds their epoch. */
-function endedAttemptWorktrees(work: Work[], hostId: string, now: number) {
-  return work.flatMap(item => (item.workspaces ?? []).filter(space => space.host === hostId
-    // GY-3632, GY-3689: skip worktrees reused by a later epoch or an open submitted item's rework.
-    && !(item.workspaces ?? []).some(later => later.epoch > space.epoch && later.host === hostId && later.path === space.path)
-    && !(item.stage !== 'done' && item.submission && reworkWorktreePath(item, space.branch, hostId) === space.path)
-    && !(item.lease && item.lease.epoch === space.epoch && Date.parse(item.lease.expiresAt) > now)
-    && !(item.sessions ?? []).some(handle => handle.kind === 'implementation' && handle.state === 'running' && sessionEpoch(handle) === space.epoch))
-    .map(space => ({ item, space })));
-}
-
-/** GY-3346: end live registry sessions recorded on another host so their role slots return before dispatch. */
-async function endForeignHostSessions(cycle: Cycle) {
-  const { config, effects } = cycle;
-  if (!effects.registry || !effects.endRegistrySession) return;
-  const registry = await effects.registry().catch(() => null);
-  for (const session of liveSessions({ sessions: registry?.sessions ?? [] })) {
-    if (session.host === config.hostId) continue;
-    await tryNote(cycle, `close:registry:${session.id}`, 'close', session.work, async () => {
-      await effects.endRegistrySession!(session.id, `recorded on ${session.host}, this install runs on ${config.hostId}`);
-      return `Ended the ${session.role} registry session ${session.id}: recorded on ${session.host}, this install runs on ${config.hostId}`;
-    }, `Could not end the ${session.role} registry session ${session.id} recorded on ${session.host}`);
-  }
-}
-
-/** Bound the runtime call itself, not just its subsequent pane-disappearance polling. */
-async function closeWithin(body: () => void | Promise<void>): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    await Promise.race([Promise.resolve().then(body), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('session close timed out after 5s; retrying next cycle')), 5_000);
-    })]);
-  } finally { clearTimeout(timer); }
-}
-
-/** GY-3397, GY-3226: remove an ended worktree beside the cycle (up to 3 attempts per key). */
-function removeBeside(cycle: Cycle, key: string, work: string, path: string, force: boolean, done: string, failed: string) {
-  const { state, effects } = cycle, prior = state.actions[key];
-  if (prior && (prior.state === 'done' || prior.attempts >= 3)) return;
-  cycle.launcher.submit(key, [], async sink => {
-    try { if (await effects.removeWorktree!(path, force)) { tallyLeftovers(state, 'worktrees'); if (state.leftovers.worktreeDisk) state.leftovers.worktreeDisk.stale = true; sink.push(await recordAction(cycle, key, 'reclaim', work, 'done', done)); } }
-    catch (error) { sink.push(await recordAction(cycle, key, 'reclaim', work, 'failed', `${failed}: ${message(error)}`)); }
-  });
-}
-
 async function closeStep(cycle: Cycle) {
   const attemptedPanes = new Set<string>(), original = cycle.effects;
-  cycle = { ...cycle, effects: { ...original, closeSession: pane => { attemptedPanes.add(pane); return closeWithin(() => original.closeSession(pane)); } } };
+  cycle = { ...cycle, effects: { ...original, closeSession: pane => {
+    attemptedPanes.add(pane);
+    let timer: NodeJS.Timeout | undefined;
+    return Promise.race([Promise.resolve().then(() => original.closeSession(pane)), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('session close timed out after 5s; retrying next cycle')), 5_000);
+    })]).finally(() => clearTimeout(timer));
+  } } };
   const { config, state, effects, snapshot, clock } = cycle;
   for (const item of snapshot.work) if (item.stage === 'done') delete state.actions[earlyExitKey(item)];
+  // Close ended, failed-launch, or attempt-bound sessions and record worktree progress on live ones (GY-2961).
   await Promise.all(snapshot.work.flatMap(item => (item.sessions ?? []).map(async session => {
-    const here = session.host === config.hostId;
-    if (!here && session.state !== 'running') return;
-    const key = `close:${item.id}:${session.id}`;
-    if (state.actions[key]?.state === 'done' || (session.state !== 'running' && item.stage === 'done')) return;
+    const here = session.host === config.hostId, key = `close:${item.id}:${session.id}`;
+    if ((!here && session.state !== 'running') || state.actions[key]?.state === 'done' || (session.state !== 'running' && item.stage === 'done')) return;
     const failure = item.stage === 'done' || !here ? null : await workerLaunchHealth(cycle, item, session);
     if (session.state !== 'running' && !failure) return;
-    const reason = sessionEnded(item, session, clock) ?? (session.state !== 'running' ? failure : null);
+    const epoch = sessionEpoch(session), lease = item.lease;
+    const endedReason = item.stage === 'done' ? `${item.key} is done`
+      : session.kind !== 'implementation' ? null
+      : !lease || lease.owner !== session.principal || lease.epoch !== epoch ? `${item.key}'s attempt ${epoch} has ended`
+      : Date.parse(lease.expiresAt) <= clock ? `${item.key}'s lease for attempt ${epoch} lapsed` : null;
+    const reason = endedReason ?? (session.state !== 'running' ? failure : null);
+    const closeAndRecord = (outcome: string, failed: string, run: () => Promise<string>) =>
+      tryNote(cycle, key, 'close', item.key, async () => {
+        if (here) await closePane(effects, session.pane);
+        const detail = await run();
+        await recordSessionPatch(effects, item, session, { state: 'finished', outcome: outcome.slice(0, 500) });
+        return detail;
+      }, failed, session.principal);
     if (reason) {
-      await tryNote(cycle, key, 'close', item.key, async () => {
-        if (here) { await closePane(effects, session.pane); if (session.pane) tallyLeftovers(state, 'panes'); }
-        await recordSessionPatch(effects, item, session, { state: 'finished', outcome: (failure ?? `closed by the loop: ${reason}${here ? '' : ` (it ran on ${session.host})`}`).slice(0, 500) });
+      await closeAndRecord(failure ?? `closed by the loop: ${reason}${here ? '' : ` (it ran on ${session.host})`}`, `Could not close ${session.id}`, async () => {
+        if (here && session.pane) tallyLeftovers(state, 'panes');
         return `Closed ${session.id}${session.pane ? ` (pane ${session.pane})` : ''}: ${failure ?? reason}`;
-      }, `Could not close ${session.id}`, session.principal);
+      });
       return;
     }
-    if (here) await attemptBoundStep(cycle, item, session);
+    if (!here || session.kind !== 'implementation' || !effects.endAttemptBound) return;
+    const claimedAt = attemptClaimedAt(item, epoch);
+    if (!claimedAt || !Number.isFinite(Date.parse(claimedAt))) return;
+    const space = item.workspaces?.find(entry => entry.epoch === epoch && entry.host === config.hostId);
+    const reading = space ? await Promise.resolve(effects.worktreeState?.(space)).catch(() => null) ?? null : null;
+    const changed = !!reading && (!session.workTree || session.workTree.head !== reading.head || session.workTree.dirty !== reading.dirty);
+    if (reading && changed) try {
+      await recordSessionPatch(effects, item, session, { state: 'running', workTree: { ...reading, at: iso(clock) } });
+      session.updatedAt = iso(clock);
+    } catch { /* the reading stands for the next cycle */ }
+    const age = clock - Date.parse(claimedAt), bound = attemptBoundMs(config.run), ceiling = attemptCeilingMs(config.run);
+    if (age < bound || (age < ceiling && (changed || attemptProgressFresh(item, epoch, session.principal, claimedAt, clock)))) return;
+    const why = age >= ceiling
+      ? `it ran past the ${boundMinutes(ceiling)} ceiling with no submission, however steadily it progressed`
+      : `it made no commit and no file change for ${boundMinutes(attemptProgressWindowMs)} past the ${boundMinutes(bound)} bound`;
+    await closeAndRecord(`stopped by the attempt bound: ${why}`, `Could not end ${session.id} at its attempt bound`, async () => {
+      const kept = await effects.endAttemptBound!(item, session, why);
+      return `Ended ${session.id}${session.pane ? ` (pane ${session.pane})` : ''}: the attempt ${why}${kept?.state === 'committed' && kept.commit ? `; its uncommitted work is kept as ${kept.commit.slice(0, 12)}` : kept?.state === 'discarded' ? `; its uncommitted work could not be kept (${kept.detail ?? 'no detail'})` : ', and its worktree is as the attempt left it'}`;
+    });
   })));
-  await endForeignHostSessions(cycle);
+  // GY-3346: end live registry sessions recorded on another host so their role slots return before dispatch.
+  if (effects.registry && effects.endRegistrySession) {
+    const registry = await effects.registry().catch(() => null);
+    for (const session of liveSessions({ sessions: registry?.sessions ?? [] })) {
+      if (session.host === config.hostId) continue;
+      await tryNote(cycle, `close:registry:${session.id}`, 'close', session.work, async () => {
+        await effects.endRegistrySession!(session.id, `recorded on ${session.host}, this install runs on ${config.hostId}`);
+        return `Ended the ${session.role} registry session ${session.id}: recorded on ${session.host}, this install runs on ${config.hostId}`;
+      }, `Could not end the ${session.role} registry session ${session.id} recorded on ${session.host}`);
+    }
+  }
   if (effects.reclaimLease) for (const item of snapshot.work) {
     if (item.stage === 'done' || item.submission) continue;
-    const lease = item.lease;
+    const lease = item.lease, end = (item as Work & CoordinationRounds).attemptEnd;
     // GY-2953, GY-2956: preserve uncommitted work on a lapsed or already-reconciled expired lease.
-    const ended = lease ? (Date.parse(lease.expiresAt) <= clock ? lease : null)
-      : effects.endExpiredLease ? reconciledAttempt(item, config.hostId) : null;
+    const reconciled = !lease && effects.endExpiredLease && end?.end === 'expired' && end.epoch === item.epoch
+      && !(item.capacity?.exhaustions ?? []).some(entry => entry.role === 'worker' && entry.epoch === end.epoch)
+      ? item.workspaces?.find(entry => entry.epoch === end.epoch && entry.host === config.hostId) : null;
+    const ended = lease ? (Date.parse(lease.expiresAt) <= clock ? lease : null) : reconciled ? { owner: reconciled.owner, epoch: reconciled.epoch } : null;
     if (!ended) continue;
     await tryNote(cycle, `reclaim:lease:${item.id}:${ended.epoch}`, 'reclaim', item.key, async () => {
       const kept = effects.endExpiredLease ? await effects.endExpiredLease(item, ended) : null;
@@ -398,22 +377,37 @@ async function closeStep(cycle: Cycle) {
         : `${item.key}: the lease ${ended.owner} held under epoch ${ended.epoch} lapsed with nothing submitted; the control plane reconciles it`;
     }, `${item.key}: the lapsed lease could not be reconciled`, ended.owner, true);
   }
-  // GY-3191, GY-3691: force-remove worktrees of done items or superseded epochs.
-  if (effects.removeWorktree) for (const { item, space } of endedAttemptWorktrees(snapshot.work, config.hostId, clock)) {
-    const force = item.stage === 'done' || space.epoch < item.epoch;
-    removeBeside(cycle, `worktree:${item.id}:${space.epoch}${force ? ':forced' : ''}`, item.key, space.path, force,
-      `Removed ${item.key} epoch ${space.epoch}'s worktree ${space.path}: its attempt ended`,
-      `Could not remove ${item.key} epoch ${space.epoch}'s worktree ${space.path}`);
-  }
-  // GY-3341, GY-3691: remove leftover `GY-N-EPOCH` worktrees of settled items absent from or done in the snapshot.
-  if (effects.removeWorktree && effects.attemptWorktrees) for (const leftover of await effects.attemptWorktrees()) {
-    const named = /^(GY-\d+)-(\d+)$/i.exec(basename(leftover.path));
-    if (!named) continue;
-    const held = snapshot.work.find(item => item.key.toUpperCase() === named[1].toUpperCase());
-    if (held ? held.stage !== 'done' || held.workspaces?.length : leftover.changedAt >= clock) continue;
-    removeBeside(cycle, `worktree:${named[1].toLowerCase()}-${named[2]}:forced`, named[1].toUpperCase(), leftover.path, true,
-      `Removed the worktree ${leftover.path} of settled ${named[1].toUpperCase()} epoch ${named[2]}: nothing will resume in it`,
-      `Could not remove the worktree ${leftover.path} of settled ${named[1].toUpperCase()}`);
+  // GY-3191, GY-3341, GY-3397, GY-3691: remove ended and leftover worktrees beside the cycle (up to 3 attempts per key).
+  if (effects.removeWorktree) {
+    const removeWorktree = (key: string, work: string, path: string, force: boolean, done: string, failed: string) => {
+      const prior = state.actions[key];
+      if (prior && (prior.state === 'done' || prior.attempts >= 3)) return;
+      cycle.launcher.submit(key, [], async sink => {
+        try { if (await effects.removeWorktree!(path, force)) { tallyLeftovers(state, 'worktrees'); if (state.leftovers.worktreeDisk) state.leftovers.worktreeDisk.stale = true; sink.push(await recordAction(cycle, key, 'reclaim', work, 'done', done)); } }
+        catch (error) { sink.push(await recordAction(cycle, key, 'reclaim', work, 'failed', `${failed}: ${message(error)}`)); }
+      });
+    };
+    for (const item of snapshot.work) for (const space of item.workspaces ?? []) {
+      // GY-3632, GY-3689: skip worktrees reused by a later epoch, an open submitted item's rework, a live lease, or a running session.
+      if (space.host !== config.hostId
+        || (item.workspaces ?? []).some(later => later.epoch > space.epoch && later.host === config.hostId && later.path === space.path)
+        || (item.stage !== 'done' && item.submission && reworkWorktreePath(item, space.branch, config.hostId) === space.path)
+        || (item.lease && item.lease.epoch === space.epoch && Date.parse(item.lease.expiresAt) > clock)
+        || (item.sessions ?? []).some(handle => handle.kind === 'implementation' && handle.state === 'running' && sessionEpoch(handle) === space.epoch)) continue;
+      const force = item.stage === 'done' || space.epoch < item.epoch;
+      removeWorktree(`worktree:${item.id}:${space.epoch}${force ? ':forced' : ''}`, item.key, space.path, force,
+        `Removed ${item.key} epoch ${space.epoch}'s worktree ${space.path}: its attempt ended`,
+        `Could not remove ${item.key} epoch ${space.epoch}'s worktree ${space.path}`);
+    }
+    for (const leftover of await effects.attemptWorktrees?.() ?? []) {
+      const named = /^(GY-\d+)-(\d+)$/i.exec(basename(leftover.path));
+      if (!named) continue;
+      const workKey = named[1].toUpperCase(), held = snapshot.work.find(item => item.key.toUpperCase() === workKey);
+      if (held ? held.stage !== 'done' || held.workspaces?.length : leftover.changedAt >= clock) continue;
+      removeWorktree(`worktree:${named[1].toLowerCase()}-${named[2]}:forced`, workKey, leftover.path, true,
+        `Removed the worktree ${leftover.path} of settled ${workKey} epoch ${named[2]}: nothing will resume in it`,
+        `Could not remove the worktree ${leftover.path} of settled ${workKey}`);
+    }
   }
   // GY-3691: measure worktree disk use beside the cycle when missing, stale, or over an hour old.
   const reading = state.leftovers.worktreeDisk;
@@ -440,8 +434,7 @@ async function closeStep(cycle: Cycle) {
     }, `Could not release ${session.id}'s agent-registry session`, session.principal ?? null, true);
   }
   // GY-3188: close idle panes whose session ended or whose runtime exited in a removed worktree.
-  const launched = new Set(snapshot.work.flatMap(item => (item.sessions ?? []).map(session => session.pane)));
-  const ended = new Set<string>(), live = new Set<string>();
+  const launched = new Set<string>(), ended = new Set<string>(), live = new Set<string>();
   const judge = (item: Work, session: NonNullable<Work['sessions']>[number]) => {
     if (!session.pane) return;
     launched.add(session.pane);
@@ -471,12 +464,14 @@ async function closeStep(cycle: Cycle) {
     await tryNote(cycle, `pane:${pane}`, 'close', null, async () => { await closePane(effects, pane); tallyLeftovers(state, 'panes'); return `Closed pane ${pane}: ${why}`; }, `Could not close pane ${pane}`);
   }
   await effects.sweepCheckouts?.();
-  const orphans = await effects.stopOrphanedProcesses?.() ?? [];
-  tallyLeftovers(state, 'processes', orphans.length);
-  if (orphans.length) await note(cycle, `orphans:${state.cycle}`, 'reclaim', null, 'done', `Stopped ${orphans.join(', ')}: still running against a removed worktree`);
-  const trials = await effects.stopOrphanTrials?.() ?? [];
-  tallyLeftovers(state, 'trialContainers', trials.length);
-  if (trials.length) await note(cycle, `trial-orphans:${state.cycle}`, 'reclaim', null, 'done', `Stopped ${trials.join(', ')}: a trial container whose checkout is gone or that outlived twice the trial deadline`);
+  for (const [fn, bucket, prefix, why] of [
+    [effects.stopOrphanedProcesses, 'processes', 'orphans', 'still running against a removed worktree'],
+    [effects.stopOrphanTrials, 'trialContainers', 'trial-orphans', 'a trial container whose checkout is gone or that outlived twice the trial deadline'],
+  ] as const) {
+    const stopped = await fn?.() ?? [];
+    tallyLeftovers(state, bucket, stopped.length);
+    if (stopped.length) await note(cycle, `${prefix}:${state.cycle}`, 'reclaim', null, 'done', `Stopped ${stopped.join(', ')}: ${why}`);
+  }
   // GY-4128: hourly job-leftovers reclaim and CLI release sweep run beside the cycle, one at a time.
   let reclaimDone: Promise<void> | undefined;
   if (effects.reclaimJobLeftovers) {
@@ -509,16 +504,31 @@ async function closeStep(cycle: Cycle) {
       if (releases?.left.length) cycle.log(`[mainworks-master] CLI release copies left in place: ${releases.left.join('; ')}`);
     });
   }
-  const restamped = await cycle.effects.repairCliStamp?.().catch(error => { cycle.log(`[mainworks-master] the CLI release stamp check failed: ${message(error)}`); return null; });
+  const restamped = await effects.repairCliStamp?.().catch(error => { cycle.log(`[mainworks-master] the CLI release stamp check failed: ${message(error)}`); return null; });
   if (restamped) await note(cycle, `cli-stamp:${restamped.commit}`, 'reclaim', null, 'done', `Restored the CLI release commit stamp ${restamped.file} to ${restamped.commit.slice(0, 12)}, the commit checked out in it (was ${restamped.was?.slice(0, 12) ?? 'missing'})`);
   await diskHeadroomStep(reclaimDone ? { ...cycle, afterReclaim: reclaimDone } : cycle);
   await cpuPressureStep(cycle);
-  await environmentBlockersStep(cycle);
+  // GY-3553: clear host-caused blockers once their cause clears; person/change blockers stay.
+  if (effects.unblock && effects.environmentReadings) {
+    const blocked = snapshot.work.flatMap(item => {
+      const cause = item.stage !== 'done' && item.blocker && !item.lease ? environmentCause(item.blocker) : null;
+      return cause ? [{ item, cause }] : [];
+    });
+    if (blocked.length) {
+      const readings = { ...await effects.environmentReadings(), heatClear: heatClear(state) };
+      for (const { item, cause } of blocked) {
+        const key = `environment-unblock:${item.id}:${item.blockedAt ?? item.revision}`;
+        if (state.actions[key]?.state === 'done' || !await causeCleared(cause, item, readings)) continue;
+        const reason = `The loop cleared the blocker: the ${cause} has cleared`;
+        await tryNote(cycle, key, 'blocker', item.key, async () => { await effects.unblock!(item, reason); return `${item.key}: ${reason}`; }, `Could not clear ${item.key}'s blocker (${cause} cleared)`);
+      }
+    }
+  }
   sessionUsageStep(cycle);
-  const previousHosts = cycle.state.hosts;
-  if (cycle.effects.hostReadings) {
-    const nextHosts = await cycle.effects.hostReadings(previousHosts).catch(error => { cycle.log(`[mainworks-master] the host readings failed: ${message(error)}`); return previousHosts; });
-    cycle.state.hosts = nextHosts.map(entry => {
+  const previousHosts = state.hosts;
+  if (effects.hostReadings) {
+    const nextHosts = await effects.hostReadings(previousHosts).catch(error => { cycle.log(`[mainworks-master] the host readings failed: ${message(error)}`); return previousHosts; });
+    state.hosts = nextHosts.map(entry => {
       if (!entry.older || entry.away || entry.updateError) return entry;
       const prev = previousHosts.find(host => host.host === entry.host);
       return skipHostHelperUpdate(prev, cycle.now())
@@ -526,90 +536,25 @@ async function closeStep(cycle: Cycle) {
         : entry;
     });
   }
-  if (cycle.effects.refreshHostHelper) {
-    for (const entry of cycle.state.hosts) {
-      if (entry.local || entry.away || !entry.older || skipHostHelperUpdate(entry, cycle.now())) continue;
-      cycle.launcher.submit(`host-helper-refresh:${entry.host}`, [], async () => {
-        let error: string | null = null;
-        try { error = (await cycle.effects.refreshHostHelper!(entry.host, entry.login)) ?? null; }
-        catch (thrown) { error = message(thrown); }
-        if (error) {
-          const failedAt = iso(cycle.now());
-          cycle.state.hosts = cycle.state.hosts.map(host => host.host === entry.host ? { ...host, updateError: error!, updateFailedAt: failedAt, updateDigest: hostShimDigest } : host);
-          cycle.log(`[mainworks-master] host helper refresh failed for ${entry.host}: ${error}`);
-          await cycle.effects.persist(cycle.state).catch(() => {});
-        }
-      });
-    }
+  if (effects.refreshHostHelper) for (const entry of state.hosts) {
+    if (entry.local || entry.away || !entry.older || skipHostHelperUpdate(entry, cycle.now())) continue;
+    cycle.launcher.submit(`host-helper-refresh:${entry.host}`, [], async () => {
+      let error: string | null = null;
+      try { error = (await effects.refreshHostHelper!(entry.host, entry.login)) ?? null; }
+      catch (thrown) { error = message(thrown); }
+      if (error) {
+        state.hosts = state.hosts.map(host => host.host === entry.host ? { ...host, updateError: error!, updateFailedAt: iso(cycle.now()), updateDigest: hostShimDigest } : host);
+        cycle.log(`[mainworks-master] host helper refresh failed for ${entry.host}: ${error}`);
+        await effects.persist(state).catch(() => {});
+      }
+    });
   }
-}
-
-/** GY-3553: clear host-caused blockers once their cause clears; person/change blockers stay. */
-async function environmentBlockersStep(cycle: Cycle) {
-  const { effects, state } = cycle;
-  if (!effects.unblock || !effects.environmentReadings) return;
-  const blocked = cycle.snapshot.work.flatMap(item => {
-    const cause = item.stage !== 'done' && item.blocker && !item.lease ? environmentCause(item.blocker) : null;
-    return cause ? [{ item, cause }] : [];
-  });
-  if (!blocked.length) return;
-  const readings = { ...await effects.environmentReadings(), heatClear: heatClear(state) };
-  for (const { item, cause } of blocked) {
-    const key = `environment-unblock:${item.id}:${item.blockedAt ?? item.revision}`;
-    if (state.actions[key]?.state === 'done' || !await causeCleared(cause, item, readings)) continue;
-    const reason = `The loop cleared the blocker: the ${cause} has cleared`;
-    await tryNote(cycle, key, 'blocker', item.key, async () => { await effects.unblock!(item, reason); return `${item.key}: ${reason}`; }, `Could not clear ${item.key}'s blocker (${cause} cleared)`);
-  }
-}
-
-/** GY-2961: record worktree progress on the session handle and stop attempts past their progress bound or ceiling. */
-async function attemptBoundStep(cycle: Cycle, item: Work, session: NonNullable<Work['sessions']>[number]): Promise<boolean> {
-  const { config, effects, clock } = cycle;
-  if (session.kind !== 'implementation' || !effects.endAttemptBound) return false;
-  const epoch = sessionEpoch(session), lease = item.lease;
-  if (!lease || lease.owner !== session.principal || lease.epoch !== epoch || Date.parse(lease.expiresAt) <= clock) return false;
-  const claimedAt = attemptClaimedAt(item, epoch);
-  if (!claimedAt || !Number.isFinite(Date.parse(claimedAt))) return false;
-  const space = item.workspaces?.find(entry => entry.epoch === epoch && entry.host === config.hostId);
-  const reading = space ? await Promise.resolve(effects.worktreeState?.(space)).catch(() => null) ?? null : null;
-  const changed = !!reading && (!session.workTree || session.workTree.head !== reading.head || session.workTree.dirty !== reading.dirty);
-  if (reading && changed) {
-    try {
-      await recordSessionPatch(effects, item, session, { state: 'running', workTree: { ...reading, at: iso(clock) } });
-      session.updatedAt = iso(clock);
-    } catch { /* the reading stands for the next cycle */ }
-  }
-  const age = clock - Date.parse(claimedAt), bound = attemptBoundMs(config.run), ceiling = attemptCeilingMs(config.run);
-  if (age < bound || (age < ceiling && (changed || attemptProgressFresh(item, epoch, session.principal, claimedAt, clock)))) return false;
-  const why = age >= ceiling
-    ? `it ran past the ${boundMinutes(ceiling)} ceiling with no submission, however steadily it progressed`
-    : `it made no commit and no file change for ${boundMinutes(attemptProgressWindowMs)} past the ${boundMinutes(bound)} bound`;
-  await tryNote(cycle, `close:${item.id}:${session.id}`, 'close', item.key, async () => {
-    await closePane(effects, session.pane);
-    const kept = await effects.endAttemptBound!(item, session, why);
-    await recordSessionPatch(effects, item, session, { state: 'finished', outcome: `stopped by the attempt bound: ${why}`.slice(0, 500) });
-    return `Ended ${session.id}${session.pane ? ` (pane ${session.pane})` : ''}: the attempt ${why}${kept?.state === 'committed' && kept.commit ? `; its uncommitted work is kept as ${kept.commit.slice(0, 12)}` : kept?.state === 'discarded' ? `; its uncommitted work could not be kept (${kept.detail ?? 'no detail'})` : ', and its worktree is as the attempt left it'}`;
-  }, `Could not end ${session.id} at its attempt bound`, session.principal);
-  return true;
 }
 
 /** The cursor key of the standing checkout-trust attention line (GY-3225). */
 export const checkoutTrustKey = 'checkout-trust';
 /** The standing worker-pool growth failure (GY-3299): master status and Needs you show it until growth succeeds. */
 export const workerGrowthKey = 'workers:grow';
-/** GY-3225: roles whose launches this checkout's folder-trust check refuses, held with one standing attention line. */
-async function untrustedCheckoutRoles(cycle: Cycle, registry: CheckoutTrustFleet | null): Promise<ReadonlySet<string>> {
-  const { state, effects, clock } = cycle;
-  const refusals = await Promise.resolve(effects.checkoutTrust?.(registry)).catch(() => []);
-  cycle.checkoutTrustRefused = new Set((refusals ?? []).map(entry => entry.role));
-  if (!cycle.checkoutTrustRefused.size) {
-    if (state.actions[checkoutTrustKey]) { delete state.actions[checkoutTrustKey]; await effects.persist(state); }
-    return cycle.checkoutTrustRefused;
-  }
-  if (state.actions[checkoutTrustKey]?.state === 'failed') touchStanding(state, checkoutTrustKey, iso(clock));
-  else await recordAction(cycle, checkoutTrustKey, 'attention', null, 'failed', checkoutTrustLine(refusals!), { attempts: 1 });
-  return cycle.checkoutTrustRefused;
-}
 
 /** Dispatch: fill the pipeline from backlog (GY-2991), apply reworks, launch workers, ask human proofs, run dispatch tick, and wake the master. */
 const refusalsLogged = new WeakMap<DaemonState, Set<string>>();
@@ -617,6 +562,8 @@ async function dispatchStep(cycle: Cycle) {
   const { config, state, effects, snapshot, clock, herdr, credentials, launcher } = cycle;
   const registry = effects.registry ? await effects.registry().catch(() => null) : null;
   const allowed = workersAllowed(config, registry);
+  const runningWorkers = () => snapshot.work.flatMap(item => item.sessions ?? []).filter(session => session.kind === 'implementation' && session.state === 'running').length;
+  const identity = config.operatorAgent ? { id: config.operatorAgent.id, role: 'operator-agent' as const } : undefined;
   cycle.buildersPaused = registry?.roles.find(role => role.name === 'worker')?.concurrency === 0;
   if (registry && effects.growWorkers) try {
     const added = await effects.growWorkers(config, allowed);
@@ -624,10 +571,37 @@ async function dispatchStep(cycle: Cycle) {
     if (state.actions[workerGrowthKey]) { delete state.actions[workerGrowthKey]; await effects.persist(state); }
   } catch (error) {
     const available = config.workers.filter(profile => profile.mode === 'launch').length;
-    const running = snapshot.work.flatMap(item => item.sessions ?? []).filter(session => session.kind === 'implementation' && session.state === 'running').length;
-    await note(cycle, workerGrowthKey, 'attention', null, 'failed', `Could not add worker profiles for the ${allowed} workers the registry worker role allows: ${available} of ${allowed} worker profiles exist, ${running} running. ${message(error)}`);
+    await note(cycle, workerGrowthKey, 'attention', null, 'failed', `Could not add worker profiles for the ${allowed} workers the registry worker role allows: ${available} of ${allowed} worker profiles exist, ${runningWorkers()} running. ${message(error)}`);
   }
-  if (effects.release) await releaseBacklog(cycle, allowed);
+  if (effects.release) {
+    let pipelineRoom = allowed - snapshot.work.filter(item => inPipeline(item, snapshot.work, clock)).length;
+    const queue = testQueueStatus(snapshot.work, state.mergeWriter, state.hosts, clock);
+    let queued = queue.count, queueRoom = queue.limit - queued;
+    let landsAloneInFlight = snapshot.work.some(item => item.landsAlone && inPipeline(item, snapshot.work, clock));
+    for (const item of releasableBacklog(snapshot.work, identity)) {
+      const ledger = item.landsAlone ? snapshotLedger(snapshot.work) : null;
+      const busyInTestOrMerge = !!ledger && (snapshot.work.some(other => other.id !== item.id && other.stage !== 'done'
+        && (other.stage === 'test' || other.stage === 'acceptance' || other.stage === 'merge' || awaitsMerge(other, ledger, clock)))
+        || activeMergeEntries(snapshot.work, state.mergeWriter, item.id).length > 0);
+      if (!item.yardRepair && (landsAloneInFlight || pipelineRoom <= 0 || queueRoom <= 0 || busyInTestOrMerge)) continue;
+      if (resourceConflicts(item, snapshot.work, clock).length || snapshot.work.some(other => other.id !== item.id && other.stage !== 'done' && other.ready && sharedResources(item, other).length)) continue;
+      const filled = snapshot.work.filter(entry => inPipeline(entry, snapshot.work, clock)).length;
+      await tryNote(cycle, `release:${item.id}:${item.revision}`, 'judgement', item.key, async () => {
+        const overCap = !!item.yardRepair && (pipelineRoom <= 0 || queueRoom <= 0 || landsAloneInFlight);
+        const governing = queueRoom <= pipelineRoom ? `test-queue limit (${queued} of ${queue.limit} queued)` : `worker-concurrency limit (${filled} of ${allowed} in flight)`;
+        const reason = overCap
+          ? `${item.key} is a yard repair, so the loop releases it past the pipeline cap: ${filled} item(s) in flight of concurrency ${allowed}, ${queued} head(s) in the test queue of limit ${queue.limit}, and every dependency of ${item.key} is done`
+          : `The loop keeps the pipeline full under the ${governing}: ${filled} item(s) in flight of concurrency ${allowed}, ${queued} head(s) in the test queue of limit ${queue.limit}${item.landsAlone ? ', lands alone with nothing else in test or merge' : ''}, and every dependency of ${item.key} is done`;
+        const released = await effects.release!(item, reason) as Work | undefined;
+        const index = snapshot.work.findIndex(entry => entry.id === item.id);
+        if (index >= 0 && released && typeof released === 'object' && 'ready' in released) snapshot.work[index] = released;
+        if (!item.yardRepair) { pipelineRoom -= 1; queueRoom -= 1; queued += 1; if (item.landsAlone) landsAloneInFlight = true; }
+        return overCap
+          ? `Released yard repair ${item.key} past the pipeline cap: ${filled}/${allowed} in flight, ${queued}/${queue.limit} test queue, and every dependency is done`
+          : `Released ${item.key} to keep the pipeline full under the ${governing}: ${filled}/${allowed} in flight, ${queue.limit - queueRoom}/${queue.limit} test queue, and every dependency is done`;
+      }, `Could not release ${item.key} from backlog`, config.operatorAgent?.id ?? null);
+    }
+  }
   advanceFailureRuns(state, snapshot.work, accountNames(config.workers));
   const open = snapshot.work.filter(item => item.stage !== 'done' && (item.owner ?? null) === (config.forPerson ?? null));
   // GY-3965: apply reworks before choosing launches so a returned item takes a free builder this cycle.
@@ -643,226 +617,25 @@ async function dispatchStep(cycle: Cycle) {
   }
   const health = profileHealth(config.workers, credentials, herdr.agents, state, clock, snapshot.work);
   const taken = cycle.reservedProfiles, hot = new Set(hotspots(open, clock).map(entry => entry.file));
-  // GY-3539, GY-3502: log new exclusive-resource refusals once and track per-item wait gates.
-  const before = refusalsLogged.get(state) ?? new Set<string>(), standing = new Set<string>(), gates = new Map<string, string>();
+  // GY-3539: log new exclusive-resource refusals once.
+  const before = refusalsLogged.get(state) ?? new Set<string>(), standing = new Set<string>();
   refusalsLogged.set(state, standing);
-  const wait = (item: Work, why: string) => { if (!gates.has(item.key)) gates.set(item.key, `${item.key} waits: ${why}`); };
   const refused = (item: Work, resource: string, holder: string) => {
     const line = `${item.key} waits: exclusive resource ${resource} is held by ${holder}`;
     if (!before.has(line) && !standing.has(line)) cycle.log(`[mainworks-master] cycle ${state.cycle}: ${line}`);
     standing.add(line);
-    wait(item, `exclusive resource ${resource} is held by ${holder}`);
   };
   const claimable = dispatchSort(open.filter(item => {
     try { assertDispatchable(item, snapshot.work, snapshot.now); return true; }
     catch (error) {
       if (message(error).startsWith('Dispatch blocked by exclusive resources')) for (const held of resourceConflicts(item, snapshot.work, clock)) refused(item, held.resource, held.key);
-      else wait(item, message(error));
       return false;
     }
   }), hot, clock);
   const launched: Work[] = [];
-  let offers = registry && !state.diskHeadroom ? await runtimeCanaries(cycle, registry.runtimes) : [];
-  // GY-3149: freed worker slots go to highest-priority waiting items first.
-  const waiting = claimable.filter(item => state.actions[dispatchKey(item)]?.state === 'waiting').map(item => item.priority);
-  const slotHeldAbove = waiting.length ? Math.min(...waiting) : Infinity;
-  const ahead: { key: string; priority: number; done: Promise<void> }[] = [];
-  const refusedRoles = await untrustedCheckoutRoles(cycle, registry);
-  // GY-3335, GY-3576: resubmit unblocked finished heads beside the cycle without spending a worker session.
-  if (effects.resubmit) for (const item of open) {
-    const finished = item.finishedBlockerHead;
-    if (!finished || !item.ready || item.blocker || item.hold || item.lease || item.submission && !item.reworkRequested) continue;
-    const key = `resubmit:${item.id}:${finished.head}:${finished.epoch}`;
-    if (launcher.busy(key) || state.actions[key]?.state === 'done') continue;
-    launcher.submit(key, [], async sink => { await resubmitFinishedHead(cycle, item, finished, sink); });
-  }
-  const cpuWaitingLine = cpuWaiting(state) ?? undefined;
-  const holds = [
-    state.diskHeadroom && `implementation launches waiting: disk below its floor: ${state.diskHeadroom.shortage}`,
-    cpuWaitingLine,
-    refusedRoles.has('worker') && 'worker launches held: the checkout is not trusted for the worker accounts (see master status)',
-  ].filter((hold): hold is string => !!hold);
-  if (!holds.length) for (const item of claimable) {
-    const holder = launched.find(other => sharedResources(item, other).length);
-    if (holder) { refused(item, sharedResources(item, holder)[0]!, holder.key); continue; }
-    const fileHolder = launched.find(other => sharedPlannedTestFiles(item, other).length);
-    if (fileHolder) { wait(item, `planned test file ${sharedPlannedTestFiles(item, fileHolder)[0]!} is held by ${fileHolder.key}`); continue; }
-    if (reworkCapHeld(item)) { wait(item, reworkCapLabel(item)); continue; }
-    if (failureHeld(state.failureRuns[item.id])) { wait(item, 'held for the master after the same failure three times'); continue; }
-    const incident = state.actions[earlyExitKey(item)];
-    if (incident?.state === 'failed' && incident.attempts >= actionStallThreshold && clock - Date.parse(incident.at) < actionStallDelay(incident.attempts)) { wait(item, 'held after its workers exited early again and again'); continue; }
-    const key = dispatchKey(item);
-    if (launcher.busy(key) || state.actions[key]?.state === 'done') continue;
-    if (item.priority > slotHeldAbove) { wait(item, 'a higher-priority item waits for a worker slot first'); continue; }
-    const free = health.filter(entry => entry.busy || taken.has(entry.profile.name)).length < allowed ? health.find(entry => entry.healthy && !taken.has(entry.profile.name)) : undefined;
-    if (!free) { wait(item, 'no free worker account'); continue; }
-    const held = backedOffAccounts(state, registry, free.profile, item, clock);
-    if (held.all) { wait(item, 'every worker runtime backs off after its failed launch'); continue; }
-    taken.add(free.profile.name);
-    const canaries = offers;
-    offers = [];
-    for (const offer of canaries) state.canaries[offer.runtime] = { entry: offer.entry, version: offer.version, work: item.key, epoch: null, startedAt: iso(clock), failed: null, inconclusive: state.canaries[offer.runtime]?.inconclusive ?? null };
-    const before = ahead.filter(entry => entry.priority < item.priority);
-    let settled!: () => void;
-    ahead.push({ key, priority: item.priority, done: new Promise<void>(resolve => { settled = resolve; }) });
-    launcher.submit(key, [free.profile.name], async sink => {
-      try { await Promise.all(before.map(entry => entry.done));
-        if (!before.some(entry => state.actions[entry.key]?.state === 'waiting')) await launchWorker(cycle, item, key, free.profile, sink, canaries, held.exclude);
-      } finally { settled(); }
-    });
-    launched.push(item);
-  }
-  if (effects.askHumanProof) for (const item of open) for (const proof of dueHumanProofs(item)) {
-    await tryNote(cycle, `human-proof:${item.id}:${proof}:${item.candidate!.sha}:${item.policyRevision}`, 'judgement', item.key, async () => {
-      await effects.askHumanProof!(item, proof);
-      return `Asked a person for ${proof} on ${item.candidate!.sha.slice(0, 12)}`;
-    }, `Could not ask a person for ${proof} on ${item.key}`, null, true);
-  }
-  // GY-3502: prune expired or settled launch back-offs.
-  const live = new Set(snapshot.work.filter(item => item.stage !== 'done').map(item => item.id));
-  const launching = new Set(open.filter(item => launched.includes(item) || launcher.busy(dispatchKey(item))).map(item => item.id));
-  for (const [key, entry] of Object.entries(state.launchBackoff)) {
-    const id = key.slice(key.indexOf(':') + 1);
-    if (!live.has(id) || Date.parse(entry.until) <= clock && !launching.has(id)) delete state.launchBackoff[key];
-  }
-  // GY-3432, GY-3835: update the stall alarm and launch headless planner when ready work is low.
-  if (!config.forPerson) {
-    const running = snapshot.work.flatMap(item => item.sessions ?? []).filter(session => session.kind === 'implementation' && session.state === 'running').length;
-    const repeating = repeatingItems(state.failureRuns), unheld = (item: Work) => !repeating.has(item.key) && !reworkCapHeld(item);
-    const identity = config.operatorAgent ? { id: config.operatorAgent.id, role: 'operator-agent' as const } : undefined;
-    const releasable = releasableBacklog(snapshot.work, identity).filter(item => (item.owner ?? null) === null);
-    const alarm = stallAlarm({ now: clock, open: open.filter(unheld), ready: claimable.filter(unheld), releasable,
-      released: open.filter(item => item.ready && item.stage !== 'done').length, freeSlots: allowed - running, state });
-    if (recordStallAlarm(state, alarm, clock)) { cycle.log(`[mainworks-master] cycle ${state.cycle}: ${alarm ?? 'the stall alarm cleared'}`); await effects.persist(state); }
-    // GY-4334: record ready/released-and-unclaimed count and free builder slots at most once a minute, keeping 24 h.
-    const freeSlots = Math.max(0, allowed - running);
-    const readyCount = snapshot.work.filter(item => isReadyOrReleasedUnclaimed(item, clock)).length;
-    recordSupplyReading(state, { ready: readyCount, freeSlots }, clock);
-    plannerStep(cycle, { freeSlots: allowed - running, releasableCount: releasable.length });
-  }
-  // GY-3605, GY-3965: run one dispatch tick at a time, waiting up to tickWaitMs before continuing to masterSession.
-  let timer: NodeJS.Timeout | undefined;
-  const tick = ticking.has(state) ? undefined : effects.dispatchTick?.(snapshot, cpuWaitingLine)?.finally(() => ticking.delete(state));
-  if (tick) ticking.add(state);
-  try { if (tick) await Promise.race([tick, new Promise(resolve => { timer = setTimeout(resolve, tickWaitMs); })]); }
-  finally { clearTimeout(timer); await masterSession(cycle, open); }
-}
-const ticking = new WeakSet<DaemonState>();
-
-type MergeWriterQueue = Pick<MergeWriterState, 'queue' | 'inFlight' | 'inFlights'> | null | undefined;
-/** GY-3694: available merge-trial slots (local heavy-job limit plus ready remote hosts). */
-const availableTrialSlots = (hosts: readonly { local?: boolean; away: boolean }[] = [], localLimit = heavyJobLimit(heavyJobsDirectory())) =>
-  localLimit + hosts.filter(host => !host.local && !host.away).length;
-function activeMergeEntries(work: readonly Work[], mergeWriter: MergeWriterQueue, excludeId?: string) {
-  const byKey = new Map(work.map(item => [item.key, item]));
-  const flying = mergeWriter?.inFlights ?? (mergeWriter?.inFlight && !mergeWriter.inFlight.revert ? [mergeWriter.inFlight] : []);
-  return [...flying, ...(mergeWriter?.queue ?? [])].filter(entry => {
-    const item = byKey.get(entry.key);
-    return !item || (item.id !== excludeId && item.stage !== 'done' && !item.reworkRequested);
-  });
-}
-function testQueueCount(work: readonly Work[], mergeWriter: MergeWriterQueue, now: number): number {
-  const ledger = snapshotLedger(work);
-  const keys = new Set(work.filter(item => awaitsMerge(item, ledger, now)).map(item => item.key));
-  for (const entry of activeMergeEntries(work, mergeWriter)) keys.add(entry.key);
-  return keys.size;
-}
-/** GY-3694: current test-queue count beside its limit (twice the available trial slots). */
-export function testQueueStatus(work: readonly Work[], mergeWriter: MergeWriterQueue, hosts: readonly { local?: boolean; away: boolean }[] = [], now: number = Date.now(), localLimit: number = heavyJobLimit(heavyJobsDirectory())) {
-  const slots = availableTrialSlots(hosts, localLimit);
-  return { count: testQueueCount(work, mergeWriter, now), limit: slots * 2, slots };
-}
-function anythingInTestOrMerge(work: readonly Work[], mergeWriter: MergeWriterQueue, now: number, excludeId: string): boolean {
-  const ledger = snapshotLedger(work);
-  return work.some(item => item.id !== excludeId && item.stage !== 'done'
-    && (item.stage === 'test' || item.stage === 'acceptance' || item.stage === 'merge' || awaitsMerge(item, ledger, now)))
-    || activeMergeEntries(work, mergeWriter, excludeId).length > 0;
-}
-
-/** GY-2991, GY-3694, GY-3102: backlog items eligible for auto-release, ordered by yardRepair, priority, then age. */
-function releasableBacklog(work: readonly Work[], identity?: { id: string; role: 'operator-agent' }): Work[] {
-  return work
-    .filter(item => item.criteria.length > 0 && item.stage !== 'done' && !item.ready && !item.hold && !item.blocker && !loopOwnedRefusal(item) && !ownerHoldRefusal(item, identity) && !hostCauseRefusal(item)
-      && item.dependencies.every(dep => work.find(entry => entry.id === dep)?.stage === 'done'))
-    .sort((a, b) => Number(!!b.yardRepair) - Number(!!a.yardRepair) || a.priority - b.priority || Date.parse(a.createdAt) - Date.parse(b.createdAt));
-}
-
-async function releaseBacklog(cycle: Cycle, allowed: number) {
-  const { config, state, effects, snapshot, clock } = cycle;
-  let pipelineRoom = allowed - snapshot.work.filter(item => inPipeline(item, snapshot.work, clock)).length;
-  const queue = testQueueStatus(snapshot.work, state.mergeWriter, state.hosts, clock);
-  let queued = queue.count, queueRoom = queue.limit - queued;
-  let landsAloneInFlight = snapshot.work.some(item => item.landsAlone && inPipeline(item, snapshot.work, clock));
-  const identity = config.operatorAgent ? { id: config.operatorAgent.id, role: 'operator-agent' as const } : undefined;
-  for (const item of releasableBacklog(snapshot.work, identity)) {
-    if (!item.yardRepair && (landsAloneInFlight || pipelineRoom <= 0 || queueRoom <= 0 || (item.landsAlone && anythingInTestOrMerge(snapshot.work, state.mergeWriter, clock, item.id)))) continue;
-    if (resourceConflicts(item, snapshot.work, clock).length || snapshot.work.some(other => other.id !== item.id && other.stage !== 'done' && other.ready && sharedResources(item, other).length)) continue;
-    const filled = snapshot.work.filter(entry => inPipeline(entry, snapshot.work, clock)).length;
-    await tryNote(cycle, `release:${item.id}:${item.revision}`, 'judgement', item.key, async () => {
-      const overCap = !!item.yardRepair && (pipelineRoom <= 0 || queueRoom <= 0 || landsAloneInFlight);
-      const governing = queueRoom <= pipelineRoom ? `test-queue limit (${queued} of ${queue.limit} queued)` : `worker-concurrency limit (${filled} of ${allowed} in flight)`;
-      const reason = overCap
-        ? `${item.key} is a yard repair, so the loop releases it past the pipeline cap: ${filled} item(s) in flight of concurrency ${allowed}, ${queued} head(s) in the test queue of limit ${queue.limit}, and every dependency of ${item.key} is done`
-        : `The loop keeps the pipeline full under the ${governing}: ${filled} item(s) in flight of concurrency ${allowed}, ${queued} head(s) in the test queue of limit ${queue.limit}${item.landsAlone ? ', lands alone with nothing else in test or merge' : ''}, and every dependency of ${item.key} is done`;
-      const released = await effects.release!(item, reason) as Work | undefined;
-      const index = snapshot.work.findIndex(entry => entry.id === item.id);
-      if (index >= 0 && released && typeof released === 'object' && 'ready' in released) snapshot.work[index] = released;
-      if (!item.yardRepair) { pipelineRoom -= 1; queueRoom -= 1; queued += 1; if (item.landsAlone) landsAloneInFlight = true; }
-      return overCap
-        ? `Released yard repair ${item.key} past the pipeline cap: ${filled}/${allowed} in flight, ${queued}/${queue.limit} test queue, and every dependency is done`
-        : `Released ${item.key} to keep the pipeline full under the ${governing}: ${filled}/${allowed} in flight, ${queue.limit - queueRoom}/${queue.limit} test queue, and every dependency is done`;
-    }, `Could not release ${item.key} from backlog`, config.operatorAgent?.id ?? null);
-  }
-}
-
-/** GY-3335: resubmit one finished head on the launcher without spending a worker session. */
-async function resubmitFinishedHead(cycle: Cycle, item: Work, finished: NonNullable<Work['finishedBlockerHead']>, _sink: DaemonAction[]) {
-  const key = `resubmit:${item.id}:${finished.head}:${finished.epoch}`, attempts = (cycle.state.actions[key]?.attempts ?? 0) + 1;
-  const entry = (outcome: DaemonAction['state'], detail: string) => recordAction(cycle, key, 'dispatch', item.key, outcome, detail, { epoch: finished.epoch, attempts });
-  await entry('started', `Resubmitting ${item.key}'s finished head ${finished.head.slice(0, 12)} with no worker session`);
-  try { await entry('done', await cycle.effects.resubmit!(item, finished.head)); }
-  catch (error) { await entry('failed', `Could not resubmit ${item.key}'s finished head ${finished.head.slice(0, 12)}: ${message(error)}; it is retried next cycle`); }
-}
-
-/** One worker launch on the launcher: the claim is the worker's own, under its profile's principal. */
-async function launchWorker(cycle: Cycle, item: Work, key: string, profile: WorkerProfile, sink: DaemonAction[], canaries: CanaryOffer[] = [], exclude: string[] = []) {
-  let runtime: string | null = null;
-  const { config, state, effects, snapshot, herdr, now } = cycle;
-  const settle = async (canary: { runtime: string; failed: string | null } | null | undefined, epoch: number | undefined, startedAt: string | null | undefined) => {
-    for (const offer of canaries) {
-      const claimed = state.canaries[offer.runtime];
-      if (claimed?.work !== item.key || claimed.epoch !== null) continue;
-      if (canary?.runtime !== offer.runtime) { if (claimed.inconclusive) state.canaries[offer.runtime] = { ...claimed, startedAt: null }; else delete state.canaries[offer.runtime]; }
-      else if (canary.failed) await failCanary(cycle, offer.runtime, `${item.key}: ${canary.failed}`);
-      else state.canaries[offer.runtime] = { ...claimed, epoch: epoch ?? item.epoch + 1, startedAt: startedAt ?? iso(now()), inconclusive: null };
-    }
-  };
-  const attempts = (state.actions[key]?.attempts ?? 0) + 1;
-  const entry = (outcome: DaemonAction['state'], detail: string) => recordAction(cycle, key, 'dispatch', item.key, outcome, detail, { principal: profile.principal, epoch: item.epoch, attempts });
-  await entry('started', `Dispatching ${item.key} to ${profile.name}`);
-  try {
-    const onRun = async (run: WorkerRun) => effects.recordSession?.(item, workerRunHandle(item, profile, config.hostId, run));
-    const launched = await effects.dispatch(item, profile, herdr.agents, snapshot, { diagnosis: diagnosisSection(state.failureRuns[item.id]), canaries, exclude, onRuntime: kind => { runtime = kind; }, onRun }) as { run?: string; epoch?: number; runtime?: string | null; initialHead?: string | null; runtimeStartedAt?: string | null; canary?: { runtime: string; failed: string | null } | null; account?: { environment: string } | null } | undefined;
-    await settle(launched?.canary, launched?.epoch, launched?.runtimeStartedAt);
-    if (launched?.run && launched.epoch) await effects.recordSession?.(item, { ...workerRunHandle(item, profile, config.hostId, { epoch: launched.epoch, run: launched.run, runtime: launched.runtime ?? profile.kind ?? profile.mode, account: null, outcome: null }),
-      ...(launched.runtimeStartedAt ? { runtimeStartedAt: launched.runtimeStartedAt } : {}), ...(launched.initialHead ? { initialHead: launched.initialHead } : {}) })?.catch(() => undefined);
-    const builder = launched?.account ? `${launched.account.environment} (${launched.runtime ?? 'unknown runtime'})` : profile.name;
-    sink.push(await entry('done', `Dispatched ${item.key} to ${builder}; the worker launcher claimed under ${profile.principal}`));
-  } catch (error) {
-    await settle(null, undefined, undefined);
-    const full = capacityRefusal(error);
-    if (full) { sink.push(await entry('waiting', `Dispatch of ${item.key} waits for a worker slot, retried on the first cycle one frees: ${full}`)); return; }
-    if (error instanceof WorkerSandboxError) { sink.push(await entry('done', `Blocked ${item.key} until its sandbox is repaired: ${message(error)}`)); return; }
-    recordLaunchFailure(state, runtime, item, message(error), now());
-    if (error instanceof HeadlessWorkerExit) await recordAction(cycle, earlyExitKey(item), 'dispatch', item.key, 'failed', `${item.key} epoch ${error.epoch}: ${error.message}`.slice(0, 500), { principal: profile.principal, epoch: error.epoch });
-    sink.push(await entry('failed', `Dispatch of ${item.key} to ${profile.name} failed: ${message(error)}; it is retried next cycle`));
-  }
-}
-
-/** GY-3103: offer newer installed runtime versions as single-launch canaries and repin on pass. */
-async function runtimeCanaries(cycle: Cycle, runtimes: AgentRegistry['runtimes']): Promise<CanaryOffer[]> {
-  const { state, effects, snapshot, clock } = cycle, offers: CanaryOffer[] = [];
-  for (const runtime of runtimes) {
+  // GY-3103: offer newer installed runtime versions as single-launch canaries and repin on pass.
+  let offers: CanaryOffer[] = [];
+  if (registry && !state.diskHeadroom) for (const runtime of registry.runtimes) {
     const offer = canaryOffer(runtime), canary = state.canaries[runtime.name];
     if (!offer || canary?.entry !== offer.entry || (canary.epoch === null && clock - Date.parse(canary.startedAt ?? '') > 1_800_000)) {
       delete state.canaries[runtime.name];
@@ -888,8 +661,146 @@ async function runtimeCanaries(cycle: Cycle, runtimes: AgentRegistry['runtimes']
       return reason;
     }, `Could not switch ${runtime.name} to ${canary.version} after its canary passed`);
   }
-  return offers;
+  // GY-3149: freed worker slots go to highest-priority waiting items first.
+  const waiting = claimable.filter(item => state.actions[dispatchKey(item)]?.state === 'waiting').map(item => item.priority);
+  const slotHeldAbove = waiting.length ? Math.min(...waiting) : Infinity;
+  const ahead: { key: string; priority: number; done: Promise<void> }[] = [];
+  // GY-3225: roles whose launches this checkout's folder-trust check refuses, held with one standing attention line.
+  const trustRefusals = await Promise.resolve(effects.checkoutTrust?.(registry)).catch(() => []);
+  const refusedRoles = cycle.checkoutTrustRefused = new Set((trustRefusals ?? []).map(entry => entry.role));
+  if (!refusedRoles.size) { if (state.actions[checkoutTrustKey]) { delete state.actions[checkoutTrustKey]; await effects.persist(state); } }
+  else if (state.actions[checkoutTrustKey]?.state === 'failed') touchStanding(state, checkoutTrustKey, iso(clock));
+  else await recordAction(cycle, checkoutTrustKey, 'attention', null, 'failed', checkoutTrustLine(trustRefusals!), { attempts: 1 });
+  // GY-3335, GY-3576: resubmit unblocked finished heads beside the cycle without spending a worker session.
+  if (effects.resubmit) for (const item of open) {
+    const finished = item.finishedBlockerHead;
+    if (!finished || !item.ready || item.blocker || item.hold || item.lease || item.submission && !item.reworkRequested) continue;
+    const key = `resubmit:${item.id}:${finished.head}:${finished.epoch}`;
+    if (launcher.busy(key) || state.actions[key]?.state === 'done') continue;
+    launcher.submit(key, [], async () => {
+      const attempts = (state.actions[key]?.attempts ?? 0) + 1;
+      const entry = (outcome: DaemonAction['state'], detail: string) => recordAction(cycle, key, 'dispatch', item.key, outcome, detail, { epoch: finished.epoch, attempts });
+      await entry('started', `Resubmitting ${item.key}'s finished head ${finished.head.slice(0, 12)} with no worker session`);
+      try { await entry('done', await effects.resubmit!(item, finished.head)); }
+      catch (error) { await entry('failed', `Could not resubmit ${item.key}'s finished head ${finished.head.slice(0, 12)}: ${message(error)}; it is retried next cycle`); }
+    });
+  }
+  const cpuWaitingLine = cpuWaiting(state) ?? undefined;
+  if (!state.diskHeadroom && !cpuWaitingLine && !refusedRoles.has('worker')) for (const item of claimable) {
+    const holder = launched.find(other => sharedResources(item, other).length);
+    if (holder) { refused(item, sharedResources(item, holder)[0]!, holder.key); continue; }
+    const incident = state.actions[earlyExitKey(item)], key = dispatchKey(item);
+    if (launched.some(other => sharedPlannedTestFiles(item, other).length) || reworkCapHeld(item) || failureHeld(state.failureRuns[item.id])
+      || (incident?.state === 'failed' && incident.attempts >= actionStallThreshold && clock - Date.parse(incident.at) < actionStallDelay(incident.attempts))
+      || launcher.busy(key) || state.actions[key]?.state === 'done' || item.priority > slotHeldAbove) continue;
+    const free = health.filter(entry => entry.busy || taken.has(entry.profile.name)).length < allowed ? health.find(entry => entry.healthy && !taken.has(entry.profile.name)) : undefined;
+    if (!free) continue;
+    const held = backedOffAccounts(state, registry, free.profile, item, clock);
+    if (held.all) continue;
+    taken.add(free.profile.name);
+    const canaries = offers;
+    offers = [];
+    for (const offer of canaries) state.canaries[offer.runtime] = { entry: offer.entry, version: offer.version, work: item.key, epoch: null, startedAt: iso(clock), failed: null, inconclusive: state.canaries[offer.runtime]?.inconclusive ?? null };
+    const before = ahead.filter(entry => entry.priority < item.priority);
+    let settled!: () => void;
+    ahead.push({ key, priority: item.priority, done: new Promise<void>(resolve => { settled = resolve; }) });
+    const profile = free.profile, exclude = held.exclude;
+    launcher.submit(key, [profile.name], async sink => {
+      try {
+        await Promise.all(before.map(entry => entry.done));
+        if (before.some(entry => state.actions[entry.key]?.state === 'waiting')) return;
+        let runtime: string | null = null;
+        const settle = async (canary: { runtime: string; failed: string | null } | null | undefined, epoch?: number, startedAt?: string | null) => {
+          for (const offer of canaries) {
+            const claimed = state.canaries[offer.runtime];
+            if (claimed?.work !== item.key || claimed.epoch !== null) continue;
+            if (canary?.runtime !== offer.runtime) { if (claimed.inconclusive) state.canaries[offer.runtime] = { ...claimed, startedAt: null }; else delete state.canaries[offer.runtime]; }
+            else if (canary.failed) await failCanary(cycle, offer.runtime, `${item.key}: ${canary.failed}`);
+            else state.canaries[offer.runtime] = { ...claimed, epoch: epoch ?? item.epoch + 1, startedAt: startedAt ?? iso(cycle.now()), inconclusive: null };
+          }
+        };
+        const attempts = (state.actions[key]?.attempts ?? 0) + 1;
+        const entry = (outcome: DaemonAction['state'], detail: string) => recordAction(cycle, key, 'dispatch', item.key, outcome, detail, { principal: profile.principal, epoch: item.epoch, attempts });
+        await entry('started', `Dispatching ${item.key} to ${profile.name}`);
+        try {
+          const onRun = async (run: WorkerRun) => effects.recordSession?.(item, workerRunHandle(item, profile, config.hostId, run));
+          const launched = await effects.dispatch(item, profile, herdr.agents, snapshot, { diagnosis: diagnosisSection(state.failureRuns[item.id]), canaries, exclude, onRuntime: kind => { runtime = kind; }, onRun }) as { run?: string; epoch?: number; runtime?: string | null; initialHead?: string | null; runtimeStartedAt?: string | null; canary?: { runtime: string; failed: string | null } | null; account?: { environment: string } | null } | undefined;
+          await settle(launched?.canary, launched?.epoch, launched?.runtimeStartedAt);
+          if (launched?.run && launched.epoch) await effects.recordSession?.(item, { ...workerRunHandle(item, profile, config.hostId, { epoch: launched.epoch, run: launched.run, runtime: launched.runtime ?? profile.kind ?? profile.mode, account: null, outcome: null }),
+            ...(launched.runtimeStartedAt ? { runtimeStartedAt: launched.runtimeStartedAt } : {}), ...(launched.initialHead ? { initialHead: launched.initialHead } : {}) })?.catch(() => undefined);
+          const builder = launched?.account ? `${launched.account.environment} (${launched.runtime ?? 'unknown runtime'})` : profile.name;
+          sink.push(await entry('done', `Dispatched ${item.key} to ${builder}; the worker launcher claimed under ${profile.principal}`));
+        } catch (error) {
+          await settle(null);
+          const full = capacityRefusal(error);
+          if (full) { sink.push(await entry('waiting', `Dispatch of ${item.key} waits for a worker slot, retried on the first cycle one frees: ${full}`)); return; }
+          if (error instanceof WorkerSandboxError) { sink.push(await entry('done', `Blocked ${item.key} until its sandbox is repaired: ${message(error)}`)); return; }
+          recordLaunchFailure(state, runtime, item, message(error), cycle.now());
+          if (error instanceof HeadlessWorkerExit) await recordAction(cycle, earlyExitKey(item), 'dispatch', item.key, 'failed', `${item.key} epoch ${error.epoch}: ${error.message}`.slice(0, 500), { principal: profile.principal, epoch: error.epoch });
+          sink.push(await entry('failed', `Dispatch of ${item.key} to ${profile.name} failed: ${message(error)}; it is retried next cycle`));
+        }
+      } finally { settled(); }
+    });
+    launched.push(item);
+  }
+  if (effects.askHumanProof) for (const item of open) for (const proof of dueHumanProofs(item)) {
+    await tryNote(cycle, `human-proof:${item.id}:${proof}:${item.candidate!.sha}:${item.policyRevision}`, 'judgement', item.key, async () => {
+      await effects.askHumanProof!(item, proof);
+      return `Asked a person for ${proof} on ${item.candidate!.sha.slice(0, 12)}`;
+    }, `Could not ask a person for ${proof} on ${item.key}`, null, true);
+  }
+  // GY-3502: prune expired or settled launch back-offs.
+  const live = new Set(snapshot.work.filter(item => item.stage !== 'done').map(item => item.id));
+  const launching = new Set(open.filter(item => launched.includes(item) || launcher.busy(dispatchKey(item))).map(item => item.id));
+  for (const [key, entry] of Object.entries(state.launchBackoff)) {
+    const id = key.slice(key.indexOf(':') + 1);
+    if (!live.has(id) || Date.parse(entry.until) <= clock && !launching.has(id)) delete state.launchBackoff[key];
+  }
+  // GY-3432, GY-3835, GY-4334: update stall alarm, supply reading and headless planner when ready work is low.
+  if (!config.forPerson) {
+    const freeSlots = allowed - runningWorkers();
+    const repeating = repeatingItems(state.failureRuns), unheld = (item: Work) => !repeating.has(item.key) && !reworkCapHeld(item);
+    const releasable = releasableBacklog(snapshot.work, identity).filter(item => (item.owner ?? null) === null);
+    const alarm = stallAlarm({ now: clock, open: open.filter(unheld), ready: claimable.filter(unheld), releasable,
+      released: open.filter(item => item.ready && item.stage !== 'done').length, freeSlots, state });
+    if (recordStallAlarm(state, alarm, clock)) { cycle.log(`[mainworks-master] cycle ${state.cycle}: ${alarm ?? 'the stall alarm cleared'}`); await effects.persist(state); }
+    recordSupplyReading(state, { ready: snapshot.work.filter(item => isReadyOrReleasedUnclaimed(item, clock)).length, freeSlots: Math.max(0, freeSlots) }, clock);
+    plannerStep(cycle, { freeSlots, releasableCount: releasable.length });
+  }
+  // GY-3605, GY-3965: run one dispatch tick at a time, waiting up to tickWaitMs before continuing to masterSession.
+  let timer: NodeJS.Timeout | undefined;
+  const tick = ticking.has(state) ? undefined : effects.dispatchTick?.(snapshot, cpuWaitingLine)?.finally(() => ticking.delete(state));
+  if (tick) ticking.add(state);
+  try { if (tick) await Promise.race([tick, new Promise(resolve => { timer = setTimeout(resolve, tickWaitMs); })]); }
+  finally { clearTimeout(timer); await masterSession(cycle, open); }
 }
+const ticking = new WeakSet<DaemonState>();
+
+type MergeWriterQueue = Pick<MergeWriterState, 'queue' | 'inFlight' | 'inFlights'> | null | undefined;
+function activeMergeEntries(work: readonly Work[], mergeWriter: MergeWriterQueue, excludeId?: string) {
+  const byKey = new Map(work.map(item => [item.key, item]));
+  const flying = mergeWriter?.inFlights ?? (mergeWriter?.inFlight && !mergeWriter.inFlight.revert ? [mergeWriter.inFlight] : []);
+  return [...flying, ...(mergeWriter?.queue ?? [])].filter(entry => {
+    const item = byKey.get(entry.key);
+    return !item || (item.id !== excludeId && item.stage !== 'done' && !item.reworkRequested);
+  });
+}
+/** GY-3694: current test-queue count beside its limit (twice the available trial slots). */
+export function testQueueStatus(work: readonly Work[], mergeWriter: MergeWriterQueue, hosts: readonly { local?: boolean; away: boolean }[] = [], now: number = Date.now(), localLimit: number = heavyJobLimit(heavyJobsDirectory())) {
+  const slots = localLimit + hosts.filter(host => !host.local && !host.away).length, ledger = snapshotLedger(work);
+  const keys = new Set(work.filter(item => awaitsMerge(item, ledger, now)).map(item => item.key));
+  for (const entry of activeMergeEntries(work, mergeWriter)) keys.add(entry.key);
+  return { count: keys.size, limit: slots * 2, slots };
+}
+
+/** GY-2991, GY-3694, GY-3102: backlog items eligible for auto-release, ordered by yardRepair, priority, then age. */
+function releasableBacklog(work: readonly Work[], identity?: { id: string; role: 'operator-agent' }): Work[] {
+  return work
+    .filter(item => item.criteria.length > 0 && item.stage !== 'done' && !item.ready && !item.hold && !item.blocker && !loopOwnedRefusal(item) && !ownerHoldRefusal(item, identity) && !hostCauseRefusal(item)
+      && item.dependencies.every(dep => work.find(entry => entry.id === dep)?.stage === 'done'))
+    .sort((a, b) => Number(!!b.yardRepair) - Number(!!a.yardRepair) || a.priority - b.priority || Date.parse(a.createdAt) - Date.parse(b.createdAt));
+}
+
 /** GY-3883: provider-limit canary stops are inconclusive and retried; real failures keep the runtime pinned. */
 async function failCanary(cycle: Cycle, runtime: string, error: string, spent?: ExhaustionSignal | null) {
   const canary = cycle.state.canaries[runtime];
@@ -939,12 +850,11 @@ async function collectMasterCauses(cycle: Cycle, open: Work[], sessions: NonNull
 
 /** The loop's master: launched when absent, adopted when visible, failed over on limit/exit (GY-2949), woken on changed causes. */
 async function masterSession(cycle: Cycle, open: Work[]) {
-  const { config, state, effects, herdr } = cycle, sessions = effects.masterSession;
+  const { config, state, effects, herdr, clock } = cycle, sessions = effects.masterSession;
   if (!sessions || !herdr.available) return;
-  const movable = open.filter(item => canMoveForHeartbeat(item, open, cycle.now()));
-  const unmovableIds = open.filter(item => !canMoveForHeartbeat(item, open, cycle.now())).map(item => item.id);
-  const previouslyHeld = new Set(state.master.heldIds);
-  const lifted = movable.filter(item => previouslyHeld.has(item.id));
+  const movable: Work[] = [], unmovableIds: string[] = [];
+  for (const item of open) if (canMoveForHeartbeat(item, open, cycle.now())) movable.push(item); else unmovableIds.push(item.id);
+  const previouslyHeld = new Set(state.master.heldIds), lifted = movable.filter(item => previouslyHeld.has(item.id));
   const liftedCauses: MasterCause[] = lifted.map(item => ({ key: `unheld:${item.id.slice(0, 50)}`, detail: `${item.key}: hold or external block lifted; item can move again`, digest: String(item.revision) }));
   // GY-3345: unreadable peer messages keep already-delivered keys so none is delivered twice.
   const messages = config.forPerson ? [] : await Promise.resolve(effects.masterMessages?.() ?? []).catch(() => null);
@@ -958,8 +868,7 @@ async function masterSession(cycle: Cycle, open: Work[]) {
     if (current.has(key) || (key.startsWith('not-moving:') && cycle.now() - Date.parse(state.master.subjectWakes[key]!) < notMovingWakeRepeatMs)) continue;
     delete state.master.subjectWakes[key];
   }
-  const master = state.master;
-  const handle = herdr.agents.find(agent => agent.name === (master.agentName ?? config.masterAgentName));
+  const master = state.master, handle = herdr.agents.find(agent => agent.name === (master.agentName ?? config.masterAgentName));
   const recoveryKey = masterKey(config, 'master:continuity');
   let recoveryFailed = false, recoveryError: string | undefined;
   if ((!master.continuity && sessions.initialize && (handle || master.startedAt || master.account)) || (!handle && master.continuity)) {
@@ -976,11 +885,55 @@ async function masterSession(cycle: Cycle, open: Work[]) {
       else touchStanding(state, recoveryKey, iso(cycle.now()));
     }
   }
-  if (!handle) { await closeMigratedMasterPane(cycle); submitMasterLaunch(cycle, open, recoveryError); return; }
+  if (!handle) {
+    // GY-3237: close a master pane left in a migrated private Herdr workspace before relaunching.
+    const pane = state.master.pane, workspace = pane ? herdrWorkspaceOf(pane) : null, key = `${masterKey(config, 'master:migrate-pane')}:${pane}`;
+    if (sessions.closeMigratedPane && config.herdrInstance && pane && workspace && workspace !== config.herdrWorkspace && state.actions[key]?.state !== 'done') {
+      await tryNote(cycle, key, 'failover', null, async () => {
+        await Promise.resolve(sessions.closeMigratedPane!(pane, config.herdrInstance!)).catch(error => { if (!paneAlreadyGone(error)) throw error; });
+        state.master = { ...state.master, pane: null };
+        return `Closed the master pane ${pane} the Herdr migration left in workspace ${workspace}; the private server can drain and the master relaunches into workspace ${config.herdrWorkspace} with a confinement that reaches it`;
+      }, `Could not close the master pane ${pane} the Herdr migration left in workspace ${workspace}`);
+    }
+    submitMasterLaunch(cycle, open, recoveryError);
+    return;
+  }
   if (!master.agentName) state.master = { ...master, agentName: handle.name ?? config.masterAgentName, pane: handle.pane_id ?? null, startedAt: cycle.snapshot.now, adopted: true };
   if (handle.pane_id) state.master.pane = handle.pane_id;
   if (!state.master.startedAt) state.master.startedAt = cycle.snapshot.now;
-  if (!recoveryFailed && await masterPaneFailover(cycle, handle, open)) return;
+  // GY-2949: fail over a master pane that hit a provider limit, exited, or sat as a bare shell for two cycles.
+  if (!recoveryFailed && !cycle.launcher.busy(masterKey(config, masterLaunchKey))) {
+    const liveMaster = state.master, exited = endedRuntimeStates.includes(handle.agent_status ?? ''), pane = handle.pane_id ?? liveMaster.pane ?? null;
+    const screen = pane ? await Promise.resolve(effects.sessionScreen?.({ pane, agentName: liveMaster.agentName })).catch(() => null) ?? null : null;
+    let notice: ExhaustionSignal | null = screen !== null ? detectRuntimeExhaustion(screen, liveMaster.runtime, clock) : null;
+    const bare = handle.agent === null && !exited;
+    liveMaster.misses = bare ? liveMaster.misses + 1 : 0;
+    if (notice || exited || (bare && liveMaster.misses >= 2)) {
+      let reason = notice ? `its pane showed its provider's limit notice: ${notice.reason}` : bare ? 'its pane held a bare shell with no agent on two consecutive cycles, so the session is gone' : `its pane's runtime reports ${handle.agent_status}, so the session is gone`;
+      let falseAlarm = false;
+      const key = masterKey(config, masterFailoverKey);
+      try {
+        if (notice && liveMaster.account && sessions.exhaust) {
+          const checked = await sessions.exhaust(liveMaster.account, notice);
+          if (checked?.available || checked?.until && Date.parse(checked.until) <= clock) {
+            if (!exited && !(bare && liveMaster.misses >= 2)) falseAlarm = true;
+            else { notice = null; reason = 'its session exited; its account passed the live check'; }
+          } else if (checked?.until) {
+            notice = { ...notice, reason: checked.reason ?? notice.reason, resetsAt: checked.until };
+            reason = `its account failed the live request: ${notice.reason}`;
+          }
+        }
+        if (!falseAlarm) {
+          await closePane(effects, handle.pane_id);
+          state.master = { ...liveMaster, agentName: null, pane: null, runtime: null, adopted: false, rotations: liveMaster.rotations + 1, misses: 0,
+            lastEnd: { cause: notice ? 'exhausted' : 'exited', at: iso(clock), detail: reason.slice(0, 500) }, limitedUntil: notice?.resetsAt ?? null };
+          await note(cycle, key, 'failover', null, 'done', `The master session ${liveMaster.agentName} is treated as absent (${reason}); the account it spent is held until its reset, and the master launches on the role's next account`);
+          submitMasterLaunch(cycle, open, undefined, pane);
+          return;
+        }
+      } catch (error) { await note(cycle, key, 'failover', null, 'failed', `Could not fail the master session over: ${message(error)}`); return; }
+    }
+  }
   // GY-4029: unclaimed attention past 30 min with no live master registry session triggers relaunch.
   if (unclaimedAttention(open, cycle.now()).length && sessions.live && !(await sessions.live()).length) {
     await closePane(effects, handle.pane_id);
@@ -992,15 +945,10 @@ async function masterSession(cycle: Cycle, open: Work[]) {
     const last = Date.parse(state.master.subjectWakes[cause.key] ?? '');
     return !Number.isFinite(last) || cycle.now() - last >= cause.repeatMs;
   };
-  const changed = causes.filter(cause => {
-    if (cause.quiet) return false;
-    if (cause.key.startsWith('not-moving:') && cause.repeatMs) return repeatDue(cause);
-    return state.master.subjects[cause.key] !== cause.digest || repeatDue(cause);
-  });
+  const changed = causes.filter(cause => !cause.quiet && (cause.key.startsWith('not-moving:') && cause.repeatMs ? repeatDue(cause) : state.master.subjects[cause.key] !== cause.digest || repeatDue(cause)));
   const target = handle.pane_id ?? state.master.pane ?? handle.name;
   const since = Date.parse(state.master.lastWake?.at ?? state.master.startedAt ?? cycle.snapshot.now);
-  const intervalMs = heartbeatIntervalMinutes(config.run.masterHeartbeatMinutes ?? 30, state.master.heartbeatStreak) * 60_000;
-  const heartbeat = !changed.length && movable.length > 0 && cycle.now() - since >= intervalMs;
+  const heartbeat = !changed.length && movable.length > 0 && cycle.now() - since >= heartbeatIntervalMinutes(config.run.masterHeartbeatMinutes ?? 30, state.master.heartbeatStreak) * 60_000;
   if ((!changed.length && !heartbeat) || !target || !sessions.wake) {
     if (!lifted.length) state.master.heldIds = unmovableIds;
     if (!movable.length) state.master.heartbeatStreak = 0;
@@ -1012,10 +960,7 @@ async function masterSession(cycle: Cycle, open: Work[]) {
     try {
       await sessions.wake!(target, prompt, state.master.continuity);
       const at = iso(cycle.now());
-      for (const cause of changed) {
-        state.master.subjects[cause.key] = cause.digest;
-        if (cause.repeatMs) state.master.subjectWakes[cause.key] = at;
-      }
+      for (const cause of changed) { state.master.subjects[cause.key] = cause.digest; if (cause.repeatMs) state.master.subjectWakes[cause.key] = at; }
       state.master.lastWake = { at, causes: changed.map(cause => cause.key).slice(0, 20), heartbeat };
       state.master.heartbeatStreak = heartbeat ? state.master.heartbeatStreak + 1 : 0;
       state.master.heldIds = unmovableIds;
@@ -1024,52 +969,15 @@ async function masterSession(cycle: Cycle, open: Work[]) {
   });
 }
 
-/** GY-3237: close a master pane left in a migrated private Herdr workspace so the master relaunches into the main workspace. */
-async function closeMigratedMasterPane(cycle: Cycle) {
-  const { config, state, effects } = cycle, sessions = effects.masterSession, pane = state.master.pane;
-  const workspace = pane ? herdrWorkspaceOf(pane) : null;
-  if (!sessions?.closeMigratedPane || !config.herdrInstance || !pane || !workspace || workspace === config.herdrWorkspace) return;
-  const key = `${masterKey(config, 'master:migrate-pane')}:${pane}`;
-  if (cycle.state.actions[key]?.state === 'done') return;
-  try { await sessions.closeMigratedPane(pane, config.herdrInstance); }
-  catch (error) {
-    if (!paneAlreadyGone(error)) {
-      await note(cycle, key, 'failover', null, 'failed', `Could not close the master pane ${pane} the Herdr migration left in workspace ${workspace}: ${message(error)}`);
-      return;
-    }
-  }
-  state.master = { ...state.master, pane: null };
-  await note(cycle, key, 'failover', null, 'done', `Closed the master pane ${pane} the Herdr migration left in workspace ${workspace}; the private server can drain and the master relaunches into workspace ${config.herdrWorkspace} with a confinement that reaches it`);
-}
-
-/** GY-3091: end every live master-role registry session before launching a replacement (sparing unrecorded sessions within launch grace). */
-async function endPreviousMasterSessions(cycle: Cycle, closedPane: string | null) {
-  const { state, config, effects } = cycle, sessions = effects.masterSession!;
-  if (!sessions.end) return;
-  const recorded = state.master.session;
-  const live = sessions.live ? (await sessions.live()).filter(session => session.id === recorded || cycle.now() - Date.parse(session.selectedAt) >= launchGraceMs).map(session => session.id)
-    : recorded ? [recorded] : [];
-  const agent = state.master.agentName ?? config.masterAgentName, pane = closedPane ?? state.master.pane;
-  for (const id of live) {
-    const reason = id === recorded && pane ? `the master session's pane ${pane} is absent from Herdr's inventory; the loop launches its replacement`
-      : `no pane in Herdr's inventory runs the master agent ${agent}${pane ? ` (the loop's last master pane ${pane} is absent)` : ''}; the loop launches its replacement`;
-    try { await sessions.end(id, reason); }
-    catch (error) { throw new Error(`Could not end the previous master registry session ${id} (${reason}): ${message(error)}`); }
-  }
-}
-
 /** Launch the absent or failed-over master session on the launcher, ending previous registry sessions first. */
 function submitMasterLaunch(cycle: Cycle, open: Work[], recoveryError?: string, closedPane: string | null = null) {
   const { config, state, effects, launcher } = cycle, sessions = effects.masterSession!;
-  const launchKey = masterKey(config, masterLaunchKey);
-  if (cycle.checkoutTrustRefused?.has('master')) return;
-  const standing = state.actions[launchKey];
-  if (standing?.state === 'failed' && standing.attempts >= masterLaunchBackoffAfter && cycle.now() - Date.parse(standing.at) < masterLaunchRetryMs(standing.attempts)) return;
-  if (launcher.busy(launchKey)) return;
+  const launchKey = masterKey(config, masterLaunchKey), standing = state.actions[launchKey];
+  if (cycle.checkoutTrustRefused?.has('master') || launcher.busy(launchKey)
+    || (standing?.state === 'failed' && standing.attempts >= masterLaunchBackoffAfter && cycle.now() - Date.parse(standing.at) < masterLaunchRetryMs(standing.attempts))) return;
   const failoverKey = masterKey(config, masterFailoverKey);
   launcher.submit(launchKey, [], async sink => {
-    let pendingFailover: { account: string; count: number; error: unknown; detail: string } | null = null;
-    let clearedHolds = false;
+    let pendingFailover: { account: string; count: number; error: unknown; detail: string } | null = null, clearedHolds = false;
     const flushFailover = async () => {
       if (!pendingFailover) return;
       sink.push(await recordAction(cycle, failoverKey, 'failover', null, 'done', pendingFailover.detail, { attempts: pendingFailover.count }));
@@ -1080,7 +988,17 @@ function submitMasterLaunch(cycle: Cycle, open: Work[], recoveryError?: string, 
       state.master.unusableAccounts = unusable;
       const exclude = Object.keys(unusable);
       try {
-        await endPreviousMasterSessions(cycle, closedPane);
+        // GY-3091: end every live master-role registry session before launching a replacement.
+        if (sessions.end) {
+          const recorded = state.master.session, agent = state.master.agentName ?? config.masterAgentName, pane = closedPane ?? state.master.pane;
+          const live = sessions.live ? (await sessions.live()).filter(session => session.id === recorded || cycle.now() - Date.parse(session.selectedAt) >= launchGraceMs).map(session => session.id) : recorded ? [recorded] : [];
+          for (const id of live) {
+            const reason = id === recorded && pane ? `the master session's pane ${pane} is absent from Herdr's inventory; the loop launches its replacement`
+              : `no pane in Herdr's inventory runs the master agent ${agent}${pane ? ` (the loop's last master pane ${pane} is absent)` : ''}; the loop launches its replacement`;
+            try { await sessions.end(id, reason); }
+            catch (error) { throw new Error(`Could not end the previous master registry session ${id} (${reason}): ${message(error)}`); }
+          }
+        }
         const causes = await collectMasterCauses(cycle, open, sessions);
         const { recoveryFailures, ...oldMaster } = state.master;
         const failures = recoveryError ? [...recoveryFailures, { at: iso(cycle.now()), error: recoveryError, master: oldMaster }] : recoveryFailures;
@@ -1096,17 +1014,13 @@ function submitMasterLaunch(cycle: Cycle, open: Work[], recoveryError?: string, 
             ...Object.fromEntries(causes.filter(cause => cause.repeatMs).map(cause => [cause.key, at])),
           },
           lastWake: causes.length ? { at, causes: causes.map(cause => cause.key).slice(0, 20), heartbeat: false } : null,
-          heartbeatStreak: 0,
-          heldIds: open.filter(item => !canMoveForHeartbeat(item, open, cycle.now())).map(item => item.id) };
+          heartbeatStreak: 0, heldIds: open.filter(item => !canMoveForHeartbeat(item, open, cycle.now())).map(item => item.id) };
         await flushFailover();
         sink.push(await recordAction(cycle, launchKey, 'session', null, 'done', `Launched the master session ${launched.agentName} in pane ${launched.pane}`, { attempts: 1 }));
         return;
       } catch (error) {
         const exhausted = exclude.length > 0 && (error as { accountsExhausted?: unknown })?.accountsExhausted === true && !capacityRefusal(error);
-        if (exhausted) {
-          state.master.unusableAccounts = {};
-          if (!pendingFailover && !clearedHolds) { clearedHolds = true; continue; }
-        }
+        if (exhausted) { state.master.unusableAccounts = {}; if (!pendingFailover && !clearedHolds) { clearedHolds = true; continue; } }
         let reportError = error;
         if (exhausted && pendingFailover) { reportError = pendingFailover.error; pendingFailover = null; }
         else {
@@ -1114,15 +1028,13 @@ function submitMasterLaunch(cycle: Cycle, open: Work[], recoveryError?: string, 
           const reason = masterLaunchFailureReason(error);
           const failedAccount = typeof (error as { account?: unknown })?.account === 'string' && (error as { account: string }).account ? (error as { account: string }).account : null;
           if (failedAccount && reason && !exclude.includes(failedAccount)) {
-            const priorFailure = state.master.launchFailures?.[failedAccount];
-            const count = priorFailure?.reason === reason ? priorFailure.count + 1 : 1;
+            const priorFailure = state.master.launchFailures?.[failedAccount], count = priorFailure?.reason === reason ? priorFailure.count + 1 : 1;
             if (count >= masterAccountFailoverAfter && !clearedHolds) {
               state.master.unusableAccounts = { ...unusable, [failedAccount]: { until: iso(cycle.now() + masterAccountHoldMs), reason: reason.slice(0, 500) } };
               const rest = { ...(state.master.launchFailures ?? {}) };
               delete rest[failedAccount];
               state.master.launchFailures = rest;
-              const summary = `Skipped ${failedAccount} for the master for 1 hour after ${count} identical launch failures (${message(error)}); trying the next account.`;
-              pendingFailover = { account: failedAccount, count, error, detail: summary.replace(/\s+/g, ' ').slice(0, actionDetailMax) };
+              pendingFailover = { account: failedAccount, count, error, detail: `Skipped ${failedAccount} for the master for 1 hour after ${count} identical launch failures (${message(error)}); trying the next account.`.replace(/\s+/g, ' ').slice(0, actionDetailMax) };
               continue;
             }
             state.master.launchFailures = { ...(state.master.launchFailures ?? {}), [failedAccount]: { reason: reason.slice(0, 500), count, at: iso(cycle.now()) } };
@@ -1136,57 +1048,17 @@ function submitMasterLaunch(cycle: Cycle, open: Work[], recoveryError?: string, 
           ? `The master session's launch failed the same way ${attempts} times, so the loop backs off and retries it at ${retried} instead of opening a pane each cycle: ${message(reportError)}`
           : `The master session could not be launched; the next cycle tries again: ${message(reportError)}`;
         sink.push(await recordAction(cycle, launchKey, 'session', null, 'failed', detail.slice(0, actionDetailMax), { attempts }));
-        if ((reportError as { accountsExhausted?: unknown })?.accountsExhausted === true && !capacityRefusal(reportError)) await reportUnservedAttention(cycle, open, reportError);
+        // GY-4029: when no account can run the master, mark unclaimed attention items as master-spent so they list for the owner.
+        if ((reportError as { accountsExhausted?: unknown })?.accountsExhausted === true && !capacityRefusal(reportError)) {
+          const skipped = ((reportError as { skipped?: { environment: string; profile: string; reason: string }[] })?.skipped ?? []).slice(0, 40);
+          const accounts = skipped.length ? skipped.map(skip => ({ account: skip.environment.slice(0, 80), profile: skip.profile.slice(0, 80), resetsAt: null, reason: skip.reason.slice(0, 500) }))
+            : [{ account: 'none', profile: 'master', resetsAt: null, reason: message(reportError).slice(0, 500) || 'no account can run the master' }];
+          for (const item of new Map(unclaimedAttention(open, cycle.now()).map(({ item }) => [item.id, item])).values())
+            await Promise.resolve(effects.reportCapacity?.(item, { event: 'spent', role: 'master', accounts }))
+              .catch(failure => cycle.log(`[mainworks-master] could not list ${item.key} for the owner: ${message(failure)}`));
+        }
         return;
       }
     }
   });
-}
-
-/** GY-4029: when no account can run the master, mark unclaimed attention items as master-spent so they list for the owner. */
-async function reportUnservedAttention(cycle: Cycle, open: Work[], error: unknown) {
-  const skipped = ((error as { skipped?: { environment: string; profile: string; reason: string }[] })?.skipped ?? []).slice(0, 40);
-  const accounts = skipped.length ? skipped.map(skip => ({ account: skip.environment.slice(0, 80), profile: skip.profile.slice(0, 80), resetsAt: null, reason: skip.reason.slice(0, 500) }))
-    : [{ account: 'none', profile: 'master', resetsAt: null, reason: message(error).slice(0, 500) || 'no account can run the master' }];
-  const items = new Map(unclaimedAttention(open, cycle.now()).map(({ item }) => [item.id, item]));
-  for (const item of items.values()) await Promise.resolve(cycle.effects.reportCapacity?.(item, { event: 'spent', role: 'master', accounts }))
-    .catch(failure => cycle.log(`[mainworks-master] could not list ${item.key} for the owner: ${message(failure)}`));
-}
-
-/** GY-2949: fail over a master pane that hit a provider limit, exited, or sat as a bare shell for two cycles. */
-async function masterPaneFailover(cycle: Cycle, handle: RuntimeSession, open: Work[]) {
-  const { state, effects, clock } = cycle, sessions = effects.masterSession!, master = state.master;
-  if (cycle.launcher.busy(masterKey(cycle.config, masterLaunchKey))) return;
-  const exited = endedRuntimeStates.includes(handle.agent_status ?? '');
-  let notice: ExhaustionSignal | null = null;
-  const pane = handle.pane_id ?? master.pane ?? null;
-  if (pane) {
-    const screen = await Promise.resolve(effects.sessionScreen?.({ pane, agentName: master.agentName })).catch(() => null) ?? null;
-    if (screen !== null) notice = detectRuntimeExhaustion(screen, master.runtime, clock);
-  }
-  const bare = handle.agent === null && !exited;
-  master.misses = bare ? master.misses + 1 : 0;
-  if (!notice && !exited && !(bare && master.misses >= 2)) return;
-  let reason = notice ? `its pane showed its provider's limit notice: ${notice.reason}` : bare ? 'its pane held a bare shell with no agent on two consecutive cycles, so the session is gone' : `its pane's runtime reports ${handle.agent_status}, so the session is gone`;
-  const key = masterKey(cycle.config, 'master:failover');
-  try {
-    if (notice && master.account && sessions.exhaust) {
-      const checked = await sessions.exhaust(master.account, notice);
-      if (checked?.available || checked?.until && Date.parse(checked.until) <= clock) {
-        if (!exited && !(bare && master.misses >= 2)) return;
-        notice = null;
-        reason = 'its session exited; its account passed the live check';
-      } else if (checked?.until) {
-        notice = { ...notice, reason: checked.reason ?? notice.reason, resetsAt: checked.until };
-        reason = `its account failed the live request: ${notice.reason}`;
-      }
-    }
-    await closePane(effects, handle.pane_id);
-    state.master = { ...master, agentName: null, pane: null, runtime: null, adopted: false, rotations: master.rotations + 1, misses: 0,
-      lastEnd: { cause: notice ? 'exhausted' : 'exited', at: iso(clock), detail: reason.slice(0, 500) },
-      limitedUntil: notice?.resetsAt ?? null };
-    await note(cycle, key, 'failover', null, 'done', `The master session ${master.agentName} is treated as absent (${reason}); the account it spent is held until its reset, and the master launches on the role's next account`);
-  } catch (error) { await note(cycle, key, 'failover', null, 'failed', `Could not fail the master session over: ${message(error)}`); return true; }
-  submitMasterLaunch(cycle, open, undefined, pane);
-  return true;
 }

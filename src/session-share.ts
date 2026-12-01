@@ -16,6 +16,8 @@ export * from './model/session-usage.js';
 const minimumShareCores = 2;
 /** Every session's CPUWeight and IOWeight: equal, systemd's default. */
 export const sessionWeight = 100;
+/** GY-4490: builder sessions run at a higher nice value (above default 0), so the control plane gets CPU first. */
+export const sessionNice = 10;
 /** The loop, its master, the server and the database: ten sessions' weight, so they answer under full load. */
 export const controlPlaneWeight = 1000;
 
