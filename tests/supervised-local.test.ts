@@ -223,9 +223,9 @@ test('unit:supervised-master-prompt — the supervised master prompt says an age
 
 test('unit:supervised-local — the local install reaches loop supervision through src/install/loop-unit.ts: a non-Linux host is refused by name and a reachable systemd user manager is supported', async () => {
   const { supervisorSupport } = await import('../src/install/loop-unit.js');
-  const darwin = supervisorSupport({ platform: 'darwin' });
-  assert.equal(darwin.supported, false);
-  assert.match(darwin.reason ?? '', /darwin/);
+  const win32 = supervisorSupport({ platform: 'win32' });
+  assert.equal(win32.supported, false);
+  assert.match(win32.reason ?? '', /win32/);
   const calls: string[][] = [];
   assert.deepEqual(supervisorSupport({ platform: 'linux', run: (command, args) => { calls.push([command, ...args]); return ''; } }), { supported: true, reason: null });
   assert.deepEqual(calls, [['systemctl', '--user', 'show-environment']]);

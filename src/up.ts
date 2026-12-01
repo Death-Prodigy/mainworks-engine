@@ -21,6 +21,7 @@ import { coordinatorCheckoutRefusal, coordinatorCheckoutRoot, dirtyCheckoutPaths
 import { redactString } from './redaction.js';
 import { checkoutTrustLine, checkoutTrustRefusals, type CheckoutTrustRefusal } from './harness.js';
 import { landlockRefusal, readLandlockAbi } from './landlock.js';
+import { launchdSystemctl } from './install/launchd.js';
 import { installIdFor } from './install/types.js';
 import { installDirectory, readInstallRecord } from './install/secrets.js';
 import { mergeWriterSettings } from './master/merge-writer-settings.js';
@@ -235,7 +236,7 @@ const recordedCursorExists = async (root: string) => { const config = await reco
 const processAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error: any) { return error?.code === 'EPERM'; } };
 export async function stopRecordedLoop(root: string): Promise<{ unit: string | null }> {
   const config = await loadStoredMasterConfig(root), unit = (await supervisingUnit(root, config))?.unit ?? null;
-  if (unit) await defaultChildRun('systemctl', ['--user', 'stop', unit], { timeoutMs: (loopStopTimeoutSeconds + 60) * 1000 });
+  if (unit) await (process.platform === 'darwin' ? Promise.resolve(launchdSystemctl(['stop', unit])) : defaultChildRun('systemctl', ['--user', 'stop', unit], { timeoutMs: (loopStopTimeoutSeconds + 60) * 1000 }));
   const cursor = await recordedCursor(root);
   const lock = cursor ? parseJson(await readFile(daemonStatePath(cursor as any), 'utf8').catch(() => ''))?.lock : null;
   if (lock && lock.host !== config.hostId && Date.now() - Date.parse(lock.heartbeatAt) < 3 * config.run.intervalSeconds * 1000) throw new Error(`the master loop runs on ${lock.host} (pid ${lock.pid}); stop it there before its cursor is archived`);
@@ -654,7 +655,7 @@ export async function runUp(request: UpRequest, deps: UpDependencies): Promise<U
         const stopped = await (deps.stopLoop ?? (() => stopRecordedLoop(deps.root)))().catch((error: any) => fail(`master-loop: stopping the master loop before archiving its cursor failed: ${firstLine(error, 400)}; rerun ${rerun()}`));
         const archived = await archiveRecordedCursor(deps.root);
         if (await recordedCursorExists(deps.root)) fail(`master-loop: the master loop's cursor was written again after the loop stopped, so a loop still runs on the old database's cursor; stop it, then rerun ${rerun()}`);
-        if (stopped.unit) await (deps.startUnit ?? (async (unit: string) => { await defaultChildRun('systemctl', ['--user', 'start', unit], { timeoutMs: 120_000 }); }))(stopped.unit);
+        if (stopped.unit) await (deps.startUnit ?? (async (unit: string) => { await (process.platform === 'darwin' ? Promise.resolve(launchdSystemctl(['start', unit])) : defaultChildRun('systemctl', ['--user', 'start', unit], { timeoutMs: 120_000 })); }))(stopped.unit);
         else await run('master-loop', ['master', 'restart']);
         fresh = archived ? `the loop started a fresh cursor; the old one (cycle ${archived.cycle}) is archived at ${archived.file}` : 'the loop started a fresh cursor';
         note(`Re-issued the coordinator and operator-agent credentials for the fresh database; ${fresh}.`);

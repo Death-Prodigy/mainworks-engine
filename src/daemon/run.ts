@@ -13,6 +13,7 @@ import { boundedPersist, cycleFailureCeiling, cycleFailureIncidentThreshold, des
 import type { DaemonEffects } from './effects.js';
 import { Launcher, defaultLaunchConcurrency, runCycle } from './cycle.js';
 import { awaitSupervisorRestart, detectLoopSupervisorUnit, loopUnitDirectory, repointDeployUnit, restartEndedBySupervisorStop } from '../install/loop-unit.js';
+import { launchdSystemctl } from '../install/launchd.js';
 import { installDirectory } from '../install/secrets.js';
 import { installIdFor } from '../install/types.js';
 import { noteDeployRelease } from './deploy-release.js';
@@ -96,7 +97,7 @@ export function restartCause(config: Pick<MasterConfig, 'credentialFile' | 'cliP
 async function restartThroughUnit() {
   const unit = detectLoopSupervisorUnit();
   if (!unit) throw new Error('this loop runs under no graphyard-master supervisor unit, so it cannot restart itself through one');
-  try { await awaitSupervisorRestart(() => defaultChildRun('systemctl', ['--user', '--no-block', 'restart', unit])); }
+  try { await awaitSupervisorRestart(() => process.platform === 'darwin' ? Promise.resolve(launchdSystemctl(['--user', '--no-block', 'restart', unit])) : defaultChildRun('systemctl', ['--user', '--no-block', 'restart', unit])); }
   catch (error) { if (!restartEndedBySupervisorStop(error)) throw error; }
 }
 
@@ -289,7 +290,7 @@ export async function runDaemon(config: MasterConfig, state: DaemonState, raw: D
           if (refused) { outcome = 'failed'; detail = `Did not restart ${deploy.unit} (${reason}): ${refused}`; log(`[mainworks-master] ${detail}`); }
           else {
             log(`[mainworks-master] restarting ${deploy.unit}: ${reason}`);
-            try { await (options.restartDeploy ?? (unit => defaultChildRun('systemctl', ['--user', '--no-block', 'restart', unit])))(deploy.unit); }
+            try { await (options.restartDeploy ?? (unit => process.platform === 'darwin' ? Promise.resolve(launchdSystemctl(['--user', '--no-block', 'restart', unit])) : defaultChildRun('systemctl', ['--user', '--no-block', 'restart', unit])))(deploy.unit); }
             catch (error) { outcome = 'failed'; detail = `Could not restart ${deploy.unit} (${reason}): ${message(error)}`; log(`[mainworks-master] ${detail}`); }
           }
           storeAction(state, `deploy-unit-restart:${serving}`, { kind: 'deployment', work: null, principal: null, state: outcome, detail: detail.slice(0, 1000), attempts: 1, epoch: null, cycle: state.cycle, at: new Date(now()).toISOString() });
