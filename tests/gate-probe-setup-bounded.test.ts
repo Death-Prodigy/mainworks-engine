@@ -2,12 +2,13 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { bootstrapGate, runGate, type GatePorts } from '../src/batch-gate.js';
+import { runGate, type GatePorts } from '../src/batch-gate.js';
 import { heavyTrial } from '../src/daemon/cycle-merge-writer.js';
 import { declarationSlot, heldSlots, slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { trialFileTimeoutMs } from '../src/merge-writer/trial-load.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { patchEnv } from './helpers/env.js';
+import { gateRecord } from './helpers/gate-world.js';
 
 // GY-3659: a gate's verified-commit probe that hangs in setup (checkout, install, build) never
 // reaches its test runner, so GY-3620's per-file timeout never started and the probe sat holding
@@ -34,7 +35,7 @@ async function gateWithHangingProbeSetup(t: TestContext, probeCheck = check) {
   let releaseHungSetup!: () => void;
   const hungSetup = new Promise<void>(resolve => { releaseHungSetup = resolve; });
 
-  const record = bootstrapGate('owner/project', verified);
+  const record = gateRecord(verified);
   const ports: GatePorts = {
     now: () => started + (Date.now() - started) * speed,
     fetch: async () => tip,

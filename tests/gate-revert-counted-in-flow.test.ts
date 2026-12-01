@@ -1,9 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { bootstrapGate, runGate } from '../src/batch-gate.js';
+import { runGate } from '../src/batch-gate.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
 import { mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { Cycle } from '../src/daemon/cycle.js';
@@ -11,7 +8,7 @@ import type { DaemonEffects } from '../src/daemon/effects.js';
 import { boundDaemonState, daemonStateSchema, type DaemonState } from '../src/daemon/state.js';
 import { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
-import { mergeRecordKey, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
+import { mergeRecordKey, type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { readFlow } from '../src/server/flow.js';
 import { recordMergeEvent } from '../src/server/merge-record.js';
@@ -21,8 +18,8 @@ import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/rep
 import { mergeDelivered } from './helpers/merge-ledger.js';
 import { itemObservation } from './helpers/observation-fixture.js';
 import { useTestStore } from './helpers/test-store.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { git, gitRepo } from './helpers/git-repo.js';
+import { git } from './helpers/git-repo.js';
+import { gateWorld, passingTrial as passing } from './helpers/gate-world.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 
 // GY-4068: the flow numbers count a revert by its merge.serve-revert ledger row. The loop's
@@ -36,8 +33,6 @@ import { lifecycle } from './helpers/work-lifecycle.js';
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
 
 const repository = 'owner/project', check = 'test:tests/a.test.ts';
-const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
-const passing = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {}, e2e: [] } as unknown as MergeTrialRun;
 const operator: Principal = { id: 'operator', role: 'admin', sessionKind: 'human' };
 const worker: Principal = { id: 'agent-a', role: 'worker', runtime: 'claude' };
 const writer: Principal = { id: 'merge-writer', role: 'coordinator', sessionKind: 'ai' };
@@ -61,40 +56,33 @@ const reverts = async (work: Work) => (await readFlow(store.pool, [(await store.
  * where the last fetch put it.
  */
 async function world(record: MergeWriterReads['record']) {
-  const base = await temporaryDirectory('gate-revert-counted-in-flow'), coordinator = join(base, 'coordinator');
-  const { root: pusher, origin, head: verified } = await gitRepo({ root: join(base, 'pusher'), origin: true, files: { 'graphyard.json': '{}' } });
   const created = await lifecycle(engine, operator, { type: 'chore', title: 'Gate revert counted in flow', criteria: [{ id: 'AC-1', text: 'Behaves', proofs: ['unit:works', 'e2e:fixture'] }] }, { claim: worker, submit: {} });
   const scope = { source: 'control-plane' as const, files: ['src/a.ts'], scopeFiles: [{ path: 'src/a.ts', status: 'modified' as const, sha: null, additions: 1, deletions: 0, binary: false }] };
   const submitted = await engine.observe(created.id, created.revision, itemObservation(created, 'a'.repeat(40), 'b'.repeat(40), scope));
-  git(pusher, 'checkout', '-q', '-b', 'change');
-  await writeFile(join(pusher, 'a.ts'), 'broken\n');
-  git(pusher, 'add', '.'); git(pusher, 'commit', '-q', '-m', `${created.key}: change`);
-  git(pusher, 'checkout', '-q', 'main');
-  git(pusher, 'merge', '-q', '--no-ff', '-m', `Merge ${created.key}: change`, 'change');
-  const mergeSha = git(pusher, 'rev-parse', 'HEAD');
-  await writeFile(join(pusher, 'notes.txt'), 'unrelated\n');
-  git(pusher, 'add', '.'); git(pusher, 'commit', '-q', '-m', 'chore: unrelated'); git(pusher, 'push', '-q', 'origin', 'HEAD:main');
-  const tip = git(pusher, 'rev-parse', 'HEAD');
-  git(base, 'clone', '-q', origin, coordinator);
+  let mergeSha = '';
+  const yard = await gateWorld('gate-revert-counted-in-flow', { repository, change: async land => {
+    mergeSha = await land.merge('change', 'a.ts', 'broken\n', `${created.key}: change`, `Merge ${created.key}: change`);
+    await land.commit('notes.txt', 'unrelated\n', 'chore: unrelated');
+  } });
+  const { origin, verified, tip, coordinator } = yard;
   engine.gitRunner = gitRunnerFor(coordinator);
   await mergeDelivered(engine, submitted, mergeSha);
   const work = (await store.workItem(created.id))!;
   assert.equal(work.stage, 'done');
   assert.equal(work.delivery?.mergeSha, mergeSha, 'the item is delivered by the merge the gate will revert');
   const filed: string[] = [], url = `file://${origin}`;
-  const reads = {
-    baseBranch: 'main', now: Date.now, record,
+  const reads = yard.reads({
+    now: Date.now, record,
     fetch: async () => { git(coordinator, 'fetch', '-q', '--no-tags', url, '+refs/heads/main:refs/remotes/origin/main'); return git(coordinator, 'rev-parse', 'refs/remotes/origin/main'); },
-    git: async (args: string[], extra?: Record<string, string>) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, ...extra } }),
-    trial: async (_sha: string, _files: readonly string[], _item: unknown, _base?: string, onStep?: (step: string) => void) => { onStep?.('install'); return passing; },
-    push: async (sha: string, baseTip: string) => {
+    trial: async (_sha, _files, _item, _base, onStep) => { onStep?.('install'); return passing; },
+    push: async (sha, baseTip) => {
       git(coordinator, 'push', '-q', `--force-with-lease=refs/heads/main:${baseTip}`, url, `${sha}:refs/heads/main`);
       assert.equal(git(coordinator, 'rev-parse', 'refs/remotes/origin/main'), baseTip, 'a push to the explicit URL leaves refs/remotes/origin/main where it was');
       return 'pushed' as const;
     },
-    createWork: async (_input: unknown, key: string) => { filed.push(key); return { key: 'GY-9000' }; },
-  } as unknown as MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> };
-  return { origin, verified, mergeSha, tip, work, reads, filed };
+    createWork: async (_input, key) => { filed.push(key); return { key: 'GY-9000' }; },
+  }) as MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> };
+  return { origin, verified, mergeSha, tip, work, reads, filed, bootstrap: yard.bootstrap };
 }
 
 /** The gate over a `world`: its checks answer by commit, the landing breaking `check`, which passes on the verified base. It answers the revert's commit. */
@@ -102,7 +90,7 @@ const gate = (yard: Awaited<ReturnType<typeof world>>, state?: DaemonState) => {
   const ports = { ...batchGatePorts(yard.reads, [yard.work], () => null, state), checkpoint: async () => {},
     run: async (commit: string, checks: readonly string[]) => checks.map(entry => entry === 'affected' ? check : entry).filter(entry => entry === check && commit !== yard.verified) };
   return async () => {
-    const outcome = await runGate(ports, bootstrapGate(repository, yard.verified));
+    const outcome = await runGate(ports, yard.bootstrap());
     assert.equal(outcome.outcome, 'reverted', JSON.stringify(outcome));
     const revertSha = outcome.outcome === 'reverted' ? outcome.revertSha : '';
     assert.equal(outcome.tip, yard.tip);

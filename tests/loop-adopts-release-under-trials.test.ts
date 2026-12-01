@@ -3,13 +3,12 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle, type Cycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { releaseAdoptionBoundMs, runDaemon } from '../src/daemon/run.js';
 import type { Work } from '../src/model.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { loopEffects, loopState } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
 import { CycleWorld, cycleConfig, iso, ledgerOf, sha } from './helpers/merge-writer-cycle.js';
 
@@ -67,13 +66,10 @@ class World extends CycleWorld {
   }
 }
 
-const harness = (world: World, loadedRelease?: { commit: string; dirty: boolean | null }) => {
-  const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-    snapshot: async () => ({ work: world.snapshot(), now: iso(start) }), closeSession: () => {}, dispatch: async () => {},
-    decisions: async () => ({ decisions: [] }), persist: async () => {}, github: githubDouble, merge: githubDouble, mergeWriter: world.reads(),
-    ...(loadedRelease ? { loadedRelease } : {}) } as unknown as DaemonEffects;
-  return { state: emptyDaemonState(config), effects };
-};
+const harness = (world: World, loadedRelease?: { commit: string; dirty: boolean | null }) => ({
+  state: loopState(config),
+  effects: loopEffects({ snapshot: async () => ({ work: world.snapshot(), now: iso(start) }), decisions: async () => ({ decisions: [] }), github: githubDouble, merge: githubDouble, mergeWriter: world.reads(), ...(loadedRelease ? { loadedRelease } : {}) } as never),
+});
 const kinds = (world: World, n: number) => (world.recorded.get(n) ?? []).map(event => event.kind);
 
 test('unit:loop-adopts-release-under-trials — the deploy unit serves a release the loop did not load, and the loop restarts onto it within the bound while its concurrent trials run, leaving them running detached and refusing no head; the next loop settles the intents these fake ports cannot adopt and drops the entries whose items moved on', { timeout: 60_000 }, async () => {

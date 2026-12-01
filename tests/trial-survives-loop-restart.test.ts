@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { TrialRunHandle } from '../src/merge-writer/trial-run.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
@@ -14,6 +13,7 @@ import { defaultChildRun } from '../src/child-runner.js';
 import { trialAffordableFiles, trialMerge } from '../src/merge-writer/trial.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { CycleWorld, TrialRun, cycleConfig, iso } from './helpers/merge-writer-cycle.js';
+import { loopState } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
 
 // GY-3159: a merge trial in progress when the loop restarts onto a new release reaches its own
@@ -68,7 +68,7 @@ test('unit:trial-survives-loop-restart-pinned — the restart scenario names its
 test('unit:trial-survives-loop-restart — a trial in progress when the loop restarts onto a new release is adopted by the next loop and reaches its own verdict: the passing head merges on its one trial, and the failing head is refused for its own failure — neither is settled as refused merely because the loop restarted', { timeout: 60_000 }, async () => {
   const world = new World(2);
   // Loop one: both heads' trials launch detached and are still running when the loop restarts.
-  const first = emptyDaemonState(config);
+  const first = loopState(config);
   let clock = start;
   const stepOne = loop(world, first, false, clock);
   await stepOne();
@@ -112,7 +112,7 @@ test('unit:trial-survives-loop-restart — a trial in progress when the loop res
 
 test('unit:trial-survives-loop-restart — a restart that leaves no watchable run (a hard kill recorded no verdict) still settles the open intent as refused unpushed and queues the head afresh', { timeout: 60_000 }, async () => {
   const world = new World(1);
-  const first = emptyDaemonState(config);
+  const first = loopState(config);
   let clock = start;
   await loop(world, first, false, clock)();
   await until(() => world.runs.has('GY-1'), 'GY-1 detached trial run launches', 5_000, 5);

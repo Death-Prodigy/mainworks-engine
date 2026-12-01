@@ -1,22 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import pg from 'pg';
 import { databaseUrl } from './helpers/postgres.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { emptyDispatchCursor, readDispatchCursor, writeDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DispatchEffects } from '../src/dispatch/effects.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { listen } from './helpers/http-server.js';
 import { api } from './helpers/api.js';
+import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 
 test('loop-state-dispatch-concurrent: two writers of the dispatch cursor get a conflict and a retry, never a 500 (GY-3366)', async t => {
   const dbUrl = await databaseUrl('loop_state_dispatch_race');
@@ -29,9 +24,7 @@ test('loop-state-dispatch-concurrent: two writers of the dispatch cursor get a c
   const token = 'fixture-coordinator-token'.padEnd(40, 'x');
   const { url, close } = await listen(server(new Engine(served, 120, 'owner/project'), [{ id: 'fixture-loop', role: 'coordinator', token }]));
   t.after(async () => { await close(); await served.close(); });
-  const credentialFile = join(await temporaryDirectory('loop-state-race'), 'coordinator.token');
-  await writeFile(credentialFile, token, { mode: 0o600 });
-  const config = masterConfigSchema.parse({ version: 1, url, credentialFile, cliPath: '/bin/graphyard', repository: 'owner/project', baseBranch: 'main', githubAppId: 1, hostId: 'machine-a', masterAgentName: 'gmp', workers: [] });
+  const { config } = await loopConfigWithToken('loop-state-race', { url, cliPath: '/bin/graphyard', githubAppId: 1, masterAgentName: 'gmp' }, token);
   const cursor = (ticks: number) => ({ ...emptyDispatchCursor(config), ticks });
   await writeDispatchCursor(config, cursor(1));
   const scope = (await served.pool.query(`SELECT scope FROM loop_state WHERE kind='dispatch'`)).rows[0].scope;
@@ -65,16 +58,16 @@ test('loop-state-dispatch-concurrent: two writers of the dispatch cursor get a c
     launchReview: async () => { throw new Error('nothing to review'); }, launchProducer: async () => { throw new Error('nothing to prove'); },
     persist: value => writeDispatchCursor(config, value),
   };
-  const state = emptyDaemonState(config);
-  const daemon: DaemonEffects = {
-    agents: () => [], snapshot: effects.snapshot, credentials: async () => ({}), closeSession: async () => {}, dispatch: async () => {}, persist: async () => {},
+  const state = loopState(config);
+  const daemon = loopEffects({
+    snapshot: effects.snapshot,
     dispatchTick: async () => {
       const read = await readDispatchCursor('/unused', config);
       const third = await otherWriter(read.ticks + 5);
       const done = third.commitAfter(3_000);
       try { return await runDispatchTick(config, read, effects); } finally { await done; }
     },
-  };
+  });
   await runCycle(config, state, daemon, Date.now, undefined, () => {});
   assert.equal(state.stepFailures.dispatch, undefined, `the dispatch step completed: ${JSON.stringify(state.stepFailures.dispatch)}`);
   assert.equal(await stored(), 9, 'the cycle\'s tick cursor, written after the other writer, is stored');

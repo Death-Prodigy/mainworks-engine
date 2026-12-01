@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { masterConfigSchema } from '../../src/master/profiles.js';
 import { mergeRecordKinds, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../../src/merge-writer/executor.js';
 import type { TrialRunRequest } from '../../src/merge-writer/trial-run.js';
 import { foldMergeLedger } from '../../src/model-boundary/merge-ledger.js';
 import type { Observation, Work } from '../../src/model/work.js';
+import { loopConfig, type LoopConfigOverrides } from './loop-fixture.js';
 import { workFixture } from './work-fixture.js';
 
 // GY-4467: the config, test-stage items and ledger the merge-writer cycle tests drive the writer's
@@ -13,9 +13,8 @@ export const iso = (at: number) => new Date(at).toISOString();
 export const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 export const base = sha('base');
 
-/** The loop config of the fixture install; `overrides` replace its top-level fields (a test's `run` block, workers or credential). */
-export const cycleConfig = (overrides: Record<string, unknown> = {}) => masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token',
-  cliPath: '/bin/graphyard', repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], ...overrides });
+/** The loop config of the fixture install (tests/helpers/loop-fixture.ts) with the CLI at /bin/graphyard; `overrides` replace its top-level fields. */
+export const cycleConfig = (overrides: LoopConfigOverrides = {}) => loopConfig({ cliPath: '/bin/graphyard', ...overrides });
 
 export type LedgerRow = { kind: string; payload: unknown; work: string };
 

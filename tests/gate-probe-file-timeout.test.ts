@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { bootstrapGate, runGate, type GatePorts } from '../src/batch-gate.js';
+import { runGate, type GatePorts } from '../src/batch-gate.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { gateRecord } from './helpers/gate-world.js';
 
 // GY-3620: on 2026-11-21 from 19:55Z nothing deployed: two batch gates timed out and a third spent
 // 16+ minutes probing tests/affected-after-back-merge.test.ts on the verified commit, while a merge
@@ -43,7 +44,7 @@ async function gate(hangs: 'rerun' | 'probe') {
     },
     revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }),
   };
-  const outcome = await runGate(ports, bootstrapGate('owner/project', verified));
+  const outcome = await runGate(ports, gateRecord(verified));
   return { outcome, steps, wallMs: Date.now() - started };
 }
 
@@ -78,7 +79,7 @@ test('integration:gate-probe-file-timeout — an e2e case in the rerun keeps its
     },
     revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }),
   };
-  const outcome = await runGate(ports, bootstrapGate('owner/project', verified));
+  const outcome = await runGate(ports, gateRecord(verified));
   assert.equal(outcome.outcome, 'verified', `the e2e rerun was cut short: ${JSON.stringify(outcome)}`);
   assert.deepEqual(outcome.outcome === 'verified' && outcome.flakes, [e2e]);
 });
@@ -101,7 +102,7 @@ test('integration:gate-probe-file-timeout — a rerun of an e2e case and a hangi
     },
     revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }),
   };
-  const outcome = await runGate(ports, bootstrapGate('owner/project', verified));
+  const outcome = await runGate(ports, gateRecord(verified));
   assert.equal(outcome.outcome, 'verified', JSON.stringify(outcome));
   assert.deepEqual(outcome.outcome === 'verified' && [outcome.flakes, outcome.knownRed], [[e2e], [check]]);
 });

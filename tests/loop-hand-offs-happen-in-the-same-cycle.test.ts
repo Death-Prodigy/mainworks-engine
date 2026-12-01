@@ -2,33 +2,29 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { MasterConfig, WorkerProfile } from '../src/master/profiles.js';
-import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
+import type { DaemonState } from '../src/daemon/state.js';
 import { Launcher, runCycle, tickWaitMs, type Cycle } from '../src/daemon/cycle.js';
 import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import type { TrialRunHandle } from '../src/merge-writer/trial-run.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
 import { workFixture } from './helpers/work-fixture.js';
-import { CycleWorld, TrialRun, base, cycleConfig, iso, sha } from './helpers/merge-writer-cycle.js';
+import { CycleWorld, TrialRun, base, iso, sha } from './helpers/merge-writer-cycle.js';
 
 // GY-3965: a change moves to its next station in the same loop cycle. Each case records the
 // loop's effects in order, with a marker where each cycle begins.
 const proof = 'unit:loop-hand-offs-happen-in-the-same-cycle';
-const cli = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const clock = Date.parse('2030-09-01T00:00:00Z');
 const pass: MergeTrialRun = { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1000, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
 
 async function masterConfig(workers: number): Promise<MasterConfig> {
-  const directory = await temporaryDirectory('loop-hand-offs');
-  const token = join(directory, 'coordinator.token'); await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
+  const { directory, config } = await loopConfigWithToken('loop-hand-offs');
   const credential = join(directory, 'worker.token'); await writeFile(credential, 'worker-token-'.padEnd(40, 'x'), { mode: 0o600 });
   const profile = (name: string): WorkerProfile => ({ name, principal: `${name}-principal`, agentName: `agent-${name}`, mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {} });
-  return cycleConfig({ credentialFile: token, cliPath: cli, workers: Array.from({ length: workers }, (_, index) => profile(`worker-${index + 1}`)) });
+  return { ...config, workers: Array.from({ length: workers }, (_, index) => profile(`worker-${index + 1}`)) };
 }
 
 /** A ready item waiting for a builder. */
@@ -81,14 +77,13 @@ function mergeLoop(world: World, state: DaemonState, reads: MergeWriterReads) {
 }
 
 test(`${proof} — the merge step starts without waiting for a dispatch tick already running, and no second tick starts while it runs`, async t => {
-  const config = await masterConfig(1), state = emptyDaemonState(config), order: string[] = [];
+  const config = await masterConfig(1), state = loopState(config), order: string[] = [];
   let ticks = 0, finishTick!: () => void;
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, persist: async () => {},
+  const effects = loopEffects({
     snapshot: async () => { order.push('snapshot'); return { work: [], now: iso(clock) }; },
     dispatchTick: () => { ticks++; order.push('tick'); return new Promise<void>(resolve => { finishTick = resolve; }); },
     mergeWriter: { memory: async () => { order.push('merge step'); return null; } } as unknown as MergeWriterReads,
-  };
+  });
   // Cycle 1 starts the tick, which outlasts the cycle's wait for it.
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const first = runCycle(config, state, effects, () => clock, undefined, () => {});
@@ -120,18 +115,18 @@ test(`${proof} — the merge step starts without waiting for a dispatch tick alr
 });
 
 test(`${proof} — a rework decided this cycle is applied before launches are chosen, so the reworked item takes the free builder in the same cycle`, async () => {
-  const config = await masterConfig(1), state = emptyDaemonState(config), order: string[] = [];
+  const config = await masterConfig(1), state = loopState(config), order: string[] = [];
   const candidate = { sha: sha('reworked'), baseSha: base, pr: 7, branch: 'graphyard/gy-7-1', author: 'worker-1-principal' };
   const review = { reviewer: 'reviewer', state: 'CHANGES_REQUESTED', sha: candidate.sha, body: 'BLOCKING: the assertion was weakened', submittedAt: iso(clock - 60_000) };
   const item = workFixture({ key: 'GY-7', title: 'Reworked', priority: 1, createdAt: iso(clock - 3_600_000), updatedAt: iso(clock), stageEnteredAt: iso(clock - 3_600_000), epoch: 1,
     submission: { epoch: 1, pr: 7 }, candidate, observation: { source: 'control-plane', candidate, files: ['src/app.ts'], checks: [], reviews: [review], merged: false, mergeSha: null, mergeable: true, protected: false, baseTip: base, baseTipContained: true, at: iso(clock) } } as never);
   let brief: string | undefined;
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async list => Object.fromEntries(list.map(entry => [entry.name, { available: true, reason: null }])),
-    snapshot: async () => ({ work: [structuredClone(item)], now: iso(clock) }), closeSession: () => {}, persist: async () => {},
+  const effects = loopEffects({
+    credentials: async list => Object.fromEntries(list.map(entry => [entry.name, { available: true, reason: null }])),
+    snapshot: async () => ({ work: [structuredClone(item)], now: iso(clock) }),
     rework: async work => { order.push(`rework:${work.key}`); },
     dispatch: async work => { order.push(`worker:${work.key}`); brief = work.lastRework?.reason; },
-  };
+  });
   const launcher = new Launcher();
   await runCycle(config, state, effects, () => clock, launcher, () => {});
   await launcher.idle();
@@ -140,12 +135,12 @@ test(`${proof} — a rework decided this cycle is applied before launches are ch
 });
 
 test(`${proof} — a worker launch does not wait for the reviews-and-trials step, and launches keep priority order`, async () => {
-  const config = await masterConfig(2), state = emptyDaemonState(config), order: string[] = [];
+  const config = await masterConfig(2), state = loopState(config), order: string[] = [];
   const items = [ready('GY-11', 1), ready('GY-10', 0)];
   let dispatched = 0;
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async list => Object.fromEntries(list.map(entry => [entry.name, { available: true, reason: null }])),
-    snapshot: async () => ({ work: items, now: iso(clock) }), closeSession: () => {}, persist: async () => {},
+  const effects = loopEffects({
+    credentials: async list => Object.fromEntries(list.map(entry => [entry.name, { available: true, reason: null }])),
+    snapshot: async () => ({ work: items, now: iso(clock) }),
     dispatch: async work => {
       order.push(`worker:${work.key}`);
       await new Promise(resolve => setTimeout(resolve, 20));
@@ -153,7 +148,7 @@ test(`${proof} — a worker launch does not wait for the reviews-and-trials step
     },
     // The merge step holds until both workers are launched (or a second has passed).
     mergeWriter: { memory: async () => { order.push('merge step'); await until(() => dispatched === 2, 'both workers are dispatched', 1_000, 5); order.push('merge step ends'); return null; } } as unknown as MergeWriterReads,
-  };
+  });
   const launcher = new Launcher();
   await runCycle(config, state, effects, () => clock, launcher, () => {});
   await launcher.idle();
@@ -161,7 +156,7 @@ test(`${proof} — a worker launch does not wait for the reviews-and-trials step
 });
 
 test(`${proof} — a cycle in which a merge landed starts the waiting trial when its slot is free`, { timeout: 30_000 }, async () => {
-  const order: string[] = [], world = new World(1, order), state = emptyDaemonState(await masterConfig(0));
+  const order: string[] = [], world = new World(1, order), state = loopState(await masterConfig(0));
   const cycle = mergeLoop(world, state, world.reads({ parallel: 1 }));
   await cycle();
   await until(() => world.runs.has('GY-1'), 'GY-1 trial starts', 5_000, 5);
@@ -179,7 +174,7 @@ test(`${proof} — a cycle in which a merge landed starts the waiting trial when
 test(`${proof} — a cycle in which a merge landed adopts a restarted trial, which runs once`, { timeout: 30_000 }, async () => {
   const order: string[] = [], world = new World(1, order), config = await masterConfig(0);
   // The first loop starts GY-1's trial, then GY-2's beside it.
-  const before = emptyDaemonState(config), first = mergeLoop(world, before, world.reads({ parallel: 2 }));
+  const before = loopState(config), first = mergeLoop(world, before, world.reads({ parallel: 2 }));
   await first();
   await until(() => world.runs.has('GY-1'), 'GY-1 trial starts in the first loop', 5_000, 5);
   world.submitted = 2;

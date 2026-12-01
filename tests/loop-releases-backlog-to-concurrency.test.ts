@@ -3,15 +3,14 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
-import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import { type WorkerProfile } from '../src/master/profiles.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import type { Principal, Work } from '../src/model.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { api, apiOk } from './helpers/api.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 
 // Every filed fixture owes an E2E proof and the serve declaration its trial needs.
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
@@ -57,9 +56,8 @@ const markDone = async (id: string) => {
 
 const profile = (name: string, principal: string): WorkerProfile =>
   ({ name, principal, agentName: `agent-${name}`, mode: 'launch', kind: 'claude', credentialFile: `/srv/credentials/${name}.token`, agentArgs: [], approvals: 'auto', environment: {} } as WorkerProfile);
-const masterConfig = (): MasterConfig => masterConfigSchema.parse({
-  version: 1, url, credentialFile: '/outside/coordinator.token', cliPath: '/outside/bin/graphyard.mjs',
-  repository, baseBranch: 'main', githubAppId: 1234, hostId: 'loop-host', masterAgentName: 'graphyard-master-pipeline', autoMerge: true, mergeMethod: 'merge',
+const masterConfig = () => loopConfig({
+  url, cliPath: '/outside/bin/graphyard.mjs', repository, hostId: 'loop-host', masterAgentName: 'graphyard-master-pipeline', autoMerge: true, mergeMethod: 'merge',
   operatorAgent: { id: loopId, credentialFile: '/outside/operator-agent.token' },
   // Concurrency 2: the pipeline carries two items at once.
   workers: [profile('one', workerA.id), profile('two', workerB.id)],
@@ -86,7 +84,7 @@ test('unit:loop-releases-backlog-to-concurrency — one cycle at concurrency 2 r
   const herdr = { agents: [] as HerdrAgent[] };
   const config = masterConfig();
   const released: string[] = [], claims: string[] = [];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     agents: () => herdr.agents,
     herdr: () => ({ agents: herdr.agents, available: true }),
     credentials: async () => Object.fromEntries(config.workers.map(entry => [entry.name, { available: true, reason: null }])),
@@ -94,7 +92,6 @@ test('unit:loop-releases-backlog-to-concurrency — one cycle at concurrency 2 r
       const snapshot = await ok(token(coordinator.id), 'GET', 'work-snapshot', undefined, { [coordinationViewHeader]: 'coordination' });
       return { work: snapshot.work as Work[], now: snapshot.now };
     },
-    closeSession: () => {},
     // The loop's own release, exactly as the production effect posts it: the operator-agent identity, the revision it read, the reason.
     release: async (item, reason) => {
       released.push(item.key);
@@ -109,12 +106,11 @@ test('unit:loop-releases-backlog-to-concurrency — one cycle at concurrency 2 r
       claims.push(`${item.key}@${chosen.name}`);
       return { pane: `pane-${chosen.name}`, epoch: claimed.epoch };
     },
-    persist: async () => {},
-  };
+  });
 
   // One cycle: nothing in flight, concurrency 2 — the priority-1 item and the independent
   // priority-2 item leave the backlog; the dependent one stays; the parked one is untouched.
-  const state: DaemonState = emptyDaemonState(config);
+  const state = loopState(config);
   await runCycle(config, state, effects);
   assert.deepEqual(released, [first.key, independent.key], 'priority order, dependencies respected');
   // The launcher runs launches concurrently, so the claims land in either order.
