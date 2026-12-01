@@ -164,6 +164,13 @@ export async function harness(options: HarnessOptions): Promise<Harness> {
     }, ssh: async args => transport.exec('ssh', args, { allowFailure: true }) }),
     detectRuntimes: async () => [{ kind: 'claude', program: 'claude', path: '/usr/bin/claude', authenticated: true, reason: 'test runtime' }],
     detectHerdr: async () => ({ available: true, version: 'herdr 0.7.1', reason: 'available' }),
+    // GY-4517: stub the local supervisor alongside fake fetch/transport so harness applies never detach a live local-runtime + Postgres.
+    localSupervisor: {
+      systemd: null, reason: 'test harness',
+      systemctl: async () => { throw new Error('no systemd'); },
+      detach: async () => 0,
+      kill: async () => {},
+    },
     registerProfiles: async request => ({
       repository: { connected: true, herdr: request.herdr.available, detail: 'test' },
       master: { configured: true, kind: request.masterKind, detail: 'test' },
