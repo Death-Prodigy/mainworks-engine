@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "batch-gate.ts shrinks by 80 lines with unchanged filing, probes, restart, forward-fix and revert behavior (GY-4542)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/batch-gate-merged-paths.test.ts tests/main-batch-gate.test.ts tests/gate-retry-files-flaky.test.ts tests/gate-prefers-forward-fix.test.ts",
+  "timeoutSeconds": 300
+}
