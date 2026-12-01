@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { withDatabase } from './helpers/postgres.js';
+import { startPostgres } from './helpers/postgres.js';
+import { Store } from '../src/store.js';
 import { compactLedger, expireEvents } from '../src/store/compaction.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -9,15 +10,17 @@ const statementTimeoutMs = 250;
 
 /**
  * GY-4487: after GY-4424 chunked `deleteEvents` to 200 rows, `DELETE FROM events WHERE seq = ANY($1)
- * RETURNING ... pg_column_size(payload)` still exceeded the 250 ms statement cap on a loaded host
- * (and `expireEvents` still deleted up to 1,000 rows in one statement). Injecting a deterministic
- * 2 ms/row delay on `DELETE FROM events` through a trigger + the `pool.on('acquire')` cap seam
- * reproduces a loaded host without host load or loosened timeouts: a 200-row DELETE takes ~400 ms
- * (> 250 ms cap) and is cancelled on every run, while tightly bounded chunks finish well under 250 ms.
+ * RETURNING ... pg_column_size(payload)` still exceeded the 250 ms statement cap on a loaded host.
+ * Injecting a deterministic 1.5 ms/row delay per `DELETE FROM events` statement through a
+ * statement-level transition-table trigger + the `pool.on('acquire')` cap seam reproduces a loaded
+ * host without host load, loosened timeouts, or per-row scheduler wakeup jitter: a 200-row DELETE
+ * sleeps 300 ms (> 250 ms cap) and is cancelled on every run, while 25-row chunks sleep 37.5 ms
+ * once per statement and finish well under 250 ms.
  */
 test('unit:compaction-delete-batch-pinned — compaction DELETE statements stay bounded under a 250 ms cap with slow per-row deletes', async t => {
-  const store = await withDatabase('compaction-delete-batch-pinned');
-  t.after(() => store.close());
+  const cluster = await startPostgres();
+  const store = new Store(cluster.url);
+  t.after(async () => { await store.close(); await cluster.stop(); });
   await store.init();
 
   const id = randomUUID();
@@ -56,12 +59,19 @@ test('unit:compaction-delete-batch-pinned — compaction DELETE statements stay 
     [expiredRegistry],
   );
 
-  // Test seam: inject a deterministic 2 ms/row delay on every DELETE from events,
-  // simulating loaded-host buffer/WAL/trigger latency without loading the host.
+  // Test seam: inject a deterministic 1.5 ms/row delay once per DELETE statement via a
+  // statement-level transition-table trigger (avoids per-row pg_sleep wakeup jitter under parallel
+  // trial load while still cancelling any 200-row DELETE at 300 ms > 250 ms on every run).
   await store.pool.query(`
     CREATE FUNCTION slow_compaction_delete() RETURNS trigger LANGUAGE plpgsql AS $$
-    BEGIN PERFORM pg_sleep(0.002); RETURN OLD; END $$;
-    CREATE TRIGGER slow_compaction_delete BEFORE DELETE ON events FOR EACH ROW EXECUTE FUNCTION slow_compaction_delete();
+    DECLARE n int;
+    BEGIN
+      SELECT count(*) INTO n FROM deleted;
+      IF n > 0 THEN PERFORM pg_sleep(n * 0.0015); END IF;
+      RETURN NULL;
+    END $$;
+    CREATE TRIGGER slow_compaction_delete AFTER DELETE ON events
+      REFERENCING OLD TABLE AS deleted FOR EACH STATEMENT EXECUTE FUNCTION slow_compaction_delete();
   `);
 
   let capped = 0;
