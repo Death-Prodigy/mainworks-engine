@@ -12,7 +12,7 @@
 // AllowUsers, ForceCommand). `ssh -G` and connections resolve aliases from $HOME/.ssh/config; `ssh-keyscan`
 // prints one host key per host directory, so two names for one host read as one machine (GY-4009).
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { temporaryDirectory } from './temp-dirs.js';
 import { hostPrepareScript, hostUser } from '../../src/hosts.js';
@@ -299,7 +299,7 @@ async function setupHostRoot(host: FakeHost, dir: string) {
   ]);
   const entries = standins(dir, host);
   if (host.rootlessExtrasMissing) Object.assign(entries, { curl: curlStandIn(dir, await buildServeDirectory(dir, host)) });
-  for (const [name, text] of Object.entries(entries)) await executable(join(dir, 'standins', name), text);
+  await Promise.all(Object.entries(entries).map(([name, text]) => executable(join(dir, 'standins', name), text)));
 }
 
 /** The one rewrite of a prepare script: the test is not root, so the shim's /usr/local/bin and the files it writes under /etc/ssh and /etc/systemd/system land inside the fixture. */
@@ -316,9 +316,17 @@ async function runPrepareScript(host: FakeHost, dir: string, install: PrepareIns
   const script = fixturePaths(hostPrepareScript(install.publicKey ?? fixturePublicKey, install.shim), dir, host);
   const file = join(dir, 'prepare.sh');
   await writeFile(file, script);
-  const result = spawnSync('sh', [file], { encoding: 'utf8', input: install.input ?? '', env: { ...process.env, PATH: `${join(dir, 'standins')}:${process.env.PATH}` } });
+  const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+    const child = spawn('sh', [file], { env: { ...process.env, PATH: `${join(dir, 'standins')}:${process.env.PATH}` } });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', status => resolve({ status, stdout, stderr }));
+    child.stdin.end(install.input ?? '');
+  });
   if (result.status !== 0) throw new Error(`the script host prepare prints failed on the stand-in host ${host.name}: ${result.stderr || result.stdout}`);
-  return String(result.stdout);
+  return result.stdout;
 }
 
 export interface FakeHosts {
