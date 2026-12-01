@@ -2,7 +2,12 @@ import { mkdir, readFile, symlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const launchTestFiles = ['tests/upgrade-keeps-old-names.test.ts', 'tests/managed-worktree-root.test.ts', 'tests/trial-overload-timeout-retrial.test.ts'];
+const launchTestFiles = [
+  'tests/upgrade-keeps-old-names.test.ts',
+  'tests/managed-worktree-root.test.ts',
+  'tests/trial-overload-timeout-retrial.test.ts',
+  'tests/passed-trial-requeued-after-acceptance.test.ts',
+];
 
 // Compile the tail files in one esbuild call before the shard starts them. Each still
 // owns a Node test process and the same deadline; only repeated tsx loading is removed.
