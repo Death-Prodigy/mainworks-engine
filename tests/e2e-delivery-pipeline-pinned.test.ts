@@ -121,7 +121,11 @@ test('unit:e2e-delivery-pipeline-pinned — concurrent trials reusing a kept bui
       seen.push({ cwd: options.cwd!, wrapper: options.wrapper, source: mount?.[0] ?? null });
       // Hold both concurrent trials in flight together so they overlap on the kept tree.
       if (++inFlight === 2) releaseBoth();
-      if (inFlight <= 2) await Promise.race([bothEntered, new Promise(resolve => setTimeout(resolve, 5_000))]);
+      if (inFlight <= 2) {
+        let timer: ReturnType<typeof setTimeout>;
+        try { await Promise.race([bothEntered, new Promise(resolve => { timer = setTimeout(resolve, 5_000); })]); }
+        finally { clearTimeout(timer!); }
+      }
       const nonce = String(options.input ?? '').trim();
       return `\nmainworks-verdict:${nonce} ${JSON.stringify([{ proof: 'e2e:delivery-pipeline', case: 'delivery-pipeline', executed: 1, failed: 0 }])}\n`;
     }
