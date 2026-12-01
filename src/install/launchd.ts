@@ -145,4 +145,4 @@ export function launchdSystemctl(args: readonly string[], env: NodeJS.ProcessEnv
 
 /** `systemctl ARGS` on this host: systemd's own on Linux, launchd's on macOS. */
 export const hostSystemctl = (args: readonly string[], env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string =>
-  platform === 'darwin' ? launchdSystemctl(args, env) : execFileSync('systemctl', [...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
+  platform === 'darwin' ? launchdSystemctl(args, env) : execFileSync('systemctl', [...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
