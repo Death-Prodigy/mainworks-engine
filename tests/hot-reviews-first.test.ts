@@ -13,7 +13,8 @@ import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merg
 import { cpuCelsius } from '../src/daemon/cpu-pressure.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import type { MasterConfig, WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
@@ -60,8 +61,8 @@ const gates = (passed: string[]) => ['ready', 'build', 'review', 'test', 'merge'
 const profile: WorkerProfile = { name: 'w1', principal: workerA.id, agentName: 'agent-w1', mode: 'launch', kind: 'claude', credentialFile: '/outside/w1.token', agentArgs: [], environment: {} } as unknown as WorkerProfile;
 
 let credentialsDirectory: string;
-const makeConfig = (): MasterConfig => masterConfigSchema.parse({ version: 1, url, credentialFile: join(credentialsDirectory, 'coordinator.token'), cliPath: '/bin/graphyard',
-  repository, baseBranch: 'main', githubAppId: 1234, hostId: 'cpu-host', masterAgentName: 'graphyard-master-cpu', workers: [profile] });
+const makeConfig = (): MasterConfig => loopConfig({ url, credentialFile: join(credentialsDirectory, 'coordinator.token'), cliPath: '/bin/graphyard',
+  repository, hostId: 'cpu-host', masterAgentName: 'graphyard-master-cpu', workers: [profile] });
 
 /** The loop's effects over this control plane, with the host reading injected and every launch counted. */
 function effects(config: MasterConfig, herdr: { agents: HerdrAgent[] }, reading: () => Promise<{ pressure: string | null; stat: string | null; celsius: number | null } | null>) {

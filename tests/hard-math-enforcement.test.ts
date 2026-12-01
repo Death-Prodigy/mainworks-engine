@@ -73,14 +73,12 @@ test('hard math estimate command is read-only with fresh nonexistent run paths',
 
 
 test('hard math real prerequisites read authoritative work, latest trial records and persisted flight',async()=>{
-  const {join}=await import('node:path');
-  const {temporaryDirectory}=await import('./helpers/temp-dirs.js');
   const {realPrerequisites}=await import('../benchmarks/hard-math/runner.js');
-  const {masterConfigSchema}=await import('../src/master/profiles.js');
-  const {atomicPrivateText,atomicPrivateWrite}=await import('../src/master/config.js');
+  const {loopConfigWithToken}=await import('./helpers/loop-fixture.js');
+  const {atomicPrivateWrite}=await import('../src/master/config.js');
   const {emptyDaemonState,daemonStatePath}=await import('../src/daemon/state.js');
   const {MERGE_PROTOCOL}=await import('../src/protocol-version.js');
-  const root=await temporaryDirectory('hard-math-prerequisites'),id='00000000-0000-4000-8000-000000000001';
+  const id='00000000-0000-4000-8000-000000000001';
   let record:any={id,key:'GY-1',stage:'build'},trial:any={outcome:'host-failure',reason:'trial host unavailable'};
   const paths:string[]=[];
   const { url: serverUrl, close } = await listen((req,res)=>{
@@ -92,8 +90,7 @@ test('hard math real prerequisites read authoritative work, latest trial records
     if(url.pathname==='/api/events') {assert.equal(url.searchParams.get('kind'),'merge.trial');assert.equal(url.searchParams.get('limit'),'1');assert.equal(url.searchParams.get('order'),'desc');value=[{kind:'merge.trial',payload:trial}];}
     res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));
   });
-  const credentialFile=join(root,'coordinator.token');await atomicPrivateText(credentialFile,'test-only-credential-'.repeat(3));
-  const source=masterConfigSchema.parse({version:1,url:serverUrl,credentialFile,cliPath:'/unused',repository:'scratch/prerequisites',baseBranch:'main',githubAppId:0,hostId:'fixture',masterAgentName:'fixture',workers:[]});
+  const {config:source}=await loopConfigWithToken('hard-math-prerequisites',{url:serverUrl,cliPath:'/unused',repository:'scratch/prerequisites',githubAppId:0,hostId:'fixture',masterAgentName:'fixture'},'test-only-credential-'.repeat(3));
   try {
     await assert.rejects(realPrerequisites(source,head),/shared trial host-failure/);
     assert.ok(paths.includes(`/api/work/${id}`));

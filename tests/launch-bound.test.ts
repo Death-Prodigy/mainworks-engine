@@ -1,18 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { Observation, Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import type { SessionHandleInput } from '../src/model/sessions.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
 import { boundedLaunch, launchBoundMs, LaunchBoundError } from '../src/master/launch-bound.js';
 import { planeWideFailure } from '../src/model/refusal.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 // Time-bomb allowance (GY-1694): 2026-10-06T13:41 is the tick's explicit clock (now: () => clock, snapshot now: at); Date.now() only measures how long the bounded tick took.
 
@@ -21,7 +18,6 @@ import { workFixture } from './helpers/work-fixture.js';
 // reviewer or producer launched for any item. A launch now fails on its own past its bound, naming
 // the runtime, and the tick goes on to the next request.
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const sha40 = (label: string) => label.replace(/[^a-f0-9]/g, '0').padEnd(40, 'f').slice(0, 40);
 const B = sha40('b1');
 const at = '2026-10-06T13:41:00.000Z', clock = Date.parse(at);
@@ -35,12 +31,6 @@ function requested(key: string, sha: string): Work {
     gates: [{ name: 'ready', passed: true, reasons: [] }, { name: 'build', passed: true, reasons: [] }, { name: 'review', passed: false, reasons: ['Independent approval of the current commit is required'] }] });
   reconcileAutoDispatch(item, [item], new Date(clock));
   return item;
-}
-
-function config(credentialFile: string): MasterConfig {
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'vishrog', masterAgentName: 'graphyard-master-project',
-    reviewer: { appId: 5678, installationId: 91011, slug: 'graphyard-reviewer', credentialFile: join(credentialFile, '..', 'reviewer.json'), boundAt: at },
-    reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', concurrency: 2 }], producers: [] });
 }
 
 test('unit:launch-bound — a launch its runtime never acknowledges fails on its own past the bound, naming the runtime and host, and is no plane-wide timeout', async () => {
@@ -59,9 +49,10 @@ test('unit:launch-bound — a launch its runtime never acknowledges fails on its
 });
 
 test('unit:launch-bound — GY-1373: one reviewer launch on a dead runtime fails its own request and the tick launches the next and completes', async () => {
-  const directory = await temporaryDirectory('launch-bound');
-  const token = join(directory, 'coordinator.token'); await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const settings = config(token);
+  const { directory, credentialFile } = await loopConfigWithToken('launch-bound');
+  const settings = loopConfig({ credentialFile, hostId: 'vishrog',
+    reviewer: { appId: 5678, installationId: 91011, slug: 'graphyard-reviewer', credentialFile: join(directory, 'reviewer.json'), boundAt: at },
+    reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', concurrency: 2 }], producers: [] });
   const dead = requested('GY-1363', sha40('a1')), live = requested('GY-1364', sha40('a2'));
   const launched: string[] = [], records: SessionHandleInput[] = [];
   const effects: DispatchEffects = {

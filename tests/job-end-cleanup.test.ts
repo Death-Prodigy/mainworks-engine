@@ -4,11 +4,10 @@ import { spawn } from 'node:child_process';
 import { chmod, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import type { ChildRun } from '../src/child-runner.js';
 import { reclaimJobLeftovers } from '../src/daemon/disk-headroom.js';
@@ -23,12 +22,8 @@ import { until } from './helpers/until.js';
 const clock = Date.parse('2030-01-01T00:00:00Z');
 
 test('unit:tests/job-end-cleanup.test.ts — the sweep closes a Mainworks pane whose session has ended and leaves a live session\'s pane alone', async () => {
-  const directory = await temporaryDirectory('job-end-panes');
-  const credentialFile = join(directory, 'coordinator.token');
-  await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
+  const { directory, config } = await loopConfigWithToken('job-end-panes');
   const worktree = (name: string) => { const path = join(directory, '.graphyard/worktrees', name); mkdirSync(path, { recursive: true }); return path; };
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)),
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
   const state = emptyDaemonState(config);
   const handle = (id: string, pane: string, extra: Record<string, unknown> = {}) => ({ id, kind: 'implementation', principal: 'worker', epoch: 1, runtime: 'claude', host: 'other-host', pane, subject: 'x', state: 'running', ...extra });
   const work = [

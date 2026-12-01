@@ -152,9 +152,8 @@ describe('lease-survives-message-and-unblock', { concurrency: true }, () => {
   test('e2e:lease-survives-message-and-unblock — missing, expired and superseded leases stop after two consecutive endings even with progress', async () => {
     const { workerLaunchHealth } = await import('../src/daemon/worker-launch-health.js');
     const { advanceFailureRuns, failureHeld } = await import('../src/daemon/repeated-failure.js');
-    const { masterConfigSchema } = await import('../src/master/profiles.js');
-    const config = masterConfigSchema.parse({ version: 1, url: 'http://localhost:1', credentialFile: '/outside/coordinator.token', cliPath: cli,
-      repository: 'owner/project', baseBranch: 'main', hostId: 'test', masterAgentName: 'master', workers: [] });
+    const { loopConfig } = await import('./helpers/loop-fixture.js');
+    const config = loopConfig({ url: 'http://localhost:1', cliPath: cli, hostId: 'test', masterAgentName: 'master' });
     for (const cause of ['missing', 'expired', 'superseded'] as const) {
       const state = emptyDaemonState(config), clock = Date.now();
       for (let epoch = 1; epoch <= 2; epoch++) {

@@ -13,7 +13,8 @@ import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import type { MasterConfig, WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { runAutonomyCommand } from '../src/master/autonomy.js';
 import { workerPrompt } from '../src/master/dispatch.js';
 import { syncWork } from '../src/cli/workspace.js';
@@ -79,7 +80,7 @@ useTestStore('hold-and-message-worker', { leaseSeconds: 300, repository }, async
   const agentToken = `loop-agent-${randomUUID()}`, credentialFile = join(secrets, 'operator.token');
   await mkdir(secrets, { recursive: true }); await writeFile(credentialFile, agentToken); await chmod(credentialFile, 0o600);
   const profile = { name: 'one', principal: workerB.id, agentName: 'agent-one', mode: 'launch', kind: 'claude', credentialFile: '/srv/one.token', agentArgs: [], approvals: 'auto', environment: {} } as WorkerProfile;
-  config = masterConfigSchema.parse({ version: 1, url: 'http://127.0.0.1:9', credentialFile: '/outside/c.token', cliPath: '/outside/graphyard.mjs', repository, baseBranch: 'main', githubAppId: 1234, hostId: 'h', masterAgentName: 'm', autoMerge: true, mergeMethod: 'merge',
+  config = loopConfig({ url: 'http://127.0.0.1:9', credentialFile: '/outside/c.token', cliPath: '/outside/graphyard.mjs', repository, hostId: 'h', masterAgentName: 'm', autoMerge: true, mergeMethod: 'merge',
     operatorAgent: { id: loopId, credentialFile }, workers: [profile, { ...profile, name: 'two', agentName: 'agent-two' }] });
   await startServer();
   await call(token(operator.id), 'POST', 'operator-agents', { id: loopId, displayName: 'Loop', capabilities: [], scope: { repositories: [repository], workItems: ['*'] }, token: agentToken, reason: 'the loop applies its decisions' });

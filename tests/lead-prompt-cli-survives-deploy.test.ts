@@ -12,7 +12,8 @@ import { messageCauses } from '../src/daemon/master-stalled-delivery.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { harnessDecision } from './helpers/harness-decision.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -78,17 +79,9 @@ test('integration:lead-prompt-cli-survives-deploy — Lead launch, handover and 
   assert.ok(existsSync(stableLauncher), 'publishCliRelease writes the install\'s stable launcher');
 
   const versionedCliA = join(releaseA, 'bin', 'graphyard.mjs');
-  const config: MasterConfig = masterConfigSchema.parse({
-    version: 1,
-    url: 'https://graphyard.example',
+  const config: MasterConfig = loopConfig({
     credentialFile: join(installDir, 'tokens', 'owner-project-master.token'),
     cliPath: versionedCliA,
-    repository: 'owner/project',
-    baseBranch: 'main',
-    githubAppId: 1234,
-    hostId: 'machine-a',
-    masterAgentName: 'graphyard-master-project',
-    workers: [],
     run: { intervalSeconds: 20, masterHeartbeatMinutes: 30 },
   });
 
