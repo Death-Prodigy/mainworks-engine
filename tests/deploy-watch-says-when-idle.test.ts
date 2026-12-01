@@ -56,6 +56,8 @@ test('integration:deploy-watch-says-when-idle — a handed-over watch logs its s
     assert.match(afterHandover(), idleRe, 'successor logs an idle-pass line naming nothing newer than B');
 
     // Lead status shows the watch's last pass time and outcome, fresh now and stale after 10 minutes.
+    // The watch stops first, so the pass read here is the one the status lines report.
+    await stop();
     const control = readControlPlaneRecord(controlRecord);
     const passAt = control?.lastPassAt ?? control?.checkedAt;
     assert.ok(passAt, 'control-plane record has a last pass timestamp');
