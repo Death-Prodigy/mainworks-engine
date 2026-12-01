@@ -27,6 +27,7 @@ import { api, apiOk } from './helpers/api.js';
 // @ts-expect-error Dependency-free worker entry point.
 import { pullOnce, transportRetries } from '../scripts/graphyard-pull.mjs';
 import WorkDetails from '../web/pages/work-details.js';
+import { dashboard as baseDashboard } from './helpers/dashboard-fixture.js';
 // GY-3037: the fixtures here file items, and every item owes an e2e proof; they declare the serve one needs.
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -568,13 +569,7 @@ test('integration:session-handles-visible — every launched session records a d
   // The dashboard drawer shows the same facts: the running session, its subject and its attach
   // command, and the typed action the control plane computed for the item.
   const current = await reload(item);
-  const dashboard: any = {
-    token: '', work: snapshot.work, status: { actor: { role: 'admin' }, repository: 'owner/project', baseBranch: 'main' }, error: '', connected: true, lastUpdated: null,
-    view: 'overview', setView: () => {}, filter: null, setFilter: () => {}, selected: current.id, setSelected: () => {}, creating: false, setCreating: () => {},
-    busy: false, setBusy: () => {}, observedAt: Date.now(), jobs: [], query: '', setQuery: () => {}, operatorAgents: [], events: [], operatorAgentsError: null,
-    features: {}, editingRequirements: false, setEditingRequirements: () => {}, queue: [], sessionEpoch: { current: 0 },
-    api: async () => ({}), refresh: async () => {}, action: async () => {}, setError: () => {}, signOut: () => {},
-  };
+  const dashboard = baseDashboard({ token: '', work: snapshot.work, status: { actor: { role: 'admin' }, repository: 'owner/project', baseBranch: 'main' }, lastUpdated: null, view: 'overview', selected: current.id, observedAt: Date.now(), api: async () => ({}) });
   const markup = renderToStaticMarkup(createElement(WorkDetails, { ...dashboard, item: current }));
   assert.ok(markup.includes('Sessions running now'), 'the drawer names the sessions running on this item');
   assert.ok(markup.includes('review head aaaaaaaa<') || markup.includes('review head aaaaaaaa '), 'the subject, its commit shown as 8 characters (GY-168)');

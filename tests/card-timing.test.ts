@@ -10,15 +10,13 @@ import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
 // @ts-expect-error Dependency-free fixture and screenshot script.
-import { fixtureApi, fixtureStatus, fixtureWork, NOW, visibleWords } from '../scripts/dashboard-fixture.mjs';
-import { live } from '../browser-tests/ui-board.js';
+import { visibleWords } from '../scripts/dashboard-fixture.mjs';
+import { NOW, auditBoard, auditDashboard } from './helpers/dashboard-fixture.js';
 import { OVERDUE_MINUTES, formatDuration, statusDuration } from '../src/model/duration.js';
 import { phaseOf, statusSince } from '../src/model/plain-status.js';
 /** How long a card says the item has held its status; delivered work is settled, never overdue. */
 const statusHeld = (work: Work, now: number) => statusDuration(statusSince(work, now), now, phaseOf(work, now) === 'shipped');
-import type { Dashboard } from '../web/pages/dashboard.js';
 import WorkPage from '../web/pages/work.js';
-import { boardFromStatus } from '../src/model/board.js';
 import WorkDetails from '../web/pages/work-details.js';
 import { timedGroups } from '../web/groups.js';
 import { groupOf } from '../src/model/board.js';
@@ -36,27 +34,14 @@ setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocki
 const root = new URL('..', import.meta.url);
 const read = (path: string) => readFile(new URL(path, root), 'utf8');
 const markup = (element: any) => renderToStaticMarkup(element);
-const noop = () => {};
 // The fixture's merged items are served by the release (since GY-161 a merge alone is still at Deploy).
-const fixture = (fixtureWork() as unknown as Work[]).map(live);
+const fixture = auditBoard();
 const minute = 60_000;
 
-function dashboard(work: Work[], observedAt = NOW, overrides: Partial<Dashboard> = {}): Dashboard {
-  const d: Dashboard = {
-    token: 'fixture', work, status: fixtureStatus('admin'), error: '', connected: true, lastUpdated: '12:00:00', view: 'work', setView: noop,
-    filter: null, setFilter: noop, selected: null, setSelected: noop, creating: false, setCreating: noop, busy: false, setBusy: noop,
-    observedAt, jobs: [], query: '', setQuery: noop, operatorAgents: [], operatorAgentsError: null, features: {} as any,
-    events: fixtureApi('events') as any[], editingRequirements: false, setEditingRequirements: noop,
-    sessionEpoch: { current: 0 }, api: async (path: string) => fixtureApi(path, 'admin'),
-    refresh: async () => {}, action: async () => {}, setError: noop, signOut: noop, ...overrides,
-  };
-  // The board GET /api/board serves over the same work (GY-200): the Work page renders its groups.
-  return 'board' in overrides ? d : { ...d, board: boardFromStatus(d.work, d.observedAt, d.status) };
-}
-const homeView = (work: Work[], observedAt = NOW) => markup(createElement(WorkPage as any, dashboard(work, observedAt)));
+const homeView = (work: Work[], observedAt = NOW) => markup(createElement(WorkPage as any, auditDashboard({ work, observedAt })));
 /** One item alone as its Work list row (GY-3600). */
 const boardCard = (item: Work, observedAt = NOW) => homeView([item], observedAt);
-const itemView = (item: Work, work: Work[] = fixture, observedAt = NOW) => markup(createElement(WorkDetails as any, { ...dashboard(work, observedAt), item }));
+const itemView = (item: Work, work: Work[] = fixture, observedAt = NOW) => markup(createElement(WorkDetails as any, { ...auditDashboard({ work, observedAt }), item }));
 /** Every duration the markup draws, in order, as a reader sees it. */
 const ages = (html: string) => [...html.matchAll(/<span class="status-age(?: overdue)?"[^>]*>(.*?)<\/span>(?=\s*<\/div>|\s*<\/span>|\s*<\/td>|\s*<h)/g)]
   .map(match => visibleWords(match[1]).join(' '));

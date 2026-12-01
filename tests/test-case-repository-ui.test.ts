@@ -6,10 +6,7 @@ import type { Evidence, Work } from '../src/model.js';
 import type { ScenarioRun } from '../src/model/test-cases.js';
 import type { CaseSummary } from '../src/test-runs.js';
 import type { Scenario } from '../src/scenarios.js';
-// @ts-expect-error the checked-in dashboard fixture is plain JavaScript
-import { fixtureApi, fixtureStatus, fixtureWork, NOW } from '../scripts/dashboard-fixture.mjs';
-import { live } from '../browser-tests/ui-board.js';
-import type { Dashboard } from '../web/pages/dashboard.js';
+import { NOW, auditBoard, auditDashboard } from './helpers/dashboard-fixture.js';
 import WorkDetails from '../web/pages/work-details.js';
 import { TestCasesView } from '../web/components/test-cases.js';
 import { TestsView } from '../web/pages/tests.js';
@@ -29,7 +26,7 @@ const evidence = (proof: string, overrides: Partial<Evidence> = {}): Evidence =>
 
 /** An item in review whose criteria name four cases, each in a different state on the current head. */
 function linkedItem(): Work {
-  const base0 = (fixtureWork() as any[]).map(live)[0] as Work;
+  const base0 = auditBoard()[0]!;
   const proofs = ['e2e:checkout-pays', 'e2e:refund-issued', 'e2e:receipt-mailed', 'e2e:login-works', 'e2e:search-finds'];
   return { ...base0, id: 'gy-162-probe', key: 'GY-162', stage: 'review', implementers: ['builder'], workspaces: [], lease: null, lastAssignment: undefined,
     criteria: [{ id: 'AC-1', text: 'Checkout works end to end', proofs: proofs.slice(0, 3) }, { id: 'AC-2', text: 'Signing in and searching work', proofs: proofs.slice(3) }],
@@ -47,13 +44,7 @@ function linkedItem(): Work {
 }
 const registry = [scenario('checkout-pays', 'Checkout takes payment'), scenario('refund-issued', 'Refunds are issued'), scenario('cart-totals', 'Cart totals add up'), scenario('cart-totals', 'Cart totals (first draft)', 'tests/e2e/old.spec.ts', 0)];
 
-function dashboard(work: Work[]): Dashboard {
-  return { token: 'fixture', work, status: fixtureStatus('admin'), error: '', connected: true, lastUpdated: '12:00:00', view: 'work', setView: noop, filter: null, setFilter: noop,
-    selected: null, setSelected: noop, creating: false, setCreating: noop, busy: false, setBusy: noop, observedAt: NOW, jobs: [], query: '', setQuery: noop,
-    operatorAgents: [], operatorAgentsError: null, features: {} as any, events: [], editingRequirements: false, setEditingRequirements: noop,
-    sessionEpoch: { current: 0 }, api: async (path: string) => fixtureApi(path, 'admin'), refresh: async () => {}, action: async () => {},
-    setError: noop, signOut: noop } as unknown as Dashboard;
-}
+const dashboard = (work: Work[], role = 'admin') => auditDashboard({ work, events: [] }, role);
 
 test('unit:test-case-repository-ui — a work item page lists the tests linked to its pull request with their result on the current head', () => {
   const item = linkedItem();
@@ -79,7 +70,7 @@ test('unit:test-case-repository-ui — a work item page lists the tests linked t
 
 // GY-2091: a `unit:`/`integration:` proof's result is the merge writer's trial of the current head.
 const trialledItem = (): Work => {
-  const base0 = (fixtureWork() as any[]).map(live)[0] as Work;
+  const base0 = auditBoard()[0]!;
   return { ...base0, id: 'gy-2091-probe', key: 'GY-2091', stage: 'review', implementers: ['builder'], workspaces: [], lease: null, lastAssignment: undefined,
     criteria: [{ id: 'AC-1', text: 'Proven by tests', proofs: ['unit:a', 'integration:b'] }], scenarioRequirements: [], candidate: { sha: head, baseSha: base, pr: 2091, branch: 'graphyard/gy-2091-1', author: 'builder' }, policyRevision: 1,
     mergeLedger: { key: 'GY-2091', state: 'intent', head, baseTip: base, mergeSha: 'd'.repeat(40), risk: null, intentAt: iso(-600_000), pushedAt: null, observedTip: null, refusal: null, events: 2,
@@ -154,7 +145,7 @@ test('unit:test-case-repository-ui — the Tests page lists every case with its 
 });
 
 test('unit:test-case-repository-ui — Tests sits under Work, shown before any run, and not offered to operator agents', () => {
-  const as = (role: string) => ({ ...dashboard([]), status: fixtureStatus(role) }) as Dashboard;
+  const as = (role: string) => dashboard([], role);
   assert.equal(viewFor('tests').section, 'work');
   assert.ok(visibleViews(as('admin')).some(view => view.id === 'tests'));
   assert.ok(visibleViews(as('reader')).some(view => view.id === 'tests'));

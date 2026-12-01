@@ -5,12 +5,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Work } from '../src/model.js';
 import type { SessionHandle } from '../src/model/sessions.js';
 // @ts-expect-error Dependency-free fixture and screenshot script.
-import { fixtureApi, fixtureStatus, fixtureWork, NOW, visibleWords } from '../scripts/dashboard-fixture.mjs';
-import { live } from '../browser-tests/ui-board.js';
+import { visibleWords } from '../scripts/dashboard-fixture.mjs';
+import { NOW, auditBoard, auditDashboard } from './helpers/dashboard-fixture.js';
 import { workersView } from '../web/workers-view.js';
 import { classify, nextActor } from '../web/groups.js';
-import { boardFromStatus } from '../src/model/board.js';
-import type { Dashboard } from '../web/pages/dashboard.js';
 import WorkersPage from '../web/pages/workers.js';
 import WorkPage from '../web/pages/work.js';
 import WorkDetails from '../web/pages/work-details.js';
@@ -25,8 +23,7 @@ import WorkDetails from '../web/pages/work-details.js';
 
 const minute = 60_000;
 const at = (offsetMs: number) => new Date(NOW + offsetMs).toISOString();
-const noop = () => {};
-const base = (): Work[] => (fixtureWork() as unknown as Work[]).map(live).map(item => ({ ...item, sessions: [] }));
+const base = (): Work[] => auditBoard().map(item => ({ ...item, sessions: [] }));
 
 function handle(fields: Partial<SessionHandle> & Pick<SessionHandle, 'id' | 'kind' | 'principal'>): SessionHandle {
   return { epoch: null, runtime: 'claude', host: 'vishrog', workspace: 'w1V', tab: null, pane: `w1V:${fields.id}`, agentName: `agent-${fields.id}`, role: null, head: null,
@@ -52,16 +49,7 @@ function board(): Work[] {
   ];
   return work;
 }
-function dashboard(work: Work[], overrides: Partial<Dashboard> = {}): Dashboard {
-  return {
-    token: 'fixture', work, board: boardFromStatus(work, NOW, fixtureStatus('admin')), status: fixtureStatus('admin'), error: '', connected: true, lastUpdated: '12:00:00', view: 'work', setView: noop,
-    filter: null, setFilter: noop, selected: null, setSelected: noop, creating: false, setCreating: noop, busy: false, setBusy: noop,
-    observedAt: NOW, jobs: [], query: '', setQuery: noop, operatorAgents: [], operatorAgentsError: null, features: {} as any,
-    events: fixtureApi('events') as any[], editingRequirements: false, setEditingRequirements: noop,
-    sessionEpoch: { current: 0 }, api: async (path: string) => fixtureApi(path, 'admin'),
-    refresh: async () => {}, action: async () => {}, setError: noop, signOut: noop, ...overrides,
-  };
-}
+const dashboard = (work: Work[]) => auditDashboard({ work });
 const rowOf = (html: string, id: string) => { const start = html.indexOf(`data-session="${id}"`); assert.ok(start >= 0, id); return html.slice(start, html.indexOf('</tr>', start)); };
 
 test('unit:ui-reads-session-state — the Workers page and its counts show a session running only while its latest observation is working or idle and fresh, seen at that observation', () => {

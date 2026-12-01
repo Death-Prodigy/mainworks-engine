@@ -3,12 +3,10 @@ import assert from 'node:assert/strict';
 import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Work } from '../src/model.js';
-import { NOW, boardApi, boardStatus, boardWork } from '../browser-tests/ui-board.js';
-import { boardFromStatus } from '../src/model/board.js';
+import { NOW, board, dashboard } from './helpers/dashboard-fixture.js';
 import { defaultChoices, humanDecisionKinds, openHumanRequests } from '../src/model/human-request.js';
 import { humanRequestSchema } from '../src/model-boundary/human-request.js';
 import { parkInput } from '../src/cli/park-command.js';
-import type { Dashboard } from '../web/pages/dashboard.js';
 import WorkPage from '../web/pages/work.js';
 import HomePage from '../web/pages/home.js';
 import WorkDetails from '../web/pages/work-details.js';
@@ -43,26 +41,10 @@ function extractControlLabels(html: string): string[] {
   return labels;
 }
 
-const noop = () => {};
-function makeDashboard(overrides: Partial<Dashboard> = {}): Dashboard {
-  const work = overrides.work ?? (boardWork() as unknown as Work[]);
-  const status = overrides.status ?? boardStatus('admin');
-  const d: Dashboard = {
-    token: 'fixture', work, status, error: '', connected: true, lastUpdated: '12:00:00', view: 'work', setView: noop,
-    filter: null, setFilter: noop, selected: null, setSelected: noop,
-    creating: false, setCreating: noop, busy: false, setBusy: noop, observedAt: NOW, jobs: [], query: '', setQuery: noop,
-    operatorAgents: [], operatorAgentsError: null, features: { validation: null, releases: null, automation: null, scenarios: null },
-    events: [], editingRequirements: false, setEditingRequirements: noop, sessionEpoch: { current: 0 },
-    api: async (path: string) => boardApi(path, 'admin'), refresh: async () => {}, action: async () => {},
-    setError: noop, signOut: noop, ...overrides,
-  };
-  return 'board' in overrides ? d : { ...d, board: boardFromStatus(d.work, d.observedAt, d.status) };
-}
-
 const markup = (element: ReactElement) => renderToStaticMarkup(element);
 
 test('unit:buttons-say-verb-and-object — no rendered page has a banned bare label on a button or link, and human requests show the worker choice labels', () => {
-  const work = boardWork() as unknown as Work[];
+  const work = board();
   // Add a parked item with explicit verb-and-object worker choices to verify they render verbatim.
   const customParked: Work = {
     ...work.find(item => item.key === 'GY-20')!,
@@ -87,7 +69,7 @@ test('unit:buttons-say-verb-and-object — no rendered page has a banned bare la
     },
   };
   const allWork = [...work, customParked];
-  const d = makeDashboard({ work: allWork });
+  const d = dashboard({ work: allWork });
 
   // Scan every rendered page and component.
   const pages: [string, string][] = [
@@ -101,7 +83,7 @@ test('unit:buttons-say-verb-and-object — no rendered page has a banned bare la
     ['WorkDetails (moving)', markup(createElement(WorkDetails, { ...d, item: work.find(item => item.key === 'GY-16')! }))],
     ['WorkersPage', markup(createElement(WorkersPage, d))],
     ['MasterPage', markup(createElement(MasterPage, d))],
-    ['SetupPage', markup(createElement(SetupPage, { status: d.status, api: d.api, setView: noop }))],
+    ['SetupPage', markup(createElement(SetupPage, { status: d.status, api: d.api, setView: d.setView }))],
     ['CreateWork', markup(createElement(CreateWork, { ...d, creating: true }))],
   ];
 
