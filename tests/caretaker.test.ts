@@ -16,7 +16,8 @@ import type { DaemonEffects } from '../src/daemon/effects.js';
 import { caretakerChecks, caretakerPrompt, caretakerReads, caretakerRequestsFile } from '../src/master/caretaker-prompt.js';
 import { serveCaretakerRequests } from '../src/master/caretaker.js';
 import { loopRestartRequestPath } from '../src/daemon/state.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { encodeLoopHosts, loopHostsHeader, loopPresenceHeader } from '../src/model/loop-presence.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { boardFromStatus } from '../src/model/board.js';
@@ -30,8 +31,7 @@ const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url))
 
 // GY-3593: a caretaker keeps each install healthy on a schedule, separate from the master that builds.
 
-const config = (url = 'http://127.0.0.1:9', credentialFile = '/outside/coordinator.token'): MasterConfig => masterConfigSchema.parse({ version: 1, url, credentialFile, cliPath: '/bin/graphyard',
-  repository: 'owner/caretaker', baseBranch: 'main', githubAppId: 1234, hostId: 'care-host', masterAgentName: 'graphyard-master-care', workers: [] });
+const config = (url = 'http://127.0.0.1:9', credentialFile = '/outside/coordinator.token'): MasterConfig => loopConfig({ url, credentialFile, cliPath: '/bin/graphyard', repository: 'owner/caretaker', hostId: 'care-host', masterAgentName: 'graphyard-master-care' });
 
 test('unit:caretaker-runs-once-per-interval — one run starts per 30 minutes, none while one is live, and a run with no account is skipped with its reason', async () => {
   const at = Date.parse('2026-11-21T12:00:00Z');

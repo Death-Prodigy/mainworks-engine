@@ -7,7 +7,7 @@ import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeOne, mergeRecordKinds, type MergeRecordEvent, type MergeTrialInput } from '../src/merge-writer/executor.js';
 import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import { defaultChildRun } from '../src/child-runner.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 
@@ -37,7 +37,7 @@ async function fixture(label: string) {
     observation: { source: 'control-plane', candidate, files: ['item.txt'], scopeFiles: [{ path: 'item.txt' }], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, at: new Date().toISOString() },
     gates: [], policy: { checks: ['test'], review: true }, epoch: 1, policyRevision: 1, mergeLedger: null } as unknown as Work;
   const events: { kind: string; payload: unknown; work: string }[] = [], trials: MergeTrialInput[] = [];
-  const config = masterConfigSchema.parse({ version: 1, repository: 'owner/project', baseBranch: 'main', url: 'https://graphyard.example', credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', workers: [], run: { mergeWriter: { deployKeyFile: join(directory, 'unused-key') } } });
+  const config = loopConfig({ credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', run: { mergeWriter: { deployKeyFile: join(directory, 'unused-key') } } });
   let duringTrial = async () => {};
   const reads = mergeWriterReads(config, checkout, defaultChildRun, { base: join(directory, 'managed'),
     trial: async input => {

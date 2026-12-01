@@ -248,12 +248,11 @@ test(`e2e:confined-master-main-herdr — a fixture install migrated from its pri
 test('unit:tests/confined-master-main-herdr.test.ts — a master pane a Herdr migration left in the moved-away workspace is closed through the recorded private instance once, and the master relaunches; a pane in the current workspace, or with no instance recorded, is not', async () => {
   const { runCycle } = await import('../src/daemon/cycle.js');
   const { emptyDaemonState } = await import('../src/daemon/state.js');
-  const { masterConfigSchema } = await import('../src/master/profiles.js');
+  const { loopConfig } = await import('./helpers/loop-fixture.js');
   const directory = await temporaryDirectory('confined-master-relaunch');
   const instance = { configHome: join(directory, 'herdr'), session: 'gy-fixture' };
   const MASTER = 'graphyard-master-project';
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: `${directory}/coordinator.token`, cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: MASTER, workers: [], herdrWorkspace: 'wMain', herdrInstance: instance });
+  const config = loopConfig({ credentialFile: `${directory}/coordinator.token`, cliPath: '/bin/graphyard', masterAgentName: MASTER, herdrWorkspace: 'wMain', herdrInstance: instance });
   const state = emptyDaemonState(config);
   state.master = { ...state.master, agentName: MASTER, pane: 'wPrivate:p2', runtime: 'claude', account: 'a', session: 'session-a', startedAt: new Date(Date.now() - 3_600_000).toISOString() };
   const closed: { pane: string; instance: typeof instance }[] = [], ended: string[] = [], launched: string[] = [];

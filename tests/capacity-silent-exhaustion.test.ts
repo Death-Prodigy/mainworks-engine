@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { holdRepeatedLimitAccount, repeatedLimitAccount } from '../src/master/launch-account.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { selectAccount } from '../src/master/environments.js';
 import type { FleetClient } from '../src/fleet.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
@@ -59,12 +59,11 @@ test('integration:no-repeat-launch-into-silent-account — holdRepeatedLimitAcco
   await mkdir(join(dir, 'env-a'), { recursive: true }); await mkdir(join(dir, 'env-b'), { recursive: true });
   await writeFile(join(dir, 'env-a/.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'x', refreshToken: 'x' } }));
   await writeFile(join(dir, 'env-b/.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'x', refreshToken: 'x' } }));
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile, cliPath: 'graphyard', repository: 'owner/project', baseBranch: 'main',
-    githubAppId: 1, hostId: 'machine-a', masterAgentName: 'gy-master', autoMerge: true, mergeMethod: 'merge', workers: [],
+  const config = loopConfig({
+    credentialFile, cliPath: 'graphyard', githubAppId: 1, masterAgentName: 'gy-master', autoMerge: true, mergeMethod: 'merge',
     environments: [{ name: 'env-a', kind: 'claude', home: join(dir, 'env-a') }, { name: 'env-b', kind: 'claude', home: join(dir, 'env-b') }],
     reviewers: [{ name: 'reviewer-a', agentName: 'agent-reviewer-a', kind: 'claude', agentArgs: [], approvals: 'auto', environment: {}, accounts: ['env-a', 'env-b'] }],
-  }) as MasterConfig;
+  });
   const base = Date.now();
   const exhaustion = (role: 'reviewer', offsetMs: number) => ({
     at: new Date(base + offsetMs).toISOString(), role, account: 'env-a', profile: 'reviewer-a', reason: 'quota', resetsAt: null,

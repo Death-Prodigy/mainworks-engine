@@ -11,7 +11,8 @@ import { apiOk } from './helpers/api.js';
 import { patchEnv } from './helpers/env.js';
 import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import type { MasterConfig, WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { runCaretaker, serveCaretakerRequests } from '../src/master/caretaker.js';
 import { caretakerRequestsFile } from '../src/master/caretaker-prompt.js';
 import { assertDispatchable } from '../src/master/dispatch.js';
@@ -77,11 +78,7 @@ useTestStore('caretaker-dispatch', { leaseSeconds: 300, repository, credentials 
     name: 'one', principal: workerA.id, agentName: 'agent-one', mode: 'launch', kind: 'claude',
     credentialFile: workerTokenFile, agentArgs: [], approvals: 'auto', environment: {},
   } as WorkerProfile;
-  config = masterConfigSchema.parse({
-    version: 1, url, credentialFile: coordTokenFile, cliPath: launcher, repository, baseBranch: 'main',
-    githubAppId: 1234, hostId: 'cd-host', masterAgentName: 'm', autoMerge: true, mergeMethod: 'merge',
-    workers: [profile],
-  });
+  config = loopConfig({ url, credentialFile: coordTokenFile, cliPath: launcher, repository, hostId: 'cd-host', masterAgentName: 'm', autoMerge: true, mergeMethod: 'merge', workers: [profile] });
 });
 
 after(() => restoreEnv?.());
