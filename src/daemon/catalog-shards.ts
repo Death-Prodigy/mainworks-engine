@@ -66,10 +66,12 @@ export async function shardedCatalog(reads: MergeWriterReads & { git: NonNullabl
     } catch { /* no graphyard.json binds a case */ }
     try { durations = JSON.parse(await reads.git(['show', `${commit}:tests/helpers/timing-baseline.json`])).files ?? {}; } catch { /* no baseline: every case weighs its start */ }
     const recorded = Object.values(durations).sort((a, b) => a - b), median = recorded[recorded.length >> 1] ?? 0;
+    // Every case's own `.d/` files in one listing, not one git process per case.
+    const caseFiles = lines(await reads.git(['ls-tree', '-r', '--name-only', commit, '--', 'e2e/cases/']).catch(() => '')).filter(file => file.endsWith('.json'));
     for (const proof of cases) {
       const name = proof.slice(4);
       const base = await reads.git(['show', `${commit}:e2e/cases/${name}.json`]).catch(() => '');
-      const extraFiles = lines(await reads.git(['ls-tree', '--name-only', commit, '--', `e2e/cases/${name}.d/`]).catch(() => '')).filter(file => file.endsWith('.json')).sort();
+      const extraFiles = caseFiles.filter(file => file.startsWith(`e2e/cases/${name}.d/`)).sort();
       const extra = await Promise.all(extraFiles.map(file => reads.git(['show', `${commit}:${file}`]).catch(() => '')));
       const text = [base, ...extra].join('\n');
       const named = [...new Set(text.match(/tests\/[\w./-]+\.[cm]?[jt]s/g) ?? [])];
