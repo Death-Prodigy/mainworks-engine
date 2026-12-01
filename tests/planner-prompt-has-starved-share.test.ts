@@ -6,7 +6,7 @@ import { starvedShare } from '../src/daemon/supply-history.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { flowNumbers, type FlowNumbers } from '../src/flow-numbers.js';
 import { runPlanner } from '../src/master/planner.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import type { FlowReport } from '../src/server/flow.js';
 import { makeWork, plannerCycleFixture } from './helpers/planner-fixture.js';
@@ -143,21 +143,9 @@ test(`${proof} — runPlanner reads persisted daemon supplyHistory when input om
   const now = Date.now();
   const isoAgo = (minutes: number) => new Date(now - minutes * minute).toISOString();
   const stamp = new Date(now).toISOString();
-  const config = masterConfigSchema.parse({
-    version: 1,
-    url: 'http://127.0.0.1:49999',
-    repository: 'owner/planner-prompt-starved-direct',
-    credentialFile: join(dir, 'coordinator.token'),
-    cliPath: '/bin/graphyard',
-    hostId: 'test-host',
-    baseBranch: 'main',
-    githubAppId: 1234,
-    masterAgentName: 'master',
-    workers: [
+  const config = loopConfig({ url: 'http://127.0.0.1:49999', repository: 'owner/planner-prompt-starved-direct', credentialFile: join(dir, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master', workers: [
       { name: 'builder-1', mode: 'launch', principal: 'worker-1', agentName: 'builder-1', agentKind: 'codex', credentialFile: join(dir, 'worker-1.token') },
-    ],
-    run: { masterHeartbeatMinutes: 240 },
-  });
+    ], run: { masterHeartbeatMinutes: 240 } });
 
   // 6h: 3/4 = 75%; 24h: 3/5 = 60%
   const state = emptyDaemonState(config);

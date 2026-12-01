@@ -4,7 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import type { Principal, Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { deliveredByMergeWriter, owedPostMergeReviews, parseFinding, postMergeFollowUp, postMergeRequestId, postMergeReviewMark, wholeFindings } from '../src/model/post-merge-review.js';
@@ -49,8 +49,7 @@ const planeHead = (key: string, files: string[]) => {
 const verdictBody = 'AC-1 unmet after merge.\nBLOCKING: src/feature.ts:12 — the flag is never read\nBLOCKING: src/other.ts — the retry loop never ends\n- Nit: naming of `x` is terse\n\nResolved threads: none\nFollow-up threads: none\nOverridden threads: none';
 const record = (work: Work, fields: Partial<ReviewRecord> = {}): ReviewRecord => ({ id: randomUUID(), key: work.key, pr: 7, sha: M, baseSha: P, policyRevision: 1, profile: 'reviewer-claude', agentName: 'review-claude-1', pane: 'pane-1', sessionDirectory: '/sessions/x',
   requestedAt: at, tokenExpiresAt: new Date(clock + 3_600_000).toISOString(), state: 'pending', requestId: postMergeRequestId(work.key, M), mode: 'control-plane', postMerge: true, launch: 'launch-1', verdictTokenHash: 'e'.repeat(64), ...fields });
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project',
-  reviewers: [{ name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude' }], workers: [], producers: [] });
+const config = loopConfig({ cliPath: launcher, reviewers: [{ name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude' }], producers: [] });
 function stubEffects(items: () => Work[], log: string[], reviews: any[], overrides: Partial<DispatchEffects> = {}): DispatchEffects {
   return {
     snapshot: async () => ({ work: items(), now: new Date(clock).toISOString() }),

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
 import { loadMasterConfig, saveProducerProfile, setupMaster } from '../src/master/config.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { launchProducer, readProducerLedger, reconcileProducers } from '../src/producer.js';
 import { narrowRoleRuntime, piRuntimeSchema } from '../src/runner/payloads.js';
 import { clearRuns } from '../src/runner/registry.js';
@@ -46,7 +46,7 @@ async function installation(runtimes?: { producer?: 'herdr' | 'pi' }) {
   const { wrapper, bin, scenario } = await writePiExtensionStub(scratch);
   const file = join(root, '.graphyard/master.json'), config = JSON.parse(await readFile(file, 'utf8'));
   if (runtimes) config.run = { ...config.run, runtimes, pi: { command: wrapper, model: 'zai/glm-5.3-flash' } };
-  await writeFile(file, JSON.stringify(masterConfigSchema.parse(config), null, 2), { mode: 0o600 });
+  await writeFile(file, JSON.stringify(loopConfig(config), null, 2), { mode: 0o600 });
   const posted: { url: string; auth: string | null; body: any }[] = [];
   let answer = (_url: string): Response => new Response('{}', { status: 200 });
   const fetcher = (async (url: string, init: RequestInit) => { posted.push({ url: String(url), auth: new Headers(init.headers).get('authorization'), body: JSON.parse(String(init.body)) }); return answer(String(url)); }) as typeof fetch;

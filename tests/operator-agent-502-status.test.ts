@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { daemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { RefusedResponse } from '../src/model/refusal.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
@@ -14,8 +14,7 @@ test('unit:operator-agent-502-status — an empty or HTML 502 answer to an opera
   await gitRepo({ root });
   const credentialFile = join(outside, 'operator.token');
   await writeFile(credentialFile, 't'.repeat(40) + '\n', { mode: 0o600 });
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://plane.invalid', credentialFile: join(outside, 'coordinator.token'), cliPath: '/bin/graphyard', repository: 'o/r', baseBranch: 'main', githubAppId: 1,
-    hostId: 'm', masterAgentName: 'graphyard-master-project', workers: [], operatorAgent: { id: 'op', credentialFile } });
+  const config = loopConfig({ url: 'https://plane.invalid', credentialFile: join(outside, 'coordinator.token'), cliPath: '/bin/graphyard', repository: 'o/r', githubAppId: 1, hostId: 'm', operatorAgent: { id: 'op', credentialFile } });
   const answer = (body: string, status: number) => daemonEffects(root, config, { snapshot: async () => ({ work: [], now: '' }), mutate: async () => ({}), run: (async () => '') as never,
     fetcher: (async () => new Response(body, { status })) as typeof fetch });
   const work = { id: 'w', key: 'GY-1' } as never;

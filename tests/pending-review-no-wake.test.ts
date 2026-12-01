@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Evidence, Observation, Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
+import { type MasterConfig } from '../src/master/profiles.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
@@ -41,9 +42,7 @@ function reviewRequested(): Work {
 }
 function masterConfig(credentialFile: string): MasterConfig {
   // No reviewer App: the control-plane reviewer profile answers the head without one (GY-1525).
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project',
-    run: { awaitReviewers: ['chatgpt-codex-connector[bot]'], awaitReviewersMinutes: 60 },
-    reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' }], producers: [] });
+  return loopConfig({ credentialFile, cliPath: launcher, run: { awaitReviewers: ['chatgpt-codex-connector[bot]'], awaitReviewersMinutes: 60 }, reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' }], producers: [] });
 }
 function effects(item: Work, log: string[], live: boolean): DispatchEffects {
   const reviews: any[] = [];

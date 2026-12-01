@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { recordTrialTimings } from '../src/merge-writer/trial-timings.js';
 import { runPlanner } from '../src/master/planner.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
+import { type MasterConfig } from '../src/master/profiles.js';
 import { gitRepo } from './helpers/git-repo.js';
 
 const proof = 'integration:planner-uses-critical-path';
@@ -16,17 +17,7 @@ const backdateHead = (root: string, date: string) =>
     env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
   });
 
-const makeConfig = (root: string): MasterConfig => masterConfigSchema.parse({
-  version: 1,
-  url: 'https://mainworks.example',
-  repository: 'owner/planner-critical-path',
-  credentialFile: join(root, 'coordinator.token'),
-  cliPath: '/bin/mainworks',
-  hostId: 'planner-host',
-  baseBranch: 'main',
-  masterAgentName: 'master',
-  workers: [],
-});
+const makeConfig = (root: string): MasterConfig => loopConfig({ url: 'https://mainworks.example', repository: 'owner/planner-critical-path', credentialFile: join(root, 'coordinator.token'), cliPath: '/bin/mainworks', hostId: 'planner-host', masterAgentName: 'master', githubAppId: undefined });
 
 async function capturePrompt(root: string): Promise<string> {
   const prompts: string[] = [];

@@ -14,12 +14,8 @@ import { busiestLocalJobs, forgetLocalJobs, localJobsText, type LocalJob } from 
 import { flockCommand } from '../flock.js';
 
 /**
- * Shared per-host heavy-job budget (GY-612, GY-3290): every Mainworks project of one user on one
- * host shares `limit` ordinary slots (or this machine's scaled share, GY-3528) plus one reserved
- * gate/deploy slot (`gateSlot`, GY-3450). A slot is a directory `slot-N` renamed atomically into
- * `hostHeavyJobsDirectory` holding a kernel-locked `owner.json`; dead owners are reclaimed by the
- * next waiter, and jobs queue fairly in `queue/` (GY-3460, GY-3487). Work inside a held slot
- * (`GRAPHYARD_VERIFICATION_SLOT_HELD` or `inheritedVariables`) reuses it and takes none.
+ * Shared per-host heavy-job budget (GY-612, GY-3290): `limit` ordinary slots (or scaled share, GY-3528)
+ * plus `gateSlot` (GY-3450), atomic `slot-N` dirs with flock-locked `owner.json` and fair `queue/` (GY-3460).
  */
 
 export const slotsDirectoryVariable = 'GRAPHYARD_VERIFICATION_SLOTS_DIR', projectVariable = 'GRAPHYARD_HEAVY_JOB_PROJECT', heldVariable = 'GRAPHYARD_VERIFICATION_SLOT_HELD';
@@ -32,17 +28,17 @@ export const heavyJobsDirectory = (environment: NodeJS.ProcessEnv = process.env)
 /** This machine's limit: its `limit` file, else its share of the budget (GY-3528), else two; a strict cap standing now lowers it (GY-3446). */
 export const heavyJobLimit = (directory: string) => Math.min(ordinaryLimit(directory), readStrictCap(directory)?.limit ?? Infinity);
 export function limitFile(directory: string) {
-  try { const limit = Number(readFileSync(join(directory, 'limit'), 'utf8').trim()); return Number.isInteger(limit) && limit >= 1 ? limit : null; }
-  catch { return null; }
+  try { const limit = Number(readFileSync(join(directory, 'limit'), 'utf8').trim()); return Number.isInteger(limit) && limit >= 1 ? limit : null; } catch { return null; }
 }
 const ordinaryLimit = (directory: string) => limitFile(directory) ?? heavyJobBudget(directory).machines[0]!.slots;
 
 const readJson = <T>(file: string): T | null => { try { return JSON.parse(readFileSync(file, 'utf8')) as T; } catch { return null; } };
-function writeJsonAtomic(file: string, value: unknown, ensureDir = true) {
+function writeJsonAtomic<T>(file: string, value: T, ensureDir = true): T {
   const pending = `${file}.${randomUUID()}`;
   if (ensureDir) mkdirSync(dirname(file), { recursive: true });
   writeFileSync(pending, JSON.stringify(value));
   renameSync(pending, file);
+  return value;
 }
 
 /** GY-3528: the machines the loop read last — this machine first, then every added compute host — written beside the slots each cycle. */
@@ -79,13 +75,9 @@ export function readMachines(directory: string): Machine[] | null {
   if (!Array.isArray(machines) || !machines[0]?.local) return null;
   const byMachine = new Map<string, Machine>();
   for (const entry of machines as Machine[]) {
-    const key = entry.local ? '__local__' : machineName(entry.name);
-    const factories = mergeFactories(entry.factories), prev = byMachine.get(key);
-    if (!prev) byMachine.set(key, { ...entry, ...(factories.length ? { factories } : {}) });
-    else {
-      const merged = mergeFactories(prev.factories, factories);
-      byMachine.set(key, { ...(prev.away && !entry.away ? entry : prev), ...(merged.length ? { factories: merged } : {}) });
-    }
+    const key = entry.local ? '__local__' : machineName(entry.name), prev = byMachine.get(key);
+    const factories = mergeFactories(prev?.factories, entry.factories);
+    byMachine.set(key, { ...(prev && !(prev.away && !entry.away) ? prev : entry), ...(factories.length ? { factories } : {}) });
   }
   return [...byMachine.values()];
 }
@@ -94,8 +86,7 @@ export const machineSlots = (cores: number) => Math.floor(cores / 6);
 /** GY-3528: the heavy-job budget — this machine's share and each ready host's, at least two in all (or the fixed `limit` file alone). */
 export function heavyJobBudget(directory: string): { slots: number; machines: { name: string; local?: true; slots: number }[]; hostsBounded: boolean } {
   const fixed = limitFile(directory), machines = fixed === null ? readMachines(directory) : null;
-  if (!machines) return { slots: fixed ?? defaultHeavyJobs, machines: [{ name: 'this machine', local: true, slots: fixed ?? defaultHeavyJobs }], hostsBounded: false };
-  return scaledBudget(machines);
+  return machines ? scaledBudget(machines) : { slots: fixed ?? defaultHeavyJobs, machines: [{ name: 'this machine', local: true, slots: fixed ?? defaultHeavyJobs }], hostsBounded: false };
 }
 function scaledBudget(machines: readonly Machine[]) {
   const hosts = readyHosts(machines).map(host => ({ name: host.name, slots: machineSlots(host.cores) }));
@@ -107,8 +98,7 @@ function scaledBudget(machines: readonly Machine[]) {
 /** GY-3701: while a `limit` file fixes the budget and a compute host is ready, the fixed and machine-scaled budgets. */
 export function fixedHeavyJobLimit(directory: string): { fixed: number; scaled: number; file: string } | null {
   const fixed = limitFile(directory), machines = fixed === null ? null : readMachines(directory);
-  if (!machines || !readyHosts(machines).length) return null;
-  return { fixed: fixed!, scaled: scaledBudget(machines).slots, file: join(directory, 'limit') };
+  return machines && readyHosts(machines).length ? { fixed: fixed!, scaled: scaledBudget(machines).slots, file: join(directory, 'limit') } : null;
 }
 /** GY-3701: remove the fixed `limit` file, recording who lifted it, and answer the machine-scaled budget now standing. */
 export function liftHeavyJobLimit(directory: string, by: string, now = new Date()) {
@@ -134,22 +124,16 @@ export interface SlotOwner { identity?: string; locked?: true; /** GY-4026: the 
 export interface HeldSlot { slot: number; path: string; host?: string; release: () => void }
 export interface AcquireOptions {
   directory: string; label: string; project?: string;
-  /** The limit, for a caller that fixes it; absent, the host's `limit` file is read at every attempt. */
+  /** Fixed limit; absent, the host's `limit` file is read at every attempt. */
   slots?: number;
-  /** Called once, when the budget is spent, with the line the run prints. */
   onWait?: (line: string) => void;
-  /** Stops the wait: the job was cancelled before it started. */
   signal?: AbortSignal;
   pollMs?: number; firstSlot?: number; files?: number;
-  /** GY-3304: wait while the host's heavy work is drained (`master drain`); a running trial's own declaration never waits. */
-  drainable?: boolean;
-  /** GY-3450: the deploy path (batch gate, deploy build or restart) — takes the reserved slot when free, else an ordinary one. */
-  reserved?: boolean;
-  /** GY-3446: the sensors a strict cap's heat wait reads; absent, GRAPHYARD_HWMON, else the host's (GY-3852). */
-  hwmon?: string;
-  /** GY-4176: prefer a ready build machine's heavy-job slot before falling back to this machine's. */
-  preferHost?: boolean;
-  /** Test seam: runs before reading the live queue when a slot appears free (GY-4286). */
+  /** Wait while drained (`master drain`, GY-3304); deploy path (`reserved`, GY-3450) takes gateSlot first. */
+  drainable?: boolean; reserved?: boolean;
+  /** Sensors for strict-cap heat wait (GY-3446); `preferHost` tries build machines first (GY-4176). */
+  hwmon?: string; preferHost?: boolean;
+  /** Test seam before reading the live queue (GY-4286). */
   onBeforeQueueRead?: () => Promise<void> | void;
 }
 
@@ -161,11 +145,8 @@ export function readHeavyDrain(directory: string): HeavyDrain | null {
   const drain = readJson<HeavyDrain>(heavyDrainFile(directory));
   return typeof drain?.reason === 'string' ? drain : null;
 }
-export function requestHeavyDrain(directory: string, reason: string, requestedBy: string, now = new Date()): HeavyDrain {
-  const drain: HeavyDrain = { reason: reason.slice(0, 500), requestedBy, at: now.toISOString() };
-  writeJsonAtomic(heavyDrainFile(directory), drain);
-  return drain;
-}
+export const requestHeavyDrain = (directory: string, reason: string, requestedBy: string, now = new Date()): HeavyDrain =>
+  writeJsonAtomic(heavyDrainFile(directory), { reason: reason.slice(0, 500), requestedBy, at: now.toISOString() });
 /** Remove the drain; answers the one it lifted, or null when none stood. */
 export function resumeHeavyDrain(directory: string): HeavyDrain | null {
   const drain = readHeavyDrain(directory);
@@ -185,9 +166,7 @@ export function setStrictCap(directory: string, set: { value: number; until: str
   const ordinary = ordinaryLimit(directory);
   if (!Number.isInteger(set.value) || set.value < 1 || set.value > ordinary) throw new Error(`hostHeavyJobs only tightens the host's heavy-job limit: give a whole number from 1 to ${ordinary}`);
   if (!(Date.parse(set.until) > now.getTime())) throw new Error('hostHeavyJobs is temporary: give until=TIME, a future ISO time such as 2026-11-18T16:00:00Z');
-  const cap: StrictCap = { limit: set.value, until: new Date(Date.parse(set.until)).toISOString(), requestedBy, at: now.toISOString() };
-  writeJsonAtomic(strictCapFile(directory), cap);
-  return cap;
+  return writeJsonAtomic(strictCapFile(directory), { limit: set.value, until: new Date(Date.parse(set.until)).toISOString(), requestedBy, at: now.toISOString() });
 }
 
 export const heavyDrainLine = (drain: HeavyDrain) => `Heavy work is drained since ${drain.at} by ${drain.requestedBy}: ${drain.reason}. Running jobs finish and batch gates and deploys go on; new merge trials, declared checks, worker verification and session suites wait until mainworks master resume.`;
@@ -196,27 +175,33 @@ export const heavyDrainLine = (drain: HeavyDrain) => `Heavy work is drained sinc
 // the short-lived utility exits. The kernel releases it on death, across PID namespaces.
 const identity = randomUUID();
 const slotPath = (directory: string, slot: number) => join(directory, `slot-${slot}`);
-const makeOwner = (label: string, extra: Partial<SlotOwner> = {}): SlotOwner => ({
-  identity, locked: true, pid: process.pid, label, cwd: process.cwd(), at: new Date().toISOString(), ...extra,
+const makeOwner = (label: string, { project, ...extra }: Partial<SlotOwner> = {}): SlotOwner => ({
+  identity, locked: true, pid: process.pid, label, cwd: process.cwd(), at: new Date().toISOString(), ...extra, ...(project ? { project } : {}),
 });
+const isOwnOwner = (owner: SlotOwner | null | undefined, pid = process.pid) => owner?.identity === identity && owner.pid === pid;
 async function lock(fd: number): Promise<boolean> {
+  try { await runChild(...flockCommand(null), { extraFds: [fd] }); return true; }
+  catch (error) { if (error instanceof ChildProcessError && error.status === 1 && !error.timedOut) return false; throw error; }
+}
+async function withFileLock<T>(file: string, flags: string, body: (fd: number, locked: boolean) => T, swallowLockError = false): Promise<T | null> {
+  let fd: number;
+  try { fd = openSync(file, flags); } catch { return null; }
+  try { return body(fd, swallowLockError ? await lock(fd).catch(() => false) : await lock(fd)); } finally { closeSync(fd); }
+}
+async function placeLocked(pending: string, file: string, dest: string, content: string, label: string): Promise<number> {
+  const fd = openSync(file, 'wx+');
   try {
-    await runChild(...flockCommand(null), { extraFds: [fd] });
-    return true;
-  } catch (error) {
-    if (error instanceof ChildProcessError && error.status === 1 && !error.timedOut) return false;
-    throw error;
-  }
+    if (!await lock(fd)) throw new Error(`new ${label} is locked`);
+    writeFileSync(fd, content);
+    renameSync(pending, dest);
+    return fd;
+  } catch (error) { closeSync(fd); rmSync(pending, { recursive: true, force: true }); throw error; }
 }
 const sameOwnerInode = (fd: number, path: string) => {
   const opened = fstatSync(fd), current = statSync(join(path, 'owner.json'), { throwIfNoEntry: false });
   return !!current && opened.ino === current.ino && opened.dev === current.dev;
 };
-const detachSlot = (path: string, tag: string) => {
-  const tomb = `${path}.${tag}`;
-  renameSync(path, tomb);
-  rmSync(tomb, { recursive: true, force: true });
-};
+const detachSlot = (path: string, tag: string) => { const tomb = `${path}.${tag}`; renameSync(path, tomb); rmSync(tomb, { recursive: true, force: true }); };
 const readOwner = (path: string): SlotOwner | null => {
   const owner = readJson<SlotOwner>(join(path, 'owner.json'));
   if (!owner) return null;
@@ -229,36 +214,30 @@ type HeldEntry = { slot: number; owner: SlotOwner | null };
 export function heldSlots(directory: string): HeldEntry[] {
   let names: string[] = [];
   try { names = readdirSync(directory); } catch { return []; }
-  return names.map(name => /^slot-(\d+)$/.exec(name)).filter((match): match is RegExpExecArray => !!match)
-    .map(match => ({ slot: Number(match[1]), owner: readOwner(join(directory, match[0])) })).sort((a, b) => a.slot - b.slot);
+  return names.flatMap(name => { const match = /^slot-(\d+)$/.exec(name); return match ? [{ slot: Number(match[1]), owner: readOwner(join(directory, name)) }] : []; }).sort((a, b) => a.slot - b.slot);
 }
+const localSlots = (directory: string) => heldSlots(directory).filter(entry => entry.slot < declarationSlot);
 
 /** Record on the holder's own slot how many suite files it runs at once (GY-1821); best-effort. */
 export function declareSlotFiles(held: HeldSlot, files: number, pid: number = process.pid): void {
   if (!(files >= 1)) return;
   try {
-    const owner = readOwner(held.path);
-    if (!owner || owner.identity !== identity || owner.pid !== pid) return;
+    if (!isOwnOwner(readOwner(held.path), pid)) return;
     // Never replace or truncate the locked inode or its ownership evidence.
     writeJsonAtomic(join(held.path, 'files.json'), Math.floor(files), false);
   } catch { /* the slot still holds the run; only the budget sharing is lost */ }
 }
 
 /** Take the owner's kernel lock before removing its reservation; another reaper cannot take it. */
-async function reclaimStale(path: string) {
-  let fd: number;
-  try { fd = openSync(join(path, 'owner.json'), 'r+'); }
-  catch { return false; }
+const reclaimStale = async (path: string) => Boolean(await withFileLock(join(path, 'owner.json'), 'r+', (fd, locked) => {
+  if (!locked || !sameOwnerInode(fd, path)) return false;
   try {
-    if (!await lock(fd) || !sameOwnerInode(fd, path)) return false;
-    let owner: SlotOwner | null;
-    try { owner = JSON.parse(readFileSync(fd, 'utf8')); } catch { return false; }
     // Old PID-only records lack kernel ownership evidence to judge across namespaces.
-    if (!owner?.locked) return false;
-    try { detachSlot(path, `stale-${randomUUID()}`); } catch { return false; }
+    if (!(JSON.parse(readFileSync(fd, 'utf8')) as SlotOwner | null)?.locked) return false;
+    detachSlot(path, `stale-${randomUUID()}`);
     return true;
-  } finally { closeSync(fd); }
-}
+  } catch { return false; }
+}));
 
 /** Reclaim dead slots matching `match` and return the current held slots. */
 async function reclaimStaleSlots(directory: string, match: (entry: HeldEntry) => boolean = () => true): Promise<HeldEntry[]> {
@@ -267,28 +246,23 @@ async function reclaimStaleSlots(directory: string, match: (entry: HeldEntry) =>
 }
 
 /** Reap dead reservations before budgeting, including trial declarations beyond the slot bound. */
-export async function othersDeclaredFiles(directory: string, pid: number = process.pid): Promise<number> {
-  return (await reclaimStaleSlots(directory)).reduce((sum, entry) => entry.owner && !(entry.owner.identity === identity && entry.owner.pid === pid)
-    ? sum + Math.max(0, entry.owner.files ?? 0) : sum, 0);
-}
+export const othersDeclaredFiles = async (directory: string, pid: number = process.pid): Promise<number> =>
+  (await reclaimStaleSlots(directory)).reduce((sum, entry) => entry.owner && !isOwnOwner(entry.owner, pid) ? sum + Math.max(0, entry.owner.files ?? 0) : sum, 0);
 
 /** GY-3854: the slots held now without those whose process is gone. Read-only, so confined sessions see the same. */
 export async function liveSlots(directory: string) {
   const live: HeldEntry[] = [];
   for (const entry of heldSlots(directory)) {
-    let fd: number | null = null;
-    try { fd = openSync(join(slotPath(directory, entry.slot), 'owner.json'), 'r'); } catch { /* no owner to judge */ }
-    try { if (fd === null || !entry.owner?.locked || !await lock(fd).catch(() => false)) live.push(entry); } finally { if (fd !== null) closeSync(fd); }
+    if (!entry.owner?.locked || await withFileLock(join(slotPath(directory, entry.slot), 'owner.json'), 'r', (_, locked) => !locked, true) !== false) live.push(entry);
   }
   return live;
 }
 
 /** The heavy jobs the limit counts now: every live slot below the gate's and the declarations, dead owners' reclaimed first. */
-async function running(directory: string) {
-  // GY-3446: under a strict cap the gate/deploy reservation counts inside the limit.
+const running = async (directory: string) => {
   const bound = readStrictCap(directory) ? declarationSlot : gateSlot;
   return (await reclaimStaleSlots(directory)).filter(entry => entry.slot < bound);
-}
+};
 
 /** GY-4026: a live exclusive holder (the reclaim) other than slot `mine`; a dead one is reclaimed. */
 async function exclusiveHeld(directory: string, mine?: number) {
@@ -296,55 +270,43 @@ async function exclusiveHeld(directory: string, mine?: number) {
   return false;
 }
 
-async function tryTake(directory: string, slots: number, owner: SlotOwner, firstSlot = 0): Promise<HeldSlot | null> {
+async function tryTake(directory: string, slots: number, owner: SlotOwner, firstSlot = 0, keep?: () => boolean | Promise<boolean>): Promise<HeldSlot | null> {
   if (await exclusiveHeld(directory)) return null;
   const held = await takeFree(directory, slots, owner, firstSlot);
-  // Two that took slots at once each see the other: the job steps back for the reclaim.
-  if (held && !owner.exclusive && await exclusiveHeld(directory, held.slot)) { held.release(); return null; }
+  // Step back if an exclusive reclaim took a slot alongside us or if our post-take bound check fails.
+  if (held && ((!owner.exclusive && await exclusiveHeld(directory, held.slot)) || (keep && !await keep()))) { held.release(); return null; }
   return held;
 }
 
 /** GY-4254: one take at a time per directory in this process; concurrent shards racing for one number each spawned a lock to lose it. */
 const takes = new Map<string, Promise<unknown>>();
 function takeFree(directory: string, slots: number, owner: SlotOwner, firstSlot: number): Promise<HeldSlot | null> {
-  const take = (takes.get(directory) ?? Promise.resolve()).then(() => takeFreeNow(directory, slots, owner, firstSlot));
-  takes.set(directory, take.catch(() => {}));
-  return take;
-}
-async function takeFreeNow(directory: string, slots: number, owner: SlotOwner, firstSlot: number): Promise<HeldSlot | null> {
-  // The limit counts jobs, not slot numbers: jobs admitted under a higher limit keep their numbers.
-  if (firstSlot < gateSlot && (await running(directory)).length >= slots) return null;
-  // GY-4254: free numbers first; each lock is a process, so a stale slot is reclaimed only when none is free.
-  for (const reclaim of [false, true]) for (let slot = firstSlot; slot < firstSlot + slots; slot++) {
-    const path = slotPath(directory, slot);
-    if (!reclaim && existsSync(path)) continue;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      // The slot appears with its owner already in it (renamed into place), so a waiter always names who holds it.
-      const taking = join(directory, `.taking-${slot}-${randomUUID()}`);
-      mkdirSync(taking);
-      const fd = openSync(join(taking, 'owner.json'), 'wx+');
-      try {
-        if (!await lock(fd)) throw new Error('new verification owner file is locked');
-        writeFileSync(fd, JSON.stringify(owner));
-        renameSync(taking, path);
-        let released = false;
-        return { slot, path, release: () => {
-          if (released) return;
-          released = true;
-          try {
-            // Only remove the slot if it still holds our locked owner inode (releaseSettledVerificationSlots may have freed it early).
-            if (sameOwnerInode(fd, path)) detachSlot(path, `freed-${owner.pid}-${Date.now()}`);
-          } catch { /* already removed */ } finally { closeSync(fd); }
-        } };
-      } catch (error) {
-        closeSync(fd);
-        rmSync(taking, { recursive: true, force: true });
-        if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-        if (!await reclaimStale(path)) break;
+  const take = (takes.get(directory) ?? Promise.resolve()).then(async (): Promise<HeldSlot | null> => {
+    if (firstSlot < gateSlot && (await running(directory)).length >= slots) return null;
+    for (const reclaim of [false, true]) for (let slot = firstSlot; slot < firstSlot + slots; slot++) {
+      const path = slotPath(directory, slot);
+      if (!reclaim && existsSync(path)) continue;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const taking = join(directory, `.taking-${slot}-${randomUUID()}`);
+        mkdirSync(taking);
+        try {
+          const fd = await placeLocked(taking, join(taking, 'owner.json'), path, JSON.stringify(owner), 'verification owner file');
+          let released = false;
+          return { slot, path, release: () => {
+            if (released) return;
+            released = true;
+            try { if (sameOwnerInode(fd, path)) detachSlot(path, `freed-${owner.pid}-${Date.now()}`); } catch { /* already removed */ } finally { closeSync(fd); }
+          } };
+        } catch (error) {
+          if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+          if (!await reclaimStale(path)) break;
+        }
       }
     }
-  }
-  return null;
+    return null;
+  });
+  takes.set(directory, take.catch(() => {}));
+  return take;
 }
 
 /** The loop's host readings with each one's slots in `budget` (GY-3528); a host outside it holds none. */
@@ -362,20 +324,9 @@ export const trialsOnHost = (directory: string, host: string) => countHostSlots(
 /** The shards every install on this machine has placed on `host` now. */
 export const shardsOnHost = (directory: string, host: string) => countHostSlots(directory, host, hostSlot);
 
-async function tryTakeBoundedHostSlot(
-  directory: string, firstSlot: number, count: number, host: string, label: string, project: string | undefined, withinBound: () => boolean | Promise<boolean>,
-): Promise<HeldSlot | null> {
-  const held = await tryTake(directory, count, makeOwner(label, { host, ...(project ? { project } : {}) }), firstSlot);
-  if (!held) return null;
-  if (await withinBound()) return held;
-  held.release();
-  return null;
-}
-
 /**
- * GY-4176: ready, cool build machines with free cores and their heavy-job trial slots from the existing budget.
- * GY-4536: only whole trials spend a host's trial slots, and its free cores are its measured load's: shards placed there
- * last minutes and yield to whole trials (hostShardRoom), so counting them made a host with most cores free read full.
+ * GY-4176 / GY-4536: ready, cool build machines with free cores and their heavy-job trial slots.
+ * Only whole trials spend a host's trial slots; shards yield to whole trials (hostShardRoom).
  */
 export function readyTrialHosts(directory: string): { name: string; slots: number; freeSlots: number; freeCores: number }[] {
   const machines = scaledMachines(directory);
@@ -394,9 +345,8 @@ export const totalTrialBudget = (directory: string) => heavyJobLimit(directory) 
 /** GY-4176: take one heavy-job slot on a ready, cool build machine with room (most free slots, then most free cores); returns null when none has room. */
 export async function tryTakeHostTrialSlot(directory: string, label: string, project?: string): Promise<(HeldSlot & { host: string }) | null> {
   await reclaimStaleSlots(directory, entry => entry.slot >= hostTrialSlot);
-  const candidates = readyTrialHosts(directory).filter(host => host.freeSlots > 0).sort((a, b) => b.freeSlots - a.freeSlots || b.freeCores - a.freeCores);
-  for (const candidate of candidates) {
-    const held = await tryTakeBoundedHostSlot(directory, hostTrialSlot, hostSlot - hostTrialSlot, candidate.name, label, project, () => trialsOnHost(directory, candidate.name) <= candidate.slots);
+  for (const candidate of readyTrialHosts(directory).filter(host => host.freeSlots > 0).sort((a, b) => b.freeSlots - a.freeSlots || b.freeCores - a.freeCores)) {
+    const held = await tryTake(directory, hostSlot - hostTrialSlot, makeOwner(label, { host: candidate.name, project }), hostTrialSlot, () => trialsOnHost(directory, candidate.name) <= candidate.slots);
     if (held) return { ...held, host: candidate.name };
   }
   return null;
@@ -406,8 +356,7 @@ export function hostShardRoom(directory: string, host: string): number {
   const machines = scaledMachines(directory);
   if (!machines) return Infinity;
   const reading = readyHosts(machines).find(machine => machine.name === host);
-  if (!reading) return 0;
-  if (reading.busy !== null && reading.busy > reading.cores) return 0;
+  if (!reading || (reading.busy !== null && reading.busy > reading.cores)) return 0;
   const free = Math.max(0, Math.ceil(reading.cores - 2 - (reading.busy ?? 0) - trialsOnHost(directory, host) * 6));
   if (!reading.share) return free;
   const borrowable = Math.max(0, reading.share.shardsTotal - reading.share.shardsOthers);
@@ -424,14 +373,13 @@ export async function takeHostSlot(directory: string, host: string, label: strin
     return shardsOnHost(directory, host) <= bound;
   };
   if (!await within(share - 1)) return null;
-  return tryTakeBoundedHostSlot(directory, hostSlot, 1000, host, label, project, () => within(share));
+  return tryTake(directory, 1000, makeOwner(label, { host, project }), hostSlot, () => within(share));
 }
 
 const holderText = (entry: HeldEntry) => entry.owner ? `${entry.owner.label}${entry.owner.project ? ` (${entry.owner.project})` : ''}` : `slot-${entry.slot}`;
 /** The line a waiting job prints: the shared capacity it waits for, and the jobs and projects that hold it. */
 export function waitLine(options: Pick<AcquireOptions, 'directory' | 'slots' | 'label'>) {
-  const holders = heldSlots(options.directory).filter(entry => entry.slot < declarationSlot)
-    .map(entry => `${holderText(entry)}${entry.owner ? ` [pid ${entry.owner.pid}, ${entry.owner.cwd}]` : ''}`);
+  const holders = localSlots(options.directory).map(entry => `${holderText(entry)}${entry.owner ? ` [pid ${entry.owner.pid}, ${entry.owner.cwd}]` : ''}`);
   return `mainworks: ${options.label} waits for a host heavy-job slot: every Mainworks project on this host shares ${options.slots ?? heavyJobLimit(options.directory)} at once`
     + `${holders.length ? `, held by ${holders.join('; ')}` : ''}. It starts when one frees (${join(options.directory, 'limit')} sets the limit).`;
 }
@@ -442,18 +390,14 @@ export async function whileNoHeavyJob<T>(label: string, job: () => Promise<T>, d
   const others = async (mine?: number) => (await liveSlots(directory)).filter(entry => entry.slot !== mine).map(holderText);
   const before = await others();
   if (before.length) return { heldBy: before };
-  const held = await tryTake(directory, 1, makeOwner(label, { exclusive: true, ...(setting(projectVariable) ? { project: setting(projectVariable) } : {}) }));
+  const held = await tryTake(directory, 1, makeOwner(label, { exclusive: true, project: setting(projectVariable) }));
   if (!held) return { heldBy: await others() };
-  try {
-    const after = await others(held.slot);
-    return after.length ? { heldBy: after } : { ran: await job() };
-  } finally { held.release(); }
+  try { const after = await others(held.slot); return after.length ? { heldBy: after } : { ran: await job() }; } finally { held.release(); }
 }
 /** GY-3396: a test merge's heavy job, by its item key (or the batch gate's), in the words the Work page shows. */
 export const testMergeLabel = (key: string) => `test merge ${key}`;
 /** The same wait as a test merge's step, which the control plane bounds at 100 characters. */
-export const waitStep = (directory: string) =>
-  `waiting for a host heavy-job slot, held by ${heldSlots(directory).filter(entry => entry.slot < declarationSlot).map(holderText).join(', ')}`.slice(0, 100);
+export const waitStep = (directory: string) => `waiting for a host heavy-job slot, held by ${localSlots(directory).map(holderText).join(', ')}`.slice(0, 100);
 
 /** GY-3460 / GY-3487: shared FIFO/fair queue of kernel-locked tickets in `queue/` (deploy tier `0-`, ordinary `1-`). */
 const queueDirectory = (directory: string) => join(directory, 'queue');
@@ -461,12 +405,7 @@ async function enqueue(directory: string, options: AcquireOptions) {
   const name = `${options.reserved ? 0 : 1}-${String(Date.now()).padStart(15, '0')}-${randomUUID()}${options.drainable ? '-drainable' : ''}`;
   const pending = join(directory, `.ticket-${name}`), path = join(queueDirectory(directory), name);
   mkdirSync(queueDirectory(directory), { recursive: true });
-  const fd = openSync(pending, 'wx');
-  try {
-    if (!await lock(fd)) throw new Error('new heavy-job ticket is locked');
-    writeFileSync(fd, options.project ?? '');
-    renameSync(pending, path);
-  } catch (error) { closeSync(fd); rmSync(pending, { force: true }); throw error; }
+  const fd = await placeLocked(pending, pending, path, options.project ?? '', 'heavy-job ticket');
   return { name, leave: () => { rmSync(path, { force: true }); closeSync(fd); } };
 }
 /** The live waiters in queue order, with their projects; a drained job does not hold up others while the drain stands. */
@@ -475,9 +414,7 @@ async function liveWaiters(directory: string, drained: boolean) {
   for (const name of readdirSync(queueDirectory(directory)).sort()) {
     if (drained && name.endsWith('-drainable')) continue;
     const path = join(queueDirectory(directory), name);
-    let fd: number;
-    try { fd = openSync(path, 'r'); } catch { continue; }
-    try { if (await lock(fd)) rmSync(path, { force: true }); else waiters.push({ name, project: readFileSync(fd, 'utf8') }); } finally { closeSync(fd); }
+    await withFileLock(path, 'r', (fd, locked) => { if (locked) rmSync(path, { force: true }); else waiters.push({ name, project: readFileSync(fd, 'utf8') }); });
   }
   return waiters;
 }
@@ -500,25 +437,26 @@ function admitted(waiters: { name: string; project: string }[], holders: string[
   return chosen;
 }
 
+const sleep = (ms: number) => new Promise(done => setTimeout(done, ms));
+const envPollMs = (environment: NodeJS.ProcessEnv = process.env) => {
+  const poll = Number(setting('VERIFICATION_POLL_MS', environment));
+  return Number.isFinite(poll) && poll > 0 ? poll : undefined;
+};
+
 /** Take a slot, waiting as long as the budget is spent and behind every older waiter. */
 export async function acquireVerificationSlot(options: AcquireOptions): Promise<HeldSlot> {
-  const envPoll = Number(setting('VERIFICATION_POLL_MS'));
-  const pollMs = options.pollMs ?? (Number.isFinite(envPoll) && envPoll > 0 ? envPoll : 1000);
+  const pollMs = options.pollMs ?? envPollMs() ?? 1000;
   mkdirSync(options.directory, { recursive: true });
   // A declaration beyond the bound (a running trial's shard files) or a caller fixing its own numbers does not queue.
   const ticket = options.firstSlot === undefined ? await enqueue(options.directory, options) : null;
-  const owner = makeOwner(options.label, { ...(ticket ? { ticket: ticket.name } : {}), files: options.files, ...(options.project ? { project: options.project } : {}) });
-  let told = false, drained = false, heated = false, blocked = false;
-  const samples: [number, number][] = [];
+  const owner = makeOwner(options.label, { ticket: ticket?.name, files: options.files, project: options.project });
+  const waited = new Set<string>(), samples: [number, number][] = [];
+  const notify = (key: string, line: string) => { if (!waited.has(key)) { waited.add(key); options.onWait?.(line); } };
   try {
     for (;;) {
       if (options.signal?.aborted) throw options.signal.reason;
       const drain = options.drainable ? readHeavyDrain(options.directory) : null;
-      if (drain) {
-        if (!drained) { drained = true; options.onWait?.(`mainworks: ${options.label} waits: ${heavyDrainLine(drain)}`); }
-        await new Promise(done => setTimeout(done, pollMs));
-        continue;
-      }
+      if (drain) { notify('drain', `mainworks: ${options.label} waits: ${heavyDrainLine(drain)}`); await sleep(pollMs); continue; }
       // GY-4176: a merge trial takes a free slot on a ready, cool build machine first; reserved deploy-path jobs keep their local slot.
       if (options.preferHost && !options.reserved && options.firstSlot === undefined) {
         const remote = await tryTakeHostTrialSlot(options.directory, options.label, options.project);
@@ -529,15 +467,13 @@ export async function acquireVerificationSlot(options: AcquireOptions): Promise<
       if (sample !== null) { while (samples.length && at - samples[0]![0] >= heatWindowMs) samples.shift(); samples.push([at, sample]); }
       const heat = sample === null ? null : heatReading(samples);
       if (heat && heat.celsius >= trialHotCelsius) {
-        if (!heated) { heated = true; options.onWait?.(`mainworks: ${options.label} waits: the host's strict heavy-job cap (until ${strict!.until}) starts nothing while the CPU ${heat.mean === null ? 'reads' : 'averages'} ${heat.celsius}C, ${trialHotCelsius}C or more`); }
-        await new Promise(done => setTimeout(done, pollMs));
-        continue;
+        notify('heat', `mainworks: ${options.label} waits: the host's strict heavy-job cap (until ${strict!.until}) starts nothing while the CPU ${heat.mean === null ? 'reads' : 'averages'} ${heat.celsius}C, ${trialHotCelsius}C or more`);
+        await sleep(pollMs); continue;
       }
       const reserved = options.reserved && !strict ? await tryTake(options.directory, 1, owner, gateSlot) : null;
       if (reserved) return reserved;
       const limit = options.slots ?? heavyJobLimit(options.directory);
-      let holders = await running(options.directory), free = limit - holders.length;
-      let waiters: { name: string; project: string }[] = [];
+      let holders = await running(options.directory), free = limit - holders.length, waiters: { name: string; project: string }[] = [];
       if (free > 0 && ticket) {
         await options.onBeforeQueueRead?.();
         const live = await liveWaiters(options.directory, !!readHeavyDrain(options.directory));
@@ -549,41 +485,37 @@ export async function acquireVerificationSlot(options: AcquireOptions): Promise<
         waiters = live.filter(waiter => !holderTickets.has(waiter.name));
       }
       const project = options.project ?? '', holderProjects = holders.map(entry => entry.owner?.project ?? '');
-      if (ticket && !options.reserved && !blocked && holderProjects.includes(project)) {
+      if (ticket && !options.reserved && !waited.has('blocked') && holderProjects.includes(project)) {
         const next = queuedProjects(options.directory).find(other => other !== project && !holderProjects.includes(other));
-        if (next !== undefined) { blocked = true; options.onWait?.(`mainworks: ${options.label} waiting: ${next} holds none and is next`); }
+        if (next !== undefined) notify('blocked', `mainworks: ${options.label} waiting: ${next} holds none and is next`);
       }
       if (free > 0 && (!ticket || admitted(waiters, holderProjects, free).includes(ticket.name))) {
-        const held = await tryTake(options.directory, limit, owner, options.firstSlot);
-        if (held) {
-          // Jobs that passed the count together and took different numbers are too many: each steps back and tries again.
-          if (options.firstSlot !== undefined || (await running(options.directory)).length <= limit) return held;
-          held.release();
-        }
+        const held = await tryTake(options.directory, limit, owner, options.firstSlot, () => options.firstSlot !== undefined || running(options.directory).then(live => live.length <= limit));
+        if (held) return held;
       }
       // An admitted waiter ahead of us may still be running flock inside tryTake; wait until a slot is held so the line names who holds it (GY-3773).
-      if (!told) {
-        const line = waitLine(options);
-        if (line.includes(', held by ')) { told = true; options.onWait?.(line); }
-      }
-      await new Promise(done => setTimeout(done, pollMs * (0.5 + Math.random())));
+      if (!waited.has('told')) { const line = waitLine(options); if (line.includes(', held by ')) notify('told', line); }
+      await sleep(pollMs * (0.5 + Math.random()));
     }
   } finally { ticket?.leave(); }
 }
 
-const reportUnusable = (label: string, directory: string, error: unknown) =>
-  process.stderr.write(`mainworks: ${label} runs outside the host heavy-job budget: ${directory} cannot be used (${error instanceof Error ? error.message : String(error)})\n`);
+const writeWait = (line: string) => { process.stderr.write(`${line}\n`); };
+async function tryAcquireSlot(options: AcquireOptions): Promise<HeldSlot | null> {
+  try { return await acquireVerificationSlot({ ...options, onWait: options.onWait ?? writeWait }); }
+  catch (error) {
+    if (options.signal?.aborted) throw error;
+    process.stderr.write(`mainworks: ${options.label} runs outside the host heavy-job budget: ${options.directory} cannot be used (${error instanceof Error ? error.message : String(error)})\n`);
+    return null;
+  }
+}
 
 /** Take a slot for `label` when this process runs in a Mainworks session and holds none yet, or null. Releases on exit. */
-export async function sessionVerificationSlot(label: string, environment: NodeJS.ProcessEnv = process.env, log: (line: string) => void = line => process.stderr.write(`${line}\n`)): Promise<HeldSlot | null> {
+export async function sessionVerificationSlot(label: string, environment: NodeJS.ProcessEnv = process.env, log?: (line: string) => void): Promise<HeldSlot | null> {
   const directory = setting(slotsDirectoryVariable, environment);
   if (!directory || setting(heldVariable, environment)) return null;
-  const poll = Number(setting('VERIFICATION_POLL_MS', environment));
-  const pollMs = Number.isFinite(poll) && poll > 0 ? poll : undefined;
-  let held: HeldSlot;
-  try { held = await acquireVerificationSlot({ directory, label, project: setting(projectVariable, environment), onWait: log, drainable: true, ...(pollMs !== undefined ? { pollMs } : {}) }); }
-  catch (error) { reportUnusable(label, directory, error); return null; }
-  process.once('exit', held.release);
+  const held = await tryAcquireSlot({ directory, label, project: setting(projectVariable, environment), onWait: log, drainable: true, pollMs: envPollMs(environment) });
+  if (held) process.once('exit', held.release);
   return held;
 }
 
@@ -596,13 +528,11 @@ const heldTrialHost = new AsyncLocalStorage<string | undefined>();
 
 async function runWithHeavySlot<T>(label: string, job: (host?: string) => Promise<T>, options: HeavyJobOptions, preferHost: boolean): Promise<T> {
   const directory = options.directory ?? setting(slotsDirectoryVariable);
-  if (!directory || setting(heldVariable) || inheritedVariables.getStore()?.[heldVariable] || options.strictOnly && !readStrictCap(directory)) {
+  if (!directory || setting(heldVariable) || inheritedVariables.getStore()?.[heldVariable] || (options.strictOnly && !readStrictCap(directory))) {
     return job(preferHost ? heldTrialHost.getStore() : undefined);
   }
-  let held: HeldSlot;
-  const acquireOptions: AcquireOptions = { directory, label, project: setting(projectVariable), onWait: options.onWait ?? (line => process.stderr.write(`${line}\n`)), signal: options.signal, drainable: !options.reserved, reserved: options.reserved };
-  try { held = await (preferHost ? acquireTrialSlot(acquireOptions) : acquireVerificationSlot(acquireOptions)); }
-  catch (error) { if (options.signal?.aborted) throw error; reportUnusable(label, directory, error); return job(undefined); }
+  const held = await tryAcquireSlot({ directory, label, project: setting(projectVariable), onWait: options.onWait, signal: options.signal, drainable: !options.reserved, reserved: options.reserved, preferHost });
+  if (!held) return job(undefined);
   // GY-3449: a cancelled job (`signal`) or ended owner run (`until`) gives its slot back at once while settling.
   const ended = AbortSignal.any([options.signal, options.until].filter((signal): signal is AbortSignal => !!signal));
   if (ended.aborted) held.release(); else ended.addEventListener('abort', held.release, { once: true });
@@ -611,16 +541,11 @@ async function runWithHeavySlot<T>(label: string, job: (host?: string) => Promis
 }
 
 /** Run one heavy job inside the host budget: wait for a slot, run, and free it however the job ends. */
-export const withHeavyJob = <T>(label: string, job: () => Promise<T>, options: HeavyJobOptions = {}): Promise<T> =>
-  runWithHeavySlot(label, () => job(), options, false);
-
+export const withHeavyJob = <T>(label: string, job: () => Promise<T>, options: HeavyJobOptions = {}): Promise<T> => runWithHeavySlot(label, () => job(), options, false);
 /** GY-4176: take a heavy-job slot for a merge trial, preferring a ready build machine before falling back to this machine. */
-export const acquireTrialSlot = (options: AcquireOptions): Promise<HeldSlot> =>
-  acquireVerificationSlot({ ...options, preferHost: true });
-
+export const acquireTrialSlot = (options: AcquireOptions): Promise<HeldSlot> => acquireVerificationSlot({ ...options, preferHost: true });
 /** GY-4176: run one merge trial inside the cluster heavy-job budget, preferring a ready, cool build machine first. */
-export const withTrialHeavyJob = <T>(label: string, job: (host?: string) => Promise<T>, options: HeavyJobOptions = {}): Promise<T> =>
-  runWithHeavySlot(label, job, options, true);
+export const withTrialHeavyJob = <T>(label: string, job: (host?: string) => Promise<T>, options: HeavyJobOptions = {}): Promise<T> => runWithHeavySlot(label, job, options, true);
 
 /** GY-3526: one heavy job made of intermittent parts; one slot covers every running part and is released when none run. */
 export function sharedHeavyJob(label: string, options: HeavyJobOptions = {}) {
@@ -647,10 +572,8 @@ export function heavyCommand(command: string, args: string[], cwd = process.cwd(
 
 /** PATH without the wrapper directory, so the wrapper runs the real command. */
 export const pathWithout = (path: string | undefined, directory: string) => (path ?? '').split(delimiter).filter(entry => entry && resolve(entry) !== resolve(directory)).join(delimiter);
-export function onPathOf(name: string, path: string) {
-  for (const directory of path.split(delimiter)) if (directory && existsSync(join(directory, name))) return join(directory, name);
-  return null;
-}
+export const onPathOf = (name: string, path: string) =>
+  path.split(delimiter).map(dir => dir && join(dir, name)).find(file => !!file && existsSync(file)) ?? null;
 
 /** The wrapper directory a session's PATH starts with: `npm` and `pnpm` scripts running bin/graphyard-verify.mjs. */
 export const verificationBin = fileURLToPath(new URL('../../bin/verification', import.meta.url));
@@ -667,9 +590,8 @@ export const trialPlacementLines = (directory: string, held = heldSlots(director
   slotHolders(directory, held).filter(holder => holder.label.startsWith('test merge ')).map(holder => `${holder.label} on ${holder.host}`);
 
 /** The variables a session's tab carries: the host's lock directory, its project, and PATH with the wrappers first. */
-export function verificationEnvironment(project: string, environment: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  return { [slotsDirectoryVariable]: setting(slotsDirectoryVariable, environment) ?? hostHeavyJobsDirectory(environment), [projectVariable]: project, PATH: prependVerificationBin(environment.PATH) };
-}
+export const verificationEnvironment = (project: string, environment: NodeJS.ProcessEnv = process.env): Record<string, string> =>
+  ({ [slotsDirectoryVariable]: heavyJobsDirectory(environment), [projectVariable]: project, PATH: prependVerificationBin(environment.PATH) });
 
 /** A session's tab environment with launch overrides, keeping the wrappers first on PATH when launch sets PATH. */
 export function withVerificationPath(harness: Record<string, string>, launch: Record<string, string>): Record<string, string> {
@@ -680,8 +602,7 @@ export function withVerificationPath(harness: Record<string, string>, launch: Re
 
 /** The wrapper's plan for one command: real executable, unwrapped PATH, and whether it is a heavy job. */
 export function wrappedCommand(command: string, args: string[], environment: NodeJS.ProcessEnv = process.env) {
-  const path = pathWithout(environment.PATH, verificationBin);
-  const directory = setting(slotsDirectoryVariable, environment);
+  const path = pathWithout(environment.PATH, verificationBin), directory = setting(slotsDirectoryVariable, environment);
   return { real: onPathOf(command, path), path, heavy: heavyCommand(command, args, process.cwd(), !!directory && !!readStrictCap(directory)) };
 }
 
@@ -691,7 +612,7 @@ export const workerVerificationLabel = (key: string) => `worker verification ${k
 export function releaseSettledVerificationSlots(directory: string, keep: (key: string) => boolean): string[] {
   const freed: string[] = [];
   for (const entry of heldSlots(directory)) {
-    const key = entry.owner?.identity === identity && entry.owner.pid === process.pid ? /^worker verification (\S+)$/.exec(entry.owner.label)?.[1] : undefined;
+    const key = isOwnOwner(entry.owner) ? /^worker verification (\S+)$/.exec(entry.owner!.label)?.[1] : undefined;
     if (!key || keep(key)) continue;
     try { detachSlot(slotPath(directory, entry.slot), `freed-${process.pid}-${Date.now()}`); freed.push(key); } catch { /* already freed */ }
   }

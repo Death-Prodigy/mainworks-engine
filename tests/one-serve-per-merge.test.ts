@@ -7,7 +7,7 @@ import { mergeOne, type MergePorts, type MergeRecordEvent, type MergeTrialRun } 
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { runTrialE2eCases } from '../src/merge-writer/e2e-trial.js';
 import { defaultChildRun } from '../src/child-runner.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -40,8 +40,7 @@ test('unit:one-serve-per-merge — one merge of a static-site head starts one se
         proofs: Object.fromEntries(e2e.map(entry => [entry.proof, { executed: entry.executed, failed: entry.failed }])) } as unknown as MergeTrialRun;
     } finally { git(repo, 'worktree', 'remove', '--force', worktree); }
   };
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  const config = loopConfig({ cliPath: '/bin/graphyard' });
   const events: MergeRecordEvent[] = [];
   const reads = mergeWriterReads(config, repo, defaultChildRun, { base, record: async (_item, event) => { events.push(event); return {}; },
     environment: { PATH: process.env.PATH!, GRAPHYARD_UAT_STATIC: 'dist', GRAPHYARD_UAT_BUILD: build }, trial: trial as never });

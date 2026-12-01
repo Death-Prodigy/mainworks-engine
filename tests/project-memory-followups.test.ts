@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { daemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { checkAgentEnvironment } from '../src/master/environments.js';
-import { masterConfigSchema, type AgentEnvironment } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
+import { type AgentEnvironment } from '../src/master/profiles.js';
 import { docsWords } from '../src/model/documentation.js';
 import {
   emptyProjectMemory,
@@ -230,9 +231,7 @@ test('unit:review-followups-triaged — syncProjectMemory caps retention and cha
   // removed after the first write, so a cycle that rewrote unchanged memory would bring it back.
   const secrets = await temporaryDirectory('project-memory-persist');
   const credentialFile = join(secrets, 'coordinator.token');
-  const master = masterConfigSchema.parse({ version: 1, url: 'http://127.0.0.1:9', credentialFile, cliPath: 'bin/graphyard.mjs',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project',
-    autoMerge: true, mergeMethod: 'merge', workers: [], run: { worktreeRoot: join(secrets, 'checkouts') } });
+  const master = loopConfig({ url: 'http://127.0.0.1:9', credentialFile, cliPath: 'bin/graphyard.mjs', autoMerge: true, mergeMethod: 'merge', run: { worktreeRoot: join(secrets, 'checkouts') } });
   const effects = daemonEffects(root, master, {
     snapshot: async () => ({ work: [], now: new Date().toISOString() }), mutate: async () => ({}),
     run: async () => '',

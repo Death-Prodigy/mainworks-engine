@@ -12,7 +12,7 @@ import { riskOf } from '../src/model-boundary/risk-class.js';
 import { trialAheadOfReviewReason } from '../src/model/merge-queue.js';
 import { acquireVerificationSlot, slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { defaultChildRun } from '../src/child-runner.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { withEnv } from './helpers/env.js';
@@ -62,11 +62,7 @@ async function fixture(label: string) {
 
   const events: { kind: string; payload: unknown; work: string }[] = [];
   const trials: MergeTrialInput[] = [];
-  const config = masterConfigSchema.parse({
-    version: 1, repository: 'owner/project', baseBranch: 'main', url: 'https://graphyard.example',
-    credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture',
-    workers: [], run: { mergeWriter: { deployKeyFile: join(directory, 'unused-key') } },
-  });
+  const config = loopConfig({ credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', run: { mergeWriter: { deployKeyFile: join(directory, 'unused-key') } } });
   let duringTrial = async () => {};
   const reads = mergeWriterReads(config, checkout, defaultChildRun, {
     base: join(directory, 'managed'),
