@@ -35,9 +35,10 @@ reads.launchTrialRun = request => launchTrialRun({
     return spawn(file, replaced, options);
   }) as typeof spawn,
 });
+let hangThisCycle = false;
 if (where.hangMergeAfterTrialStart) {
   reads.memory = async () => {
-    if (state.mergeWriter.inFlight?.step === 'tests') return await new Promise<never>(() => {});
+    if (hangThisCycle) return await new Promise<never>(() => {});
     return null;
   };
 }
@@ -66,12 +67,17 @@ const stopping = exitWhenStopped(process, { graceMs: 10, boundMs: 1000 });
 let stopped = false;
 process.once('SIGTERM', () => { stopped = true; void writing.then(() => stopping.stopped()); });
 
-// GY-4130: only the loop that hangs its merge step on purpose runs under the shortened stuck bound; a loop
-// that must keep running (the one that adopts the trial) keeps the production bound, so a step slowed by a busy host never exits it.
-const stuckBoundMs = where.hangMergeAfterTrialStart ? where.stuckBoundMs : undefined;
+// GY-4130, GY-4502: only the merge writer step on the cycle that hangs on purpose runs under the shortened
+// stuck bound — never the adopting loop, never pre-hang cycles, and never earlier steps like snapshot — so
+// a step slowed by a busy host never exits before the trial reaches `tests` and is persisted.
 while (!stopped) {
+  hangThisCycle = Boolean(where.hangMergeAfterTrialStart && state.mergeWriter.inFlight?.step === 'tests');
+  if (hangThisCycle) await persist();
+  const stuckBound = hangThisCycle
+    ? (step: string) => (step === 'merge writer' ? where.stuckBoundMs : undefined)
+    : undefined;
   await (runCycle as (...args: unknown[]) => Promise<unknown>)(
-    config, state, effects, Date.now, undefined, (line: string) => console.error(line), undefined, stuckBoundMs,
+    config, state, effects, Date.now, undefined, (line: string) => console.error(line), undefined, stuckBound,
   );
   await delay(100);
 }
