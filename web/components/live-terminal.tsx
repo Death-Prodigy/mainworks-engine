@@ -136,16 +136,18 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
         const query = new URLSearchParams({ cols: String(terminal.cols), rows: String(terminal.rows) });
         const attempt = socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/terminal?${query}`, ['graphyard', token]);
         socket.binaryType = 'arraybuffer';
-        // GY-4404: an attempt whose upgrade or hello never arrives is closed and retried, never waited on
-        // for good: nothing else ever closes it, so the terminal sat at 'reconnecting' after a drop.
+        // GY-4404: an attempt whose upgrade is never answered is closed and retried, never waited on for
+        // good: nothing else ever closes it, so the terminal sat at 'reconnecting' after a drop.
+        // GY-4495: only an unanswered upgrade. Once the server answers, its hello may land after this
+        // deadline; closing that working socket counted a reconnect no drop caused, dropped the held
+        // scrollback and sent the retry into the same 2 s race.
         clearTimeout(unanswered);
-        unanswered = setTimeout(() => { stale = true; attempt.close(); }, Math.max(2000, delay * 4));
+        unanswered = setTimeout(() => { if (attempt.readyState !== WebSocket.CONNECTING) return; stale = true; attempt.close(); }, Math.max(2000, delay * 4));
         socket.onopen = () => { opened = true; doubted = false; };
         socket.onmessage = event => {
           if (!live) return;
           if (typeof event.data === 'string') {
             const message = JSON.parse(event.data);
-            if (message.refused || message.mode) clearTimeout(unanswered);
             if (message.refused) { refused = gone = true; writable = false; release(false); setReason(message.refused); setState('refused'); return; }
             if (message.type === 'scrollback') { pendingReset = true; pendingScrollback = withoutAlternateScreen(message.data.replace(/\r?\n/g, '\r\n')); return; }
             if (message.note) { setReason(message.note); return; }
