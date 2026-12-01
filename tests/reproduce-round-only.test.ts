@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { runMergeTrial, trialFailureReason } from '../src/merge-writer/executor.js';
 import { trialMerge } from '../src/merge-writer/trial.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -17,9 +17,7 @@ import { git, gitRepo } from './helpers/git-repo.js';
 const homeCase = { id: 'home-served', title: 'The home page answers', target: 'any', required: false,
   steps: [{ kind: 'http', method: 'GET', path: '/', status: 200, expect: [{ path: 'message', equals: 'served' }] }] };
 
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [],
-  run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = loopConfig({ cliPath: '/bin/graphyard', run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 
 async function fixture() {
   const { root, head: baseTip } = await gitRepo({ label: 'reproduce-round-only', files: {

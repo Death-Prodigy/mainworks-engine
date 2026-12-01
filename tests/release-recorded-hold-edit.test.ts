@@ -1,3 +1,4 @@
+import { loopConfig } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -6,7 +7,7 @@ import type { Store } from '../src/store.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import { type WorkerProfile } from '../src/master/profiles.js';
 import type { Principal, Work } from '../src/model.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
@@ -40,8 +41,7 @@ useTestStore('release-recorded-hold-edit', { leaseSeconds: 300, repository: repo
 test('integration:release-recorded-hold-edit — the loop releases an unheld item as "loop" with a reason, skips a held one until an identity releases it, and a description edit is history and reaches the leased worker', async () => {
   const free = await file('Free item'), held = await file('Held item', { hold: true });
   const profile = { name: 'one', principal: worker.id, agentName: 'agent-one', mode: 'launch', kind: 'claude', credentialFile: '/srv/one.token', agentArgs: [], approvals: 'auto', environment: {} } as WorkerProfile;
-  const config = masterConfigSchema.parse({ version: 1, url, credentialFile: '/outside/c.token', cliPath: '/outside/graphyard.mjs', repository, baseBranch: 'main', githubAppId: 1234, hostId: 'h', masterAgentName: 'm', autoMerge: true, mergeMethod: 'merge',
-    operatorAgent: { id: loopId, credentialFile: '/outside/o.token' }, workers: [profile, { ...profile, name: 'two', agentName: 'agent-two' }] });
+  const config = loopConfig({ url, credentialFile: '/outside/c.token', cliPath: '/outside/graphyard.mjs', repository, hostId: 'h', masterAgentName: 'm', autoMerge: true, mergeMethod: 'merge', operatorAgent: { id: loopId, credentialFile: '/outside/o.token' }, workers: [profile, { ...profile, name: 'two', agentName: 'agent-two' }] });
   const effects: DaemonEffects = {
     agents: () => [], herdr: () => ({ agents: [], available: true }),
     credentials: async () => ({}),

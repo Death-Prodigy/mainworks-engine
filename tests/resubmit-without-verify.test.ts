@@ -14,7 +14,7 @@ import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { daemonEffects, type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { acquireVerificationSlot, heldSlots, setStrictCap, slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { trialHotCelsius } from '../src/merge-writer/trial-load.js';
 import type { Principal, Work } from '../src/model.js';
@@ -58,10 +58,7 @@ test(`${proof} — with every heavy-job slot held, the loop submits a recorded f
   setStrictCap(slots, { value: 1, until: new Date(Date.now() + 3_600_000).toISOString() }, 'test');
   t.after(() => other.release());
 
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', repository: 'owner/project',
-    credentialFile: join(base, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test', baseBranch: 'main', githubAppId: 1234, masterAgentName: 'master',
-    workers: [{ name: 'worker-1', principal: 'graphyard-worker-1', agentName: 'gy-worker-1', mode: 'launch', kind: 'codex', credentialFile: join(base, 'worker-1.token') }],
-    run: { masterHeartbeatMinutes: 240 } });
+  const config = loopConfig({ credentialFile: join(base, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test', masterAgentName: 'master', workers: [{ name: 'worker-1', principal: 'graphyard-worker-1', agentName: 'gy-worker-1', mode: 'launch', kind: 'codex', credentialFile: join(base, 'worker-1.token') }], run: { masterHeartbeatMinutes: 240 } });
   const posts: { path: string; body: unknown }[] = [], launches: string[] = [];
   const asLoop = async (path: string, data: unknown) => { posts.push({ path, body: data }); const [, id, command] = path.split('/'); return engine.execute(coordinator, command as never, id, data, randomUUID()); };
   const snapshot = async () => ({ work: [work], now: new Date().toISOString() });

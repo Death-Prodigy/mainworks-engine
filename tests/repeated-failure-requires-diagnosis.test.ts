@@ -1,6 +1,7 @@
+import { loopConfig } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
+import { type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { workerPrompt } from '../src/master/dispatch.js';
 import { daemonStateSchema, emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -15,8 +16,7 @@ const repeated = () => import('../src/daemon/repeated-failure.js');
 const observedAt = '2030-01-01T12:00:00.000Z', clock = Date.parse(observedAt);
 const minute = (n: number) => new Date(clock - 3_600_000 + n * 60_000).toISOString();
 const worker = { name: 'codex-a', principal: 'graphyard-codex-a', agentName: 'builder-a', mode: 'launch', kind: 'codex', credentialFile: '/srv/codex-a.token', agentArgs: [], approvals: 'auto', environment: {} } as WorkerProfile;
-const config: MasterConfig = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/srv/graphyard/coordinator.token', cliPath: '/srv/graphyard/bin/graphyard.mjs',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'coordinator-host', masterAgentName: 'master', workers: [worker] });
+const config: MasterConfig = loopConfig({ credentialFile: '/srv/graphyard/coordinator.token', cliPath: '/srv/graphyard/bin/graphyard.mjs', hostId: 'coordinator-host', masterAgentName: 'master', workers: [worker] });
 
 /** A submitted item sent back by the loop's rework of a standing verdict: a review refusal. */
 function item(epoch: number, rework: Work['lastRework'], overrides: Partial<Work> = {}): Work {

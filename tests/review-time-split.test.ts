@@ -10,7 +10,7 @@ import { save, type Store } from '../src/store.js';
 import type { Engine } from '../src/engine.js';
 import type { SessionHandle } from '../src/model/sessions.js';
 import type { DispatchRequest } from '../src/model/dispatch.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 
@@ -59,8 +59,7 @@ test('integration:review-time-split — lead status deliverySpeed shows review w
   }
 
   const directory = await temporaryDirectory('review-time-split');
-  const config = masterConfigSchema.parse({ version: 1, url, repository: 'owner/project', credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main',
-    githubAppId: 1234, masterAgentName: 'master', workers: [], run: { masterHeartbeatMinutes: 240 } });
+  const config = loopConfig({ url, credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 } });
   const { root } = await gitRepo({ label: 'review-time-split-root' });
   const masterApi = (path: string) => apiOk(url, coordinatorToken, path, { headers: { 'X-Mainworks-Command': 'master status' }, signal: AbortSignal.timeout(60_000) });
   const snapshot = await masterApi('work-snapshot');

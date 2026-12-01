@@ -1,10 +1,10 @@
+import { loopConfig } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { NoHealthyAccountError } from '../src/master/environments.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { type MasterConfig } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
@@ -21,7 +21,6 @@ import { observationFixture } from './helpers/observation-fixture.js';
  */
 
 const HOST = 'machine-a';
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const clock = Date.parse('2030-01-01T12:00:00Z');
 const iso = (offsetMs: number) => new Date(clock + offsetMs).toISOString();
 
@@ -29,9 +28,7 @@ async function config(): Promise<MasterConfig> {
   const directory = await temporaryDirectory('slot-followups');
   const credentialFile = join(directory, 'coordinator.token');
   await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: HOST, masterAgentName: 'graphyard-master-project',
-    reviewer: { appId: 5678, installationId: 91011, slug: 'graphyard-reviewer', credentialFile: join(directory, 'reviewer.json'), boundAt: iso(0) }, reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' }],
-    producers: [{ name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', credentialFile: join(directory, 'producer-a.token') }], workers: [] });
+  return loopConfig({ credentialFile, hostId: HOST, reviewer: { appId: 5678, installationId: 91011, slug: 'graphyard-reviewer', credentialFile: join(directory, 'reviewer.json'), boundAt: iso(0) }, reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' }], producers: [{ name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', credentialFile: join(directory, 'producer-a.token') }] });
 }
 
 /** A submitted head with a standing review request and a unit producer request. */

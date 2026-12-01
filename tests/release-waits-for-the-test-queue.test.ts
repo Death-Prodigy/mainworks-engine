@@ -1,3 +1,4 @@
+import { loopConfig } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
@@ -10,7 +11,7 @@ import { Store } from '../src/store.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import { type WorkerProfile } from '../src/master/profiles.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import type { Principal, Work } from '../src/model.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
@@ -69,12 +70,7 @@ test('e2e:release-waits-for-the-test-queue 8 backlog items, 24 allowed workers, 
       mode: 'launch', kind: 'claude', credentialFile: `/srv/w${i + 1}.token`, agentArgs: [], approvals: 'auto', environment: {},
     }) as WorkerProfile);
 
-    const config = masterConfigSchema.parse({
-      version: 1, url, credentialFile: '/outside/coordinator.token', cliPath: '/outside/bin/graphyard.mjs',
-      repository, baseBranch: 'main', hostId: 'loop-host', masterAgentName: 'graphyard-master-e2e-queue',
-      operatorAgent: { id: loopId, credentialFile: '/outside/operator-agent.token' },
-      workers,
-    });
+    const config = loopConfig({ url, cliPath: '/outside/bin/graphyard.mjs', repository, hostId: 'loop-host', masterAgentName: 'graphyard-master-e2e-queue', operatorAgent: { id: loopId, credentialFile: '/outside/operator-agent.token' }, workers, githubAppId: undefined });
 
     const state = emptyDaemonState(config);
     state.hosts = [

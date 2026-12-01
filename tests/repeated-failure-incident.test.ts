@@ -7,7 +7,7 @@ import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import type { Store } from '../src/store.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { groupRepeatedFailures, incidentsFromStatus, normaliseFailureLine, repeatedFailureGroups } from '../src/model/incidents.js';
@@ -171,11 +171,7 @@ test('e2e:repeated-failure-incident — three ended sessions with the same error
   }
 
   const directory = await temporaryDirectory('repeated-failure-incident');
-  const config = masterConfigSchema.parse({
-    version: 1, url, repository: 'owner/game', credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main', githubAppId: 1234,
-    masterAgentName: 'master', workers: [], run: { masterHeartbeatMinutes: 240 },
-  });
+  const config = loopConfig({ url, repository: 'owner/game', credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 } });
   const { root } = await gitRepo({ label: 'repeated-failure-incident-root' });
   const run = async (command: string, args: string[]) =>
     isHerdrCommand(command) ? (herdrSubcommand(args)[1] === 'list' ? JSON.stringify({ agents: [] }) : '') : `${'b'.repeat(40)}\n`;

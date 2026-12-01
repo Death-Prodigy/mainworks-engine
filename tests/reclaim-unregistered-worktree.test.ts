@@ -1,3 +1,4 @@
+import { loopConfig } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -8,7 +9,6 @@ import { useTestStore } from './helpers/test-store.js';
 import { daemonEffects, type DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import type { Principal, Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
@@ -63,8 +63,7 @@ test('e2e:reclaim-unregistered-worktree — the loop removes an ended attempt\'s
   await new Promise(resolve => setTimeout(resolve, 1_200)); // the one-second leases lapse: those attempts have ended
   const live = await prepare('Live attempt', key => join(root, `${key}-1`));
 
-  const config = masterConfigSchema.parse({ version: 1, url, credentialFile: join(install, 'coordinator.token'), cliPath: '/bin/graphyard',
-    repository: 'owner/reclaim-unregistered', baseBranch: 'main', hostId: HOST, masterAgentName: 'graphyard-master-reclaim', workers: [] }) as MasterConfig;
+  const config = loopConfig({ url, credentialFile: join(install, 'coordinator.token'), cliPath: '/bin/graphyard', repository: 'owner/reclaim-unregistered', hostId: HOST, masterAgentName: 'graphyard-master-reclaim', githubAppId: undefined });
   const snapshot = () => apiOk(url, token(coordinator), 'work-snapshot', { headers: { 'X-Graphyard-View': 'coordination' } }) as Promise<{ work: Work[]; now: string }>;
   const real = daemonEffects(install, config, { snapshot, mutate: async () => undefined });
   const effects: DaemonEffects = {

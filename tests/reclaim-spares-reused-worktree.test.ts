@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { removeAttemptWorktree, worktreesDirectory } from '../src/master/worktrees.js';
 import { reworkWorktreePath } from '../src/cli/workspace-worktree.js';
 import type { Work } from '../src/model.js';
@@ -16,8 +16,7 @@ import { git, gitRepo } from './helpers/git-repo.js';
 // reclaims ended attempts' worktrees runs before, and beside, that launch, so it must leave the path
 // the rework will start in; an ended attempt whose path nothing reuses is still removed.
 
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+const config = loopConfig({ cliPath: '/bin/graphyard', githubAppId: undefined });
 const run = (command: string, args: string[]) => execFileSync(command, args, { encoding: 'utf8', stdio: 'pipe' });
 
 async function yard(name: string) {

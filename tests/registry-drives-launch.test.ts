@@ -1,3 +1,4 @@
+import { loopConfig } from './helpers/loop-fixture.js';
 import { after } from 'node:test';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
@@ -7,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import type { FleetClient, FleetSelection } from '../src/fleet.js';
 import { accountLaunch, selectAccount } from '../src/master/environments.js';
 import { loadMasterConfig, saveProducerProfile, setupMaster } from '../src/master/config.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { type MasterConfig } from '../src/master/profiles.js';
 import { launchProducer } from '../src/producer.js';
 import { assertLaunchable, launchPlan, requestPlaceholder } from '../src/harness.js';
 import { launchCommand, launchDelivery, writeLaunchFiles } from '../src/master/launch.js';
@@ -71,7 +72,7 @@ async function installation() {
   config.approver = { id: 'graphyard-approver-project', credentialFile: approverFile };
   // The local configuration names a Pi wrapper and model of its own: a role the registry defines never uses them.
   config.run = { ...config.run, runtimes: { approver: 'pi' }, pi: { command: 'pi-local-profile', model: 'local/profile-model' } };
-  await writeFile(file, JSON.stringify(masterConfigSchema.parse(config), null, 2), { mode: 0o600 });
+  await writeFile(file, JSON.stringify(loopConfig(config), null, 2), { mode: 0o600 });
   return { root, config: await loadMasterConfig(root) };
 }
 

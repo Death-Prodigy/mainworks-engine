@@ -1,21 +1,19 @@
+import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import { type WorkerProfile } from '../src/master/profiles.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { Launcher, runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { dispatchSort } from '../src/coordination.js';
 import type { Work } from '../src/model.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3504: the submitted-first rank (GY-1891) holds only while an item has fewer than four rework
 // rounds; from the fourth it sorts with fresh work by starvation, heat and age, so an item that
 // cannot converge no longer starves everything else of its priority.
-const cli = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const clock = Date.parse('2030-01-01T12:00:00Z');
 const iso = (offsetMs: number) => new Date(clock + offsetMs).toISOString();
 const fresh = (key: string, ageMinutes: number) =>
@@ -27,11 +25,9 @@ const profile = (name: string, credentialFile: string): WorkerProfile => ({ name
 
 /** Runs the real loop cycle with `workers` worker profiles until nothing is left to launch; returns each cycle's launches. */
 async function launches(items: Work[], workers: number) {
-  const directory = await temporaryDirectory('rework-yields-to-fresh');
-  const token = join(directory, 'coordinator.token'); await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
+  const { directory, credentialFile: token } = await loopConfigWithToken('rework-yields-to-fresh');
   const credential = join(directory, 'worker.token'); await writeFile(credential, 'worker-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const master = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: token, cliPath: cli, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a',
-    masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: Array.from({ length: workers }, (_, index) => profile(`worker-${index + 1}`, credential)) });
+  const master = loopConfig({ credentialFile: token, autoMerge: true, mergeMethod: 'merge', workers: Array.from({ length: workers }, (_, index) => profile(`worker-${index + 1}`, credential)) });
   let waiting = [...items];
   const cycles: string[][] = [];
   const effects: DaemonEffects = {

@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { diskHeadroomStep, reclaimJobLeftovers, reclaimMainworksLeftovers } from '../src/daemon/disk-headroom.js';
 import { emptyDaemonState, type DaemonAction } from '../src/daemon/state.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { acquireVerificationSlot } from '../src/master/verification-slots.js';
 import type { ChildRun } from '../src/child-runner.js';
 
 const GB = 1e9;
-const config = masterConfigSchema.parse({ version: 1, url: 'http://localhost:1', credentialFile: '/token', cliPath: '/cli', repository: 'owner/repo', baseBranch: 'main', hostId: 'core', masterAgentName: 'master', workers: [] });
+const config = loopConfig({ url: 'http://localhost:1', credentialFile: '/token', cliPath: '/cli', repository: 'owner/repo', hostId: 'core', masterAgentName: 'master', githubAppId: undefined });
 
 /** Docker with one stale owned image and old trial build cache; every removal or prune is logged. */
 function fakeDocker(onRemove: () => Promise<void> = async () => {}) {

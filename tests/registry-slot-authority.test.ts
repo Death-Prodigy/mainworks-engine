@@ -2,14 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { writeFile } from 'node:fs/promises';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import type { Store } from '../src/store.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { recordObservedExhaustion, selectAccount, readEnvironmentLog } from '../src/master/environments.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import type { FleetClient } from '../src/fleet.js';
 import { listen } from './helpers/http-server.js';
 
@@ -32,11 +31,7 @@ const client = (): FleetClient => ({
   observe: request => registry.observe(actor, request, randomUUID()),
 });
 async function executor(label: string) {
-  const directory = await temporaryDirectory(label, root);
-  const credentialFile = join(directory, 'coordinator.token');
-  await writeFile(credentialFile, 'fixture-token');
-  return masterConfigSchema.parse({ version: 1, url: 'https://unused.example', credentialFile, hostId,
-    cliPath: join(root, 'graphyard.mjs'), repository: 'owner/project', baseBranch: 'main', masterAgentName: 'master', workers: [] });
+  return (await loopConfigWithToken(label, { url: 'https://unused.example', hostId, cliPath: join(root, 'graphyard.mjs'), masterAgentName: 'master', githubAppId: undefined }, 'fixture-token')).config;
 }
 
 test('unit:registry-slot-authority — independent loops racing for the last slot launch once; local names and logs grant no capacity', async () => {

@@ -1,3 +1,4 @@
+import { loopConfig } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import { withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
@@ -11,7 +12,7 @@ import { Store } from '../src/store.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import { type WorkerProfile } from '../src/master/profiles.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import type { Principal, Work } from '../src/model.js';
@@ -42,12 +43,7 @@ const makeProfiles = (count: number): WorkerProfile[] => Array.from({ length: co
   mode: 'launch', kind: 'claude', credentialFile: `/srv/w${index + 1}.token`, agentArgs: [], approvals: 'auto', environment: {},
 }) as WorkerProfile);
 
-const makeConfig = (workers: number) => masterConfigSchema.parse({
-  version: 1, url, credentialFile: '/outside/coordinator.token', cliPath: '/outside/bin/graphyard.mjs',
-  repository, baseBranch: 'main', hostId: 'loop-host', masterAgentName: 'graphyard-master-queue',
-  operatorAgent: { id: loopId, credentialFile: '/outside/operator-agent.token' },
-  workers: makeProfiles(workers),
-});
+const makeConfig = (workers: number) => loopConfig({ url, cliPath: '/outside/bin/graphyard.mjs', repository, hostId: 'loop-host', masterAgentName: 'graphyard-master-queue', operatorAgent: { id: loopId, credentialFile: '/outside/operator-agent.token' }, workers: makeProfiles(workers), githubAppId: undefined });
 
 const queuedEntry = (index: number) => ({
   key: `GY-Q${index}`, id: randomUUID(), head: `${index}`.padStart(40, 'a'),
