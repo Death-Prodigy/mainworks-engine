@@ -272,6 +272,8 @@ test('integration:ledger-compaction-completes — on a generated ledger of hundr
            SELECT min(seq) FROM events WHERE work_id IS NOT NULL GROUP BY work_id
            UNION ALL
            SELECT max(seq) FROM events WHERE work_id IS NOT NULL GROUP BY work_id
+           UNION ALL
+           SELECT max(seq) FROM events WHERE kind = 'github.observed' GROUP BY work_id
          )`
       : `SELECT e.seq, md5((${resolvedPayloadSql('e')})::text) AS doc FROM events e WHERE e.work_id IS NOT NULL`,
   )).rows.map(row => [String(row.seq), row.doc as string]));
@@ -288,10 +290,11 @@ test('integration:ledger-compaction-completes — on a generated ledger of hundr
     if (!run.cursor) break;
     assert.ok(batches < 200, `the ledger settles within a bounded number of batches (slowest batch ${Math.round(slowest)} ms)`);
   }
-  // Everything the rules allow went: each item keeps its create row and its newest save (promoted whole when its old base went).
+  // Everything the rules allow went: each item keeps its create row, its newest save (promoted whole when its old base went)
+  // and its latest github.observed (GY-4471).
   const left = (await scale.pool.query('SELECT work_id, count(*)::int AS n FROM events WHERE work_id IS NOT NULL GROUP BY work_id')).rows;
   assert.equal(left.length, itemCount);
-  assert.ok(left.every(row => row.n === 2), `each item keeps two rows: ${JSON.stringify(left.filter(row => row.n !== 2).slice(0, 5))} runs ${runs} batches ${batches}`);
+  assert.ok(left.every(row => row.n === 3), `each item keeps three rows: ${JSON.stringify(left.filter(row => row.n !== 3).slice(0, 5))} runs ${runs} batches ${batches}`);
   const after = await fingerprint();
   for (const [seq, doc] of after) assert.equal(doc, before.get(seq), `row ${seq} resolves as before`);
 });

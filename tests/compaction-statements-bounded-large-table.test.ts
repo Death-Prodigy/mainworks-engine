@@ -68,13 +68,13 @@ test('integration:compaction-statements-bounded-large-table — a large expired 
   assert.equal(round.cursor, 0, 'the round finished');
   const after = await expired();
   assert.ok(round.total > 0 && after < before, `the round removed expired rows (${before} -> ${after}, removed ${round.total})`);
-  assert.equal(after, items, 'only the whole saves the recent rows still extend remain expired');
+  assert.equal(after, items * 2, 'only the whole saves the recent rows still extend, and each item\'s latest github.observed (GY-4471), remain expired');
 
   // The next round moves the recent rows off those whole saves and removes them too, again within the cap.
   const next = await compactLedger(store.pool, { pauseMs: 0 });
   assert.deepEqual(cancelled, [], 'no statement was cancelled in the next round either');
   assert.equal(next.cursor, 0);
-  assert.equal(await expired(), 0, 'every expired row is gone');
+  assert.equal(await expired(), items, 'every expired row but each item\'s latest github.observed is gone');
   assert.equal(Number((await store.pool.query('SELECT count(*) FROM events WHERE seq = ANY($1::bigint[])', [bases])).rows[0].count), 0);
   assert.deepEqual((await store.pool.query(resolvedRecent)).rows, recentBefore, 'every surviving row resolves to the document it held before');
 
