@@ -178,7 +178,7 @@ test('e2e:install-daily-upgrade — an install for another repository upgrades i
   // GY-4513: force the racing order once — hold third's merge trial until the gate verifies
   // second's unverified tip, then let third finish pushing.
   let heldKey: string | null = null;
-  let releaseHeldTrial: (() => void) | null = null;
+  let releaseHeldTrial: () => void = () => {};
   const heldTrialGate = new Promise<void>(resolve => { releaseHeldTrial = resolve; });
   try {
     await rollout(yard);
@@ -226,11 +226,11 @@ test('e2e:install-daily-upgrade — an install for another repository upgrades i
     const racingLoop = Object.assign(Object.create(loop), {
       cycle: async () => {
         await loop.cycle();
-        if (readGateRecord(gateRecordPath(yard.checkout))?.verified === unverifiedSecond) releaseHeldTrial?.();
+        if (readGateRecord(gateRecordPath(yard.checkout))?.verified === unverifiedSecond) releaseHeldTrial();
       },
     }) as typeof loop;
     await cycleUntil(racingLoop, `${third.key} lands and the gate verifies it`, async () => (await yard.work()).find(item => item.id === third.id)?.stage === 'done' && readGateRecord(gateRecordPath(yard.checkout))?.verified === yard.main());
-    releaseHeldTrial?.();
+    releaseHeldTrial();
     await mergeWriterIdle(loop.state);
     const verified2 = yard.main();
     assert.equal(verifiedRef(), verified2);
@@ -249,5 +249,5 @@ test('e2e:install-daily-upgrade — an install for another repository upgrades i
     assert.equal(await pass(), 'deployed');
     assert.deepEqual({ commit: control()?.commit, failedStep: control()?.failedStep },
       { commit: verified2, failedStep: null }, 'a passing retry moves the install and clears the failed step');
-  } finally { releaseHeldTrial?.(); await yard.close(); }
+  } finally { releaseHeldTrial(); await yard.close(); }
 });
