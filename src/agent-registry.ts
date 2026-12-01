@@ -6,7 +6,7 @@ import { demand, type Principal } from './model.js';
 import type { Store } from './store.js';
 import { advisoryLocks } from './store/locks.js';
 import { unownedFamilySql } from './store/tables/work.js';
-import { accountIneligibility, fleetRoles, RegistryError, chooseSession, emptyRegistry, fleetView, foldObservations, liveSessions, endRegistrySession, runOutcomes, refusalHistoryLimit, settleSessions, type AgentRegistry as RegistryDocument, type FleetSession, type RegistryMutation } from './model/registry.js';
+import { accountIneligibility, fleetRoles, RegistryError, chooseSession, emptyRegistry, fleetView, foldObservations, liveSessions, endRegistrySession, runOutcomes, refusalHistoryLimit, settleSessions, endStaleReservations, type AgentRegistry as RegistryDocument, type FleetSession, type RegistryMutation } from './model/registry.js';
 import { applyRegistryMutation, registryMutationSchemas, observationRequestSchema, selectionRequestSchema } from './model-boundary/registry.js';
 import { implementerAccount, implementerProvider, type ReviewDiversity } from './model/review-diversity.js';
 import { recordSessionModel, requestLimitNoticeCheck } from './model/account-quota.js';
@@ -250,7 +250,7 @@ export class AgentRegistry {
     return this.transaction(async (db, now) => once(db, actor, key, receiptInput, async () => {
       const registry = await readRegistry(db), at = now.toISOString();
       // Sessions whose work moved on end here, and the change this selection appends names them.
-      const closed = settleSessions(registry, await this.sessionWork(db, registry), at);
+      const work = await this.sessionWork(db, registry), closed = [...settleSessions(registry, work, at), ...endStaleReservations(registry, request, work, at)];
       const ended = closed.length ? { ended: closed.map(session => ({ session: session.id, role: session.role, account: session.account, work: session.work, reason: session.endReason })) } : {};
       let changed = closed.length > 0;
       // Its quotas and the smoke tests it ran (GY-446), for the logins on its own host only.

@@ -75,6 +75,23 @@ export function settleSessions(registry: AgentRegistry, work: readonly SessionWo
   registry.sessions = [...ended.slice(-Math.max(0, sessionHistoryLimit - live.length)), ...live].sort((a, b) => Date.parse(a.selectedAt) - Date.parse(b.selectedAt));
   return closed;
 }
+/**
+ * GY-4488: a reviewer or producer reservation for the item and role a new selection asks for, that
+ * no running session handle registered before it backs, is a launch that failed before its session
+ * started (a restart, a lost end request). It is ended so the request it held launches again,
+ * instead of every relaunch being refused as `already reserved`. A launch registers its handle
+ * before it reserves, so a launch in progress or a live session always has one; an item that
+ * records no session of the kind gives no such evidence, and its reservation stands.
+ */
+export function endStaleReservations(registry: AgentRegistry, request: Pick<SelectionRequest, 'role' | 'work'> & Partial<Pick<SelectionRequest, 'group'>>, work: readonly SessionWork[], at: string) {
+  if (!request.work || (request.role !== 'reviewer' && request.role !== 'producer')) return [];
+  const kind = request.role === 'reviewer' ? 'review' : 'proof', handles = (work.find(item => item.key === request.work)?.sessions ?? []).filter(handle => handle.kind === kind);
+  if (!handles.length) return [];
+  const stale = liveSessions(registry).filter(session => session.role === request.role && session.work === request.work && (session.group ?? null) === (request.group ?? null)
+    && !handles.some(handle => handle.state === 'running' && Date.parse(handle.startedAt) <= Date.parse(session.selectedAt)));
+  for (const session of stale) { session.endedAt = at; session.endReason = `stale: no ${request.role} session of ${request.work} started under it, so its launch failed before the session started`; }
+  return stale;
+}
 export const liveSessions = (registry: Pick<AgentRegistry, 'sessions'>) => registry.sessions.filter(session => !session.endedAt);
 
 /**
