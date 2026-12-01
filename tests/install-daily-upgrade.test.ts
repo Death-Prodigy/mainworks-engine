@@ -8,6 +8,7 @@ import { mainworksVerifiedRef } from '../src/release.js';
 import { fetchVerifiedRef } from '../src/cli/upgrade.js';
 import { controlPlaneRecordPath, controlPlaneStaleLines, controlPlaneSummary, controlPlaneRetryMs, deployOnce, deployRecordPath, readControlPlaneRecord, readDeployRecord, writeControlPlaneRecord, type ControlPlaneRecord, type DeployWatchPorts } from '../src/deploy-watch.js';
 import { controlPlaneStep } from '../src/daemon/control-plane.js';
+import { mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState, daemonStatePath } from '../src/daemon/state.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { MasterConfig } from '../src/master/profiles.js';
@@ -174,9 +175,27 @@ test('e2e:install-daily-upgrade — an install for another repository upgrades i
   const pass = () => deployOnce(deployRecordPath(root), watch(), () => {}, mainworksRepository);
   const control = () => readControlPlaneRecord(controlPlaneRecordPath(root));
   const verifiedRef = () => git(yard.origin, 'rev-parse', '--verify', mainworksVerifiedRef);
+  // GY-4513: force the racing order once — hold third's merge trial until the gate verifies
+  // second's unverified tip, then let third finish pushing.
+  let heldKey: string | null = null;
+  let releaseHeldTrial: (() => void) | null = null;
+  const heldTrialGate = new Promise<void>(resolve => { releaseHeldTrial = resolve; });
   try {
     await rollout(yard);
-    const loop = worldLoop(yard, { gate: true });
+    const loop = worldLoop(yard, {
+      gate: true,
+      wrapMergeWriter: reads => ({
+        ...reads,
+        trial: async (...args) => {
+          const result = await reads.trial(...args);
+          if (heldKey && args[2].key === heldKey) {
+            heldKey = null;
+            await heldTrialGate;
+          }
+          return result;
+        },
+      }),
+    });
 
     // The gate verifies a merged tip and publishes it; a later main tip the gate has not verified never moves the ref.
     const first = await yard.submit('A verified change', { 'site/index.html': '<!doctype html><title>verified</title>\n' });
@@ -200,9 +219,19 @@ test('e2e:install-daily-upgrade — an install for another repository upgrades i
       { commit: verified, verified: verified, failedStep: null, updated: true, checked: true }, 'its control-plane record names the commit it now runs');
 
     // A failed upgrade to the next verified commit keeps the previous version, records the step, and retries.
+    const unverifiedSecond = yard.main();
     const third = await yard.submit('A second verified change', { 'site/index.html': '<!doctype html><title>verified again</title>\n' });
+    heldKey = third.key;
     loop.gating(true);
-    await cycleUntil(loop, `${third.key} lands and the gate verifies it`, () => readGateRecord(gateRecordPath(yard.checkout))?.verified === yard.main());
+    const racingLoop = Object.assign(Object.create(loop), {
+      cycle: async () => {
+        await loop.cycle();
+        if (readGateRecord(gateRecordPath(yard.checkout))?.verified === unverifiedSecond) releaseHeldTrial?.();
+      },
+    }) as typeof loop;
+    await cycleUntil(racingLoop, `${third.key} lands and the gate verifies it`, async () => (await yard.work()).find(item => item.id === third.id)?.stage === 'done' && readGateRecord(gateRecordPath(yard.checkout))?.verified === yard.main());
+    releaseHeldTrial?.();
+    await mergeWriterIdle(loop.state);
     const verified2 = yard.main();
     assert.equal(verifiedRef(), verified2);
     health.failing = true;
@@ -220,5 +249,5 @@ test('e2e:install-daily-upgrade — an install for another repository upgrades i
     assert.equal(await pass(), 'deployed');
     assert.deepEqual({ commit: control()?.commit, failedStep: control()?.failedStep },
       { commit: verified2, failedStep: null }, 'a passing retry moves the install and clears the failed step');
-  } finally { await yard.close(); }
+  } finally { releaseHeldTrial?.(); await yard.close(); }
 });
