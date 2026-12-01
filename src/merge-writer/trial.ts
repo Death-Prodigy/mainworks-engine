@@ -31,7 +31,7 @@ import { shellQuote } from '../shell-quote.js';
 import { recordTestSelection, selectionCounts } from './test-selection.js';
 import { supportsCheckImages, supportsNetworkedE2e } from '../host-shim.js';
 import type { HeldSlot } from '../master/verification-slots.js';
-import { HostBusyError, HostDroppedError, isLoadTestFile, isOverloadedHost, overloadedHostReason, readShardHosts, recordHeatFallback, rereadHotHosts, shardSshSession, type ShardSshSession, runShardsOnHosts, realFreeCores, recordRemoteShardRun, remoteShardSession, shardHosts, hostableTrialCase, trialE2eOnHosts, splitLocalOnlyTests, trialImageHasBrowser, underHeatLimit, underLoadLimit, type HostReading, type PlacedHost } from './remote-shards.js';
+import { HostBusyError, HostDroppedError, isLoadTestFile, isOverloadedHost, overloadedHostReason, readShardHosts, recordHeatFallback, rereadHotHosts, shardSshSession, type ShardSshSession, runShardsOnHosts, realFreeCores, recordRemoteShardRun, remoteShardSession, shardHosts, hostableTrialCase, trialE2eOnHosts, splitLocalOnlyTests, trialImageHasBrowser, underHeatLimit, underLoadLimit, readyHost, hostNotReadyReason, type HostReading, type PlacedHost } from './remote-shards.js';
 import { repositoryTrialImage, trialDockerfile, TrialRepositoryImageError } from './repository-trial-image.js';
 import { addressPoolsSpent, checkServiceVariables, dockerEnvironment, previewNetworkCount, startCheckServices, tcpAcceptProbe, type CheckServices } from '../compose-preview.js';
 import { diskFloorBytes, gateTrialKey, trialFileTimeoutMs, heatWaitSeconds, TrialHeatError, trialContainerFault, missingImageFault, trialLoad, trialShardLanes, trialStartOwner } from './trial-load.js';
@@ -1177,8 +1177,8 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     const closeTransport = () => (session ? session.close() : !input.remote?.transport ? transport.close() : Promise.resolve()).catch(() => {});
     try {
       const reading = (await readHostsFor(transport)([target]))[1];
-      if (!reading || reading.away || !underHeatLimit(reading) || !underLoadLimit(reading) || !supportsNetworkedE2e(reading.verbs)) {
-        const why = !reading ? 'away' : reading.away ? (reading.reason ?? 'away') : !underHeatLimit(reading) ? `too hot (${reading.sensor ? `${reading.sensor} ` : ''}${reading.celsius}°C, limit ${reading.limit}°C)` : !underLoadLimit(reading) ? overloadedHostReason(reading) : 'helper lacks run-e2e:1';
+      if (!reading || !readyHost(reading) || !supportsNetworkedE2e(reading.verbs)) {
+        const why = !reading ? 'away' : !readyHost(reading) ? hostNotReadyReason(reading) : 'helper lacks run-e2e:1';
         log.push(`[remote] trial host ${target} is not ready (${why}); falling back to this machine`);
         if (reading && isOverloadedHost(reading)) input.onTiming?.(`placement: skipped ${shortHost} (${overloadedHostReason(reading)})`, 0);
         await closeTransport();
@@ -1489,7 +1489,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         delayMs: input.remote?.heatRereadMs, sleep: input.remote?.heatSleep, eligible: reading => Boolean(reading.compose), signal: input.signal,
       });
       session = openRemoteSession(transport, readings);
-      const host = readings.filter(reading => underHeatLimit(reading) && underLoadLimit(reading) && reading.compose)
+      const host = readings.filter(reading => readyHost(reading) && reading.compose)
         .sort((a, b) => Number(supportsCheckImages(b.verbs)) - Number(supportsCheckImages(a.verbs)) || realFreeCores(b) - realFreeCores(a))[0];
       if (!host) {
         const hotHosts = readings.filter(reading => !reading.away && reading.compose && !underHeatLimit(reading)).map(reading => reading.name);
@@ -1720,7 +1720,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       reading.reason ??= reason;
       log.push(`[remote] skipped ${reading.name}: ${reason}`);
     }
-    const remoteLanes = readings.slice(1).filter(reading => underHeatLimit(reading) && underLoadLimit(reading)).reduce((sum, reading) => sum + Math.floor(realFreeCores(reading)), 0);
+    const remoteLanes = readings.slice(1).filter(readyHost).reduce((sum, reading) => sum + Math.floor(realFreeCores(reading)), 0);
     const split = await splitLocalOnlyTests(files, file => localPrepared ? readFile(join(worktree, file), 'utf8') : gitShow(file),
       hosts.length ? { remoteBrowser: () => trialImageHasBrowser(runImage ?? trialImage(), run) } : {});
     if (split.browserLocalOnly) log.push('browser tests stay on this machine: the trial image lacks a browser');

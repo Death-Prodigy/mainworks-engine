@@ -1,7 +1,7 @@
 import './helpers/temp-dirs.js';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { mergeWriterReads, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
@@ -39,33 +39,43 @@ async function standInGithub(projectRoot: string) {
   return { url: server.url, asked, close: server.close, refuse: () => { status = 403; } };
 }
 
+let template: Promise<{ root: string; baseTip: string; mergeSha: string }> | undefined;
+function repoTemplate() {
+  return template ??= (async () => {
+    const root = await temporaryDirectory('github-calls-template'), origin = join(root, 'repo.git');
+    const { root: checkout, head: baseTip } = await gitRepo({ root: join(root, 'checkout'), files: { 'a.txt': 'base\n' } });
+    git(root, 'init', '-q', '--bare', '-b', 'main', origin); git(origin, 'config', 'http.receivepack', 'true');
+    git(checkout, 'remote', 'add', 'origin', origin); git(checkout, 'push', '-q', '-u', 'origin', 'main');
+    await writeFile(join(checkout, 'b.txt'), 'merge\n');
+    git(checkout, 'add', '.'); git(checkout, 'commit', '-qm', 'merge');
+    const mergeSha = git(checkout, 'rev-parse', 'HEAD');
+    git(checkout, 'reset', '-q', '--hard', baseTip);
+    git(checkout, 'remote', 'set-url', 'origin', 'git@127.0.0.1:0/unreachable.git');
+    await mkdir(join(root, 'credentials'));
+    return { root, baseTip, mergeSha };
+  })();
+}
+
 /** A coordinator checkout whose origin reaches nothing: only the explicit token URL, or an origin a test resets, can. */
 async function fixture(label: string, credential: 'token' | 'deploy key', run: Record<string, unknown> = {}) {
-  const directory = await temporaryDirectory(label), origin = join(directory, 'repo.git');
-  const { root: checkout, head: baseTip } = await gitRepo({ root: join(directory, 'checkout'), files: { 'a.txt': 'base\n' } });
-  git(directory, 'init', '-q', '--bare', '-b', 'main', origin); git(origin, 'config', 'http.receivepack', 'true');
-  git(checkout, 'remote', 'add', 'origin', origin); git(checkout, 'push', '-q', '-u', 'origin', 'main');
-  await writeFile(join(checkout, 'b.txt'), 'merge\n');
-  git(checkout, 'add', '.'); git(checkout, 'commit', '-qm', 'merge');
-  const mergeSha = git(checkout, 'rev-parse', 'HEAD');
-  git(checkout, 'reset', '-q', '--hard', baseTip);
-  git(checkout, 'remote', 'set-url', 'origin', 'git@127.0.0.1:0/unreachable.git');
-  await mkdir(join(directory, 'credentials'));
+  const [directory, base] = await Promise.all([temporaryDirectory(label), repoTemplate()]);
+  await cp(base.root, directory, { recursive: true });
+  const origin = join(directory, 'repo.git'), checkout = join(directory, 'checkout');
   const tokenFile = await writeMergeToken(join(directory, 'config', 'owner-project'), TOKEN);
   const config = cycleConfig({ credentialFile: join(directory, 'credentials', 'coordinator.token'),
     cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', run: { ...run, mergeWriter: credential === 'token' ? { tokenFile } : { deployKeyFile: join(directory, 'unused-deploy-key') } } });
-  return { directory, origin, checkout, baseTip, mergeSha, config };
+  return { directory, origin, checkout, baseTip: base.baseTip, mergeSha: base.mergeSha, config };
 }
 
 /**
  * The loop's reads, counting their GitHub calls on `state`. A slowed poll's wait is recorded in `waits`
- * in full and slept for its first 300 ms, so the slowdown is both read and felt. `now` is the loop's clock.
+ * in full; tests that measure wall-clock slowdown pass a `sleep` hook. `now` is the loop's clock.
  */
 function countedReads(f: Awaited<ReturnType<typeof fixture>>, state: DaemonState, url: string, waits: number[],
-  options: { run?: typeof defaultChildRun; environment?: Record<string, string | undefined>; now?: () => number } = {}) {
+  options: { run?: typeof defaultChildRun; environment?: Record<string, string | undefined>; now?: () => number; sleep?: (ms: number) => Promise<void> } = {}) {
   return mergeWriterReads(f.config, f.checkout, options.run ?? defaultChildRun, { base: join(f.directory, 'managed'), record: async () => {},
     environment: options.environment ?? { PATH: process.env.PATH!, GRAPHYARD_MERGE_WRITER_GIT_URL: url }, now: options.now,
-    github: { state, sleep: async ms => { waits.push(ms); await delay(Math.min(ms, 300)); } }, githubApi: url });
+    github: { state, sleep: options.sleep ?? (async ms => { waits.push(ms); }) }, githubApi: url });
 }
 
 /** One merge-writer step of a cycle with nothing on the board, at `now`: the step that refreshes the limit reading. */
@@ -77,11 +87,25 @@ const status = (f: Awaited<ReturnType<typeof fixture>>, state: DaemonState, now:
   writeDaemonState(f.config, state).then(() => masterStatusReport(f.checkout, f.config, async () => ({ work: [], now: new Date(now()).toISOString() }),
     (command, args, options) => command === 'git' ? defaultChildRun(command, args, options) : ''));
 
+describe('github-calls-counted-and-bounded', { concurrency: true }, () => {
 test('integration:github-calls-counted-and-bounded — observation polling slows once the calls in the hour reach the share, and not below it', { timeout: 120_000 }, async () => {
   const f = await fixture('github-calls-share', 'token', { githubCallSharePercent: 1 }), github = await standInGithub(f.directory), waits: number[] = [];
   try {
     // GitHub has answered nothing yet, so the share is of the 5,000 a user token allows an hour: one percent is 50 calls.
-    const state = emptyDaemonState(f.config), reads = countedReads(f, state, github.url, waits);
+    // Calls 1, 50, and every slowed poll run real git smart-HTTP fetches; intermediate identical no-op polls still traverse reads.fetch() and githubCall().
+    let fetches = 0;
+    const run: typeof defaultChildRun = (command, args, options) => {
+      if (command === 'git' && args.includes('fetch')) {
+        fetches += 1;
+        if (fetches > 1 && fetches < 50) return Promise.resolve('');
+      }
+      if (command === 'git' && args.includes('rev-parse') && fetches > 1 && fetches < 50) return Promise.resolve(`${f.baseTip}\n`);
+      return defaultChildRun(command, args, options);
+    };
+    const state = emptyDaemonState(f.config), reads = countedReads(f, state, github.url, waits, {
+      run,
+      sleep: async ms => { waits.push(ms); if (waits.length === 1) await delay(Math.min(ms, 300)); },
+    });
     for (let call = 0; call < 50; call++) assert.equal(await reads.fetch(), f.baseTip);
     assert.deepEqual(waits, [], 'under the share every observation poll reaches GitHub at once');
     const before = performance.now();
@@ -217,4 +241,5 @@ test('integration:github-calls-counted-and-bounded — a GitHub that refuses the
     const shown = (await status(f, state, () => clock)).github!;
     assert.deepEqual([shown.rateLimit!.limit, shown.rateLimit!.remaining], [8, 3], 'the last reading stands');
   } finally { await github.close(); }
+});
 });
