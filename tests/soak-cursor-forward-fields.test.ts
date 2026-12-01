@@ -42,14 +42,19 @@ test('unit:soak-cursor-forward-fields — over a simulated day of loop restarts,
     const release = { commit: sha(restart % 2 ? 'b' : 'c'), dirty: false };
     const state = await readDaemonState(root, master);
     let cycles = 0;
-    const persist: DaemonEffects['persist'] = async current => {
-      await writeDaemonState(master, current);
-      writes++;
-      const written = JSON.parse(await readFile(file, 'utf8'));
-      if (JSON.stringify(written.futureTop) !== JSON.stringify(futureTop)) losses.push(`write ${writes}: top-level field lost`);
-      if (JSON.stringify(written.release?.futureRelease) !== JSON.stringify(futureRelease)) losses.push(`write ${writes}: release field lost`);
-      if (JSON.stringify(written.config?.futureReload) !== JSON.stringify(futureReload)) losses.push(`write ${writes}: reload field lost`);
-      if (written.release?.commit !== release.commit) losses.push(`write ${writes}: release names ${written.release?.commit}, not this process's ${release.commit}`);
+    const pending: Promise<void>[] = [];
+    const persist: DaemonEffects['persist'] = current => {
+      const saved = (async () => {
+        await writeDaemonState(master, current);
+        writes++;
+        const written = JSON.parse(await readFile(file, 'utf8'));
+        if (JSON.stringify(written.futureTop) !== JSON.stringify(futureTop)) losses.push(`write ${writes}: top-level field lost`);
+        if (JSON.stringify(written.release?.futureRelease) !== JSON.stringify(futureRelease)) losses.push(`write ${writes}: release field lost`);
+        if (JSON.stringify(written.config?.futureReload) !== JSON.stringify(futureReload)) losses.push(`write ${writes}: reload field lost`);
+        if (written.release?.commit !== release.commit) losses.push(`write ${writes}: release names ${written.release?.commit}, not this process's ${release.commit}`);
+      })();
+      pending.push(saved);
+      return saved;
     };
     const effects: DaemonEffects = {
       agents: () => [], credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
@@ -60,6 +65,9 @@ test('unit:soak-cursor-forward-fields — over a simulated day of loop restarts,
     const reload = async () => { reloads++; return { config: master, changed: reloads % 2 ? ['maxWorkers'] : [], at: iso(), refused: null }; };
     const result = await runDaemon(master, state, effects, { intervalMs: 1, identity: { pid: process.pid, host: master.hostId }, signals: ['SIGUSR2'], now, log: () => {},
       reload, delay: async () => { elapsed += cycleMs; } });
+    // Progress writes run in the background; finish their verification reads before the
+    // next restart replaces the release record those reads check.
+    await Promise.all(pending);
     assert.deepEqual(result.failed, [], `restart ${restart}: no cycle failed`);
     elapsed += minute;
   }

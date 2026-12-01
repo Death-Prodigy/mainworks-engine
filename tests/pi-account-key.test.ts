@@ -288,3 +288,29 @@ test('unit:registry-account-key — --no-key combined with --key-file or --key-v
   await registryCommand({ hostId: 'h' }, ['account', 'set', 'pi-a', '--runtime', 'pi', '--model', 'glm', '--no-key', '--reason', 'r'], api);
   assert.equal(writes.length, 1);
 });
+
+test('unit:mac-host-name-not-secret — a Mac host name is not refused as a pasted secret, while a real token still is', () => {
+  for (const host of ['Ravis-MacBook-Pro.local', 'INH-CWMYHT4LDV-Gangavarapu.Raviteja', 'INH-CWMYHT4LDV-Gangavarapu.Raviteja.local']) {
+    assert.equal(looksLikeSecret(host), false, `host name accepted: ${host}`);
+    const registry = piRegistry({ host, model: { name: 'glm-flash', id: 'zai/glm-5.3-flash' }, reason: 'fixture' }, new Date().toISOString());
+    const updated = applyRegistryMutation(registry, 'account.set', {
+      account: { name: 'pi-a', runtime: 'pi', model: 'glm-flash', credential: { host, home: '/Users/ravi/.mainworks/agents/pi-a' } },
+      reason: `Register account on ${host}`,
+    }, { actor: 'operator', at: new Date().toISOString() }).registry;
+    assert.equal(updated.accounts[0]?.credential.host, host);
+  }
+  for (const realToken of [
+    'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8',
+    'Ab3dE9fGh2Xy-Qw7eRt5Yu1Io-Zx8cVb4Nm6Lk-Pz',
+    'prefix-Zq8vK2mN4pR7tX1wB5yC9dF3gH6jL0sA-v2',
+    'sk-ant-api03-abcdefghijklmnop',
+    'ghp_1234567890abcdefghijklmnopqrstuv',
+  ]) {
+    assert.equal(looksLikeSecret(realToken), true, `token refused: ${realToken}`);
+    const registry = piRegistry({ host: 'Ravis-MacBook-Pro.local', model: { name: 'glm-flash', id: 'zai/glm-5.3-flash' }, reason: 'fixture' }, new Date().toISOString());
+    assert.throws(() => applyRegistryMutation(registry, 'account.set', {
+      account: { name: 'pi-a', runtime: 'pi', model: 'glm-flash', credential: { host: 'Ravis-MacBook-Pro.local', home: '/Users/ravi/.mainworks/agents/pi-a' } },
+      reason: realToken,
+    }, { actor: 'operator', at: new Date().toISOString() }), /looks like a credential/);
+  }
+});
