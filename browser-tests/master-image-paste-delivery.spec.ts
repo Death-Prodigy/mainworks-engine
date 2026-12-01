@@ -1,9 +1,9 @@
 import { test, expect, chromium, type Page } from '@playwright/test';
 import { execFileSync, fork, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, readdir, realpath, rm, stat, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, readdir, realpath, rm, stat, symlink } from 'node:fs/promises';
 import { delimiter, join, resolve } from 'node:path';
+import { temporaryDirectory } from '../tests/helpers/temp-dirs';
 import { signInDatabase } from '../tests/helpers/sign-in-database';
 import { bridgeTerminals } from '../src/master/terminal-bridge';
 import { masterSessionConfinement } from '../src/master/launch';
@@ -42,7 +42,7 @@ const pastePng = (page: Page, base64: string, name: string) => page.locator('.xt
 
 test('e2e:master-image-paste-delivery — a screenshot pasted on the Lead live session over HTTPS on a non-localhost origin is saved to the master inbox and its path typed, whatever way it is pasted; refusals say why', async () => {
   test.setTimeout(120_000);
-  const site = await mkdtemp(join(tmpdir(), 'graphyard-master-image-'));
+  const site = await temporaryDirectory('master-image');
   const log = join(site, 'herdr.log');
   process.env.PATH = `${stub}${delimiter}${process.env.PATH}`; process.env.HERDR_STUB_LOG = log;
   process.env.GRAPHYARD_HERDR_CONFIG_HOME = ''; process.env.GRAPHYARD_HERDR_SESSION = '';

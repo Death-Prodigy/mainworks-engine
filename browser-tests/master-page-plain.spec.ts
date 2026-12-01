@@ -1,9 +1,9 @@
 import { test, expect } from '@playwright/test';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, symlink } from 'node:fs/promises';
 import { delimiter, join, resolve } from 'node:path';
+import { temporaryDirectory } from '../tests/helpers/temp-dirs';
 import { signInDatabase } from '../tests/helpers/sign-in-database';
 import { serveXterm } from './xterm';
 
@@ -19,7 +19,7 @@ const blocker = `The staging database is unreachable from the worker sandbox: ps
 test('e2e:master-page-plain — blockers and the terminal first, install messages in one closed fold below, plain status strings at 1280 and 390 px', async ({ browser }) => {
   test.setTimeout(120_000);
   const database = await signInDatabase();
-  const site = await mkdtemp(join(tmpdir(), 'graphyard-master-plain-'));
+  const site = await temporaryDirectory('master-plain');
   await symlink(process.env.GRAPHYARD_BROWSER_DIST!, join(site, 'dist'));
   const child = fork(resolve('tests/helpers/terminal-server.ts'), [database.url, site], { execArgv: ['--import', 'tsx'], stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     env: { ...process.env, PATH: `${resolve('fixtures/herdr-terminal-stub')}${delimiter}${process.env.PATH}`, HERDR_STUB_LOG: join(site, 'herdr.log'), GRAPHYARD_HERDR_CONFIG_HOME: '', GRAPHYARD_HERDR_SESSION: '' } });

@@ -1,9 +1,9 @@
 import { test, expect } from '@playwright/test';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, symlink } from 'node:fs/promises';
 import { delimiter, join, resolve } from 'node:path';
+import { temporaryDirectory } from '../tests/helpers/temp-dirs';
 import { signInDatabase } from '../tests/helpers/sign-in-database';
 import { bridgeTerminals } from '../src/master/terminal-bridge';
 import { serveXterm } from './xterm';
@@ -35,7 +35,7 @@ test('e2e:master-page-compose-install — a server with no herdr streams the mas
   // the server fork, sign-in and terminal handshake follow it; like every database-booting spec it carries
   // a budget that load cannot eat.
   test.setTimeout(90_000);
-  const site = await mkdtemp(join(tmpdir(), 'mainworks-compose-terminal-'));
+  const site = await temporaryDirectory('compose-terminal');
   process.env.PATH = `${stub}${delimiter}${process.env.PATH}`; process.env.HERDR_STUB_LOG = join(site, 'herdr.log');
   process.env.GRAPHYARD_HERDR_CONFIG_HOME = ''; process.env.GRAPHYARD_HERDR_SESSION = '';
   const server = await containerServer(site), stopping = new AbortController();

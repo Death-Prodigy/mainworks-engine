@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "install move refuses, before stopping anything, when the target cannot list the repository's Git remote with the merge writer's deploy key (GY-4429)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/install-move-checks-git-remote.test.ts",
+  "timeoutSeconds": 60
+}
