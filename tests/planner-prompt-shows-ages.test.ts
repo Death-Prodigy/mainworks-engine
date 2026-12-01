@@ -1,18 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { emptyDaemonState } from '../src/daemon/state.js';
-import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { plannerPrompt, recentlyDeliveredTitles } from '../src/daemon/planner.js';
 import { flowNumbers } from '../src/flow-numbers.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { bootstrapGate, gateRecordPath, writeGateRecord } from '../src/batch-gate.js';
-import { runPlanner } from '../src/master/planner.js';
 import type { Work } from '../src/model.js';
 import { flowItems, type FlowReport } from '../src/server/flow.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { workFixture } from './helpers/work-fixture.js';
+import { makeWork, plannerCycleFixture } from './helpers/planner-fixture.js';
 
 // GY-4069: the planner prompt says how long ago each delivered item merged and each failing check
 // last failed, with the 24-hour flow beside the 6-hour one. A draft then sees that the failure it
@@ -32,9 +25,9 @@ function history(base: number) {
   const at = (minutesAgo: number) => new Date(base - minutesAgo * minute).toISOString();
   const trial = (work_id: string, seq: number, minutesAgo: number, failed: string[], assertions: Record<string, string> = {}) =>
     ({ work_id, seq, kind: 'merge.trial', created_at: at(minutesAgo), stage: null, head: `h${seq}`, duration_ms: 60_000, flaked: false, trial: { flaked: null, failed, assertions } });
-  const delivered = workFixture({ key: 'GY-4063', title: 'Heal tests/stale.test.ts', stage: 'done', stageEnteredAt: at(60),
-    delivery: { mergedAt: at(60), mergeSha: 'a'.repeat(40), authorizationRevision: 1 } });
-  const open = workFixture({ key: 'GY-4100', title: 'Keep the trial ledger plain', stage: 'test', stageEnteredAt: at(100), submission: { epoch: 1, pr: 7 } });
+  const delivered = makeWork('GY-4063', { title: 'Heal tests/stale.test.ts', stage: 'done', stageEnteredAt: at(60),
+    delivery: { mergedAt: at(60), mergeSha: 'a'.repeat(40), authorizationRevision: 1 } }, base);
+  const open = makeWork('GY-4100', { title: 'Keep the trial ledger plain', stage: 'test', stageEnteredAt: at(100), submission: { epoch: 1, pr: 7 } as any }, base);
   const ledger = [
     trial('id-GY-4063', 1, 300, ['tests/stale.test.ts', 'tests/day.test.ts'], { 'tests/stale.test.ts': 'the stale line' }),
     trial('id-GY-4100', 2, 700, ['tests/day.test.ts']),
@@ -74,74 +67,29 @@ test(`integration:planner-prompt-shows-ages — a planner cycle hands the sessio
   // The cycle builds the prompt with the real clock, so the fixture's times are relative to it.
   const base = Date.now();
   const { work, six, day, week } = history(base);
-  const directory = await temporaryDirectory('planner-prompt-shows-ages');
-  const workers: WorkerProfile[] = Array.from({ length: 4 }, (_, i) => ({
-    name: `w${i + 1}`,
-    principal: `worker-${i + 1}`,
-    agentName: `agent-w${i + 1}`,
-    mode: 'launch',
-    kind: 'claude',
-    credentialFile: `/outside/w${i + 1}.token`,
-    agentArgs: [],
-    environment: {},
-  } as unknown as WorkerProfile));
-  const config: MasterConfig = masterConfigSchema.parse({
-    version: 1,
-    url: 'https://mainworks.example',
-    repository: 'owner/planner-prompt-shows-ages',
-    credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/mainworks',
-    hostId: 'planner-host',
-    baseBranch: 'main',
-    githubAppId: 1234,
-    masterAgentName: 'master',
-    workers,
-  });
   const stamp = new Date(base).toISOString();
+  const report: FlowReport = { asOf: stamp, ageSeconds: 0, onboarding: [], attention: null, '6h': six, '24h': day, '7d': week };
+  const f = await plannerCycleFixture({
+    label: 'planner-prompt-shows-ages',
+    repository: 'owner/planner-prompt-shows-ages',
+    start: base,
+    brief: 'Keep the line fed.',
+    work,
+    flow: async () => report,
+    workSnapshot: true,
+    plannerOutput: '[]',
+    createWork: async () => ({ key: 'GY-4200' }),
+  });
   const main = bootstrapGate('owner/planner-prompt-shows-ages', 'main-tip');
   main.diagnosticsAt = stamp;
   main.diagnosticsRun = { at: stamp, outcome: 'passed', reason: null };
-  await writeGateRecord(gateRecordPath(directory), main);
-  const state = emptyDaemonState(config);
-  state.lock = { id: 'lock', pid: 1, host: 'planner-host', startedAt: stamp, heartbeatAt: stamp };
-  state.projectMemory.brief = { markdown: 'Keep the line fed.', updatedAt: stamp, by: 'lead', why: 'seed', history: [] };
-  const report: FlowReport = { asOf: stamp, ageSeconds: 0, onboarding: [], attention: null, '6h': six, '24h': day, '7d': week };
-
-  const prompts: string[] = [];
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work, now: stamp }),
-    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }],
-    credentials: async () => Object.fromEntries(workers.map(w => [w.name, { available: true, reason: null }])),
-    closeSession: () => {},
-    persist: async () => {},
-    dispatch: async () => ({ pane: 'p1', epoch: 1 }),
-    masterSession: {
-      wake: async () => {},
-      launch: async () => ({ agentName: 'master', pane: 'pM', runtime: 'codex', account: 'a', session: 's' }),
-    },
-    planner: input =>
-      runPlanner(directory, config, input, {
-        flow: async () => report,
-        workSnapshot: async () => ({ work, now: stamp }),
-        select: async () => ({
-          account: { name: 'planner-acct', kind: 'claude', environment: {} } as any,
-          health: null,
-          skipped: [],
-          release: async () => true,
-        }),
-        headless: async (_command, args, options) => {
-          prompts.push(options.stdin ?? args.at(-1) ?? '');
-          return '[]';
-        },
-        createWork: async () => ({ key: 'GY-4200' }),
-      }),
-  };
+  await writeGateRecord(gateRecordPath(f.directory), main);
 
   // One item in test and free builder slots: the low-water trigger launches the planner on the first cycle.
-  await runCycle(config, state, effects, () => base);
+  await f.cycle();
 
-  assert.equal(prompts.length, 1, 'planner ran once');
-  const prompt = prompts[0]!;
+  assert.equal(f.prompts.length, 1, 'planner ran once');
+  const prompt = f.prompts[0]!;
   assert.ok(prompt.includes(deliveredLine), `the cycle prompt says how long ago the delivered item merged:\n${prompt}`);
   assert.equal(line(prompt, '6-hour flow: '), sixHourFlow);
   assert.equal(line(prompt, 'Failing checks (6h): '), sixHourFailing.replaceAll('result unavailable', `pass at ${stamp}`));

@@ -1,45 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { emptyDaemonState, daemonStatePath } from '../src/daemon/state.js';
+import { mkdir } from 'node:fs/promises';
+import { emptyDaemonState } from '../src/daemon/state.js';
 import { plannerStep } from '../src/daemon/planner.js';
 import { stallAlarmKey } from '../src/daemon/stall-alarm.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
-import { masterStatusReport } from '../src/cli/master-status.js';
-import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
+import type { MasterConfig } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { makeWork as sharedMakeWork, plannerMasterConfig, plannerMasterStatus } from './helpers/planner-fixture.js';
 
 const proof = 'integration:planner-waits-on-own-drafts';
 const start = Date.parse('2026-11-30T15:00:00Z');
 const minute = 60_000;
 
-function makeWork(key: string, overrides: Partial<Work> = {}): Work {
-  const createdAt = new Date(start - 180 * minute).toISOString();
-  return {
-    id: `id-${key}`,
-    key,
-    title: `Work ${key}`,
-    stage: 'backlog',
-    ready: false,
-    epoch: 0,
-    revision: 1,
-    policyRevision: 1,
-    priority: 1,
-    type: 'feature',
-    criteria: [],
-    dependencies: [],
-    evidence: [],
-    gates: [],
-    workspaces: [],
-    sessions: [],
-    createdAt,
-    updatedAt: createdAt,
-    ...overrides,
-  } as unknown as Work;
-}
+const makeWork = (key: string, overrides: Partial<Work> = {}) =>
+  sharedMakeWork(key, { stage: 'backlog', ready: false, criteria: [], ...overrides }, start - 180 * minute);
 
 function plannerDraft(key: string, overrides: Partial<Work> = {}): Work {
   return makeWork(key, {
@@ -52,33 +28,11 @@ function plannerDraft(key: string, overrides: Partial<Work> = {}): Work {
   });
 }
 
-function workerProfiles(count: number): WorkerProfile[] {
-  return Array.from({ length: count }, (_, i) => ({
-    name: `w${i + 1}`,
-    principal: `worker-${i + 1}`,
-    agentName: `agent-w${i + 1}`,
-    mode: 'launch',
-    kind: 'claude',
-    credentialFile: `/outside/w${i + 1}.token`,
-    agentArgs: [],
-    environment: {},
-  } as unknown as WorkerProfile));
-}
-
 async function makeConfig(overrides: Partial<MasterConfig['run']> = {}) {
   const directory = await temporaryDirectory('planner-waits-on-own-drafts');
   await mkdir(join(directory, '.graphyard'), { recursive: true });
-  return masterConfigSchema.parse({
-    version: 1,
-    url: 'https://graphyard.example',
+  return plannerMasterConfig(directory, {
     repository: 'owner/planner-waits-on-own-drafts',
-    credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/graphyard',
-    hostId: 'planner-host',
-    baseBranch: 'main',
-    githubAppId: 1234,
-    masterAgentName: 'master',
-    workers: workerProfiles(4),
     run: overrides,
   });
 }
@@ -166,23 +120,8 @@ test(`${proof} — plannerStep launches nothing while three or more open planner
 
 test(`${proof} — lead status planner line shows how many drafts await criteria`, async () => {
   const config = await makeConfig();
-  const state = emptyDaemonState(config);
-  await writeFile(daemonStatePath(config), JSON.stringify(state));
-  const { root } = await gitRepo({ label: 'planner-waits-status' });
-  const run = async (command: string, args: string[]) =>
-    isHerdrCommand(command)
-      ? herdrSubcommand(args)[1] === 'list'
-        ? JSON.stringify({ agents: [] })
-        : ''
-      : `${'c'.repeat(40)}\n`;
-
   const readStatus = (work: Work[], cfg = config) =>
-    masterStatusReport(
-      root,
-      cfg,
-      (async (path: string) => (path === 'work-snapshot' ? { work, now: new Date(start).toISOString() } : { messages: [] })) as any,
-      run,
-    );
+    plannerMasterStatus(cfg, emptyDaemonState(cfg), work, start);
 
   // Three open planner drafts awaiting criteria, plus non-matching items -> count is 3.
   const threeReport = await readStatus([
@@ -204,7 +143,6 @@ test(`${proof} — lead status planner line shows how many drafts await criteria
   const offConfig = await makeConfig({
     planner: { enabled: false, by: 'lead-operator', at: new Date(start).toISOString() },
   });
-  await writeFile(daemonStatePath(offConfig), JSON.stringify(emptyDaemonState(offConfig)));
   const offReport = await readStatus([plannerDraft('GY-4391'), plannerDraft('GY-4392')], offConfig);
   assert.equal((offReport.planner as any).on, false);
   assert.equal((offReport.planner as any).draftsAwaitingCriteria, 2, 'lead status planner line counts drafts awaiting criteria even when planner is off');

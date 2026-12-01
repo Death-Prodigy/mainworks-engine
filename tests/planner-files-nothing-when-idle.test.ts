@@ -1,88 +1,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { emptyDaemonState } from '../src/daemon/state.js';
-import { runCycle } from '../src/daemon/cycle.js';
 import { parsePlannerDrafts, plannerPrompt } from '../src/daemon/planner.js';
-import { runPlanner } from '../src/master/planner.js';
-import { masterConfigSchema, type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { plannerCycleFixture } from './helpers/planner-fixture.js';
 
 const proof = 'integration:planner-files-nothing-when-idle';
 const start = Date.parse('2026-11-29T18:00:00Z');
 
-function makeConfig(root: string): MasterConfig {
-  const workers: WorkerProfile[] = [{
-    name: 'w1',
-    principal: 'worker-1',
-    agentName: 'agent-w1',
-    mode: 'launch',
-    kind: 'claude',
-    credentialFile: '/outside/w1.token',
-    agentArgs: [],
-    environment: {},
-  } as unknown as WorkerProfile];
-  return masterConfigSchema.parse({
-    version: 1,
-    url: 'https://mainworks.example',
-    repository: 'owner/frozen-install',
-    credentialFile: join(root, 'coordinator.token'),
-    cliPath: '/bin/mainworks',
-    hostId: 'planner-host',
-    baseBranch: 'main',
-    masterAgentName: 'master',
-    workers,
-  });
-}
-
 async function runIdleCycle(plannerOutput: string) {
-  const root = await temporaryDirectory('planner-files-nothing-when-idle');
-  const config = makeConfig(root);
-  const state = emptyDaemonState(config);
-  state.projectMemory.brief = {
-    markdown: '## Problem\nFrozen install with no buildable work.',
-    updatedAt: new Date(start).toISOString(),
-    by: 'owner',
-    why: 'fixture',
-    history: [],
-  };
-  const prompts: string[] = [];
-  const created: Record<string, unknown>[] = [];
-  const logs: string[] = [];
-
-  await runCycle(config, state, {
-    snapshot: async () => ({ work: [], now: new Date(start).toISOString() }),
-    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }],
-    credentials: async () => ({ w1: { available: true, reason: null } }),
-    closeSession: () => {},
-    persist: async () => {},
-    dispatch: async () => ({ pane: 'p1', epoch: 1 }),
-    masterSession: {
-      wake: async () => {},
-      launch: async () => ({ agentName: 'master', pane: 'pM', runtime: 'codex', account: 'a', session: 's' }),
-    },
-    planner: input => runPlanner(root, config, input, {
-      flow: async () => null,
-      workSnapshot: async () => ({ work: [], now: new Date(start).toISOString() }),
-      growingSourceFiles: async () => [],
-      select: async () => ({
-        account: { name: 'planner-acct', kind: 'claude', environment: {} } as any,
-        health: null,
-        skipped: [],
-        release: async () => true,
-      }),
-      headless: async (_command, args, options) => {
-        prompts.push(options.stdin ?? args.at(-1) ?? '');
-        return plannerOutput;
-      },
-      createWork: async payload => {
-        created.push(payload);
-        return { key: `GY-${6000 + created.length}` };
-      },
-    }),
-  }, () => start, undefined, line => logs.push(line));
-
-  return { prompts, created, logs, state };
+  const f = await plannerCycleFixture({
+    label: 'planner-files-nothing-when-idle',
+    repository: 'owner/frozen-install',
+    start,
+    workers: 1,
+    brief: '## Problem\nFrozen install with no buildable work.',
+    workSnapshot: true,
+    growingSourceFiles: async () => [],
+    plannerOutput,
+    nextNum: 6000,
+  });
+  await f.cycle();
+  return { prompts: f.prompts, created: f.createdPayloads, logs: f.logs, state: f.state };
 }
 
 test(`${proof} — prompt allows an empty array and parsePlannerDrafts drops placeholder drafts while keeping real ones`, () => {
