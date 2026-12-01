@@ -5,18 +5,15 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCycle } from '../src/daemon/cycle.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
 import { removeAttemptWorktree, worktreesDirectory } from '../src/master/worktrees.js';
 import type { Work } from '../src/model.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 
 // GY-3191, GY-3691: a done item's ended-attempt worktree is removed within the cycle, even when the
 // attempt left modified and untracked files; an open item's is kept.
 
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+const config = loopConfig({ cliPath: '/bin/graphyard' });
 const hour = 60 * 60 * 1000;
 
 test('unit:tests/finished-worktree-removal.test.ts — a done item\'s dirty worktree goes within the cycle, however recently its attempt ended; an open item\'s stays', async () => {
@@ -34,12 +31,11 @@ test('unit:tests/finished-worktree-removal.test.ts — a done item\'s dirty work
   };
   const work = [item('GY-1', 'done', 25), item('GY-2', 'build', 25), item('GY-3', 'done', 1)] as unknown as Work[];
   const run = (command: string, args: string[]) => execFileSync(command, args, { encoding: 'utf8', stdio: 'pipe' });
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work, now: new Date(now).toISOString() }),
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, persist: async () => {}, dispatchTick: async () => {},
+  const effects = loopEffects({
+    snapshot: async () => ({ work, now: new Date(now).toISOString() }), dispatchTick: async () => {},
     removeWorktree: (path, force) => removeAttemptWorktree(root, path, run, force),
-  };
-  const state = emptyDaemonState(config);
+  });
+  const state = loopState(config);
   await runCycle(config, state, effects, () => now, undefined, () => {});
   const [done, open, recent] = work.map(entry => entry.workspaces[0]!.path);
   assert.equal(existsSync(done!), false, 'the done item\'s worktree ended 25 h ago is removed with its uncommitted files');
@@ -73,13 +69,12 @@ test('unit:tests/finished-worktree-removal.test.ts — a settled delivery\'s lef
   const openItem = { id: 'GY-7', key: 'GY-7', stage: 'build', lease: null, sessions: [], updatedAt: new Date(now).toISOString(),
     workspaces: [{ host: 'machine-a', epoch: 1, path: open.path, owner: 'worker', branch: 'graphyard/gy-7-1' }] } as unknown as Work;
   const stat = (path: string) => ({ path, changedAt: statSync(path).mtimeMs });
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work: [openItem], now: new Date(now).toISOString() }),
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, persist: async () => {}, dispatchTick: async () => {},
+  const effects = loopEffects({
+    snapshot: async () => ({ work: [openItem], now: new Date(now).toISOString() }), dispatchTick: async () => {},
     removeWorktree: (path, force) => removeAttemptWorktree(root, path, (command, args) => execFileSync(command, args, { encoding: 'utf-8', stdio: 'pipe' }), force),
     attemptWorktrees: async () => [stat(oldSettled.path), stat(youngSettled.path), stat(newer.path), stat(open.path), stat(foreign)],
-  };
-  const state = emptyDaemonState(config);
+  });
+  const state = loopState(config);
   await runCycle(config, state, effects, () => now, undefined, () => {});
   assert.equal(existsSync(oldSettled.path), false, 'the settled delivery\'s day-old worktree is removed from the disk');
   assert.equal(existsSync(youngSettled.path), false, 'and so is one changed an hour ago (GY-3691)');
@@ -99,12 +94,11 @@ test('unit:tests/finished-worktree-removal.test.ts — an earlier attempt\'s dir
   writeFileSync(join(path, 'untracked.txt'), 'new\n');
   const space = { host: 'machine-a', epoch: 1, path, owner: 'worker', branch: 'graphyard/gy-5-1' };
   let item = { id: 'GY-5', key: 'GY-5', stage: 'review', epoch: 1, lease: null, sessions: [], updatedAt: new Date().toISOString(), workspaces: [space] } as unknown as Work;
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work: [item], now: new Date().toISOString() }),
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, persist: async () => {}, dispatchTick: async () => {},
+  const effects = loopEffects({
+    snapshot: async () => ({ work: [item], now: new Date().toISOString() }), dispatchTick: async () => {},
     removeWorktree: (target, force) => removeAttemptWorktree(root, target, (command, args) => execFileSync(command, args, { encoding: 'utf8', stdio: 'pipe' }), force),
-  };
-  const state = emptyDaemonState(config);
+  });
+  const state = loopState(config);
   for (let cycle = 0; cycle < 4; cycle++) await runCycle(config, state, effects, Date.now, undefined, () => {});
   assert.equal(existsSync(path), true, 'Git keeps the dirty tree while its attempt is the current one');
   item = { ...item, stage: 'build', epoch: 2 } as Work;

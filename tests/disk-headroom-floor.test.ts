@@ -5,13 +5,12 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCycle } from '../src/daemon/cycle.js';
-import { emptyDaemonState } from '../src/daemon/state.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { mergeWriterIdle, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { masterCauses } from '../src/daemon/master-stalled-delivery.js';
 import { processPidNamespace, processStartTicks } from '../src/tmp-reclaim.js';
 import type { MergePorts } from '../src/merge-writer/executor.js';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import { type WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3122: below the free-space floor the loop reclaims only its own leftovers, and while still below starts no trial or worker.
@@ -24,8 +23,7 @@ const worker = { name: 'w1', principal: 'w1-principal', agentName: 'agent-w1', m
 // Built lazily, and the headroom module imported in each test, so a base without them fails each case rather than the file.
 const headroom = () => import('../src/daemon/disk-headroom.js');
 const diskHeadroomKey = 'disk-headroom';
-const makeConfig = () => masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [worker], run: { diskFloorGb: 30, mergeWriter: { deployKeyFile: '/keys/deploy', retrials: 3 } } });
+const makeConfig = () => loopConfig({ cliPath: '/bin/graphyard', workers: [worker], run: { diskFloorGb: 30, mergeWriter: { deployKeyFile: '/keys/deploy', retrials: 3 } } });
 const gates = (passed: string[]) => ['ready', 'build', 'review', 'test', 'merge'].map(name => ({ name, passed: passed.includes(name), reasons: passed.includes(name) ? [] : [`${name} refused`] }));
 const item = (fields: Record<string, unknown>) => workFixture({ priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }],
   createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start - 60_000), sessions: [], gates: gates(['ready']), ...fields });
@@ -45,17 +43,14 @@ function fixture(free: number[], reclaimed: string[] = []) {
     trial: async () => { seen.trials += 1; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } }; },
     push: async () => 'pushed', holds: async () => false, record: async () => {},
   };
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: iso(start) }),
-    agents: () => [], herdr: () => ({ agents: [], available: true }),
     credentials: async () => ({ w1: { available: true, reason: null } }),
-    closeSession: () => {},
     dispatch: async target => { seen.dispatched.push(target.key); return { pane: 'p1', epoch: 1 }; },
     mergeWriter: ports as MergeWriterReads,
     diskVolumes: async () => [{ path: '/home', freeBytes: free[Math.min(seen.readings++, free.length - 1)]! * 1e9 }],
     reclaimDisk: async () => { seen.reclaims += 1; return reclaimed; },
-    persist: async () => {},
-  };
+  });
   return { work, effects, seen };
 }
 
@@ -64,7 +59,7 @@ test.beforeEach(() => { config = makeConfig(); });
 
 test('unit:disk-headroom-floor — above the floor the cycle changes nothing: no reclaim, no shortage, the worker dispatched and the head trialled', async () => {
   const { effects, seen } = fixture([200]);
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   await runCycle(config, state, effects, () => start);
   await mergeWriterIdle(state);
   assert.equal(seen.reclaims, 0, 'nothing is reclaimed above the floor');
@@ -76,7 +71,7 @@ test('unit:disk-headroom-floor — above the floor the cycle changes nothing: no
 
 test('unit:disk-headroom-floor — below the floor after reclaiming, no trial or worker starts, the shortage is named for master status and wakes the master; once room returns both start again', async () => {
   const { work, effects, seen } = fixture([12, 14], ['container mainworks-trial-abc']);
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   await runCycle(config, state, effects, () => start);
   await mergeWriterIdle(state);
   assert.equal(seen.reclaims, 1, 'Mainworks\'s own leftovers are reclaimed first');
@@ -123,7 +118,7 @@ test('unit:disk-headroom-floor — below the floor a failing serve starts no rev
     return built;
   };
   // What a passing serve left (the baseline), and a revert attempt that settled owing a retrial an hour ago.
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   state.mergeWriter.serveRevert = { lastVerified: tip, reverts: [], held: null,
     retry: { serve: served, culprit: 'GY-2', mergeSha: landing, baseTip: tip, reason: 'the base tip fails the same checks', at: iso(start - 3_600_000) }, answered: null };
 
@@ -148,7 +143,7 @@ test('unit:disk-headroom-floor — below the floor a failing serve starts no rev
 
 test('unit:disk-headroom-floor — a reclaim that restores the floor holds nothing', async () => {
   const { effects, seen } = fixture([20, 45], ['image mainworks-trial:old']);
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   await runCycle(config, state, effects, () => start);
   await mergeWriterIdle(state);
   assert.equal(seen.reclaims, 1);

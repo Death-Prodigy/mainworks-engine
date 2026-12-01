@@ -15,7 +15,7 @@ import { liveMasterConfig, loadMasterConfig, masterConfigChanges, removeProducer
 import { assertOutsideWorktrees } from '../src/private-file.js';
 import { autonomousSession, dispatchWork, workerPrompt } from '../src/master/dispatch.js';
 import { selectAccount } from '../src/master/environments.js';
-import { masterConfigSchema, type MasterConfig, type MasterRun, type WorkerProfile } from '../src/master/profiles.js';
+import { type MasterConfig, type MasterRun, type WorkerProfile } from '../src/master/profiles.js';
 import { masterHarness, prepareSessionHarness, sessionHarnessFile, sessionHarnessPlan, workerHarnessPlan } from '../src/master/harness.js';
 import { sustainedActivityMs } from '../src/master/launch.js';
 import { launchAuthorization } from '../src/repository-setup.js';
@@ -29,9 +29,10 @@ import { launchProducer, producerIdleGraceMs, producerPrompt, readProducerLedger
 import { emptyDispatchCursor, readDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
-import { emptyDaemonState, readDaemonState } from '../src/daemon/state.js';
+import { readDaemonState } from '../src/daemon/state.js';
 import { noteConfigReload, runDaemon } from '../src/daemon/run.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { registryFixture } from './helpers/registry-fixture.js';
@@ -99,8 +100,7 @@ const registerLaunch = async () => ({ launch: 'fixture-launch' });
 /** GY-3030: the registry is the only authority for a session's slot; each launch takes one from a fresh in-memory registry. */
 const fleet = (runtime = 'claude') => registryFixture(hostname(), [runtime], ['worker', 'reviewer', 'producer']).probe;
 function masterConfig(credentialFile: string, overrides: Partial<Omit<MasterConfig, 'run'>> & { run?: Partial<MasterRun> } = {}): MasterConfig {
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project',
-    producers: [{ name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', credentialFile: join(credentialFile, '..', 'producer-a.token') }], ...overrides });
+  return loopConfig({ credentialFile, cliPath: launcher, producers: [{ name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', credentialFile: join(credentialFile, '..', 'producer-a.token') }], ...overrides });
 }
 function stubDispatch(items: () => Work[], log: string[], overrides: Partial<DispatchEffects> = {}): DispatchEffects & { reviews: any[]; producers: any[] } {
   const reviews: any[] = [], producers: any[] = [];
@@ -111,11 +111,11 @@ function stubDispatch(items: () => Work[], log: string[], overrides: Partial<Dis
     launchProducer: async (item, request, profile) => { log.push(`producer:${request.group}:${profile.name}`); producers.push({ requestId: request.id, state: 'pending', requestedAt: new Date().toISOString() }); },
     persist: async () => {}, ...overrides };
 }
-function daemonEffects(overrides: Partial<DaemonEffects> = {}, log: string[] = []): DaemonEffects {
-  return { agents: () => [], credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
-    snapshot: async () => ({ work: [], now: iso(0) }), closeSession: pane => { log.push(`close:${pane}`); }, dispatch: async item => { log.push(`dispatch:${item.key}`); },
-    persist: async () => {}, ...overrides };
-}
+const daemonEffects = (overrides: Partial<DaemonEffects> = {}, log: string[] = []): DaemonEffects => loopEffects({
+  credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
+  snapshot: async () => ({ work: [], now: iso(0) }), closeSession: pane => { log.push(`close:${pane}`); }, dispatch: async item => { log.push(`dispatch:${item.key}`); },
+  ...overrides,
+});
 
 test('integration:producer-session-retry — a failed or expired producer session is relaunched for the same request on a widening, bounded schedule, and master status shows the attempts and the next retry', async () => {
   // The schedule: one session per request at a time; a failed or expired one waits 1, 4 then 16 minutes; four sessions in all.
@@ -248,7 +248,7 @@ test('integration:master-config-reload — a running loop adopts master.json cha
     { config: automatic, changed: [], refused: '.graphyard/master.json changes url, which a running master loop is bound to; restart master run to adopt it', at: iso(2000) },
     { config: automatic, changed: [], refused: '.graphyard/master.json changes url, which a running master loop is bound to; restart master run to adopt it', at: iso(3000) },
   ];
-  const state = emptyDaemonState(manual);
+  const state = loopState(manual);
   // Cycles are counted at the reload that opens each one, not per snapshot read.
   const effects = daemonEffects({ snapshot: async () => { if (cycles >= 4) process.emit('SIGUSR2' as NodeJS.Signals); return { work: [mergeable], now: iso(0) }; } }, log);
   const result = await runDaemon(manual, state, effects, { intervalMs: 5, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: () => {}, reload: async () => reloads[Math.min(cycles++, reloads.length - 1)] });
@@ -257,7 +257,7 @@ test('integration:master-config-reload — a running loop adopts master.json cha
   assert.ok(actions.some(action => action.kind === 'config' && /Adopted .*herdrWorkspace/.test(action.detail)));
   assert.equal(actions.filter(action => action.kind === 'config' && action.state === 'failed' && /bound to; restart master run/.test(action.detail)).length, 1, 'a standing refusal is recorded once');
   assert.equal(state.config!.refused, reloads[3].refused);
-  const noted = await noteConfigReload(emptyDaemonState(manual), reloads[2], async () => {});
+  const noted = await noteConfigReload(loopState(manual), reloads[2], async () => {});
   assert.equal(noted[0].state, 'failed');
 
 });
@@ -424,7 +424,7 @@ test('integration:role-scoped-harness-rules — worker, reviewer and producer se
 });
 
 test('unit:autonomous-session-prompts — reviewer, producer and worker sessions are told to decide and act on their own, and one that ends waiting on input is recorded as failed with the reason', async () => {
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/masters/c.token', cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'h', masterAgentName: 'm' });
+  const config = loopConfig({ credentialFile: '/outside/masters/c.token', cliPath: launcher, hostId: 'h', masterAgentName: 'm' });
   const binding = { key: 'GY-69', id: 'work-69', pr: 69, sha: H, baseSha: B, policyRevision: 1, author: 'implementer', branch: 'graphyard/gy-69-1', group: 'unit' as const, proofs: ['unit:autonomous-session-prompts'], requestId: 'r' };
   const prompts = { reviewer: reviewPrompt(config, binding), producer: producerPrompt(config, binding, { principal: 'proof-runner' }), worker: workerPrompt(config, { key: 'GY-69', title: 'Resilience' }, { principal: 'graphyard-claude-1' }, 4) };
   for (const fragment of ['Decide and act on your own', 'Never stop to ask a human for confirmation', 'never end your turn with a question', 'never offer a menu of options', 'naming the exact command that was blocked and its error', 'A session that ends waiting on input is recorded as failed']) assert.ok(prompts.producer.includes(fragment), `the producer prompt states: ${fragment}`);
@@ -583,12 +583,12 @@ test('unit:master-early-stop — a stop signal received during the loop\'s start
   const effects = daemonEffects({ persist: async () => { if (persisted++ === 0) process.emit('SIGUSR2' as NodeJS.Signals); }, snapshot: async () => { snapshots++; return { work: [], now: iso(0) }; } });
   // A loop that missed the early stop would cycle and wait for one: the backstop stops it, so a regression fails here rather than hangs.
   const backstop = setTimeout(() => process.emit('SIGUSR2' as NodeJS.Signals), 5_000);
-  const result = await runDaemon(master, emptyDaemonState(master), effects, { intervalMs: 60_000, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: line => log.push(line) }).finally(() => clearTimeout(backstop));
+  const result = await runDaemon(master, loopState(master), effects, { intervalMs: 60_000, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: line => log.push(line) }).finally(() => clearTimeout(backstop));
   assert.equal(result.stopped, true); assert.equal(result.cycles.length, 0, 'no cycle runs after a stop received during startup'); assert.equal(snapshots, 0);
   assert.ok(log.some(line => /stopping: left/.test(line)), 'an orderly stop is logged');
   assert.equal(listeners(), before, 'the stop listener is removed');
   // A startup refused on another host's live loop lock rejects and leaves no listener behind.
-  const held = emptyDaemonState(master); held.lock = { pid: process.pid + 1, host: 'machine-b', heartbeatAt: new Date().toISOString() } as any;
+  const held = loopState(master); held.lock = { pid: process.pid + 1, host: 'machine-b', heartbeatAt: new Date().toISOString() } as any;
   await assert.rejects(runDaemon(master, held, daemonEffects(), { intervalMs: 60_000, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: () => {} }), /Another Mainworks master loop holds/);
   assert.equal(listeners(), before, 'a failed startup removes its listener');
 });

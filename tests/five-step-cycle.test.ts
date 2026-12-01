@@ -3,12 +3,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { cycleSteps, runCycle } from '../src/daemon/cycle.js';
-import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
+import { type DaemonState } from '../src/daemon/state.js';
 import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergePorts, MergeRecordEvent } from '../src/merge-writer/executor.js';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import { type WorkerProfile } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
+import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-2877: the loop's cycle is snapshot, close, dispatch, merge writer, persist and nothing else.
@@ -18,8 +18,7 @@ const iso = (at: number) => new Date(at).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const tip = sha('main-tip');
 const worker = { name: 'w1', principal: 'w1-principal', agentName: 'agent-w1', mode: 'launch', kind: 'claude', credentialFile: '/outside/w1.token', agentArgs: [], environment: {} } as unknown as WorkerProfile;
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [worker], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = loopConfig({ cliPath: '/bin/graphyard', workers: [worker], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 const gates = (passed: string[]) => ['ready', 'build', 'review', 'test', 'merge'].map(name => ({ name, passed: passed.includes(name), reasons: passed.includes(name) ? [] : [`${name} refused`] }));
 const item = (fields: Record<string, unknown>) => workFixture({ priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }],
   createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start - 60_000), sessions: [], gates: gates(['ready']), ...fields });
@@ -56,7 +55,7 @@ test('unit:five-step-cycle — one cycle records exactly snapshot, close, dispat
   let persisted: DaemonState | null = null, launches = 0, wakes = 0;
   // The production wiring's master session, visible in Herdr and idle for hours: the bounded heartbeat wakes it once.
   const master = { name: config.masterAgentName, pane_id: 'pm', agent_status: 'idle' };
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: iso(start) }),
     agents: () => [master], herdr: () => ({ agents: [master], available: true }),
     masterSession: { wake: async () => { wakes += 1; }, launch: async () => { launches += 1; throw new Error('the master session is visible'); } },
@@ -66,8 +65,8 @@ test('unit:five-step-cycle — one cycle records exactly snapshot, close, dispat
     dispatch: async (target, profile) => { dispatched.push(`${target.key}:${profile.name}`); return { pane: 'p1', epoch: 1 }; },
     mergeWriter: merge.reads,
     persist: async state => { persisted = structuredClone(state); },
-  };
-  const state = emptyDaemonState(config);
+  });
+  const state = loopState(config);
   state.master = { ...state.master, agentName: config.masterAgentName, pane: 'pm', startedAt: iso(start - 6 * 3_600_000) };
   const result = await runCycle(config, state, effects, () => start);
   await mergeWriterIdle(state);
@@ -109,15 +108,12 @@ test('unit:five-step-cycle — merging a head runs exactly one trial for it and 
   };
   // Count the retired advisory read too, so restoring it makes this regression fail.
   const reads = { ...ports,  advisory: async () => { trials += 1; return { build: 'pass' as const, failed: [] }; } } as unknown as MergeWriterReads;
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: iso(now) }),
-    agents: () => [], herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
-    closeSession: () => {}, dispatch: async () => { throw new Error('nothing is dispatched'); },
+    dispatch: async () => { throw new Error('nothing is dispatched'); },
     mergeWriter: reads,
-    persist: async () => {},
-  };
-  const state = emptyDaemonState(config);
+  });
+  const state = loopState(config);
   await runCycle(config, state, effects, () => now);
   await mergeWriterIdle(state);
   assert.equal(trials, 1, 'the merge runs its required trial once');

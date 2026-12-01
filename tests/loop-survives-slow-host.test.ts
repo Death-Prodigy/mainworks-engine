@@ -1,20 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { useTestStore } from './helpers/test-store.js';
 import { apiOk } from './helpers/api.js';
 import { Store } from '../src/store.js';
 import type { Work } from '../src/model.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
-import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
+import { type MasterConfig } from '../src/master/profiles.js';
 import { runDaemon } from '../src/daemon/run.js';
 import { loopLiveness } from '../src/daemon/liveness.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
 import { loopPresenceHeader } from '../src/model/loop-presence.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3341: a slow host must not make the loop's own supervisor kill it while it still progresses,
@@ -28,7 +25,7 @@ const iso = (at: number) => new Date(at).toISOString();
 const started = Date.now();
 const sha = (seed: string, pad = 'a') => `${seed}`.padEnd(40, pad);
 
-let store: Store; let origin: string; let directory: string;
+let store: Store; let origin: string;
 let config: MasterConfig;
 
 /** A settled done item: delivered long ago, its histories carrying the marker only its whole document holds. */
@@ -70,9 +67,7 @@ useTestStore('loop-cycle-cost', { credentials: [{ id: 'coordinator', role: 'coor
     if (item.stage !== 'done') await store.pool.query('INSERT INTO jobs(work_id) VALUES($1)', [item.id]);
   };
   for (const item of [...done, ...open]) await insert(item);
-  directory = await temporaryDirectory('loop-cycle-cost');
-  const credentialFile = join(directory, 'coordinator.token'); await writeFile(credentialFile, coordinatorToken, { mode: 0o600 });
-  config = masterConfigSchema.parse({ version: 1, url: origin, credentialFile, cliPath: process.execPath, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] });
+  ({ config } = await loopConfigWithToken('loop-cycle-cost', { url: origin, cliPath: process.execPath }, coordinatorToken));
 });
 
 
@@ -81,14 +76,7 @@ const loopSnapshot = () => apiOk(origin, coordinatorToken, 'work-snapshot', { he
 
 test('integration:loop-cycle-cost — one cycle on a 3,300-done 34-open ledger loads no done item and stays cheap', async () => {
   await loopSnapshot(); // warm-up: connection setup, plans and JIT never enter the measurement
-  const state: DaemonState = emptyDaemonState(config);
-  const effects: DaemonEffects = {
-    agents: () => [], herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
-    snapshot: loopSnapshot,
-    closeSession: () => {}, dispatch: async () => {},
-    persist: async () => {},
-  };
+  const state = loopState(config), effects = loopEffects({ snapshot: loopSnapshot });
   const cpu = process.cpuUsage(), rss = process.memoryUsage.rss();
   let peakRss = rss;
   const sampler = setInterval(() => { peakRss = Math.max(peakRss, process.memoryUsage.rss()); }, 5);
@@ -141,20 +129,16 @@ function slowEffects(effects: DaemonEffects, ms: number): DaemonEffects {
 
 function heartbeatEffects(work: Work[] = []): { effects: DaemonEffects; beats: number[]; now: () => number } {
   const beats: number[] = [], startedAt = Date.now();
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: new Date().toISOString() }),
-    agents: () => [], herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
-    closeSession: () => {}, dispatch: async () => {},
-    persist: async () => {},
     notify: async beat => { if (beat === 'alive') beats.push(Date.now() - startedAt); },
-  };
+  });
   return { effects, beats, now: () => Date.now() };
 }
 
 test('unit:loop-survives-slow-host — a cycle whose steps in total outlast the watchdog window still feeds it keep-alives and is not reported as stalled', async () => {
   const { effects, beats } = heartbeatEffects();
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   const seen: string[] = [];
   const daemon = runDaemon(config, state, slowEffects(effects, perEffectDelayMs), {
     once: true, intervalMs: watchdogIntervalMs, identity: { pid: process.pid, host: 'machine-a' }, signals: [], environment,
@@ -185,7 +169,7 @@ test('unit:loop-survives-slow-host — a loop that makes no progress for the wat
   let unlatch: (() => void) | null = null;
   const hung = new Promise<never>((_, reject) => { unlatch = () => reject(new Error('the control plane never answered')); });
   const stalled = { ...effects, snapshot: () => hung } as DaemonEffects;
-  const state = emptyDaemonState(config);
+  const state = loopState(config);
   const daemon = runDaemon(config, state, slowEffects(stalled, perEffectDelayMs), {
     once: true, intervalMs: watchdogIntervalMs, identity: { pid: process.pid, host: 'machine-a' }, signals: [], environment,
     log: () => {},
