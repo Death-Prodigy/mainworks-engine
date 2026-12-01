@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { PoolClient } from 'pg';
 import { activeLease, submittedEpoch, stallCovering, demand } from '../model.js';
 import type { PlaneStall, Lease, Principal, Work } from '../model.js';
-import { Refusal } from '../model/refusal.js';
+import { Refusal, submittedEpochCode } from '../model/refusal.js';
 import { noSubmissionRenewalRefused, workerNoSubmissionRefusalMs } from '../model/attempt-bound.js';
 import { recordAssignmentStart } from '../pipeline-speed.js';
 import type { Engine } from '../engine.js';
@@ -35,7 +35,7 @@ export async function readPlaneStalls(db: { query: (text: string, values: unknow
  */
 export function endedBySubmission(work: Work, epoch: number) {
   if (!work.lease && submittedEpoch(work, epoch))
-    demand(false, `Implementation lease for epoch ${epoch} ended when ${work.key} was submitted; stop heartbeating after complete`);
+    throw new Refusal(`Implementation lease for epoch ${epoch} ended when ${work.key} was submitted; stop heartbeating after complete`, 409, { code: submittedEpochCode });
 }
 
 /** The ledger kind of a lease renewal that failed server-side (GY-558). */

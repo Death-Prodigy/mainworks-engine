@@ -29,6 +29,8 @@ export function demand(value: unknown, message: string, status = 409): asserts v
 export const unknownWorkCode = 'work-not-found';
 /** GY-4072: the 401 body's code when a presented token is unknown or expired, the one answer on which the dashboard drops its stored session. */
 export const sessionExpiredCode = 'session_expired';
+/** GY-4532: the 409 body's code when a heartbeat or release targets an epoch whose lease ended on submission. */
+export const submittedEpochCode = 'lease-ended-submitted';
 export function demandWork<T>(work: T | undefined | null): asserts work is T {
   if (!work) throw new Refusal('Work item not found', 404, { code: unknownWorkCode });
 }
