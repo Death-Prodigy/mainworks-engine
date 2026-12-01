@@ -499,7 +499,8 @@ function admitted(waiters: { name: string; project: string }[], holders: string[
 
 /** Take a slot, waiting as long as the budget is spent and behind every older waiter. */
 export async function acquireVerificationSlot(options: AcquireOptions): Promise<HeldSlot> {
-  const pollMs = options.pollMs ?? 1000;
+  const envPoll = Number(setting('VERIFICATION_POLL_MS'));
+  const pollMs = options.pollMs ?? (Number.isFinite(envPoll) && envPoll > 0 ? envPoll : 1000);
   mkdirSync(options.directory, { recursive: true });
   // A declaration beyond the bound (a running trial's shard files) or a caller fixing its own numbers does not queue.
   const ticket = options.firstSlot === undefined ? await enqueue(options.directory, options) : null;
@@ -587,11 +588,11 @@ export async function sessionVerificationSlot(label: string, environment: NodeJS
 export const heldJobEnvironment = (): Record<string, string> =>
   setting(slotsDirectoryVariable) ? { [slotsDirectoryVariable]: setting(slotsDirectoryVariable)!, [heldVariable]: '1' } : {};
 
-type HeavyJobOptions = { onWait?: (line: string) => void; signal?: AbortSignal; until?: AbortSignal; reserved?: boolean; /** GY-3446: a job that takes a slot only under a strict cap. */ strictOnly?: boolean };
+type HeavyJobOptions = { onWait?: (line: string) => void; signal?: AbortSignal; until?: AbortSignal; reserved?: boolean; /** GY-3446: a job that takes a slot only under a strict cap. */ strictOnly?: boolean; directory?: string };
 const heldTrialHost = new AsyncLocalStorage<string | undefined>();
 
 async function runWithHeavySlot<T>(label: string, job: (host?: string) => Promise<T>, options: HeavyJobOptions, preferHost: boolean): Promise<T> {
-  const directory = setting(slotsDirectoryVariable);
+  const directory = options.directory ?? setting(slotsDirectoryVariable);
   if (!directory || setting(heldVariable) || inheritedVariables.getStore()?.[heldVariable] || options.strictOnly && !readStrictCap(directory)) {
     return job(preferHost ? heldTrialHost.getStore() : undefined);
   }
