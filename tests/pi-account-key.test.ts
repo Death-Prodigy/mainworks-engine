@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { needsSmoke, selectFleetSession, type FleetProbe } from '../src/fleet.js';
 import { inspectProfileAccounts } from '../src/master/environments.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
-import { RegistryError, chooseSession, emptyRegistry, endRegistrySession, fleetView, recordRunOutcome, smokeRetestMs, unjudgedHoldMs, type FleetSession } from '../src/model/registry.js';
+import { RegistryError, chooseSession, endRegistrySession, fleetView, recordRunOutcome, smokeRetestMs, unjudgedHoldMs, type FleetSession } from '../src/model/registry.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { looksLikeSecret } from '../src/model/registry-keys.js';
 import { accountKeyEnvironment } from '../src/runner/roles.js';
@@ -281,7 +281,7 @@ test('unit:account-smoke-gate — the producer preflight reads an expired smoke 
 
 test('unit:registry-account-key — --no-key combined with --key-file or --key-variable is refused rather than silently winning (GY-515)', async () => {
   const writes: unknown[] = [];
-  const api = { read: async () => emptyRegistry(), write: async (_path: string, data: unknown) => { writes.push(data); return data; } };
+  const api = { read: piMemoryRegistry('h').client.document, write: async (_path: string, data: unknown) => { writes.push(data); return data; } };
   await assert.rejects(registryCommand({ hostId: 'h' }, ['account', 'set', 'pi-a', '--runtime', 'pi', '--model', 'glm', '--no-key', '--key-file', 'zai.key', '--key-variable', 'ZAI_API_KEY', '--reason', 'r'], api), /--no-key .*cannot be combined with --key-file or --key-variable/);
   await assert.rejects(registryCommand({ hostId: 'h' }, ['account', 'set', 'pi-a', '--runtime', 'pi', '--model', 'glm', '--no-key', '--key-variable', 'ZAI_API_KEY', '--reason', 'r'], api), /cannot be combined/);
   assert.equal(writes.length, 0);

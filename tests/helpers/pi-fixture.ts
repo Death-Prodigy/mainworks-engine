@@ -91,6 +91,27 @@ export async function writePiStub(options: PiStubOptions = {}) {
   const authCheck = (options.requireAuthFile ?? true) ? "!dir || !fs.existsSync(dir + '/auth.json')" : 'false';
   const providerCheck = options.providerModel ? `if (!line.includes(${JSON.stringify(` --provider ${options.providerModel[0]} --model ${options.providerModel[1]} `)})) { console.error('Model not found: ' + args.join(' ')); process.exit(1); }` : '';
   const mode = options.mode ?? 'ok', model = options.model ?? 'glm-5.4';
+  const okLines = [
+    options.emitSession ? `if (smoke) out({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'OK' }], model: ${JSON.stringify(model)} } });` : `out({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'OK' }], model: ${JSON.stringify(model)} } });`,
+    options.emitSession ? `out({ type: 'agent_settled' });` : '',
+    `process.exit(0);`,
+  ].filter(Boolean).join('\n');
+  const modeTail = mode === 'exhausted'
+    ? `console.error('Error: 429: {"code":"1310","message":"Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-28 21:00:00"}');\nprocess.exit(1);`
+    : mode === 'submit'
+      ? `if (smoke) {\n${okLines}\n}
+const [, key, epoch] = /complete (GY-\\d+) (\\d+) --head/.exec(args.join(' ')) ?? [];
+fs.writeFileSync('change.txt', 'built by pi\\n');
+execFileSync('git', ['add', 'change.txt']);
+execFileSync('git', ['-c', 'user.name=w', '-c', 'user.email=w@example.invalid', 'commit', '-qm', 'pi work']);
+const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+const response = await fetch(process.env.GRAPHYARD_URL + '/api/work/' + key + '/submit', {
+  method: 'POST',
+  headers: { Authorization: 'Bearer ' + process.env.GRAPHYARD_TOKEN, 'Content-Type': 'application/json', 'Idempotency-Key': key + ':' + epoch },
+  body: JSON.stringify({ epoch: Number(epoch), head }),
+});
+console.log('submitted ' + head + ' ' + response.status);`
+      : okLines;
   const body = `#!${process.execPath}
 import fs from 'node:fs'; import { execFileSync } from 'node:child_process';
 const args = process.argv.slice(2), line = ' ' + args.join(' ') + ' ', dir = process.env.PI_CODING_AGENT_DIR ?? '', smoke = args.at(-1) === 'Reply with the single word OK.' || line.includes('Reply with the single word OK.');
@@ -99,9 +120,7 @@ const out = value => process.stdout.write(JSON.stringify(value) + '\\n');
 ${options.emitSession ? "out({ type: 'session', id: 's' });" : ''}
 if (${authCheck} || ${keyCheck}) { process.stderr.write('No API key found for zai.\\n\\nUse /login to log into a provider.\\n'); process.exit(1); }
 ${providerCheck}
-${mode === 'exhausted' ? `console.error('Error: 429: {"code":"1310","message":"Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-28 21:00:00"}'); process.exit(1);` : ''}
-if (${mode === 'submit' ? 'smoke' : 'true'}) { if (${options.emitSession ? 'smoke' : 'true'}) out({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'OK' }], model: ${JSON.stringify(model)} } }); ${options.emitSession ? "out({ type: 'agent_settled' });" : ''} process.exit(0); }
-${mode === 'submit' ? `const [, key, epoch] = /complete (GY-\\d+) (\\d+) --head/.exec(args.join(' ')) ?? []; fs.writeFileSync('change.txt', 'built by pi\\n'); execFileSync('git', ['add', 'change.txt']); execFileSync('git', ['-c', 'user.name=w', '-c', 'user.email=w@example.invalid', 'commit', '-qm', 'pi work']); const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(); const response = await fetch(process.env.GRAPHYARD_URL + '/api/work/' + key + '/submit', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.GRAPHYARD_TOKEN, 'Content-Type': 'application/json', 'Idempotency-Key': key + ':' + epoch }, body: JSON.stringify({ epoch: Number(epoch), head }) }); console.log('submitted ' + head + ' ' + response.status);` : ''}
+${modeTail}
 `;
   await writeFile(command, body, { mode: 0o755 }); await chmod(command, 0o755);
   const restore = options.patchPath ? patchEnv({ PATH: `${binDir}${delimiter}${process.env.PATH}` }) : () => {};
@@ -118,6 +137,46 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 for (const step of steps) { if (step.delay) await sleep(step.delay); if (step.line !== undefined) process.stdout.write((typeof step.line === 'string' ? step.line : JSON.stringify(step.line)) + '\\n'); if (step.stderr) process.stderr.write(step.stderr); if (step.hang) { setInterval(() => {}, 1000); await new Promise(() => {}); } if (step.exit !== undefined) process.exit(step.exit); }
 `);
   return script;
+}
+
+export async function writePiExtensionStub(dir: string) {
+  const tsx = import.meta.resolve('tsx');
+  const script = join(dir, 'fake-pi.mjs'), wrapper = join(dir, 'pi-fake'), scenario = join(dir, 'scenario.json'), bin = join(dir, 'bin');
+  await writeFile(script, `import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+const args = process.argv.slice(2);
+const scenario = JSON.parse(readFileSync(process.env.FAKE_PI_SCENARIO, 'utf8'));
+const git = (...words) => { try { return execFileSync('git', words, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
+const clone = process.cwd() + '/checkout';
+writeFileSync(process.env.FAKE_PI_SCENARIO + '.launched', JSON.stringify({ args, cwd: process.cwd(), role: process.env.GRAPHYARD_PI_ROLE ?? null, tokenFile: process.env.GRAPHYARD_TOKEN_FILE ?? null,
+  clone: existsSync(clone + '/README.md') ? { remotes: git('-C', clone, 'remote'), branch: git('-C', clone, 'symbolic-ref', '-q', 'HEAD'), toplevel: git('-C', clone, 'rev-parse', '--show-toplevel') } : null }));
+const out = record => process.stdout.write(JSON.stringify(record) + '\\n');
+const tools = new Map(), handlers = {};
+(await import(pathToFileURL(args[args.indexOf('--extension') + 1]).href)).default({ registerTool: tool => tools.set(tool.name, tool), on: (event, handler) => (handlers[event] ??= []).push(handler) });
+const sections = {};
+for (const handler of handlers.before_agent_start ?? []) await handler({ prompt: args.at(-1), systemPromptOptions: { sections } }, { cwd: process.cwd() });
+out({ type: 'session', version: 3, id: 'fake', cwd: process.cwd() });
+out({ type: 'message_end', message: { role: 'system', content: [{ type: 'text', text: Object.values(sections).join('\\n') }] } });
+let n = 0;
+for (const call of scenario.calls) {
+  const id = 'call-' + ++n;
+  out({ type: 'tool_execution_start', toolCallId: id, toolName: call.tool, args: call.input });
+  let result, isError = false;
+  const blocked = (await Promise.all((handlers.tool_call ?? []).map(handler => handler({ toolName: call.tool, toolCallId: id, input: call.input }, { cwd: process.cwd() })))).find(answer => answer?.block);
+  if (blocked) { result = { content: [{ type: 'text', text: blocked.reason }], details: {} }; isError = true; }
+  else if (!tools.has(call.tool)) { result = { content: [{ type: 'text', text: 'ran' }], details: {} }; }
+  else try { result = await tools.get(call.tool).execute(id, call.input); } catch (error) { result = { content: [{ type: 'text', text: error.message }], details: {} }; isError = true; }
+  out({ type: 'tool_execution_end', toolCallId: id, toolName: call.tool, result, isError });
+}
+out({ type: 'agent_end', messages: [], willRetry: false });
+out({ type: 'agent_settled' });
+`);
+  const wrapperBody = `#!/bin/sh\nFAKE_PI_SCENARIO='${scenario}' exec '${process.execPath}' --import '${tsx}' '${script}' "$@"\n`;
+  await writeFile(wrapper, wrapperBody, { mode: 0o755 }); await chmod(wrapper, 0o755);
+  await mkdir(bin, { recursive: true });
+  await writeFile(join(bin, 'pi'), wrapperBody, { mode: 0o755 }); await chmod(join(bin, 'pi'), 0o755);
+  return { script, wrapper, bin, scenario };
 }
 
 export const piE2eCredentials = ([{ id: 'e2e-operator', role: 'admin', sessionKind: 'human' }, { id: 'e2e-coord', role: 'coordinator', sessionKind: 'ai' }] satisfies Principal[]).map(p => ({ ...p, token: `e2e-${p.id}-${'x'.repeat(32)}` }));
