@@ -9,6 +9,7 @@ import { mergeWriterIdle, mergeWriterSummary, type MergeWriterReads } from '../s
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -59,8 +60,8 @@ class World {
   }
   ports(): MergeWriterReads {
     const world = this;
-    return {
-      baseBranch: 'main', now: () => start, parallel: this.parallel, cores: 8,
+    return mergeWriterReadsFixture({
+      now: () => start, parallel: this.parallel, cores: 8,
       fetch: async () => world.main[0]!,
       merge: async (head, baseTip) => {
         const n = Array.from({ length: world.count }, (_, index) => index + 1).find(entry => world.head(entry) === head)!;
@@ -88,7 +89,7 @@ class World {
       },
       holds: async commit => world.main.includes(commit),
       record: async (item, event) => { const n = Number(item.key.slice(3)); world.recorded.set(n, [...(world.recorded.get(n) ?? []), event]); },
-    };
+    });
   }
 }
 

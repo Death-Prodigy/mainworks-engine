@@ -12,6 +12,7 @@ import type { MasterSession } from '../src/cli/master/session.js';
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { acquireVerificationSlot, readHeavyDrain, requestHeavyDrain, resumeHeavyDrain, slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { loopConfig } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -51,8 +52,8 @@ function world(directory: string) {
       ...(delivered ? { stage: 'done', delivery: { mergedAt: iso(start), mergeSha: ledger!.mergeSha!, authorizationRevision: 1 } } : { stage: 'build' }),
     } as never);
   });
-  const ports = (): MergeWriterReads => ({
-    baseBranch: 'main', now: () => start, parallel: 1, drain: () => readHeavyDrain(directory),
+  const ports = (): MergeWriterReads => mergeWriterReadsFixture({
+    now: () => start, parallel: 1, drain: () => readHeavyDrain(directory),
     fetch: async () => main[0]!,
     merge: async (sha1, baseTip) => { const n = [1, 2].find(entry => head(entry) === sha1)!, mergeSha = sha(`merge:${sha1}:${baseTip}`); merges.set(mergeSha, n); return { mergeSha, files: [`src/item-${n}.ts`] }; },
     trial: async mergeSha => {
@@ -101,7 +102,7 @@ test('e2e:heavy-work-drain — a running trial finishes under a drain while queu
   assert.deepEqual(mergeWriterSummary(state.mergeWriter, start).queue.map(entry => entry.key), ['GY-2'], 'the waiting head keeps its queue place');
 
   // GY-3450: the batch gate is the deploy path — a drain never stops it.
-  const gateReads = { ...effects.mergeWriter!, git: async () => { throw new Error('git'); }, gate: { root: base, repository: 'owner/project' } } as MergeWriterReads;
+  const gateReads = mergeWriterReadsFixture({ ...effects.mergeWriter!, git: async () => { throw new Error('git'); }, gate: { root: base, repository: 'owner/project' } });
   const gateCycle = { state, effects: { ...effects, mergeWriter: gateReads }, snapshot: { work: [], now: iso(start) }, now: () => start, log: () => {} } as unknown as Parameters<typeof batchGateStep>[0];
   const flights = await batchGateStep(gateCycle);
   assert.ok(flights?.gate, 'the batch gate starts while drained');

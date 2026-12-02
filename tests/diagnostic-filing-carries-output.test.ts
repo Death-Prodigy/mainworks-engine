@@ -4,10 +4,10 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { bootstrapGate, runDiagnostics } from '../src/batch-gate.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { runTrialE2eGroup } from '../src/merge-writer/e2e-trial.js';
 import { commandApplication } from '../src/merge-writer/serve-head.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3265: a diagnostic run on main whose e2e case fails at a named step files an item naming the
@@ -22,17 +22,16 @@ test('e2e:diagnostic-filing-carries-output — a fixture diagnostic run on main 
   }));
   const target = commandApplication({ command: 'true', url: 'http://127.0.0.1:1', readySeconds: 1 });
   const filed: { key: string; description: string }[] = [];
-  const reads = {
-    baseBranch: 'main', now: Date.now, fetch: async () => 'a'.repeat(40),
-    git: async (args: string[]) => args[0] === 'ls-tree' ? 'fixture-red.json' : '',
-    trial: async (_commit: string, _files: readonly string[], item: { criteria: { proofs: string[] }[] }) => {
+  const reads = mergeWriterReadsFixture({
+    git: async args => args[0] === 'ls-tree' ? 'fixture-red.json' : '',
+    trial: async (_commit, _files, item) => {
       const proofs = item.criteria.flatMap(criterion => criterion.proofs);
       const e2e = proofs.length ? await runTrialE2eGroup(target, proofs, { worktree, mergeSha: 'a'.repeat(40), proofs, env: { PATH: process.env.PATH ?? '' }, scratch: worktree,
         budgetMs: 60_000, holds: async () => true, log: () => {} }, 'http://127.0.0.1:1') : [];
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {}, e2e } as unknown as MergeTrialRun;
     },
-    createWork: async (input: { description: string }, key: string) => { filed.push({ key, description: input.description }); return { key: 'GY-1' }; },
-  } as unknown as MergeWriterReads;
+    createWork: async (input, key) => { filed.push({ key, description: input.description }); return { key: 'GY-1' }; },
+  });
   const record = bootstrapGate('owner/project', 'b'.repeat(40));
   assert.deepEqual(await runDiagnostics(batchGatePorts({ ...reads, git: reads.git! }, []), record), ['e2e:fixture-red']);
   const description = filed.find(entry => entry.key === 'diagnostic:e2e:fixture-red')?.description ?? '';

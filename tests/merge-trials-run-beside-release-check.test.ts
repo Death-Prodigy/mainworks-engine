@@ -5,7 +5,7 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { bootstrapGate, gateRecordPath, gateSummary, readGateRecord, writeGateRecord } from '../src/batch-gate.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
-import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterIdle, mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { batchGateBusySlots } from '../src/daemon/trial-slots.js';
 import type { Cycle } from '../src/daemon/cycle.js';
@@ -14,7 +14,7 @@ import { trialStartOrder } from '../src/merge-writer/trial-load.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
-import { cycleConfig, iso, sha, testStageItem } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, iso, mergeWriterReadsFixture, sha, testStageItem } from './helpers/merge-writer-cycle.js';
 
 // GY-4166: while a release check runs, merge trials keep at least half of the trial slots and start
 // within one cycle when a slot in that half is free; no limit is raised, and the release check still
@@ -159,8 +159,8 @@ test('integration:merge-trials-run-beside-release-check — a release check tryi
   let mergeStartedBeforeGateEnd = false;
   const gateObservedChecks: string[] = [];
 
-  const reads: MergeWriterReads = {
-    baseBranch: 'main', now: () => start, fetch: async () => tip, cores: 4, parallel: 2,
+  const reads = mergeWriterReadsFixture({
+    now: () => start, fetch: async () => tip, cores: 4, parallel: 2,
     git: async (args, extra) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', env: { ...env, ...extra } }),
     gate: { root: coordinator, repository },
     merge: async head => ({ mergeSha: sha(`merge:${head}`), files: ['src/b.ts'] }),
@@ -187,10 +187,7 @@ test('integration:merge-trials-run-beside-release-check — a release check tryi
         e2e: (item.criteria?.flatMap(c => c.proofs) ?? []).filter(p => p.startsWith('e2e:')).map(proof => ({ proof, case: proof.slice(4), executed: 1, failed: 0, missing: false })),
       };
     },
-    push: async () => 'pushed',
-    holds: async () => false,
-    record: async () => {},
-  };
+  });
 
   const state = emptyDaemonState(config);
   const cycle = {

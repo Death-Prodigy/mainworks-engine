@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { repeatedFailureCause } from '../src/daemon/repeated-failure.js';
 import { bootstrapGate, gateRecordPath, writeGateRecord } from '../src/batch-gate.js';
 import { lessonCommand } from '../src/master/lessons.js';
 import { loopConfig } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { readProjectMemory, recordedMasterMemory, thisWeekReport, writeProjectMemory } from '../src/project-memory.js';
 import { masterLessons } from '../src/model/project-memory.js';
 import type { Work } from '../src/model/work.js';
@@ -48,10 +48,10 @@ test('integration:lessons-become-code — the master pass files an item per enfo
     credentials: async () => ({}),
     closeSession: () => {},
     dispatch: async () => ({ pane: 'p1', epoch: 1 }),
-    mergeWriter: { createWork: async (input: { title: string; criteria: { proofs: string[] }[] }, key: string) => {
+    mergeWriter: mergeWriterReadsFixture({ createWork: async (input, key) => {
       filed.push({ key, title: input.title, proofs: input.criteria.flatMap(criterion => criterion.proofs) });
       return { key: `GY-${500 + filed.length}` };
-    } } as unknown as MergeWriterReads,
+    } }),
     recordedMasterMemory: () => recordedMasterMemory(root),
     // As the production persist does: the loop's copy of project memory is mirrored to the file when it changed.
     persist: async state => { const memory = JSON.stringify(state.projectMemory); if (memory !== written) { written = memory; writes = writes.then(() => writeProjectMemory(root, JSON.parse(memory))); } await writes; },

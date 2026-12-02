@@ -10,11 +10,11 @@ import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord } from '
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { gateTrialKey } from '../src/merge-writer/trial-load.js';
 import { trialRunFiles, trialRunsDirectory, type TrialRunHandle, type TrialRunRequest, type TrialRunSpec } from '../src/merge-writer/trial-run.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { until } from './helpers/until.js';
@@ -79,11 +79,9 @@ function world(checkout: string) {
     runs.set(directory, { request, settled: false, waiters: [] });
   };
 
-  const reads = (loopId: number): MergeWriterReads => ({
-    baseBranch: 'main', now: Date.now,
+  const reads = (loopId: number) => mergeWriterReadsFixture({
     fetch: async () => { git(checkout, 'fetch', '-q', 'origin', 'main'); return git(checkout, 'rev-parse', 'origin/main'); },
     git: async (args, extra) => execFileSync('git', ['-C', checkout, ...args], { encoding: 'utf8', env: { ...env, ...extra } }),
-    merge: async () => { throw new Error('unused'); },
     trial: async () => { throw new Error('diagnostics should run detached, not in-process'); },
     launchTrialRun: request => {
       const directory = join(trialRunsDirectory(checkout), `diagnostics-${runs.size + 1}`);
@@ -98,10 +96,9 @@ function world(checkout: string) {
       adopted.push(ref.directory);
       return watch(ref.directory, loopId);
     },
-    push: async () => 'pushed', holds: async () => true, record: async () => undefined,
-    createWork: async () => ({ key: 'GY-900' }),
+    holds: async () => true, createWork: async () => ({ key: 'GY-900' }),
     gate: { root: checkout, repository },
-  } as MergeWriterReads);
+  });
 
   const loop = () => {
     const id = ++activeLoop;

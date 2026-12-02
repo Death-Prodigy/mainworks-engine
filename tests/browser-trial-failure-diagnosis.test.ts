@@ -10,7 +10,7 @@ import { trialFailureReason, type MergeTrialRun } from '../src/merge-writer/exec
 import { trialAndPushRevert } from '../src/merge-writer/serve-revert.js';
 import { bootstrapGate, runDiagnostics } from '../src/batch-gate.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 
@@ -122,13 +122,12 @@ test('e2e:browser-trial-failure-diagnosis — a browser run failing beside passi
   assert.equal(trialFailureReason({ run: { ...verdict, failingCase: undefined, timedOut: true } }) !== null, true, 'a time-out-only browser run still refuses naming its files');
 
   // The batch gate's scheduled diagnostic files the same identity with the output that proves it.
-  const gateReads = (stdout: () => string, filed: { key: string; description: string }[]): MergeWriterReads => ({
-    baseBranch: 'main', now: Date.now,
+  const gateReads = (stdout: () => string, filed: { key: string; description: string }[]) => mergeWriterReadsFixture({
     fetch: async () => base,
-    git: async (args: string[]) => args[0] === 'ls-tree' ? '' : '',
-    trial: async (commit: string, files: readonly string[]) => await trialOf(commit, files, stdout) as unknown as MergeTrialRun,
-    createWork: async (input: { description: string }, key: string) => { filed.push({ key, description: input.description }); return { key: 'GY-1' }; },
-  }) as unknown as MergeWriterReads;
+    git: async args => args[0] === 'ls-tree' ? '' : '',
+    trial: async (commit, files) => await trialOf(commit, files, stdout) as unknown as MergeTrialRun,
+    createWork: async (input, key) => { filed.push({ key, description: input.description }); return { key: 'GY-1' }; },
+  });
   const filed: { key: string; description: string }[] = [];
   const reads = gateReads(browserFailureOutput, filed);
   const record = bootstrapGate('owner/project', base);

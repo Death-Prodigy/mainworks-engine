@@ -5,14 +5,14 @@ import assert from 'node:assert/strict';
 import { evaluateLandability } from '../src/model-boundary/landability.js';
 import { landabilityRefusals } from '../src/model/landability.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
-import { mergeWriterIdle, mergeWriterInFlight, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterIdle, mergeWriterInFlight, mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model/work.js';
 import { observationFixture } from './helpers/observation-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
-import { base, cycleConfig, iso, ledgerOf, sha } from './helpers/merge-writer-cycle.js';
+import { base, cycleConfig, iso, ledgerOf, mergeWriterReadsFixture, sha } from './helpers/merge-writer-cycle.js';
 
 // GY-1528: the control-plane merger switches off the gates the decided model retired — producer
 // sessions and budget blockers — while github mode keeps each
@@ -93,9 +93,8 @@ test('unit:merge-writer-waits-out-upgrade — the cycle in which a merge lands s
   const work = [item('control-plane', ['src/app.ts'], { gates: passed, stageEnteredAt: iso(start - 120_000) }),
     item('control-plane', ['src/app.ts'], { id: 'w2', key: 'GY-2', gates: passed, stageEnteredAt: iso(start - 60_000), candidate: candidate2, observation: { ...observation('control-plane', ['src/app.ts']), candidate: candidate2 } })];
   const trialled: string[] = [];
-  const reads = { baseBranch: 'main', now: () => start, fetch: async () => base, merge: async (headSha: string) => ({ mergeSha: sha(`merge:${headSha}`), files: ['src/app.ts'], addedOrModified: ['e2e/cases/item-ships.json'] }),
-    trial: async (_mergeSha: string, _files: string[], target: Work) => { trialled.push(target.key); return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: { 'unit:item-works': { executed: 1, failed: 0 }, 'integration:item-holds': { executed: 1, failed: 0 }, 'e2e:item-ships': { executed: 1, failed: 0 } } }; },
-    push: async () => 'pushed', holds: async () => false, record: async () => {}} as unknown as MergeWriterReads;
+  const reads = mergeWriterReadsFixture({ now: () => start, merge: async headSha => ({ mergeSha: sha(`merge:${headSha}`), files: ['src/app.ts'], addedOrModified: ['e2e/cases/item-ships.json'] }),
+    trial: async (_mergeSha, _files, target) => { trialled.push(target.key); return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: { 'unit:item-works': { executed: 1, failed: 0 }, 'integration:item-holds': { executed: 1, failed: 0 }, 'e2e:item-ships': { executed: 1, failed: 0 } } }; } });
   const state = emptyDaemonState(config);
   const cycle = () => ({ state, effects: loopEffects({ mergeWriter: reads, fileFaultClass: async () => ({ key: 'GY-900' }) } as unknown as DaemonEffects), now: () => start, snapshot: { work, now: iso(start) }, performed: [] as any[] }) as unknown as Cycle;
   await mergeWriterStep(cycle());
@@ -114,9 +113,8 @@ test('unit:upgrade-waits-for-trial — the merge writer reports a trial in fligh
   const work = [item('control-plane', ['src/app.ts'], { gates: passed, stageEnteredAt: iso(start - 60_000) })];
   let release: () => void = () => {};
   const held = new Promise<void>(resolve => { release = resolve; });
-  const reads = { baseBranch: 'main', now: () => start, fetch: async () => base, merge: async (headSha: string) => ({ mergeSha: sha(`merge:${headSha}`), files: ['src/app.ts'], addedOrModified: ['e2e/cases/item-ships.json'] }),
-    trial: async () => { await held; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: { 'unit:item-works': { executed: 1, failed: 0 }, 'integration:item-holds': { executed: 1, failed: 0 }, 'e2e:item-ships': { executed: 1, failed: 0 } } }; },
-    push: async () => 'pushed', holds: async () => false, record: async () => {}} as unknown as MergeWriterReads;
+  const reads = mergeWriterReadsFixture({ now: () => start, merge: async headSha => ({ mergeSha: sha(`merge:${headSha}`), files: ['src/app.ts'], addedOrModified: ['e2e/cases/item-ships.json'] }),
+    trial: async () => { await held; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: { 'unit:item-works': { executed: 1, failed: 0 }, 'integration:item-holds': { executed: 1, failed: 0 }, 'e2e:item-ships': { executed: 1, failed: 0 } } }; } });
   const state = emptyDaemonState(config);
   const cycle = { state, effects: loopEffects({ mergeWriter: reads, fileFaultClass: async () => ({ key: 'GY-900' }) } as unknown as DaemonEffects), now: () => start, snapshot: { work, now: iso(start) }, performed: [] as any[] } as unknown as Cycle;
   assert.equal(mergeWriterInFlight(state), false, 'nothing in flight before a trial starts');
