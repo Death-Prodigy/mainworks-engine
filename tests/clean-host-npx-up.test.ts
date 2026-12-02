@@ -255,27 +255,21 @@ test('e2e:clean-host-npx-up — a fresh account runs npx @cryptob1/graphyard up 
 
   // What the image build adds to that tree: the built dashboard and server (ignored by Git, so the tree stays the commit's).
   // Reuse the checkout's already-built server entry (run-tests.ts builds it once per run) and dashboard HTML instead of running a fresh vite+esbuild pass per test.
-  const serverBundle = builtEntry(source, 'server');
+  // Without a built dashboard, vite builds the checkout's web/ into this run's private dist only: the checkout's
+  // dist/ (its own outDir, which vite empties) holds the entries other test files are running.
   const built = (async () => {
     const dist = join(upstream, 'dist');
-    mkdirSync(dist, { recursive: true });
     if (existsSync(join(source, 'dist', 'index.html'))) {
+      mkdirSync(dist, { recursive: true });
       symlinkSync(join(source, 'dist', 'index.html'), join(dist, 'index.html'));
       if (existsSync(join(source, 'dist', 'assets'))) symlinkSync(join(source, 'dist', 'assets'), join(dist, 'assets'));
     } else {
       const vite = join(dirname(createRequire(join(source, 'package.json')).resolve('vite/package.json')), 'bin', 'vite.js');
-      assert.equal((await run(process.execPath, [vite, 'build', '--configLoader', 'runner'], { cwd: clean ? source : upstream, env: process.env })).code, 0, vite);
-      if (clean) {
-        symlinkSync(join(source, 'dist', 'index.html'), join(dist, 'index.html'));
-        if (existsSync(join(source, 'dist', 'assets'))) symlinkSync(join(source, 'dist', 'assets'), join(dist, 'assets'));
-      }
+      assert.equal((await run(process.execPath, [vite, 'build', '--configLoader', 'runner', '--outDir', dist, '--emptyOutDir'], { cwd: source, env: process.env })).code, 0, vite);
     }
-    if (serverBundle) {
-      symlinkSync(serverBundle, join(dist, 'server.mjs'));
-    } else {
-      assert.equal((await run(process.execPath, [join(source, 'bin/built-entry.mjs')], { cwd: clean ? source : upstream, env: process.env })).code, 0, 'bin/built-entry.mjs');
-      if (clean) symlinkSync(join(source, 'dist', 'server.mjs'), join(dist, 'server.mjs'));
-    }
+    // bin/built-entry.mjs writes each entry beside and renames it over, so rebuilding a stale checkout's entries never removes one another file is running.
+    if (!builtEntry(source, 'server')) assert.equal((await run(process.execPath, [join(source, 'bin/built-entry.mjs')], { cwd: source, env: process.env })).code, 0, 'bin/built-entry.mjs');
+    symlinkSync(join(source, 'dist', 'server.mjs'), join(dist, 'server.mjs'));
   })();
 
   // Actions and this offline proof build and invoke the exact same publisher entry point.
