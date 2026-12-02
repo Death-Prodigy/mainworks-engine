@@ -248,7 +248,7 @@ test(`e2e:confined-master-main-herdr — a fixture install migrated from its pri
 test('unit:tests/confined-master-main-herdr.test.ts — a master pane a Herdr migration left in the moved-away workspace is closed through the recorded private instance once, and the master relaunches; a pane in the current workspace, or with no instance recorded, is not', async () => {
   const { runCycle } = await import('../src/daemon/cycle.js');
   const { emptyDaemonState } = await import('../src/daemon/state.js');
-  const { loopConfig } = await import('./helpers/loop-fixture.js');
+  const { loopConfig, loopEffects } = await import('./helpers/loop-fixture.js');
   const directory = await temporaryDirectory('confined-master-relaunch');
   const instance = { configHome: join(directory, 'herdr'), session: 'gy-fixture' };
   const MASTER = 'graphyard-master-project';
@@ -256,18 +256,14 @@ test('unit:tests/confined-master-main-herdr.test.ts — a master pane a Herdr mi
   const state = emptyDaemonState(config);
   state.master = { ...state.master, agentName: MASTER, pane: 'wPrivate:p2', runtime: 'claude', account: 'a', session: 'session-a', startedAt: new Date(Date.now() - 3_600_000).toISOString() };
   const closed: { pane: string; instance: typeof instance }[] = [], ended: string[] = [], launched: string[] = [];
-  const effects = {
-    snapshot: async () => ({ work: [], now: new Date().toISOString() }),
-    herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
+  const effects = loopEffects({
     dispatch: async () => { throw new Error('no dispatch'); },
     masterSession: {
       launch: async () => { launched.push(`pane-${launched.length + 1}`); return { agentName: MASTER, pane: `pane-${launched.length}`, runtime: 'claude', account: 'a', session: 'session-b' }; },
       end: async (session: string) => { ended.push(session); },
       closeMigratedPane: async (pane: string, target: typeof instance) => { closed.push({ pane, instance: target }); },
     },
-    persist: async () => {},
-  };
+  });
   // The migrated-away pane is invisible to the current inventory; the cycle closes it through the
   // private instance and relaunches the master into the main workspace.
   await runCycle(config, state, effects as never);
