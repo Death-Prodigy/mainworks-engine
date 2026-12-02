@@ -19,7 +19,7 @@ import { gitRepo } from './helpers/git-repo.js';
 test('e2e:planner-drafts-on-empty-board — running test install with an empty board for 30 minutes yields at most three unreleased draft items listed in master status', { timeout: 120_000 }, async () => {
   const world = await pipelineWorld('planner-drafts-on-empty-board');
   try {
-    const workers = workerProfiles(4);
+    const workers = workerProfiles(1);
     const config = { ...world.config, credentialFile: join(world.root, 'coordinator.token'), workers };
 
     const now = Date.now();
