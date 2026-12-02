@@ -17,7 +17,9 @@ const apiResponseDelayMs = 40;
 const terminalResponseDelayMs = 40;
 const terminalFirstFrameDelayMs = 40;
 
-test('integration:master-page-ux-pane-change-under-load — pane changes and drop-terminals replace the terminal screen 20 of 20 times under injected slow responses', async () => {
+// GY-4602: pane-change-replaces-screen-pinned forces the viewport/write race once.
+// Keep this full browser workload and every assertion, without twenty retries.
+test('integration:master-page-ux-pane-change-under-load — pane changes and drop-terminals replace the terminal screen under injected slow responses', async () => {
   await ensureDashboardBuilt(process.cwd());
   const shared = await startMasterUxServers(engine, {
     count: 1,
@@ -39,11 +41,11 @@ test('integration:master-page-ux-pane-change-under-load — pane changes and dro
         GRAPHYARD_BROWSER_DIST: resolve('dist'),
         GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER: '1',
         MASTER_UX_SHARED_SERVERS: shared.config,
-        MASTER_UX_REPEAT: process.env.MASTER_UX_REPEAT || '20',
+        MASTER_UX_REPEAT: '1',
       },
       stdio: 'pipe',
     });
-    assert.equal(finished.code, 0, `pane-change under load failed; 20 of 20 must pass:\n${finished.stderr.slice(-4_000)}\n${finished.stdout.slice(-6_000)}`);
+    assert.equal(finished.code, 0, `pane-change under load failed:\n${finished.stderr.slice(-4_000)}\n${finished.stdout.slice(-6_000)}`);
   } finally {
     await shared.close();
   }
