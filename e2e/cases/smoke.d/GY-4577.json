@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "runTrialAttempt's remote-step, local-fallback and check-execution paths stay merged and trial.ts stays at least 120 lines under 1,965 (GY-4577)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/trial-merged-paths.test.ts",
+  "timeoutSeconds": 60
+}
