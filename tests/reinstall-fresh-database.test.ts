@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { UpDependencies, UpEvent, UpRequest } from '../src/up.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 
@@ -18,7 +19,6 @@ const up = () => import('../src/up.js');
 const SERVER = 'http://127.0.0.1:4310';
 const OPERATOR_TOKEN = '/install/acme-shop/tokens/acme-shop-operator.token';
 const ADMIN = 'a'.repeat(40), MASTER = 'm'.repeat(40);
-const yieldTurn = () => new Promise<void>(accept => setImmediate(accept));
 
 interface Plane { agents: { id: string; token: string; revoked?: boolean }[] }
 /** The control plane: the admin and the coordinator always answer; an operator agent only while its database row exists and is not revoked; anything else is 401. */
@@ -82,22 +82,16 @@ test('unit:reinstall-fresh-database — up re-issues the coordinator and operato
     if (joined === 'master restart') { await stopLoop(); await startLoop(); return { code: 0, stdout: '{}' }; }
     return { code: 0, stdout: '{}' };
   };
-  let clock = 0, stops = 0, admin = true, listingFails = false;
+  let stops = 0, admin = true, listingFails = false;
   const fetcher = (): typeof fetch => async (input, init) => listingFails && String(input).endsWith('/api/operator-agents') ? new Response('{}', { status: 503 }) : planeFetch(plane)(input, init);
-  const deps = (events: UpEvent[]): UpDependencies => ({
-    root, pollMs: 1, emit: event => { events.push(event); }, cli,
-    now: () => clock, sleep: async ms => { clock += ms; await yieldTurn(); },
-    serverUrl: async () => SERVER, masterToken: async () => MASTER,
+  const deps = (events: UpEvent[]): UpDependencies => upDependenciesFixture(root, {
+    events, cli,
     operatorToken: async file => file === OPERATOR_TOKEN && admin ? ADMIN : null,
     status: async () => green(loop !== null),
     credentialAnswers: token => recordedCredentialAnswers(root, SERVER, fetcher(), token),
     stopLoop: async () => { stops++; await stopLoop(); return { unit: null }; },
-    publishOnboarding: async () => null,
-    // The repository exists: the control-plane merger's preflight creates it only when missing.
-    gh: async () => ({ code: 0, stdout: '{}' }), git: async () => ({ code: 0, stdout: '', stderr: '' }),
-    // GY-4123: the plane answers its health check; only a re-issue installs it again.
     controlPlaneAnswers: async () => true,
-    installDirectory: () => join(credentials, 'install'), ensureDeployKey: async () => join(credentials, 'install', 'deploy-key'),
+    installDirectory: () => join(credentials, 'install'),
   });
   const request: UpRequest = { repository: 'acme/shop', provider: 'compose', agent: false, master: 'claude' };
   const count = (command: string) => { const [first, second] = command.split(' '); return calls.filter(args => args[0] === first && (first === 'install' ? args.includes(second) : args[1] === second)).length; };

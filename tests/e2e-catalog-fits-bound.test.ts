@@ -8,12 +8,12 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { bootstrapGate, gateLimitMs, gateRecordPath, readGateRecord, writeGateRecord } from '../src/batch-gate.js';
 import { batchGatePorts, batchGateStep } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { localOnlyTestPattern, type HostReading } from '../src/merge-writer/remote-shards.js';
 import { trialRunsDirectory, type TrialRunHandle, type TrialRunRequest } from '../src/merge-writer/trial-run.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
 
@@ -66,11 +66,10 @@ async function placed(hosts: readonly HostReading[]) {
   const ran: { host: string; cases: string[]; timeout?: number }[] = [];
   const lsTrees: string[][] = [];
   const caseReads = new Map<string, number>();
-  const reads = {
-    baseBranch: 'main', now: Date.now, fetch: async () => 'a'.repeat(40),
+  const reads = mergeWriterReadsFixture({
     // GY-4477/GY-4458/GY-4480: ls-tree answers as git does — the catalog for `COMMIT:e2e/cases`, and the
     // recursive `e2e/cases/` tree for `-r --name-only COMMIT -- e2e/cases/`.
-    git: async (args: string[]) => {
+    git: async args => {
       if (args[0] === 'ls-tree') {
         lsTrees.push([...args]);
         return args[2]!.endsWith(':e2e/cases') ? catalog.map(id => `${id}.json`).join('\n') : catalogTree;
@@ -79,15 +78,15 @@ async function placed(hosts: readonly HostReading[]) {
       if (args[0] === 'show' && path.startsWith('e2e/cases/')) caseReads.set(path, (caseReads.get(path) ?? 0) + 1);
       return text(path);
     },
-    trial: async (_commit: string, _files: readonly string[], item: { criteria: { proofs: string[] }[] }, ...rest: unknown[]) => {
+    trial: async (_commit, _files, item, ...rest) => {
       const proofs = item.criteria.flatMap(criterion => criterion.proofs);
       if (proofs.length) ran.push({ host: 'local', cases: proofs, timeout: rest[6] as number | undefined });
       return passing(proofs);
     },
     gate: { root, repository: 'o/r',
       catalogHosts: async () => ({ hosts: [...hosts], close: async () => {},
-        run: async (host: string, _index: number, cases: readonly string[]) => { ran.push({ host, cases: [...cases] }); return passing(cases).e2e; } }) },
-  } as unknown as MergeWriterReads;
+        run: async (host, _index, cases) => { ran.push({ host, cases: [...cases] }); return passing(cases).e2e!; } }) },
+  });
   return { ran, lsTrees, caseReads, result: await batchGatePorts({ ...reads, git: reads.git! }, []).diagnose('b'.repeat(40)) };
 }
 
@@ -158,27 +157,26 @@ test('integration:e2e-catalog-fits-bound — after a loop restart each of this m
   };
   const loop = () => {
     const id = ++active;
-    const reads = {
-      baseBranch: 'main', now: Date.now,
+    const reads = mergeWriterReadsFixture({
       fetch: async () => { git(checkout, 'fetch', '-q', 'origin', 'main'); return git(checkout, 'rev-parse', 'origin/main'); },
-      git: async (args: string[], extra?: Record<string, string>) => (await execFileAsync('git', ['-C', checkout, ...args], { encoding: 'utf8', env: { ...env, ...extra } })).stdout,
+      git: async (args, extra) => (await execFileAsync('git', ['-C', checkout, ...args], { encoding: 'utf8', env: { ...env, ...extra } })).stdout,
       trial: async () => { throw new Error('the diagnostics run detached, not in-process'); },
       // The suite ends at once; a lane of the catalog waits.
-      launchTrialRun: (request: TrialRunRequest) => {
+      launchTrialRun: request => {
         const directory = join(trialRunsDirectory(checkout), `diagnostics-${runs.size + 1}`);
         runs.set(directory, { request, settled: request.changedFiles.includes('package.json'), waiters: [] });
         launched.push(directory);
         return watch(directory, id);
       },
-      adoptTrialRun: async (ref: { directory: string; mergeSha: string }) => {
+      adoptTrialRun: async ref => {
         const entry = runs.get(ref.directory);
         if (!entry || entry.request.mergeSha !== ref.mergeSha) return null;
         adopted.push(ref.directory);
         return watch(ref.directory, id);
       },
-      push: async () => 'pushed', holds: async () => true, record: async () => undefined, createWork: async () => ({ key: 'GY-900' }),
+      holds: async () => true, createWork: async () => ({ key: 'GY-900' }),
       gate: { root: checkout, repository },
-    } as unknown as MergeWriterReads;
+    });
     return { state: emptyDaemonState({ url: 'http://127.0.0.1:1', repository } as never), effects: { mergeWriter: reads } as never, snapshot: { work: [], now: new Date().toISOString() } as never, performed: [], now: Date.now, log: () => {} };
   };
 
@@ -278,9 +276,8 @@ test('integration:e2e-catalog-fits-bound — placement reads each case\'s own .d
   const syntheticLsTrees: string[][] = [];
   const syntheticReads = new Map<string, number>();
   const syntheticRan: { host: string; cases: string[] }[] = [];
-  const synthetic = {
-    baseBranch: 'main', now: Date.now, fetch: async () => 'a'.repeat(40),
-    git: async (args: string[]) => {
+  const synthetic = mergeWriterReadsFixture({
+    git: async args => {
       if (args[0] === 'ls-tree') {
         syntheticLsTrees.push([...args]);
         if (args[2]?.endsWith(':e2e/cases')) return 'alpha.json\nbeta.json';
@@ -292,7 +289,7 @@ test('integration:e2e-catalog-fits-bound — placement reads each case\'s own .d
       if (!(path in files)) throw new Error(`missing ${path}`);
       return files[path]!;
     },
-    trial: async (_commit: string, _files: readonly string[], item: { criteria: { proofs: string[] }[] }) => {
+    trial: async (_commit, _files, item) => {
       const proofs = item.criteria.flatMap(criterion => criterion.proofs);
       if (proofs.length) syntheticRan.push({ host: 'local', cases: proofs });
       return passing(proofs);
@@ -301,10 +298,10 @@ test('integration:e2e-catalog-fits-bound — placement reads each case\'s own .d
       root, repository: 'o/r',
       catalogHosts: async () => ({
         hosts: [reading('gy-compute@remote', 24, 0)], close: async () => {},
-        run: async (host: string, _index: number, cases: readonly string[]) => { syntheticRan.push({ host, cases: [...cases] }); return passing(cases).e2e; },
+        run: async (host, _index, cases) => { syntheticRan.push({ host, cases: [...cases] }); return passing(cases).e2e!; },
       }),
     },
-  } as unknown as MergeWriterReads;
+  });
   const syntheticResult = await batchGatePorts({ ...synthetic, git: synthetic.git! }, []).diagnose('b'.repeat(40));
   assert.deepEqual(syntheticResult.failed, []);
   assert.equal(syntheticLsTrees.filter(args => !args[2]?.endsWith(':e2e/cases')).length, 1, 'one recursive ls-tree for all .d files');

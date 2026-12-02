@@ -5,7 +5,8 @@ import { chmod, mkdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { runUp, type UpDependencies, type UpEvent, type UpRequest } from '../src/up.js';
+import { runUp, type UpEvent, type UpRequest } from '../src/up.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
 
 // GY-4123: up checks each step's real result, not a stored flag. A run interrupted after the image
 // step leaves a container behind; the rerun installs the control plane, points origin at the SSH
@@ -13,7 +14,6 @@ import { runUp, type UpDependencies, type UpEvent, type UpRequest } from '../src
 // deploy.env at 0600, and runs one contained npm ci on main. A later rerun leaves what answers alone
 // and repairs a control plane that stopped answering whatever up.json records.
 
-const SERVER = 'http://127.0.0.1:4310';
 const request = (): UpRequest => ({ repository: 'owner/project', provider: 'compose', agent: false, master: 'claude' });
 
 /** A checkout, its GitHub stand-in (a bare repository) and an `ssh` that serves it only to the deploy key. */
@@ -43,16 +43,12 @@ function host(fx: Awaited<ReturnType<typeof fixture>>) {
   const state = { image: false, container: 'none' as 'none' | 'stopped' | 'running', applies: 0, interrupt: true, masterInit: false, sshFail: '' as string, npmCi: [] as string[], npmCiCode: 0 };
   const events: UpEvent[] = [];
   const env = () => ({ ...process.env, PATH: `${fx.bin}:${process.env.PATH}`, EXPECTED_KEY: fx.key, BARE: fx.bare, ...(state.sshFail ? { SSH_FAIL: state.sshFail } : {}) });
-  const deps: UpDependencies = {
-    root: fx.root, pollMs: 1, emit: event => { events.push(event); }, now: () => 0, sleep: async () => {},
-    serverUrl: async () => SERVER, masterToken: async () => 'm'.repeat(40), operatorToken: async () => 'a'.repeat(40),
-    controlPlaneAnswers: async () => state.container === 'running',
+  const deps = upDependenciesFixture(fx.root, {
+    events, controlPlaneAnswers: async () => state.container === 'running',
     status: async () => state.container === 'running' && state.masterInit ? {
       fleet: { roles: [{ role: 'worker', accounts: ['claude-a'] }, { role: 'reviewer', accounts: ['claude-a'] }], accounts: [{ name: 'claude-a', enabled: true, loggedIn: true, eligible: true }] },
       serving: { onboarding: { onboarded: true, fault: null, features: [] } }, setup: { loop: true },
     } : null,
-    publishOnboarding: async () => null,
-    gh: async () => ({ code: 0, stdout: '{}' }),
     git: args => new Promise(accept => {
       const child = spawn('git', args, { cwd: fx.root, env: env(), stdio: ['ignore', 'pipe', 'pipe'] });
       let stdout = '', stderr = '';
@@ -82,7 +78,7 @@ function host(fx: Awaited<ReturnType<typeof fixture>>) {
       if (args[0] === 'master' && args[1] === 'init') { state.masterInit = true; return { code: 0, stdout: '{}' }; }
       return { code: 0, stdout: '{}' };
     },
-  };
+  });
   return { state, events, deps };
 }
 

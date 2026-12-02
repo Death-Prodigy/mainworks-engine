@@ -16,6 +16,7 @@ import { batchGateCauses } from '../src/daemon/master-stalled-delivery.js';
 import { checkoutRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import type { Work } from '../src/model.js';
 import { deployPorts } from './helpers/deploy-ports.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
@@ -64,11 +65,9 @@ function reads(coordinator: string, options: { gate?: { root: string; repository
   const run = (...args: string[]) => git(coordinator, ...args);
   const brokenCases = (commit: string) => run('ls-tree', '-r', '--name-only', commit, 'src').split('\n').filter(Boolean)
     .filter(file => run('show', `${commit}:${file}`) === 'broken').map(file => `e2e:case-${/f(\d+)/.exec(file)![1]}`);
-  const value: MergeWriterReads = {
-    baseBranch: 'main', now: Date.now,
+  const value: MergeWriterReads = mergeWriterReadsFixture({
     fetch: async () => { run('fetch', '-q', 'origin', 'main'); return run('rev-parse', 'origin/main'); },
     git: async (args, extra) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', env: { ...env, ...extra } }),
-    merge: async () => { throw new Error('unused'); },
     trial: async (commit, files, trialItem) => {
       await options.hold;
       const proofs = trialItem.criteria.flatMap(criterion => criterion.proofs);
@@ -79,10 +78,9 @@ function reads(coordinator: string, options: { gate?: { root: string; repository
     },
     push: async (sha, baseTip) => { run('push', '-q', `--force-with-lease=main:${baseTip}`, 'origin', `${sha}:main`); return 'pushed'; },
     holds: async () => true,
-    record: async () => undefined,
     createWork: async (input, key) => { filed.push({ title: input.title, key }); return { key: `GY-${100 + filed.length}` }; },
     ...(options.gate ? { gate: options.gate } : {}),
-  };
+  });
   return { value, trials, filed };
 }
 
@@ -509,8 +507,8 @@ test('unit:batch-gate-own-deadline — a gate run is bounded by its own 45-minut
   // The gate's trial port passes that bound down to the trial, which otherwise keeps the merge-trial deadline.
   {
     const seen: (number | undefined)[] = [];
-    const base: MergeWriterReads = { ...reads('/unused').value, trial: async (...args) => { seen.push(args[9]); return { build: 'pass', tests: { passed: 0, failed: [], files: 0 }, e2e: [] } as unknown as MergeTrialRun; } };
-    await batchGatePorts({ ...base, git: base.git! }, []).run(tip, ['build', 'affected'], ['src/a.ts'], 30 * 60_000);
+    const base = mergeWriterReadsFixture({ git: async () => '', trial: async (...args) => { seen.push(args[9]); return { build: 'pass', tests: { passed: 0, failed: [], files: 0 }, e2e: [] } as unknown as MergeTrialRun; } });
+    await batchGatePorts(base, []).run(tip, ['build', 'affected'], ['src/a.ts'], 30 * 60_000);
     assert.deepEqual(seen, [30 * 60_000]);
     const timeouts: number[] = [];
     const writer = mergeWriterReads({ baseBranch: 'main', run: {}, repository } as never, '/unused', async () => '', { base: '/unused', record: async () => undefined,
@@ -565,9 +563,9 @@ test('unit:batch-gate-catalog-by-measured-time — the gate runs the whole E2E c
   // The full catalog still runs as the scheduled diagnostic, whatever the gate runs.
   const { batchGatePorts } = await import('../src/daemon/cycle-batch-gate.js');
   const seen: string[][] = [];
-  const base: MergeWriterReads = { ...reads('/unused').value, git: async args => args[0] === 'ls-tree' ? catalog.map(id => `${id}.json`).join('\n') : '',
-    trial: async (_commit, _files, trialItem) => { seen.push(trialItem.criteria.flatMap(criterion => criterion.proofs)); return { build: 'pass', tests: { passed: 0, failed: [], files: 0 }, e2e: [] } as unknown as MergeTrialRun; } };
-  await batchGatePorts({ ...base, git: base.git! }, []).diagnose(verified);
+  const base = mergeWriterReadsFixture({ git: async args => args[0] === 'ls-tree' ? catalog.map(id => `${id}.json`).join('\n') : '',
+    trial: async (_commit, _files, trialItem) => { seen.push(trialItem.criteria.flatMap(criterion => criterion.proofs)); return { build: 'pass', tests: { passed: 0, failed: [], files: 0 }, e2e: [] } as unknown as MergeTrialRun; } });
+  await batchGatePorts(base, []).diagnose(verified);
   assert.deepEqual(seen.at(-1)!.sort(), catalog.map(id => `e2e:${id}`).sort(), 'the diagnostic runs the whole catalog');
 });
 
@@ -844,7 +842,7 @@ test('e2e:diagnostic-failure-details — a scheduled diagnostic through batchGat
   const { batchGatePorts } = await import('../src/daemon/cycle-batch-gate.js');
   const steps: Record<string, string> = { 'e2e:hard-math-smoke': 'step 2 solve the fixture: expected 42, received 41' };
   const filed: { key: string; description: string }[] = [];
-  const base: MergeWriterReads = { ...reads('/unused').value,
+  const base = mergeWriterReadsFixture({
     git: async args => args[0] === 'ls-tree' ? 'hard-math-smoke.json\nsmoke.json\nother.json' : '',
     trial: async (_commit, _files, trialItem) => {
       const proofs = trialItem.criteria.flatMap(criterion => criterion.proofs);
@@ -852,9 +850,9 @@ test('e2e:diagnostic-failure-details — a scheduled diagnostic through batchGat
         e2e: proofs.map(proof => proof === 'e2e:smoke' ? { proof, case: 'smoke', executed: 1, failed: 0 }
           : { proof, case: proof.slice(4), executed: 1, failed: 1, ...(steps[proof] ? { failingStep: steps[proof] } : {}) }) } as unknown as MergeTrialRun;
     },
-    createWork: async (input, key) => { filed.push({ key, description: input.description }); return { key: `GY-${3262 + filed.length}` }; } };
+    createWork: async (input, key) => { filed.push({ key, description: input.description }); return { key: `GY-${3262 + filed.length}` }; } });
   let clock = Date.parse('2026-11-10T00:00:00Z');
-  const ports = { ...batchGatePorts({ ...base, git: base.git! }, []), now: () => clock };
+  const ports = { ...batchGatePorts(base, []), now: () => clock };
   const file = gateRecordPath(await temporaryDirectory('diagnostic-details'));
 
   // The first run files each failure with its proof, the exact commit and the trial's own failing step; none is invented.

@@ -8,12 +8,12 @@ import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
-import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { until } from './helpers/until.js';
 import { Store } from '../src/store.js';
 import { daemonStatePath, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
 import { cpuCelsius } from '../src/daemon/cpu-pressure.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { trialHotCelsius, trialStartOrder } from '../src/merge-writer/trial-load.js';
@@ -66,7 +66,7 @@ const profile: WorkerProfile = { name: 'w1', principal: workerA.id, agentName: '
 /** The loop's effects over this control plane, with the host reading injected and every launch counted. */
 function effects(herdr: { agents: HerdrAgent[] }, reading: () => Promise<{ pressure: string | null; stat: string | null; celsius: number | null } | null>) {
   const seen = { dispatched: [] as string[], trials: 0, closed: [] as string[], ticks: [] as (string | undefined)[] };
-  const ports = mergePortsFixture({ fetch: async () => tip,
+  const mergeWriter = mergeWriterReadsFixture({ fetch: async () => tip, parallel: 4, cores: 24,
     trial: async () => { seen.trials += 1; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { [proof]: { executed: 1, failed: 0 }, 'e2e:cpu-heat-never-holds-workers': { executed: 1, failed: 0 } } }; } });
   const daemon = loopEffects({
     snapshot: coordinationSnapshot,
@@ -76,7 +76,7 @@ function effects(herdr: { agents: HerdrAgent[] }, reading: () => Promise<{ press
     dispatch: async item => { seen.dispatched.push(item.key); return { pane: 'pane-gy1', epoch: 1 }; },
     cpuPressure: reading,
     dispatchTick: async (_snapshot, held) => { seen.ticks.push(held); },
-    mergeWriter: { ...ports, parallel: 4, cores: 24 } as MergeWriterReads,
+    mergeWriter,
   });
   return { daemon, seen };
 }

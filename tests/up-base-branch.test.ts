@@ -7,8 +7,9 @@ import { join } from 'node:path';
 import { prepareInstall, installRequestFromArgs } from '../src/install/index.js';
 import { writeInstallRecord } from '../src/install/secrets.js';
 import { installCommands } from '../src/cli/install.js';
-import { publishOnboarding, runUp, upRequestFromArgs, type UpDependencies } from '../src/up.js';
+import { publishOnboarding, runUp, upRequestFromArgs } from '../src/up.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
 import { gitRepo } from './helpers/git-repo.js';
 
 test('unit:tests/up-base-branch.test.ts — up passes --base-branch to install; reruns retain it and onboarding uses its tip', async () => {
@@ -26,11 +27,8 @@ test('unit:tests/up-base-branch.test.ts — up passes --base-branch to install; 
   assert.equal(request.baseBranch, 'release/test');
   assert.match(installCommands.find(command => command.name === 'up')!.help.join('\n'), /--base-branch NAME/);
   const calls: string[][] = [];
-  const dependencies: UpDependencies = {
-    root, emit: () => {}, now: Date.now, sleep: async () => {},
-    serverUrl: async () => null, masterToken: async () => null, status: async () => null,
-    publishOnboarding: async () => null,
-    gh: async () => ({ code: 0, stdout: '{}' }), git: async () => ({ code: 0, stdout: '' }),
+  const dependencies = upDependenciesFixture(root, {
+    serverUrl: async () => null, masterToken: async () => null,
     async cli(args) {
       calls.push(args);
       if (args[0] !== 'install') return { code: 1, stdout: '', stderr: 'stop after install' };
@@ -46,7 +44,7 @@ test('unit:tests/up-base-branch.test.ts — up passes --base-branch to install; 
       }
       return { code: 0, stdout: '{}' };
     },
-  };
+  });
   const result = await runUp(request, dependencies);
   for (const mode of ['--plan', '--apply']) {
     const args = calls.find(args => args[0] === 'install' && args.includes(mode));

@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
 import { loadMasterConfig } from '../src/master/config.js';
 import { launchReview, saveReviewerProfile } from '../src/reviewer.js';
-import type { UpDependencies, UpEvent, UpRequest } from '../src/up.js';
+import type { UpEvent, UpRequest } from '../src/up.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -25,7 +26,7 @@ import { workFixture } from './helpers/work-fixture.js';
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const sha40 = (label: string) => label.replace(/[^a-f0-9]/g, '0').padEnd(40, 'f').slice(0, 40);
 const H = sha40('c1'), B = sha40('b1');
-const UP_SERVER = 'http://127.0.0.1:4310', UP_ADMIN = 'a'.repeat(40);
+const UP_SERVER = 'http://127.0.0.1:4310';
 
 /** A control-plane-observed item, so a launch needs no reviewer App to reach the profile lookup; its draft candidate stops a launch that gets past the profile lookup. */
 function work(clock: number): Work {
@@ -116,7 +117,7 @@ const bareMasterConfig = (credentialFile: string) => ({ version: 1, url: UP_SERV
 
 /** An agent-mode control-plane world: install writes master.json, the proposal readies the fleet, and `master environments --apply` writes what PROFILES says. */
 function upWorld(checkout: string, events: UpEvent[], profiles: { workers: number; reviewers: number } | null) {
-  let installed = false, fleetReady = false, loop = false, clock = 0;
+  let installed = false, fleetReady = false, loop = false;
   const calls: string[][] = [];
   /** A self-contained host's write (`install --profiles-only`): what the host's master environments --apply reports, its master.json being the host's. */
   const hostReport = () => ({ host: 'gy-host', profiles: { counts: { environments: 1, loggedIn: 1, workers: profiles?.workers ?? 0, reviewers: profiles?.reviewers ?? 0, producers: 0 } } });
@@ -129,13 +130,9 @@ function upWorld(checkout: string, events: UpEvent[], profiles: { workers: numbe
   };
   return {
     calls,
-    deps: {
-      root: checkout, pollMs: 1, emit: event => { events.push(event); },
-      now: () => clock, sleep: async ms => { clock += ms; },
-      serverUrl: async () => installed ? UP_SERVER : null,
-      masterToken: async () => installed ? 'm'.repeat(40) : null,
-      operatorToken: async () => UP_ADMIN,
-      signIn: async () => null,
+    deps: upDependenciesFixture(checkout, {
+      events, signIn: async () => null, installDirectory: () => join(checkout, 'install-dir'),
+      serverUrl: async () => installed ? UP_SERVER : null, masterToken: async () => installed ? 'm'.repeat(40) : null,
       status: async () => installed ? {
         repository: 'owner/project', mergeWriter: { merger: 'control-plane' },
         fleet: fleetReady
@@ -144,12 +141,7 @@ function upWorld(checkout: string, events: UpEvent[], profiles: { workers: numbe
         serving: { onboarding: { onboarded: true, fault: null, features: [] } },
         setup: { protection: 'off', loop },
       } : null,
-      publishOnboarding: async () => null,
-      installDirectory: () => join(checkout, 'install-dir'),
-      ensureDeployKey: async (installDir: string, repository: string) => join(installDir, 'deploy-key'),
-      setMerger: async () => {},
       gh: async args => args[0] === 'repo' && args[1] === 'view' ? { code: 0, stdout: '{"name":"project"}' } : { code: 1, stdout: '', stderr: `unexpected gh ${args.join(' ')}` },
-      git: async () => ({ code: 0, stdout: '', stderr: '' }),
       async cli(args) {
         calls.push(args);
         const joined = args.join(' ');
@@ -172,7 +164,7 @@ function upWorld(checkout: string, events: UpEvent[], profiles: { workers: numbe
         if (joined === 'master restart') { loop = true; return { code: 0, stdout: '{}' }; }
         return { code: 0, stdout: '{}' };
       },
-    } as UpDependencies,
+    }),
   };
 }
 

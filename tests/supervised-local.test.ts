@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { UpDependencies, UpEvent, UpRequest } from '../src/up.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import type { Observation, Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -41,18 +42,14 @@ const status = (w: World) => w.installed ? {
 } : null;
 function dependencies(w: World, root: string, events: UpEvent[]): UpDependencies {
   let clock = 0, sleeps = 0;
-  return {
-    root, pollMs: 1, emit: event => { events.push(event); }, now: () => clock,
+  return upDependenciesFixture(root, {
+    events, now: () => clock,
     // Bounded polling: an up that would wait forever on a step fails instead of spinning.
     sleep: async ms => { clock += ms; if (++sleeps > 10_000) throw new Error('up polled 10,000 times without finishing'); },
     serverUrl: async () => w.installed ? SERVER : null, masterToken: async () => w.installed ? 'm'.repeat(40) : null,
-    // The admin credential is on this machine: a supervised run still never provisions identities with it.
-    operatorToken: async () => 'a'.repeat(40),
     status: async () => status(w),
-    publishOnboarding: async () => null,
     supervise: async () => { w.supervised++; return { operatorLogin: OPERATOR }; },
-    // The control plane is the only merge writer (GY-1978): the repository exists and the deploy key is registered.
-    gh: async () => ({ code: 0, stdout: '{}' }), git: async () => ({ code: 0, stdout: '', stderr: '' }), ensureDeployKey: async () => { w.deployKeys = (w.deployKeys ?? 0) + 1; return 'registered'; },
+    ensureDeployKey: async () => { w.deployKeys = (w.deployKeys ?? 0) + 1; return 'registered'; },
     async cli(args, options = {}) {
       w.calls.push({ args, ...(options.stdin ? { stdin: options.stdin } : {}), ...(options.env ? { env: options.env } : {}) });
       if (args[0] === 'install' && args.includes('--plan')) return { code: 0, stdout: JSON.stringify({ preflight: [{ name: 'GitHub CLI', ok: true }] }) };
@@ -60,7 +57,7 @@ function dependencies(w: World, root: string, events: UpEvent[]): UpDependencies
       if (args.join(' ') === 'master restart') w.loop = true;
       return { code: 0, stdout: '{}' };
     },
-  };
+  });
 }
 const localRequest = async (): Promise<UpRequest> => (await import('../src/up.js')).upRequestFromArgs(['--repo', 'acme/shop', '--local']);
 

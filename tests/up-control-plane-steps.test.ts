@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import type { UpDependencies, UpEvent, UpRequest } from '../src/up.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
 
 /**
  * GY-3003 AC-1: `up` has one step list and no GitHub App or browser code path, and the master
@@ -11,7 +11,6 @@ import type { UpDependencies, UpEvent, UpRequest } from '../src/up.js';
  * browser step. Proof: unit:up-control-plane-steps.
  */
 
-const SERVER = 'http://127.0.0.1:4310';
 
 test('unit:up-control-plane-steps — up parses one request shape and plans exactly the control-plane steps for a fresh repository', async () => {
   const { upRequestFromArgs, upSteps, runUp } = await import('../src/up.js');
@@ -42,22 +41,16 @@ test('unit:up-control-plane-steps — up parses one request shape and plans exac
 
 /** A simulated host whose fresh run goes green: the repository exists, the plane answers, the loop runs. */
 function dependencies(root: string, events: UpEvent[]): UpDependencies {
-  let clock = 0;
-  return {
-    root, pollMs: 1, emit: event => { events.push(event); }, now: () => clock, sleep: async ms => { clock += ms; },
-    serverUrl: async () => SERVER, masterToken: async () => 'm'.repeat(40), operatorToken: async () => 'a'.repeat(40),
+  return upDependenciesFixture(root, {
+    events, npmCi: async () => ({ code: 0, command: 'npm ci' }),
     status: async () => ({
       fleet: { roles: [{ role: 'worker', accounts: ['claude-a'] }, { role: 'reviewer', accounts: ['claude-a'] }], accounts: [{ name: 'claude-a', enabled: true, loggedIn: true, eligible: true }] },
       serving: { onboarding: { onboarded: true, fault: null, features: [] } },
       setup: { loop: true },
     }),
-    publishOnboarding: async () => null,
-    // The control plane is the merge writer: the repository exists and the deploy key is registered.
-    gh: async () => ({ code: 0, stdout: '{}' }), git: async () => ({ code: 0, stdout: '', stderr: '' }),
-    installDirectory: () => join(root, 'install'), ensureDeployKey: async () => 'registered', npmCi: async () => ({ code: 0, command: 'npm ci' }),
     async cli(args) {
       if (args[0] === 'install' && args.includes('--plan')) return { code: 0, stdout: JSON.stringify({ preflight: [{ name: 'GitHub CLI', ok: true }] }) };
       return { code: 0, stdout: '{}' };
     },
-  };
+  });
 }

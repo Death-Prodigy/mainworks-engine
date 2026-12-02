@@ -8,7 +8,7 @@ import type { TrialRunHandle } from '../src/merge-writer/trial-run.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { DaemonState } from '../src/daemon/state.js';
-import { CycleWorld, TrialRun, cycleConfig, iso } from './helpers/merge-writer-cycle.js';
+import { CycleWorld, TrialRun, cycleConfig, iso, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { until } from './helpers/until.js';
 
 // GY-3401: on vishrog (24 cores, 99C) the GY-3373 guard stopped new launches but trials and
@@ -38,7 +38,7 @@ class World extends CycleWorld {
   reads(adopt: boolean): MergeWriterReads {
     const world = this;
     const handle = (run: TrialRun): TrialRunHandle => ({ directory: run.directory, mergeSha: run.spec.mergeSha, trial: () => run.watch(), detach: () => {}, cancel: () => { world.runs.delete(run.spec.key); } });
-    return {
+    return mergeWriterReadsFixture({
       ...this.ports(),
       parallel: 4, cores: 24,
       launchTrialRun: spec => {
@@ -53,7 +53,7 @@ class World extends CycleWorld {
         return run && run.spec.mergeSha === ref.mergeSha && run.directory === ref.directory ? handle(run) : null;
       } } : {}),
       stopTrialRun: ref => { for (const run of world.runs.values()) if (run.directory === ref.directory) world.runs.delete(run.spec.key); },
-    };
+    });
   }
   /** A run reaches its verdict and leaves the set of running trials. */
   finish(key: string) { const run = this.runs.get(key)!; run.finish(pass); run.finished = true; }

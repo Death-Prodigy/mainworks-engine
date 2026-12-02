@@ -7,13 +7,13 @@ import { useTestStore } from './helpers/test-store.js';
 import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { gateFiledItem } from '../src/daemon/control-plane.js';
 import { controlPlaneUpgradeItem, stepStallItem, trialHostFaultItem, trialImageFaultItem, trialNetworkFaultItem, trialSandboxFaultItem, upstreamFiler } from '../src/daemon/control-plane.js';
 import { controlPlaneRecordPath, writeControlPlaneRecord } from '../src/deploy-watch.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import type { Principal, Work } from '../src/model.js';
 import { loopFixture } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 
 // GY-3365: a fault the loop files for itself passes the same filing validation as any item. A
 // deploy that keeps failing at restart was refused (400: a bug item owes an end-to-end proof), so
@@ -44,7 +44,7 @@ test('e2e:loop-files-deploy-fault — a deploy failing at restart is filed once 
     config: { cliPath: '/bin/graphyard', repository: 'owner/game', masterAgentName: 'graphyard-master-game', upstream },
     effects: {
       dispatch: async () => ({ pane: 'p1', epoch: 1 }),
-      mergeWriter: { gate: { root, repository: 'owner/game' } } as unknown as MergeWriterReads,
+      mergeWriter: mergeWriterReadsFixture({ gate: { root, repository: 'owner/game' } }),
       fileUpstream: upstreamFiler(upstream),
     },
   });

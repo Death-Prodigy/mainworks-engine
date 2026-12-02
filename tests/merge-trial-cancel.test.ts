@@ -1,13 +1,13 @@
 import './helpers/temp-dirs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterIdle, mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runChild } from '../src/child-runner.js';
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model/work.js';
-import { candidateOf, cycleConfig, mergePortsFixture, sha, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
+import { candidateOf, cycleConfig, mergeWriterReadsFixture, sha, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
 import { until } from './helpers/until.js';
 
 // GY-3099: a merge trial carrying a head that is refused or replaced while it runs is cancelled the
@@ -21,7 +21,7 @@ const item = (key: string, ageMinutes: number) => testStageItem(key, ageMinutes,
 function harness(work: Work[], hang: string) {
   const trials: { heads: string[]; signal: AbortSignal | undefined; finished: boolean }[] = [], events: { key: string; event: MergeRecordEvent }[] = [];
   const ledger = workLedger(work);
-  const ports = mergePortsFixture({ now: () => start,
+  const reads = mergeWriterReadsFixture({ now: () => start, parallel: 3, cores: 8,
     trial: async (_mergeSha, _files, _item, _baseTip, _onStep, _onTiming, heads, _share, signal) => {
       const trial = { heads: (heads ?? []).map(entry => entry.key), signal, finished: false };
       trials.push(trial);
@@ -31,7 +31,6 @@ function harness(work: Work[], hang: string) {
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: ['src/app.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
     },
     record: async (target, event) => { events.push({ key: target.key, event }); return ledger.record(target, event); } });
-  const reads: MergeWriterReads = { ...ports, parallel: 3, cores: 8 };
   const state = emptyDaemonState(config);
   const effects = { mergeWriter: reads, persist: async () => {}, rework: async () => {} };
   let clock = start;
