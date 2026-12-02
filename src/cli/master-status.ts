@@ -369,12 +369,13 @@ export async function masterStatusReport(root: string, master: MasterConfig, mas
     caretaker: state?.caretaker ? `Last ran ${formatAge(Date.parse(state.caretaker.at), now)} ago: ${state.caretaker.result}` : 'Not run yet',
     // GY-4332: when the deploy watch's last pass ran, what it saw, and whether it is stale (>10m).
     deployWatch: deployWatchStatus(controlRecord, now),
-    // GY-3890, GY-4396: whether the empty-board/low-water planner is on (or off with who turned it off), and how many open planner drafts await criteria.
+    // GY-3890, GY-4396, GY-4585: whether the empty-board/low-water planner is on (or off with who turned it off), how many open planner drafts await criteria, and the loop's planner record (at, filedAt, result, failures, nextAt).
     planner: {
       ...(master.run.planner?.enabled === false
         ? { on: false, by: master.run.planner.by, at: master.run.planner.at }
         : { on: true }),
       draftsAwaitingCriteria: plannerDrafts.length,
+      ...(state?.planner ? { lastRun: state.planner } : {}),
     },
     // GY-4302: every remaining owner ask in one line with the reason it needs a person.
     ownerAsks: ownerAskLines({
