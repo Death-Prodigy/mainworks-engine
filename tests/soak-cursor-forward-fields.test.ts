@@ -1,15 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runDaemon } from '../src/daemon/run.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
 import { daemonStatePath, readDaemonState, writeDaemonState } from '../src/daemon/state.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 
 /**
  * GY-1960 through the real loop. A cursor a newer loop wrote carries an unknown top-level field and
@@ -20,15 +17,11 @@ import { gitRepo } from './helpers/git-repo.js';
  * fields of those records describe this process and its latest reload.
  */
 const minute = 60_000, cycleMs = 15 * minute, restarts = 8, cyclesPerRun = 12;
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const sha = (digit: string) => digit.repeat(40);
 
 test('unit:soak-cursor-forward-fields — over a simulated day of loop restarts, cycles and reloads, the unknown top-level and nested cursor fields a newer loop wrote survive every write while the release and reload records stay this process\'s', { timeout: 300_000 }, async () => {
   const { root } = await gitRepo({ label: 'soak-cursor-forward' });
-  const credentialFile = join(await temporaryDirectory('soak-cursor-forward-credentials'), 'coordinator.token');
-  await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const master: MasterConfig = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'soak-host',
-    masterAgentName: 'graphyard-master-soak', autoMerge: true, mergeMethod: 'merge', workers: [] });
+  const { config: master } = await loopConfigWithToken('soak-cursor-forward-credentials', { hostId: 'soak-host', masterAgentName: 'graphyard-master-soak' });
   const file = daemonStatePath(master);
   const futureTop = { addedBy: 'a newer loop' }, futureRelease = { builtBy: 'a newer loop' }, futureReload = { since: 'a newer loop' };
   await writeFile(file, JSON.stringify({ ...emptyDaemonState(master), futureTop,

@@ -1,9 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { useTestStore } from './helpers/test-store.js';
 import { api, apiOk } from './helpers/api.js';
@@ -11,7 +8,8 @@ import { Store, storeConnectionTimeoutMs, storeStatementTimeoutMs } from '../src
 import { evidenceIndependenceRefusals, type Evidence, type Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { type DispatchRequest } from '../src/model/dispatch.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runDaemon } from '../src/daemon/run.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
@@ -19,7 +17,6 @@ import { proofOutcome } from '../src/producer.js';
 import { coordinationHistoryLimit, coordinationViewHeader, coordinationSnapshot as trimInProcess, coordinationWork, type CoordinationRounds } from '../src/server/work-view.js';
 import { assertTiming, minimumSamples, steadyState } from './helpers/timing.js';
 import { rowBytes } from './helpers/row-bytes.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // A ledger the size production reached and beyond: 100 items, each carrying the history a long-lived
@@ -27,10 +24,9 @@ import { workFixture } from './helpers/work-fixture.js';
 // observation, dozens of resolved dispatch requests) and thousands of github.observed events whose
 // payloads are whole documents.
 const ITEMS = 100, OBSERVATIONS_PER_ITEM = 40, HEADS_PER_ITEM = 12;
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const coordinatorToken = 'c'.repeat(40);
 
-let store: Store; let origin: string; let directory: string;
+let store: Store; let origin: string;
 let config: MasterConfig;
 
 const sha = (item: number, head: number) => `${item.toString(16).padStart(4, '0')}${head.toString(16).padStart(4, '0')}`.padEnd(40, 'a');
@@ -84,9 +80,7 @@ useTestStore('work-snapshot-latency', { credentials: [{ id: 'coordinator', role:
   const parts = 4, perPart = OBSERVATIONS_PER_ITEM / parts;
   await Promise.all(Array.from({ length: parts }, (_, part) => store.pool.query(`INSERT INTO events(work_id,actor,kind,payload) SELECT id,'github','github.observed',jsonb_build_object('work',document,'details',jsonb_build_object('observation',n)) FROM work_items, generate_series($1::int,$2::int) AS n`, [part * perPart + 1, (part + 1) * perPart])));
   for (let round = 0; round < 5; round++) await store.pool.query("UPDATE work_items SET document=jsonb_set(document,'{revision}',to_jsonb((document->>'revision')::int+1))");
-  directory = await temporaryDirectory('snapshot-master');
-  const credentialFile = join(directory, 'coordinator.token'); await writeFile(credentialFile, coordinatorToken, { mode: 0o600 });
-  config = masterConfigSchema.parse({ version: 1, url: origin, credentialFile, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
+  ({ config } = await loopConfigWithToken('snapshot-master', { url: origin }, coordinatorToken));
 });
 
 async function read(path: string, headers: Record<string, string> = {}) {

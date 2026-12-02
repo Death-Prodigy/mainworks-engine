@@ -9,7 +9,7 @@ import { gitRepo } from './helpers/git-repo.js';
 import { heavyRunLabel } from './helpers/run-tests.js';
 import { heldSlots, heldVariable, hostHeavyJobsDirectory, projectVariable, slotsDirectoryVariable, verificationEnvironment } from '../src/master/verification-slots.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
 import { withEnv } from './helpers/env.js';
 
@@ -108,10 +108,7 @@ test('e2e:worker-verify-not-queued — while trials fill the host budget a worke
   assert.equal(heldSlots(host.directory).length, 3, 'the trials still hold both ordinary slots and the reservation');
 
   const root = await temporaryDirectory('worker-verify-status');
-  const master = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'acme/app', baseBranch: 'main', githubAppId: 1234, hostId: 'loop-host', masterAgentName: 'graphyard-master-slots', workers: [],
-  }) as MasterConfig;
+  const master = loopConfig({ cliPath: '/bin/graphyard', repository: 'acme/app', hostId: 'loop-host', masterAgentName: 'graphyard-master-slots' });
   await withEnv({ [slotsDirectoryVariable]: host.directory }, async () => {
     const report = await masterStatusReport(root, master, async () => ({ work: [], now: new Date().toISOString() }), async () => { throw new Error('no git in the fixture'); });
     assert.equal(report.heavyJobs.limit, 2);

@@ -5,7 +5,8 @@ import { useTestStore } from './helpers/test-store.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import type { WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import type { Principal } from '../src/model.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
@@ -75,8 +76,7 @@ test('unit:yard-repair-route releaseBacklog releases a yard repair past a full p
 
   const profile = { name: 'one', principal: 'worker-a', agentName: 'agent-one', mode: 'launch', kind: 'claude', credentialFile: '/srv/one.token', agentArgs: [], approvals: 'auto', environment: {} } as WorkerProfile;
   // Concurrency 1, and one item is already ready: the cap is full.
-  const config = masterConfigSchema.parse({ version: 1, url, credentialFile: '/outside/coordinator.token', cliPath: '/outside/bin/graphyard.mjs', repository, baseBranch: 'main',
-    hostId: 'loop-host', masterAgentName: 'graphyard-master-yard', operatorAgent: { id: loopId, credentialFile: '/outside/operator-agent.token' }, workers: [profile] });
+  const config = loopConfig({ url, cliPath: '/outside/bin/graphyard.mjs', repository, hostId: 'loop-host', masterAgentName: 'graphyard-master-yard', operatorAgent: { id: loopId, credentialFile: '/outside/operator-agent.token' }, workers: [profile], githubAppId: undefined });
   const released: string[] = [], reasons: string[] = [];
   const effects: DaemonEffects = {
     agents: () => [], herdr: () => ({ agents: [], available: true }),

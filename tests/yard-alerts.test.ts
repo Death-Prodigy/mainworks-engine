@@ -8,7 +8,8 @@ import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { alertRepeatMs, lastYardMovement, queuedForStartOrMerge, topCauseLine, yardAlertStep, yardAlertText, yardStop } from '../src/daemon/yard-alerts.js';
 import { loopAlerts, loopRegistry } from '../src/model/loop-presence.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import type { SessionHandle } from '../src/model/sessions.js';
 import type { Work } from '../src/model.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
@@ -26,10 +27,8 @@ const start = Date.parse('2030-04-01T00:00:00Z');
 const minute = 60_000, iso = (at: number) => new Date(at).toISOString();
 const alertMinutes = 20, alertMs = alertMinutes * 60_000;
 
-const base = { version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [] };
-const config = (run: Record<string, unknown> = {}) => masterConfigSchema.parse({ ...base, run: { alertUrl: 'https://ntfy.example/yard', ...run } }) as MasterConfig;
-const offConfig = masterConfigSchema.parse({ ...base }) as MasterConfig;
+const config = (run: Record<string, unknown> = {}) => loopConfig({ cliPath: '/bin/graphyard', githubAppId: undefined, run: { alertUrl: 'https://ntfy.example/yard', ...run } });
+const offConfig = loopConfig({ cliPath: '/bin/graphyard', githubAppId: undefined });
 
 const item = (fields: Record<string, unknown>) => workFixture({ priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:yard'] }],
   createdAt: iso(start), updatedAt: iso(start), stageEnteredAt: iso(start), gates: undefined, sessions: [], ...fields });

@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import type { Principal } from '../src/model.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { runCaretaker } from '../src/master/caretaker.js';
 import { fleetRoleHealth } from '../src/fleet.js';
 import { hostAccountsVariable, recordHostAccountCheck } from '../src/host-accounts.js';
@@ -155,20 +155,7 @@ test('e2e:scheduled-account-check-matches-probe — scheduled check matches care
     reason: 'GY-3878 fixture',
   });
 
-  const credFile = join(base, 'coordinator.token');
-  writeFileSync(credFile, `${token(coordinator)}\n`, { mode: 0o600 });
-  const cfg: MasterConfig = masterConfigSchema.parse({
-    version: 1,
-    url,
-    credentialFile: credFile,
-    cliPath: launcher,
-    repository: 'owner/sched-probe',
-    baseBranch: 'main',
-    githubAppId: 1234,
-    hostId: 'sched-host',
-    masterAgentName: 'mainworks-master-sched',
-    workers: [],
-  });
+  const { config: cfg } = await loopConfigWithToken('e2e-sched-check-probe-token', { url, repository: 'owner/sched-probe', hostId: 'sched-host', masterAgentName: 'mainworks-master-sched' }, `${token(coordinator)}\n`);
 
   const smokePass = (target: Parameters<typeof smokeRegistryAccount>[0]) =>
     smokeRegistryAccount(target, { command: target.kind === 'agy' ? agyOk : piOk, timeoutMs: 10_000 });

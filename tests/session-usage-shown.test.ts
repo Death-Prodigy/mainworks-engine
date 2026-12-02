@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { emptyDaemonState, daemonStatePath } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { encodeLoopSessions, loopSessions } from '../src/model/loop-presence.js';
@@ -29,9 +29,7 @@ const iso = (at: number) => new Date(at).toISOString();
 
 async function fixture() {
   const directory = await temporaryDirectory('session-usage-shown');
-  const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', repository: 'owner/project',
-    credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main',
-    githubAppId: 1234, masterAgentName: 'master', workers: [], run: { masterHeartbeatMinutes: 240 } });
+  const config = loopConfig({ credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 } });
   let now = start, pressure = 2;
   // Four sessions on a 24-core host, a 6-core share each: the greedy one runs 14 cores, the others one each.
   const rates: Record<string, number> = { 'graphyard-run-greedy.scope': 14, 'graphyard-watch-1-a.scope': 1, 'graphyard-watch-2-b.scope': 1, 'graphyard-watch-3-c.scope': 1 };

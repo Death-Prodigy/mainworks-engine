@@ -10,7 +10,7 @@ import type { DaemonEffects } from '../src/daemon/effects.js';
 import { encodeLoopCheckoutTrust, loopCheckoutTrust } from '../src/model/loop-presence.js';
 import { setupChecklist } from '../src/model/setup-checklist.js';
 import { runUp, upExitCodes, upRequestFromArgs, upStateFile, type UpDependencies, type UpEvent } from '../src/up.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { useTestStore } from './helpers/test-store.js';
 import { apiOk } from './helpers/api.js';
@@ -117,10 +117,7 @@ test('unit:tests/untrusted-checkout-once.test.ts — up stops at the harness ste
 });
 
 test('unit:tests/untrusted-checkout-once.test.ts — the loop holds the named roles behind one attention line, opens no panes, and launches once trust or the role arguments change', async () => {
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository: 'owner/untrusted-checkout', baseBranch: 'main', githubAppId: 1234, hostId: host, masterAgentName: 'graphyard-master-untrusted', workers: [],
-  }) as MasterConfig;
+  const config = loopConfig({ cliPath: '/bin/graphyard', repository: 'owner/untrusted-checkout', hostId: host, masterAgentName: 'graphyard-master-untrusted' });
   let roleArgs: string[] = [];
   const state: DaemonState = emptyDaemonState(config);
   let launches = 0;

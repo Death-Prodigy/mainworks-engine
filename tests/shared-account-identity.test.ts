@@ -2,9 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { FleetClient, FleetSelection } from '../src/fleet.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { selectAccount } from '../src/master/environments.js';
 import { recordObservedExhaustion } from '../src/master/environments.js';
 import { accountIneligibility, chooseSession, emptyRegistry, fleetView, foldObservations, proposedRuntimes, type AgentRegistry, type FleetSession, type QuotaObservation } from '../src/model/registry.js';
@@ -13,7 +12,6 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // Accounts with matching identities still need their own failed request (GY-3467).
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const HOST = 'vishrog';
 const spentAt = Date.parse('2026-10-09T05:30:28Z');
 // "resets Oct 10, 10pm (America/Los_Angeles)"; every case passes a clock fixed at spentAt, never Date.now().
@@ -122,8 +120,7 @@ async function claudeHomes(root: string) {
 test('unit:shared-identity-dispatch-replay — dispatch skips only the account whose own request failed', async () => {
   const scratch = await temporaryDirectory('shared-identity-replay');
   const homes = await claudeHomes(scratch);
-  const config: MasterConfig = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: join(scratch, 'coordinator.token'), cliPath: launcher,
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: HOST, masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
+  const config = loopConfig({ credentialFile: join(scratch, 'coordinator.token'), hostId: HOST });
   // The control plane's registry, in memory: it folds what the executor observed and chooses exactly as the server does.
   let registry = registryOf([{ name: 'claude-a', home: homes['claude-a'] }, { name: 'claude', home: homes.claude }, { name: 'claude-c', home: homes['claude-c'] }]);
   const now = spentAt + 30_000;

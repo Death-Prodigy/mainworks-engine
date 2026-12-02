@@ -12,7 +12,7 @@ import { workerVerificationPump } from '../src/daemon/worker-verification.js';
 import { runningVerificationChildren } from '../src/merge-writer/worker-verification.js';
 import { encodeLoopHosts, loopHosts } from '../src/model/loop-presence.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
 
 // GY-3528: a hard-coded two heavy jobs turned three machines into one queue. The budget is now each
@@ -205,10 +205,7 @@ test('integration:scale-limits-with-hosts — a worker verification slot is free
 test('integration:scale-limits-with-hosts — master status shows the budget and each machine\'s cores busy and temperature, one short line each, with no internal ids', { timeout: 60_000 }, async () => {
   const { root } = await gitRepo({ label: 'scale-limits-status' }), directory = join(await temporaryDirectory('scale-limits-status-data'), 'heavy-jobs');
   mkdirSync(join(root, '.graphyard'));
-  const credentialFile = join(root, 'token');
-  writeFileSync(credentialFile, 'fixture-token', { mode: 0o600 });
-  const master = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', cliPath: process.execPath, repository: 'acme/app', baseBranch: 'main', hostId: 'loop-host',
-    masterAgentName: 'graphyard-master-app', workers: [], credentialFile, run: {} }) as never;
+  const { config: master } = await loopConfigWithToken('scale-limits-token', { cliPath: process.execPath, repository: 'acme/app', hostId: 'loop-host', masterAgentName: 'graphyard-master-app', githubAppId: undefined }, 'fixture-token');
   writeFileSync(join(root, '.graphyard/master.json'), JSON.stringify(master), { mode: 0o600 });
   writeMachines(directory, machines(false));
   await withEnv({ [slotsDirectoryVariable]: directory }, async () => {

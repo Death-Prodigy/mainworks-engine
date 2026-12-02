@@ -6,7 +6,7 @@ import { REDACTED } from '../src/install/index.js';
 import { fingerprint, Vault } from '../src/install/secrets.js';
 import { variableMarker, type AdapterContext, type ProviderAdapter } from '../src/install/adapters.js';
 import { masterSetup, setupAuditFile } from '../src/cli/master-setup.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-1416: an installation deployed before the plan derived a variable never got it, although the
@@ -47,8 +47,7 @@ function deployment(deployed: Record<string, string>, faults: { listing?: boolea
 
 async function fixture() {
   const root = await temporaryDirectory('setup-self-provision');
-  const master = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: join(root, 'coordinator.token'), cliPath: '/opt/graphyard/bin/graphyard.mjs',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] }) as MasterConfig;
+  const master = loopConfig({ credentialFile: join(root, 'coordinator.token'), cliPath: '/opt/graphyard/bin/graphyard.mjs' });
   const { adapter, context, calls } = deployment({ GITHUB_REPOSITORY: 'owner/project' });
   // The install record derives GITHUB_REPOSITORY too; the deployment has it, so it is never touched.
   const locate = async () => ({ adapter, context, derived: derived() });
