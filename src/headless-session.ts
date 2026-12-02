@@ -149,7 +149,7 @@ export interface HeadlessSession<T> {
   moveAccount?: (reason: string, cause?: 'login' | 'limit' | 'configuration') => Promise<HeadlessAccountLaunch>;
   onRun?: (run: { id: string; kind: string; reason?: string }) => Promise<void>;
   remote?: { host: string; cli: string; prefix?: string[]; onLocalFallback?: () => Promise<string | void> };
-  startupMs?: number;
+  startupMs?: number | ((run: { account: string | null; kind: string }) => number | Promise<void>);
 }
 
 export type HeadlessAccountLaunch = Pick<HeadlessSession<unknown>, 'kind' | 'account' | 'args' | 'environment' | 'contract' | 'credentialMask' | 'role'> & {
@@ -268,14 +268,17 @@ export async function startHeadlessSession<T>(input: HeadlessSession<T>): Promis
       if (active) active.agent = launch.kind;
       await input.onRun?.({ id, kind: launch.kind, ...(refused ? { reason: refused } : {}) });
       persist(host);
-      let output: string | null = null, startup: NodeJS.Timeout | undefined;
+      let output: string | null = null, startup: NodeJS.Timeout | undefined, startupActive = true;
       try {
         const running = input.exec(argv[0]!, argv.slice(1), { cwd: input.directory, env, timeoutMs: headlessRunMs, signal: controller.signal, run: runDirectory, detached: detached.signal, ...(delivery.stdin !== undefined ? { stdin: delivery.stdin } : {}), transcript });
-        startup = setTimeout(ready, input.startupMs ?? headlessStartupMs);
-        output = await running.finally(() => clearTimeout(startup));
+        const startupWait = typeof input.startupMs === 'function' ? input.startupMs({ account: launch.account, kind: launch.kind }) : (input.startupMs ?? headlessStartupMs);
+        if (typeof startupWait === 'number') startup = setTimeout(ready, startupWait);
+        else void startupWait.then(() => { if (startupActive) ready(); });
+        output = await running.finally(() => { startupActive = false; clearTimeout(startup); });
         noteUsage();
         return await input.answer(runtimeReport(output).reply ?? output);
       } catch (error) {
+        startupActive = false;
         clearTimeout(startup);
         if (host && input.remote?.onLocalFallback && !forceLocal && !controller.signal.aborted && (error as { exitCode?: number | null })?.exitCode === remoteFallbackExit) {
           forceLocal = true;
@@ -355,7 +358,9 @@ function scanRuns<T>(runsRoot: string, schema: z.ZodType<T>, pruneInvalid = fals
 /** Mark a settled review run directory on disk and keep the newest `headlessReviewRetention` settled runs for diagnostics (GY-4406). */
 function settleHeadlessRun(root: string, directory: string, record: HeadlessSessionRecord): void {
   try { writeFileSync(join(directory, sessionFile), JSON.stringify({ ...record, settledAt: new Date().toISOString() } satisfies HeadlessSessionRecord), { mode: 0o600 }); } catch { /* directory may already be gone */ }
-  const settled = scanRuns(headlessRunsDirectory(root), sessionRecordSchema)
+  const runsRoot = headlessRunsDirectory(root);
+  try { if (readdirSync(runsRoot).length <= headlessReviewRetention) return; } catch { return; }
+  const settled = scanRuns(runsRoot, sessionRecordSchema)
     .filter(entry => !entry.running && !!entry.record.settledAt)
     .sort((a, b) => Date.parse(b.record.settledAt ?? b.record.startedAt) - Date.parse(a.record.settledAt ?? a.record.startedAt) || b.name.localeCompare(a.name));
   for (const stale of settled.slice(headlessReviewRetention)) rmSync(stale.directory, { recursive: true, force: true });
