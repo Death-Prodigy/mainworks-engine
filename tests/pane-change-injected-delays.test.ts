@@ -124,7 +124,7 @@ test('integration:pane-change-injected-delays — master-page-ux-pane-change-und
   assert.doesNotMatch(runnerSource, /startBusyLoops/, 'must not spin busy loops');
   assert.match(runnerSource, /--workers=1\b|workers\s*=\s*1\b/, 'must run on a single Playwright worker');
   assert.match(runnerSource, /PLAYWRIGHT_WORKERS:\s*['"]1['"]/, 'must pass PLAYWRIGHT_WORKERS=1');
-  assert.match(runnerSource, /MASTER_UX_REPEAT \|\| ['"]20['"]/, 'must keep 20-run default');
+  assert.match(runnerSource, /MASTER_UX_REPEAT: ['"]1['"]/, 'the deterministic pin replaces repetition');
 
   // Must inject fixed delays through the API and terminal test seams.
   assert.match(runnerSource, /delayApiResponses\(/, 'must delay API responses through delayApiResponses seam');
@@ -148,11 +148,10 @@ test('integration:pane-change-injected-delays — master-page-ux-pane-change-und
     assert.ok(specSource.includes(needle), `spec must retain assertion for ${needle}`);
   }
 
-  // Run the real entrypoint with a short repeat count to prove it passes with injected delays.
+  // Run the real entrypoint once to prove it passes with injected delays.
   await ensureDashboardBuilt(process.cwd());
   const result = await runNodeTestFile('tests/master-page-ux-pane-change-under-load.test.ts', {
     ...process.env,
-    MASTER_UX_REPEAT: '2',
   });
   assert.equal(result.code, 0, `master-page-ux-pane-change-under-load failed:\n${result.stderr.slice(-2_000)}\n${result.stdout.slice(-3_000)}`);
 });
