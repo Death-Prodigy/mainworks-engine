@@ -1,4 +1,4 @@
-import { readlinkSync } from 'node:fs';
+import { readFileSync, readlinkSync, rmSync } from 'node:fs';
 import { writeFile, chmod } from 'node:fs/promises';
 import { resolve, dirname, basename } from 'node:path';
 import { assertOutsideWorktrees } from '../private-file.js';
@@ -358,6 +358,19 @@ const besideCursor = (config: Pick<MasterConfig, 'credentialFile'>, suffix: stri
 export const loopRestartRequestPath = (config: Pick<MasterConfig, 'credentialFile'>) => besideCursor(config, 'loop-restart');
 /** GY-4622: the file `lead planner run` writes to clear planner backoff and start a run on the next cycle. */
 export const plannerRunRequestPath = (config: Pick<MasterConfig, 'credentialFile'>) => besideCursor(config, 'planner-run');
+export function consumePlannerRunRequest(config: { credentialFile?: string }): { requestedAt: string; requestedBy: string } | null {
+  if (!config.credentialFile) return null;
+  const file = plannerRunRequestPath({ credentialFile: config.credentialFile });
+  let raw: string;
+  try { raw = readFileSync(file, 'utf8'); } catch { return null; }
+  try { rmSync(file, { force: true }); } catch { /* best-effort remove */ }
+  try {
+    const parsed = JSON.parse(raw) as { requestedAt?: unknown; requestedBy?: unknown };
+    const requestedBy = typeof parsed.requestedBy === 'string' && parsed.requestedBy.trim() ? parsed.requestedBy.trim().slice(0, 100) : null;
+    const requestedAt = typeof parsed.requestedAt === 'string' && parsed.requestedAt.trim() ? parsed.requestedAt.trim() : null;
+    return requestedBy && requestedAt ? { requestedAt, requestedBy } : null;
+  } catch { return null; }
+}
 
 export async function readDaemonState(root: string, config: MasterConfig): Promise<DaemonState> {
   const file = daemonStatePath(config);
