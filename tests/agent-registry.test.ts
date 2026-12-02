@@ -640,6 +640,29 @@ test('unit:settled-sessions-end-without-a-launch — the loop\'s registry read s
   } finally { await fleet.cleanup(); }
 });
 
+test('integration:single-account-codex-review — separate principals share one login only after owner opt-in and worker completion', async () => {
+  await reset();
+  await ok('agent-registry/runtimes', operator, { runtime: runtimeNamed('codex'), reason: 'register' });
+  await ok('agent-registry/models', operator, { model: { name: 'gpt', provider: 'openai' }, reason: 'model' });
+  await ok('agent-registry/accounts', operator, { account: { name: 'codex-only', runtime: 'codex', model: 'gpt', credential: { host: HOST, home: null } }, reason: 'account' });
+  await ok('agent-registry/roles', operator, { role: { name: 'worker', accounts: ['codex-only'], concurrency: 1 }, reason: 'role' });
+  const reviewRole = { name: 'reviewer', accounts: ['codex-only'], concurrency: 2 };
+  await ok('agent-registry/roles', operator, { role: reviewRole, reason: 'role' });
+  const built = await ok('agent-registry/select', coordinator, { role: 'worker', host: HOST, work: 'GY-7800', principal: 'implementer' });
+  const select = (principal: string) => ok('agent-registry/select', coordinator, { role: 'reviewer', host: HOST, work: 'GY-7800', principal });
+  assert.equal((await select('separate-reviewer')).selected, false);
+  await ok('agent-registry/roles', operator, { role: { ...reviewRole, policy: { separateCodexReview: true } }, reason: 'owner requests separate Codex sessions' });
+  assert.equal((await select('separate-reviewer')).selected, false, 'active implementation is not reviewable');
+  await ok(`agent-registry/sessions/${built.session.id}/end`, coordinator, { reason: 'implementation completed' });
+  assert.equal((await select('implementer')).selected, false, 'same principal cannot self-review');
+  const review = await select('separate-reviewer');
+  assert.equal(review.selected, true);
+  assert.equal(review.session.account, built.session.account);
+  assert.notEqual(review.session.id, built.session.id);
+  assert.notEqual(review.session.principal, built.session.principal);
+  assert.match(review.session.reason, /owner-enabled separate Codex review session/);
+});
+
 test('integration:reviewer-provider-diversity — the select route reads the implementer\'s provider from the retained worker session, else the ledger\'s selected events, and records the reviewer choice', async () => {
   await reset();
   for (const name of ['claude', 'codex']) await ok('agent-registry/runtimes', operator, { runtime: runtimeNamed(name), reason: 'register' });
