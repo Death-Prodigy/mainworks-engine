@@ -12,13 +12,14 @@ import { useTestStore } from './helpers/test-store.js';
 import { apiOk } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { workFixture } from './helpers/work-fixture.js';
 import { registryCommand } from '../src/cli/master-registry.js';
 import { hostCommands } from '../src/cli/hosts.js';
 import { selectFleetSession } from '../src/fleet.js';
 import { accountRuntimeChecks } from '../src/host-readiness.js';
 import { dispatchWork } from '../src/master/dispatch.js';
 import { startLoginHomeServer, createLoginHomeClient, ensureLoginHomeTokenFile, loginHomeUnitContent, withBorrowedLogin } from '../src/login-home.js';
-import type { Principal, Work } from '../src/model.js';
+import type { Principal } from '../src/model.js';
 import type { AgentRegistry as Registry } from '../src/model/registry.js';
 import type { WorkerProfile } from '../src/master/profiles.js';
 import { accountStatus } from '../web/agent-status.js';
@@ -153,26 +154,7 @@ test(`${proof} — host B dispatches local and build-machine sessions borrowing 
       loginHome: { tokenFile: loginHomeTokenFile },
     }), { mode: 0o600 });
 
-    const work = {
-      id: 'w-9901',
-      key: 'GY-9901',
-      title: 'Test login home dispatch',
-      summary: 's',
-      why: 'w',
-      simplest: 'x',
-      criteria: [{ id: 'AC-1', text: 'works', proofs: [] }],
-      stage: 'build',
-      ready: true,
-      releasedBy: 'operator',
-      epoch: 0,
-      lease: null,
-      submission: null,
-      reworkRequested: false,
-      dependencies: [],
-      exclusiveResources: [],
-      plannedFiles: [],
-      observationWindow: null,
-    } as unknown as Work;
+    const work = workFixture({ id: 'w-9901', key: 'GY-9901', title: 'Test login home dispatch', stage: 'build', criteria: [{ id: 'AC-1', text: 'works', proofs: [] }] });
 
     const v2Body = JSON.stringify({ claudeAiOauth: { accessToken: 'access-v2', refreshToken: 'refresh-v2' } });
     let capturedLocalArgs: string[] = [];

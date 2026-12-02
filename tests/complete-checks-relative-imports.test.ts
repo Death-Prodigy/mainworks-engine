@@ -9,6 +9,7 @@ import type { Store } from '../src/store.js';
 import { useTestStore } from './helpers/test-store.js';
 import { git } from './helpers/git-repo.js';
 import { commitFiles, preflightRepo, runComplete as runCompleteCli, stubContext, writeFiles } from './helpers/complete-preflight.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 const oldNameWord = `${'graph'}${'yard'}`;
 
@@ -28,12 +29,7 @@ test('integration:complete-checks-relative-imports — complete refuses a head a
   // A local untracked helper must not satisfy an import in the submitted head.
   await writeFiles(root, { 'tests/helpers/missing.ts': 'export const helper = 1;\n' });
 
-  const work = {
-    id: 'id-1',
-    key: 'GY-1',
-    type: 'chore',
-    criteria: [{ id: 'AC-1', text: 'Resolves relative imports', proofs: ['integration:complete-checks-relative-imports'] }],
-  };
+  const work = workFixture({ id: 'id-1', key: 'GY-1', type: 'chore', criteria: [{ id: 'AC-1', text: 'Resolves relative imports', proofs: ['integration:complete-checks-relative-imports'] }] });
 
   {
     const { context, calls } = stubContext(root, badHead);

@@ -8,6 +8,7 @@ import { readRegistry } from '../src/agent-registry.js';
 import { compactLedger } from '../src/store/compaction.js';
 import type { Work } from '../src/model.js';
 import { apiOk } from './helpers/api.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 /**
  * GY-3402: the core database ran at 87% CPU. The reads of the install-wide records — the agent
@@ -49,9 +50,7 @@ useTestStore('events-hot-query', { credentials: [{ id: 'operator', role: 'admin'
     SELECT 'fixture-coordinator', 'loop-state.saved', '{"ids":["x"]}', now() - interval '30 days' + d * interval '1 millisecond' FROM generate_series(1, 200000) d`);
   // One item with a lifecycle and routine saves through the real writer.
   itemId = randomUUID();
-  const work = { id: itemId, key: 'GY-H1', title: 'Hot query sample', type: 'bug', priority: 1, stage: 'build', ready: true, revision: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-    epoch: 1, lease: { epoch: 1, owner: 'implementer', expiresAt: new Date().toISOString() }, submission: null, workspaces: [], dependencies: [], evidence: [],
-    criteria: [{ id: 'AC-1', text: 'sample', proofs: ['integration:x'] }], actionQueue: { actions: [] }, gates: [] } as unknown as Work;
+  const work = workFixture({ id: itemId, key: 'GY-H1', title: 'Hot query sample', type: 'bug', priority: 1, stage: 'build', revision: 0, epoch: 1, lease: { epoch: 1, owner: 'implementer', expiresAt: new Date().toISOString() }, criteria: [{ id: 'AC-1', text: 'sample', proofs: ['integration:x'] }], actionQueue: { actions: [], history: [] }, gates: [] });
   await store.pool.query('INSERT INTO work_items(id, document) VALUES($1,$2)', [itemId, JSON.stringify(work)]);
   const db = await store.pool.connect();
   try {

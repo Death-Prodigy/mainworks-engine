@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mergeOne, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model/work.js';
 import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3881 AC-1: an open flaky-check item never excuses a failing file on its own. A file is
 // excused only when it also fails on the base tip (a known red); one that passes there is the
@@ -12,11 +13,8 @@ import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const tip = sha('tip'), head = sha('head'), file = 'tests/flaky.test.ts';
 const flakyItem = { id: 'w9', key: 'GY-9' };
-const candidateFor = (key: string, id: string) => ({
-  id, key, title: 'A change', type: 'chore', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:works'] }],
-  candidate: { sha: head, baseSha: tip, pr: 1, branch: 'graphyard/gy-1-1', author: 'worker' }, submission: { epoch: 1, pr: 1 },
-  observation: { source: 'control-plane', candidate: { sha: head, baseSha: tip }, files: ['src/app.ts'] }, mergeLedger: null,
-}) as unknown as Work;
+const candidateFor = (key: string, id: string): Work => workFixture({ id, key, title: 'A change', type: 'chore', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:works'] }],
+  candidate: { sha: head, baseSha: tip, pr: 1, branch: 'graphyard/gy-1-1', author: 'worker' }, submission: { epoch: 1, pr: 1 }, observation: { source: 'control-plane', candidate: { sha: head, baseSha: tip }, files: ['src/app.ts'] } as any, mergeLedger: null });
 
 async function merge(candidate: Work, flakyOpen: boolean, baseRed: boolean) {
   const run: MergeTrialRun = { build: 'pass', tests: { passed: 1, failed: [file], files: 2 }, durationMs: 1, logTail: '', files: ['tests/works.test.ts', file],

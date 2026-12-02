@@ -16,6 +16,7 @@ import type { Work } from '../src/model.js';
 import { runTrial } from '../src/merge-writer/trial.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-2984, GY-3167: a feature or bug item's proofs run on the base tip in the merge writer's trial; one whose
 // proofs all already pass there is refused as not reproduced. Chores are exempt.
@@ -76,8 +77,7 @@ async function merge(repo: Awaited<ReturnType<typeof repository>>, type: Work['t
   const events: MergeRecordEvent[] = [];
   const reads = mergeWriterReads(config, repo.root, run, { base: await temporaryDirectory('bug-proof-trials', tmpdir()), record: async () => {},  environment: { PATH: process.env.PATH! } });
   const ports = mergePortsFixture({ now: () => Date.parse('2030-01-01T00:00:00Z'), fetch: async () => repo.base, merge: reads.merge, trial: reads.trial, record: async (_work, event) => { events.push(event); } });
-  const work = { id: 'w-2984', key: 'GY-2984', type, title: 'fix', candidate: { sha: repo.head, baseSha: repo.base, pr: 1, branch: 'graphyard/gy-2984-1', author: 'worker' },
-    submission: { epoch: 1, pr: 1 }, criteria: [{ id: 'AC-1', text: 'the bug is fixed', proofs }] } as unknown as Work;
+  const work = workFixture({ id: 'w-2984', key: 'GY-2984', type, title: 'fix', candidate: { sha: repo.head, baseSha: repo.base, pr: 1, branch: 'graphyard/gy-2984-1', author: 'worker' }, submission: { epoch: 1, pr: 1 }, criteria: [{ id: 'AC-1', text: 'the bug is fixed', proofs }] });
   return { outcome: await mergeOne(ports, work), events };
 }
 

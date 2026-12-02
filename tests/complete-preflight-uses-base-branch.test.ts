@@ -10,6 +10,7 @@ import { git } from './helpers/git-repo.js';
 import { preflightRepo, runComplete as runCompleteCli, writeFiles } from './helpers/complete-preflight.js';
 import { listen } from './helpers/http-server.js';
 import { useTestStore } from './helpers/test-store.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 const baseBranch = `${'graphyard-'}main`;
 const operator: Principal = { id: 'admin-1', role: 'admin', sessionKind: 'human' };
@@ -170,11 +171,7 @@ test('integration:complete-preflight-uses-base-branch — complete runs merge-tr
     git(fallbackRoot, 'add', '-A');
     const unruledHead = commitAs(fallbackRoot, 'Owner (Mainworks)', 'owner@example.com', 'change assertion without ruling\n\nAC-1 — met: changed');
 
-    const item = {
-      id: 'id-4', key: 'GY-4', type: 'bug', stage: 'build',
-      lease: { epoch: 1, owner: 'worker-1' }, submission: null as null | { epoch: number; head: string },
-      criteria: [{ id: 'AC-1', text: 'Fallback works', proofs: [] }],
-    };
+    const item: any = workFixture({ id: 'id-4', key: 'GY-4', type: 'bug', stage: 'build', lease: { epoch: 1, owner: 'worker-1', expiresAt: '' }, criteria: [{ id: 'AC-1', text: 'Fallback works', proofs: [] }] });
     const stub = await listen(async (req, res) => {
       const send = (status: number, body: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
       if (req.url === '/healthz') return send(200, {});

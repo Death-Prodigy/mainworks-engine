@@ -14,6 +14,7 @@ import { isConfirmedCoordinationRefusal } from '../src/cli/context.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { listen } from './helpers/http-server.js';
+import { workFixture } from './helpers/work-fixture.js';
 // Time-bomb allowance (GY-1694): the 2030-01-01 leases are judged against the snapshot's own 2030 now or a monotonic stub; the 2026 snapshot nows and deadline are stub fixtures; Date.now() builds relative expiries.
 
 const exec = promisify(execFile);
@@ -430,10 +431,7 @@ test(`unit:cli — sync runs from a directory inside the registered workspace (a
   const cwd = await temporaryDirectory('cli-sync-pin');
   const heartbeats: { url: string; body: any }[] = [];
   // Rework keeps the branch across attempts: epoch 1's stale checkout and epoch 2's live one share it.
-  const task: any = { id: 'task', key: 'GY-4', policyRevision: 1,
-    workspaces: [{ epoch: 1, host: 'machine-a', path: join(cwd, 'stale'), branch: 'graphyard/gy-4-1' },
-      { epoch: 2, host: 'machine-a', path: join(cwd, 'live'), branch: 'graphyard/gy-4-1' }],
-    unsyncedRevision: { policyRevision: 1, at: '2026-11-15T00:00:00Z', by: 'operator', changed: [] } };
+  const task: any = workFixture({ id: 'task', key: 'GY-4', workspaces: [{ epoch: 1, host: 'machine-a', path: join(cwd, 'stale'), branch: 'graphyard/gy-4-1', owner: 'worker-a' }, { epoch: 2, host: 'machine-a', path: join(cwd, 'live'), branch: 'graphyard/gy-4-1', owner: 'worker-a' }], unsyncedRevision: { policyRevision: 1, at: '2026-11-15T00:00:00Z', by: 'operator', changed: [] } });
   const { url, close } = await listen((req, res) => { res.setHeader('Content-Type', 'application/json');
     if (req.method === 'POST') { let raw = ''; req.on('data', (chunk: any) => raw += chunk); req.on('end', () => { heartbeats.push({ url: req.url!, body: JSON.parse(raw) }); res.end('{}'); }); return; }
     res.end(JSON.stringify(req.url === '/api/status' ? { baseBranch: 'main', repository: 'owner/project', actor: { id: 'worker-a', role: 'worker' } }

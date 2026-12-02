@@ -4,6 +4,7 @@ import { useTestStore } from './helpers/test-store.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { apiOk } from './helpers/api.js';
+import { workFixture } from './helpers/work-fixture.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { readDaemonState, writeDaemonState } from '../src/daemon/state.js';
@@ -23,41 +24,7 @@ useTestStore('flow-shows-starved-share', { repository: 'owner/game', credentials
 const masterApi = (path: string) => apiOk(url, coordinatorToken, path, { signal: AbortSignal.timeout(30_000) });
 
 function readyItem(index: number, nowIso: string): Work {
-  return {
-    id: `work-${index}`,
-    key: `GY-${index}`,
-    title: `Ready item ${index}`,
-    why: 'Keep the line fed.',
-    simplest: 'One line.',
-    description: '',
-    type: 'feature',
-    priority: 2,
-    stage: 'ready',
-    stageEnteredAt: nowIso,
-    ready: true,
-    criteria: [{ id: 'AC-1', text: 'Works', proofs: ['e2e:smoke'] }],
-    dependencies: [],
-    exclusiveResources: [],
-    owner: null,
-    origin: 'lead',
-    hold: false,
-    holdReason: null,
-    blocker: null,
-    lease: null,
-    submission: null,
-    reworkRequested: false,
-    candidate: null,
-    sessions: [],
-    gates: [],
-    violations: [],
-    evidence: [],
-    agentRequests: [],
-    actionQueue: { actions: [] },
-    epoch: 0,
-    policyRevision: 1,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  } as unknown as Work;
+  return workFixture({ id: `work-${index}`, key: `GY-${index}`, title: `Ready item ${index}`, createdAt: nowIso, updatedAt: nowIso, stageEnteredAt: nowIso, gates: [] });
 }
 
 function fakeRun(command: string, args: string[]) {

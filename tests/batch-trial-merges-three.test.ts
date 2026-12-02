@@ -11,6 +11,7 @@ import { defaultChildRun } from '../src/child-runner.js';
 import { loopConfig } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // The scenario names its own host: its trials take no slot of the host's shared heavy-job budget (GY-3616).
 delete process.env[slotsDirectoryVariable];
@@ -27,9 +28,8 @@ async function fixture(label: string, count: number, failing: (tree: string[]) =
     await writeFile(join(checkout, file), `item ${n}\n`);
     git(checkout, 'add', '.'); git(checkout, 'commit', '-qm', `GY-${n} change`);
     const candidate = { sha: git(checkout, 'rev-parse', 'HEAD'), baseSha: baseTip, pr: n, branch: `graphyard/gy-${n}-1`, author: 'worker' };
-    work.push({ id: `w${n}`, key: `GY-${n}`, title: `Item ${n}`, type: 'feature', criteria: [{ id: 'AC-1', text: 'Works', proofs: [`unit:item-${n}-works`] }], submission: { epoch: 1, pr: n }, candidate,
-      observation: { source: 'control-plane', candidate, files: [file], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, at: new Date().toISOString() },
-      gates: [], policy: { checks: ['test'], review: true }, epoch: 1, policyRevision: 1, mergeLedger: null } as unknown as Work);
+    work.push(workFixture({ id: `w${n}`, key: `GY-${n}`, title: `Item ${n}`, criteria: [{ id: 'AC-1', text: 'Works', proofs: [`unit:item-${n}-works`] }], submission: { epoch: 1, pr: n }, candidate,
+      observation: { source: 'control-plane', candidate, files: [file], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, at: new Date().toISOString() } as any, gates: [], epoch: 1, mergeLedger: null }));
   }
   // Main moves past the heads' base, so each head lands as a merge commit of its own.
   git(checkout, 'checkout', '-q', '--detach', baseTip);

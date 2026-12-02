@@ -7,14 +7,14 @@ import type { ServeLanding } from '../src/merge-writer/serve-revert.js';
 import type { Work } from '../src/model.js';
 import { git } from './helpers/git-repo.js';
 import { gatePortsFixture, gateRecord, gateWorld } from './helpers/gate-world.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3667: a batch gate settles in under 45 minutes. Every failing check that needs the verified
 // commit's verdict runs there in one run, the culprit search halves the batch's prefixes, and a
 // failing check with an open flaky item is exempted without a rerun.
 
 const repository = 'owner/project';
-const item = (key: string, proofs: string[]): Work => ({ id: `work-${key}`, key, title: `${key} change`, description: `${key} change`, type: 'feature', priority: 2,
-  criteria: [{ id: 'AC-1', text: `${key} works`, proofs }], mergeLedger: null } as unknown as Work);
+const item = (key: string, proofs: string[]): Work => workFixture({ id: `work-${key}`, key, title: `${key} change`, description: `${key} change`, criteria: [{ id: 'AC-1', text: `${key} works`, proofs }], mergeLedger: null });
 const sha = (n: number) => n.toString(16).padStart(2, '0').repeat(20);
 const landing = (n: number): ServeLanding => ({ sha: sha(n), before: sha(n - 1), subject: `Merge GY-${n}`, item: item(`GY-${n}`, [`e2e:case-${n}`]) });
 const batchOf = (size: number) => Array.from({ length: size }, (_, i) => landing(i + 2));

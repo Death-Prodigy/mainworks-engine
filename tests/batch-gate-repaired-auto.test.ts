@@ -7,15 +7,15 @@ import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model.js';
 import { gateWorld } from './helpers/gate-world.js';
 import { git } from './helpers/git-repo.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3443: a verified batch gate records manual:batch-gate-repaired on every open item owing it,
 // citing the verified tip, so no master attestation is waited on; a reverted or held gate records nothing.
 
 const merged = (n: number) => ({ id: `work-${n}`, key: `GY-${n}`, title: `change ${n}`, description: '', type: 'feature', stage: 'done', criteria: [{ id: 'AC-1', text: 'works', proofs: [`e2e:case-${n}`] }], mergeLedger: null }) as unknown as Work;
 /** An open gate filing in acceptance: its candidate head owes the repaired proof. */
-const filing = (key: string, proofs: string[], stage = 'acceptance') => ({ id: `work-${key}`, key, title: `Flaky check: ${key}`, description: '', type: 'bug', stage, policyRevision: 3,
-  candidate: { sha: `${key.toLowerCase()}-head`, baseSha: 'base', pr: 1, branch: 'b', author: 'w' }, evidence: [], workspaces: [], lease: null,
-  criteria: [{ id: 'AC-1', text: 'pinned', proofs: ['unit:x-pinned'] }, { id: 'AC-2', text: 'The batch gate passes again', proofs }] }) as unknown as Work;
+const filing = (key: string, proofs: string[], stage: Work['stage'] = 'acceptance') => workFixture({ id: `work-${key}`, key, title: `Flaky check: ${key}`, type: 'bug', stage, policyRevision: 3,
+  candidate: { sha: `${key.toLowerCase()}-head`, baseSha: 'base', pr: 1, branch: 'b', author: 'w' }, criteria: [{ id: 'AC-1', text: 'pinned', proofs: ['unit:x-pinned'] }, { id: 'AC-2', text: 'The batch gate passes again', proofs }] });
 
 test('integration:batch-gate-repaired-auto — after a batch gate verifies a tip, every open item owing manual:batch-gate-repaired gets trusted passing evidence for its candidate head citing that tip, once; a reverted or held gate records nothing', async () => {
   const yard = await gateWorld('batch-gate-repaired', {

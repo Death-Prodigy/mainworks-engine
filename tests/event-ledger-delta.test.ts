@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { useTestStore } from './helpers/test-store.js';
+import { workFixture } from './helpers/work-fixture.js';
 import { Store, appendSave, resolvedPayloadSql, snapshotEvery, workDiff } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import { readEventHistory, parseEventHistoryQuery } from '../src/events-history.js';
@@ -32,8 +33,7 @@ const resolved = async (id: string) => (await store.pool.query(`SELECT seq, kind
 /** A work item inserted directly, whose saves the test drives through `appendSave`. */
 async function seeded(): Promise<Work> {
   const id = randomUUID(); const n = ++serial;
-  const work = { id, key: `GY-D${n}`, title: `Delta ${n}`, stage: 'implementing', revision: 1, updatedAt: new Date().toISOString(), lease: { epoch: 1, owner: 'implementer', expiresAt: new Date().toISOString() },
-    submission: null, workspaces: [], criteria: [{ id: 'AC-1', text: randomBytes(2000).toString('hex'), proofs: ['integration:x'] }], actionQueue: { actions: [] as any[] }, nested: { a: { b: 1, c: [1, 2, 3] }, gone: true, nothing: null } } as unknown as Work;
+  const work = workFixture({ id, key: `GY-D${n}`, title: `Delta ${n}`, stage: 'implementing' as Work['stage'], lease: { epoch: 1, owner: 'implementer', expiresAt: new Date().toISOString() }, criteria: [{ id: 'AC-1', text: randomBytes(2000).toString('hex'), proofs: ['integration:x'] }], actionQueue: { actions: [] as any[], history: [] }, nested: { a: { b: 1, c: [1, 2, 3] }, gone: true, nothing: null } });
   await store.pool.query('INSERT INTO work_items(id, document) VALUES($1,$2)', [id, JSON.stringify(work)]);
   return work;
 }

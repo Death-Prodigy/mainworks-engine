@@ -18,6 +18,7 @@ import type { Principal, Work } from '../src/model.js';
 import { emptyDaemonState, daemonStateSchema, writeDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
+import { workFixture } from './helpers/work-fixture.js';
 import { loopEffects } from './helpers/loop-fixture.js';
 
 const admin: Principal = { id: 'fixture-admin', role: 'admin' };
@@ -157,10 +158,8 @@ describe('lease-survives-message-and-unblock', { concurrency: true }, () => {
       const state = emptyDaemonState(config), clock = Date.now();
       for (let epoch = 1; epoch <= 2; epoch++) {
         const at = new Date(clock - 600_000).toISOString();
-        const item = { id: cause, key: 'GY-9702', epoch, stage: 'build', submission: null,
-          lease: cause === 'missing' ? null : { owner: worker.id, epoch: cause === 'superseded' ? epoch + 1 : epoch, expiresAt: new Date(clock + (cause === 'expired' ? -1000 : 60_000)).toISOString() },
-          workspaces: [{ epoch, host: 'test', path: '/fixture', branch: 'graphyard/fixture' }], gates: [],
-        } as unknown as Work;
+        const item = workFixture({ id: cause, key: 'GY-9702', epoch, stage: 'build', lease: cause === 'missing' ? null : { owner: worker.id, epoch: cause === 'superseded' ? epoch + 1 : epoch, expiresAt: new Date(clock + (cause === 'expired' ? -1000 : 60_000)).toISOString() },
+          workspaces: [{ epoch, host: 'test', path: '/fixture', branch: 'graphyard/fixture', owner: worker.id }], gates: [] });
         const session = { id: `worker-a:${epoch}`, epoch, kind: 'implementation', principal: worker.id, host: 'test', runtime: 'codex', state: 'finished', startedAt: at, initialHead: 'a'.repeat(40) } as const;
         await workerLaunchHealth({ config, state, clock, effects: { persist: async () => {}, sessionScreen: () => '', worktreeState: async () => ({ head: 'b'.repeat(40), dirty: null }) } } as unknown as import('../src/daemon/cycle.js').Cycle,
           item, session as import('../src/model/sessions.js').SessionHandle);

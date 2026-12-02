@@ -5,11 +5,11 @@ import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import { Launcher, runCycle, tickWaitMs } from '../src/daemon/cycle.js';
 import { diskHeadroomKey, reclaimWaitMs } from '../src/daemon/disk-headroom.js';
 import { daemonEffects } from '../src/daemon/effects.js';
-import type { Work } from '../src/model.js';
 import { mainworksRepository } from '../src/scenarios.js';
 import { gateFixture } from './helpers/publish-tag-fixture.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { loopConfig, loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3397: removing an ended attempt's worktree (its dependency install included) can outlast the
 // close step's timeout; the removal runs beside the cycle, so the close step settles at once.
@@ -19,8 +19,7 @@ const config = loopConfig({ cliPath: '/bin/graphyard' });
 test('unit:loop-step-bounded — a slow worktree removal runs beside the cycle: the close step settles, the removal is not started twice, and its outcome is recorded when it ends', async () => {
   const now = Date.parse('2030-04-02T12:00:00Z');
   const path = '/repo/.graphyard/worktrees/GY-1-1';
-  const work = [{ id: 'GY-1', key: 'GY-1', stage: 'build', lease: null, sessions: [], updatedAt: new Date(now - 60_000).toISOString(),
-    workspaces: [{ host: 'machine-a', epoch: 1, path, owner: 'worker', branch: 'graphyard/gy-1-1' }] }] as unknown as Work[];
+  const work = [workFixture({ id: 'GY-1', key: 'GY-1', stage: 'build', sessions: [], updatedAt: new Date(now - 60_000).toISOString(), workspaces: [{ host: 'machine-a', epoch: 1, path, owner: 'worker', branch: 'graphyard/gy-1-1' }] })];
   let finish!: () => void;
   const removals: string[] = [];
   const effects = loopEffects({
