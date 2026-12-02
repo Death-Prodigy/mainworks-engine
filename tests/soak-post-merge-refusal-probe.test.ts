@@ -176,7 +176,7 @@ test('unit:soak-post-merge-refusal-probe — three stranded post-merge requests 
     assert.deepEqual(attempts.at(-1), { key, at: attempts.at(-1)!.at, postMerge: true, head: M, baseTip: B }, `${key}'s launch is registered as the post-merge review of the merge commit against its parent`);
   }
   // The recovery's launches also leave the sessions' shared verification-slot directory under the
-  // managed root; a session checkout is a managed `graphyard-<kind>-…` directory, and that is what is counted.
+  // managed root; count only managed session checkout directories, excluding the shared verification slots.
   const directories = (path: string, managed = false) => readdir(path, { withFileTypes: true }).catch(() => [] as { name: string; isDirectory(): boolean }[])
     .then(entries => entries.filter(entry => entry.isDirectory() && (!managed || /^graphyard-(proof|review|approval|trial)-/.test(entry.name))).length);
   assert.equal(await directories(sessions), keys.length, 'each recovery holds its own session directory');
