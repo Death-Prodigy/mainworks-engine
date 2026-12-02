@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -15,7 +15,7 @@ test('unit:e2e-host-shim-run-cleanup-race-pinned — the cleanup injector tolera
   for (const failure of ['missing', 'permission']) {
     await mkdir(vanished);
     await writeFile(join(vanished, 'payload'), 'old run');
-    const result = spawnSync('python3', ['-I', '-c', preamble + `
+    const result: SpawnSyncReturns<string> = spawnSync('python3', ['-I', '-c', preamble + `
 import sys
 original_isdir = _os.path.isdir
 def competing_remover(path):
