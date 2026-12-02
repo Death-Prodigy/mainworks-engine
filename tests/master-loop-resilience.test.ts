@@ -290,13 +290,9 @@ nodeTest('integration:master-profile-management — producer profiles can be rep
 nodeTest('unit:master-restart-supervised — master restart goes through this install\'s active unit and reports its new MainPID, a stopped loop\'s process exits within its bound, and a holder outside the unit is named in status', async () => {
   const { restartMasterLoop, supervisingUnit, recordLockRefusal, readLockRefusal } = await import('../src/master/loop-restart.js');
   const { spawn } = await import('node:child_process');
-  const { root } = await gitRepo({ label: 'restart-supervised' }), home = await temporaryDirectory('restart-home');
-  const launched = join(root, 'launched.txt'), cliPath = join(root, 'cli.mjs');
-  await writeFile(cliPath, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(launched)}, process.argv.slice(2).join(' '));\n`);
-  const config = { hostId: 'this-host', cliPath, repository: 'owner/project', run: { intervalSeconds: 20 } } as unknown as MasterConfig;
-  const host = { home }, unit = 'graphyard-master.service';
+  const unit = 'graphyard-master.service';
   // A fake user manager: the unit's state, and every command it was given.
-  const systemd = (state: { active: string; directory: string; mainPid: number; next?: number; reachable?: boolean; jobs?: string; command?: string }) => {
+  const systemd = (cliPath: string, state: { active: string; directory: string; mainPid: number; next?: number; reachable?: boolean; jobs?: string; command?: string }) => {
     const calls: string[][] = [];
     const systemctl = (args: string[]) => {
       calls.push(args);
@@ -307,100 +303,122 @@ nodeTest('unit:master-restart-supervised — master restart goes through this in
     };
     return { calls, systemctl };
   };
+  const fixture = async (label: string) => {
+    const { root } = await gitRepo({ label }), home = await temporaryDirectory(`${label}-home`);
+    const launched = join(root, 'launched.txt'), cliPath = join(root, 'cli.mjs');
+    await writeFile(cliPath, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(launched)}, process.argv.slice(2).join(' '));\n`);
+    const config = { hostId: 'this-host', cliPath, repository: 'owner/project', run: { intervalSeconds: 20 } } as unknown as MasterConfig;
+    return { root, home, launched, cliPath, config, host: { home } };
+  };
   const exited = (child: ReturnType<typeof spawn>) => new Promise<number | null>(done => child.exitCode !== null || child.signalCode !== null ? done(child.exitCode) : child.once('exit', code => done(code)));
 
-  // AC-1: an active unit rooted here is restarted through systemd; the loop holding the lock outside
-  // it is stopped first, no detached `master run` is spawned, and the unit's new MainPID is reported.
-  const outside = spawn('sleep', ['30']);
-  const supervised = systemd({ active: 'active', directory: root, mainPid: 4242, next: 5151 });
-  const restarted = await restartMasterLoop(root, config, { pid: outside.pid!, host: 'this-host', heartbeatAt: new Date().toISOString() }, { systemctl: supervised.systemctl, host, platform: 'linux' });
-  assert.equal(restarted.supervisor, unit); assert.equal(restarted.started, 5151); assert.equal(restarted.stopped, 4242); assert.equal(restarted.log, null);
-  assert.deepEqual(restarted.unsupervised, { pid: outside.pid, result: 'stopped' });
-  await exited(outside);
-  assert.ok(supervised.calls.some(args => args.join(' ') === `restart ${unit}`), 'systemctl --user restart of the unit');
-  await new Promise(done => setTimeout(done, 50));
-  assert.equal(existsSync(launched), false, 'no detached master run is spawned beside the unit');
-  // A unit waiting out its RestartSec (MainPID 0) is still the supervisor.
-  assert.deepEqual(await supervisingUnit(root, config, { systemctl: systemd({ active: 'activating', directory: root, mainPid: 0 }).systemctl, host, platform: 'linux' }), { unit, mainPid: 0 });
-  // A unit stopping on its way to a queued restart (deactivating), or down with a start or restart
-  // job queued, is still the supervisor: master restart goes through it, never a detached run that
-  // the queued restart's loop would then contend with for the lock.
-  const stopping = systemd({ active: 'deactivating', directory: root, mainPid: 6161, next: 7171, jobs: `812 ${unit} restart waiting\n` });
-  const raced = await restartMasterLoop(root, config, null, { systemctl: stopping.systemctl, host, platform: 'linux' });
-  assert.deepEqual({ supervisor: raced.supervisor, stopped: raced.stopped, started: raced.started, log: raced.log }, { supervisor: unit, stopped: 6161, started: 7171, log: null });
-  assert.ok(stopping.calls.some(args => args.join(' ') === `restart ${unit}`), 'a deactivating unit is restarted through systemd');
-  assert.deepEqual(await supervisingUnit(root, config, { systemctl: systemd({ active: 'deactivating', directory: root, mainPid: 6161 }).systemctl, host, platform: 'linux' }), { unit, mainPid: 6161 }, 'deactivating with no job listed');
-  for (const job of ['restart', 'start'])
-    assert.deepEqual(await supervisingUnit(root, config, { systemctl: systemd({ active: 'failed', directory: root, mainPid: 0, jobs: `90 ${unit} ${job} waiting\n` }).systemctl, host, platform: 'linux' }), { unit, mainPid: 0 }, `failed with a ${job} job queued`);
-  await new Promise(done => setTimeout(done, 50));
-  assert.equal(existsSync(launched), false, 'no detached master run beside a stopping unit');
-  // Another checkout's unit, or no systemd: not this install's supervisor. This checkout's unit is,
-  // whatever its active state (GY-3337): `systemctl restart` starts it, and a detached `master run`
-  // beside an installed unit is the crash-looping fault this command exists to prevent.
-  for (const state of [{ active: 'active', directory: home, mainPid: 9 }, { active: 'inactive', directory: root, mainPid: 0 }, { active: 'inactive', directory: root, mainPid: 0, jobs: `91 ${unit} stop waiting\n92 other.service restart waiting\n` }, { active: 'failed', directory: root, mainPid: 0 }])
-    assert.deepEqual(await supervisingUnit(root, config, { systemctl: systemd({ active: state.active, directory: state.directory, mainPid: state.mainPid, ...(state.jobs ? { jobs: state.jobs } : {}) }).systemctl, host, platform: 'linux' }),
-      state.directory === root ? { unit, mainPid: state.mainPid } : null, JSON.stringify(state));
-  assert.equal(await supervisingUnit(root, config, { systemctl: systemd({ active: 'active', directory: root, mainPid: 9 }).systemctl, host, platform: 'win32' }), null);
-  // A unit rooted here whose effective ExecStart (a drop-in override) no longer runs this install's
-  // `master run` — another command, another executable or another CLI, even one ending in `master run` — is not the loop's supervisor.
-  for (const command of ['/usr/bin/sleep infinity', `/usr/bin/node ${cliPath} master status`, '/bin/echo master run', `/bin/echo ${cliPath} master run`, `/usr/bin/node ${join(home, 'cli.mjs')} master run`, `/usr/bin/node ${cliPath} master run --once`])
-    assert.equal(await supervisingUnit(root, config, { systemctl: systemd({ active: 'active', directory: root, mainPid: 9, command }).systemctl, host, platform: 'linux' }), null, command);
-  const echoing = systemd({ active: 'active', directory: root, mainPid: 9, command: '/bin/echo master run' });
-  assert.equal((await restartMasterLoop(root, config, null, { systemctl: echoing.systemctl, host, platform: 'linux' })).supervisor, null, 'a unit running another executable is never restarted as the loop');
-  assert.ok(!echoing.calls.some(args => args[0] === 'restart'), 'no systemctl restart of a unit that would start no coordinator loop');
-  await until(() => existsSync(launched), 'detached master run launches', 5_000, 20);
-  assert.equal(await readFile(launched, 'utf8'), 'master run', 'it takes the detached restart instead'); await rm(launched);
-  // The install's own Node, under any interpreter path, running its own CLI is the loop.
-  assert.deepEqual(await supervisingUnit(root, config, { systemctl: systemd({ active: 'active', directory: root, mainPid: 9, command: `/home/operator/.nvm/versions/node/v22.4.0/bin/node ${cliPath} master run` }).systemctl, host, platform: 'linux' }), { unit, mainPid: 9 });
-  // An unreachable manager with this checkout's unit file installed refuses rather than spawn a second loop.
-  const unreachable = systemd({ active: 'active', directory: root, mainPid: 9, reachable: false });
-  assert.equal(await supervisingUnit(root, config, { systemctl: unreachable.systemctl, host, platform: 'linux' }), null, 'no unit file: the detached restart stands');
-  await mkdir(join(home, '.config/systemd/user'), { recursive: true });
-  await writeFile(join(home, '.config/systemd/user', unit), `[Service]\nWorkingDirectory=${root}\nExecStart=node cli.mjs master run\n`);
-  await assert.rejects(restartMasterLoop(root, config, null, { systemctl: unreachable.systemctl, host, platform: 'linux' }), /could not be asked about graphyard-master\.service.*systemctl --user restart graphyard-master\.service/);
-  assert.equal(existsSync(launched), false);
-
-  // Without a unit of this install — another checkout's unit is not it (GY-3337): the detached
-  // restart, the loop is stopped and `master run` started detached.
-  const loop = spawn('sleep', ['30']);
-  const detached = await restartMasterLoop(root, config, { pid: loop.pid!, host: 'this-host', heartbeatAt: new Date().toISOString() }, { systemctl: systemd({ active: 'active', directory: home, mainPid: 0 }).systemctl, host, platform: 'linux' });
-  assert.equal(detached.supervisor, null); assert.equal(detached.stopped, loop.pid); assert.ok(detached.started && detached.log);
-  await until(() => existsSync(launched), 'detached master run launches', 5_000, 20);
-  assert.equal(await readFile(launched, 'utf8'), 'master run');
-
-  // AC-2: a loop that was signalled exits within its stop bound though a handle would keep it alive,
-  // and one that printed its stop summary exits after the grace.
-  const { build } = await import('esbuild');
-  const { symlink } = await import('node:fs/promises');
-  const { pathToFileURL } = await import('node:url');
-  const bundleDir = await temporaryDirectory('loop-restart-bundle');
-  await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(bundleDir, 'node_modules'));
-  const bundled = join(bundleDir, 'loop-restart.mjs');
-  await build({ entryPoints: [fileURLToPath(new URL('../src/master/loop-restart.ts', import.meta.url))], outfile: bundled, bundle: true, platform: 'node', format: 'esm', target: 'node24', packages: 'external', logLevel: 'warning' });
-  const module = pathToFileURL(bundled).href;
-  const child = (body: string) => spawn(process.execPath, ['--input-type=module', '-e', `const { exitWhenStopped } = await import(${JSON.stringify(module)}); ${body} setInterval(() => {}, 1000); console.log('ready');`], { stdio: ['ignore', 'pipe', 'inherit'] });
-  const ready = (childProcess: ReturnType<typeof spawn>) => new Promise<void>((done, fail) => {
-    childProcess.stdout!.once('data', () => done());
-    childProcess.once('exit', code => fail(new Error(`exitWhenStopped helper exited before ready (code ${code})`)));
-  });
+  // Four independent sub-cases, each with its own checkout, home directory, launcher marker and
+  // child processes, so their 300 ms negative-spawn waits, detached launches and exitWhenStopped
+  // subprocesses overlap without sharing mutable state.
   await Promise.all([
     (async () => {
-      const signalled = child(`exitWhenStopped(process, { boundMs: 50 }); process.on('SIGTERM', () => console.log('stopping'));`);
-      await ready(signalled);
-      const signalledAt = Date.now(); signalled.kill('SIGTERM');
-      assert.equal(await exited(signalled), 0); assert.ok(Date.now() - signalledAt < 5_000, 'exited within the bound');
+      const { root, launched, cliPath, config, host } = await fixture('restart-active');
+      // AC-1: an active unit rooted here is restarted through systemd; the loop holding the lock outside
+      // it is stopped first, no detached `master run` is spawned, and the unit's new MainPID is reported.
+      const outside = spawn('sleep', ['30']);
+      const supervised = systemd(cliPath, { active: 'active', directory: root, mainPid: 4242, next: 5151 });
+      const restarted = await restartMasterLoop(root, config, { pid: outside.pid!, host: 'this-host', heartbeatAt: new Date().toISOString() }, { systemctl: supervised.systemctl, host, platform: 'linux' });
+      assert.equal(restarted.supervisor, unit); assert.equal(restarted.started, 5151); assert.equal(restarted.stopped, 4242); assert.equal(restarted.log, null);
+      assert.deepEqual(restarted.unsupervised, { pid: outside.pid, result: 'stopped' });
+      await exited(outside);
+      assert.ok(supervised.calls.some(args => args.join(' ') === `restart ${unit}`), 'systemctl --user restart of the unit');
+      await new Promise(done => setTimeout(done, 300));
+      assert.equal(existsSync(launched), false, 'no detached master run is spawned beside the unit');
+      // A unit waiting out its RestartSec (MainPID 0) is still the supervisor.
+      assert.deepEqual(await supervisingUnit(root, config, { systemctl: systemd(cliPath, { active: 'activating', directory: root, mainPid: 0 }).systemctl, host, platform: 'linux' }), { unit, mainPid: 0 });
     })(),
     (async () => {
-      const summarised = child(`exitWhenStopped(process, { graceMs: 25 }).stopped();`);
-      await ready(summarised);
-      assert.equal(await exited(summarised), 0);
+      const { root, launched, cliPath, config, host } = await fixture('restart-stopping');
+      // A unit stopping on its way to a queued restart (deactivating), or down with a start or restart
+      // job queued, is still the supervisor: master restart goes through it, never a detached run that
+      // the queued restart's loop would then contend with for the lock.
+      const stopping = systemd(cliPath, { active: 'deactivating', directory: root, mainPid: 6161, next: 7171, jobs: `812 ${unit} restart waiting\n` });
+      const raced = await restartMasterLoop(root, config, null, { systemctl: stopping.systemctl, host, platform: 'linux' });
+      assert.deepEqual({ supervisor: raced.supervisor, stopped: raced.stopped, started: raced.started, log: raced.log }, { supervisor: unit, stopped: 6161, started: 7171, log: null });
+      assert.ok(stopping.calls.some(args => args.join(' ') === `restart ${unit}`), 'a deactivating unit is restarted through systemd');
+      assert.deepEqual(await supervisingUnit(root, config, { systemctl: systemd(cliPath, { active: 'deactivating', directory: root, mainPid: 6161 }).systemctl, host, platform: 'linux' }), { unit, mainPid: 6161 }, 'deactivating with no job listed');
+      for (const job of ['restart', 'start'])
+        assert.deepEqual(await supervisingUnit(root, config, { systemctl: systemd(cliPath, { active: 'failed', directory: root, mainPid: 0, jobs: `90 ${unit} ${job} waiting\n` }).systemctl, host, platform: 'linux' }), { unit, mainPid: 0 }, `failed with a ${job} job queued`);
+      await new Promise(done => setTimeout(done, 300));
+      assert.equal(existsSync(launched), false, 'no detached master run beside a stopping unit');
+    })(),
+    (async () => {
+      const { root, home, launched, cliPath, config, host } = await fixture('restart-detached');
+      // Another checkout's unit, or no systemd: not this install's supervisor. This checkout's unit is,
+      // whatever its active state (GY-3337): `systemctl restart` starts it, and a detached `master run`
+      // beside an installed unit is the crash-looping fault this command exists to prevent.
+      for (const state of [{ active: 'active', directory: home, mainPid: 9 }, { active: 'inactive', directory: root, mainPid: 0 }, { active: 'inactive', directory: root, mainPid: 0, jobs: `91 ${unit} stop waiting\n92 other.service restart waiting\n` }, { active: 'failed', directory: root, mainPid: 0 }])
+        assert.deepEqual(await supervisingUnit(root, config, { systemctl: systemd(cliPath, { active: state.active, directory: state.directory, mainPid: state.mainPid, ...(state.jobs ? { jobs: state.jobs } : {}) }).systemctl, host, platform: 'linux' }),
+          state.directory === root ? { unit, mainPid: state.mainPid } : null, JSON.stringify(state));
+      assert.equal(await supervisingUnit(root, config, { systemctl: systemd(cliPath, { active: 'active', directory: root, mainPid: 9 }).systemctl, host, platform: 'win32' }), null);
+      // A unit rooted here whose effective ExecStart (a drop-in override) no longer runs this install's
+      // `master run` — another command, another executable or another CLI, even one ending in `master run` — is not the loop's supervisor.
+      for (const command of ['/usr/bin/sleep infinity', `/usr/bin/node ${cliPath} master status`, '/bin/echo master run', `/bin/echo ${cliPath} master run`, `/usr/bin/node ${join(home, 'cli.mjs')} master run`, `/usr/bin/node ${cliPath} master run --once`])
+        assert.equal(await supervisingUnit(root, config, { systemctl: systemd(cliPath, { active: 'active', directory: root, mainPid: 9, command }).systemctl, host, platform: 'linux' }), null, command);
+      const echoing = systemd(cliPath, { active: 'active', directory: root, mainPid: 9, command: '/bin/echo master run' });
+      assert.equal((await restartMasterLoop(root, config, null, { systemctl: echoing.systemctl, host, platform: 'linux' })).supervisor, null, 'a unit running another executable is never restarted as the loop');
+      assert.ok(!echoing.calls.some(args => args[0] === 'restart'), 'no systemctl restart of a unit that would start no coordinator loop');
+      await until(() => existsSync(launched), 'detached master run launches', 5_000, 20);
+      assert.equal(await readFile(launched, 'utf8'), 'master run', 'it takes the detached restart instead'); await rm(launched);
+      // The install's own Node, under any interpreter path, running its own CLI is the loop.
+      assert.deepEqual(await supervisingUnit(root, config, { systemctl: systemd(cliPath, { active: 'active', directory: root, mainPid: 9, command: `/home/operator/.nvm/versions/node/v22.4.0/bin/node ${cliPath} master run` }).systemctl, host, platform: 'linux' }), { unit, mainPid: 9 });
+      // An unreachable manager with this checkout's unit file installed refuses rather than spawn a second loop.
+      const unreachable = systemd(cliPath, { active: 'active', directory: root, mainPid: 9, reachable: false });
+      assert.equal(await supervisingUnit(root, config, { systemctl: unreachable.systemctl, host, platform: 'linux' }), null, 'no unit file: the detached restart stands');
+      await mkdir(join(home, '.config/systemd/user'), { recursive: true });
+      await writeFile(join(home, '.config/systemd/user', unit), `[Service]\nWorkingDirectory=${root}\nExecStart=node cli.mjs master run\n`);
+      await assert.rejects(restartMasterLoop(root, config, null, { systemctl: unreachable.systemctl, host, platform: 'linux' }), /could not be asked about graphyard-master\.service.*systemctl --user restart graphyard-master\.service/);
+      assert.equal(existsSync(launched), false);
+
+      // Without a unit of this install — another checkout's unit is not it (GY-3337): the detached
+      // restart, the loop is stopped and `master run` started detached.
+      const loop = spawn('sleep', ['30']);
+      const detached = await restartMasterLoop(root, config, { pid: loop.pid!, host: 'this-host', heartbeatAt: new Date().toISOString() }, { systemctl: systemd(cliPath, { active: 'active', directory: home, mainPid: 0 }).systemctl, host, platform: 'linux' });
+      assert.equal(detached.supervisor, null); assert.equal(detached.stopped, loop.pid); assert.ok(detached.started && detached.log);
+      await until(() => existsSync(launched), 'detached master run launches', 5_000, 20);
+      assert.equal(await readFile(launched, 'utf8'), 'master run');
+
+      // AC-3: a refused run records the holder.
+      const lock = { pid: process.pid, host: 'this-host', heartbeatAt: new Date().toISOString(), startedAt: '2026-10-09T18:40:00.000Z' };
+      await recordLockRefusal(root, lock); const refusal = await recordLockRefusal(root, lock);
+      assert.equal(refusal.count, 2); assert.deepEqual(await readLockRefusal(root), refusal);
+    })(),
+    (async () => {
+      // AC-2: a loop that was signalled exits within its stop bound though a handle would keep it alive,
+      // and one that printed its stop summary exits after the grace.
+      const { build } = await import('esbuild');
+      const { symlink } = await import('node:fs/promises');
+      const { pathToFileURL } = await import('node:url');
+      const bundleDir = await temporaryDirectory('loop-restart-bundle');
+      await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(bundleDir, 'node_modules'));
+      const bundled = join(bundleDir, 'loop-restart.mjs');
+      await build({ entryPoints: [fileURLToPath(new URL('../src/master/loop-restart.ts', import.meta.url))], outfile: bundled, bundle: true, platform: 'node', format: 'esm', target: 'node24', packages: 'external', logLevel: 'warning' });
+      const module = pathToFileURL(bundled).href;
+      const child = (body: string) => spawn(process.execPath, ['--input-type=module', '-e', `const { exitWhenStopped } = await import(${JSON.stringify(module)}); ${body} setInterval(() => {}, 1000); console.log('ready');`], { stdio: ['ignore', 'pipe', 'inherit'] });
+      const ready = (childProcess: ReturnType<typeof spawn>) => new Promise<void>((done, fail) => {
+        childProcess.stdout!.once('data', () => done());
+        childProcess.once('exit', code => fail(new Error(`exitWhenStopped helper exited before ready (code ${code})`)));
+      });
+      await Promise.all([
+        (async () => {
+          const signalled = child(`exitWhenStopped(process, { boundMs: 50 }); process.on('SIGTERM', () => console.log('stopping'));`);
+          await ready(signalled);
+          const signalledAt = Date.now(); signalled.kill('SIGTERM');
+          assert.equal(await exited(signalled), 0); assert.ok(Date.now() - signalledAt < 5_000, 'exited within the bound');
+        })(),
+        (async () => {
+          const summarised = child(`exitWhenStopped(process, { graceMs: 25 }).stopped();`);
+          await ready(summarised);
+          assert.equal(await exited(summarised), 0);
+        })(),
+      ]);
     })(),
   ]);
-
-  // AC-3: a refused run records the holder.
-  const lock = { pid: process.pid, host: 'this-host', heartbeatAt: new Date().toISOString(), startedAt: '2026-10-09T18:40:00.000Z' };
-  await recordLockRefusal(root, lock); const refusal = await recordLockRefusal(root, lock);
-  assert.equal(refusal.count, 2); assert.deepEqual(await readLockRefusal(root), refusal);
 });
 });
 
