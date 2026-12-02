@@ -6,9 +6,8 @@ import type { WorkerProfile } from '../src/master/profiles.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { Launcher, runCycle } from '../src/daemon/cycle.js';
 import { dispatchKey } from '../src/daemon/reconcile.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import type { Work } from '../src/model.js';
-import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfig, loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3149: two items waiting for a worker slot; the freed slot goes to the priority-0 one.
@@ -25,16 +24,15 @@ test('unit:freed-slot-goes-to-highest-priority — a priority-1 item never launc
   const items = [work('GY-1', 1), work('GY-0', 0)];
   let slots = 0;
   const launched: string[] = [], attempted: string[] = [];
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async list => Object.fromEntries(list.map(entry => [entry.name, { available: true, reason: null }])),
+  const effects = loopEffects({
+     credentials: async list => Object.fromEntries(list.map(entry => [entry.name, { available: true, reason: null }])),
     snapshot: async () => ({ work: items, now: iso(0) }),
-    closeSession: () => {}, persist: async () => {},
     dispatch: async item => {
       attempted.push(item.key);
       if (slots === 0) throw Object.assign(new Error('role worker is at its concurrency limit (5 of 5 live)'), { roleAtCapacity: 'role worker is at its concurrency limit (5 of 5 live)' });
       slots -= 1; launched.push(item.key);
     },
-  };
+  });
   const state = emptyDaemonState(master), launcher = new Launcher();
   for (let cycle = 0; cycle < 3; cycle++) { await runCycle(master, state, effects, () => clock, launcher); await launcher.idle(); }
   assert.equal(state.actions[dispatchKey(items[1])].state, 'waiting');

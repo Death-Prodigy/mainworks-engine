@@ -1,3 +1,4 @@
+import { loopEffects } from './helpers/loop-fixture.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -15,7 +16,6 @@ import type { MasterSession } from '../src/cli/master/session.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { messageCauses } from '../src/daemon/master-stalled-delivery.js';
 import { messageThreads } from '../web/pages/master.js';
 import type { Principal } from '../src/model.js';
@@ -66,12 +66,11 @@ async function install(name: string, peer: string) {
   // The config is re-read per cycle, as the loop's liveMasterConfig does, so a peer added after the
   // loop started (master peer add) is known to the cycles that follow it.
   const config = await loadMasterConfig(root), state = emptyDaemonState(config), inputs: string[] = [];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({ herdr: undefined,
     snapshot: () => api('work-snapshot'), agents: () => [{ name: config.masterAgentName, pane_id: `${name}:master`, agent: 'claude', agent_status: 'idle' }],
-    credentials: async () => ({}), closeSession: () => {}, dispatch: async () => undefined, persist: async () => {},
     masterMessages: async () => (await api('master/messages')).messages,
     masterSession: { wake: async (_pane, text) => { inputs.push(text); }, launch: async () => { throw new Error('the master session is live'); } },
-  };
+  });
   const cycles = async (count: number) => { for (let cycle = 0; cycle < count; cycle++) await runCycle(await loadMasterConfig(root), state, effects); };
   return { name, url, issued, master, attention, messages, stored, inputs, cycles, stop };
 }

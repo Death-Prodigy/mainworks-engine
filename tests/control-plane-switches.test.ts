@@ -1,3 +1,4 @@
+import { loopEffects } from './helpers/loop-fixture.js';
 import './helpers/temp-dirs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -96,7 +97,7 @@ test('unit:merge-writer-waits-out-upgrade — the cycle in which a merge lands s
     trial: async (_mergeSha: string, _files: string[], target: Work) => { trialled.push(target.key); return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: { 'unit:item-works': { executed: 1, failed: 0 }, 'integration:item-holds': { executed: 1, failed: 0 }, 'e2e:item-ships': { executed: 1, failed: 0 } } }; },
     push: async () => 'pushed', holds: async () => false, record: async () => {}} as unknown as MergeWriterReads;
   const state = emptyDaemonState(config);
-  const cycle = () => ({ state, effects: { mergeWriter: reads, persist: async () => {}, fileFaultClass: async () => ({ key: 'GY-900' }) } as unknown as DaemonEffects, now: () => start, snapshot: { work, now: iso(start) }, performed: [] as any[] }) as unknown as Cycle;
+  const cycle = () => ({ state, effects: loopEffects({ mergeWriter: reads, fileFaultClass: async () => ({ key: 'GY-900' }) } as unknown as DaemonEffects), now: () => start, snapshot: { work, now: iso(start) }, performed: [] as any[] }) as unknown as Cycle;
   await mergeWriterStep(cycle());
   await mergeWriterIdle(state);
   assert.deepEqual(trialled, ['GY-1']);
@@ -117,7 +118,7 @@ test('unit:upgrade-waits-for-trial — the merge writer reports a trial in fligh
     trial: async () => { await held; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: { 'unit:item-works': { executed: 1, failed: 0 }, 'integration:item-holds': { executed: 1, failed: 0 }, 'e2e:item-ships': { executed: 1, failed: 0 } } }; },
     push: async () => 'pushed', holds: async () => false, record: async () => {}} as unknown as MergeWriterReads;
   const state = emptyDaemonState(config);
-  const cycle = { state, effects: { mergeWriter: reads, persist: async () => {}, fileFaultClass: async () => ({ key: 'GY-900' }) } as unknown as DaemonEffects, now: () => start, snapshot: { work, now: iso(start) }, performed: [] as any[] } as unknown as Cycle;
+  const cycle = { state, effects: loopEffects({ mergeWriter: reads, fileFaultClass: async () => ({ key: 'GY-900' }) } as unknown as DaemonEffects), now: () => start, snapshot: { work, now: iso(start) }, performed: [] as any[] } as unknown as Cycle;
   assert.equal(mergeWriterInFlight(state), false, 'nothing in flight before a trial starts');
   await mergeWriterStep(cycle);
   assert.equal(mergeWriterInFlight(state), true, 'the trial is in flight: an upgrade now would kill it');

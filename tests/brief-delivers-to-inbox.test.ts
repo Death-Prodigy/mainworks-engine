@@ -1,3 +1,4 @@
+import { loopEffects } from './helpers/loop-fixture.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -14,7 +15,6 @@ import { caretakerInboxDirectory } from '../src/master/caretaker.js';
 import { credentialMaskFor, masterCredentialMask, readOnlyMountWrapper } from '../src/master/confinement.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
@@ -126,19 +126,15 @@ test('integration:brief-delivers-to-inbox — install creates inbox readable by 
 
   const state = emptyDaemonState(config);
   const inputs: string[] = [];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({ herdr: undefined,
     snapshot: () => api('work-snapshot'),
     agents: () => [{ name: config.masterAgentName, pane_id: 'factory:master', agent: 'claude', agent_status: 'idle' }],
-    credentials: async () => ({}),
-    closeSession: () => {},
-    dispatch: async () => undefined,
-    persist: async () => {},
     masterMessages: async () => (await api('master/messages')).messages,
     masterSession: {
       wake: async (_pane, text) => { inputs.push(text); },
       launch: async () => { throw new Error('the Lead session is live'); },
     },
-  };
+  });
   for (let cycle = 0; cycle < 3; cycle++) await runCycle(config, state, effects);
   const woke = inputs.filter(input => input.includes(deliveredPath));
   assert.equal(woke.length, 1, `expected exactly one Lead input naming ${deliveredPath}, got: ${JSON.stringify(inputs)}`);

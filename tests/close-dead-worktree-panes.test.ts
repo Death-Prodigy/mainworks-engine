@@ -4,8 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { defaultWorktreeRoot, sessionCheckout } from '../src/install/worktree-root.js';
 
@@ -44,12 +43,12 @@ test('integration:close-dead-worktree-panes — an exited Mainworks pane in a re
   assert.equal(state.actions['old:0'], undefined);
   let fullReads = 0;
   const closed: string[] = [];
-  const effects: DaemonEffects = {
-    agents: () => agents, credentials: async () => ({}), snapshot: async () => ({ work: projected, now: new Date(clock).toISOString() }),
+  const effects = loopEffects({ herdr: undefined,
+    agents: () => agents, snapshot: async () => ({ work: projected, now: new Date(clock).toISOString() }),
     sessionHistory: async item => { fullReads++; assert.equal(item.id, work[0].id); return work[0].sessions!; },
-    closeSession: pane => { closed.push(pane); }, dispatch: async () => {}, persist: async () => {}, dispatchTick: async () => {},
+    closeSession: pane => { closed.push(pane); }, dispatchTick: async () => {},
     stopOrphanedProcesses: async () => ['chrome (577131)'],
-  };
+  });
   await runCycle(config, state, effects, () => clock);
   assert.deepEqual(closed, ['pane-review', 'pane-proof', 'pane-dead']);
   assert.ok(Object.values(state.actions).some(action => action.kind === 'reclaim' && action.detail.includes('Stopped chrome (577131)')), 'the sweep says what it stopped');

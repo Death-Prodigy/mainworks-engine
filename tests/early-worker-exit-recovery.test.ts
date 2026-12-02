@@ -6,13 +6,12 @@ import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { dispatchWork } from '../src/master/dispatch.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { emptyDaemonState, daemonStateSchema, pruneDaemonState } from '../src/daemon/state.js';
 import type { HeadlessExec } from '../src/headless-session.js';
 import { maskSecrets } from '../src/redaction.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { masterCauses } from '../src/daemon/master-stalled-delivery.js';
 import type { Principal, Work } from '../src/model.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
@@ -64,11 +63,10 @@ test(`${proof} — a headless worker run that exits nonzero at once is a diagnos
     for (const text of [diagnostic, `token=${secret}`]) appendFileSync(join(options.run, 'log.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), stream: 'stderr', text: maskSecrets(text) })}\n`);
     throw new Error('exited with code 1');
   };
-  const effects: DaemonEffects = {
-    snapshot, credentials: async () => ({}),
+  const effects = loopEffects({ herdr: undefined,
+    snapshot,
     // GY-3103: the loop reads the registry to back a failed runtime off its item.
     registry: () => call(coordinator, 'agent-registry/document'), agents: () => [{ name: config.masterAgentName, pane_id: 'master-live-pane', agent_status: 'working' }],
-    persist: async () => {}, closeSession: () => {},
     recordSession: (item, handle) => call(coordinator, `work/${item.id}/session`, handle),
     dispatch: async (item, profile, _agents, observed, options) => {
       launchedProfiles.push(profile.name);
@@ -87,7 +85,7 @@ test(`${proof} — a headless worker run that exits nonzero at once is a diagnos
       return launch;
     },
     masterSession: { launch: async () => { throw new Error('the configured master is already visible'); }, wake: async (pane, text) => { assert.equal(pane, 'master-live-pane'); prompts.push(text); } },
-  };
+  });
   let state = emptyDaemonState(config);
   const cycle = async () => { now = Math.max(now, Date.now()); await runCycle(config, state, effects, () => now); await Promise.all(launches); };
   await fileItem('Unrelated');

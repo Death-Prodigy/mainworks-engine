@@ -17,7 +17,7 @@ import { caretakerChecks, caretakerPrompt, caretakerReads, caretakerRequestsFile
 import { serveCaretakerRequests } from '../src/master/caretaker.js';
 import { loopRestartRequestPath } from '../src/daemon/state.js';
 import type { MasterConfig } from '../src/master/profiles.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { encodeLoopHosts, loopHostsHeader, loopPresenceHeader } from '../src/model/loop-presence.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import { boardFromStatus } from '../src/model/board.js';
@@ -37,7 +37,7 @@ test('unit:caretaker-runs-once-per-interval — one run starts per 30 minutes, n
   const at = Date.parse('2026-11-21T12:00:00Z');
   let clock = at, starts = 0, finish!: (outcome: CaretakerOutcome) => void, next: CaretakerOutcome | null = null;
   const state = emptyDaemonState(config()), launcher = new Launcher();
-  const effects = { persist: async () => {}, caretaker: () => { starts++; return next ? Promise.resolve(next) : new Promise<CaretakerOutcome>(resolve => { finish = resolve; }); } } as unknown as DaemonEffects;
+  const effects = loopEffects({ caretaker: () => { starts++; return next ? Promise.resolve(next) : new Promise<CaretakerOutcome>(resolve => { finish = resolve; }); } } as unknown as DaemonEffects);
   const step = async () => { caretakerStep({ config: config(), state, effects, clock, launcher, now: () => clock }); await new Promise(resolve => setImmediate(resolve)); };
 
   await step();
@@ -133,9 +133,8 @@ test('e2e:caretaker-report-on-home — a caretaker pass makes a held account tha
     await cli('caretaker', 'report', join(directory, 'report.txt'));
   };
   const loopConfig = config(url, join(await temporaryDirectory('caretaker-credentials'), 'coordinator.token'));
-  const effects = {
-    snapshot: async () => ok(token(coordinator), 'work-snapshot'), agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}), closeSession: () => {},
-    persist: async () => {},
+  const effects = loopEffects({
+    snapshot: async () => ok(token(coordinator), 'work-snapshot'),
     caretaker: async () => {
       caretakerToken = (await ok(token(coordinator), 'caretaker-identity', {})).token;
       await writeFile(tokenFile, `${caretakerToken}\n`, { mode: 0o600 });
@@ -144,7 +143,7 @@ test('e2e:caretaker-report-on-home — a caretaker pass makes a held account tha
       const report = (await ok(token(coordinator), 'caretaker/reports')).report;
       return { result: `${served}Reported ${report.lines.length} lines: ${report.lines[0]}` };
     },
-  } as unknown as DaemonEffects;
+  } as unknown as DaemonEffects);
   const state = emptyDaemonState(loopConfig);
   await runCycle(loopConfig, state, effects, Date.now, undefined, () => {});
 
