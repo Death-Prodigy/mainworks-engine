@@ -105,7 +105,9 @@ export const releaseInfo = () => {
 
 export {  schemaVersion } from './store/schema-lineage.js';
 
-/** One commit, one npm version, using the commit's own UTC date. */
+/** One commit, one npm version, using the commit's own UTC date. SemVer 2.0.0 forbids leading zeros on all-digit prerelease identifiers, so strip them to match npm's canonical version. */
 export function publishedVersion(commit: string, committedAt: Date) {
-  return `${committedAt.getUTCFullYear()}.${committedAt.getUTCMonth() + 1}.${committedAt.getUTCDate()}-${commit.slice(0, 12)}`;
+  const short = commit.slice(0, 12);
+  const prerelease = /^0\d+$/.test(short) ? short.replace(/^0+(?=\d)/, '') : short;
+  return `${committedAt.getUTCFullYear()}.${committedAt.getUTCMonth() + 1}.${committedAt.getUTCDate()}-${prerelease}`;
 }
