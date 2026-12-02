@@ -43,6 +43,8 @@ test('unit:pane-change-injected-delays — delayApiResponses delays only /api/* 
   delayApiResponses(http, 250);
   const { url, close } = await listen(http);
   try {
+    // Load fetch and open the connection before comparing response delays on a busy trial host.
+    await (await fetch(`${url}/index.html`)).arrayBuffer();
     const staticStart = Date.now();
     const staticRes = await fetch(`${url}/index.html`);
     const staticElapsed = Date.now() - staticStart;
