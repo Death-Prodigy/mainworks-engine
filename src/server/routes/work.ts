@@ -24,7 +24,7 @@ import { dispatchInvestigatorAsk, finishInvestigatorAsk, restartInvestigatorAsks
 import { clearContainedFailureRecord, recordContainedFailure } from '../contained-failure.js';
 
 import { hostRunLog } from '../terminal.js';
-import { readTaskDiff, readTaskTimings } from '../task-evidence.js';
+import { readTaskDiff, readTaskTimings, readTaskTrial } from '../task-evidence.js';
 import { runTranscript } from '../../model/sessions.js';
 
 /** Whether a request is a lease command (store/pools.ts `leaseCommands`), which authenticates and runs on the lease pool (GY-558). */
@@ -178,6 +178,8 @@ export const workRoutes = defineRoutes('work', [
   },
   // GY-3599: the Task page's evidence, open to any reader of the item — where the trial's time went, and the change's files and diffs.
   { method: 'GET', path: /^\/api\/work\/([^/]+)\/timings$/, handle: ({ services }, [id]) => readTaskTimings(services, decodeURIComponent(id!)) },
+  // GY-4621: the item's latest merge trial steps, host, failing assertions and [cpu] lines, readable by Builders from any machine.
+  { method: 'GET', path: /^\/api\/work\/([^/]+)\/trial$/, handle: ({ services }, [id]) => readTaskTrial(services, decodeURIComponent(id!)) },
   { method: 'GET', path: /^\/api\/work\/([^/]+)\/diff$/, handle: ({ services, url }, [id]) => readTaskDiff(services, decodeURIComponent(id!), url.searchParams.get('path')) },
   // GY-3530: a read-only investigator's answer (`ask GY-N QUESTION`), noted on the item's history; it moves no state.
   {

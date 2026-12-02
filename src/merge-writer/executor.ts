@@ -12,7 +12,7 @@ import { maskSecrets } from '../redaction.js';
 import { leadingProof } from '../model/flake-ledger.js';
 import type { TrialFlaked } from '../model/merge-ledger.js';
 import { defaultChildRun, type ChildRun } from '../child-runner.js';
-import { runTrial, recordedTests, trialAttempts, TrialCleanupError, ansiEscape, type RunTrialInput, type TrialNoVerdict, type TrialNoVerdictOutcome, type TrialPhase, type TrialPhaseDurations, type TrialRun, type TrialStepReport } from './trial.js';
+import { runTrial, recordedTests, trialAttempts, trialErrorDiagnostics, TrialCleanupError, ansiEscape, type RunTrialInput, type TrialNoVerdict, type TrialNoVerdictOutcome, type TrialPhase, type TrialPhaseDurations, type TrialRun, type TrialStepReport } from './trial.js';
 import { trialScreenshotCasesMax, type TrialE2eCase } from './e2e-trial.js';
 import type { ItemPreview, PreviewSiteFile } from '../project-previews.js';
 
@@ -98,8 +98,8 @@ export type MergeRecordEvent =
   | ({ kind: 'serve-revert' } & MergeServeRevert)
   | { kind: 'intent'; head: string; baseTip: string; mergeSha: string; risk: string; at: string }
   | { kind: 'trial'; head: string; baseTip: string; mergeSha: string; outcome: 'verdict'; build: 'pass' | 'fail'; tests: TrialRun['tests']; files: string[]; proofs: ProofCounts; durationMs: number;
-    phases?: TrialPhaseDurations; attempts: TrialNoVerdict[]; e2e?: TrialE2eCase[]; screenshots?: TrialCaseShot[]; flaked?: TrialFlaked; batch?: string[] }
-  | { kind: 'trial'; head: string; baseTip: string; mergeSha: string; outcome: TrialNoVerdictOutcome; phase: TrialPhase; reason: string; phases: TrialPhaseDurations; attempts: TrialNoVerdict[]; durationMs: number }
+    phases?: TrialPhaseDurations; attempts: TrialNoVerdict[]; e2e?: TrialE2eCase[]; screenshots?: TrialCaseShot[]; flaked?: TrialFlaked; batch?: string[]; host?: string; cpu?: string[] }
+  | { kind: 'trial'; head: string; baseTip: string; mergeSha: string; outcome: TrialNoVerdictOutcome; phase: TrialPhase; reason: string; phases: TrialPhaseDurations; attempts: TrialNoVerdict[]; durationMs: number; host?: string; cpu?: string[] }
   | { kind: 'pushed'; mergeSha: string; pushedAt: string }
   | { kind: 'reconciled'; mergeSha: string; observedTip: string }
   | { kind: 'refused'; head: string; reason: string; cause: MergeRefusalCause }
@@ -720,7 +720,7 @@ function recordTrialVerdict(ports: MergePorts, item: Work, input: { head: string
     kind: 'trial', head, baseTip, mergeSha, outcome: 'verdict', ...(batch ? { batch } : {}), build: run.build, tests,
     files: run.files, proofs, durationMs: run.durationMs, ...(run.phases ? { phases: run.phases } : {}),
     attempts: run.retried ?? [], ...(flaked ? { flaked } : {}), ...(e2e ? { e2e } : {}),
-    ...(includeDetails && run.screenshots?.length ? { screenshots: run.screenshots } : {}),
+    ...(includeDetails && run.screenshots?.length ? { screenshots: run.screenshots } : {}), ...(run.host ? { host: run.host } : {}), ...(run.cpu?.length ? { cpu: run.cpu } : {}),
   });
 }
 
@@ -759,7 +759,7 @@ export async function mergeOne(ports: MergePorts, item: Work): Promise<MergeOutc
     try { run = await ports.trial(mergeSha, merged.files, item, baseTip, ports.onStep, undefined, [{ key: item.key, head }]); }
     catch (error) {
       const attempts = trialAttempts(error), last = attempts.at(-1)!;
-      await ports.record(item, { kind: 'trial', head, baseTip, mergeSha, outcome: last.outcome, phase: last.phase, reason: last.reason, phases: last.phases, attempts, durationMs: Math.round(Object.values(last.phases).reduce((sum, value) => sum + value, 0)) });
+      await ports.record(item, { kind: 'trial', head, baseTip, mergeSha, outcome: last.outcome, phase: last.phase, reason: last.reason, phases: last.phases, attempts, durationMs: Math.round(Object.values(last.phases).reduce((sum, value) => sum + value, 0)), ...trialErrorDiagnostics(error) });
       throw error;
     }
     const known = knownRed(ports, run);
