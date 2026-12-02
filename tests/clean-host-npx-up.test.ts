@@ -104,7 +104,7 @@ async function imageRegistry() {
 }
 
 /** docker, gh, npm, ssh, herdr, systemctl and tailscale as a trial can have them: docker talks to the image registry; `npm ci` links this checkout's installed dependencies. */
-async function standIns(directory: string, origin: string, tree: string, database: string, registryUrl: string) {
+async function standIns(directory: string, origin: string, tree: string, registryUrl: string) {
   const modules = dirname(dirname(createRequire(join(source, 'package.json')).resolve('tsx/package.json')));
   const tools = dirname(process.execPath);
   // Trivial docker probes run in shell; image ops call the in-process registry over curl (~4 ms vs ~60 ms Node startup); compose up starts the server in Node.
@@ -162,7 +162,7 @@ const env = Object.fromEntries(rawEnv.split('\\n').filter(Boolean).map(line => [
 const log = openSync(join(project, 'server.log'), 'a');
 const port = /127\\.0\\.0\\.1:(\\d+):4310/.exec(bundle)[1];
 const server = spawn(process.execPath, ['dist/server.mjs'], { cwd: ${JSON.stringify(tree)}, detached: true, stdio: ['ignore', log, log],
-  env: { PATH: process.env.PATH, ...(process.env.NODE_COMPILE_CACHE ? { NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE } : {}), ...env, HOST: '127.0.0.1', PORT: port, DATABASE_URL: ${JSON.stringify(database)}, GRAPHYARD_REPOSITORY_ROOT: /"([^"]+):\\/repo"/.exec(bundle)[1], GRAPHYARD_BUILD_SHA: images[image] } });
+  env: { PATH: process.env.PATH, ...(process.env.NODE_COMPILE_CACHE ? { NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE } : {}), ...env, HOST: '127.0.0.1', PORT: port, DATABASE_URL: readFileSync(${JSON.stringify(join(directory, 'database-url'))}, 'utf8').trim(), GRAPHYARD_REPOSITORY_ROOT: /"([^"]+):\\/repo"/.exec(bundle)[1], GRAPHYARD_BUILD_SHA: images[image] } });
 writeFileSync(pid, String(server.pid));
 writeFileSync(sig, desired);
 server.unref();
@@ -216,8 +216,14 @@ function run(command: string, args: string[], options: { cwd: string; env: NodeJ
 }
 
 test('e2e:clean-host-npx-up — a fresh account runs npx @cryptob1/graphyard up against a published commit and gets a served control plane from a Git release tree and pulled images', { timeout: 900_000 }, async () => {
+  // Start Postgres database creation immediately so it overlaps upstream git setup and npm/image publish.
+  const dbReady = databaseUrl('npx_up');
   // Beside the checkout, not under the temporary directory: setup refuses a repository checked out where a reboot removes it.
-  const base = realpathSync(await temporaryDirectory('.npx-up', source));
+  const [base, npm, images] = await Promise.all([
+    temporaryDirectory('.npx-up', source).then(dir => realpathSync(dir)),
+    npmRegistry(),
+    imageRegistry(),
+  ]);
   const upstream = join(base, 'upstream'), home = join(base, 'home'), stubs = join(base, 'bin'), repository = join(base, 'scratch'), origin = join(base, 'origin.git');
   for (const directory of [home, stubs]) await mkdir(directory);
 
@@ -253,9 +259,17 @@ test('e2e:clean-host-npx-up — a fresh account runs npx @cryptob1/graphyard up 
   const built = (async () => {
     const dist = join(upstream, 'dist');
     mkdirSync(dist, { recursive: true });
-    const index = existsSync(join(source, 'dist', 'index.html')) ? join(source, 'dist', 'index.html') : join(source, 'web', 'index.html');
-    symlinkSync(index, join(dist, 'index.html'));
-    if (existsSync(join(source, 'dist', 'assets'))) symlinkSync(join(source, 'dist', 'assets'), join(dist, 'assets'));
+    if (existsSync(join(source, 'dist', 'index.html'))) {
+      symlinkSync(join(source, 'dist', 'index.html'), join(dist, 'index.html'));
+      if (existsSync(join(source, 'dist', 'assets'))) symlinkSync(join(source, 'dist', 'assets'), join(dist, 'assets'));
+    } else {
+      const vite = join(dirname(createRequire(join(source, 'package.json')).resolve('vite/package.json')), 'bin', 'vite.js');
+      assert.equal((await run(process.execPath, [vite, 'build', '--configLoader', 'runner'], { cwd: clean ? source : upstream, env: process.env })).code, 0, vite);
+      if (clean) {
+        symlinkSync(join(source, 'dist', 'index.html'), join(dist, 'index.html'));
+        if (existsSync(join(source, 'dist', 'assets'))) symlinkSync(join(source, 'dist', 'assets'), join(dist, 'assets'));
+      }
+    }
     if (serverBundle) {
       symlinkSync(serverBundle, join(dist, 'server.mjs'));
     } else {
@@ -265,8 +279,7 @@ test('e2e:clean-host-npx-up — a fresh account runs npx @cryptob1/graphyard up 
   })();
 
   // Actions and this offline proof build and invoke the exact same publisher entry point.
-  const [npm, images, dbUrl] = await Promise.all([npmRegistry(), imageRegistry(), databaseUrl('npx_up', { migrated: true })]);
-  const tools = await standIns(stubs, origin, upstream, dbUrl, images.url);
+  const tools = await standIns(stubs, origin, upstream, images.url);
   const published = { npm_config_registry: npm.url, npm_config_update_notifier: 'false', npm_config_audit: 'false', npm_config_fund: 'false', GRAPHYARD_IMAGE_REGISTRY: `${images.host}/cryptob1` };
   if (!publisherFresh()) execFileSync(process.execPath, ['scripts/build-publisher.mjs'], { cwd: source });
   const publishing = run(process.execPath, [join(source, 'scripts/publish-verified.mjs')], { cwd: upstream,
@@ -277,12 +290,7 @@ test('e2e:clean-host-npx-up — a fresh account runs npx @cryptob1/graphyard up 
   const accountReady = (async () => {
     await writeFile(join(home, '.gitconfig'), `[url "${upstream}"]\n\tinsteadOf = https://github.com/cryptob1/graphyard\n[user]\n\tname = Fresh\n\temail = fresh@example.com\n`);
     git(base, 'init', '-q', '--bare', '-b', 'main', origin);
-    // Include an existing e2e case and serve declaration so onboarding writes AGENTS.md + delivery policy and files GY-1 without triggering a redundant second control-plane reinstall.
-    await gitRepo({ root: repository, message: 'first', files: {
-      'package.json': JSON.stringify({ name: 'scratch', scripts: { test: 'node --eval 0' } }),
-      'graphyard.json': JSON.stringify({ e2e: { serve: { command: 'true', url: 'http://127.0.0.1:1', readySeconds: 10 } } }),
-      'e2e/cases/smoke.json': JSON.stringify({ id: 'smoke', title: 'smoke', steps: [{ kind: 'command', name: 'ok', run: 'true' }] }),
-    } });
+    await gitRepo({ root: repository, message: 'first', files: { 'package.json': JSON.stringify({ name: 'scratch', scripts: { test: 'node --eval 0' } }) } });
     git(repository, 'push', '-q', origin, 'main'); git(repository, 'remote', 'add', 'origin', 'git@github.com:owner/scratch.git');
     // GY-3857: nobody signs in here, so `up` need not sit out its minute. In its process alone a poll sleep is
     // short, and once it has asked for the sign-in its clock reads past the wait it was given.
@@ -297,14 +305,14 @@ test('e2e:clean-host-npx-up — a fresh account runs npx @cryptob1/graphyard up 
 `);
   })();
 
-  const [publication] = await Promise.all([publishing, built, accountReady]);
+  const [publication] = await Promise.all([publishing, built, accountReady, dbReady.then(url => writeFile(join(stubs, 'database-url'), url))]);
   assert.equal(publication.code, 0, publication.stderr);
   const outcome = JSON.parse(publication.stdout.trim());
   assert.deepEqual([...images.tags.keys()].sort(), [`cryptob1/graphyard-trial:${commit}`, 'cryptob1/graphyard-trial:verified', `cryptob1/graphyard:${commit}`, 'cryptob1/graphyard:verified']);
   assert.equal(npm.packages.get('@cryptob1/graphyard')['dist-tags'].latest, outcome.version);
 
   const tmpDir = process.env.TMPDIR ?? '/tmp';
-  const env = { HOME: home, PATH: tools.path, LANG: 'C.UTF-8', TMPDIR: tmpDir, NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE ?? join(tmpDir, 'node-compile-cache'), NODE_OPTIONS: `--require=${JSON.stringify(clock)}`, ...published };
+  const env = { HOME: home, PATH: tools.path, LANG: 'C.UTF-8', TMPDIR: tmpDir, NODE_COMPILE_CACHE: join(base, 'compile-cache'), NODE_OPTIONS: `--require=${JSON.stringify(clock)}`, ...published };
 
   const mainworks = (...args: string[]) => run('npx', ['--yes', '@cryptob1/graphyard', ...args], { cwd: repository, env });
   after(() => { for (const pid of [join(home, '.config', 'mainworks', 'owner-scratch', 'compose', 'server.pid')]) { try { process.kill(Number(readFileSync(pid, 'utf8'))); } catch { /* never started */ } } });
