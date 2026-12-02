@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { defaultChildRun } from '../src/child-runner.js';
 import { trialAffordableFiles, trialMerge } from '../src/merge-writer/trial.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { CycleWorld, TrialRun, cycleConfig, iso } from './helpers/merge-writer-cycle.js';
+import { CycleWorld, TrialRun, cycleConfig, iso, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { loopState } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
 
@@ -35,8 +35,7 @@ class World extends CycleWorld {
     const world = this;
     const handle = (run: TrialRun): TrialRunHandle => ({ directory: run.directory, mergeSha: run.spec.mergeSha,
       trial: () => run.watch(), detach: () => {}, cancel: () => { run.stopped = true; world.runs.delete(run.spec.key); } });
-    return {
-      ...this.ports(),
+    return mergeWriterReadsFixture({ ...this.ports(),
       parallel: 2, cores: 8, memory: async () => null,
       launchTrialRun: spec => { const run = new TrialRun(spec, `/runs/${spec.key}-${spec.head.slice(0, 8)}`); world.runs.set(spec.key, run); return handle(run); },
       ...(options.adopt ? { adoptTrialRun: async (ref: { key: string; head: string; mergeSha: string; directory: string }) => {
@@ -44,7 +43,7 @@ class World extends CycleWorld {
         return run && run.spec.head === ref.head && run.spec.mergeSha === ref.mergeSha && run.directory === ref.directory ? handle(run) : null;
       } } : {}),
       stopTrialRun: ref => { for (const run of world.runs.values()) if (run.directory === ref.directory) { run.stopped = true; world.runs.delete(run.spec.key); } },
-    };
+    });
   }
 }
 

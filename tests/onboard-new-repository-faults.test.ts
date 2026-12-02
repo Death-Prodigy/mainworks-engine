@@ -13,6 +13,7 @@ import { emptyDaemonState, writeDaemonState, type DaemonState } from '../src/dae
 import { masterLaunchBackoffAfter, masterLaunchKey, masterLaunchRetryMs, runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { loopConfig } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { type MasterConfig } from '../src/master/profiles.js';
 import { awaitRuntimeStart, SessionStartError, startAgentSession } from '../src/master/launch.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
@@ -53,8 +54,7 @@ async function freshRepository(label: string, files: Record<string, string> = { 
 /** The merge writer's reads over the coordinator checkout, with a passing trial and a fetch that can be refused. */
 function reads(coordinator: string, gate: { root: string; repository: string }, fetch: () => Promise<string>) {
   const trials: { commit: string; proofs: string[] }[] = [];
-  const value: MergeWriterReads = {
-    baseBranch: 'main', now: Date.now,
+  const value = mergeWriterReadsFixture({
     fetch,
     git: async (args, extra) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', env: { ...env, ...extra } }),
     merge: async () => { throw new Error('unused'); },
@@ -62,11 +62,9 @@ function reads(coordinator: string, gate: { root: string; repository: string }, 
       trials.push({ commit, proofs: item.criteria.flatMap(criterion => criterion.proofs) });
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {} } as unknown as MergeTrialRun;
     },
-    push: async () => 'pushed',
     holds: async () => true,
-    record: async () => undefined,
     gate,
-  };
+  });
   return { value, trials };
 }
 

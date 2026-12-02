@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "n-z MergeWriterReads fixtures share defaults, shrink by 40 lines and retain every workload assertion (GY-4612)",
+  "run": "files=$(node -e \"const fs=require('node:fs'),a=require('node:assert/strict');const files=fs.readdirSync('tests').filter(f=>/^[n-z].*\\\\.test\\\\.ts$/.test(f)&&fs.readFileSync('tests/'+f,'utf8').includes('mergeWriterReadsFixture('));a.equal(files.length,25);a.ok(files.reduce((n,f)=>n+fs.readFileSync('tests/'+f,'utf8').trimEnd().split('\\\\n').length,0)<=4518,'migrated tests must shrink by 40 lines');console.log(files.map(f=>'tests/'+f).join(' '))\") && node --import tsx tests/helpers/run-tests.ts $files",
+  "timeoutSeconds": 300
+}
