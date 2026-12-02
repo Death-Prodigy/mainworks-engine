@@ -17,13 +17,20 @@ const listedLaunchTestFiles = [
   'tests/passed-trial-requeued-after-acceptance.test.ts',
   'tests/headless-workers.test.ts',
   'tests/reporter-identity.test.ts',
+  'tests/headless-reviewers.test.ts',
   'tests/helper-update-without-env.test.ts',
 ];
 
-/** Every launch test: the names above, then compiled-launch-tests.d/*.json in name order. */
+/** Every launch test: the names above, then compiled-launch-tests.d/*.json in name order (the directory arrives with the first entry). */
 export async function launchTestFiles(): Promise<string[]> {
   const directory = fileURLToPath(new URL('./compiled-launch-tests.d/', import.meta.url));
-  const declared = await Promise.all((await readdir(directory)).filter(name => name.endsWith('.json')).sort().map(async name => {
+  let names: string[];
+  try { names = (await readdir(directory)).filter(name => name.endsWith('.json')).sort(); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [...listedLaunchTestFiles];
+    throw error;
+  }
+  const declared = await Promise.all(names.map(async name => {
     const entry: unknown = JSON.parse(await readFile(join(directory, name), 'utf8'));
     if (typeof entry !== 'string') throw new Error(`tests/helpers/compiled-launch-tests.d/${name}: a launch test entry is the test file's path as a JSON string`);
     return entry;
