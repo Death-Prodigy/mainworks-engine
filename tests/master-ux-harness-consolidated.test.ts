@@ -11,7 +11,7 @@ useTestStore('master_ux_harness_consolidated', {}, ctx => { engine = ctx.engine;
 
 test('unit:master-page-ux-harness-consolidated — master-page-ux test files set up server and terminal bridge only through master-ux-harness', async () => {
   const entries = (await readdir(join(process.cwd(), 'tests'))).filter(name => /^master-page-ux-.*\.test\.ts$/.test(name)).sort();
-  assert.equal(entries.length, 10, `expected 10 master-page-ux test files, found ${entries.length}`);
+  assert.equal(entries.length, 9, `expected 9 master-page-ux test files, found ${entries.length}`);
 
   let harnessUsers = 0;
   for (const name of entries) {
@@ -21,7 +21,7 @@ test('unit:master-page-ux-harness-consolidated — master-page-ux test files set
     assert.doesNotMatch(source, /function\s+inProcessHerdrStream\b/, `${name} must not define a copy of inProcessHerdrStream`);
     if (/\bstartMasterUxServers\b/.test(source)) harnessUsers++;
   }
-  assert.equal(harnessUsers, 7, 'all 7 server-backed master-page-ux test files must use startMasterUxServers');
+  assert.equal(harnessUsers, 6, 'all 6 server-backed master-page-ux test files must use startMasterUxServers');
 
   const startMasterUxServers = (harness as Record<string, any>).startMasterUxServers;
   assert.equal(typeof startMasterUxServers, 'function', 'startMasterUxServers must be exported from master-ux-harness');
