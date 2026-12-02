@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { mergeCandidateHoldCause, mergeOne, reconcileIntents, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
+import { mergeCandidateHoldCause, mergeOne, reconcileIntents, type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { awaitsMerge, mergeQueue, trialRefusalHeld } from '../src/model/merge-queue.js';
 import { trialFailedGround } from '../src/model/rework-ground.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model/work.js';
 import './helpers/temp-dirs.js';
-import { cycleConfig, iso, ledgerOf, refusedLedger, sha, testStageItem } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, iso, ledgerOf, mergePortsFixture, refusedLedger, sha, testStageItem } from './helpers/merge-writer-cycle.js';
 
 const start = Date.parse('2030-06-01T00:00:00Z');
 const config = cycleConfig({ run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
@@ -45,17 +45,8 @@ test('integration:merge-refusal-typed-cause host-fault refusal starting like a t
   const state = emptyDaemonState(config);
   const reworked: { key: string; reason: string }[] = [];
   const performed: any[] = [];
-  const reads: MergePorts & { admit: () => boolean } = {
-    baseBranch: 'main',
-    now: () => start,
-    admit: () => false,
-    fetch: async () => base,
-    merge: async () => ({ conflict: ['src/app.ts'] }),
-    trial: async () => { throw new Error('trial should not run when admit is false'); },
-    push: async () => 'pushed',
-    holds: async () => false,
-    record: async () => ({}),
-  };
+  const reads = { ...mergePortsFixture({ now: () => start, fetch: async () => base, merge: async () => ({ conflict: ['src/app.ts'] }),
+    trial: async () => { throw new Error('trial should not run when admit is false'); } }), admit: () => false };
 
   await mergeWriterStep({
     state,
@@ -81,43 +72,36 @@ test('integration:merge-refusal-typed-cause merge writer sets typed cause on eve
 
   // 1. Conflict refusal carries cause: 'conflict'
   const conflictEvents: MergeRecordEvent[] = [];
-  const conflictOutcome = await mergeOne({
-    baseBranch: 'main', now: () => start, fetch: async () => base,
-    merge: async () => ({ conflict: ['src/a.ts'] }),
-    trial: async () => { throw new Error('unused'); },
-    push: async () => 'pushed', holds: async () => false,
-    record: async (_item, event) => { conflictEvents.push(event); },
-  }, work);
+  const conflictOutcome = await mergeOne(mergePortsFixture({
+    now: () => start, fetch: async () => base, merge: async () => ({ conflict: ['src/a.ts'] }),
+    trial: async () => { throw new Error('unused'); }, record: async (_item, event) => { conflictEvents.push(event); },
+  }), work);
   assert.equal(conflictOutcome.outcome, 'refused');
   assert.equal((conflictOutcome as { cause?: string }).cause, 'conflict');
   assert.equal((conflictEvents.at(-1) as { cause?: string }).cause, 'conflict');
 
   // 2. Trial failure refusal carries cause: 'trial-failed'
   const failEvents: MergeRecordEvent[] = [];
-  const failOutcome = await mergeOne({
-    baseBranch: 'main', now: () => start, fetch: async () => base,
-    merge: async () => ({ mergeSha, files: ['src/a.ts'] }),
+  const failOutcome = await mergeOne(mergePortsFixture({
+    now: () => start, fetch: async () => base, merge: async () => ({ mergeSha, files: ['src/a.ts'] }),
     trial: async () => ({ build: 'fail', tests: { passed: 0, failed: [], files: 0 }, durationMs: 1, logTail: '', files: [], proofs: {} }),
-    push: async () => 'pushed', holds: async () => false,
     record: async (_item, event) => { failEvents.push(event); },
-  }, work);
+  }), work);
   assert.equal(failOutcome.outcome, 'refused');
   assert.equal((failOutcome as { cause?: string }).cause, 'trial-failed');
   assert.equal((failEvents.at(-1) as { cause?: string }).cause, 'trial-failed');
 
   // 3. Base failure refusal carries cause: 'host-fault'
   const baseFailEvents: MergeRecordEvent[] = [];
-  const baseFailOutcome = await mergeOne({
-    baseBranch: 'main', now: () => start, fetch: async () => base,
-    merge: async () => ({ mergeSha, files: ['src/a.ts'] }),
+  const baseFailOutcome = await mergeOne(mergePortsFixture({
+    now: () => start, fetch: async () => base, merge: async () => ({ mergeSha, files: ['src/a.ts'] }),
     trial: async () => ({
       build: 'pass', tests: { passed: 0, failed: ['tests/a.test.ts'], files: 1 }, durationMs: 1, logTail: '', files: ['tests/a.test.ts'],
       proofs: { 'unit:item-works': { executed: 1, failed: 0 } },
       base: { tip: base, files: ['tests/a.test.ts'], tests: ['unit:a'], cases: ['unit:a'] },
     }),
-    push: async () => 'pushed', holds: async () => false,
     record: async (_item, event) => { baseFailEvents.push(event); },
-  }, work);
+  }), work);
   assert.equal(baseFailOutcome.outcome, 'requeued');
   assert.equal((baseFailOutcome as { cause?: string }).cause, 'host-fault');
   assert.equal((baseFailEvents.at(-1) as { cause?: string }).cause, 'host-fault');
@@ -125,28 +109,23 @@ test('integration:merge-refusal-typed-cause merge writer sets typed cause on eve
   // 4. Ahead-of-review hold carries cause: 'ahead-of-review'
   const unreviewed = item('w1', 'GY-1', head, base, { gates: ['ready', 'build'].map(name => ({ name, passed: true, reasons: [] })) });
   const aheadEvents: MergeRecordEvent[] = [];
-  const aheadOutcome = await mergeOne({
-    baseBranch: 'main', now: () => start, fetch: async () => base,
-    merge: async () => ({ mergeSha, files: ['src/a.ts'] }),
+  const aheadOutcome = await mergeOne(mergePortsFixture({
+    now: () => start, fetch: async () => base, merge: async () => ({ mergeSha, files: ['src/a.ts'] }),
     trial: async () => ({ build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: ['tests/a.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } }),
-    push: async () => 'pushed', holds: async () => false,
-    holdOpening: async () => null,
-    hold: async selected => mergeCandidateHoldCause(unreviewed, selected),
+    holdOpening: async () => null, hold: async selected => mergeCandidateHoldCause(unreviewed, selected),
     record: async (_item, event) => { aheadEvents.push(event); },
-  }, unreviewed);
+  }), unreviewed);
   assert.equal(aheadOutcome.outcome, 'requeued');
   assert.equal(aheadOutcome.cause, 'ahead-of-review');
   assert.equal((aheadEvents.at(-1) as { cause?: string }).cause, 'ahead-of-review');
 
   // 5. Unmoved-tip push rejection carries cause: 'stale'
   const unmovedEvents: MergeRecordEvent[] = [];
-  const unmovedOutcome = await mergeOne({
-    baseBranch: 'main', now: () => start, fetch: async () => base,
-    merge: async () => ({ mergeSha, files: ['src/a.ts'] }),
+  const unmovedOutcome = await mergeOne(mergePortsFixture({
+    now: () => start, fetch: async () => base, merge: async () => ({ mergeSha, files: ['src/a.ts'] }),
     trial: async () => ({ build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: ['tests/a.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } }),
-    push: async () => 'rejected', holds: async () => false,
-    record: async (_item, event) => { unmovedEvents.push(event); },
-  }, work);
+    push: async () => 'rejected', record: async (_item, event) => { unmovedEvents.push(event); },
+  }), work);
   assert.equal(unmovedOutcome.outcome, 'requeued');
   assert.equal((unmovedOutcome as { cause?: string }).cause, 'stale');
   assert.equal((unmovedEvents.at(-1) as { cause?: string }).cause, 'stale');
@@ -154,13 +133,10 @@ test('integration:merge-refusal-typed-cause merge writer sets typed cause on eve
   // 5. Reconcile unpushed intent carries cause: 'stale'
   const staleEvents: MergeRecordEvent[] = [];
   const openLedger = ledgerOf('GY-1', [{ kind: 'intent', head, baseTip: base, mergeSha, risk: 'normal', at: iso(start) }]);
-  await reconcileIntents({
-    baseBranch: 'main', now: () => start, fetch: async () => base,
-    merge: async () => ({ mergeSha, files: [] }),
-    trial: async () => { throw new Error('unused'); },
-    push: async () => 'pushed', holds: async () => false,
-    record: async (_item, event) => { staleEvents.push(event); },
-  }, [work], { 'GY-1': openLedger });
+  await reconcileIntents(mergePortsFixture({
+    now: () => start, fetch: async () => base, merge: async () => ({ mergeSha, files: [] }),
+    trial: async () => { throw new Error('unused'); }, record: async (_item, event) => { staleEvents.push(event); },
+  }), [work], { 'GY-1': openLedger });
   assert.equal((staleEvents.at(-1) as { cause?: string }).cause, 'stale');
 
   // 6. cycle-merge-writer.ts has no prefix constants and no startsWith/includes on refusal text

@@ -13,11 +13,12 @@ import type { Store } from '../src/store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { keptScreenshot, runTrialE2eGroup, trialScreenshotBytesMax, trialScreenshotCasesMax } from '../src/merge-writer/e2e-trial.js';
 import { commandApplication } from '../src/merge-writer/serve-head.js';
-import { mergeOne, mergeTrialShots, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
+import { mergeOne, mergeTrialShots, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import { mergeRecordBodySchema } from '../src/server/merge-record.js';
 import { keepTrialScreenshots, readTrialScreenshot, trialScreenshotRetentionDays } from '../src/server/trial-screenshots.js';
 import type { StepRecord } from '../src/e2e/steps.js';
 import { listen } from './helpers/http-server.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 
 // GY-3267: an item that changes the dashboard shows before and after screenshots of the changed
 // page. The trial's e2e group keeps the last screenshot of each browser case it ran (after, on the
@@ -127,15 +128,12 @@ const start = Date.parse('2030-04-01T00:00:00Z');
 test('integration:merge-one-posts-trial-screenshots — the trial record carries the kept screenshots once, in their own field, never inside the e2e results', async () => {
   const recorded: MergeRecordEvent[] = [];
   const tip = sha('main-tip');
-  const ports: MergePorts = {
-    baseBranch: 'main', now: () => start,
-    fetch: async () => tip,
-    merge: async () => ({ mergeSha: sha('merge'), files: ['src/app.ts'] }),
+  const ports = mergePortsFixture({
+    now: () => start, fetch: async () => tip, merge: async () => ({ mergeSha: sha('merge'), files: ['src/app.ts'] }),
     trial: async () => ({ build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 100, logTail: '', files: ['src/app.ts'], proofs: { 'e2e:plays': { executed: 1, failed: 0 } },
       e2e: [{ proof: 'e2e:plays', case: 'plays', executed: 1, failed: 0, screenshot: 'after-png' }], screenshots: [{ case: 'plays', after: 'after-png' }] } as MergeTrialRun),
-    push: async () => 'pushed', holds: async () => true,
-    record: async (_item, event) => { recorded.push(event); },
-  };
+    holds: async () => true, record: async (_item, event) => { recorded.push(event); },
+  });
   const work = { id: 'w1', key: 'GY-1', stage: 'build', type: 'chore', epoch: 1, lease: null, reworkRequested: false, workspaces: [], ready: true,
     submission: { epoch: 1, pr: 1 }, candidate: { sha: sha('head'), baseSha: tip, pr: 1, branch: 'graphyard/gy-1-1', author: 'worker' }, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['e2e:plays'] }] } as unknown as Work;
   assert.equal((await mergeOne(ports, work)).outcome, 'merged');

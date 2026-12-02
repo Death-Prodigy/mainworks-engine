@@ -2,13 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluate } from '../src/model-boundary/gates.js';
 import { type Work } from '../src/model.js';
-import { mergeCandidateHoldCause, mergeOne, mergeOpeningHold, mergeQueue, mergeRecordKinds, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
+import { mergeCandidateHoldCause, mergeOne, mergeOpeningHold, mergeQueue, mergeRecordKinds, type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import { riskOf } from '../src/model-boundary/risk-class.js';
 import { resolveRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import * as dispatch from '../src/model/dispatch.js';
 import * as policy from '../src/model/policy.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-2876 AC-1: exactly one merge rule. A head whose delta touches a sensitive path waits for one
@@ -43,13 +44,11 @@ function writer(items: Work[]) {
     });
     return foldMergeLedger(rows)[item.key] ?? null;
   };
-  const ports: MergePorts = {
-    baseBranch: 'main', now: () => now.getTime(),
-    fetch: async () => B,
+  const ports = mergePortsFixture({
+    now: () => now.getTime(), fetch: async () => B,
     merge: async (sha, base) => ({ mergeSha: `${sha.slice(0, 20)}${base.slice(0, 20)}`, files: [] }),
     trial: async (_sha, _files, item) => { trials.set(item.key, (trials.get(item.key) ?? 0) + 1); return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: { 'unit:works': { executed: 1, failed: 0 } } }; },
-    push: async mergeSha => { pushed.add(mergeSha); return 'pushed'; },
-    holds: async sha => pushed.has(sha),
+    push: async mergeSha => { pushed.add(mergeSha); return 'pushed'; }, holds: async sha => pushed.has(sha),
     // The production wiring (effects-production.ts): the build gate alone opens a flight; both gates land it.
     holdOpening: async selected => mergeOpeningHold(items.find(entry => entry.key === selected.key), selected),
     hold: async selected => mergeCandidateHoldCause(items.find(entry => entry.key === selected.key), selected),
@@ -58,7 +57,7 @@ function writer(items: Work[]) {
       const item = items.find(entry => entry.key === target.key)!;
       item.mergeLedger = fold(item) as MergeLedgerState | null;
     },
-  };
+  });
   /** One merge-writer turn: the head the queue owes, merged; the queue is re-read from the folded ledger each turn. */
   return async () => {
     const ledger = Object.fromEntries(items.flatMap(item => item.mergeLedger ? [[item.key, item.mergeLedger]] : []));
