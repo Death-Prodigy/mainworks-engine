@@ -51,11 +51,12 @@ END $$;
 DROP TRIGGER IF EXISTS immutable_events ON events;
 CREATE TRIGGER immutable_events BEFORE UPDATE OR DELETE ON events FOR EACH ROW EXECUTE FUNCTION graphyard_events_immutable();`;
 
+// Range bounds + leading kind in ORDER BY keep Postgres on events_kind_created instead of scanning events_created and filtering kind.
 export const batchLookupSql = `SELECT seq, work_id, created_at::text AS created_at_text FROM events
-  WHERE kind = $1 AND created_at < $2 ORDER BY created_at LIMIT $3`;
+  WHERE kind >= $1 AND kind <= $1 AND created_at < $2 ORDER BY kind, created_at LIMIT $3`;
 const batchLookupNextSql = `SELECT seq, work_id, created_at::text AS created_at_text FROM events
-  WHERE kind = $1 AND created_at >= $3::timestamptz AND created_at < $2
-    AND (created_at > $3::timestamptz OR seq <> ALL($4::bigint[])) ORDER BY created_at LIMIT $5`;
+  WHERE kind >= $1 AND kind <= $1 AND created_at >= $3::timestamptz AND created_at < $2
+    AND (created_at > $3::timestamptz OR seq <> ALL($4::bigint[])) ORDER BY kind, created_at LIMIT $5`;
 
 const batchItems = `WITH items AS MATERIALIZED (SELECT w.work_id,
     -- Range bounds + leading work_id in ORDER BY keep Postgres on events_work_delivery / events_work instead of scanning events_pkey.
