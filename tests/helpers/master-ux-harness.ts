@@ -141,6 +141,7 @@ export function createInProcessHerdrStream(
     delayFirstFrameMs?: (pane: string, attachCount: number) => number;
     delayEmitMs?: number;
     beforeOpening?: (pane: string) => Promise<void>;
+    beforeHello?: (pane: string | null) => Promise<void>;
   } = {},
 ): {
   open: typeof terminalStream;
@@ -189,6 +190,8 @@ export function createInProcessHerdrStream(
         const current = request.master && session ? await session() : { pane: request.pane, account: null, runtime: null, state: request.pane ? 'unknown' : 'absent' };
         if (stopped) return;
         const serialized = JSON.stringify(current);
+        if (!previous) await options.beforeHello?.(current.pane);
+        if (stopped) return;
         if (serialized !== previous) { emit({ type: previous ? 'session' : 'hello', session: current, pane: current.pane, mode }); previous = serialized; }
         if (pane !== current.pane) {
           pendingInput.length = 0;

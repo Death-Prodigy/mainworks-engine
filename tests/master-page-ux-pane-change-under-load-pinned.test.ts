@@ -17,12 +17,22 @@ useTestStore('master_ux_pane_load_pinned', {}, ctx => { engine = ctx.engine; eng
 // asserts the spec waits for both the drop and the reconnect while pane is still null.
 test('unit:master-page-ux-pane-change-under-load-pinned — spec waits for the second drop-terminals and reconnect before advancing to w1:returned', async () => {
   await ensureDashboardBuilt(process.cwd());
+  let held = 0;
   let paneAtSecondDrop: string | null | undefined = 'not-observed';
   let paneAtReconnectAfterSecondDrop: string | null | undefined = 'not-observed';
 
   const shared = await startMasterUxServers(engine, {
     tempPrefix: 'master-ux-load-pin',
-    streamOptions: { skipScrollbackPanes: new Set(['w1:returned']) },
+    streamOptions: {
+      skipScrollbackPanes: new Set(['w1:returned']),
+      // GY-4583: hold only the reconnect hello beyond the unchanged 5 s DOM assertion.
+      // The close event proves disconnection, not readiness of the new stream.
+      beforeHello: async pane => {
+        if (pane !== null) return;
+        held++;
+        await new Promise(resolve => setTimeout(resolve, 6_000));
+      },
+    },
     onTerminalUpgrade: ({ drops, readPane }) => {
       if (drops === 2 && paneAtReconnectAfterSecondDrop === 'not-observed') {
         void readPane().then(pane => { if (paneAtReconnectAfterSecondDrop === 'not-observed') paneAtReconnectAfterSecondDrop = pane; });
@@ -51,6 +61,7 @@ test('unit:master-page-ux-pane-change-under-load-pinned — spec waits for the s
       },
       stdio: 'pipe',
     });
+    assert.equal(held, 1, 'hold exactly the null-pane reconnect hello');
     assert.equal(finished.code, 0, `spec failed:\n${finished.stderr.slice(-4_000)}\n${finished.stdout.slice(-6_000)}`);
     assert.equal(shared.drops(), 2, 'both drop-terminals calls must reach the control server');
     assert.equal(paneAtSecondDrop, null, 'second drop-terminals must execute before the spec saves w1:returned');
