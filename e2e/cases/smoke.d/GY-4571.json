@@ -1,0 +1,1 @@
+{ "kind": "command", "name": "launch tests are declared one file per test in tests/helpers/compiled-launch-tests.d/, so two branches adding one merge without conflict (GY-4571)", "run": "node --import tsx tests/helpers/run-tests.ts tests/launch-tests-from-directory.test.ts", "timeoutSeconds": 60 }

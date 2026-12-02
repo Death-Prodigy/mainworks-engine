@@ -353,9 +353,12 @@ export async function runTests(options: RunOptions = {}): Promise<RunResult> {
       ...(options.browser ? { GRAPHYARD_BROWSER_DIST: options.environment?.GRAPHYARD_BROWSER_DIST ?? join(scratch, 'browser-dist') } : {}),
       ...(options.environment?.GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER ? { GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER: options.environment.GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER } : {}) };
     const environment = isolatedTestEnvironment(options.environment ?? process.env, { ...set, COMPILED_LAUNCH_TESTS: '{}' });
-    // The tail suites share this graph; compile it once per run, like the CLI entries above.
-    if (resolve(cwd) === resolve(repository) && selection?.bounded && selection.args.some(arg => /(?:upgrade-keeps-old-names|managed-worktree-root|trial-overload-timeout-retrial|merge-executor(?:-push-recovery|-base-advance)?|remote-skips-local-only|workers-follow-registry|passed-trial-requeued-after-acceptance|headless-workers|reporter-identity|headless-reviewers|helper-update-without-env)\.test\.ts$/.test(arg))) {
-      const { buildLaunchTests } = await import('./compiled-launch-tests.js');
+    // The tail suites share this graph; compile it once per run, like the CLI entries above. A launch test is a
+    // name on this line or one declared in tests/helpers/compiled-launch-tests.d/ (GY-4571): a new launch test
+    // adds its file there instead of editing this line.
+    const { buildLaunchTests, launchTestFiles } = await import('./compiled-launch-tests.js');
+    const launchFiles = await launchTestFiles();
+    if (resolve(cwd) === resolve(repository) && selection?.bounded && (selection.args.some(arg => /(?:upgrade-keeps-old-names|managed-worktree-root|trial-overload-timeout-retrial|merge-executor(?:-push-recovery|-base-advance)?|remote-skips-local-only|workers-follow-registry|passed-trial-requeued-after-acceptance|headless-workers|reporter-identity|headless-reviewers|helper-update-without-env)\.test\.ts$/.test(arg)) || selection.args.some(arg => launchFiles.some(file => arg.endsWith(file))))) {
       environment.COMPILED_LAUNCH_TESTS = JSON.stringify(await buildLaunchTests(scratch));
     }
 
