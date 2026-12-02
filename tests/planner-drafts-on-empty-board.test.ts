@@ -64,8 +64,10 @@ const defaultOutput = JSON.stringify([
   { title: 'Speed up slow trial test A', why: 'Cuts merge trial wait for every PR.', simplest: 'Split the slow test fixture.', criteria: [{ id: 'AC-1', text: 'Should be stripped', proofs: ['unit:x'] }] },
   { title: 'Reduce base-moved rework', why: 'Improves first-pass yield for builders.', simplest: 'Auto-sync before trial starts.' },
   { title: 'Fix flaky review timeout', why: 'Stops review retries from stalling merges.', simplest: 'Raise the idle probe grace by 10s.' },
-  { title: 'Fourth draft over the cap', why: 'Must not be filed.', simplest: 'Should be dropped by the cap of 3.' },
-  { title: 'Fifth draft over the cap', why: 'Also must not be filed.', simplest: 'Also dropped.' },
+  { title: 'Fourth draft within 6-draft cap', why: 'Feeds the fourth free slot.', simplest: 'Smallest change four.' },
+  { title: 'Fifth draft within 6-draft cap', why: 'Builds a buffer of ready work.', simplest: 'Smallest change five.' },
+  { title: 'Sixth draft within 6-draft cap', why: 'Completes the min(freeSlots + 2, 8) cap.', simplest: 'Smallest change six.' },
+  { title: 'Seventh draft over the cap', why: 'Must not be filed.', simplest: 'Dropped by min(4 + 2, 8) = 6 cap.' },
 ]);
 
 async function fixture(options: {
@@ -100,7 +102,7 @@ async function fixture(options: {
 
 const status = plannerMasterStatus;
 
-test(`${proof} — empty board with free builder slots launches one planner session with brief, 6h flow, rework causes and 5 slowest trial test files; files at most 3 unreleased drafts with why/simplest and no criteria; listed in master status attention`, async () => {
+test(`${proof} — empty board with free builder slots launches one planner session with brief, 6h flow, rework causes and 5 slowest trial test files; files at most min(freeSlots + 2, 8) unreleased drafts with why/simplest and no criteria; listed in master status attention`, async () => {
   const f = await fixture({ work: [], workers: 4 });
 
   // At 15 min: empty-board alarm raises and the low-water trigger launches one planner session immediately.
@@ -117,13 +119,13 @@ test(`${proof} — empty board with free builder slots launches one planner sess
   const testFileMatches = prompt.match(/tests\/[\w./-]+\.test\.ts/g) ?? [];
   assert.ok(new Set(testFileMatches).size >= 5, `prompt names the five slowest trial test files (found ${new Set(testFileMatches).size})`);
 
-  // Cap of 3, each with why and simplest, reason for operator-agent mutation, no criteria, left unreleased.
-  assert.equal(f.createdPayloads.length, 3, 'files at most three items despite five returned');
+  // Cap of min(4 + 2, 8) = 6, each with why and simplest, reason for operator-agent mutation, no criteria, left unreleased.
+  assert.equal(f.createdPayloads.length, 6, 'files at most six items for four free slots despite seven returned');
   for (const payload of f.createdPayloads) {
     assert.ok(typeof payload.reason === 'string' && payload.reason.trim().length > 0, 'planner draft create body includes a non-empty reason');
   }
   const drafts = f.work();
-  assert.equal(drafts.length, 3);
+  assert.equal(drafts.length, 6);
   for (const draft of drafts) {
     assert.ok(draft.why && draft.why.length > 0, `${draft.key} has why`);
     assert.ok(draft.simplest && draft.simplest.length > 0, `${draft.key} has simplest`);

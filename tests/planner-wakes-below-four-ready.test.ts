@@ -38,7 +38,7 @@ test(`${proof} — wakes with three ready items and free slots, skips with four 
   // Three ready items with free builder slots: planner wakes, caps at 3 drafts, keeps 2-hour cooldown and do-not-redraft lists.
   const threeReady = await fixture({
     work: [makeWork('GY-501'), makeWork('GY-502'), makeWork('GY-503'), delivered, closedDraft],
-    workers: 4,
+    workers: 1,
   });
   await threeReady.cycle();
   assert.equal(threeReady.prompts.length, 1, 'wakes planner with three ready items and free slots');
@@ -107,7 +107,7 @@ test(`${proof} — counts released-and-unclaimed items toward the threshold of 4
 });
 
 test(`${proof} — GY-4292 30-minute pacing on an empty board with free slots is unchanged`, async () => {
-  const f = await fixture({ work: [], workers: 4 });
+  const f = await fixture({ work: [], workers: 1 });
   await f.cycle();
   assert.equal(f.prompts.length, 1, 'runs immediately on an empty board with free slots');
   assert.equal(f.createdPayloads.length, 3, 'caps first run at 3 drafts');
