@@ -11,7 +11,7 @@ import { mergeRecordKey, type MergeRecordEvent } from '../src/merge-writer/execu
 import { openPreview, previewCheckoutPrefix, previewRecordAttempts, previewSlots, type ItemPreviewPorts, type OpenedPreview } from '../src/merge-writer/preview.js';
 import { applyPreviewRecord, previewHistoryLimit, previewRecordBodySchema, type ItemPreview } from '../src/project-previews.js';
 import type { ProjectDelivery } from '../src/project-applications.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import type { ChildRun } from '../src/child-runner.js';
 import { until } from './helpers/until.js';
@@ -36,8 +36,7 @@ const minute = 60_000;
 const start = Date.parse('2030-06-01T00:00:00Z');
 const iso = (at: number) => new Date(at).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = loopConfig({ cliPath: '/bin/graphyard', run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 const githubDouble = new Proxy({}, { get: (_, name) => { throw new Error(`the item preview soak called GitHub (${String(name)})`); } });
 const delivery: ProjectDelivery = { mode: 'local', previews: 'local', candidateMaxChanges: 5, productionVerification: true, source: 'graphyard.json',
   applications: [{ id: 'site', kind: 'static', directory: 'dist', build: 'build the site' }], cases: { 'site-home': 'site' } };

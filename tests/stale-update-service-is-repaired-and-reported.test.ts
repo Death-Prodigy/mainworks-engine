@@ -5,7 +5,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { publishCliRelease, resolvedLauncher } from '../src/install/cli-release.js';
 import { systemdCommandLineWords } from '../src/install/units.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -39,11 +39,7 @@ test('unit:stale-update-service-is-repaired-and-reported — the loop repairs an
 
   await mkdir(join(root, '.graphyard'), { recursive: true });
   await writeFile(join(root, '.graphyard', 'deploy.json'), JSON.stringify({ tip: b, failed: null, reason: null, at: new Date().toISOString() }));
-  const credentialFile = join(root, 'coordinator.token');
-  await writeFile(credentialFile, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  const config = masterConfigSchema.parse({ version: 1, url: 'http://127.0.0.1:5', credentialFile, cliPath: '/bin/true',
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a',
-    masterAgentName: 'graphyard-master-project', autoMerge: true, mergeMethod: 'merge', workers: [] });
+  const { config } = await loopConfigWithToken('stale-update-credentials', { url: 'http://127.0.0.1:5', cliPath: '/bin/true' });
   const effects: DaemonEffects = {
     agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {},
     snapshot: async () => ({ work: [], now: new Date().toISOString() }),

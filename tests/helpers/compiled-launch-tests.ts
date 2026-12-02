@@ -12,6 +12,7 @@ const launchTestFiles = [
   'tests/remote-skips-local-only.test.ts',
   'tests/workers-follow-registry.test.ts',
   'tests/passed-trial-requeued-after-acceptance.test.ts',
+  'tests/headless-workers.test.ts',
   'tests/reporter-identity.test.ts',
   'tests/headless-reviewers.test.ts',
   'tests/helper-update-without-env.test.ts',

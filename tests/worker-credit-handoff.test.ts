@@ -3,13 +3,12 @@ import assert from 'node:assert/strict';
 import { appendFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { atomicPrivateWrite } from '../src/master/config.js';
 import { dispatchWork } from '../src/master/dispatch.js';
 import type { HeadlessExec } from '../src/headless-session.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { observedExhaustions } from '../src/master/environments.js';
 import { proposedRuntimes } from '../src/model/registry.js';
 import type { Principal, Work } from '../src/model.js';
@@ -57,19 +56,14 @@ for (const shape of ['uncommitted', 'committed-and-uncommitted', 'clean', 'clean
     const filed = await ok(operator, 'POST', 'work', { why: 'w', simplest: 's', title: `Keep ${shape} work`, type: 'chore', criteria: [{ id: 'AC-1', text: 'Work is kept', proofs: ['e2e:worker-credit-handoff'] }] }) as Work;
     const ready = await ok(operator, 'POST', `work/${filed.id}/ready`, {}) as Work;
 
-    const secrets = await temporaryDirectory(`credit-secrets-${shape}`);
-    const config = masterConfigSchema.parse({
-      version: 1, url, credentialFile: join(secrets, 'coordinator.token'), cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)),
-      repository: 'owner/credit-work', baseBranch: 'main', githubAppId: 1234, hostId: HOST, masterAgentName: 'graphyard-master-credit',
-      workers: [{ name: 'builder', principal: workerA.id, agentName: 'agent-builder', mode: 'launch', kind: 'claude', credentialFile: join(secrets, 'builder.token'), accounts: ['claude-c', 'claude-d'] }],
-    }) as MasterConfig;
+    const { directory: secrets, config } = await loopConfigWithToken(`credit-secrets-${shape}`, { url, repository: 'owner/credit-work', hostId: HOST, masterAgentName: 'graphyard-master-credit' }, token(coordinator));
+    config.workers = [{ name: 'builder', principal: workerA.id, agentName: 'agent-builder', mode: 'launch', kind: 'claude', credentialFile: join(secrets, 'builder.token'), accounts: ['claude-c', 'claude-d'], agentArgs: [], approvals: 'auto', environment: {} }];
     for (const name of ['claude-c', 'claude-d']) {
       await mkdir(join(root, name));
       await writeFile(join(root, name, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'x', refreshToken: 'x' } }));
     }
     // GY-3030: the control-plane registry is the only authority for accounts and their exhaustion, so
     // the executor's two accounts are this control plane's registry, read with the coordinator token.
-    await writeFile(config.credentialFile, token(coordinator), { mode: 0o600 });
     await writeFile(config.workers[0]!.credentialFile!, token(workerA), { mode: 0o600 });
     await mkdir(join(root, '.graphyard'), { recursive: true });
     await atomicPrivateWrite(join(root, '.graphyard', 'master.json'), config);

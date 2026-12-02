@@ -10,7 +10,8 @@ import type { Engine } from '../src/engine.js';
 import type { Store } from '../src/store.js';
 import type { Principal } from '../src/model.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import type { WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
@@ -42,11 +43,7 @@ test(`${proof} — three refusals of any cause (excluding base-moved conflicts) 
     name: 'stub-builder', principal: builder.id, agentName: 'builder-stub', mode: 'launch', kind: 'codex',
     credentialFile: join(dir, 'builder.token'), agentArgs: [], approvals: 'auto', environment: {},
   };
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', repository: 'owner/project',
-    credentialFile: join(dir, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main',
-    masterAgentName: 'master', workers: [worker], run: { masterHeartbeatMinutes: 240 },
-  });
+  const config = loopConfig({ credentialFile: join(dir, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master', workers: [worker], run: { masterHeartbeatMinutes: 240 }, githubAppId: undefined });
 
   let now = Date.now();
   const iso = () => new Date(now).toISOString();

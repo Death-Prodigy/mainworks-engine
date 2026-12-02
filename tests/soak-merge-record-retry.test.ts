@@ -9,7 +9,7 @@ import { mergeRecordKey, mergeWriterIdle, type MergeWriterReads } from '../src/d
 import { mergeWriterKeptQueue, mergeWriterKeptUnconfirmed, mergeWriterUnconfirmedReplays } from '../src/daemon/merge-writer-state.js';
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -27,8 +27,7 @@ const minute = 60_000;
 const start = Date.parse('2030-06-01T00:00:00Z');
 const iso = (at: number) => new Date(at).toISOString();
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
+const config = loopConfig({ cliPath: '/bin/graphyard', run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
 const reused = 'Idempotency key reused with different input';
 
 /** The day's script, by item ordinal and cycle. */

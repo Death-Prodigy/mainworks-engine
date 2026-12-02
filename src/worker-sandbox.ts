@@ -40,8 +40,11 @@ export function workerPaths(worktree: string, run: Git = git): WorkerPaths {
         const match = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'));
         if (match) {
           const target = resolve(worktree, match[1]);
-          if (isDirectory(target) && existsSync(join(target, 'HEAD')) && !existsSync(join(target, 'commondir')))
-            return { worktree, gitDir: target, commonDir: target };
+          if (isDirectory(target) && existsSync(join(target, 'HEAD'))) {
+            // A linked worktree's admin directory names its common directory, as git itself reads it.
+            const common = existsSync(join(target, 'commondir')) ? resolve(target, readFileSync(join(target, 'commondir'), 'utf8').trim()) : target;
+            if (isDirectory(common)) return { worktree, gitDir: target, commonDir: common };
+          }
         }
       }
     } catch { /* fall through to git rev-parse */ }

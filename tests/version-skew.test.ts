@@ -25,6 +25,7 @@ import { noteConfigReload } from '../src/daemon/run.js';
 import { listen } from './helpers/http-server.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 
 const exec = promisify(execFile);
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
@@ -241,7 +242,7 @@ test('unit:state-files-forward-tolerant — setupRepository keeps what a newer C
 
 test('unit:state-files-forward-tolerant — the daemon cursor reads and writes unknown top-level and nested fields back unchanged', async () => {
   const root = await gitRepository('skew-cursor');
-  const master = masterConfigSchema.parse(masterConfig(await writeCoordinatorCredential('skew-cursor')));
+  const { config: master } = await loopConfigWithToken('skew-cursor-credentials', { hostId: 'host-a' });
   const file = daemonStatePath(master);
   const futureTop = { addedBy: 'a newer loop' }, futureNested = { since: 'a newer loop' };
   const base = { ...emptyDaemonState(master), cycle: 7, config: { at: 'cursor-write', changed: [], refused: null, futureNested } };
@@ -263,7 +264,7 @@ test('unit:state-files-forward-tolerant — the daemon cursor reads and writes u
 
 test('unit:state-files-forward-tolerant — the loop\'s own rewrites of its release and reload records keep the unknown fields nested under them', async () => {
   const root = await gitRepository('skew-cursor-records');
-  const master = masterConfigSchema.parse(masterConfig(await writeCoordinatorCredential('skew-cursor-records')));
+  const { config: master } = await loopConfigWithToken('skew-cursor-records-credentials', { hostId: 'host-a' });
   const file = daemonStatePath(master);
   const futureRelease = { builtBy: 'a newer loop' }, futureReload = { since: 'a newer loop' };
   await writeFile(file, JSON.stringify({ ...emptyDaemonState(master), release: { commit: sha40('a'), dirty: false, futureRelease }, config: { at: 'newer-loop', changed: [], refused: null, futureReload } }));

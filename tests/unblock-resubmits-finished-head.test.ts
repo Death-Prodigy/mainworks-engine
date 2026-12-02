@@ -12,7 +12,8 @@ import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { daemonEffects, type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { assertDispatchable } from '../src/master/dispatch.js';
 import { leaseCommands } from '../src/cli/lease.js';
 import { requestWorkerVerification } from '../src/cli/worker-verification.js';
@@ -47,7 +48,7 @@ async function commit(cwd: string, path: string, text: string, message: string) 
   return git(cwd, 'rev-parse', 'HEAD');
 }
 
-let config: ReturnType<typeof masterConfigSchema.parse>;
+let config: MasterConfig;
 useTestStore('unblock-resubmits-finished-head', {}, async ctx => {
   fixtureRoot = await realpath(await temporaryDirectory('unblock-resubmits'));
   ({ root: checkout } = await gitRepo({ root: join(fixtureRoot, 'checkout'), files: { 'README.md': '# Fixture\n' }, origin: true }));
@@ -55,13 +56,13 @@ useTestStore('unblock-resubmits-finished-head', {}, async ctx => {
 
   ({ store, engine } = ctx);
   engine.gitRunner = gitRunnerFor(checkout); engine.baseBranch = 'main';
-  config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', repository: 'owner/project',
-    credentialFile: join(fixtureRoot, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main',
-    githubAppId: 1234, masterAgentName: 'master',
+  config = loopConfig({
+    credentialFile: join(fixtureRoot, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master',
     // One worker: the role's whole concurrency is the one profile, so an agent running under its
     // name is the role at its limit, and nothing can launch until it ends.
     workers: [{ name: 'worker-1', principal: 'graphyard-worker-1', agentName: 'gy-worker-1', mode: 'launch', kind: 'codex', credentialFile: join(fixtureRoot, 'worker-1.token') }],
-    run: { masterHeartbeatMinutes: 240 } });
+    run: { masterHeartbeatMinutes: 240 },
+  });
 });
 
 /** An item claimed by the worker with its workspace registered on a real worktree of its own branch. */

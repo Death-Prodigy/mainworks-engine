@@ -2,14 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { daemonSummary, runDaemon } from '../src/daemon/run.js';
 import { emptyDaemonState, type DaemonAction, type DaemonState } from '../src/daemon/state.js';
 import { loopLiveness, watchdogPlan } from '../src/daemon/liveness.js';
 import { neededRework, standingVerdict } from '../src/daemon/rework.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema, type MasterConfig, type MasterRun, type WorkerProfile } from '../src/master/profiles.js';
+import type { MasterConfig, MasterRun, WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
 // Time-bomb allowance (GY-1694): the 2031-03-01 clockStart is the loop's injected now and every verdict/lease instant and loopLiveness call takes it explicitly; new Date() only stamps an empty snapshot for a lockless status.
@@ -25,16 +25,12 @@ import { workFixture } from './helpers/work-fixture.js';
  * do itself does not happen.
  */
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const clockStart = Date.parse('2031-03-01T09:00:00Z');
 const hex = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const minute = 60_000;
 
 function config(overrides: Partial<Omit<MasterConfig, 'run'>> & { run?: Partial<MasterRun> } = {}): MasterConfig {
-  return masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: launcher,
-    repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project',
-    mergeMethod: 'merge', operatorAgent: { id: 'graphyard-master-operator', credentialFile: '/outside/coordinator-operator.token' }, ...overrides,
-    run: { proofWorkflow: 'acceptance.yml', ...overrides.run } });
+  return loopConfig({ mergeMethod: 'merge', operatorAgent: { id: 'graphyard-master-operator', credentialFile: '/outside/coordinator-operator.token' }, ...overrides, run: { proofWorkflow: 'acceptance.yml', ...overrides.run } });
 }
 const profile = (name: string, overrides: Partial<WorkerProfile> = {}): WorkerProfile =>
   ({ name, principal: `${name}-principal`, agentName: `agent-${name}`, mode: 'launch', kind: 'claude', credentialFile: `/outside/${name}.token`, agentArgs: [], environment: {}, ...overrides }) as WorkerProfile;

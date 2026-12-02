@@ -2,15 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { masterCauses } from '../src/daemon/master-stalled-delivery.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { masterConfigSchema, type WorkerProfile } from '../src/master/profiles.js';
+import type { WorkerProfile } from '../src/master/profiles.js';
+import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import type { AgentRegistry, CanaryOffer, FleetRuntime } from '../src/model/registry.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 /**
@@ -19,19 +18,17 @@ import { workFixture } from './helpers/work-fixture.js';
  */
 // Imported at run time, so the same file run against the base fails case by case rather than at load.
 const { canaryOffer, launchBackoffMs } = await import('../src/daemon/sessions.js') as typeof import('../src/daemon/sessions.js');
-const scratch = await temporaryDirectory('runtime-canary');
+const { directory: scratch, credentialFile: token } = await loopConfigWithToken('runtime-canary');
 const t0 = Date.parse('2030-01-01T00:00:00Z');
 const iso = (at: number) => new Date(at).toISOString();
 const installs = join(scratch, 'mise', 'installs', 'opencode');
 for (const version of ['2.2.4', '2.2.5']) await mkdir(join(installs, version, 'bin'), { recursive: true });
 await mkdir(join(installs, 'latest'), { recursive: true });
-const token = join(scratch, 'coordinator.token'), workerToken = join(scratch, 'worker.token');
-await writeFile(token, 'coordinator-token-'.padEnd(40, 'x'), { mode: 0o600 });
+const workerToken = join(scratch, 'worker.token');
 await writeFile(workerToken, 'worker-token-'.padEnd(40, 'x'), { mode: 0o600 });
 
 const profiles = Array.from({ length: 9 }, (_, index): WorkerProfile => ({ name: `opencode-${index}`, principal: `worker-${index}`, agentName: `agent-${index}`, mode: 'launch', kind: 'claude', credentialFile: workerToken, agentArgs: [], environment: {} }) as unknown as WorkerProfile);
-const config = masterConfigSchema.parse({ version: 1, url: 'https://graphyard.example', credentialFile: token, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)),
-  repository: 'owner/project', baseBranch: 'main', hostId: 'machine-a', masterAgentName: 'graphyard-master-project', workers: profiles });
+const config = loopConfig({ credentialFile: token, workers: profiles, githubAppId: undefined });
 const runtime = (version: string): FleetRuntime => ({ name: 'opencode', launch: { kind: 'opencode', args: [], environment: { PATH: `${join(installs, version, 'bin')}:/usr/bin:/bin`, MISE_NO_CONFIG: '1' }, homeVariable: 'XDG_DATA_HOME', modelFlag: null, login: null, loginFile: null } } as unknown as FleetRuntime);
 const registryOf = (runtimes: FleetRuntime[]): Pick<AgentRegistry, 'runtimes' | 'accounts' | 'roles'> => ({ runtimes: [...runtimes, { name: 'claude', launch: { kind: 'claude', environment: {} } } as unknown as FleetRuntime],
   accounts: [{ name: 'oc-a', runtime: 'opencode' }, { name: 'cl-a', runtime: 'claude' }] as AgentRegistry['accounts'],
