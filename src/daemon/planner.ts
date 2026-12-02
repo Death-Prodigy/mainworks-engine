@@ -24,7 +24,7 @@ export const plannerDraftLimit = (freeSlots?: number): number =>
 
 export interface PlannerDraft { title: string; why: string; simplest: string; goal?: string; type?: 'feature' | 'bug' | 'chore'; priority?: number }
 export interface PlannerInput { brief: string | null; openTitles: string[]; deliveredTitles?: string[]; closedDrafts?: string[]; starvedShare6h?: number | null; starvedShare24h?: number | null; freeSlots?: number }
-export type PlannerOutcome = { skipped: string } | { filed: string[]; result: string; failed?: boolean };
+export type PlannerOutcome = { skipped: string } | { interrupted: string } | { filed: string[]; result: string; failed?: boolean };
 export type PlannerTestSelection = ReturnType<typeof testSelectionSummary>;
 export interface GrowingSourceFile { file: string; netLines: number }
 
@@ -241,8 +241,8 @@ export function plannerStep(
   if (config.forPerson) return;
   const prior = state.planner;
   const finish = (at: string, filedAt: string | null, priorFailures: number, outcome: PlannerOutcome) => {
-    const failed = 'failed' in outcome && !!outcome.failed, failures = failed ? priorFailures + 1 : 0;
-    const result = ('skipped' in outcome ? `Skipped: ${outcome.skipped}` : outcome.result).slice(0, 500);
+    const interrupted = 'interrupted' in outcome, failed = 'failed' in outcome && !!outcome.failed, failures = interrupted ? priorFailures : failed ? priorFailures + 1 : 0;
+    const result = ('skipped' in outcome ? `Skipped: ${outcome.skipped}` : interrupted ? `Interrupted: ${outcome.interrupted}` : outcome.result).slice(0, 500);
     const nextAt = failed ? new Date(clock + plannerBackoffMs(failures)).toISOString() : null;
     state.planner = { at, filedAt: 'filed' in outcome && outcome.filed.length ? at : filedAt, result, failures, nextAt };
     log(`[mainworks-master] cycle ${state.cycle}: planner ${result}`);
@@ -253,7 +253,8 @@ export function plannerStep(
     if ((!launcher.busy(plannerKey) && !liveRun(plannerKey)) || expired) {
       const mins = Math.round(headlessRunMs / minuteMs);
       if (expired) liveRun(plannerKey)?.run.cancel(`planner ran past its ${mins}-minute bound`);
-      void finish(prior.at, prior.filedAt ?? null, prior.failures ?? 0, { filed: [], failed: true, result: expired ? `Failed: planner run exceeded its ${mins}-minute time bound` : 'Failed: planner session ended without recording an outcome' });
+      const restarted = !expired && !!prior.loopId && !!state.lock?.id && prior.loopId !== state.lock.id;
+      void finish(prior.at, prior.filedAt ?? null, prior.failures ?? 0, restarted ? { interrupted: 'planner run interrupted by loop restart' } : { filed: [], failed: true, result: expired ? `Failed: planner run exceeded its ${mins}-minute time bound` : 'Failed: planner session ended without recording an outcome' });
       return;
     }
   }
@@ -267,10 +268,9 @@ export function plannerStep(
   const doneIds = new Set(work.filter(item => item.stage === 'done').map(item => item.id));
   const releasableCount = options?.releasableCount ?? open.filter(item => item.criteria.length > 0 && isOpenUnheld(item) && !item.ready && item.dependencies.every(dep => doneIds.has(dep))).length;
   if (!(alarmSince !== null && clock - alarmSince >= plannerHoldMs) && !(freeSlots > 0 && readyCount < supplyLowWater)) return;
-
   const cooldownMs = freeSlots > 0 && ((readyCount === 0 && releasableCount === 0) || (readyCount + releasableCount < supplyLowWater && draftsAwaiting === 0)) ? plannerHoldMs : plannerCooldownMs;
   const since = (when: string | null | undefined) => when ? clock - Date.parse(when) : Infinity;
-  if (work.some(item => isPlannerDraft(item) && since(item.createdAt) < cooldownMs) || since(prior?.filedAt) < cooldownMs || since(prior?.nextAt) < 0 || since(prior?.at) < plannerHoldMs) return;
+  if (work.some(item => isPlannerDraft(item) && since(item.createdAt) < cooldownMs) || since(prior?.filedAt) < cooldownMs || since(prior?.nextAt) < 0 || (!prior?.result.startsWith('Interrupted:') && since(prior?.at) < plannerHoldMs)) return;
 
   const at = new Date(clock).toISOString(), priorFiledAt = prior?.filedAt ?? null, priorFailures = prior?.failures ?? 0;
   const input: PlannerInput = {
@@ -279,7 +279,7 @@ export function plannerStep(
     starvedShare6h: starvedShare(state.supplyHistory, 6, clock), starvedShare24h: starvedShare(state.supplyHistory, 24, clock),
     freeSlots: Math.max(0, freeSlots),
   };
-  state.planner = { at, filedAt: priorFiledAt, result: 'Running', failures: priorFailures, nextAt: prior?.nextAt ?? null };
+  state.planner = { at, filedAt: priorFiledAt, result: 'Running', failures: priorFailures, nextAt: prior?.nextAt ?? null, loopId: state.lock?.id ?? null };
 
   launcher.submit(plannerKey, [], async () => {
     const outcome = await start(input).catch((error: unknown): PlannerOutcome => ({ filed: [], failed: true, result: `Failed: ${error instanceof Error ? error.message : String(error)}` }));
