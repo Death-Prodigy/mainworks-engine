@@ -10,7 +10,7 @@ import { bootstrapGate, gateRecordPath, writeGateRecord } from '../src/batch-gat
 import type { MasterConfig } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3529: beside the stalled-yard alert, the loop tells run.alertUrl which items the delivery watch
@@ -32,8 +32,8 @@ async function world(alertUrl: string) {
 async function step(root: string, config: MasterConfig, served: string, work: Work[], webhook: (text: string) => Promise<void>, watch: 'serve' | 'deploy' = 'serve') {
   const state: DaemonState = await readDaemonState(root, config);
   // `serve` records the commit in served.json (a declared node app); `deploy` only in the deploy watch's deploy.json.
-  const effects = { alertWebhook: webhook, persist: (next: DaemonState) => writeDaemonState(config, next), servingCommit: () => watch === 'deploy' ? served : null,
-    mergeWriter: { serveRecord: async () => watch === 'serve' ? { commit: served, check: null } : null, git: async (args: string[]) => git(root, ...args), gate: { root, repository: config.repository } } } as unknown as DaemonEffects;
+  const effects = loopEffects({ alertWebhook: webhook, persist: (next: DaemonState) => writeDaemonState(config, next), servingCommit: () => watch === 'deploy' ? served : null,
+    mergeWriter: { serveRecord: async () => watch === 'serve' ? { commit: served, check: null } : null, git: async (args: string[]) => git(root, ...args), gate: { root, repository: config.repository } } } as unknown as DaemonEffects);
   const cycle = { config, state, effects, now: () => Date.now(), snapshot: { work, now: new Date().toISOString() }, clock: Date.now(), herdr: { agents: [], available: true },
     credentials: {}, performed: [], launcher: new Launcher(1), reservedProfiles: new Set(), log: () => {} } as unknown as Cycle;
   await deliveryAlertStep(cycle);

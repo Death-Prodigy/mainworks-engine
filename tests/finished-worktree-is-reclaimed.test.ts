@@ -4,10 +4,10 @@ import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { daemonEffects, type DaemonEffects } from '../src/daemon/effects.js';
+import { daemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
@@ -44,13 +44,13 @@ test('e2e:finished-worktree-is-reclaimed — a done item\'s working copy with 5 
   }, `${'c'.repeat(40)}\n`);
   const snapshot = async () => ({ work: work as Work[], now: new Date().toISOString() });
   const real = daemonEffects(install, config, { snapshot, mutate: async () => undefined });
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     ...real,
     agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
     closeSession: () => {}, dispatch: async () => {}, dispatchTick: async () => {}, sweepCheckouts: async () => {},
     masterSession: undefined, mergeWriter: null, reclaimLease: undefined, endExpiredLease: undefined, recordSession: async () => {},
     persist: current => writeDaemonState(config, current),
-  };
+  });
   const state = emptyDaemonState(config);
   const reported = async () => (await masterStatusReport(install, config, async () => { throw new TypeError('fetch failed'); }, async () => '')).leftovers?.worktreeDisk?.bytes;
 

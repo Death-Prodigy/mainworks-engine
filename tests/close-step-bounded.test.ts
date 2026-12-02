@@ -6,8 +6,7 @@ import type { Engine } from '../src/engine.js';
 import { save, type Store } from '../src/store.js';
 import { runCycle, stepTimeoutMs } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 
 setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocking', serve: { command: 'true', url: 'http://127.0.0.1:9', readySeconds: 1 } } });
@@ -27,9 +26,8 @@ test('e2e:close-step-bounded — one hung and one failed close do not strand ten
     let cycle = 1;
     const started = performance.now();
     const trace = (line: string) => console.log(`close trace +${Math.round(performance.now() - started)}ms cycle=${cycle} ${line}`);
-    const effects: DaemonEffects = {
+    const effects = loopEffects({
       snapshot: async () => ({ work: await store.list(), now: new Date().toISOString() }),
-      agents: () => [], credentials: async () => ({}), dispatch: async () => {}, persist: async () => {},
       closeSession: async pane => {
         calls.push(pane); trace(`${pane} start`);
         if (pane === 'pane-0' && cycle === 1) return new Promise<void>(() => {});
@@ -38,7 +36,7 @@ test('e2e:close-step-bounded — one hung and one failed close do not strand ten
         trace(`${pane} end`);
       },
       recordSession: async (work, handle) => { await engine.execute(coordinator, 'session', work.id, handle, randomUUID()); },
-    };
+    });
     const first = await runCycle(config, state, effects, Date.now, undefined, line => { lines.push(line); trace(line); });
     const elapsed = performance.now() - started;
     const finished = (await store.list())[0].sessions!.filter(session => session.state === 'finished');

@@ -12,7 +12,7 @@ import { mergeWriterIdle, mergeWriterReads, type MergeWriterReads } from '../src
 import { runMergeTrial, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import type { Engine } from '../src/engine.js';
 import type { Store } from '../src/store.js';
 import { completionBody } from '../src/cli/complete.js';
@@ -77,13 +77,11 @@ async function submittedItem(): Promise<Work> {
 }
 
 function effectsFor(world: { work: () => Work[] | Promise<Work[]>; now: () => number; mergeWriter: MergeWriterReads | null }) {
-  return {
-    agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
+  return loopEffects({
     snapshot: async () => ({ work: await world.work(), now: iso(world.now()) }),
-    closeSession: () => {}, dispatch: async () => {},
-    decisions: async () => ({ decisions: [] }), persist: async () => {},
+    decisions: async () => ({ decisions: [] }),
     github: githubDouble, merge: githubDouble, mergeWriter: world.mergeWriter,
-  } as unknown as DaemonEffects;
+  } as unknown as DaemonEffects);
 }
 
 test('integration:control-plane-local-head-trial — a head present only in the shared object store progresses through the merge writer when origin has no worker assignment branch; the pull-request-era shadow fetch of that branch fails with missing-remote-ref, the loop runs no such fetch and no stall holds admission, and the writer launches its exact-candidate trial', async () => {

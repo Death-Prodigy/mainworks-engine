@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { neededRework, proofRework } from '../src/daemon/rework.js';
 import { piProducerPrompt, producerPrompt } from '../src/producer.js';
 import { guideText } from '../src/guide.js';
@@ -83,14 +83,12 @@ test('unit:producer-manual-proof-never-escalated — a judged manual failure rew
     criteria: [{ id: 'AC-1', text: 'Triaged', proofs: [PROOF] }, { id: 'AC-2', text: 'Witnessed', proofs: [WITNESS] }],
   });
   const log: string[] = [];
-  const deps = {
-    agents: () => [],
+  const deps = loopEffects({
     credentials: async (profiles: { name: string }[]) => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
     snapshot: async () => ({ work: [outstanding], now: at }),
     closeSession: (pane: string) => { log.push(`close:${pane}`); },
     dispatch: async (work: Work) => { log.push(`dispatch:${work.key}`); },
-    persist: async () => {},
-  } as unknown as DaemonEffects;
+  } as unknown as DaemonEffects);
   const result = await runCycle(config, emptyDaemonState(config), deps, () => Date.parse(at));
   assert.ok(!result.actions.some(action => action.kind === 'attention' && /operator-witnessed/.test(action.detail ?? '')), 'no proof is parked for an operator witness');
   for (const action of result.actions)

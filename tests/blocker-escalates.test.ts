@@ -7,8 +7,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { emptyDaemonState, daemonStateSchema, daemonStatePath } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { buildBoard } from '../src/model/board.js';
@@ -50,15 +49,14 @@ async function fixture(visible = true) {
   const config = loopConfig({ credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 } });
   const prompts: string[] = [];
   let work = [blockedItem()], now = start;
-  const effects: DaemonEffects = {
+  const effects = loopEffects({ herdr: undefined,
     snapshot: async () => ({ work, now: iso(now) }), agents: () => visible ? [{ name: 'master', pane_id: 'pM', agent_status: 'working' }] : [],
-    credentials: async () => ({}), closeSession: () => {}, dispatch: async () => { assert.fail('no new implementation attempt: a blocked item is not claimable'); },
-    persist: async () => {},
+      dispatch: async () => { assert.fail('no new implementation attempt: a blocked item is not claimable'); },
     masterSession: {
       wake: async (target, text) => { assert.equal(target, 'pM'); prompts.push(text); },
       launch: async text => { prompts.push(text); return { agentName: 'master', pane: 'pM', runtime: 'codex', account: 'account', session: 'registered-master' }; },
     },
-  };
+  });
   let state = emptyDaemonState(config);
   return { directory, config, prompts, effects, get state() { return state; },
     work: (next: Work[]) => { work = next; },

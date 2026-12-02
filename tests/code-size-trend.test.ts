@@ -9,9 +9,8 @@ import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord } from '
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { batchGatePorts, batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { statusLine } from '../src/model/incidents.js';
 import { HomeStatus } from '../web/components/home.js';
@@ -129,15 +128,10 @@ test('e2e:code-size-trend — on a running test install master status shows code
     holds: async () => false,
     record: async () => {},
   };
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [] as Work[], now: new Date(clock).toISOString() }),
-    agents: () => [],
-    credentials: async () => ({}),
-    closeSession: () => {},
-    dispatch: async () => {},
     mergeWriter: ports,
-    persist: async () => {},
-  };
+  });
 
   // Verify the first commit.
   const firstFlight = await batchGateStep({ state, effects, snapshot: { work: [], now: new Date(clock).toISOString() }, now: () => clock, log: () => {} });
@@ -218,15 +212,10 @@ test('code-size-trend — repositories without src/ or tests/ record nothing and
     holds: async () => false,
     record: async () => {},
   };
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [] as Work[], now: new Date(clock).toISOString() }),
-    agents: () => [],
-    credentials: async () => ({}),
-    closeSession: () => {},
-    dispatch: async () => {},
     mergeWriter: ports,
-    persist: async () => {},
-  };
+  });
 
   const flight = await batchGateStep({ state, effects, snapshot: { work: [], now: new Date(clock).toISOString() }, now: () => clock, log: () => {} });
   await flight?.gate;
