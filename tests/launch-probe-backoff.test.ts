@@ -5,7 +5,7 @@ import type { Observation, Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { emptyDispatchCursor, writeDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { WorkerSandboxError } from '../src/worker-sandbox.js';
 import { loopConfigWithToken } from './helpers/loop-fixture.js';
@@ -37,12 +37,9 @@ test('e2e:launch-probe-backoff — a reviewer profile failing its launch probe t
   });
   const item = requested('GY-1');
   const attempts: string[] = [];
-  const effects: DispatchEffects = {
+  const effects = dispatchEffectsFixture({
     snapshot: async () => ({ work: [item], now: at }),
-    agents: () => [],
     credentials: async () => ({}),
-    reconcileReviews: async () => ({ reviews: [] }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: async (_item, _request, profile) => {
       attempts.push(profile.name);
       if (profile.kind === 'codex') throw new WorkerSandboxError('codex', '/srv/huck/.git', 'touch: Read-only file system', 'reviewer');
@@ -50,7 +47,7 @@ test('e2e:launch-probe-backoff — a reviewer profile failing its launch probe t
     },
     launchProducer: async () => {},
     persist: async cursor => writeDispatchCursor(config, cursor),
-  };
+  });
   const cursor = emptyDispatchCursor(config);
   const tick = (offsetMs: number) => runDispatchTick(config, cursor, effects, () => start + offsetMs);
   const first = await tick(0), second = await tick(5_000);

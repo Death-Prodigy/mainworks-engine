@@ -9,6 +9,7 @@ import type { Principal, Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { deliveredByMergeWriter, owedPostMergeReviews, parseFinding, postMergeFollowUp, postMergeRequestId, postMergeReviewMark, wholeFindings } from '../src/model/post-merge-review.js';
 import { dispatchEffects, type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { filePostMergeFollowUps, postFollowUpItem, postMergeRequest, postMergeWaitReason, reviewedAfterMerge, unknownParent } from '../src/dispatch/post-merge.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
@@ -51,17 +52,13 @@ const record = (work: Work, fields: Partial<ReviewRecord> = {}): ReviewRecord =>
   requestedAt: at, tokenExpiresAt: new Date(clock + 3_600_000).toISOString(), state: 'pending', requestId: postMergeRequestId(work.key, M), mode: 'control-plane', postMerge: true, launch: 'launch-1', verdictTokenHash: 'e'.repeat(64), ...fields });
 const config = loopConfig({ cliPath: launcher, reviewers: [{ name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude' }], producers: [] });
 function stubEffects(items: () => Work[], log: string[], reviews: any[], overrides: Partial<DispatchEffects> = {}): DispatchEffects {
-  return {
+  return dispatchEffectsFixture({
     snapshot: async () => ({ work: items(), now: new Date(clock).toISOString() }),
-    agents: () => [],
-    credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
     reconcileReviews: async () => ({ reviews }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: async (item, request) => { log.push(`review:${item.key}:${request.sha.slice(0, 4)}`); },
     launchProducer: async () => {},
-    persist: async () => {},
     ...overrides,
-  };
+  });
 }
 
 test('unit:post-merge-review-owed — owed reviews are the merge writer\'s deliveries with postMergeReview owed and no verdict for the merge commit; the dispatcher launches one session per merge commit, waits a normal-risk pre-merge request, and files follow-ups from the verdict once', async () => {

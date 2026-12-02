@@ -21,7 +21,7 @@ import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { storedLoopState } from '../src/server/loop-state.js';
 import { advisoryLocks } from '../src/store/locks.js';
-import type { DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 
 const token = 'fixture-coordinator-token'.padEnd(40, 'x');
 let store: Store, url = '';
@@ -58,9 +58,8 @@ test('ledgers-in-postgres: first cycle migrates legacy files, resumes attempts a
   host.agents.push(...reviews.slice(0, 200).map(record => ({ name: record.agentName, agent_status: 'working' })), ...producers.slice(0, 200).map(record => ({ name: record.agentName, agent_status: 'working' })));
   const registry = registryFixture(config.hostId, ['claude'], ['reviewer', 'producer'], 20);
   const launched: string[] = [];
-  const effects: DispatchEffects = {
+  const effects = dispatchEffectsFixture({
     snapshot: async () => ({ work: items, now: new Date().toISOString() }), agents: () => host.agents,
-    credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
     reconcileReviews: (work, agents) => reconcileReviews(host.root, config, { work, agents, run: host.run, observe: () => null }),
     reconcileProducers: (work, agents) => reconcileProducers(host.root, config, work, agents, { run: host.run }),
     launchReview: async (work, request, profile, agents, at) => {
@@ -72,7 +71,7 @@ test('ledgers-in-postgres: first cycle migrates legacy files, resumes attempts a
       assert.equal(result.attempt, 2); launched.push('producer'); return result;
     },
     persist: value => writeDispatchCursor(config, value),
-  };
+  });
   let tick: Awaited<ReturnType<typeof runDispatchTick>> | undefined;
   const daemon = loopEffects({
     snapshot: effects.snapshot,

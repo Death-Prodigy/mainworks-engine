@@ -9,7 +9,7 @@ import type { Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
@@ -50,16 +50,11 @@ for (const proof of ['unit:registry-slot-followups', 'unit:role-capacity-slot-wa
   const full = (role: string) => Object.assign(new NoHealthyAccountError(`No healthy agent account for ${role} profile p: role ${role} is at its concurrency limit (1 of 1 live)`, []), { roleAtCapacity: `role ${role} is at its concurrency limit (1 of 1 live)` });
   let slots = false;
   const launched: string[] = [];
-  const effects: DispatchEffects = {
+  const effects = dispatchEffectsFixture({
     snapshot: async () => ({ work: [item], now: iso(0) }),
-    agents: () => [],
-    credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
-    reconcileReviews: async () => ({ reviews: [] }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: async () => { if (!slots) throw full('reviewer'); launched.push('review'); },
     launchProducer: async () => { if (!slots) throw full('producer'); launched.push('producer'); },
-    persist: async () => {},
-  };
+  });
   const cursor = emptyDispatchCursor(cfg);
   const first = await runDispatchTick(cfg, cursor, effects, () => clock);
   assert.deepEqual(first.refused, [], 'a full role is a wait, not a refusal');

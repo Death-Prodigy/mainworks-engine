@@ -19,8 +19,8 @@ const noHandle: TerminalHandle = { typeLine: () => false, attach: async () => fa
 const xterm = 'https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0';
 /** The part of xterm.js's Terminal this page uses. */
 type TerminalClass = new (options: Record<string, unknown>) => {
-  open(host: HTMLElement): void; focus(): void; write(data: Uint8Array | string): void; reset(): void; resize(cols: number, rows: number): void;
-  cols: number; rows: number; getSelection(): string; paste(data: string): void; scrollLines(lines: number): void;
+  open(host: HTMLElement): void; focus(): void; write(data: Uint8Array | string, callback?: () => void): void; reset(): void; resize(cols: number, rows: number): void;
+  cols: number; rows: number; getSelection(): string; paste(data: string): void; scrollLines(lines: number): void; scrollToBottom(): void;
   buffer: { active: { viewportY: number; baseY: number } };
   attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void; dispose(): void;
   onData(listener: (data: string) => void): { dispose(): void };
@@ -185,7 +185,10 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
             pendingReset = false; pendingScrollback = null;
             const combined = new Uint8Array(prefix.length + frame.length);
             combined.set(prefix); combined.set(frame, prefix.length);
-            terminal.write(combined);
+            // CSI erases the buffer but does not clear xterm's held viewport. An old
+            // pane scroll can land while this replacement is queued; follow only after
+            // xterm has parsed the new history and screen, including its new base row.
+            terminal.write(combined, () => terminal.scrollToBottom());
           } else terminal.write(frame);
         };
         socket.onclose = async () => {

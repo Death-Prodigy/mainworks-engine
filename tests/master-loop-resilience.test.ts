@@ -30,6 +30,7 @@ import { launchProducer, producerIdleGraceMs, producerPrompt, readProducerLedger
 import { emptyDispatchCursor, readDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { readDaemonState } from '../src/daemon/state.js';
 import { noteConfigReload, runDaemon } from '../src/daemon/run.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
@@ -92,12 +93,13 @@ function masterConfig(credentialFile: string, overrides: Partial<Omit<MasterConf
 }
 function stubDispatch(items: () => Work[], log: string[], overrides: Partial<DispatchEffects> = {}): DispatchEffects & { reviews: any[]; producers: any[] } {
   const reviews: any[] = [], producers: any[] = [];
-  return { reviews, producers, snapshot: async () => ({ work: items(), now: new Date().toISOString() }), agents: () => [],
-    credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
+  return { reviews, producers, ...dispatchEffectsFixture({
+    snapshot: async () => ({ work: items(), now: new Date().toISOString() }),
     reconcileReviews: async () => ({ reviews }), reconcileProducers: async () => ({ producers }),
     launchReview: async (item, request, profile) => { log.push(`review:${item.key}:${profile.name}`); reviews.push({ requestId: request.id, state: 'pending', requestedAt: new Date().toISOString() }); },
     launchProducer: async (item, request, profile) => { log.push(`producer:${request.group}:${profile.name}`); producers.push({ requestId: request.id, state: 'pending', requestedAt: new Date().toISOString() }); },
-    persist: async () => {}, ...overrides };
+    ...overrides,
+  }) };
 }
 const daemonEffects = (overrides: Partial<DaemonEffects> = {}, log: string[] = []): DaemonEffects => loopEffects({
   credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),

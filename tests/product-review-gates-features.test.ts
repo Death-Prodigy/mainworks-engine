@@ -16,6 +16,7 @@ import { saveReviewerProfile, reviewPrompt } from '../src/reviewer.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 
 // GY-2989: the product review before merge. A feature head with passing proofs does not merge until
 // its product review approves; changes requested reworks with the findings; a reject is owed to the
@@ -146,19 +147,16 @@ test('unit:product-review-gates-features — the loop launches the product revie
   const launches: { work: string; sha: string }[] = [];
   const fleet = registryFixture(config.hostId, ['claude'], ['reviewer']);
   const agents: { name: string; pane_id?: string; agent_status?: string }[] = [];
-  const effects = {
+  const effects = dispatchEffectsFixture({
     snapshot: async () => ({ work: [item], now: at }),
     agents: () => [...agents],
     credentials: async () => ({}),
-    reconcileReviews: async () => ({ reviews: [] }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: async () => { throw new Error('no code review is launched here'); },
     launchProducer: async () => { throw new Error('no producer is launched here'); },
     // The stubbed product reviewer: it takes its slot from the registry, as every launch does
     // (GY-3030), and records the session it would start, as the ledger would.
     launchProductReview: async (work: Work, request: { sha: string }, profile: { name: string }) => { await selectAccount(config, 'reviewer', profile, { ...fleet.probe, work: work.key }); launches.push({ work: work.key, sha: request.sha }); agents.push({ name: 'product-reviewer' }); return { agentName: 'product-reviewer', pane: null }; },
-    persist: async () => {},
-  };
+  });
   // GY-3963: a pending code-review session on the head no longer holds back the product review;
   // both run side by side, while a failed launch still keeps its failure across the tick.
   const failing = emptyDispatchCursor(config);
@@ -211,12 +209,9 @@ test('unit:product-review-gates-features — the loop drives each verdict from a
   async function drive(item: Work, verdict: ProductReview['verdict'] | null) {
     reconcileAutoDispatch(item, [item], new Date());
     const launches: string[] = [];
-    const effects = {
+    const effects = dispatchEffectsFixture({
       snapshot: async () => ({ work: [item], now: at }),
-      agents: () => [],
       credentials: async () => ({}),
-      reconcileReviews: async () => ({ reviews: [] }),
-      reconcileProducers: async () => ({ producers: [] }),
       launchReview: async () => { throw new Error('no code review is launched here'); },
       launchProducer: async () => { throw new Error('no producer is launched here'); },
       launchProductReview: async (work: Work, request: { sha: string }) => {
@@ -228,8 +223,7 @@ test('unit:product-review-gates-features — the loop drives each verdict from a
         }
         return { agentName: 'product-reviewer', pane: null };
       },
-      persist: async () => {},
-    };
+    });
     const tick = await runDispatchTick(config, emptyDispatchCursor(config), effects as never, Date.now);
     const next = await runDispatchTick(config, emptyDispatchCursor(config), effects as never, Date.now);
     return { tick, next, launches, action: nextAction(item, [item], new Date()), rework: neededRework(item) };

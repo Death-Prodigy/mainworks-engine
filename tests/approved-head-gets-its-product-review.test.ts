@@ -14,6 +14,7 @@ import { saveReviewerProfile } from '../src/reviewer.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 
 // GY-3608 AC-2: a head already approved by the code reviewer that still owes a product review
 // never stalls on 'cannot be reviewed and no executor step answers it', and the next dispatch tick
@@ -62,12 +63,9 @@ test('unit:approved-head-gets-its-product-review — a code-approved head owing 
 
   const launches: { work: string; sha: string }[] = [];
   const fleet = registryFixture(config.hostId, ['claude'], ['reviewer']);
-  const effects = {
+  const effects = dispatchEffectsFixture({
     snapshot: async () => ({ work: [item], now: now.toISOString() }),
-    agents: () => [],
     credentials: async () => ({}),
-    reconcileReviews: async () => ({ reviews: [] }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: async () => { throw new Error('code review is already approved'); },
     launchProducer: async () => { throw new Error('no producer is needed'); },
     launchProductReview: async (work: Work, request: { sha: string }, profile: { name: string }) => {
@@ -75,10 +73,9 @@ test('unit:approved-head-gets-its-product-review — a code-approved head owing 
       launches.push({ work: work.key, sha: request.sha });
       return { agentName: 'product-reviewer', pane: null };
     },
-    persist: async () => {},
-  };
+  });
 
-  const tick = await runDispatchTick(config, emptyDispatchCursor(config), effects as never, () => now.getTime());
+  const tick = await runDispatchTick(config, emptyDispatchCursor(config), effects, () => now.getTime());
   assert.deepEqual(tick.launched.map(entry => [entry.work, entry.reason]), [['GY-3528', 'product review']]);
   assert.deepEqual(launches, [{ work: 'GY-3528', sha: H }]);
 });

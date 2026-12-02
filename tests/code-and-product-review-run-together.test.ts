@@ -22,6 +22,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
 import { api } from './helpers/api.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 
 const H = 'a'.repeat(40), B = 'b'.repeat(40);
 const hashOf = (token: string) => createHash('sha256').update(token, 'utf8').digest('hex');
@@ -103,12 +104,9 @@ test('integration:code-and-product-review-run-together — one head launches cod
   const launchedKinds: string[] = [];
   let codeLaunchId = '', productLaunchId = '', inFlight = 0, maxInFlight = 0;
 
-  const tick = await runDispatchTick(config, emptyDispatchCursor(config), {
+  const tick = await runDispatchTick(config, emptyDispatchCursor(config), dispatchEffectsFixture({
     snapshot: async () => ({ work: [work], now: now() }),
-    agents: () => [],
     credentials: async () => ({}),
-    reconcileReviews: async () => ({ reviews: [], released: [], notLive: [] }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: async (item: Work) => {
       inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
       try {
@@ -132,8 +130,7 @@ test('integration:code-and-product-review-run-together — one head launches cod
       } finally { inFlight--; }
     },
     launchProducer: async () => { throw new Error('no producer expected'); },
-    persist: async () => {},
-  } as never, Date.now);
+  }), Date.now);
 
   assert.equal(maxInFlight, 2, 'code and product review launches run concurrently in the same dispatch step');
 
@@ -208,12 +205,9 @@ test('unit:product-reviews-share-only-a-fixed-port — two product reviews launc
     const served: { key: string; url: string; close: () => Promise<void> }[] = [];
     let inFlight = 0, maxInFlight = 0;
     try {
-      const tick = await runDispatchTick(config, emptyDispatchCursor(config), {
+      const tick = await runDispatchTick(config, emptyDispatchCursor(config), dispatchEffectsFixture({
         snapshot: async () => ({ work: [itemA, itemB], now: now() }),
-        agents: () => [],
         credentials: async () => ({}),
-        reconcileReviews: async () => ({ reviews: [], released: [], notLive: [] }),
-        reconcileProducers: async () => ({ producers: [] }),
         launchReview: async () => ({ agentName: 'code-noop', pane: null }),
         launchProductReview: async (work: Work) => {
           inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
@@ -225,8 +219,7 @@ test('unit:product-reviews-share-only-a-fixed-port — two product reviews launc
           } finally { inFlight--; }
         },
         launchProducer: async () => { throw new Error('no producer'); },
-        persist: async () => {},
-      } as never, Date.now);
+      }), Date.now);
 
       assert.equal(maxInFlight, 2, 'two PORT-aware product reviews launch side by side');
 
@@ -251,12 +244,9 @@ test('unit:product-reviews-share-only-a-fixed-port — two product reviews launc
     const itemA = featureItem('GY-7203'), itemB = featureItem('GY-7204');
     const served: { key: string; url: string; close: () => Promise<void> }[] = [];
     try {
-      const effects = {
+      const effects = dispatchEffectsFixture({
         snapshot: async () => ({ work: [itemA, itemB], now: now() }),
-        agents: () => [],
         credentials: async () => ({}),
-        reconcileReviews: async () => ({ reviews: [], released: [], notLive: [] }),
-        reconcileProducers: async () => ({ producers: [] }),
         launchReview: async () => ({ agentName: 'code-noop', pane: null }),
         launchProductReview: async (work: Work) => {
           const handle = await serveReviewHead({ root: host, id: `fixed-port-${work.key}`, worktree, serve, env: env(), containment: 'setsid', refuseTurn: true });
@@ -264,8 +254,7 @@ test('unit:product-reviews-share-only-a-fixed-port — two product reviews launc
           return { agentName: `product-${work.key}`, pane: null };
         },
         launchProducer: async () => { throw new Error('no producer'); },
-        persist: async () => {},
-      };
+      });
 
       // Both owed in one dispatch step: one serves the fixed port, the other takes its turn at once with the wait line, unrefused.
       const started = Date.now();

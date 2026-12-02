@@ -10,7 +10,7 @@ import { runDaemon } from '../src/daemon/run.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { listHerdrAgents } from '../src/master/herdr.js';
 import { type MasterConfig, type MasterRun, type ProducerProfile } from '../src/master/profiles.js';
 import { loopConfig } from './helpers/loop-fixture.js';
@@ -159,15 +159,12 @@ test('integration:snapshot-read-unblocked-by-launch — while the dispatcher wai
     // written, `herdr pane run` typing the command line — run by the runner against the Herdr
     // above, whose `pane run` does not answer.
     const launches: string[] = [];
-    const dispatcher: DispatchEffects = {
+    const dispatcher = dispatchEffectsFixture({
       snapshot: async () => ({ work: [submitted], now: iso(0) }),
       agents: () => listHerdrAgents(run),
-      credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
-      reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: [] }),
       launchReview: async () => { throw new Error('no review in this test'); },
       launchProducer: async (item, req, profile) => { launches.push(`${item.key}:${req.group}:${profile.name}`); return startAgentSession('producer-gy-125-1', 'claude', 'pane-1', [], 'Produce the unit proofs', run, { directory }); },
-      persist: async () => {},
-    };
+    });
     const tickStartedAt = Date.now();
     const tick = runDispatchTick(master, emptyDispatchCursor(master), dispatcher, Date.now, 8_000);
     // The launch is in flight: the stub is waiting on its release, and the cycle now runs beside it.

@@ -15,6 +15,7 @@ import { runtimeEndedStates } from '../src/harness.js';
 import { runtimeAdapters } from '../src/master/runtimes.js';
 import { closureHandle, launchedSessionHandle, reconcileSessionLiveness, sessionHandleKey } from '../src/dispatch/session-sweep.js';
 import { dispatchEffects, type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { sessionAgentName } from '../src/master/profiles.js';
@@ -92,16 +93,13 @@ function dispatcher(items: () => Promise<Work[]>, runtime: () => RuntimeSession[
   });
   return {
     ...production,
-    // GY-3030: production reads the host's session inventory (session-inventory.ts); this test's runtime listing stands in for it through `agents`.
-    inventory: undefined,
-    agents: () => runtime() as any,
-    credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
-    reconcileReviews: async () => ({ reviews: [] }),
-    reconcileProducers: async () => ({ producers: [] }),
-    launchReview: async () => ({ pane: 'pane-review' }),
-    launchProducer: async () => ({ pane: 'pane-proof' }),
-    persist: async () => {},
-    ...overrides,
+    ...dispatchEffectsFixture({
+      snapshot: production.snapshot,
+      // GY-3030: production reads the host's session inventory (session-inventory.ts); this test's runtime listing stands in for it through `agents`.
+      inventory: undefined,
+      agents: () => runtime() as any,
+      ...overrides,
+    }),
   };
 }
 

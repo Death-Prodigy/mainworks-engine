@@ -12,6 +12,7 @@ import { onSelectedSession, selectAccount } from '../src/master/environments.js'
 import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { proposedRuntimes, type AgentRegistry } from '../src/model/registry.js';
 
 // GY-4488: GY-4480's review never relaunched. Its reviewer launch reserved an account in the agent
@@ -71,10 +72,12 @@ async function setup() {
       return { pane: `wA:p${started.length}`, agentName: `review-claude-${started.length}` };
     });
   };
-  const effects = { snapshot, agents: () => [], credentials: async () => ({}), reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: [] }), persist: async () => {},
+  const effects = dispatchEffectsFixture({
+    snapshot, credentials: async () => ({}),
     launchReview, launchProducer: async () => { throw new Error('no producer is launched here'); },
-    recordSession: (work: Work, handle: SessionHandleInput) => engine.execute(coordinator, 'session', work.id, handle, randomUUID()) };
-  const tick = (cursor = emptyDispatchCursor(config)) => runDispatchTick(config, cursor, effects as never, Date.now);
+    recordSession: (work: Work, handle: SessionHandleInput) => engine.execute(coordinator, 'session', work.id, handle, randomUUID()),
+  });
+  const tick = (cursor = emptyDispatchCursor(config)) => runDispatchTick(config, cursor, effects, Date.now);
   const sessions = async () => ((await fleet.document()) as AgentRegistry).sessions.filter(session => session.role === 'reviewer' && session.work === item.key);
   return { item, review, tick, sessions, started, failWith: (reason: string | null) => { fail = reason; }, dropEnds: (value: boolean) => { endFails = value; } };
 }

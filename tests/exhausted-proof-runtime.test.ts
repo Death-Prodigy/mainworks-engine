@@ -11,6 +11,7 @@ import { describeAttempts, instantExitReason, isUnactedProducerAttempt, unactedP
 import { dispatchFailureLimit, emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
 
@@ -53,16 +54,12 @@ function masterConfig(credentialFile: string, producers: MasterConfig['producers
 }
 
 function dispatchEffects(items: () => Work[], log: string[], producers: any[]): DispatchEffects {
-  return {
+  return dispatchEffectsFixture({
     snapshot: async () => ({ work: items(), now: new Date(clock).toISOString() }),
-    agents: () => [],
-    credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
-    reconcileReviews: async () => ({ reviews: [] }),
     reconcileProducers: async () => ({ producers }),
     launchReview: async () => {},
     launchProducer: async (item, request, profile) => { log.push(`producer:${item.key}:${request.group}:${profile.name}`); producers.push({ requestId: request.id, state: 'pending', requestedAt: iso(0), profile: profile.name, agentName: profile.agentName }); },
-    persist: async () => {},
-  };
+  });
 }
 
 test('unit:never-started-producers-request-no-rework — replays GY-1127\'s three never-started attempts and asserts no rework is requested and the request is relaunched on a healthy account', async () => {

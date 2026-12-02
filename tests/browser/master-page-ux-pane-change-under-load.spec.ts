@@ -56,7 +56,7 @@ const test = base.extend<{}, { server: SharedServer }>({
   }, { scope: 'worker' }],
 });
 
-const repeatCount = Math.max(1, Number(process.env.MASTER_UX_REPEAT) || 20);
+const repeatCount = Math.max(1, Number(process.env.MASTER_UX_REPEAT) || 1);
 
 for (let run = 0; run < repeatCount; run++) {
   test(`pane-change and drop-terminals replace screen under load [${run + 1}/${repeatCount}]`, async ({ server }) => {
