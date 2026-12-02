@@ -4,8 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import { publishCliRelease, resolvedLauncher } from '../src/install/cli-release.js';
 import { systemdCommandLineWords } from '../src/install/units.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -40,11 +39,7 @@ test('unit:stale-update-service-is-repaired-and-reported — the loop repairs an
   await mkdir(join(root, '.graphyard'), { recursive: true });
   await writeFile(join(root, '.graphyard', 'deploy.json'), JSON.stringify({ tip: b, failed: null, reason: null, at: new Date().toISOString() }));
   const { config } = await loopConfigWithToken('stale-update-credentials', { url: 'http://127.0.0.1:5', cliPath: '/bin/true' });
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {},
-    snapshot: async () => ({ work: [], now: new Date().toISOString() }),
-    persist: current => writeDaemonState(config, current),
-  };
+  const effects = loopEffects({ persist: current => writeDaemonState(config, current) });
   const state = emptyDaemonState(config), events: string[] = [];
   let clock = Date.parse('2026-11-24T02:00:00Z'), running = a;
   const cycle = () => runDaemon(config, state, effects, { once: true, intervalMs: 60_000, identity: { pid: process.pid, host: 'machine-a' },

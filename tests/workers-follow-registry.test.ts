@@ -12,7 +12,7 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import { workersCommand } from '../src/cli/master-registry.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { loadMasterConfig, saveWorkerProfile, setupMaster } from '../src/master/config.js';
 import { dispatchWork } from '../src/master/dispatch.js';
@@ -134,15 +134,15 @@ async function cycle(state: ReturnType<typeof emptyDaemonState>) {
   const config = await loadMasterConfig(root);
   const mutate = (path: string, data: unknown) => api('POST', path, data);
   const production = daemonEffects(root, () => config, { snapshot, mutate, headless: headlessExec });
-  const effects: DaemonEffects = {
-    snapshot, agents: () => [],
+  const effects = loopEffects({
+    snapshot,
     herdr: async () => ({ agents: liveRuns().filter(entry => entry.role === 'worker').map(entry => ({ name: entry.name, agent: entry.agent, agent_status: 'working' as const })), available: true }),
-    credentials: production.credentials, closeSession: () => {}, recordSession: production.recordSession,
-    registry: production.registry, growWorkers: production.growWorkers, persist: async () => {},
+    credentials: production.credentials, recordSession: production.recordSession,
+    registry: production.registry, growWorkers: production.growWorkers,
     dispatch: (work, profile, _agents, read, launch) => dispatchWork(root, work, profile, { allWork: read.work, observedAt: read.now, headless: headlessExec, startupMs: 0, remoteHost: async () => null, verificationMaps: async () => [],
       prepare: () => prepareInProcess(work, profile),
       capacity: event => mutate(`work/${work.id}/capacity`, event), ...launch }),
-  };
+  });
   await runCycle(config, state, effects);
   return state;
 }

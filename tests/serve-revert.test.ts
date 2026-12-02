@@ -8,7 +8,7 @@ import { readServeRecord } from '../src/serve-app.js';
 import { mergeWriterIdle, mergeWriterStep, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeWriterStateSchema, emptyMergeWriterState } from '../src/daemon/merge-writer-state.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import { cycleConfig, ledgerRow } from './helpers/merge-writer-cycle.js';
@@ -295,7 +295,7 @@ test('unit:serve-revert — the loop step drives the production path: the served
     serveRecord: async () => { const record = readServeRecord(servedFile); return record?.commit ? { commit: record.commit, check: record.check ?? null } : null; },
     createWork: async input => { filed.push(input); return { key: 'GY-3003' }; },
   };
-  const effects = { mergeWriter: reads, persist: async () => {} } as unknown as DaemonEffects;
+  const effects = loopEffects({ mergeWriter: reads });
   const state = emptyDaemonState(config);
   const cycle = () => ({ state, effects, now: () => start, snapshot: { work, now: new Date(start).toISOString() }, performed: [] as never[] }) as unknown as Cycle;
 
@@ -377,7 +377,7 @@ test('unit:revert-only-the-failing-item — a revert whose trial fails only wher
   const baseFailTrial = { ...passTrial, tests: { passed: 0, failed: ['tests/repo-check.test.ts'], files: 1 },
     base: { tip: served, files: ['tests/repo-check.test.ts'], tests: ['repo check names cases'], cases: ['repo check names cases'] } } as unknown as MergeTrialRun;
   const reads = loopReads(coordinator, origin, servedFile, clock, () => baseFailTrial, tried, filed);
-  const effects = { mergeWriter: reads, persist: async () => {} } as unknown as DaemonEffects;
+  const effects = loopEffects({ mergeWriter: reads });
   const { state, cycle } = loopState(config, clock);
   const step = () => mergeWriterStep({ ...cycle(work), effects });
 
@@ -427,7 +427,7 @@ test('unit:revert-only-the-failing-item — a revert trial that throws settles a
   const reads = loopReads(coordinator, origin, servedFile, clock, () => {
     throw new TrialTimeoutError('tests', 1_000, 'tests/slow.test.ts slow');
   }, tried, filed);
-  const effects = { mergeWriter: reads, persist: async () => {} } as unknown as DaemonEffects;
+  const effects = loopEffects({ mergeWriter: reads });
   const { state, cycle } = loopState(config, clock);
   const step = () => mergeWriterStep({ ...cycle(work), effects });
 
@@ -461,7 +461,7 @@ test('unit:revert-only-the-failing-item — a serve still failing on its answere
   const servedFile = join(coordinator, '.graphyard', 'served.json');
   const tried: unknown[] = [], relands: RelandInput[] = [];
   const reads = loopReads(coordinator, origin, servedFile, clock, () => passTrial, tried, relands);
-  const effects = { mergeWriter: reads, persist: async () => {} } as unknown as DaemonEffects;
+  const effects = loopEffects({ mergeWriter: reads });
   const { state, cycle } = loopState(config, clock);
   state.mergeWriter.serveRevert = { lastVerified: verified,
     reverts: [{ serve: served, culprit: 'GY-3002', mergeSha: served, revertSha, reland: 'GY-3003', failingCase: 'case-beta', failingStep: null, failingReason: null, at: new Date(clock.nowMs).toISOString() }],
@@ -491,7 +491,7 @@ test('unit:revert-only-the-failing-item — a re-land whose filing failed is fil
   let down = true;
   const createWork = reads.createWork!;
   reads.createWork = async (input, key) => { if (down) throw new Error('control plane unavailable'); return createWork(input, key); };
-  const effects = { mergeWriter: reads, persist: async () => {} } as unknown as DaemonEffects;
+  const effects = loopEffects({ mergeWriter: reads });
   const { state, cycle } = loopState(config, clock);
   const step = () => mergeWriterStep({ ...cycle(work), effects });
 
@@ -533,7 +533,7 @@ test('unit:revert-only-the-failing-item — a re-land filing whose reply is lost
     return receipts.get(key)!;
   };
   const { state, cycle } = loopState(config, clock);
-  const step = () => mergeWriterStep({ ...cycle(work), effects: { mergeWriter: reads, persist: async () => {} } as unknown as DaemonEffects });
+  const step = () => mergeWriterStep({ ...cycle(work), effects: loopEffects({ mergeWriter: reads }) });
 
   await servedBaseline(coordinator, verified);
   await step();
@@ -565,7 +565,7 @@ test('unit:revert-only-the-failing-item — a restart after the push settles the
   const clock = { nowMs: Date.parse('2030-06-01T00:00:00Z'), fetches: 0 };
   const config = cycleConfig();
   const tried: unknown[] = [], filed: RelandInput[] = [];
-  const effects = { mergeWriter: restartReads(coordinator, origin, clock, () => passTrial, tried, filed), persist: async () => {} } as unknown as DaemonEffects;
+  const effects = loopEffects({ mergeWriter: restartReads(coordinator, origin, clock, () => passTrial, tried, filed) });
   const { state, cycle } = loopState(config, clock);
 
   await servedBaseline(coordinator, verified);
@@ -605,7 +605,7 @@ test('unit:revert-only-the-failing-item — a restart before the push starts the
     signalTrialStarted();
     return dying ? new Promise<MergeTrialRun>(() => {}) : passTrial;
   }, tried, filed);
-  const effects = { mergeWriter: reads, persist: async () => {} } as unknown as DaemonEffects;
+  const effects = loopEffects({ mergeWriter: reads });
   const { state, cycle } = loopState(config, clock);
 
   await servedBaseline(coordinator, verified);
@@ -692,7 +692,7 @@ test('unit:revert-only-the-failing-item — revert history is retained beyond th
   const createWork = reads.createWork!;
   delete reads.createWork;
   const { state, cycle } = loopState(config, clock);
-  const step = () => mergeWriterStep({ ...cycle(work), effects: { mergeWriter: reads, persist: async () => {} } as unknown as DaemonEffects });
+  const step = () => mergeWriterStep({ ...cycle(work), effects: loopEffects({ mergeWriter: reads }) });
   const record = (index: number, reland: string | null) => ({ serve: index.toString(16).padStart(40, 'a'), culprit: 'GY-3001', mergeSha: index.toString(16).padStart(40, 'b'), revertSha: index.toString(16).padStart(40, 'c'),
     reland, failingCase: `case-${index}`, failingStep: null, failingReason: null, at: new Date(clock.nowMs).toISOString() });
   // A full history: the oldest filed, the other 19 still owing.
@@ -744,7 +744,7 @@ for (const outcome of ['reverted', 'refused'] as const) test(`unit:revert-surviv
     for (const entry of work) entry.mergeLedger = ledger[entry.key];
   };
   let state = emptyDaemonState(config);
-  const step = () => mergeWriterStep({ state, effects: { mergeWriter: reads, persist: () => writeDaemonState(config, state) },
+  const step = () => mergeWriterStep({ state, effects: loopEffects({ mergeWriter: reads, persist: () => writeDaemonState(config, state) }),
     now: () => clock.nowMs, snapshot: { work }, performed: [] } as unknown as Cycle);
   await servedBaseline(coordinator, verified);
   await step();

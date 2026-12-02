@@ -4,12 +4,11 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { daemonStateSchema, emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { mergeRecordKey, mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { mergeWriterKeptQueue, mergeWriterKeptUnconfirmed, mergeWriterUnconfirmedReplays } from '../src/daemon/merge-writer-state.js';
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -124,12 +123,11 @@ test('unit:soak-merge-record-retry — a simulated day of lost record replies, a
   const world = new World(() => now);
   for (let n = 1; n <= items; n++) world.submittedAt.set(n, start + n * submitEveryMs);
   const reads = world.ports();
-  const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
+  const effects = loopEffects({
     snapshot: async () => ({ work: world.snapshot(), now: iso(now) }),
-    closeSession: () => {}, dispatch: async () => {},
-    persist: async () => {},
     rework: async (item: Work) => { const n = Number(item.key.slice(3)); world.reworked.set(n, (world.reworked.get(n) ?? 0) + 1); },
-    mergeWriter: reads } as unknown as DaemonEffects;
+    mergeWriter: reads,
+  });
   const state = emptyDaemonState(config);
   const details: string[] = [];
   let heldDuringOutage = 0;

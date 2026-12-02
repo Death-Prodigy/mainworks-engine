@@ -18,7 +18,7 @@ import { trialRefusalHeld } from '../src/model/merge-queue.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { reportTrialSandboxFault } from '../src/daemon/control-plane.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { cycleConfig, trialFaultPorts, trialFixtureRepo } from './helpers/merge-writer-cycle.js';
@@ -178,7 +178,7 @@ test('e2e:trial-container-apparmor — a trial whose nested sandbox AppArmor den
   assert.notEqual(current.mergeLedger?.state, 'refused');
 
   const filed: string[] = [];
-  const cycle = { state: emptyDaemonState(config('owner/game')), effects: { fileUpstream: async (_input: unknown, key: string) => { filed.push(key); return { key: 'GY-900' }; } } as unknown as DaemonEffects, clock: Date.now(), log: () => {}, config: config('owner/game') };
+  const cycle = { state: emptyDaemonState(config('owner/game')), effects: loopEffects({ fileUpstream: async (_input: unknown, key: string) => { filed.push(key); return { key: 'GY-900' }; } }), clock: Date.now(), log: () => {}, config: config('owner/game') };
   for (let round = 0; round < 3; round++) await reportTrialSandboxFault(cycle);
   assert.deepEqual(filed, ['trial-sandbox-fault:owner/game'], 'filed upstream once');
 });

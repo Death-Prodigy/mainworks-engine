@@ -6,7 +6,7 @@ import { runDaemon } from '../src/daemon/run.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import { daemonStatePath, readDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { gitRepo } from './helpers/git-repo.js';
-import { loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 
 /**
  * GY-1960 through the real loop. A cursor a newer loop wrote carries an unknown top-level field and
@@ -49,11 +49,11 @@ test('unit:soak-cursor-forward-fields — over a simulated day of loop restarts,
       pending.push(saved);
       return saved;
     };
-    const effects: DaemonEffects = {
-      agents: () => [], credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
+    const effects = loopEffects({
+      credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
       snapshot: async () => { if (++cycles >= cyclesPerRun) process.emit('SIGUSR2' as NodeJS.Signals); return { work: [], now: iso() }; },
-      closeSession: () => {}, dispatch: async () => {}, persist, loadedRelease: release,
-    };
+      persist, loadedRelease: release,
+    });
     // Every other reload adopts a change, so the reload record is rewritten with a new declared reading.
     const reload = async () => { reloads++; return { config: master, changed: reloads % 2 ? ['maxWorkers'] : [], at: iso(), refused: null }; };
     const result = await runDaemon(master, state, effects, { intervalMs: 1, identity: { pid: process.pid, host: master.hostId }, signals: ['SIGUSR2'], now, log: () => {},

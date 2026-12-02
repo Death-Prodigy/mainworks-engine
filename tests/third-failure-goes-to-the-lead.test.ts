@@ -11,10 +11,9 @@ import type { Store } from '../src/store.js';
 import type { Principal } from '../src/model.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import type { WorkerProfile } from '../src/master/profiles.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { appliedReworkBrief, reworkBriefSection } from '../src/master/rework-brief.js';
@@ -53,12 +52,10 @@ test(`${proof} — three refusals of any cause (excluding base-moved conflicts) 
   const reload = async () => (await store.list()).find(entry => entry.id === work.id)!;
 
   // Stub Builder: claims the item, records the rework brief it received, registers a workspace and submits a head.
-  const effects: DaemonEffects = {
-    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'working' }],
+  const effects = loopEffects({
+    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'working' }], herdr: undefined,
     credentials: async () => ({ [worker.name]: { available: true, reason: null } }),
     snapshot: async () => ({ work: await store.list(), now: iso() }),
-    closeSession: () => {},
-    persist: async () => {},
     dispatch: async (item) => {
       const brief = reworkBriefSection(item, appliedReworkBrief(item));
       const claimed = await engine.execute(builder, 'claim', item.id, {}, randomUUID());
@@ -71,7 +68,7 @@ test(`${proof} — three refusals of any cause (excluding base-moved conflicts) 
       wake: async (_target, text) => { wakes.push(text); },
       launch: async () => assert.fail('master is visible'),
     },
-  };
+  });
 
   const state = emptyDaemonState(config);
   const cycle = async () => { now += 60_000; await runCycle(config, state, effects, () => now); };
