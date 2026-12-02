@@ -15,7 +15,7 @@ import { launchAuthorization } from '../src/repository-setup.js';
 import { launchProducer, producerPrompt, readProducerLedger } from '../src/producer.js';
 import { bounded, dispatchFailureReasonLimit, emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { expandTypedCommand, typedRuntime } from './helpers/launch-shell.js';
@@ -284,13 +284,12 @@ test('integration:launch-refusal-names-the-screen — a producer launch refused 
   const pane = new FakePane(() => ({ screen: `Last login: Mon Sep 22 05:27:00 2026\n${echoLine}\n` }));
   const closed: string[] = [], fleet = registryFixture(config.hostId!, ['claude'], ['producer']);
   const run = (command: string, args: string[]) => { if (args[0] === 'pane' && args[1] === 'close') closed.push(args[2]); return pane.run(command, args); };
-  const effects: DispatchEffects = {
-    snapshot: async () => ({ work: [item], now: new Date().toISOString() }), agents: () => [], credentials: async () => ({ 'claude-producer': { available: true, reason: null } }),
-    reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: (await readProducerLedger(root)).producers }),
+  const effects = dispatchEffectsFixture({
+    snapshot: async () => ({ work: [item], now: new Date().toISOString() }), credentials: async () => ({ 'claude-producer': { available: true, reason: null } }),
+    reconcileProducers: async () => ({ producers: (await readProducerLedger(root)).producers }),
     launchReview: async () => { throw new Error('no reviewer in this test'); },
     launchProducer: (work, request, profile, agents, observedAt) => launchProducer(root, work, request, profile, agents, observedAt, { run, start: pane.bounds(), probe: fleet.probe }),
-    persist: async () => {},
-  };
+  });
   const cursor = emptyDispatchCursor(config);
   const tick = await runDispatchTick(config, cursor, effects, () => pane.now);
   const refused = tick.refused.filter(entry => entry.kind === 'producer');

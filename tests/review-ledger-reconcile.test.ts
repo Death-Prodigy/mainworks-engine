@@ -12,7 +12,7 @@ import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import type { Work } from '../src/model.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { hostname } from 'node:os';
 import { workFixture } from './helpers/work-fixture.js';
@@ -162,16 +162,14 @@ test('integration:reviewer-posts-autonomously — the launch grants the post as 
   const launches: string[] = [];
   let clock = Date.now();
   let agents: { name?: string; pane_id?: string; agent_status?: string }[] = [{ name: 'review-claude-1', pane_id: 'pane-review', agent_status: 'blocked' }];
-  const effects: DispatchEffects = {
+  const effects = dispatchEffectsFixture({
     snapshot: async () => ({ work: [item], now: new Date(clock).toISOString() }),
     agents: () => agents,
     credentials: async () => ({}),
     reconcileReviews: async (work, agents) => reconcileReviews(root, config, { run, work, agents, observe: () => null, now: () => new Date(clock), retry: (_record, message) => { prompts.push(message); } }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: async () => { launches.push(new Date(clock).toISOString()); },
     launchProducer: async () => { throw new Error('no producer session is expected in this scenario'); },
-    persist: async () => {},
-  };
+  });
   const cursor = emptyDispatchCursor(config);
   const first = await runDispatchTick(config, cursor, effects, () => clock);
   assert.equal(first.launched.length, 0, 'the pending session holds the request');

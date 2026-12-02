@@ -14,6 +14,7 @@ import { dispatchFailureLimit, emptyDispatchCursor } from '../src/dispatch/curso
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { unknownParent } from '../src/dispatch/post-merge.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { owedPostMergeReviews, postMergeRequestId, postMergeRefusalProbeMs } from '../src/model/post-merge-review.js';
 import { readReviewLedger, saveReviewerProfile, reviewRetryPrompt } from '../src/reviewer.js';
 import { loadMasterConfig } from '../src/master/config.js';
@@ -83,17 +84,12 @@ const realLaunch = (work: Work, requestId: string) => launchReview(root, work, '
   run: herdr, probe: fleet, requestId, headlessStartupMs: 0, postMerge: { mergeSha: work.delivery!.mergeSha, ...mergeBaseTip(work) },
 });
 const items: Work[] = [];
-const effects: DispatchEffects = {
+const effects = dispatchEffectsFixture({
   snapshot: async () => ({ work: items, now: at() }),
-  agents: () => [],
-  credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
-  reconcileReviews: async () => ({ reviews: [] }),
-  reconcileProducers: async () => ({ producers: [] }),
   launchReview: async () => {},
   launchProducer: async () => {},
   launchPostMergeReview: (work, request) => realLaunch(work, request.id),
-  persist: async () => {},
-};
+});
 
 /** The verdict the launched session would post, read from the binding its session directory carries, sent as the launch's one-time token. */
 async function postSessionVerdict(work: Work) {

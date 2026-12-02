@@ -14,6 +14,7 @@ import type { MasterConfig } from '../src/master/profiles.js';
 import { loopConfig } from './helpers/loop-fixture.js';
 import { registeredReview } from '../src/master/autonomy.js';
 import { dispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -65,9 +66,10 @@ await t.test('integration:every-launch-registered — the loop\'s reviewer launc
   // The loop's own reviewer launch, on a dispatch tick.
   order.length = 0;
   const config = loopConfig({ ...master });
-  const loopTick = await runDispatchTick(config, emptyDispatchCursor(config), { ...dispatchEffects(root, () => config, { snapshot: async () => ({ work: [withReview(await reload(item.id))], now: new Date().toISOString() }), mutate, run: () => '' }),
-    inventory: undefined, agents: () => [], credentials: async () => ({}), reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: [] }), persist: async () => {},
-    launchReview: async () => { order.push('start:loop-review'); return { pane: 'wA:p71' }; }, recordSession: record });
+  const production = dispatchEffects(root, () => config, { snapshot: async () => ({ work: [withReview(await reload(item.id))], now: new Date().toISOString() }), mutate, run: () => '' });
+  const loopTick = await runDispatchTick(config, emptyDispatchCursor(config), { ...production, ...dispatchEffectsFixture({
+    snapshot: production.snapshot, inventory: undefined, credentials: async () => ({}),
+    launchReview: async () => { order.push('start:loop-review'); return { pane: 'wA:p71' }; }, recordSession: record }) });
   assert.ok(loopTick.launched.length, `the tick launched the reviewer; it waited on ${JSON.stringify([loopTick.waiting, loopTick.refused])}`);
   assert.deepEqual(order, [`record:${request.id}:running`, 'start:loop-review', `record:${request.id}:running:wA:p71`]);
 

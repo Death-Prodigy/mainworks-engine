@@ -12,6 +12,7 @@ import { type MasterConfig } from '../src/master/profiles.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 // Time-bomb allowance: the fixed `at`/clock is handed to reconcileAutoDispatch; the new Date() readings only stamp the stub's snapshot and review records.
@@ -46,16 +47,14 @@ function masterConfig(credentialFile: string): MasterConfig {
 }
 function effects(item: Work, log: string[], live: boolean): DispatchEffects {
   const reviews: any[] = [];
-  return {
+  return dispatchEffectsFixture({
     snapshot: async () => ({ work: [item], now: new Date().toISOString() }),
     agents: () => (live ? [{ name: 'review-codex-e417da64', pane_id: 'p1', status: 'working' }] : []) as any,
     credentials: async () => ({}),
     reconcileReviews: async () => ({ reviews }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: async (launched, request) => { log.push(`review:${launched.key}`); throw new ReviewSessionPending(`A reviewer session for ${launched.key} is already pending on ${request.sha.slice(0, 7)} (review-codex-e417da64); one review request is answered by one session, so no second one is launched`, launched.key, { sha: request.sha, agentName: 'review-codex-e417da64' }); },
     launchProducer: async () => { throw new Error('no producer is requested in this fixture'); },
-    persist: async () => {},
-  };
+  });
 }
 
 test('integration:pending-review-no-wake — a refused review launch waits while its pending reviewer lives in Herdr and wakes the master once that session is gone', async () => {

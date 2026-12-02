@@ -12,7 +12,7 @@ import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import type { Observation, Work } from '../src/model.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3164 AC-2: a review session that has posted no verdict and changed no output for
@@ -90,16 +90,13 @@ test('unit:silent-reviewer-relaunched — a session that reports running but has
   // The dispatcher relaunches the request once the retry wait has passed — on another reviewer profile, the one this request never ran on; a single-profile install reuses its only one.
   let clock = start + 200_000;
   const launches: string[] = [];
-  const effects: DispatchEffects = {
+  const effects = dispatchEffectsFixture({
     snapshot: async () => ({ work: [item], now: new Date(clock).toISOString() }),
-    agents: () => [],
     credentials: async () => ({}),
     reconcileReviews: async (given, agents) => reconcileReviews(root, silent, { run, work: given, agents, observe: () => null, now: () => new Date(clock) }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: async (_work, _request, profile) => { launches.push(profile.name); },
     launchProducer: async () => { throw new Error('no producer session is expected in this scenario'); },
-    persist: async () => {},
-  };
+  });
   const tick = await runDispatchTick(silent, emptyDispatchCursor(silent), effects, () => clock);
   assert.deepEqual([tick.launched.map(launch => launch.profile), launches], [['codex-reviewer'], ['codex-reviewer']], 'the relaunch goes to another reviewer profile');
   assert.match((await readReviewLedger(root)).reviews[0].resolution!, /^silent for 1 minute/, 'the failed attempt the relaunch answers carries the silent minutes');

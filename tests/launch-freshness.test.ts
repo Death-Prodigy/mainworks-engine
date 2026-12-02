@@ -7,6 +7,7 @@ import { assertReviewCandidate } from '../src/reviewer.js';
 import { emptyDispatchCursor, launchWaitLimit, tickWaits } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { loopConfig, loopConfigWithToken, type LoopConfigOverrides } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
@@ -40,13 +41,11 @@ function masterConfig(credentialFile: string, overrides: LoopConfigOverrides = {
 }
 /** Dispatch effects whose review launch runs the launcher's own binding check, as `launchReview` does before anything starts. */
 function dispatchEffects(items: () => Work[], launched: string[]): DispatchEffects {
-  return {
+  return dispatchEffectsFixture({
     snapshot: async () => ({ work: items(), now: new Date(clock).toISOString() }),
-    agents: () => [], credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
-    reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: [] }),
     launchReview: async (work, request, _profile, _agents, observedAt) => { const binding = assertReviewCandidate(work, observedAt, request); launched.push(binding.sha); },
-    launchProducer: async () => {}, persist: async () => {},
-  };
+    launchProducer: async () => {},
+  });
 }
 async function withToken<T>(run: (token: string) => Promise<T>) {
   return await run((await loopConfigWithToken('launch-freshness')).credentialFile);

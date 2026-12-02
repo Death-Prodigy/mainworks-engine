@@ -15,6 +15,7 @@ import type { Work } from '../src/model.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 
 // GY-3684 AC-2: when several heads owe a product review, launches go oldest request first.
 // Seeds one head owing a product review for a day and three fresh ones while main moves every
@@ -101,12 +102,9 @@ test('e2e:old-review-is-not-starved — old head owing a product review is launc
   const launchedKeys: string[] = [];
   const inFlight: { work: Work; sha: string; baseSha: string }[] = [];
 
-  const effects = {
+  const effects = dispatchEffectsFixture({
     snapshot: async () => ({ work: items, now: currentClock.toISOString() }),
-    agents: () => [],
     credentials: async () => ({}),
-    reconcileReviews: async () => ({ reviews: [] }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: async () => { throw new Error('code reviews are already approved'); },
     launchProducer: async () => { throw new Error('no producer is needed'); },
     launchProductReview: async (work: Work, request: { sha: string; baseSha: string }, profile: { name: string }) => {
@@ -115,10 +113,9 @@ test('e2e:old-review-is-not-starved — old head owing a product review is launc
       inFlight.push({ work, sha: request.sha, baseSha: request.baseSha });
       return { agentName: `product-reviewer-${launchedKeys.length}`, pane: null };
     },
-    persist: async () => {},
-  };
+  });
 
-  const tick1 = await runDispatchTick(config, emptyDispatchCursor(config), effects as never, () => currentClock.getTime());
+  const tick1 = await runDispatchTick(config, emptyDispatchCursor(config), effects, () => currentClock.getTime());
   assert.equal(launchedKeys[0], 'GY-9001', `expected oldest request GY-9001 to launch first, got ${launchedKeys.join(', ')}`);
   assert.equal(tick1.launched[0]?.work, 'GY-9001');
 

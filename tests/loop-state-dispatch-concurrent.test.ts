@@ -8,7 +8,7 @@ import { server } from '../src/server.js';
 import { emptyDispatchCursor, readDispatchCursor, writeDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { listen } from './helpers/http-server.js';
 import { api } from './helpers/api.js';
 import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
@@ -52,12 +52,11 @@ test('loop-state-dispatch-concurrent: two writers of the dispatch cursor get a c
   assert.equal(await stored(), 8, 'the stored cursor is the later write');
 
   // A loop cycle whose dispatch step persists while the other writer holds the cursor completes that step.
-  const effects: DispatchEffects = {
-    snapshot: async () => ({ work: [], now: new Date().toISOString() }), agents: () => [],
-    credentials: async () => ({}), reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: [] }),
+  const effects = dispatchEffectsFixture({
+    credentials: async () => ({}),
     launchReview: async () => { throw new Error('nothing to review'); }, launchProducer: async () => { throw new Error('nothing to prove'); },
     persist: value => writeDispatchCursor(config, value),
-  };
+  });
   const state = loopState(config);
   const daemon = loopEffects({
     snapshot: effects.snapshot,

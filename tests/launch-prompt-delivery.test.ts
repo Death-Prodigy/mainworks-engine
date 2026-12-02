@@ -21,7 +21,7 @@ import { launchReview, readReviewLedger, reconcileReviews, reviewIdleGraceMs, re
 import { launchProducer, producerIdleGraceMs, producerPrompt, readProducerLedger, reconcileProducers, sessionRetry, sessionRetryBaseMs, sessionRetryLimit, unstartedRetryLimit } from '../src/producer.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { expandTypedCommand, requestOf, roleOf, startedAtOnce } from './helpers/launch-shell.js';
 import { repositoryClaudeConfig } from '../src/harness.js';
 import { autonomyContract } from '../src/autonomy.js';
@@ -428,13 +428,11 @@ await t.test('integration:unacknowledged-session-recovery — the loop detects a
   // The runtime took the request but then stopped: one turn, then a still screen.
   session.status = 'done'; session.screen = '● I could not find the proof; stopping.\n';
   let now = clock;
-  const effects: DispatchEffects = {
+  const effects = dispatchEffectsFixture({
     snapshot: async () => ({ work: [item], now: new Date(now).toISOString() }), agents: () => herdr.agents(),
-    credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
-    reconcileReviews: async () => ({ reviews: [] }),
     reconcileProducers: (work, agents) => reconcileProducers(root, config, work, agents, { run: herdr.run, now: () => new Date(now) }),
-    launchReview: async () => { throw new Error('not launched'); }, launchProducer: async () => { throw new Error('one session per request'); }, persist: async () => {},
-  };
+    launchReview: async () => { throw new Error('not launched'); }, launchProducer: async () => { throw new Error('one session per request'); },
+  });
   const cursor = emptyDispatchCursor(config);
   const prompted = () => herdr.calls.filter(call => call[0] === 'agent' && call[1] === 'prompt');
   now = clock + 10_000; await runDispatchTick(config, cursor, effects, () => now);

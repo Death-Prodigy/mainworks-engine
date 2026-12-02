@@ -11,7 +11,7 @@ import { loadMasterConfig } from '../src/master/config.js';
 import { readReviewLedger, saveReviewerProfile, updateReviewLedger, type ReviewRecord } from '../src/reviewer.js';
 import { emptyDispatchCursor, verdictIngestGraceMs } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -117,13 +117,12 @@ for (const [index, instance] of instances.entries()) {
     await updateReviewLedger(master.root, ledger => { ledger.reviews = [first]; });
 
     // The loop's tick past its ingest grace, as in GY-806 and GY-980.
-    const tick = await runDispatchTick(config, emptyDispatchCursor(config), {
-      snapshot: async () => ({ work: [work], now: new Date().toISOString() }), agents: () => [],
-      credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
-      reconcileReviews: async () => ({ reviews: (await readReviewLedger(master.root)).reviews }), reconcileProducers: async () => ({ producers: [] }),
+    const tick = await runDispatchTick(config, emptyDispatchCursor(config), dispatchEffectsFixture({
+      snapshot: async () => ({ work: [work], now: new Date().toISOString() }),
+      reconcileReviews: async () => ({ reviews: (await readReviewLedger(master.root)).reviews }),
       launchReview: (target, dispatch, profile, herdr, observedAt) => launchReview(master.root, target, profile.name, herdr, observedAt, { run: master.run, registerLaunch: master.registerLaunch, requestId: dispatch.id }),
-      launchProducer: async () => { throw new Error('no producer is under test'); }, persist: async () => {},
-    } satisfies DispatchEffects);
+      launchProducer: async () => { throw new Error('no producer is under test'); },
+    }));
     assert.deepEqual(tick.launched, [], 'the loop launched no second session');
     assert.deepEqual(tick.refused, [], 'an answered request is waited on, not counted as a refused launch');
     assert.ok(tick.waiting.some(wait => wait.requestId === instance.requestId && /already answered with/.test(wait.reason)), JSON.stringify(tick.waiting));

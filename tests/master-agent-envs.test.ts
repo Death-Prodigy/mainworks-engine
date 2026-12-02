@@ -17,7 +17,7 @@ import { readReviewLedger, saveReviewerProfile } from '../src/reviewer.js';
 import { launchProducer } from '../src/producer.js';
 import { readDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { atomicPrivateWrite } from '../src/master/config.js';
 import { launchAuthorization } from '../src/repository-setup.js';
 import type { Work } from '../src/model.js';
@@ -296,12 +296,11 @@ test('integration:agent-quota-failover — every launch checks login and quota, 
   const review = { id: 'request-review', kind: 'review', provider: 'github', sha: 'a'.repeat(40), baseSha: 'b'.repeat(40), policyRevision: 2, pr: 68, state: 'requested', requestedAt: new Date().toISOString(), reason: 'r' } as any;
   const item = work({ autoDispatch: { review, producers: [], history: [] } } as any);
   const tried: string[] = [];
-  const effects: DispatchEffects = {
-    snapshot: async () => ({ work: [item], now: new Date().toISOString() }), agents: () => [], credentials: async () => ({}),
-    reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: [] }),
+  const effects = dispatchEffectsFixture({
+    snapshot: async () => ({ work: [item], now: new Date().toISOString() }), credentials: async () => ({}),
     launchReview: async (_work, _request, profile) => { tried.push(profile.name); if (profile.name === 'review-spent') throw new NoHealthyAccountError('No healthy agent account for reviewer profile review-spent: claude-a quota is exhausted', []); return {}; },
-    launchProducer: async () => ({}), persist: async () => {},
-  };
+    launchProducer: async () => ({}),
+  });
   const cursor = await readDispatchCursor(root, config);
   const tick = await runDispatchTick(config, cursor, effects);
   assert.deepEqual(tried, ['review-spent', 'review-fresh']);
@@ -359,12 +358,11 @@ test('integration:prompt-delivery-confirmed — a launch counts only once the ru
   const review = { id: 'request-review', kind: 'review', provider: 'github', sha: 'a'.repeat(40), baseSha: 'b'.repeat(40), policyRevision: 2, pr: 68, state: 'requested', requestedAt: new Date().toISOString(), reason: 'r' } as any;
   const item = work({ autoDispatch: { review, producers: [], history: [] } } as any);
   let launches = 0;
-  const effects: DispatchEffects = {
-    snapshot: async () => ({ work: [item], now: new Date().toISOString() }), agents: () => [], credentials: async () => ({}),
-    reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: [] }),
+  const effects = dispatchEffectsFixture({
+    snapshot: async () => ({ work: [item], now: new Date().toISOString() }), credentials: async () => ({}),
     launchReview: async () => { if (++launches === 1) throw new PromptNotAcceptedError('review-oc did not visibly accept its prompt'); return {}; },
-    launchProducer: async () => ({}), persist: async () => {},
-  };
+    launchProducer: async () => ({}),
+  });
   const tick = await runDispatchTick(config, await readDispatchCursor(root, config), effects);
   assert.equal(launches, 2); assert.equal(tick.launched[0].relaunched, true); assert.deepEqual(tick.refused, []);
 

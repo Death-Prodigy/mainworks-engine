@@ -9,7 +9,7 @@ import type { Work } from '../src/model.js';
 import { dispatchAttemptCeiling, readDispatchCursor, dispatchFailureLimit, emptyDispatchCursor, writeDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { unknownParent } from '../src/dispatch/post-merge.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { owedPostMergeReviews, postMergeRequestId, postMergeRefusalProbeMs } from '../src/model/post-merge-review.js';
 import { readReviewLedger, saveReviewerProfile } from '../src/reviewer.js';
 import { reviewerCredentialDirectory } from '../src/master/confinement.js';
@@ -104,16 +104,12 @@ test('unit:soak-post-merge-refusal-probe — three stranded post-merge requests 
       return { launch: randomUUID() };
     },
   });
-  const effects: DispatchEffects = {
+  const effects = dispatchEffectsFixture({
     snapshot: async () => ({ work: items, now: at() }),
-    agents: () => [],
-    credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
-    reconcileReviews: async () => ({ reviews: [] }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: async () => {}, launchProducer: async () => {},
     launchPostMergeReview: (work, request) => realLaunch(work, request.id),
     persist: async persisted => { await writeDispatchCursor(config, persisted); },
-  };
+  });
   const tick = async (stepMs = intervalMs) => { const result = await runDispatchTick(config, cursor, effects, () => instantMs); instantMs += stepMs; return result; };
   const attemptsOf = (key: string) => registrations.filter(entry => entry.key === key);
   // What a refused launch must never leave behind, however many of them a day earns.

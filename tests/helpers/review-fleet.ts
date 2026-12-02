@@ -10,6 +10,7 @@ import { type HerdrAgent } from '../../src/master/herdr.js';
 import { type MasterConfig } from '../../src/master/profiles.js';
 import { reconcileReviews, saveReviewerProfile } from '../../src/reviewer.js';
 import type { DispatchEffects } from '../../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './dispatch-fixture.js';
 import { startedAtOnce } from './launch-shell.js';
 import { gitRepo } from './git-repo.js';
 import { temporaryDirectory } from './temp-dirs.js';
@@ -81,16 +82,13 @@ export async function fleet(reviewer: Record<string, unknown>, automatic: string
     return startedAtOnce(args, 'working') ?? JSON.stringify({ result: {} });
   };
   const registerLaunch = async () => ({ launch: 'fixture-launch' });
-  const effects = (items: () => Work[], config: () => MasterConfig, observe: NonNullable<Parameters<typeof reconcileReviews>[2]>['observe'] = () => null): DispatchEffects => ({
+  const effects = (items: () => Work[], config: () => MasterConfig, observe: NonNullable<Parameters<typeof reconcileReviews>[2]>['observe'] = () => null): DispatchEffects => dispatchEffectsFixture({
     snapshot: async () => ({ work: items(), now: new Date().toISOString() }),
     agents: () => [...agents],
-    credentials: async list => Object.fromEntries(list.map(profile => [profile.name, { available: true, reason: null }])),
     reconcileReviews: (work, herdr, registry) => reconcileReviews(root, config(), { run, work, agents: herdr, observe, registry }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: (work, request, profile, herdr, observedAt) => launchReview(root, work, profile.name, herdr, observedAt, { run, registerLaunch, requestId: request.id }),
     launchProducer: async () => { throw new Error('no producer is launched here'); },
-    persist: async () => {},
-  }) as DispatchEffects;
+  });
   return { root, agents, calls, closes, run, registerLaunch, refuseClose, effects };
 }
 export const starts = (calls: string[][]) => calls.filter(call => call[0] === 'agent' && call[1] === 'rename').map(call => call[3]);

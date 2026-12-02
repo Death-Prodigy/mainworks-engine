@@ -11,7 +11,7 @@ import { loadMasterConfig, saveProducerProfile } from '../src/master/config.js';
 import { loopConfig } from './helpers/loop-fixture.js';
 import { emptyDispatchCursor, dispatchFailureLimit, dispatchRetryMaxMs, dispatchRetryMinMs } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { piProducerPrompt, ClosedQuestionsDecided, launchProducer, missingProducerEnv, needsProducerEnv, producerPrompt, producerSecretsPrefix, readProducerEnvironment, readProducerLedger } from '../src/producer.js';
 import { parseEnvValue } from '../src/env-file.js';
 import { liveInstallProof } from '../src/runner/roles.js';
@@ -233,13 +233,11 @@ test('integration:producer-environment the dispatcher records a missing-credenti
     await writeFile(join(root, '.env'), 'HETZNER_SPEND_CAP_USD_MONTHLY=25\n');
     const config = await loadMasterConfig(root), item = work('GY-73', 'manual', ['manual:install-hetzner-live']), calls: string[][] = [];
     let clock = Date.parse('2026-10-02T00:00:00Z'), launches = 0;
-    const effects: DispatchEffects = {
-      snapshot: async () => ({ work: [item], now: new Date(clock).toISOString() }), agents: () => [],
-      credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
-      reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: [] }), launchReview: async () => {},
+    const effects = dispatchEffectsFixture({
+      snapshot: async () => ({ work: [item], now: new Date(clock).toISOString() }),
+      launchReview: async () => {},
       launchProducer: (work, request, profile, agents, observedAt) => { launches++; return launchProducer(root, work, request, profile, agents, observedAt, { run: herdr(calls), filesystem: durable, probe: fleet() }); },
-      persist: async () => {},
-    };
+    });
     const cursor = emptyDispatchCursor(config), requestId = item.autoDispatch!.producers[0].id;
     const first = await runDispatchTick(config, cursor, effects, () => clock);
     assert.equal(first.refused.length, 1); assert.equal(first.refused[0].attempts, 1);

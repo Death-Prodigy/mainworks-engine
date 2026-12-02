@@ -17,6 +17,7 @@ import { agentRequestLimit, agentRequestTypes, deciderFor, humanDecisions, lease
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { attachCommand, sessionHandleLimit, sessionSummary } from '../src/model/sessions.js';
 import { dispatchEffects, type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { launchedSessionHandle } from '../src/dispatch/session-sweep.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { runWorkerPull, workerPullIntervalMs } from '../src/dispatch/worker-pull.js';
@@ -614,21 +615,18 @@ test('integration:session-handles-visible — the reviewer launcher records a ha
   const handles: { key: string; handle: any }[] = [];
   const effects: DispatchEffects = {
     ...production,
-    // Scoped to this item: a dispatch tick sweeps the whole graph, and the subject here is the
-    // handle one launch records, not which items the sweep finds.
-    snapshot: async () => ({ work: [await reload(item.id)], now: new Date().toISOString() }),
-    // The shipped dispatcher reads Herdr's inventory (GY-3030); this host has none, so it reads empty.
-    inventory: async () => ({ available: true, sessions: [] }),
-    agents: () => [],
-    credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
-    reconcileReviews: async () => ({ reviews: [] }),
-    reconcileProducers: async () => ({ producers: [] }),
-    // What the real launchers return: the pane of the session they just started. The runtime and
-    // the workspace are what this loop launched it into, and it knows both.
-    launchReview: async () => ({ pane: 'pane-12' }),
-    launchProducer: async () => ({ pane: 'pane-13' }),
-    recordSession: async (work, handle) => { handles.push({ key: work.key, handle }); return production.recordSession!(work, handle); },
-    persist: async () => {},
+    ...dispatchEffectsFixture({
+      // Scoped to this item: a dispatch tick sweeps the whole graph, and the subject here is the
+      // handle one launch records, not which items the sweep finds.
+      snapshot: async () => ({ work: [await reload(item.id)], now: new Date().toISOString() }),
+      // The shipped dispatcher reads Herdr's inventory (GY-3030); this host has none, so it reads empty.
+      inventory: async () => ({ available: true, sessions: [] }),
+      // What the real launchers return: the pane of the session they just started. The runtime and
+      // the workspace are what this loop launched it into, and it knows both.
+      launchReview: async () => ({ pane: 'pane-12' }),
+      launchProducer: async () => ({ pane: 'pane-13' }),
+      recordSession: async (work, handle) => { handles.push({ key: work.key, handle }); return production.recordSession!(work, handle); },
+    }),
   };
   const cursor = emptyDispatchCursor(fleetConfig);
   const tick = await runDispatchTick(fleetConfig, cursor, effects);

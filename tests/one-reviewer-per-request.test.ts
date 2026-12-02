@@ -24,7 +24,7 @@ import { type HerdrAgent } from '../src/master/herdr.js';
 import { readReviewLedger, reconcileReviews, reviewCommand, saveReviewerProfile, updateReviewLedger, type ReviewRecord } from '../src/reviewer.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick, type DispatchTick } from '../src/dispatch/tick.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { neededRework, standingVerdict } from '../src/daemon/rework.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -166,12 +166,11 @@ async function race(master: Awaited<ReturnType<typeof reviewerMaster>>, order: (
       .then(result => { outcomes[who] = { launched: true }; settled[who].resolve(); return result; }, error => { outcomes[who] = { launched: false, error: error.message }; settled[who].resolve(); throw error; });
   };
   // A dispatch tick, launching through the real launcher with WHO's profile.
-  const effects = (who: Launcher): DispatchEffects => ({
+  const effects = (who: Launcher) => dispatchEffectsFixture({
     snapshot: async () => ({ work: [item], now: new Date().toISOString() }), agents: () => agents,
-    credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
-    reconcileReviews: async () => ({ reviews: (await readReviewLedger(master.root)).reviews }), reconcileProducers: async () => ({ producers: [] }),
+    reconcileReviews: async () => ({ reviews: (await readReviewLedger(master.root)).reviews }),
     launchReview: (work, dispatch, profile, herdr, observedAt) => launch(who, profile.name)(work, dispatch, herdr, observedAt),
-    launchProducer: async () => { throw new Error('no producer is under test'); }, persist: async () => {},
+    launchProducer: async () => { throw new Error('no producer is under test'); },
   });
   const second = { ...config, run: { ...config.run, reviewerProfile: 'second-reviewer' } };
   const both = Promise.allSettled([runDispatchTick(config, emptyDispatchCursor(config), effects('cycle')), runDispatchTick(second, emptyDispatchCursor(second), effects('dispatcher'))]);
