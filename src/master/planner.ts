@@ -8,6 +8,7 @@ import {
   parseGrowingSourceFiles,
   parsePlannerDrafts,
   plannerPrompt,
+  plannerResult,
   plannerTestSelection,
   plannerTrialCriticalPath,
   recentlyClosedDrafts,
@@ -21,6 +22,8 @@ import { starvedShare } from '../daemon/supply-history.js';
 import type { FlowNumbers } from '../flow-numbers.js';
 import { fleetRequest } from '../fleet.js';
 import { defaultHeadlessExec, headlessRunMs, startHeadlessWorker, type HeadlessExec } from '../headless-session.js';
+import type { ContainedStepInput } from '../model/contained-step.js';
+import { duplicateTitleCode, RefusedResponse } from '../model/refusal.js';
 import { runtimeReport } from '../model/token-costs.js';
 import type { Work } from '../model/work.js';
 import type { FlowReport } from '../server/flow.js';
@@ -29,6 +32,8 @@ import { accountLaunch, onSelectedSession, selectAccount } from './environments.
 import { runtimeLoginHomes, type MasterConfig } from './profiles.js';
 
 const failureText = (error: unknown) => (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 400);
+type PlannerRunEnd = { output: string; ok: boolean; containedStep?: ContainedStepInput | null };
+const isDuplicateTitle = (error: unknown) => error instanceof RefusedResponse && (error.body as { code?: unknown } | null)?.code === duplicateTitleCode;
 
 async function growingSourceFilesInRepo(root: string, baseBranch = 'main'): Promise<GrowingSourceFile[]> {
   for (const ref of [`origin/${baseBranch}`, 'HEAD']) {
@@ -99,8 +104,8 @@ export async function runPlanner(
     const ended = await onSelectedSession(selected, 'planner launch failed', async () => {
       const launch = accountLaunch({ kind: selected.account?.kind, approvals: 'auto', agentArgs: [], environment: {} }, selected.account, { headless: true, repositoryRoot: root });
       const credentialMask = credentialMaskFor(config, { runtimeHomes: runtimeLoginHomes(launch.environment, launch.contract?.homeVariable, launch.kind) });
-      let settle!: (ended: { output: string; ok: boolean }) => void;
-      const done = new Promise<{ output: string; ok: boolean }>(resolve => { settle = resolve; });
+      let settle!: (ended: PlannerRunEnd) => void;
+      const done = new Promise<PlannerRunEnd>(resolve => { settle = resolve; });
       const started = await startHeadlessWorker({
         name: 'planner',
         work: 'planner',
@@ -130,32 +135,29 @@ export async function runPlanner(
     const reply = runtimeReport(rawOutput).reply ?? rawOutput;
     const drafts = parsePlannerDrafts(reply);
     const filed: string[] = [];
-    if (deps.createWork) {
-      for (let index = 0; index < drafts.length; index += 1) {
-        const draft = drafts[index]!;
-        const created = await deps.createWork(
-          {
-            title: draft.title,
-            why: draft.why,
-            simplest: draft.simplest,
-            ...(draft.goal ? { goal: draft.goal } : {}),
-            type: draft.type ?? 'feature',
-            priority: draft.priority ?? 2,
-            criteria: [],
-            origin: 'planner',
-            reason: 'Empty-board planner draft after 30 minutes without ready work.',
-          },
-          `planner-draft:${startedAt}:${index}`,
-        );
-        if (created?.key) filed.push(created.key);
-      }
+    let dropped = 0;
+    for (const [index, draft] of drafts.entries()) {
+      const created = await deps.createWork(
+        {
+          title: draft.title,
+          why: draft.why,
+          simplest: draft.simplest,
+          ...(draft.goal ? { goal: draft.goal } : {}),
+          type: draft.type ?? 'feature',
+          priority: draft.priority ?? 2,
+          criteria: [],
+          origin: 'planner',
+          reason: 'Empty-board planner draft after 30 minutes without ready work.',
+        },
+        `planner-draft:${startedAt}:${index}`,
+      ).catch((error: unknown) => {
+        if (!isDuplicateTitle(error)) throw error;
+        dropped += 1;
+        return null;
+      });
+      if (created?.key) filed.push(created.key);
     }
-    return {
-      filed,
-      result: filed.length
-        ? `Filed ${filed.length} draft(s): ${filed.join(', ')}`
-        : ended.ok ? 'No buildable work; filed 0 drafts' : `Ended without drafts: ${ended.output.trim().split('\n').at(-1) ?? 'the run failed'}`,
-    };
+    return { filed, result: plannerResult(filed, dropped, { ok: ended.ok, output: ended.output, failure: ended.containedStep?.error }, reply) };
   } finally {
     await selected.release?.('the planner run ended').catch(() => false);
   }
