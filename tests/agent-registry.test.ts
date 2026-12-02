@@ -1,3 +1,4 @@
+import { loopEffects } from './helpers/loop-fixture.js';
 import { installedMaster } from './helpers/installed-master.js';
 import { after, afterEach, before, describe, test as nodeTest } from 'node:test';
 import { loopStateContext } from '../src/loop-state.js';
@@ -35,7 +36,6 @@ import { recordedRuns } from './helpers/headless-runs.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { dispatchKey } from '../src/daemon/reconcile.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { api, apiOk } from './helpers/api.js';
@@ -742,17 +742,16 @@ for (const proof of ['integration:normal-capacity-wait', 'e2e:normal-capacity-wa
   for (const key of ['GY-8001', 'GY-8002']) occupied.push(await selectAccount(config, 'worker', config.workers[0], { ...probe, work: key }));
   const item = readyWork('GY-8003'), state = emptyDaemonState(config), prompts: string[] = [];
   let now = Date.now(), claims = 0, mode = 'normal';
-  const effects: DaemonEffects = {
+  const effects = loopEffects({ herdr: undefined,
     snapshot: async () => ({ work: [item], now: new Date(now).toISOString() }),
     agents: () => [{ name: config.masterAgentName, pane_id: 'master-pane', agent_status: 'working' }],
     credentials: async () => ({ 'queued-worker': { available: true, reason: null } }),
-    closeSession: () => {}, persist: async () => {},
     dispatch: async (work, profile, _agents, snapshot) => { const worker = recordedRuns({ running: true, fail: () => mode === 'launcher' ? 'the launcher could not start the run' : null }); return dispatchWork(root, work, profile, { allWork: [work], prepare: async () => {
       claims++;
       return { epoch: 1, path: root, base: 'c'.repeat(40) };
     }, release: async () => {}, observedAt: snapshot.now, headless: worker.exec, startupMs: 0, verificationMaps: async () => [], remoteHost: async () => null, probe: mode === 'unreadable' ? { ...probe, fetch: async () => { throw new Error('registry unreadable'); } } : probe }).finally(() => worker.forget()); },
     masterSession: { launch: async () => { throw new Error('master already visible'); }, wake: async (_target, text) => { prompts.push(text); } },
-  };
+  });
   const cycle = () => runCycle(config, state, effects, () => now);
   for (let i = 0; i < 5; i++) {
     await cycle();

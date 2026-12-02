@@ -13,7 +13,7 @@ import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
 import { listHerdrAgents } from '../src/master/herdr.js';
 import { type MasterConfig, type MasterRun, type ProducerProfile } from '../src/master/profiles.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { startAgentSession } from '../src/master/launch.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import type { DispatchRequest } from '../src/model/dispatch.js';
@@ -38,14 +38,11 @@ function work(overrides: Partial<Work> = {}): Work {
     criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:child-wait-attributed'] }], revision: 3, createdAt: iso(-3_600_000), updatedAt: iso(0), stageEnteredAt: iso(-3_600_000), ...overrides });
 }
 function effects(overrides: Partial<DaemonEffects> = {}): DaemonEffects {
-  return {
-    agents: () => [],
-    credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
+  return loopEffects({ herdr: undefined,
+      credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
     snapshot: async () => ({ work: [], now: iso(0) }),
-    closeSession: () => {}, dispatch: async () => {},
-    persist: async () => {},
     ...overrides,
-  };
+  });
 }
 async function privateDirectory(label: string) {
   const directory = await temporaryDirectory(label);

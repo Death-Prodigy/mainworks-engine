@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { access, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfig, loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import { assertDispatchable } from '../src/master/dispatch.js';
 import { daemonStatePath, readDaemonState, emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -32,12 +32,13 @@ test('e2e:feature-skips-spec-check — new and legacy released features dispatch
   const before = structuredClone(work);
   const launched: string[] = [], checks: string[] = [];
   const effects: DaemonEffects & { launchSpecCheck: (item: typeof work[number]) => Promise<void> } = {
-    agents: () => [], snapshot: async () => ({ work, now: at }),
-    credentials: async profiles => Object.fromEntries(profiles.map(p => [p.name, { available: true, reason: null }])),
-    dispatch: async item => { launched.push(item.key); },
+    ...loopEffects({
+      snapshot: async () => ({ work, now: at }),
+      credentials: async profiles => Object.fromEntries(profiles.map(p => [p.name, { available: true, reason: null }])),
+      dispatch: async item => { launched.push(item.key); },
+      closeSession: () => { assert.fail('no checker session should be adopted or closed'); },
+    }),
     launchSpecCheck: async item => { checks.push(item.key); },
-    closeSession: () => { assert.fail('no checker session should be adopted or closed'); },
-    persist: async () => {},
   };
   const saved = emptyDaemonState(config);
   await writeFile(daemonStatePath(config), JSON.stringify({ ...saved, actions: {

@@ -2,8 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 
 const clock = Date.parse('2030-01-01T00:00:00Z');
 
@@ -12,17 +11,12 @@ test('unit:failed-step-logs-and-retries — a loop step that throws is one log l
   const state = emptyDaemonState(config);
   let cycle = 0;
   const sweeps = [0, 0], ticks = [0, 0];
-  const effects: DaemonEffects = {
-    agents: () => [],
-    credentials: async () => ({}),
+  const effects = loopEffects({
     snapshot: async () => ({ work: [], now: new Date(clock).toISOString() }),
-    closeSession: () => {},
-    dispatch: async () => {},
-    persist: async () => {},
     // The close step ends with the checkout sweep, and the first sweep of all throws.
     sweepCheckouts: async () => { if (++sweeps[cycle] === 1 && cycle === 0) throw new Error('checkout sweep refused'); },
     dispatchTick: async () => { ticks[cycle]++; },
-  };
+  });
   const lines: string[][] = [[], []];
   for (cycle = 0; cycle < 2; cycle++) await runCycle(config, state, effects, () => clock, undefined, line => lines[cycle].push(line));
 

@@ -1,3 +1,4 @@
+import { loopEffects } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gitRepo } from './helpers/git-repo.js';
@@ -45,13 +46,11 @@ test('e2e:empty-board-wakes-lead — running test install with no open items and
     await runCycle(
       config,
       state,
-      {
+      loopEffects({
         snapshot: async () => masterApi('work-snapshot'),
         agents: () => [{ name: config.masterAgentName, pane_id: 'pLead', agent_status: 'idle' }],
         herdr: () => ({ agents: [{ name: config.masterAgentName, pane_id: 'pLead', agent_status: 'idle' }], available: true }),
         credentials: async () => Object.fromEntries(workers.map(w => [w.name, { available: true, reason: null }])),
-        closeSession: () => {},
-        dispatch: async () => {},
         persist: async (next: DaemonState) => {
           await writeFile(daemonStatePath(config), JSON.stringify(next));
         },
@@ -67,7 +66,7 @@ test('e2e:empty-board-wakes-lead — running test install with no open items and
             session: 'lead-session',
           }),
         },
-      } as unknown as DaemonEffects,
+      } as unknown as DaemonEffects),
       () => now,
     );
 

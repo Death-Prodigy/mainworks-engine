@@ -8,7 +8,7 @@ import { type DaemonEffects } from '../src/daemon/effects.js';
 import { mergeWriterIdle, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -94,10 +94,10 @@ class World {
 
 const harness = (world: World) => {
   const reworked: string[] = [];
-  const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-    snapshot: async () => ({ work: world.snapshot(), now: iso(start) }), closeSession: () => {}, dispatch: async () => {},
-    decisions: async () => ({ decisions: [] }), persist: async () => {}, github: githubDouble, merge: githubDouble, mergeWriter: world.ports(),
-    rework: async (work: Work) => { reworked.push(work.key); } } as unknown as DaemonEffects;
+  const effects = loopEffects({
+    snapshot: async () => ({ work: world.snapshot(), now: iso(start) }),
+    decisions: async () => ({ decisions: [] }), github: githubDouble, merge: githubDouble, mergeWriter: world.ports(),
+    rework: async (work: Work) => { reworked.push(work.key); } } as unknown as DaemonEffects);
   return { state: emptyDaemonState(config), effects, reworked };
 };
 const kinds = (world: World, n: number) => (world.recorded.get(n) ?? []).map(event => event.kind);
