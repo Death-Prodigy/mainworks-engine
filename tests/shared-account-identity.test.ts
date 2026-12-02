@@ -2,11 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { FleetClient, FleetSelection } from '../src/fleet.js';
 import { loopConfig } from './helpers/loop-fixture.js';
+import { memoryRegistry } from './helpers/registry-fixture.js';
 import { selectAccount } from '../src/master/environments.js';
 import { recordObservedExhaustion } from '../src/master/environments.js';
-import { accountIneligibility, chooseSession, emptyRegistry, fleetView, foldObservations, proposedRuntimes, type AgentRegistry, type FleetSession, type QuotaObservation } from '../src/model/registry.js';
+import { accountIneligibility, chooseSession, emptyRegistry, fleetView, foldObservations, proposedRuntimes, type AgentRegistry } from '../src/model/registry.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
@@ -99,7 +99,7 @@ test('unit:shared-identity-exhaustion-is-local — matching identities do not sp
   observe(hosts, [{ account: 'claude-a', state: 'unknown', identity: shared }], spentAt);
   foldObservations(hosts, { host: 'otherhost', observations: [{ account: 'claude', quota: { loggedIn: true, state: 'unknown', usage: [], resetsAt: null, reason: null, identity: shared } }] }, { actor: 'executor', at: new Date(spentAt).toISOString() });
   const reported = await temporaryDirectory('shared-identity-report');
-  const registryClient = { document: async () => hosts, observe: async (request: { host: string; observations: { account: string; quota: QuotaObservation }[] }) => foldObservations(hosts, request, { actor: 'executor', at: new Date(now).toISOString() }) };
+  const registryClient = memoryRegistry(hosts, { now: () => now, actor: 'executor' }).client;
   await recordObservedExhaustion({ credentialFile: join(reported, 'coordinator.token'), hostId: HOST }, 'claude-a', { at: new Date(spentAt).toISOString(), resetsAt, reason: notice, role: 'worker', profile: 'builder', work: 'GY-1571' }, now, { registry: registryClient, smoke: async () => ({ ok: false, error: `Usage limit reached; resets at ${resetsAt}` }) });
   assert.equal(accountIneligibility(hosts, hosts.accounts.find(account => account.name === 'claude')!, now, 'otherhost'), null);
 
@@ -122,22 +122,9 @@ test('unit:shared-identity-dispatch-replay — dispatch skips only the account w
   const homes = await claudeHomes(scratch);
   const config = loopConfig({ credentialFile: join(scratch, 'coordinator.token'), hostId: HOST });
   // The control plane's registry, in memory: it folds what the executor observed and chooses exactly as the server does.
-  let registry = registryOf([{ name: 'claude-a', home: homes['claude-a'] }, { name: 'claude', home: homes.claude }, { name: 'claude-c', home: homes['claude-c'] }]);
+  const registry = registryOf([{ name: 'claude-a', home: homes['claude-a'] }, { name: 'claude', home: homes.claude }, { name: 'claude-c', home: homes['claude-c'] }]);
   const now = spentAt + 30_000;
-  const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    select: async request => {
-      foldObservations(registry, request, { actor: 'executor', at: new Date(now).toISOString() });
-      const choice = chooseSession(registry, request, now);
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision } satisfies FleetSelection;
-      const session: FleetSession = { id: crypto.randomUUID(), role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host: HOST, work: request.work, principal: request.principal, group: request.group,
-        selectedAt: new Date(now).toISOString(), selectedBy: 'coordinator', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-      registry = { ...registry, sessions: [...registry.sessions, session], revision: registry.revision + 1 };
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-    },
-    end: async () => {},
-    observe: async request => foldObservations(registry, request, { actor: 'executor', at: new Date(now).toISOString() }),
-  };
+  const { client } = memoryRegistry(registry, { now: () => now });
   // 05:30:28Z: the loop reads claude-a's session notice, holds claude-a until its reset and tells the registry at once.
   await recordObservedExhaustion(config, 'claude-a', { at: new Date(spentAt).toISOString(), resetsAt, reason: notice, role: 'worker', profile: 'builder', work: 'GY-1571' }, spentAt, { registry: client, smoke: async () => ({ ok: false, error: `Usage limit reached; resets at ${resetsAt}` }) });
   assert.equal(registry.accounts.find(account => account.name === 'claude-a')!.quota.state, 'exhausted', 'the registry holds claude-a before any launch asks');

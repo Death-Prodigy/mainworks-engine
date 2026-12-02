@@ -1,15 +1,14 @@
 import { launchLegacyReview as launchReview, pendingHeadless } from './helpers/pending-review.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import type { Work } from '../src/model.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
-import { chooseSession, emptyRegistry, proposedRuntimes, type FleetSession } from '../src/model/registry.js';
+import { emptyRegistry, proposedRuntimes, type FleetSession } from '../src/model/registry.js';
 import { exactApproval } from '../src/model/review.js';
-import type { FleetClient } from '../src/fleet.js';
+import { memoryRegistry as createMemoryRegistry } from './helpers/registry-fixture.js';
 import { loadMasterConfig } from '../src/master/config.js';
 import { loopConfig } from './helpers/loop-fixture.js';
 import { workerProfileSchema, type MasterConfig } from '../src/master/profiles.js';
@@ -53,31 +52,15 @@ async function claudeLogin(name: string) {
 
 /** The control plane's registry in memory, through the same pure functions the server runs. */
 function memoryRegistry(host: string, home: string, concurrency = 4) {
-  const registry = applyRegistryMutation(emptyRegistry(), 'apply', {
+  const mem = createMemoryRegistry();
+  mem.mutate('apply', {
     runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'),
     models: [{ name: 'opus', id: 'claude-opus-5' }],
     accounts: [{ name: 'reviewer-account', runtime: 'claude', model: 'opus', credential: { host, home } }],
     roles: [{ name: 'reviewer', accounts: ['reviewer-account'], policy: { args: ['--setting-sources', 'user'] }, concurrency }],
     reason: 'fixture reviewer fleet',
-  }, { actor: 'operator', at: new Date().toISOString() }).registry;
-  const at = () => new Date().toISOString();
-  const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    select: async request => {
-      const choice = chooseSession(registry, request, Date.now());
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision };
-      const session: FleetSession = { id: randomUUID(), role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host: request.host, work: request.work, principal: request.principal, group: request.group,
-        selectedAt: at(), selectedBy: 'coordinator', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-      registry.sessions.push(session);
-      registry.revision++;
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-    },
-    end: async (id: string, reason: string) => {
-      const session = registry.sessions.find(entry => entry.id === id);
-      if (session && !session.endedAt) { session.endedAt = at(); session.endReason = reason; }
-    },
-  };
-  return { registry, client, live: () => registry.sessions.filter(session => !session.endedAt) };
+  });
+  return { registry: mem.current(), client: mem.client, live: mem.live };
 }
 
 /** One dispatch tick over the fixture, with the registry and its ends wired to the memory registry. */

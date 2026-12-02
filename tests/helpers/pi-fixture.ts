@@ -1,13 +1,13 @@
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { FleetClient, FleetSelection } from '../../src/fleet.js';
 import type { Principal } from '../../src/model.js';
 import { masterConfigSchema } from '../../src/master/profiles.js';
 import { applyRegistryMutation } from '../../src/model-boundary/registry.js';
-import { chooseSession, emptyRegistry, endRegistrySession, foldObservations, proposedRuntimes, supersededByRequest, type AgentRegistry, type FleetRoleName, type FleetSession, type RegistryMutation } from '../../src/model/registry.js';
+import { emptyRegistry, proposedRuntimes, type AgentRegistry, type FleetRoleName } from '../../src/model/registry.js';
 import { apiOk } from './api.js';
 import { patchEnv } from './env.js';
+import { memoryRegistry } from './registry-fixture.js';
 import { temporaryDirectory } from './temp-dirs.js';
 
 export type PiAccountSpec = { name: string; home: string | null; key?: { file: string; variable: string }; enabled?: boolean; maxSessions?: number | null };
@@ -48,30 +48,10 @@ export function piRegistry(options: PiRegistryOptions, at = '2026-11-25T06:00:00
 }
 
 export function piMemoryRegistry(host: string, initial?: Omit<PiRegistryOptions, 'host'>) {
-  let registry: AgentRegistry = emptyRegistry();
   const ledger: { kind: string; change: unknown; registry: AgentRegistry }[] = [];
-  const at = () => new Date().toISOString();
-  const append = (kind: string, change: unknown) => ledger.push({ kind, change: structuredClone(change), registry: structuredClone(registry) });
-  const mutate = (kind: RegistryMutation, input: unknown) => { registry = applyRegistryMutation(registry, kind, input, { actor: 'operator', at: at() }).registry; append(kind, input); return registry.revision; };
-  if (initial) mutate('apply', piRegistryApply({ host, ...initial }));
-  const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    observe: async request => { foldObservations(registry, request, { actor: 'coordinator', at: at() }); },
-    select: async request => {
-      for (const superseded of supersededByRequest(registry, request)) Object.assign(superseded, { endedAt: at(), endReason: 'superseded' });
-      foldObservations(registry, request, { actor: 'coordinator', at: at() });
-      const choice = chooseSession(registry, request, Date.now());
-      if (!choice.account) { append('refused', { reason: choice.reason }); return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision } satisfies FleetSelection; }
-      const session: FleetSession = { id: crypto.randomUUID(), role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host, work: request.work, principal: request.principal, group: request.group, selectedAt: at(), selectedBy: 'coordinator', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-      registry.sessions.push(session); registry.revision++; append('selected', { session });
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-    },
-    end: async (id, reason, outcome) => {
-      const session = registry.sessions.find(entry => entry.id === id);
-      if (session && endRegistrySession(registry, session, reason, outcome, at())) { registry.revision++; append('session-ended', { session: id, reason, outcome }); }
-    },
-  };
-  return { client, mutate, ledger, current: () => registry };
+  const mem = memoryRegistry(undefined, { supersede: true, onEvent: (kind, change, registry) => { ledger.push({ kind, change: structuredClone(change), registry: structuredClone(registry) }); } });
+  if (initial) mem.mutate('apply', piRegistryApply({ host, ...initial }));
+  return { client: mem.client, mutate: mem.mutate, ledger, current: mem.current };
 }
 
 export async function piHome(options: PiHomeOptions = {}): Promise<string> {

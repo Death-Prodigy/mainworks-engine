@@ -5,9 +5,8 @@ import { join } from 'node:path';
 import { holdRepeatedLimitAccount, repeatedLimitAccount } from '../src/master/launch-account.js';
 import { loopConfig } from './helpers/loop-fixture.js';
 import { selectAccount } from '../src/master/environments.js';
-import type { FleetClient } from '../src/fleet.js';
-import { applyRegistryMutation } from '../src/model-boundary/registry.js';
-import { chooseSession, emptyRegistry, foldObservations, proposedRuntimes, type AgentRegistry, type FleetRoleName, type FleetSession } from '../src/model/registry.js';
+import { proposedRuntimes, type FleetRoleName } from '../src/model/registry.js';
+import { memoryRegistry as createMemoryRegistry } from './helpers/registry-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 /**
@@ -16,27 +15,13 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
  * hold is what the next selection reads.
  */
 function memoryRegistry(host: string, at: number, accounts: { name: string; runtime: string; home: string }[], role: FleetRoleName) {
-  const context = { actor: 'master', at: new Date(at).toISOString() };
-  const registry: AgentRegistry = applyRegistryMutation(emptyRegistry(), 'apply', {
+  const mem = createMemoryRegistry(undefined, { now: () => at, actor: 'master' });
+  mem.mutate('apply', {
     runtimes: proposedRuntimes.filter(runtime => accounts.some(account => account.runtime === runtime.name)), models: [{ name: 'default', id: null }],
     accounts: accounts.map(account => ({ name: account.name, runtime: account.runtime, model: 'default', credential: { host, home: account.home } })),
     roles: [{ name: role, accounts: accounts.map(account => account.name), concurrency: 4 }], reason: 'fixture',
-  }, context).registry;
-  const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    observe: async request => { foldObservations(registry, request, context); return { revision: registry.revision }; },
-    select: async request => {
-      foldObservations(registry, request, context);
-      const choice = chooseSession(registry, request, at);
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision };
-      const session: FleetSession = { id: `session-${registry.sessions.length + 1}`, role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host: request.host,
-        work: request.work, principal: request.principal, group: request.group, selectedAt: context.at, selectedBy: 'master', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-      registry.sessions.push(session);
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-    },
-    end: async () => {},
-  };
-  return client;
+  });
+  return mem.client;
 }
 
 test('unit:hold-charged-to-selected-account — repeatedLimit reads the launch/selection account, never a nominal profile', () => {

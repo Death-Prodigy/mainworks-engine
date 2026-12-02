@@ -132,7 +132,7 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
       const connect = () => {
         if (!live) return;
         writable = false;
-        let opened = false, refused = false, stale = false;
+        let opened = false, refused = false;
         const query = new URLSearchParams({ cols: String(terminal.cols), rows: String(terminal.rows) });
         const attempt = socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/terminal?${query}`, ['graphyard', token]);
         socket.binaryType = 'arraybuffer';
@@ -141,8 +141,18 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
         // GY-4495: only an unanswered upgrade. Once the server answers, its hello may land after this
         // deadline; closing that working socket counted a reconnect no drop caused, dropped the held
         // scrollback and sent the retry into the same 2 s race.
+        // GY-4598: retry directly from the deadline instead of waiting for attempt.onclose and another
+        // backoff delay, and cap the first unanswered-upgrade wait at 1 s (growing with backoff as
+        // delay * 2). That cuts the client wait on a held first reconnect from 2.75 s (250 + 2000 + 500)
+        // to 1.25 s (250 + 1000) and never stalls if a hung CONNECTING socket's close() is slow.
         clearTimeout(unanswered);
-        unanswered = setTimeout(() => { if (attempt.readyState !== WebSocket.CONNECTING) return; stale = true; attempt.close(); }, Math.max(2000, delay * 4));
+        unanswered = setTimeout(() => {
+          if (!live || attempt.readyState !== WebSocket.CONNECTING) return;
+          attempt.onopen = attempt.onmessage = attempt.onclose = null;
+          attempt.close();
+          delay = Math.min(2000, delay * 2);
+          connect();
+        }, Math.max(1000, delay * 2));
         socket.onopen = () => { opened = true; doubted = false; };
         socket.onmessage = event => {
           if (!live) return;
@@ -184,8 +194,8 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
           pendingReset = true; pendingScrollback = null;
           if (!live || refused) return;
           // Browsers hide HTTP upgrade refusal details. Distinguish an unavailable
-          // terminal from an offline server before deciding whether to retry; an unanswered attempt just retries.
-          if (!opened && !stale) {
+          // terminal from an offline server before deciding whether to retry.
+          if (!opened) {
             const response = await fetch('/api/status', { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(1500) }).catch(() => null);
             if (!live) return;
             if (response && response.status < 500) {

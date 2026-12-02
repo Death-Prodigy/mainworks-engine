@@ -10,10 +10,10 @@ import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { readSessionScreen } from '../src/master/prompt-delivery.js';
 import { masterProfile } from '../src/master/master-session.js';
 import { recordObservedExhaustion } from '../src/master/environments.js';
-import { selectFleetSession, type FleetClient, type FleetSelection } from '../src/fleet.js';
-import { chooseSession, emptyRegistry, proposedRuntimes, unobservedQuota, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
-import { foldObservations } from '../src/model/registry-sessions.js';
+import { selectFleetSession } from '../src/fleet.js';
+import { proposedRuntimes, type FleetSession } from '../src/model/registry.js';
 import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
+import { memoryRegistry } from './helpers/registry-fixture.js';
 
 /**
  * GY-2949: a master session that stops on its runtime's usage or session limit used to sit adopted
@@ -35,31 +35,19 @@ const config = async () => (await loopConfigWithToken('master-limit', { cliPath:
 
 /** The control plane's registry, in memory: a master role on claude-c and codex, concurrency 1, with the live session the spent pane runs under. */
 function registryFixture() {
-  let registry: AgentRegistry = emptyRegistry();
-  const session = (id: string, account: string, runtime: string): FleetSession => ({ id, role: 'master', account, runtime, model: 'opus', host: HOST, work: null, principal: MASTER,
-    selectedAt: iso(clock - 3_600_000), selectedBy: 'coordinator', reason: 'recorded', skipped: [], endedAt: null, endReason: null });
-  const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    observe: async request => foldObservations(registry, request, { actor: 'executor', at: iso(clock) }),
-    select: async request => {
-      // The control plane folds what the executor observed into the registry before it chooses (as the server does), so a held account reads exhausted here too.
-      foldObservations(registry, { host: request.host, observations: request.observations }, { actor: 'executor', at: iso(clock) });
-      const choice = chooseSession(registry, request, clock);
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision } satisfies FleetSelection;
-      const added = session(`session-${choice.account.name}`, choice.account.name, choice.runtime.name);
-      registry.sessions.push(added);
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session: added, account: choice.account, runtime: choice.runtime, model: choice.model, revision: registry.revision };
-    },
-    end: async (id, reason) => { const ended = registry.sessions.find(entry => entry.id === id && !entry.endedAt); if (ended) { ended.endedAt = iso(clock); ended.endReason = reason.slice(0, 500); } },
-  };
-  const apply = (accounts: { name: string; runtime: string }[]) => {
-    registry = structuredClone({ ...registry, runtimes: proposedRuntimes.filter(runtime => accounts.some(account => account.runtime === runtime.name)),
-      models: [{ name: 'opus', id: null }], accounts: accounts.map(account => ({ name: account.name, runtime: account.runtime, model: 'opus', enabled: true, credential: { host: HOST, home: null }, quota: { ...unobservedQuota } })),
-      roles: [{ name: 'master', accounts: accounts.map(account => account.name), concurrency: 1, policy: {} }], revision: registry.revision + 1, updatedAt: iso(clock) } as AgentRegistry);
-  };
-  apply([{ name: 'claude-c', runtime: 'claude' }, { name: 'codex', runtime: 'codex' }]);
-  registry.sessions.push(session('session-claude-c', 'claude-c', 'claude'));
-  return { client, live: () => registry.sessions.filter(entry => !entry.endedAt).map(entry => entry.account) };
+  const accounts = [{ name: 'claude-c', runtime: 'claude' }, { name: 'codex', runtime: 'codex' }];
+  const mem = memoryRegistry(undefined, { now: () => clock, sessionId: account => `session-${account}` });
+  mem.mutate('apply', {
+    runtimes: proposedRuntimes.filter(runtime => accounts.some(account => account.runtime === runtime.name)),
+    models: [{ name: 'opus', id: null }],
+    accounts: accounts.map(account => ({ name: account.name, runtime: account.runtime, model: 'opus', credential: { host: HOST, home: null } })),
+    roles: [{ name: 'master', accounts: accounts.map(account => account.name), concurrency: 1 }],
+    reason: 'fixture',
+  });
+  const initial: FleetSession = { id: 'session-claude-c', role: 'master', account: 'claude-c', runtime: 'claude', model: 'opus', host: HOST, work: null, principal: MASTER,
+    selectedAt: iso(clock - 3_600_000), selectedBy: 'coordinator', reason: 'recorded', skipped: [], endedAt: null, endReason: null };
+  mem.current().sessions.push(initial);
+  return { client: mem.client, live: () => mem.live().map(entry => entry.account) };
 }
 
 interface Fixture {
