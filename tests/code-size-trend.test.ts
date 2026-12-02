@@ -8,9 +8,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord } from '../src/batch-gate.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { batchGatePorts, batchGateStep } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import type { Work } from '../src/model.js';
 import { statusLine } from '../src/model/incidents.js';
 import { HomeStatus } from '../web/components/home.js';
@@ -114,20 +114,9 @@ test('e2e:code-size-trend — on a running test install master status shows code
 
   let clock = Date.parse('2030-05-01T10:00:00Z');
   const state = emptyDaemonState(config);
-  const ports: MergeWriterReads = {
-    baseBranch: 'main',
-    now: () => clock,
-    fetch: async () => tip,
-    cores: 2,
-    parallel: 1,
+  const ports = mergeWriterReadsFixture({ now: () => clock, fetch: async () => tip, cores: 2, parallel: 1, gate: { root, repository },
     git: async (args, extra) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', env: { ...process.env, ...extra } }),
-    gate: { root, repository },
-    merge: async head => ({ mergeSha: head, files: [] }),
-    trial: async () => ({ build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: [], proofs: {} }),
-    push: async () => 'pushed',
-    holds: async () => false,
-    record: async () => {},
-  };
+    merge: async head => ({ mergeSha: head, files: [] }) });
   const effects = loopEffects({
     snapshot: async () => ({ work: [] as Work[], now: new Date(clock).toISOString() }),
     mergeWriter: ports,
@@ -198,20 +187,9 @@ test('code-size-trend — repositories without src/ or tests/ record nothing and
 
   const clock = Date.parse('2030-05-01T10:00:00Z');
   const state = emptyDaemonState(config);
-  const ports: MergeWriterReads = {
-    baseBranch: 'main',
-    now: () => clock,
-    fetch: async () => tip,
-    cores: 2,
-    parallel: 1,
+  const ports = mergeWriterReadsFixture({ now: () => clock, fetch: async () => tip, cores: 2, parallel: 1, gate: { root, repository },
     git: async (args, extra) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', env: { ...process.env, ...extra } }),
-    gate: { root, repository },
-    merge: async head => ({ mergeSha: head, files: [] }),
-    trial: async () => ({ build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: [], proofs: {} }),
-    push: async () => 'pushed',
-    holds: async () => false,
-    record: async () => {},
-  };
+    merge: async head => ({ mergeSha: head, files: [] }) });
   const effects = loopEffects({
     snapshot: async () => ({ work: [] as Work[], now: new Date(clock).toISOString() }),
     mergeWriter: ports,

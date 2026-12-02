@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, stat, writeFile } from 'node:fs/promises';
@@ -17,6 +17,7 @@ import type { WorkerProfile } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { loopConfig, loopConfigWithToken, loopEffects, loopState, type LoopConfigOverrides } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 const workerToken = 'worker-token-'.padEnd(40, 'x');
@@ -455,13 +456,11 @@ test('unit:fast-failure-backoff — a transient read failure costs seconds, not 
     const { config } = await loopConfigWithToken('no-shadow-trial', { cliPath: '/bin/graphyard', run: { mergeWriter: { deployKeyFile: '/keys/deploy' } } });
     const work = [submitted(2, 5), submitted(1, 30)];
     const trials: string[] = [];
-    const mergeWriter: MergeWriterReads = {
-      baseBranch: 'main', now: () => start,
-      fetch: async () => tip,
+    const mergeWriter = mergeWriterReadsFixture({
+      now: () => start, fetch: async () => tip,
       merge: async head => ({ mergeSha: sha(`merge:${head}`), files: ['src/app.ts'] }),
       trial: async mergeSha => { trials.push(mergeSha); return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0, skipped: 0 } } }; },
-      push: async () => 'pushed', holds: async () => false, record: async () => undefined,
-    };
+    });
     // An effects object still carrying the old `shadow` reads: the cycle never touches them.
     const shadow = new Proxy({}, { get: (_, name) => { throw new Error(`the cycle read the deleted shadow gate (${String(name)})`); } });
     const github = new Proxy({}, { get: (_, name) => { throw new Error(`the cycle called GitHub (${String(name)})`); } });

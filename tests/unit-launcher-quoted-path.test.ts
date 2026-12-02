@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { foreignUnitText, perInstallUnits, type InstallUnits } from '../src/install/units.js';
 import type { UpDependencies, UpRequest } from '../src/up.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
 
 /**
  * GY-1880: setup words a unit's ExecStart back by systemd's own quoting rules, so a launcher
@@ -38,30 +39,16 @@ const baseStatus = (loop: boolean) => ({
 const named = (w: QuotedWorld, args: string[]) => w.calls.filter(call => call.args.join(' ') === args.join(' '));
 
 function dependencies(root: string, w: QuotedWorld): UpDependencies {
-  let clock = 0;
-  const yieldTurn = () => new Promise<void>(accept => setImmediate(accept));
-  return {
-    root, pollMs: 1, machineWaitMs: 200,
-    emit: () => {},
-    now: () => clock,
-    sleep: async ms => { clock += ms; await yieldTurn(); },
-    serverUrl: async () => SERVER,
-    masterToken: async () => 'm'.repeat(40),
+  return upDependenciesFixture(root, {
+    machineWaitMs: 200, controlPlaneAnswers: async () => true,
     status: async () => baseStatus(w.loopRunning),
-    publishOnboarding: async () => null,
     signIn: async () => `${SERVER}/#sign-in=${'d'.repeat(43)}`,
-    operatorToken: async () => 'o'.repeat(40),
-    installDirectory: () => join(root, 'install'),
-    ensureDeployKey: async () => join(root, 'install', 'deploy'),
-    // GY-4123: the earlier steps' real results answer: the plane, the repository and its fetch.
-    controlPlaneAnswers: async () => true,
-    gh: async () => ({ code: 0, stdout: '{}' }), git: async () => ({ code: 0, stdout: '', stderr: '' }),
     cli: async (args, options = {}) => {
       w.calls.push({ args, ...(options.stdin !== undefined ? { stdin: options.stdin } : {}) });
       if (args[0] === 'master' && args[1] === 'restart') w.loopRunning = true;
       return { code: 0, stdout: '{}' };
     },
-  };
+  });
 }
 
 const request = (): UpRequest => ({ repository: 'acme/shop', provider: 'compose', agent: false, master: 'claude' });

@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { describeUpEvent, onboardingBranch, publishOnboarding, runUp, type UpDependencies, type UpEvent } from '../src/up.js';
+import { describeUpEvent, onboardingBranch, publishOnboarding, runUp, type UpEvent } from '../src/up.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3221: `up` refuses a base branch inside Mainworks's own branch namespace before anything
@@ -51,18 +52,15 @@ test("unit:tests/up-preflight-branch-identity.test.ts — up refuses --base-bran
   const root = await temporaryDirectory('up-preflight-namespace');
   const calls: string[][] = [];
   const events: UpEvent[] = [];
-  const deps: UpDependencies = {
-    root, emit: event => events.push(event), now: () => 0, sleep: async () => {},
-    serverUrl: async () => 'http://127.0.0.1:4310', masterToken: async () => 'm'.repeat(40), status: async () => null,
-    publishOnboarding: async () => null,
+  const deps = upDependenciesFixture(root, {
+    events,
     cli: async args => {
       calls.push(args);
       return args.includes('--plan')
         ? { code: 0, stdout: JSON.stringify({ preflight: [{ name: 'GitHub CLI', ok: true }] }) }
         : { code: 1, stdout: '', stderr: 'the run stops after preflight' };
     },
-    gh: async () => ({ code: 0, stdout: '', stderr: '' }), git: async () => ({ code: 0, stdout: '', stderr: '' }),
-  };
+  });
   for (const branch of ['graphyard', 'graphyard/release']) {
     calls.length = 0; events.length = 0;
     const result = await runUp({ repository: 'owner/project', provider: 'compose', agent: false, master: 'claude', baseBranch: branch }, deps);
@@ -97,14 +95,10 @@ test("unit:tests/up-preflight-branch-identity.test.ts — a failing up step's ev
   // onboarding step fails with stderr of its own.
   git('remote', 'set-url', 'origin', join(root, 'not-a-repository'));
   const events: UpEvent[] = [];
-  const deps: UpDependencies = {
-    root, emit: event => events.push(event), now: () => 0, sleep: async () => {},
-    serverUrl: async () => 'http://127.0.0.1:4310', masterToken: async () => 'm'.repeat(40), status: async () => null,
-    gh: async () => ({ code: 0, stdout: '', stderr: '' }), git: async () => ({ code: 0, stdout: '', stderr: '' }),
-    ensureDeployKey: async () => 'deploy key registered', operatorToken: async () => 'a'.repeat(40),
-    cli: async () => ({ code: 0, stdout: '{}' }),
+  const deps = upDependenciesFixture(root, {
+    events,
     publishOnboarding: async () => withConfigHome(configHome, () => publishOnboarding(root, 'owner/scratch-up-preflight', run)),
-  };
+  });
   const result = await runUp({ repository: 'owner/scratch-up-preflight', provider: 'compose', agent: true, master: 'claude' }, deps);
   assert.equal(result.ok, false, 'the onboarding step fails on the unreachable origin');
   const failed: any = events.find(event => event.kind === 'step-failed' && event.step === 'onboarding');

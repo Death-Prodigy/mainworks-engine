@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { emptyDaemonState, writeDaemonState, readDaemonState } from '../src/daemon/state.js';
-import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterIdle, mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { maxMergeWriterParallel } from '../src/master/merge-writer-settings.js';
 import type { Cycle } from '../src/daemon/cycle.js';
-import { CycleWorld, cycleConfig, iso, sha, submittedWork } from './helpers/merge-writer-cycle.js';
+import { CycleWorld, cycleConfig, iso, mergeWriterReadsFixture, sha, submittedWork } from './helpers/merge-writer-cycle.js';
 import { until } from './helpers/until.js';
 
 // GY-3672: with every trial slot taken by a batch of compatible heads (GY-3625), the merge writer holds
@@ -22,12 +22,12 @@ test('integration:merge-writer-batched-inflights-save — parallel limit full of
   const count = maxMergeWriterParallel * 4, world = new CycleWorld(count, start);
   const held: (() => void)[] = [];
   const snapshot = () => submittedWork(count, world.ledgerEvents, start, world.main[0]!, n => [`item-${n}.txt`]);
-  const reads: MergeWriterReads = {
+  const reads = mergeWriterReadsFixture({
     ...world.ports(), parallel: maxMergeWriterParallel, cores: 64, memory: async () => null,
     merge: async (head, tip) => ({ mergeSha: sha(`merge:${head}:${tip}`), files: ['item.txt'] }),
     // Every batch's trial waits until released, so all slots are full at once.
     trial: () => new Promise(resolve => held.push(() => resolve(pass))),
-  };
+  });
   const state = emptyDaemonState(config), saves: Promise<void>[] = [], failures: unknown[] = [];
   const persist = () => { const saved = writeDaemonState(config, state).catch(error => { failures.push(error); throw error; }); saves.push(saved.catch(() => {})); return saved; };
   let clock = start;

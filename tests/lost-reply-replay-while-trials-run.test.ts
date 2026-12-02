@@ -16,6 +16,7 @@ import { mergeRecordKey, mergeWriterIdle, mergeWriterReads, mergeWriterSummary, 
 import type { MergePorts, MergeRecordEvent, MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import { loopConfig } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { Principal, Work } from '../src/model.js';
 import { Store } from '../src/store.js';
@@ -124,9 +125,8 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
     fakeWork(5, { ledger: ledgers.get('GY-5') ?? null, files: ['src/shared.ts'] }),
   ];
 
-  const reads: MergeWriterReads = {
-    baseBranch: 'main', now: () => now, parallel: 4, cores: 8,
-    fetch: async () => mainTip,
+  const reads = mergeWriterReadsFixture({
+    now: () => now, parallel: 4, cores: 8, fetch: async () => mainTip,
     merge: async (head, tip) => ({ mergeSha: sha(`merge:${head}:${tip}`), files: ['src/shared.ts'] }),
     trial: async (_mergeSha, _files, item, _baseTip, onStep) => {
       startedTrials.add(item.key);
@@ -135,15 +135,9 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
       await gates[item.key as keyof typeof gates].promise;
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 100, logTail: 'ok', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
     },
-    push: async (mergeSha, baseTip) => {
-      if (baseTip !== mainTip) return 'rejected';
-      mainTip = mergeSha;
-      pushed.add(mergeSha);
-      return 'pushed';
-    },
-    holds: async commit => pushed.has(commit),
-    record,
-  };
+    push: async (mergeSha, baseTip) => { if (baseTip !== mainTip) return 'rejected'; mainTip = mergeSha; pushed.add(mergeSha); return 'pushed'; },
+    holds: async commit => pushed.has(commit), record,
+  });
 
   const effects = {
     agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
@@ -229,24 +223,17 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
     ] : []),
   ];
 
-  const reads2: MergeWriterReads = {
-    baseBranch: 'main', now: () => now2, parallel: 4, cores: 8,
-    fetch: async () => tip2,
+  const reads2 = mergeWriterReadsFixture({
+    now: () => now2, parallel: 4, cores: 8, fetch: async () => tip2,
     merge: async (head, tip) => ({ mergeSha: sha(`merge:${head}:${tip}`), files: ['src/x.ts'] }),
     trial: async (_mergeSha, _files, item, _baseTip, onStep) => {
       if (item.key === 'GY-11') { onStep?.('tests'); await aGate.promise; }
       else if (item.key === 'GY-13') { cStarted = true; cEntered.resolve(); await cGate.promise; }
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 100, logTail: 'ok', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
     },
-    push: async (mergeSha, baseTip) => {
-      if (baseTip !== tip2) return 'rejected';
-      tip2 = mergeSha;
-      pushed2.add(mergeSha);
-      return 'pushed';
-    },
-    holds: async commit => pushed2.has(commit),
-    record: record2,
-  };
+    push: async (mergeSha, baseTip) => { if (baseTip !== tip2) return 'rejected'; tip2 = mergeSha; pushed2.add(mergeSha); return 'pushed'; },
+    holds: async commit => pushed2.has(commit), record: record2,
+  });
   const effects2 = {
     agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
     snapshot: async () => ({ work: works2(), now: iso(now2) }),

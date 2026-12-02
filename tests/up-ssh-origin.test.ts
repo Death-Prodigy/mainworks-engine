@@ -5,7 +5,8 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { runUp, type UpDependencies, type UpEvent, type UpRequest } from '../src/up.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
+import { runUp, type UpEvent, type UpRequest } from '../src/up.js';
 import { buildPlan, installRequestFromArgs, prepareInstall } from '../src/install/index.js';
 import { harness } from './install-harness.js';
 
@@ -35,10 +36,8 @@ test('unit:up-sets-ssh-origin — up\'s repository creation leaves origin at git
   const root = await temporaryDirectory('up-ssh-origin');
   const events: UpEvent[] = [];
   const { host, git } = gitHost();
-  const deps: UpDependencies = {
-    root, emit: event => events.push(event), now: () => 0, sleep: async () => {},
-    serverUrl: async () => SERVER, masterToken: async () => 'm'.repeat(40), status: async () => null,
-    publishOnboarding: async () => null,
+  const deps = upDependenciesFixture(root, {
+    events,
     cli: async args => args.includes('--plan')
       ? { code: 0, stdout: JSON.stringify({ preflight: [{ name: 'GitHub CLI', ok: true }] }) }
       : { code: 1, stdout: '', stderr: 'the run stops here; the origin is already set' },
@@ -52,7 +51,7 @@ test('unit:up-sets-ssh-origin — up\'s repository creation leaves origin at git
       return { code: 0, stdout: '', stderr: '' };
     },
     git,
-  };
+  });
   // The run stops at control-plane (the fake install --apply exits 1); the origin is already set by then.
   const result = await runUp(request(), deps);
   assert.equal(result.ok, false);

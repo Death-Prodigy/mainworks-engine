@@ -14,7 +14,8 @@ import { installDirectory, readInstallRecord } from '../src/install/secrets.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { defaultChildRun } from '../src/child-runner.js';
 import { loopConfig } from './helpers/loop-fixture.js';
-import { recordedUp, runUp, upRequestFromArgs, type UpDependencies } from '../src/up.js';
+import { recordedUp, runUp, upRequestFromArgs } from '../src/up.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
 
 // GY-3269 AC-1: `install --push-auth gh` makes the operator's gh login the merge writer's
 // credential. Against a git remote that accepts only HTTPS with a token, and a stub gh standing in
@@ -171,14 +172,11 @@ test('integration:push-with-gh-login — preflight asks gh in the push child\'s 
 test('integration:push-with-gh-login — a rerun of up without the flag keeps --push-auth gh for every install child', async () => {
   const root = await temporaryDirectory('push-with-gh-login-up');
   const runs: string[][] = [];
-  const deps: UpDependencies = {
-    root, emit: () => {}, now: () => 0, sleep: async () => {},
-    serverUrl: async () => 'http://127.0.0.1:4310', masterToken: async () => 'm'.repeat(40), status: async () => null,
-    publishOnboarding: async () => null, landlockAbi: () => 9,
+  const deps = upDependenciesFixture(root, {
+    landlockAbi: () => 9,
     cli: async args => { runs.push(args); return args.includes('--plan') ? { code: 0, stdout: JSON.stringify({ preflight: [{ name: 'GitHub CLI', ok: true }] }) } : { code: 1, stdout: '', stderr: 'the run stops at install' }; },
-    gh: async () => ({ code: 0, stdout: '', stderr: '' }),
     git: async () => ({ code: 0, stdout: 'git@github.com:owner/project.git', stderr: '' }),
-  };
+  });
   await runUp({ repository: 'owner/project', provider: 'compose', agent: false, master: 'claude', pushAuth: 'gh' }, deps);
   runs.length = 0;
   await runUp(upRequestFromArgs([], recordedUp(root)), deps);

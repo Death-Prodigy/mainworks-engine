@@ -15,6 +15,7 @@ import { emptyDaemonState } from '../src/daemon/state.js';
 import { TrialRunnerError } from '../src/merge-writer/trial.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { onboardingCase, type OnboardingRun } from '../src/onboarding-time.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 
@@ -31,11 +32,9 @@ async function fixture(label: string) {
 }
 
 function reads(checkout: string, options: { suite: () => never | void; onboarding: (commit: string) => Promise<OnboardingRun>; trials?: string[] }): MergeWriterReads {
-  return {
-    baseBranch: 'main', now: Date.now,
+  return mergeWriterReadsFixture({
     fetch: async () => { git(checkout, 'fetch', '-q', 'origin', 'main'); return git(checkout, 'rev-parse', 'origin/main'); },
     git: async (args, extra) => execFileSync('git', ['-C', checkout, ...args], { encoding: 'utf8', env: { ...env, ...extra } }),
-    merge: async () => { throw new Error('unused'); },
     trial: async (commit, files, item) => {
       options.trials?.push(commit);
       if (files.includes('package.json')) options.suite();
@@ -43,10 +42,9 @@ function reads(checkout: string, options: { suite: () => never | void; onboardin
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {},
         e2e: proofs.map(proof => ({ proof, case: proof.slice(4), executed: 1, failed: 0 })) } as unknown as MergeTrialRun;
     },
-    push: async () => 'pushed', holds: async () => true, record: async () => undefined,
-    createWork: async () => ({ key: 'GY-900' }),
+    holds: async () => true, createWork: async () => ({ key: 'GY-900' }),
     gate: { root: checkout, repository, onboarding: options.onboarding },
-  } as MergeWriterReads;
+  });
 }
 
 const cycleWith = (mergeWriter: MergeWriterReads) =>

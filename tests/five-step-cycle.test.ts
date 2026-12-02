@@ -4,12 +4,11 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { cycleSteps, runCycle } from '../src/daemon/cycle.js';
 import { type DaemonState } from '../src/daemon/state.js';
-import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
-import type { Work } from '../src/model.js';
 import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
-import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-2877: the loop's cycle is snapshot, close, dispatch, merge writer, persist and nothing else.
@@ -38,10 +37,10 @@ function store() {
 
 function mergePorts() {
   const events: { key: string; kind: string }[] = [];
-  const ports = mergePortsFixture({ now: () => start, fetch: async () => tip,
+  const reads = mergeWriterReadsFixture({ now: () => start, fetch: async () => tip,
     trial: async () => ({ build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } }),
-    record: async (target: Pick<Work, 'key'>, event: MergeRecordEvent) => { events.push({ key: target.key, kind: event.kind }); } });
-  return { reads: { ...ports} as MergeWriterReads, events };
+    record: async (target, event) => { events.push({ key: target.key, kind: event.kind }); } });
+  return { reads, events };
 }
 
 test('unit:five-step-cycle — one cycle records exactly snapshot, close, dispatch, merge writer and persist in that order: the claimable item is dispatched, the submitted head trialled and merged, the Done item\'s session closed, the cursor persisted, and a bounded master heartbeat is recorded within dispatch', async () => {
@@ -92,14 +91,13 @@ test('unit:five-step-cycle — merging a head runs exactly one trial for it and 
     observation: { source: 'control-plane', candidate, files: ['src/app.ts'], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, baseTip: tip, baseTipContained: true, at: iso(start) } })];
   let trials = 0, now = start, baseTip = tip;
   const mergedSha = sha(`merge:${candidate.sha}`), events: MergeRecordEvent[] = [];
-  const ports = mergePortsFixture({
+  // Count the retired advisory read too, so restoring it makes this regression fail.
+  const reads = Object.assign(mergeWriterReadsFixture({
     now: () => now, fetch: async () => baseTip, merge: async head => ({ mergeSha: sha(`merge:${head}`), files: ['src/app.ts'] }),
     trial: async () => { trials += 1; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } }; },
     push: async mergeSha => { baseTip = mergeSha; return 'pushed'; },
     record: async (_target, event) => { events.push(event); },
-  });
-  // Count the retired advisory read too, so restoring it makes this regression fail.
-  const reads = { ...ports,  advisory: async () => { trials += 1; return { build: 'pass' as const, failed: [] }; } } as unknown as MergeWriterReads;
+  }), { advisory: async () => { trials += 1; return { build: 'pass' as const, failed: [] }; } });
   const effects = loopEffects({
     snapshot: async () => ({ work, now: iso(now) }),
     dispatch: async () => { throw new Error('nothing is dispatched'); },

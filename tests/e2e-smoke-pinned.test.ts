@@ -13,10 +13,10 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { controlPlaneRecordPath, readControlPlaneRecord } from '../src/deploy-watch.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { imageLock, withHostLock } from '../src/host-lock.js';
 import { startCluster, type LocalPaths } from '../src/install/local-runtime.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { withEnv } from './helpers/env.js';
 
@@ -81,9 +81,8 @@ test('unit:e2e-smoke-pinned — shardedCatalog lists .d files in one ls-tree and
   }) as unknown as MergeTrialRun;
   let inFlight = 0, maxConcurrent = 0, extraLsTreeCalls = 0;
   const ran: { host: string; cases: string[] }[] = [];
-  const reads = {
-    baseBranch: 'main', now: Date.now, fetch: async () => 'a'.repeat(40),
-    git: async (args: string[]) => {
+  const reads = mergeWriterReadsFixture({
+    git: async args => {
       inFlight++;
       if (inFlight > maxConcurrent) maxConcurrent = inFlight;
       try {
@@ -103,7 +102,7 @@ test('unit:e2e-smoke-pinned — shardedCatalog lists .d files in one ls-tree and
         inFlight--;
       }
     },
-    trial: async (_commit: string, _files: readonly string[], item: { criteria: { proofs: string[] }[] }) => {
+    trial: async (_commit, _files, item) => {
       const proofs = item.criteria.flatMap(criterion => criterion.proofs);
       if (proofs.length) ran.push({ host: 'local', cases: proofs });
       return passing(proofs);
@@ -113,10 +112,10 @@ test('unit:e2e-smoke-pinned — shardedCatalog lists .d files in one ls-tree and
       catalogHosts: async () => ({
         hosts: [{ name: 'gy-compute@remote', cores: 24, busy: 0, steal: 0, celsius: null, limit: 90, away: false }],
         close: async () => {},
-        run: async (host: string, _index: number, cases: readonly string[]) => { ran.push({ host, cases: [...cases] }); return passing(cases).e2e; },
+        run: async (host, _index, cases) => { ran.push({ host, cases: [...cases] }); return passing(cases).e2e!; },
       }),
     },
-  } as unknown as MergeWriterReads;
+  });
 
   const started = Date.now();
   const result = await batchGatePorts({ ...reads, git: reads.git! }, []).diagnose('b'.repeat(40));

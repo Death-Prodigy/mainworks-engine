@@ -9,11 +9,11 @@ import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord } from '
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { TrialRunHandle, TrialRunRequest } from '../src/merge-writer/trial-run.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
 
@@ -39,11 +39,9 @@ function world(checkout: string) {
   const runs = new Map<string, { request: TrialRunRequest }>(), inProcess: string[] = [], launched: string[] = [];
   let loops = 0;
   const handle = (directory: string, result: Promise<MergeTrialRun>): TrialRunHandle => ({ directory, mergeSha: runs.get(directory)!.request.mergeSha, trial: () => result, detach: () => {}, cancel: () => {} });
-  const reads = (restarted: boolean): MergeWriterReads => ({
-    baseBranch: 'main', now: Date.now,
+  const reads = (restarted: boolean) => mergeWriterReadsFixture({
     fetch: async () => { git(checkout, 'fetch', '-q', 'origin', 'main'); return git(checkout, 'rev-parse', 'origin/main'); },
     git: async (args, extra) => execFileSync('git', ['-C', checkout, ...args], { encoding: 'utf8', env: { ...process.env, ...extra } }),
-    merge: async () => { throw new Error('unused'); },
     trial: async commit => { inProcess.push(commit); return new Promise<MergeTrialRun>(() => {}); },
     launchTrialRun: request => {
       const directory = `/runs/diagnostics-${runs.size + 1}`;
@@ -55,10 +53,9 @@ function world(checkout: string) {
       const run = runs.get(ref.directory);
       return run && run.request.mergeSha === ref.mergeSha ? handle(ref.directory, Promise.resolve(passing(run.request))) : null;
     },
-    push: async () => 'pushed', holds: async () => true, record: async () => undefined,
-    createWork: async () => ({ key: 'GY-900' }),
+    holds: async () => true, createWork: async () => ({ key: 'GY-900' }),
     gate: { root: checkout, repository },
-  } as MergeWriterReads);
+  });
   const loop = () => ({ state: emptyDaemonState({ url: 'http://127.0.0.1:1', repository } as never), effects: { mergeWriter: reads(loops++ > 0) } as never, snapshot: { work: [], now: new Date().toISOString() } as never, performed: [], now: Date.now, log: () => {} });
   return { runs, inProcess, launched, loop };
 }

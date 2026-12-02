@@ -10,7 +10,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { mergePipeline, withMergePipeline } from '../src/pipeline-speed.js';
 import { actionlessCards, stalledCards } from '../src/model/actionless.js';
-import { mergeWriterIdle, mergeWriterStep, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterIdle, mergeWriterStep, mergeWriterSummary } from '../src/daemon/cycle-merge-writer.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { writeDaemonState, readDaemonState } from '../src/daemon/state.js';
 import { timedMergePorts } from '../src/daemon/trial-timings.js';
@@ -20,7 +20,7 @@ import { firstParentHolds, runTrial, trialCheckoutPrefix, trialMerge } from '../
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model/work.js';
-import { base, cycleConfig, iso, mergePortsFixture, sha, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
+import { base, cycleConfig, iso, mergePortsFixture, mergeWriterReadsFixture, sha, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
 import type { Dashboard } from '../web/pages/dashboard.js';
 import WorkPage from '../web/pages/work.js';
 import { boardFromStatus } from '../src/model/board.js';
@@ -68,7 +68,7 @@ function harness(): StepHarness {
   const made: StepHarness = { work, state: emptyDaemonState(config), events: [], report: null, finish: null, trialError: null, advance: () => {}, step: async () => {} };
   const ledger = workLedger(work);
   let clock = start, settle: (() => void) | null = null;
-  const ports = mergePortsFixture({
+  const reads = mergeWriterReadsFixture({
     now: () => clock, merge: async () => ({ mergeSha: sha('merge'), files: ['src/app.ts'] }),
     trial: async (_mergeSha, _files, _picked, _baseTip, onStep, onTiming) => {
       let current: string | undefined, began = clock;
@@ -84,7 +84,6 @@ function harness(): StepHarness {
       return ledger.record(target, event);
     },
   });
-  const reads: MergeWriterReads = { ...ports};
   const effects = { mergeWriter: reads, persist: async () => {} };
   made.advance = ms => { clock += ms; };
   made.step = async () => { clock += 1000; await mergeWriterStep({ state: made.state, effects, now: () => clock, snapshot: { work }, performed: [] } as unknown as Cycle); };
@@ -195,7 +194,7 @@ test('unit:trial-checkout-starts-promptly — the trial\'s checkout step starts 
   const work: Work[] = [item(repo.head, repo.baseTip)];
   const state = emptyDaemonState(config);
   const ledger = workLedger(work);
-  const ports = mergePortsFixture({
+  const reads = mergeWriterReadsFixture({
     fetch: async () => repo.baseTip,
     merge: (mergeHead, mergeBase) => trialMerge(repo.git, { head: mergeHead, baseTip: mergeBase }).then(merged => ('conflict' in merged ? merged : { mergeSha: merged.mergeSha, files: ['src.ts'] })),
     trial: async (mergeSha, files, picked, _baseTip, onStep, onTiming) => {
@@ -212,7 +211,6 @@ test('unit:trial-checkout-starts-promptly — the trial\'s checkout step starts 
       return ledger.record(target, event);
     },
   });
-  const reads: MergeWriterReads = { ...ports};
   const cycle = { state, effects: { mergeWriter: reads, persist: async () => {} }, now: () => Date.now(), snapshot: { work }, performed: [] } as unknown as Cycle;
   await mergeWriterStep(cycle);
   await mergeWriterIdle(state);

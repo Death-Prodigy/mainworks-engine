@@ -10,7 +10,7 @@ import type { Work } from '../src/model.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { loopEffects, loopState } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
-import { CycleWorld, cycleConfig, iso, ledgerOf, sha } from './helpers/merge-writer-cycle.js';
+import { CycleWorld, cycleConfig, iso, ledgerOf, mergeWriterReadsFixture, sha } from './helpers/merge-writer-cycle.js';
 
 // GY-3148: the deploy unit serves a new release while the merge writer's concurrent per-head
 // trials keep it never idle. The loop still restarts onto the served release within a bound — its
@@ -40,7 +40,7 @@ class World extends CycleWorld {
   }
   reads(extra: Partial<MergeWriterReads> = {}): MergeWriterReads {
     const world = this;
-    return {
+    return mergeWriterReadsFixture({
       ...this.ports(), parallel: this.parallel, cores: 8,
       merge: async (head, baseTip) => {
         const n = Array.from({ length: world.count }, (_, index) => index + 1).find(entry => world.head(entry) === head)!;
@@ -62,7 +62,7 @@ class World extends CycleWorld {
         return 'pushed';
       },
       ...extra,
-    };
+    });
   }
 }
 

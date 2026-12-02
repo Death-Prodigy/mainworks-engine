@@ -4,10 +4,10 @@ import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model.js';
 import type { LifecycleExec } from '../src/app-environments.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { listen } from './helpers/http-server.js';
 import { gitRepo } from './helpers/git-repo.js';
@@ -84,25 +84,25 @@ type Fixture = Awaited<ReturnType<typeof fixture>>;
 async function readsFor(fx: Fixture, lifecycle: ReturnType<Fixture['lifecycle']>, hold?: Promise<void>) {
   const { runTrialE2eCases, runTrialE2eGroup } = await import('../src/merge-writer/e2e-trial.js');
   const trials: { item: unknown; groups: { target: string; origin: string | undefined; proofs: readonly string[] }[]; log: string[] }[] = [];
-  const reads = {
-    baseBranch: 'main', now: Date.now, fetch: async () => fx.candidate,
-    git: async (args: string[], env?: Record<string, string>) => git(fx.repo, args, env),
+  const reads = mergeWriterReadsFixture({
+    fetch: async () => fx.candidate,
+    git: async (args, env) => git(fx.repo, args, env),
     gate: { root: fx.repo, repository: 'fixture/app', environments: lifecycle },
     createWork: async () => ({ key: 'GY-9' }),
-    trial: async (commit: string, _files: readonly string[], item: Pick<Work, 'key' | 'criteria'> & { environments?: Record<string, string> }) => {
+    trial: async (commit, _files, item) => {
       await hold;
       const proofs = item.criteria.flatMap(criterion => criterion.proofs);
       const record = { item, groups: [] as { target: string; origin: string | undefined; proofs: readonly string[] }[], log: [] as string[] };
       trials.push(record);
       const e2e = await runTrialE2eCases({ worktree: fx.repo, mergeSha: commit, proofs, env: { PATH: process.env.PATH ?? '' }, scratch: fx.home, budgetMs: 60_000,
-        holds: async path => existsSync(join(fx.repo, path)), log: line => record.log.push(line), origins: item.environments,
+        holds: async path => existsSync(join(fx.repo, path)), log: line => record.log.push(line), origins: (item as { environments?: Record<string, string> }).environments,
         runGroup: async (target, groupProofs, input, origin) => {
           record.groups.push({ target: target.id, origin, proofs: groupProofs });
           return origin ? runTrialE2eGroup(target, groupProofs, input, origin) : groupProofs.map(proof => ({ proof, case: proof.slice(4), executed: 1, failed: 0 }));
         } });
       return { build: 'pass', tests: { passed: 0, failed: [], files: 0 }, durationMs: 1, logTail: '', files: [], proofs: {}, e2e } as unknown as MergeTrialRun;
     },
-  } as unknown as MergeWriterReads;
+  });
   return { reads, trials };
 }
 

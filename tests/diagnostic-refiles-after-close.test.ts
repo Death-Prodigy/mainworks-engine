@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bootstrapGate, diagnosticsIntervalMs, runDiagnostics } from '../src/batch-gate.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { Work } from '../src/model.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 
 // GY-3973: a daily diagnostic failure that recurs after its item was done files a new item; while
 // that item is open it is reused and nothing is filed twice.
@@ -19,9 +19,9 @@ const hour = 3_600_000;
 function install() {
   const items: Work[] = [], receipts = new Map<string, { input: string; item: string }>(), filings: string[] = [], noted: string[] = [];
   let clock = Date.parse('2026-11-26T04:00:00Z'), tips = 0;
-  const reads = {
-    baseBranch: 'main', now: () => clock, git: async () => '',
-    createWork: async (input: unknown, idempotencyKey: string) => {
+  const reads = mergeWriterReadsFixture({
+    now: () => clock, git: async () => '',
+    createWork: async (input, idempotencyKey) => {
       const fingerprint = JSON.stringify(input), receipt = receipts.get(idempotencyKey);
       if (receipt) {
         if (receipt.input !== fingerprint) throw new Error('Idempotency key reused with different input');
@@ -33,8 +33,8 @@ function install() {
       items.push({ id: `id-${name}`, key: name, faultKey: key, stage: 'backlog', stageEnteredAt: at, updatedAt: at } as unknown as Work);
       return { key: name };
     },
-    note: async (item: { key: string }) => { noted.push(item.key); },
-  } as unknown as MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> };
+    note: async item => { noted.push(item.key); },
+  });
   const record = bootstrapGate('owner/project', 'b'.repeat(40));
   /** The ports a cycle builds over the work it holds. */
   const cycle = () => ({

@@ -2,10 +2,11 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { runCycle } from '../src/daemon/cycle.js';
-import { mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterSummary } from '../src/daemon/cycle-merge-writer.js';
 import { batchGateFlights } from '../src/daemon/trial-slots.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { loopFixture } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
@@ -32,16 +33,15 @@ async function world(t: TestContext, options: { mergeDelayMs?: number } = {}) {
   };
   const work = [queued(1), queued(2)];
   const started: string[] = [];
-  const reads = {
-    baseBranch: 'main', now: () => start, cores: 8, parallel: 4, memory: async () => null, fetch: async () => tip,
-    merge: async (head: string) => {
+  const reads = mergeWriterReadsFixture({
+    now: () => start, cores: 8, parallel: 4, memory: async () => null, fetch: async () => tip,
+    merge: async head => {
       if (options.mergeDelayMs) await new Promise(resolve => setTimeout(resolve, options.mergeDelayMs));
       return { mergeSha: sha(`merge:${head}`), files: ['src/app.ts'] };
     },
     // Each merge trial stays running, so the test sees what runs at once.
-    trial: async (mergeSha: string) => { started.push(mergeSha); return new Promise<MergeTrialRun>(() => {}); },
-    push: async () => 'pushed', holds: async () => false, record: async () => {},
-  } as unknown as MergeWriterReads;
+    trial: async mergeSha => { started.push(mergeSha); return new Promise<MergeTrialRun>(() => {}); },
+  });
   const { config, state, effects } = loopFixture({ config: { run: { mergeWriter: { deployKeyFile: '/keys/deploy' }, trialCap: { value: 1, until: iso(start + 3_600_000) } } }, effects: { snapshot: async () => ({ work, now: iso(start) }), dispatchTick: async () => {}, mergeWriter: reads } });
   // A gate run in flight beside the loop, as batchGateStep leaves it; it never settles here.
   batchGateFlights.set(state, { gate: new Promise<void>(() => {}), diagnostics: null });

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { bootstrapGate, gateChecks } from '../src/batch-gate.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { loadCases } from '../src/e2e/case.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 const e2eCase = (id: string, secrets?: string[]) => JSON.stringify({
@@ -26,17 +26,7 @@ test('unit:batch-gate-skips-secret-cases — batch gate catalog omits secret-dec
       'e2e/cases/empty-secrets.json': e2eCase('empty-secrets', []),
     },
   });
-  const reads = {
-    baseBranch: 'main',
-    now: Date.now,
-    fetch: async () => head,
-    git: async (args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }),
-    merge: async () => { throw new Error('unused'); },
-    trial: async () => { throw new Error('unused'); },
-    push: async () => 'pushed' as const,
-    holds: async () => true,
-    record: async () => undefined,
-  } as unknown as MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> };
+  const reads = mergeWriterReadsFixture({ fetch: async () => head, holds: async () => true, git: async args => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }) });
 
   const ports = batchGatePorts(reads, []);
   const catalog = await ports.catalog(head);

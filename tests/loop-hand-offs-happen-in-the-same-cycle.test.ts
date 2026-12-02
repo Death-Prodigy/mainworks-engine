@@ -12,7 +12,7 @@ import type { Work } from '../src/model.js';
 import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
 import { workFixture } from './helpers/work-fixture.js';
-import { CycleWorld, TrialRun, base, iso, sha } from './helpers/merge-writer-cycle.js';
+import { CycleWorld, TrialRun, base, iso, mergeWriterReadsFixture, sha } from './helpers/merge-writer-cycle.js';
 
 // GY-3965: a change moves to its next station in the same loop cycle. Each case records the
 // loop's effects in order, with a marker where each cycle begins.
@@ -40,7 +40,7 @@ class World extends CycleWorld {
   reads(options: { parallel: number; adopt?: boolean; memory?: () => Promise<null> }): MergeWriterReads {
     const world = this;
     const handle = (run: TrialRun): TrialRunHandle => ({ directory: run.directory, mergeSha: run.spec.mergeSha, trial: () => run.watch(), detach: () => {}, cancel: () => { world.runs.delete(run.spec.key); } });
-    return {
+    return mergeWriterReadsFixture({
       ...this.ports(),
       merge: async (head, tip) => { const mergeSha = sha(`merge:${head}:${tip}`); world.merges.set(mergeSha, head); return { mergeSha, files: ['src/item.ts'] }; },
       push: async mergeSha => {
@@ -62,7 +62,7 @@ class World extends CycleWorld {
         return handle(run);
       } } : {}),
       stopTrialRun: ref => { for (const run of world.runs.values()) if (run.directory === ref.directory) world.runs.delete(run.spec.key); },
-    } as MergeWriterReads;
+    });
   }
 }
 
@@ -82,7 +82,7 @@ test(`${proof} — the merge step starts without waiting for a dispatch tick alr
   const effects = loopEffects({
     snapshot: async () => { order.push('snapshot'); return { work: [], now: iso(clock) }; },
     dispatchTick: () => { ticks++; order.push('tick'); return new Promise<void>(resolve => { finishTick = resolve; }); },
-    mergeWriter: { memory: async () => { order.push('merge step'); return null; } } as unknown as MergeWriterReads,
+    mergeWriter: mergeWriterReadsFixture({ memory: async () => { order.push('merge step'); return null; } }),
   });
   // Cycle 1 starts the tick, which outlasts the cycle's wait for it.
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -147,7 +147,7 @@ test(`${proof} — a worker launch does not wait for the reviews-and-trials step
       dispatched++;
     },
     // The merge step holds until both workers are launched (or a second has passed).
-    mergeWriter: { memory: async () => { order.push('merge step'); await until(() => dispatched === 2, 'both workers are dispatched', 1_000, 5); order.push('merge step ends'); return null; } } as unknown as MergeWriterReads,
+    mergeWriter: mergeWriterReadsFixture({ memory: async () => { order.push('merge step'); await until(() => dispatched === 2, 'both workers are dispatched', 1_000, 5); order.push('merge step ends'); return null; } }),
   });
   const launcher = new Launcher();
   await runCycle(config, state, effects, () => clock, launcher, () => {});
