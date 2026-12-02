@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { gateLimitMs, runGate, type GatePorts } from '../src/batch-gate.js';
+import { gateLimitMs, runGate } from '../src/batch-gate.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { trialLoad } from '../src/merge-writer/trial-load.js';
-import { gateRecord } from './helpers/gate-world.js';
+import { gatePortsFixture, gateRecord } from './helpers/gate-world.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
 
@@ -59,11 +59,8 @@ exit 0
 test('integration:batch-gate-not-heat-blocked — a check\'s budget is the gate\'s own remaining time: 50 minutes of excused waiting extend it, and it is stopped once its own time is spent', async () => {
   const clock = { now: Date.parse('2026-11-17T08:00:00Z') };
   let waiting = false, signal: AbortSignal | undefined;
-  const ports: GatePorts = {
-    now: () => clock.now, fetch: async () => 'b'.repeat(40), landings: async () => [], files: async () => ['src/a.ts'], catalog: async () => [], core: async () => [],
-    waiting: () => waiting, revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }),
-    run: (_commit, _checks, _files, _timeoutMs, stop) => { signal = stop; return new Promise<string[]>((_, reject) => stop!.addEventListener('abort', () => reject(new Error('stopped')))); },
-  };
+  const ports = gatePortsFixture({ now: () => clock.now, waiting: () => waiting,
+    run: (_commit, _checks, _files, _timeoutMs, stop) => { signal = stop; return new Promise<string[]>((_, reject) => stop!.addEventListener('abort', () => reject(new Error('stopped')))); } });
   const gate = runGate(ports, gateRecord('a'.repeat(40)));
   const sleep = () => new Promise(resolve => setTimeout(resolve, 1300));
   await until(() => signal, 'the gate starts its check', 1_300);

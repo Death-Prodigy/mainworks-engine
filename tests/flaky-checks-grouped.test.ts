@@ -11,6 +11,7 @@ import { flowItems } from '../src/server/flow.js';
 import { FlowLine } from '../web/pages/work.js';
 import { adminToken, cycleUntil, pipelineWorld, worldLoop } from './helpers/pipeline-world.js';
 import { apiOk } from './helpers/api.js';
+import { gatePortsFixture } from './helpers/gate-world.js';
 
 // GY-3849: the flow numbers list the five test files that most often failed a trial or release check
 // and passed on rerun, with the latest occurrence's first failing assertion line and when it last failed (GY-4069).
@@ -54,17 +55,15 @@ test('integration:flaky-checks-grouped — each failing file of a trial\'s TAP k
 test('integration:flaky-checks-grouped — a release check records each test file its rerun, or its trial\'s own rerun, passed', async () => {
   const tip = 'b'.repeat(40), seen = { assertions: {} as Record<string, string>, flaked: new Set<string>() };
   let runs = 0;
-  const ports: batchGate.GatePorts = {
-    now: () => Date.now(), fetch: async () => tip, landings: async () => [], files: async () => ['tests/a.test.ts'], catalog: async () => [], core: async () => [],
-    seen,
+  const ports = gatePortsFixture({
+    fetch: async () => tip, files: async () => ['tests/a.test.ts'], seen,
     run: async () => {
       if (++runs > 1) return [];
       Object.assign(seen.assertions, { 'tests/a.test.ts': 'a line', 'tests/b.test.ts': 'b line' });
       seen.flaked.add('tests/b.test.ts');
       return ['test:tests/a.test.ts'];
     },
-    revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }),
-  };
+  });
   const record = batchGate.bootstrapGate('owner/project', 'a'.repeat(40));
   assert.equal((await batchGate.runGate(ports, record)).outcome, 'verified');
   assert.deepEqual(record.flakes?.map(({ file, assertion }) => ({ file, assertion })), [{ file: 'tests/b.test.ts', assertion: 'b line' }, { file: 'tests/a.test.ts', assertion: 'a line' }]);

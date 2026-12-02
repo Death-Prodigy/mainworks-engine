@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { gateBoundMs, gateCeilingMs, gateLimitMs, runGate, type GatePorts, type GateRecord } from '../src/batch-gate.js';
-import { gateRecord } from './helpers/gate-world.js';
+import { gateBoundMs, gateCeilingMs, gateLimitMs, runGate, type GateRecord } from '../src/batch-gate.js';
+import { gatePortsFixture, gateRecord } from './helpers/gate-world.js';
 
 // GY-3507: on vishrog on 2026-11-18 a batch gate ran from 07:12 with a 16.7-hour trial timeout on a
 // cool host: its bound was 1.5x the diagnostics' catalog time, a wall-clock figure that waits and
@@ -16,15 +16,12 @@ const runs = (...minutes: number[]) => minutes.map((ms, index) => ({ ms: ms * mi
 async function gate(record: GateRecord, workMs: number, waitMs = 0) {
   let clock = Date.parse('2026-11-18T08:00:00Z'), waiting = false;
   const limits: number[] = [];
-  const ports: GatePorts = {
-    now: () => clock, fetch: async () => tip, landings: async () => [], files: async () => ['src/a.ts'], catalog: async () => [], core: async () => [],
+  const ports = gatePortsFixture({ now: () => clock, fetch: async () => tip, waiting: () => waiting,
     run: async (_commit, _checks, _files, timeoutMs) => {
       limits.push(timeoutMs);
       if (waitMs) { waiting = true; clock += waitMs; await new Promise(resolve => setTimeout(resolve, 1300)); waiting = false; }
       clock += workMs; return [];
-    },
-    waiting: () => waiting, revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }),
-  };
+    } });
   return { outcome: await runGate(ports, record), limits };
 }
 

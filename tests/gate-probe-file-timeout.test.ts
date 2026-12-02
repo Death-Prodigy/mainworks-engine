@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { runGate, type GatePorts } from '../src/batch-gate.js';
+import { runGate } from '../src/batch-gate.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gateRecord } from './helpers/gate-world.js';
+import { gatePortsFixture, gateRecord } from './helpers/gate-world.js';
 
 // GY-3620: on 2026-11-21 from 19:55Z nothing deployed: two batch gates timed out and a third spent
 // 16+ minutes probing tests/affected-after-back-merge.test.ts on the verified commit, while a merge
@@ -33,17 +33,15 @@ async function gate(hangs: 'rerun' | 'probe') {
   await writeFile(file, "import { test } from 'node:test';\ntest('never ends', () => new Promise(() => setInterval(() => {}, 1000)));\n");
   const started = Date.now(), steps: string[] = [];
   let tipRuns = 0;
-  const ports: GatePorts = {
-    now: () => started + (Date.now() - started) * speed,
-    fetch: async () => tip, landings: async () => [], files: async () => ['tests/hang.test.ts'], catalog: async () => [], core: async () => [],
+  const ports = gatePortsFixture({
+    now: () => started + (Date.now() - started) * speed, fetch: async () => tip, files: async () => ['tests/hang.test.ts'],
     run: async (commit, _checks, _files, _timeoutMs, signal, onStep) => {
       const step = commit === tip ? (++tipRuns === 1 ? 'main' : 'rerun') : 'probe';
       steps.push(step);
       onStep?.('tests');
       return step === hangs ? runFile(file, signal) : [check];
     },
-    revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }),
-  };
+  });
   const outcome = await runGate(ports, gateRecord(verified));
   return { outcome, steps, wallMs: Date.now() - started };
 }
@@ -67,9 +65,8 @@ test('e2e:gate-probe-file-timeout — a gate whose verified-commit probe hits a 
 test('integration:gate-probe-file-timeout — an e2e case in the rerun keeps its own step timeouts: one that runs past five minutes and passes is not stopped as a test file', { timeout: 60_000 }, async () => {
   const started = Date.now(), e2e = 'e2e:slow-case';
   let tipRuns = 0;
-  const ports: GatePorts = {
-    now: () => started + (Date.now() - started) * speed,
-    fetch: async () => tip, landings: async () => [], files: async () => [], catalog: async () => ['slow-case'], core: async () => [],
+  const ports = gatePortsFixture({
+    now: () => started + (Date.now() - started) * speed, fetch: async () => tip, files: async () => [], catalog: async () => ['slow-case'],
     run: async (commit, _checks, _files, _timeoutMs, signal, onStep) => {
       if (commit !== tip || ++tipRuns === 1) return [e2e];
       onStep?.('tests: e2e');
@@ -77,8 +74,7 @@ test('integration:gate-probe-file-timeout — an e2e case in the rerun keeps its
       await new Promise<void>(resolve => { const timer = setTimeout(resolve, 15 * 60_000 / speed); signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true }); });
       return signal?.aborted ? [e2e] : [];
     },
-    revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }),
-  };
+  });
   const outcome = await runGate(ports, gateRecord(verified));
   assert.equal(outcome.outcome, 'verified', `the e2e rerun was cut short: ${JSON.stringify(outcome)}`);
   assert.deepEqual(outcome.outcome === 'verified' && outcome.flakes, [e2e]);
@@ -90,9 +86,8 @@ test('integration:gate-probe-file-timeout — a rerun of an e2e case and a hangi
   await writeFile(file, "import { test } from 'node:test';\ntest('never ends', () => new Promise(() => setInterval(() => {}, 1000)));\n");
   const started = Date.now(), e2e = 'e2e:flaky-case';
   let tipRuns = 0;
-  const ports: GatePorts = {
-    now: () => started + (Date.now() - started) * speed,
-    fetch: async () => tip, landings: async () => [], files: async () => ['tests/hang.test.ts'], catalog: async () => ['flaky-case'], core: async () => [],
+  const ports = gatePortsFixture({
+    now: () => started + (Date.now() - started) * speed, fetch: async () => tip, files: async () => ['tests/hang.test.ts'], catalog: async () => ['flaky-case'],
     run: async (commit, checks, _files, _timeoutMs, signal, onStep) => {
       if (commit === tip && ++tipRuns === 1) return [e2e, check];
       if (commit !== tip) return [check];
@@ -100,8 +95,7 @@ test('integration:gate-probe-file-timeout — a rerun of an e2e case and a hangi
       onStep?.('tests');
       return runFile(file, signal);
     },
-    revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }),
-  };
+  });
   const outcome = await runGate(ports, gateRecord(verified));
   assert.equal(outcome.outcome, 'verified', JSON.stringify(outcome));
   assert.deepEqual(outcome.outcome === 'verified' && [outcome.flakes, outcome.knownRed], [[e2e], [check]]);

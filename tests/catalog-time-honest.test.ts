@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
-import { bootstrapGate, catalogFits, gateLimitMs, gateRecordPath, measuredCatalogMs, readGateRecord, runDiagnostics, runGate, writeGateRecord, type GatePorts } from '../src/batch-gate.js';
+import { bootstrapGate, catalogFits, gateLimitMs, gateRecordPath, measuredCatalogMs, readGateRecord, runDiagnostics, runGate, writeGateRecord } from '../src/batch-gate.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
@@ -11,6 +11,7 @@ import { TrialTimeoutError } from '../src/merge-writer/trial.js';
 import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { gatePortsFixture } from './helpers/gate-world.js';
 
 const start = Date.parse('2030-01-01T00:00:00Z'), elapsed = 90 * 60_000, short = 464_165;
 const repository = 'owner/project', verified = 'a'.repeat(40), tip = 'b'.repeat(40);
@@ -30,16 +31,14 @@ test('integration:catalog-time-honest — a whole-catalog trial timeout is measu
   let clock = start, calls = 0;
   const record = { ...bootstrapGate(repository, verified), catalogMs: short };
   const selections: string[][] = [];
-  const ports: GatePorts = {
-    now: () => clock, fetch: async () => tip, landings: async () => [], files: async () => ['app.ts'],
-    catalog: async () => ['smoke', 'unrelated'], core: async () => [], file: async () => ({ item: null }),
-    revert: async () => { throw new Error('unused'); },
+  const ports = gatePortsFixture({
+    now: () => clock, fetch: async () => tip, files: async () => ['app.ts'], catalog: async () => ['smoke', 'unrelated'],
     run: async (_commit, checks) => {
       selections.push([...checks]);
       if (++calls === 1) { clock += gateLimitMs; throw new TrialTimeoutError('tests', gateLimitMs, 'catalog timed out'); }
       return [];
     },
-  };
+  });
   assert.equal((await runGate(ports, record)).outcome, 'timeout');
   assert.ok(measuredCatalogMs(record, clock)! >= gateLimitMs);
   assert.equal(catalogFits(record, clock), false);

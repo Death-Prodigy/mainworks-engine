@@ -2,7 +2,7 @@ import type { TestContext } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord, type GateRecord } from '../../src/batch-gate.js';
+import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord, type GatePorts, type GateRecord } from '../../src/batch-gate.js';
 import type { MergeWriterReads } from '../../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../../src/daemon/state.js';
 import type { MergeTrialRun } from '../../src/merge-writer/executor.js';
@@ -21,6 +21,12 @@ export const iso = (at: number) => new Date(at).toISOString();
 
 /** A gate record bootstrapped at `verified` (repository owner/project), with `fields` over it. */
 export const gateRecord = (verified: string, fields: Partial<GateRecord> = {}): GateRecord => ({ ...bootstrapGate('owner/project', verified), ...fields });
+
+/** Pure gate ports with no-op defaults and `overrides` over them. */
+export const gatePortsFixture = (overrides: Partial<GatePorts> = {}): GatePorts => ({
+  now: () => Date.now(), fetch: async () => 'b'.repeat(40), landings: async () => [], files: async () => ['src/a.ts'],
+  catalog: async () => [], core: async () => [], run: async () => [], revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }), ...overrides,
+});
 
 export interface GateWorldOptions {
   repository?: string;
