@@ -6,11 +6,11 @@ import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
-import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { apiOk } from './helpers/api.js';
 import { daemonStatePath, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
 import { cpuCelsius } from '../src/daemon/cpu-pressure.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { MasterConfig, WorkerProfile } from '../src/master/profiles.js';
@@ -92,14 +92,14 @@ test(`${proof} — with crit-105C sensors the limit is 85C: at 96C (the hottest 
   let stat = 0;
   const ticks: (string | undefined)[] = [];
   const dispatched: string[] = [];
-  const ports = mergePortsFixture({ fetch: async () => 'b'.repeat(40), merge: async () => { throw new Error('nothing to merge'); }, trial: async () => { throw new Error('nothing to trial'); } });
+  const mergeWriter = mergeWriterReadsFixture({ fetch: async () => 'b'.repeat(40), merge: async () => { throw new Error('nothing to merge'); }, trial: async () => { throw new Error('nothing to trial'); }, parallel: 4, cores: 24 });
   const daemon = loopEffects({
     snapshot: coordinationSnapshot,
     credentials: async () => ({ w1: { available: true, reason: null } }),
     dispatch: async item => { dispatched.push(item.key); return { pane: 'pane-gy1', epoch: 1 }; },
     cpuPressure: async () => ({ ...calm(stat += 1000), celsius: await cpuCelsius(sensors) }),
     dispatchTick: async (_snapshot, held) => { ticks.push(held); },
-    mergeWriter: { ...ports, parallel: 4, cores: 24 } as MergeWriterReads,
+    mergeWriter,
   });
   // The guard averages the last 120 s, so each cycle here reads a minute after the last.
   let clock = Date.now();

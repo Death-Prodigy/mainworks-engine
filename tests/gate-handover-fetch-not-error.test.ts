@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { gateRecordPath, readGateRecord, writeGateRecord, type GateRecord } from '../src/batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { runDaemon } from '../src/daemon/run.js';
 import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gateRecord } from './helpers/gate-world.js';
 
@@ -25,8 +25,8 @@ async function cycleWithFailingFetch(label: string, interrupted: (stop: () => vo
     lastOutcome: { tip: 'b'.repeat(40), outcome: 'verified', reason: null, finishedAt: '2030-01-01T00:00:00.000Z' } });
   await writeGateRecord(file, previous);
   const host = new EventEmitter() as unknown as NodeJS.Process, logs: string[] = [];
-  const mergeWriter = { baseBranch: 'main', now: Date.now, gate: { root, repository }, git: async () => '',
-    fetch: async () => { interrupted(() => host.emit('SIGUSR2')); throw new Error(fetchFailure); } } as unknown as MergeWriterReads;
+  const mergeWriter = mergeWriterReadsFixture({ gate: { root, repository }, git: async () => '',
+    fetch: async () => { interrupted(() => host.emit('SIGUSR2')); throw new Error(fetchFailure); } });
   const effects = loopEffects({ decisions: async () => ({ decisions: [] }), github: unused, merge: unused, mergeWriter } as Record<string, unknown>);
   await runDaemon(config, loopState(config), effects, { once: true, intervalMs: 20_000, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], process: host, log: line => logs.push(line) });
   return { file, logs, previous };

@@ -9,6 +9,7 @@ import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { commands } from '../src/engine/commands/schemas.js';
 import { git } from './helpers/git-repo.js';
 import { gateWorld } from './helpers/gate-world.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 
 // GY-3568: a gate filing in a managed repository binds that repository's own E2E case, never
 // Mainworks's create-work-item, so the known red it names can be accepted where it was filed.
@@ -36,10 +37,10 @@ test('unit:gate-filing-repository-catalog — a filing outside Mainworks binds t
   assert.deepEqual(controlPlaneUpgradeItem(record).criteria[1]!.proofs, ['manual:control-plane-current', 'e2e:create-work-item']);
   // The gate's own port passes the gated repository through.
   const filed: { criteria: { proofs: string[] }[] }[] = [];
-  const reads = {
-    baseBranch: 'main', now: Date.now, git: async () => '', gate: { root: '/gate', repository: managed },
-    createWork: async (item: { criteria: { proofs: string[] }[] }) => { filed.push(item); return { key: 'GY-1' }; },
-  } as unknown as MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> };
+  const reads = mergeWriterReadsFixture({
+    git: async () => '', gate: { root: '/gate', repository: managed },
+    createWork: async item => { filed.push(item as { criteria: { proofs: string[] }[] }); return { key: 'GY-1' }; },
+  });
   await batchGatePorts(reads, []).file({ key: 'diagnostic:build', title: 'Diagnostic failure on main: build', description: 'Red.' });
   assert.equal(filed.length, 1);
   assert.deepEqual(filed[0]!.criteria[1]!.proofs, [repaired, 'e2e:build-pinned']);

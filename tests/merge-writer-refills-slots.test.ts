@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { mergeWriterIdle, mergeWriterInFlight, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { TrialRunHandle } from '../src/merge-writer/trial-run.js';
-import type { MergePorts, MergeTrialRun } from '../src/merge-writer/executor.js';
+import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { DaemonState } from '../src/daemon/state.js';
-import { CycleWorld, TrialRun, cycleConfig, iso, sha } from './helpers/merge-writer-cycle.js';
+import { CycleWorld, TrialRun, cycleConfig, iso, mergeWriterReadsFixture, sha } from './helpers/merge-writer-cycle.js';
 import { until } from './helpers/until.js';
 
 // GY-3182: with `parallel` slots, a head that becomes due while another head's trial runs starts
@@ -31,11 +31,10 @@ class World extends CycleWorld {
   private live() { return [...this.runs.values()].filter(run => !run.finished).length; }
   reads(adopt: boolean): MergeWriterReads {
     const world = this;
-    const ports: MergePorts = { ...super.ports(), merge: async (head, tip) => { await new Promise(resolve => setTimeout(resolve, world.mergeMs)); return { mergeSha: sha(`merge:${head}:${tip}`), files: ['src/item.ts'] }; } };
     const handle = (run: TrialRun): TrialRunHandle => ({ directory: run.directory, mergeSha: run.spec.mergeSha, trial: () => run.watch(), detach: () => {}, cancel: () => { world.runs.delete(run.spec.key); } });
-    return {
-      ...ports,
-      parallel: 3, cores: 8,
+    return mergeWriterReadsFixture({
+      ...super.ports(), parallel: 3, cores: 8,
+      merge: async (head, tip) => { await new Promise(resolve => setTimeout(resolve, world.mergeMs)); return { mergeSha: sha(`merge:${head}:${tip}`), files: ['src/item.ts'] }; },
       launchTrialRun: spec => {
         const run = new TrialRun(spec, `/runs/${spec.key}-${spec.head.slice(0, 8)}`);
         world.runs.set(spec.key, run); world.launches.push(spec.key);
@@ -47,7 +46,7 @@ class World extends CycleWorld {
         return run && run.spec.mergeSha === ref.mergeSha && run.directory === ref.directory ? handle(run) : null;
       } } : {}),
       stopTrialRun: ref => { for (const run of world.runs.values()) if (run.directory === ref.directory) world.runs.delete(run.spec.key); },
-    };
+    });
   }
   /** A run reaches its verdict and leaves the set of running trials. */
   finish(key: string) { const run = this.runs.get(key)!; run.finish(pass); run.finished = true; }

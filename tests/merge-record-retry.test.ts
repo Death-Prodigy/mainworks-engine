@@ -4,11 +4,11 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import type { DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { mergeRecordKey, mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeRecordKey, mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
 import type { MergePorts, MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
-import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -61,10 +61,9 @@ function coordinator(options: { loseReply?: (event: MergeRecordEvent) => boolean
     return { stored: key };
   };
   // Every call reads a later clock, so a write rebuilt on a retry would carry new input.
-  const ports = mergePortsFixture({ now: () => (clock += 1000), fetch: async () => tip,
+  const reads = mergeWriterReadsFixture({ now: () => (clock += 1000), fetch: async () => tip,
     trial: async mergeSha => ({ build: options.failTrial ? 'fail' : 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1000, logTail: mergeSha, files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } }),
     push: async mergeSha => { pushes++; pushed.add(mergeSha); return 'pushed'; }, holds: async mergeSha => pushed.has(mergeSha), record });
-  const reads: MergeWriterReads = { ...ports};
   const work = () => { const item = submitted(); return [{ ...item, mergeLedger: ledger, reworkRequested: reworked, ...(ledger?.state === 'reconciled' ? { stage: 'done' } : {}) } as Work]; };
   const effects = loopEffects({ snapshot: async () => ({ work: work(), now: iso(start) }), mergeWriter: reads, rework: async (item: Work) => { reworks.push({ head: item.candidate?.sha }); reworked = true; } });
   return { effects, sent, reworks, ledger: () => ledger, pushes: () => pushes };

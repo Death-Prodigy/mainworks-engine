@@ -6,6 +6,7 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../../src/child-runner.js';
 import { masterStatusReport } from '../../src/cli/master-status.js';
+import type { MergeWriterReads } from '../../src/daemon/cycle-merge-writer.js';
 import { daemonStatePath, emptyDaemonState } from '../../src/daemon/state.js';
 import { herdrSubcommand, isHerdrCommand } from '../../src/master/herdr.js';
 import { mergeRecordKinds, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../../src/merge-writer/executor.js';
@@ -95,6 +96,13 @@ export const mergePortsFixture = (overrides: Partial<MergePorts> = {}): MergePor
   trial: async () => ({ build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: ['tests/app.test.ts'], proofs: {} }),
   push: async () => 'pushed', holds: async () => false, record: async () => {}, ...overrides,
 });
+
+/** Default MergeWriterReads for tests: mergePortsFixture defaults with optional MergeWriterReads overrides. */
+export function mergeWriterReadsFixture(overrides: Partial<MergeWriterReads> & { git: NonNullable<MergeWriterReads['git']> }): MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> };
+export function mergeWriterReadsFixture(overrides?: Partial<MergeWriterReads>): MergeWriterReads;
+export function mergeWriterReadsFixture(overrides: Partial<MergeWriterReads> = {}): MergeWriterReads {
+  return { ...mergePortsFixture(), ...overrides };
+}
 
 /** Main's chain and the ledger of items GY-1..GY-`submitted`, with the ports a merge writer that launches detached trial runs needs. */
 export class CycleWorld {

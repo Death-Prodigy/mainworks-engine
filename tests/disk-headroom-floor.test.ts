@@ -10,7 +10,7 @@ import { masterCauses } from '../src/daemon/master-stalled-delivery.js';
 import { processPidNamespace, processStartTicks } from '../src/tmp-reclaim.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
-import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3122: below the free-space floor the loop reclaims only its own leftovers, and while still below starts no trial or worker.
@@ -37,13 +37,13 @@ function fixture(free: number[], reclaimed: string[] = []) {
       observation: { source: 'control-plane', candidate, files: ['src/app.ts'], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, baseTip: tip, baseTipContained: true, at: iso(start) } }),
   ];
   const seen = { dispatched: [] as string[], trials: 0, reclaims: 0, readings: 0 };
-  const ports = mergePortsFixture({ now: () => start, fetch: async () => tip,
+  const ports = mergeWriterReadsFixture({ now: () => start, fetch: async () => tip,
     trial: async () => { seen.trials += 1; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } }; } });
   const effects = loopEffects({
     snapshot: async () => ({ work, now: iso(start) }),
     credentials: async () => ({ w1: { available: true, reason: null } }),
     dispatch: async target => { seen.dispatched.push(target.key); return { pane: 'p1', epoch: 1 }; },
-    mergeWriter: ports as MergeWriterReads,
+    mergeWriter: ports,
     diskVolumes: async () => [{ path: '/home', freeBytes: free[Math.min(seen.readings++, free.length - 1)]! * 1e9 }],
     reclaimDisk: async () => { seen.reclaims += 1; return reclaimed; },
   });
