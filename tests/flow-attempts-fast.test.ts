@@ -24,29 +24,52 @@ let store: Store, url: string;
 let fixture: pg.Client;
 
 after(async () => { await fixture?.end(); });
-useTestStore('flow-attempts-fast', { credentials: [{ id: 'operator', role: 'admin', sessionKind: 'human', token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }] }, async ctx => {
+useTestStore('flow-attempts-fast', { credentials: [{ id: 'operator', role: 'admin', sessionKind: 'human', token: adminToken }, { id: 'master', role: 'coordinator', token: coordinatorToken }], storeOptions: { migrated: true } }, async ctx => {
   ({ store, url } = ctx); ctx.engine.gitRunner = null;
   const { id } = (await api(url, adminToken, 'work', { body: { title: 'Template', why: 'Flow is measured.', simplest: 'Read it.', type: 'feature', criteria: [{ id: 'AC-1', text: 'It works', proofs: ['e2e:fixture'] }] } })).body as { id: string };
   fixture = new pg.Client({ connectionString: (store.pool as unknown as { options: { connectionString: string } }).options.connectionString }); await fixture.connect();
   const template = (await fixture.query('SELECT document FROM work_items WHERE id=$1', [id])).rows[0].document;
-  // Half the items worked on this week (open, attempts in the last 6 days); half settled a month ago with no event since. Each carries 60 attempts and a padded timeline.
+  // Half the items worked on this week (open, attempts in the last 6 days); half settled a month ago with no event since. Each carries 60 attempts and a padded timeline (~12 KB, well over Postgres's 2 KB TOAST threshold and above the live ledger's ~5 KB average).
   const attempts = (fromDays: string) => `(SELECT jsonb_agg(jsonb_build_object('epoch', a, 'owner', 'worker', 'claimedAt', to_char((now() - interval '${fromDays}' + make_interval(mins => a * 60)) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
       'endedAt', CASE WHEN a < ${ATTEMPTS} THEN to_char((now() - interval '${fromDays}' + make_interval(mins => a * 60 + 30)) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') END,
-      'end', CASE WHEN a < ${ATTEMPTS} THEN (ARRAY['submitted','released','expired'])[1 + a % 3] END, 'note', repeat(md5(a::text), 4)) ORDER BY a) FROM generate_series(1, ${ATTEMPTS}) a)`;
-  const timeline = `(SELECT jsonb_agg(jsonb_build_object('at', n, 'text', repeat(md5((n * g.n)::text), 8))) FROM generate_series(1, 200) n)`;
-  await fixture.query(`INSERT INTO work_items(id, document) SELECT g.id, $1::jsonb || jsonb_build_object('id', g.id::text, 'key', 'GY-' || (g.n + 100), 'timeline', ${timeline}) || CASE WHEN g.n <= ${ACTIVE}
-      THEN jsonb_build_object('stage', 'build', 'stageEnteredAt', to_char((now() - interval '1 day') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'pipeline', jsonb_build_object('attempts', ${attempts('6 days')}))
-      ELSE jsonb_build_object('stage', 'done', 'stageEnteredAt', to_char((now() - interval '30 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'nextAction', null, 'queue', null, 'lease', null,
-        'actionQueue', jsonb_build_object('actions', '[]'::jsonb), 'sessions', '[]'::jsonb,
-        'delivery', jsonb_build_object('mergedAt', to_char((now() - interval '30 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'mergeSha', repeat('a', 40), 'authorizationRevision', 1),
-        'pipeline', jsonb_build_object('attempts', ${attempts('40 days')})) END
-    FROM (SELECT gen_random_uuid() AS id, n FROM generate_series(1, ${ITEMS}) n) g`, [template]);
+      'end', CASE WHEN a < ${ATTEMPTS} THEN (ARRAY['submitted','released','expired'])[1 + a % 3] END) ORDER BY a) FROM generate_series(1, ${ATTEMPTS}) a)`;
+  const timeline = `(SELECT jsonb_agg(jsonb_build_object('at', n, 'text', repeat(md5(n::text), 8))) FROM generate_series(1, 8) n)`;
+  const { rows: [proto] } = await fixture.query(`SELECT
+    $1::jsonb || jsonb_build_object('timeline', ${timeline}, 'stage', 'build', 'stageEnteredAt', to_char((now() - interval '1 day') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'pipeline', jsonb_build_object('attempts', ${attempts('6 days')})) AS active_doc,
+    $1::jsonb || jsonb_build_object('timeline', ${timeline}, 'stage', 'done', 'stageEnteredAt', to_char((now() - interval '30 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'nextAction', null, 'queue', null, 'lease', null,
+      'actionQueue', jsonb_build_object('actions', '[]'::jsonb), 'sessions', '[]'::jsonb,
+      'delivery', jsonb_build_object('mergedAt', to_char((now() - interval '30 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'mergeSha', repeat('a', 40), 'authorizationRevision', 1),
+      'pipeline', jsonb_build_object('attempts', ${attempts('40 days')})) AS done_doc`, [template]);
+  // Project one active and one settled row through the real work_index_sync trigger, then bulk-clone the remaining 3,498 identical-shape rows so fixture seeding avoids 3,500 per-row trigger invocations.
+  const { rows: [sampleActive] } = await fixture.query(`INSERT INTO work_items(id, document) SELECT g.id, $1::jsonb || jsonb_build_object('id', g.id::text, 'key', 'GY-101') FROM (SELECT gen_random_uuid() AS id) g RETURNING id`, [proto.active_doc]);
+  const { rows: [sampleDone] } = await fixture.query(`INSERT INTO work_items(id, document) SELECT g.id, $1::jsonb || jsonb_build_object('id', g.id::text, 'key', 'GY-' || (${ACTIVE} + 101)) FROM (SELECT gen_random_uuid() AS id) g RETURNING id`, [proto.done_doc]);
+  await fixture.query('SET synchronous_commit = off');
+  await fixture.query('ALTER TABLE work_items DISABLE TRIGGER work_index_sync');
+  try {
+    await fixture.query(`WITH inserted AS (
+      INSERT INTO work_items(id, document)
+      SELECT g.id, CASE WHEN g.n <= ${ACTIVE} THEN $1::jsonb ELSE $2::jsonb END || jsonb_build_object('id', g.id::text, 'key', 'GY-' || (g.n + 100))
+      FROM (SELECT gen_random_uuid() AS id, n FROM generate_series(1, ${ITEMS}) n WHERE n NOT IN (1, ${ACTIVE} + 1)) g
+      RETURNING id, number, document->>'key' AS key, document->>'stage' = 'done' AS is_done
+    )
+    INSERT INTO work_index(id, number, key, stage, priority, revision, pr, pr_state, due_at, merged_at, settled, summary, trimmed, peers, attempts, touched_at)
+    SELECT i.id, i.number, i.key, t.stage, t.priority, t.revision, t.pr, t.pr_state, t.due_at, t.merged_at, t.settled,
+      CASE WHEN t.summary IS NOT NULL THEN t.summary || jsonb_build_object('id', i.id::text, 'key', i.key) END,
+      CASE WHEN t.trimmed IS NOT NULL THEN t.trimmed || jsonb_build_object('id', i.id::text, 'key', i.key) END,
+      t.peers, t.attempts, t.touched_at
+    FROM inserted i
+    JOIN work_index t ON t.id = CASE WHEN i.is_done THEN $4::uuid ELSE $3::uuid END`, [proto.active_doc, proto.done_doc, sampleActive.id, sampleDone.id]);
+  } finally {
+    await fixture.query('ALTER TABLE work_items ENABLE TRIGGER work_index_sync');
+  }
   await fixture.query('ALTER TABLE events SET UNLOGGED');
   // Events over the last 7 days, all on the items worked on this week: as on the live ledger, most are heartbeats and observations, one in seventeen a flow kind.
   await fixture.query(`INSERT INTO events(work_id, actor, kind, payload, created_at)
     SELECT ids[1 + d % array_length(ids, 1)], 'fixture', CASE d % 50 WHEN 0 THEN 'merge.trial' WHEN 1 THEN 'rework' WHEN 2 THEN 'merge.intent' ELSE (ARRAY['heartbeat','github.observed'])[1 + d % 2] END,
-      jsonb_build_object('head', md5(d::text), 'durationMs', 600000), now() - interval '7 days' + interval '1 minute' + make_interval(secs => d * (7 * 86400 - 120)::float8 / ${EVENTS})
+      CASE WHEN d % 50 = 0 THEN jsonb_build_object('head', lpad(to_hex(d), 40, '0'), 'durationMs', 600000) ELSE '{}'::jsonb END,
+      now() - interval '7 days' + interval '1 minute' + make_interval(secs => d * (7 * 86400 - 120)::float8 / ${EVENTS})
     FROM (SELECT array_agg(i.id) AS ids FROM work_index i WHERE NOT i.settled) i, generate_series(1, ${EVENTS}) d`);
+  await fixture.query('RESET synchronous_commit');
   await fixture.query('VACUUM ANALYZE events'); await fixture.query('ANALYZE work_items'); await fixture.query('ANALYZE work_index');
   // GY-3795: warm the ledger scan on the plain client so e2e:flow-attempts-fast does not pay a cold 2M-row read on the timed pool.
   await fixture.query(flowLedgerSql, [new Date(Date.now() - 7 * 86_400_000), flowKinds]);
