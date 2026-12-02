@@ -918,7 +918,7 @@ export async function launchReview(root: string, work: Work, profileName: string
       throw new Error(`${work.key}'s last reviewer sessions each ended on one account's limit notice, and the hold that keeps the next launch off it could not be placed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 500), { cause: error });
     });
     const reviewGroup = product ? 'product' : postMerge ? 'post-merge' : undefined;
-    const pickAccount = (exclude?: string[]) => selectAccount(config, 'reviewer', profile, { ...dependencies.probe, ...(exclude?.length ? { exclude } : {}), work: work.key, ...(reviewGroup ? { group: reviewGroup } : {}) });
+    const pickAccount = (exclude?: string[]) => selectAccount(config, 'reviewer', profile, { ...dependencies.probe, principal: reviewerIdentity, ...(exclude?.length ? { exclude } : {}), work: work.key, ...(reviewGroup ? { group: reviewGroup } : {}) });
     const selected = await pickAccount(excludeAccounts).catch(error => {
       if (!reservation.failedAccounts.length || !(error instanceof NoHealthyAccountError)) throw error;
       return pickAccount();

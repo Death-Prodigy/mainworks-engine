@@ -105,6 +105,7 @@ test('unit:reviewer-session-release — a master config with no githubAppId laun
   const item = requested(3);
   const requestId = item.autoDispatch!.review!.id;
   const launched = await launchReview(host.root, item, 'review-a', host.agents, new Date().toISOString(), { run: host.run, registerLaunch: host.registerLaunch, requestId, probe: { registry: registry.client, quota: false, cacheMs: 0 } });
+  assert.equal(registry.live()[0]?.principal, launched.reviewer, 'account selection carries the bound reviewer identity even when the profile has no principal field');
   const record = (await readReviewLedger(host.root)).reviews.find(entry => entry.requestId === requestId)!;
   const verdict = { sha: item.candidate!.sha, state: 'APPROVED', reviewer: launched.reviewer, reviewId: 9, submittedAt: new Date().toISOString() };
   (item as { reviewLaunch?: unknown }).reviewLaunch = { id: record.launch, head: item.candidate!.sha, verdict };
