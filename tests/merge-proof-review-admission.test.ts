@@ -61,7 +61,8 @@ import type { Engine } from '../src/engine.js';
 import type { Store } from '../src/store.js';
 import type { Services } from '../src/server/routes.js';
 import { recordMergeEvent } from '../src/server/merge-record.js';
-import { mergeOne, mergeRecordKinds, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
+import { mergeOne, mergeRecordKinds, type MergeRecordEvent } from '../src/merge-writer/executor.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import { reconcileReviewConflict } from '../src/model/review-conflict.js';
 import { auditAdmission, auditInstalls } from '../src/merge-admission-audit.js';
@@ -72,18 +73,16 @@ test('e2e:merge-proof-review-admission actual writer never pushes missing proofs
     if (missing !== 'proof') attest(work);
     if (missing !== 'review') approve(work);
     const events: MergeRecordEvent[] = []; let pushes = 0;
-    const ports: MergePorts = {
-      baseBranch: 'main', now: () => Date.parse(at), fetch: async () => B,
-      merge: async () => ({ mergeSha: 'c'.repeat(40), files: ['package-lock.json'] }),
+    const ports = mergePortsFixture({
+      now: () => Date.parse(at), fetch: async () => B, merge: async () => ({ mergeSha: 'c'.repeat(40), files: ['package-lock.json'] }),
       trial: async () => ({ build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: { 'e2e:fixture': { executed: 1, failed: 0 } } }),
       push: async () => { pushes++; return 'pushed'; }, holds: async () => pushes > 0,
-      holdOpening: async selected => mergeOpeningHold(work, selected),
-      hold: async selected => mergeCandidateHold(work, selected),
+      holdOpening: async selected => mergeOpeningHold(work, selected), hold: async selected => mergeCandidateHold(work, selected),
       record: async (_work, event) => {
         events.push(event);
         work.mergeLedger = foldMergeLedger(events.map(({ kind, ...payload }) => ({ kind: mergeRecordKinds[kind], work: work.key, payload: kind === 'intent' ? { key: work.key, ...payload } : kind === 'refused' ? { ...payload, kind: 'merge' } : payload })))[work.key];
       },
-    };
+    });
     const result = await mergeOne(ports, work);
     assert.ok(events.some(event => event.kind === 'trial'), 'the real writer trials before enforcing landing admission');
     assert.equal(pushes, missing === 'none' ? 1 : 0);

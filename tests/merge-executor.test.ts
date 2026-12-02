@@ -19,6 +19,7 @@ import { deliveredReason, otherHeadRefusal, unheldShaRefusal, unintendedShaRefus
 import { trialFailedGround } from '../src/model/rework-ground.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { mergeLedgerRefusals, pushRefusal, trialRefusal, type Principal, type Work } from '../src/model.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
@@ -94,15 +95,15 @@ function fakePorts(options: { pushes?: ('pushed' | 'rejected')[]; holds?: (sha: 
   const pushes = options.pushes ?? ['pushed'];
   const fails = (mergeSha: string) => typeof options.failTrial === 'function' ? options.failTrial(mergeSha) : !!options.failTrial;
   const trialRun = (mergeSha: string): MergeTrialRun => ({ build: 'pass', tests: fails(mergeSha) ? { passed: 1, failed: ['tests/item.test.ts'], files: 2 } : { passed: 2, failed: [], files: 2 }, durationMs: 1000, logTail: '', files: ['tests/item.test.ts', 'tests/other.test.ts'], proofs: { 'integration:item-holds': { executed: 1, failed: 0 }, 'unit:item-works': { executed: 1, failed: fails(mergeSha) ? 1 : 0 } } });
-  const ports: MergePorts = {
-    baseBranch: 'main', now: () => start,
+  const ports = mergePortsFixture({
+    now: () => start,
     fetch: async () => { calls.push('fetch'); const tips = options.tips ?? [tip]; return tips[Math.min(fetches++, tips.length - 1)]!; },
     merge: async (head, baseTip) => { calls.push(`merge:${head.slice(0, 6)}:${baseTip.slice(0, 6)}`); return options.conflict ? { conflict: options.conflict } : { mergeSha: sha(`merge:${head}:${baseTip}`), files: ['src/app.ts'] }; },
     trial: async mergeSha => { calls.push(`trial:${mergeSha.slice(0, 6)}`); trials++; return trialRun(mergeSha); },
     push: async (mergeSha, baseTip) => { calls.push(`push:${mergeSha.slice(0, 6)}:${baseTip.slice(0, 6)}`); return pushes[Math.min(pushed++, pushes.length - 1)]!; },
     holds: async sha => { calls.push(`holds:${sha.slice(0, 6)}`); return options.holds?.(sha) ?? false; },
     record: async (target, event) => { calls.push(`record:${event.kind}`); if (options.recordFails?.(event)) throw new Error(`killed before ${event.kind} was recorded`); events.push(event); recorded.push({ key: target.key, event }); },
-  };
+  });
   /** The snapshot as the control plane would show it after these records: the item's ledger folded from them, and a reconciled item done. */
   const world = (work: Work[]) => work.map(entry => {
     let ledger: MergeLedgerState | null = entry.mergeLedger ?? null;

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeOne, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
+import { mergeOne, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model/work.js';
-import { sha } from './helpers/merge-writer-cycle.js';
+import { mergePortsFixture, sha } from './helpers/merge-writer-cycle.js';
 
 // GY-3545, GY-3881: a merge trial whose only failures are tests that fail on the base tip too is not
 // the candidate's fault: the failures are noted on the candidate as a known red and it lands. Any
@@ -20,16 +20,12 @@ const flakyItem = { id: 'w9', key: 'GY-9' };
 function world(failed: string[], base?: MergeTrialRun['base']) {
   const events: MergeRecordEvent[] = [], notes: { key: string; text: string }[] = [];
   const run: MergeTrialRun = { build: 'pass', tests: { passed: 1, failed, files: 3 }, durationMs: 1, logTail: '', files: ['tests/works.test.ts', ...failed], proofs: { 'unit:works': { executed: 1, failed: 0 } }, ...(base ? { base } : {}) };
-  const ports: MergePorts = {
-    baseBranch: 'main', now: () => at,
-    fetch: async () => tip, holds: async () => false,
-    merge: async () => ({ mergeSha: sha('merge'), files: ['src/app.ts'] }),
-    trial: async () => run,
-    push: async () => 'pushed',
+  const ports = mergePortsFixture({
+    now: () => at, fetch: async () => tip, merge: async () => ({ mergeSha: sha('merge'), files: ['src/app.ts'] }), trial: async () => run,
     record: async (_item, event) => { events.push(event); },
     flaky: async check => check === 'test:tests/flaky.test.ts' ? flakyItem : null,
     note: async (item, text) => { notes.push({ key: item.key, text }); },
-  };
+  });
   return { ports, events, notes };
 }
 

@@ -5,12 +5,12 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import { mergeOne, runMergeTrial, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
+import { mergeOne, runMergeTrial, type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { keptBaseBuild, keptBaseBuildMarker, keptBaseBuildSha, keptBuildLimit, runTrialAttempt } from '../src/merge-writer/trial.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git as gitIn, gitRepo } from './helpers/git-repo.js';
-import { cycleConfig, gitIdentity, localNpmTestRunner, trialPolicy } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, gitIdentity, localNpmTestRunner, mergePortsFixture, trialPolicy } from './helpers/merge-writer-cycle.js';
 
 // GY-3589: a merge trial's base-tip pass reuses the base tip's kept built tree, so two trials
 // against one base commit build that commit once — the second base pass records a reused build
@@ -70,10 +70,10 @@ async function merge(repo: { root: string; base: string }, key: string, head: st
   const events: MergeRecordEvent[] = [], steps: string[] = [], timings: [string, number][] = [];
   const reads = mergeWriterReads(config, repo.root, run, { base: options.baseRoot, record: async () => {}, environment: { PATH: process.env.PATH! },
     ...(options.reuse ? {} : { trial: (input: Parameters<typeof runMergeTrial>[0]) => runMergeTrial({ ...input, caches: false }) }) });
-  const ports: MergePorts = { baseBranch: 'main', now: () => Date.parse('2030-01-01T00:00:00Z'), fetch: async () => repo.base, merge: reads.merge,
+  const ports = mergePortsFixture({ now: () => Date.parse('2030-01-01T00:00:00Z'), fetch: async () => repo.base, merge: reads.merge,
     trial: (sha, files, item, baseTip, onStep, onTiming, heads, share, signal, timeoutMs) => reads.trial(sha, files, item, baseTip,
       (step: string) => { steps.push(step); onStep?.(step); }, (step: string, durationMs: number) => { timings.push([step, durationMs]); onTiming?.(step, durationMs); }, heads, share, signal, timeoutMs),
-    push: async () => 'pushed', holds: async () => false, record: async (_work, event) => { events.push(event); } };
+    record: async (_work, event) => { events.push(event); } });
   const work = { id: `w-3589-${key}`, key, type: 'bug', title: 'fix', candidate: { sha: head, baseSha: repo.base, pr: 1, branch: `graphyard/${key.toLowerCase()}-1`, author: 'worker' },
     submission: { epoch: 1, pr: 1 }, criteria: [{ id: 'AC-1', text: 'the fix holds', proofs: [proof] }] } as unknown as Work;
   return { outcome: await mergeOne(ports, work), trial: events.find(event => event.kind === 'trial') as TrialEvent | undefined, steps, timings };
