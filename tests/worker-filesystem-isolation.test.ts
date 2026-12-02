@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -14,7 +15,6 @@ import { piRunner } from '../src/runner/pi.js';
 import { runConfinement } from '../src/runner/roles.js';
 import { mainworksTools } from '../src/runner/payloads.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { setupMaster } from '../src/master/config.js';
 import { startMaster } from '../src/master/harness.js';
 import { runtimeLoginHomes } from '../src/master/profiles.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
@@ -576,9 +576,8 @@ describe('master-start', { concurrency: true }, () => {
       `);
       chmodSync(executable, 0o700);
       await gitAsync(f.root, 'remote', 'add', 'origin', 'https://github.com/owner/project.git');
-      await setupMaster(f.root, { url: 'https://graphyard.example', token: 'fixture-token-'.padEnd(40, 'x'),
-        cliPath: join(process.cwd(), 'bin/graphyard.mjs'), credentialDirectory: f.config },
-        async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 })));
+      await installedMaster('worker-filesystem-isolation', { root: f.root, input: { url: 'https://graphyard.example', token: 'fixture-token-'.padEnd(40, 'x'),
+        cliPath: join(process.cwd(), 'bin/graphyard.mjs'), credentialDirectory: f.config } });
       prepared.set(key, { f, variable, login, bin });
     }));
   });

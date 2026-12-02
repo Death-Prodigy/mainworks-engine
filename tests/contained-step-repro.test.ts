@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gitRepo } from './helpers/git-repo.js';
@@ -12,7 +13,7 @@ import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
 import { api } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { launchReview, saveReviewerProfile } from '../src/reviewer.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
@@ -91,7 +92,7 @@ exit 1
   git('checkout', '-q', baseSha);
 
   const statusFetch = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository, baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(root, { url, token: tokenOf(coordinator), cliPath: '/bin/true', credentialDirectory: credsDir, herdrWorkspace: 'w1' }, statusFetch as typeof fetch);
+  await installedMaster('contained-step-repro', { root, input: { url, token: tokenOf(coordinator), cliPath: '/bin/true', credentialDirectory: credsDir, herdrWorkspace: 'w1' }, fetcher: statusFetch as typeof fetch });
   await saveReviewerProfile(root, { name: 'reviewer-1', agentName: 'review-claude-1', kind: 'claude', concurrency: 4 });
   const config = await loadMasterConfig(root);
 
@@ -288,7 +289,7 @@ test('integration:contained-step-repro — enforces coordinator/admin auth, reje
   // Verify master status surfaces an attention line with the repro command for the review failure.
   (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const statusFetch = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository, baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(root, { url, token: tokenOf(coordinator), cliPath: '/bin/true', credentialDirectory: credsDir, herdrWorkspace: 'w1' }, statusFetch as typeof fetch);
+  await installedMaster('contained-step-repro', { root, input: { url, token: tokenOf(coordinator), cliPath: '/bin/true', credentialDirectory: credsDir, herdrWorkspace: 'w1' }, fetcher: statusFetch as typeof fetch });
   const config = await loadMasterConfig(root);
   const masterApi = async (path: string) => (await api(url, tokenOf(coordinator), path)).body;
   const status = await masterStatusReport(root, config, masterApi);

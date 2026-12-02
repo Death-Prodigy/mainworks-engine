@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -12,7 +13,7 @@ import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { launchTokenActor } from '../src/server/review-verdict.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { saveReviewerProfile, controlPlaneVerdict } from '../src/reviewer.js';
 import { serveReviewHead } from '../src/review-serve.js';
 import { emptyRegistry, settleSessions, type FleetSession } from '../src/model/registry.js';
@@ -87,7 +88,7 @@ async function masterFixture(label: string) {
   const credentialDirectory = await temporaryDirectory(`${label}-creds`);
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository, baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(host, { url, token: tokenOf(coordinator), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'w1' }, status as typeof fetch);
+  await installedMaster('code-and-product-review-run-together', { root: host, input: { url, token: tokenOf(coordinator), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'w1' }, fetcher: status as typeof fetch });
   await saveReviewerProfile(host, { name: 'reviewer-1', agentName: 'review-claude-1', kind: 'claude', concurrency: 4 });
   return { host, config: await loadMasterConfig(host) };
 }

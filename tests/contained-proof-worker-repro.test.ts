@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gitRepo } from './helpers/git-repo.js';
@@ -12,7 +13,7 @@ import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
 import { api } from './helpers/api.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { loadMasterConfig, saveProducerProfile, saveWorkerProfile, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig, saveProducerProfile, saveWorkerProfile } from '../src/master/config.js';
 import { launchProducer } from '../src/producer.js';
 import { dispatchWork } from '../src/master/dispatch.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
@@ -111,7 +112,7 @@ process.exit(res.status ?? 1);
   wtGit('remote', 'add', 'origin', 'https://github.com/owner/project.git');
 
   const statusFetch = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository, baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(root, { url, token: tokenOf(coordinator), cliPath: fakeCli, credentialDirectory: credsDir, herdrWorkspace: 'w1' }, statusFetch as typeof fetch);
+  await installedMaster('contained-proof-worker-repro', { root, input: { url, token: tokenOf(coordinator), cliPath: fakeCli, credentialDirectory: credsDir, herdrWorkspace: 'w1' }, fetcher: statusFetch as typeof fetch });
 
   const producerTokenFile = join(credsDir, 'producer.token');
   await writeFile(producerTokenFile, `${tokenOf(producer)}\n`, { mode: 0o600 });

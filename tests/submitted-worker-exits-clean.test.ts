@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, rm, writeFile } from 'node:fs/promises';
@@ -19,7 +20,7 @@ import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import type { Principal, Work } from '../src/model.js';
 import { activeContainedFailures, type ContainedStepFailure } from '../src/model/contained-step.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import { loadMasterConfig, saveWorkerProfile, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig, saveWorkerProfile } from '../src/master/config.js';
 import { dispatchWork } from '../src/master/dispatch.js';
 import { spawnHeadless, type HeadlessExec } from '../src/headless-session.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
@@ -72,7 +73,7 @@ test('integration:submitted-worker-exits-clean — a supervised worker stopped b
   try {
     const cliPath = resolve(process.cwd(), 'bin', 'mainworks.mjs');
     const statusFetch = async () => new Response(JSON.stringify({ actor: { id: coordinator.id, role: 'coordinator' }, repository, baseBranch: 'main', githubAppId: 1234 }));
-    await setupMaster(root, { url, token: coordinator.token, cliPath, credentialDirectory: credsDir, herdrWorkspace: 'w1' }, statusFetch as typeof fetch);
+    await installedMaster('submitted-worker-exits-clean', { root, input: { url, token: coordinator.token, cliPath, credentialDirectory: credsDir, herdrWorkspace: 'w1' }, fetcher: statusFetch as typeof fetch });
 
     const workerTokenFile = join(credsDir, 'worker.token');
     await writeFile(workerTokenFile, `${worker.token}\n`, { mode: 0o600 });

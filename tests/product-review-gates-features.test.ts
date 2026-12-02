@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -9,11 +10,9 @@ import { nextAction } from '../src/model-boundary/next-action.js';
 import { needsProductReview, type ProductReview } from '../src/model/product-review.js';
 import { productReviewCarries, productReviewRefusal } from '../src/model-boundary/product-review.js';
 import type { Work } from '../src/model.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { selectAccount } from '../src/master/environments.js';
 import { saveReviewerProfile, reviewPrompt } from '../src/reviewer.js';
-import { gitRepo } from './helpers/git-repo.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
@@ -129,11 +128,7 @@ test('unit:product-review-gates-features — an approval carries to a head only 
 });
 
 test('unit:product-review-gates-features — the loop launches the product review like the code review, with no preview to wait for, one session per head', async () => {
-  const { root: host, git } = await gitRepo({ label: 'product-review-loop' });
-  const credentialDirectory = await temporaryDirectory('product-review-credentials');
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(host, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'wP' }, status as typeof fetch);
+  const { root: host } = await installedMaster('product-review-loop', { input: { cliPath: '/bin/true', herdrWorkspace: 'wP' } });
   await saveReviewerProfile(host, { name: 'product-reviewer', agentName: 'product-reviewer', kind: 'claude' });
   const config = await loadMasterConfig(host);
 
@@ -203,11 +198,7 @@ test('unit:product-review-gates-features — the loop launches the product revie
 });
 
 test('unit:product-review-gates-features — the loop drives each verdict from a stubbed product reviewer: an approval lets the head merge, a change request returns it to rework with the findings, a reject leaves it unmerged and owed to the master, and a bug launches none', async () => {
-  const { root: host, git } = await gitRepo({ label: 'product-review-verdicts' });
-  const credentialDirectory = await temporaryDirectory('product-review-verdict-credentials');
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(host, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: '/bin/true', credentialDirectory, herdrWorkspace: 'wP' }, status as typeof fetch);
+  const { root: host } = await installedMaster('product-review-verdicts', { input: { cliPath: '/bin/true', herdrWorkspace: 'wP' } });
   await saveReviewerProfile(host, { name: 'product-reviewer', agentName: 'product-reviewer', kind: 'claude' });
   const config = await loadMasterConfig(host);
   const { neededRework } = await import('../src/daemon/rework.js');
