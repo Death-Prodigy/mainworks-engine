@@ -15,7 +15,7 @@ import { sessionMountNamespaceWorks } from '../src/master/confinement.js';
 import { lostRun, lostRunReason, sessionRetry } from '../src/producer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runDaemon } from '../src/daemon/run.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { EventEmitter } from 'node:events';
 import type { RunResult } from '../src/runner/types.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -199,7 +199,7 @@ test('unit:restart-leaves-runs the loop\'s shutdown signals no headless run, log
     const lines: string[] = [];
     const config = { url: 'https://graphyard.example', repository: 'owner/project', run: { intervalSeconds: 30 } } as never;
     const persisted: unknown[] = [];
-    const effects = { persist: async (state: unknown) => { persisted.push(state); }, snapshot: async () => { throw new Error('the control plane is offline'); }, agents: () => [], credentials: async () => ({}) } as unknown as DaemonEffects;
+    const effects = loopEffects({ persist: async state => { persisted.push(state); }, snapshot: async () => { throw new Error('the control plane is offline'); } });
     // A planned restart: the loop is stopped by its signal, and its shutdown hook runs.
     const result = await runDaemon(config, emptyDaemonState(config), effects, { once: true, intervalMs: 5, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: line => lines.push(line) });
     assert.equal(result.cycles.length + result.failed.length, 1);
@@ -210,7 +210,7 @@ test('unit:restart-leaves-runs the loop\'s shutdown signals no headless run, log
 
     // The next loop adopts it on start, and its result is applied once when it ends.
     const next: string[] = [];
-    const adoptEffects = { ...effects, adoptRuns: () => adoptRuns(root, adopters) } as unknown as DaemonEffects;
+    const adoptEffects = { ...effects, adoptRuns: () => adoptRuns(root, adopters) };
     const restarted = runDaemon(config, emptyDaemonState(config), adoptEffects, { once: true, intervalMs: 5, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: line => next.push(line) });
     await restarted;
     assert.ok(next.some(line => /adopted 1 headless run\(s\): graphyard-producer-gy-4 \(producer for GY-1\)/.test(line)), next.join('\n'));

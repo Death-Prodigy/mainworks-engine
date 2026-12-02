@@ -5,11 +5,9 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { WorkerProfile } from '../src/master/profiles.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { Launcher, defaultLaunchConcurrency } from '../src/daemon/cycle.js';
+import { runCycle, Launcher, defaultLaunchConcurrency } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model.js';
-import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfig, loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 // Time-bomb allowance (GY-1694): the 2030-01-01 snapshot `now` is the cycle's own logic clock (runCycle adopts snapshot.now); Date.now() only times the cycle and the launcher waves, which nothing compares with 2030.
 
@@ -34,14 +32,12 @@ test('unit:launches-off-cycle — the cycle hands 10 five-second launches to the
   assert.equal(master.run.launchConcurrency, undefined, 'master.json sets no concurrency, so the default applies');
   let running = 0, peak = 0;
   const finished: string[] = [];
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async items => Object.fromEntries(items.map(item => [item.name, { available: true, reason: null }])),
+  const effects = loopEffects({
+    credentials: async items => Object.fromEntries(items.map(item => [item.name, { available: true, reason: null }])),
     snapshot: async () => ({ work: keys.map(work), now: iso(0) }),
-    closeSession: () => {},
     // Each launch — a pane and a registered session — takes five seconds.
     dispatch: async item => { running += 1; peak = Math.max(peak, running); await delay(5_000); running -= 1; finished.push(item.key); },
-    persist: async () => {},
-  };
+  });
   const state = emptyDaemonState(master), launcher = new Launcher();
   assert.equal(launcher.concurrency, defaultLaunchConcurrency); assert.equal(defaultLaunchConcurrency, 3);
 

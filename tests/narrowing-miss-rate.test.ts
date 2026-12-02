@@ -8,10 +8,9 @@ import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord } from '
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { recordTestSelection } from '../src/merge-writer/test-selection.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { type MasterConfig } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -85,10 +84,10 @@ test('e2e:narrowing-miss-rate — on a running test install master status shows 
     holds: async () => false,
     record: async () => {},
   };
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: new Date(clock).toISOString() }),
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, mergeWriter: reads, persist: async () => {},
-  };
+    mergeWriter: reads,
+  });
   // The gate sweeps every test file, so tests/b.test.ts runs in the batch.
   await writeGateRecord(gateRecordPath(root), { ...readGateRecord(gateRecordPath(root))!, inFlight: { tip, startedAt: new Date(clock).toISOString(), files: ['src.ts'], checks: ['build', 'test:tests/a.test.ts', 'test:tests/b.test.ts'], results: {} } });
   const flight = await batchGateStep({ state, effects, snapshot: { work, now: new Date(clock).toISOString() }, now: () => clock, log: () => {} });

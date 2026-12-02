@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { mergeWriterIdle, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import { workerVerificationPump } from '../src/daemon/worker-verification.js';
@@ -11,7 +10,7 @@ import { operationsCommand } from '../src/cli/master/operations.js';
 import type { MasterSession } from '../src/cli/master/session.js';
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { acquireVerificationSlot, readHeavyDrain, requestHeavyDrain, resumeHeavyDrain, slotsDirectoryVariable } from '../src/master/verification-slots.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -65,10 +64,7 @@ function world(directory: string) {
     holds: async commit => main.includes(commit),
     record: async (item, event) => { const n = Number(item.key.slice(3)); recorded.set(n, [...(recorded.get(n) ?? []), event]); },
   });
-  const effects = () => ({ agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-    snapshot: async () => ({ work: snapshot(), now: iso(start) }), closeSession: () => {}, dispatch: async () => {},
-    decisions: async () => ({ decisions: [] }), persist: async () => {}, github: githubDouble, merge: githubDouble, mergeWriter: ports(),
-    rework: async () => {} }) as unknown as DaemonEffects;
+  const effects = () => loopEffects({ snapshot: async () => ({ work: snapshot(), now: iso(start) }), decisions: async () => ({ decisions: [] }), github: githubDouble, merge: githubDouble, mergeWriter: ports(), rework: async () => {} } as never);
   const kinds = (n: number) => (recorded.get(n) ?? []).map(event => event.kind);
   return { trials, finish, effects, kinds };
 }

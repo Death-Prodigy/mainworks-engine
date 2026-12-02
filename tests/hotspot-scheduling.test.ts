@@ -5,10 +5,9 @@ import { join } from 'node:path';
 import { dispatchSort, dispatchStarvationMs, stageWaitMs } from '../src/coordination.js';
 import { hotspots } from '../src/daemon/hotspots.js';
 import type { WorkerProfile } from '../src/master/profiles.js';
-import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfig, loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -82,12 +81,11 @@ async function daemon(profiles: string[]) {
   const master = loopConfig({ credentialFile, autoMerge: true, mergeMethod: 'merge', workers: profiles.map(name => launchProfile(name, credential)) });
   const log: string[] = [];
   let snapshotWork: Work[] = [], offsetMs = 0;
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async items => Object.fromEntries(items.map(item => [item.name, { available: true, reason: null }])),
+  const effects = loopEffects({
+    credentials: async items => Object.fromEntries(items.map(item => [item.name, { available: true, reason: null }])),
     snapshot: async () => ({ work: snapshotWork, now: iso(offsetMs) }),
-    closeSession: () => {}, dispatch: async (item, profile) => { log.push(`${item.key}→${profile.name}`); },
-    persist: async () => {},
-  };
+    dispatch: async (item, profile) => { log.push(`${item.key}→${profile.name}`); },
+  });
   return { master, effects, log, state: emptyDaemonState(master), set: (items: Work[], atMs = 0) => { snapshotWork = items; offsetMs = atMs; }, cleanup: () => Promise.resolve() };
 }
 

@@ -7,7 +7,7 @@ import { after, test } from 'node:test';
 import { cpuPressureStep } from '../src/daemon/cpu-pressure.js';
 import { mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { Cycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { cycleConfig } from './helpers/merge-writer-cycle.js';
@@ -33,7 +33,7 @@ test('e2e:hot-host-budget — at 96C with three sessions running, master status 
   const state = emptyDaemonState(config), now = () => Date.parse('2030-01-01T00:00:00Z'), snapshot = { work: [], now: new Date(now()).toISOString() };
   const ports = { baseBranch: 'main', now, fetch: async () => 'a'.repeat(40), merge: async () => { throw new Error('nothing to merge'); }, trial: async () => { throw new Error('nothing to trial'); },
     push: async () => 'pushed', holds: async () => false, record: async () => {}, parallel: 4, cores: 24 } as unknown as MergeWriterReads;
-  const effects = { cpuPressure: async () => ({ pressure: 'some avg10=20.00 avg60=20.00 avg300=20.00 total=1\n', stat: null, celsius: 96 }), mergeWriter: ports, persist: async () => {} } as unknown as DaemonEffects;
+  const effects = loopEffects({ cpuPressure: async () => ({ pressure: 'some avg10=20.00 avg60=20.00 avg300=20.00 total=1\n', stat: null, celsius: 96 }), mergeWriter: ports });
 
   // The loop's close step reads the host, then its merge writer step runs: one cycle.
   await cpuPressureStep({ state, effects, now, log: () => {} });

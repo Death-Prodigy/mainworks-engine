@@ -3,10 +3,9 @@ import assert from 'node:assert/strict';
 import { gitRepo } from './helpers/git-repo.js';
 import { writeFile } from 'node:fs/promises';
 import { useTestStore } from './helpers/test-store.js';
-import { loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
@@ -71,11 +70,9 @@ test(`${proof} — one loop cycle on host 'new' ends the master and worker sessi
 
   const herdr = [{ name: 'reviewer-live', pane_id: 'pane-review', agent: 'claude', agent_status: 'working' }] as HerdrAgent[];
   const ended: { id: string; reason: string }[] = [], launched: string[] = [];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: coordinationSnapshot,
     agents: () => herdr, herdr: () => ({ agents: herdr, available: true }),
-    credentials: async () => ({}),
-    closeSession: () => {},
     dispatch: async () => { throw new Error('no worker dispatch in this test'); },
     registry: () => fleet.document(),
     endRegistrySession: async (id, reason) => { ended.push({ id, reason }); await fleet.end(id, reason); },
@@ -88,8 +85,7 @@ test(`${proof} — one loop cycle on host 'new' ends the master and worker sessi
       end: (session, reason) => fleet.end(session, reason),
       live: () => liveMasterSessions(config, fleet),
     },
-    persist: async () => {},
-  };
+  });
   const state = emptyDaemonState(config);
   await runCycle(config, state, effects);
 

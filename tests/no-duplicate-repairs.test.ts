@@ -4,10 +4,9 @@ import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { controlPlaneRecordPath, writeControlPlaneRecord } from '../src/deploy-watch.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import type { Principal, Work } from '../src/model.js';
 import { mainworksRepository } from '../src/scenarios.js';
@@ -41,12 +40,8 @@ test('e2e:no-duplicate-repairs — a stub loop through a control-plane upgrade s
     return result.body;
   };
 
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: fetchSnapshot,
-    agents: () => [],
-    herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
-    closeSession: () => {},
     dispatch: async () => ({ pane: 'p1', epoch: 1 }),
     mergeWriter: {
       gate: { root, repository: mainworksRepository },
@@ -54,8 +49,7 @@ test('e2e:no-duplicate-repairs — a stub loop through a control-plane upgrade s
       note: (item: Pick<Work, 'id' | 'key'>, text: string, key: string) =>
         post(coordinatorToken, `work/${item.id}/request`, { type: 'note', reason: text }, key),
     } as unknown as MergeWriterReads,
-    persist: async () => {},
-  };
+  });
 
   const state = emptyDaemonState(config);
   let clock = Date.parse('2026-11-22T10:00:00Z');

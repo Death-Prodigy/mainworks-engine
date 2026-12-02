@@ -4,8 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { useTestStore } from './helpers/test-store.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import type { Principal, Work } from '../src/model.js';
@@ -62,7 +61,7 @@ test('integration:overlapping-items-run-in-sequence — backlog items declaring 
   const herdr = { agents: [] as HerdrAgent[] };
   const config = masterConfig();
   const released: string[] = [], claims: string[] = [];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     agents: () => herdr.agents,
     herdr: () => ({ agents: herdr.agents, available: true }),
     credentials: async () => Object.fromEntries(config.workers.map(entry => [entry.name, { available: true, reason: null }])),
@@ -70,7 +69,6 @@ test('integration:overlapping-items-run-in-sequence — backlog items declaring 
       const snapshot = await ok(token(coordinator.id), 'GET', 'work-snapshot', undefined, { [coordinationViewHeader]: 'coordination' });
       return { work: snapshot.work as Work[], now: snapshot.now };
     },
-    closeSession: () => {},
     release: async (item, reason) => {
       released.push(item.key);
       return ok(agentToken, 'POST', `work/${item.id}/ready`, { expectedRevision: item.revision, reason });
@@ -81,8 +79,7 @@ test('integration:overlapping-items-run-in-sequence — backlog items declaring 
       claims.push(item.key);
       return { pane: `pane-${item.key}`, epoch: claimed.epoch };
     },
-    persist: async () => {},
-  };
+  });
   const state: DaemonState = emptyDaemonState(config);
 
   await runCycle(config, state, effects);
@@ -97,11 +94,11 @@ test('unit:overlapping-items-run-in-sequence — two released items declaring th
     createdAt: at, updatedAt: at, stageEnteredAt: at, plannedFiles });
   const config = loopConfig({ credentialFile: '/outside/c.token', cliPath: '/outside/bin/graphyard.mjs', repository, hostId: 'h', masterAgentName: 'graphyard-master-unit', autoMerge: true, mergeMethod: 'merge', workers: [profile('one', 'w1'), profile('two', 'w2'), profile('three', 'w3')] });
   const log: string[] = [];
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async () => Object.fromEntries(config.workers.map(entry => [entry.name, { available: true, reason: null }])),
+  const effects = loopEffects({
+    credentials: async () => Object.fromEntries(config.workers.map(entry => [entry.name, { available: true, reason: null }])),
     snapshot: async () => ({ work: [ready('GY-1', ['src/engine.ts']), ready('GY-2', ['src/engine.ts']), ready('GY-3', ['src/release.ts'])], now: new Date().toISOString() }),
-    closeSession: () => {}, dispatch: async item => { log.push(item.key); }, persist: async () => {},
-  };
+    dispatch: async item => { log.push(item.key); },
+  });
   await runCycle(config, emptyDaemonState(config), effects);
   assert.deepEqual(log.sort(), ['GY-1', 'GY-2', 'GY-3']);
 });

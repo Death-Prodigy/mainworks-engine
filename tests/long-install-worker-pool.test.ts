@@ -15,7 +15,7 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import { workersCommand } from '../src/cli/master-registry.js';
 import { runCycle, workerGrowthKey } from '../src/daemon/cycle.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { loadMasterConfig, saveWorkerProfile, setupMaster } from '../src/master/config.js';
 import { growWorkerPool, workersAllowed } from '../src/master/worker-pool.js';
@@ -81,15 +81,15 @@ async function needsYou(state: ReturnType<typeof emptyDaemonState>) {
 async function cycle(state: ReturnType<typeof emptyDaemonState>, failure: string | null, dispatched: { item: string; profile: string }[] = []) {
   const config = await loadMasterConfig(root);
   const production = daemonEffects(root, () => config, { snapshot, mutate: (path: string, data: unknown) => api('POST', path, data) });
-  const effects: DaemonEffects = {
-    snapshot, agents: () => [], credentials: production.credentials, closeSession: () => {}, recordSession: production.recordSession,
+  const effects = loopEffects({
+    snapshot, credentials: production.credentials, recordSession: production.recordSession,
     registry: production.registry, persist: production.persist,
     growWorkers: failure ? (current, allowed) => growWorkerPool(root, current, allowed, async () => { throw new Error(failure); }) : production.growWorkers,
     dispatch: async (item, profile) => {
       dispatched.push({ item: item.key, profile: profile.name });
       await engine.execute({ id: profile.principal, role: 'worker' }, 'claim', item.id, {}, randomUUID());
     },
-  };
+  });
   await runCycle(config, state, effects);
   return { config, allowed: workersAllowed(config, await production.registry!()) };
 }

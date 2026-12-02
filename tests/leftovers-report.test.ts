@@ -8,8 +8,7 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import { existsSync } from 'node:fs';
 import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfig, loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 
 // GY-3190: the loop reports once a UTC day what its sweeps stopped or removed and the disk Mainworks's leftovers hold.
@@ -25,9 +24,9 @@ function fixture() {
   const work = [{ id: 'w1', key: 'GY-1', stage: 'done', sessions: [handle], workspaces: [{ host: 'machine-a', epoch: 1, path: '/w/GY-1-1', owner: 'worker', branch: 'b' }] }] as unknown as Work[];
   const lines: string[] = [], removed: string[] = [];
   let low = true;
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: new Date(clock).toISOString() }),
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, persist: async () => {}, dispatchTick: async () => {},
+    dispatchTick: async () => {},
     recordSession: async (_item, input) => { handle.state = input.state; },
     removeWorktree: async path => { removed.push(path); return true; },
     stopOrphanedProcesses: async () => ['chrome (1)', 'node (2)'],
@@ -35,7 +34,7 @@ function fixture() {
     diskVolumes: async () => [{ path: '/home', freeBytes: low ? 1e9 : 100e9 }],
     reclaimDisk: async () => { low = false; return ['image mainworks-trial:old', 'container mainworks-trial-b', '/home/.gy/trials/gy-t1']; },
     leftoverDisk: async () => disk,
-  };
+  });
   return { effects, lines, removed, tick: (ms: number) => { clock += ms; }, log: (line: string) => lines.push(line) };
 }
 

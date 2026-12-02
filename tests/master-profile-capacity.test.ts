@@ -11,7 +11,7 @@ import { AgentRegistry } from '../src/agent-registry.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { loadMasterConfig, saveWorkerProfile, setupMaster } from '../src/master/config.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
@@ -63,11 +63,11 @@ const snapshot = () => api('GET', 'work-snapshot') as Promise<{ work: Work[]; no
 async function cycle(state: ReturnType<typeof emptyDaemonState>) {
   const config = await loadMasterConfig(root);
   const production = daemonEffects(root, () => config, { snapshot, mutate: (path: string, data: unknown) => api('POST', path, data) });
-  const effects: DaemonEffects = {
-    snapshot, agents: () => [], herdr: production.herdr, credentials: production.credentials, closeSession: () => {}, recordSession: production.recordSession,
-    registry: production.registry, growWorkers: production.growWorkers, persist: async () => {},
+  const effects = loopEffects({
+    snapshot, herdr: production.herdr, credentials: production.credentials, recordSession: production.recordSession,
+    registry: production.registry, growWorkers: production.growWorkers,
     dispatch: async () => { throw new Error('no work to dispatch in this fixture'); },
-  };
+  });
   await runCycle(config, state, effects);
   return state;
 }

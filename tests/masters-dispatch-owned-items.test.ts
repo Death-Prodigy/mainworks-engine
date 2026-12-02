@@ -4,10 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import type { Principal } from '../src/model.js';
 import { relandItemFor } from '../src/merge-writer/serve-revert.js';
 
@@ -31,18 +30,17 @@ test('unit:masters-dispatch-owned-items two personal masters and the install sha
   const config = loopConfig({ url: 'http://control-plane', credentialFile: '/tmp/unused-owner-test-token', cliPath: '/tmp/unused-cli', githubAppId: 0, hostId: 'test', masterAgentName: 'master', people: ['alice', 'bob'], workers: ['one', 'two', 'three'].map(name => ({ name, principal: name, agentName: name, mode: 'launch', kind: 'codex', credentialFile: '/tmp/unused-worker-token' })) });
   const state = emptyDaemonState(config), dispatched: string[] = [], handovers = new Map<string, string>();
   let reviewTicks = 0;
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: await store.list(), now: new Date().toISOString() }),
-    agents: () => [],
     credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
-    closeSession: () => {}, persist: async () => {}, dispatchTick: async () => { reviewTicks++; },
+    dispatchTick: async () => { reviewTicks++; },
     dispatch: async (item, profile) => {
       dispatched.push(item.key);
       await engine.execute({ id: profile.principal, role: 'worker' }, 'claim', item.id, {}, randomUUID());
     },
     masterSession: { launch: async handover => { handovers.set('install', handover); return { agentName: 'master', pane: 'install', runtime: 'codex', account: null, session: null }; } },
     personalMasterSession: scope => ({ launch: async handover => { handovers.set(scope.forPerson!, handover); return { agentName: scope.masterAgentName, pane: scope.forPerson!, runtime: 'codex', account: null, session: null }; } }),
-  };
+  });
   await runCycle(config, state, effects);
   assert.deepEqual(new Set(dispatched), new Set(owned.map(item => item.key)));
   assert.equal(new Set((await store.list()).filter(item => owned.some(owned => owned.id === item.id)).map(item => item.lease?.owner)).size, 3, 'scopes reserve distinct worker profiles throughout a cycle');
@@ -64,12 +62,11 @@ test('unit:masters-dispatch-owned-items the shared loop releases each scope\'s b
   const backlog = await Promise.all([create('alice'), create('bob'), create()]);
   const config = loopConfig({ url: 'http://control-plane', credentialFile: '/tmp/unused-owner-test-token', cliPath: '/tmp/unused-cli', githubAppId: 0, hostId: 'test', masterAgentName: 'master', people: ['alice', 'bob'], workers: Array.from({ length: 12 }, (_, index) => ({ name: `w${index}`, principal: `w${index}`, agentName: `w${index}`, mode: 'launch', kind: 'codex', credentialFile: '/tmp/unused-worker-token' })) });
   const released: string[] = [];
-  await runCycle(config, emptyDaemonState(config), {
+  await runCycle(config, emptyDaemonState(config), loopEffects({
     snapshot: async () => ({ work: await store.list(), now: new Date().toISOString() }),
-    agents: () => [], closeSession: () => {}, persist: async () => {}, dispatch: async () => {},
     credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: false, reason: 'not under test' }])),
     release: async item => { released.push(item.key); },
-  } as DaemonEffects);
+  }));
   for (const item of backlog) assert.equal(released.filter(key => key === item.key).length, 1, `${item.key} is released once`);
 });
 

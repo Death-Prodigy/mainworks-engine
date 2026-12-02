@@ -11,7 +11,7 @@ import { registryFixture } from './helpers/registry-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import type { Store } from '../src/store.js';
 import { loadMasterConfig, saveProducerProfile } from '../src/master/config.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { launchReview } from './helpers/pending-review.js';
 import { readReviewLedger, reconcileReviews, reviewRecordSchema, saveReviewLedger } from '../src/reviewer.js';
 import { launchProducer, readProducerLedger, reconcileProducers, producerRecordSchema, saveProducerLedger } from '../src/producer.js';
@@ -22,7 +22,6 @@ import { emptyDaemonState } from '../src/daemon/state.js';
 import { storedLoopState } from '../src/server/loop-state.js';
 import { advisoryLocks } from '../src/store/locks.js';
 import type { DispatchEffects } from '../src/dispatch/effects.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 
 const token = 'fixture-coordinator-token'.padEnd(40, 'x');
 let store: Store, url = '';
@@ -75,11 +74,10 @@ test('ledgers-in-postgres: first cycle migrates legacy files, resumes attempts a
     persist: value => writeDispatchCursor(config, value),
   };
   let tick: Awaited<ReturnType<typeof runDispatchTick>> | undefined;
-  const daemon: DaemonEffects = {
-    agents: () => [], snapshot: effects.snapshot, credentials: async () => ({}),
-    closeSession: async () => {}, dispatch: async () => {}, persist: async () => {},
+  const daemon = loopEffects({
+    snapshot: effects.snapshot,
     dispatchTick: async () => { tick = await runDispatchTick(config, await readDispatchCursor(host.root, config), effects); return tick; },
-  };
+  });
   await runCycle(config, emptyDaemonState(config), daemon);
   assert.deepEqual(launched.sort(), ['producer', 'review'], JSON.stringify(tick) ?? 'dispatch did not finish');
   for (const file of [reviewFile, producerFile, dispatchCursorPath(config)]) assert.equal(existsSync(file), false, `${file} was migrated and removed`);

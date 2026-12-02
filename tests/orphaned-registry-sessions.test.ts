@@ -10,7 +10,7 @@ import { emptyRegistry, proposedRuntimes, type FleetSession } from '../src/model
 import { exactApproval } from '../src/model/review.js';
 import { memoryRegistry as createMemoryRegistry } from './helpers/registry-fixture.js';
 import { loadMasterConfig } from '../src/master/config.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { workerProfileSchema, type MasterConfig } from '../src/master/profiles.js';
 import { readReviewLedger, reconcileReviews, updateReviewLedger } from '../src/reviewer.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
@@ -388,16 +388,16 @@ test('unit:orphaned-registry-sessions — GY-3012 submitted epoch 4 frees its wo
   Object.assign(queued, { key: 'GY-3051', type: 'chore', stage: 'ready', epoch: 17, submission: null, candidate: null, observation: null, autoDispatch: undefined });
   config.workers = [workerProfileSchema.parse({ name: 'worker', principal: 'worker', agentName: 'worker', kind: 'claude', mode: 'launch', credentialFile: config.credentialFile })];
   const dispatched: string[] = [];
-  await runCycle(config, emptyDaemonState(config), {
-    snapshot: async () => ({ work: [item, queued], now: new Date(clock).toISOString() }), agents: () => [],
-    credentials: async () => ({ worker: { available: true, reason: null } }), closeSession: async () => {}, persist: async () => {},
+  await runCycle(config, emptyDaemonState(config), loopEffects({
+    snapshot: async () => ({ work: [item, queued], now: new Date(clock).toISOString() }),
+    credentials: async () => ({ worker: { available: true, reason: null } }),
     dispatch: async work => {
       const next = await registry.client.select({ role: 'worker', host: config.hostId, group: null, work: work.key, principal: 'worker', observations: [] });
       assert.equal(next.selected, true);
       dispatched.push(work.key);
       return { epoch: 18, pane: 'w4G:next-worker', runtime: 'claude' };
     },
-  }, () => clock);
+  }), () => clock);
   assert.deepEqual(dispatched, ['GY-3051']);
   assert.deepEqual(item, kept, 'slot reconciliation preserves the submitted candidate and requirements');
 });
