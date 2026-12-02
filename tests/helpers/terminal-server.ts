@@ -62,6 +62,23 @@ const startBridge = async () => {
   await new Promise<void>(done => bridgeTerminals(listeningUrl, 'test-coordinator', bridgeStopping!.signal, done, readSession, undefined, 50));
 };
 const sockets = new Set<import('node:stream').Duplex>();
+// Hold one upgrade unanswered so the browser must take its existing retry deadline.
+// Used only by the refusal spec's regression proof; subsequent upgrades reach the real server.
+if (process.env.TEST_TERMINAL_HOLD_FIRST_UPGRADE === '1') {
+  const listeners = http.listeners('upgrade');
+  http.removeAllListeners('upgrade');
+  let held = false;
+  http.on('upgrade', (req, socket, head) => {
+    if (!held && req.url?.startsWith('/api/terminal?')) {
+      held = true;
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+      console.log('terminal proof: held first upgrade');
+      return;
+    }
+    for (const listener of listeners) listener.call(http, req, socket, head);
+  });
+}
 http.on('upgrade', (req, socket) => { if (req.url?.startsWith('/api/terminal?')) { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); } });
 // A stop drops any live terminal socket too — an upgraded connection survives closeAllConnections, and a
 // page still open would hold the server open; its terminal reconnects, as it does across a real deploy.

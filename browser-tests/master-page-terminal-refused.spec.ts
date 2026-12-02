@@ -35,9 +35,11 @@ test('e2e:master-page-terminal-refused — when the terminal cannot start, the L
     await openLiveSession(page);
     await expect(page.getByRole('status')).toContainText('herdr is not installed', { timeout: 25_000 });
     await expect(page.getByRole('status')).not.toContainText('Detached');
-    // Longer than the maximum reconnect delay: a refusal must remain stable.
+    // An unanswered initial upgrade may retry before refusal. Once refused, no new attempt
+    // may start, even after the maximum reconnect delay (as for the expired token below).
+    const afterMissingHerdr = connections;
     await page.waitForTimeout(2500);
-    expect(connections).toBe(1);
+    expect(connections).toBe(afterMissingHerdr);
     await expect(page.getByRole('status')).toContainText('herdr is not installed');
 
     // An expired token is refused before upgrade; browsers conceal its HTTP status.
