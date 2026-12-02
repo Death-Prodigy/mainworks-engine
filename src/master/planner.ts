@@ -33,6 +33,7 @@ import { runtimeLoginHomes, type MasterConfig } from './profiles.js';
 
 const failureText = (error: unknown) => (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 400);
 type PlannerRunEnd = { output: string; ok: boolean; containedStep?: ContainedStepInput | null };
+const isDuplicateTitle = (error: unknown) => error instanceof RefusedResponse && (error.body as { code?: unknown } | null)?.code === duplicateTitleCode;
 
 async function growingSourceFilesInRepo(root: string, baseBranch = 'main'): Promise<GrowingSourceFile[]> {
   for (const ref of [`origin/${baseBranch}`, 'HEAD']) {
@@ -150,7 +151,7 @@ export async function runPlanner(
         },
         `planner-draft:${startedAt}:${index}`,
       ).catch((error: unknown) => {
-        if (!(error instanceof RefusedResponse && (error.body as { code?: unknown } | null)?.code === duplicateTitleCode)) throw error;
+        if (!isDuplicateTitle(error)) throw error;
         dropped += 1;
         return null;
       });
