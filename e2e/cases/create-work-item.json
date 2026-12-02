@@ -6,6 +6,7 @@
   "target": "uat",
   "required": true,
   "steps": [
+    {"kind": "command", "name": "pane-change workload waits for a delayed reconnect hello (GY-4583)", "run": "test ! -e tests/master-page-ux-pane-change-under-load-pinned.test.ts || node --import tsx tests/helpers/run-tests.ts tests/master-page-ux-pane-change-under-load-pinned.test.ts", "timeoutSeconds": 300},
     {
       "kind": "http", "name": "create the item", "method": "POST", "path": "/api/work",
       "body": {"why": "The E2E case files work as a person would.", "simplest": "One item with the fields the case needs.", 
