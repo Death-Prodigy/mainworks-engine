@@ -8,12 +8,11 @@ import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord } from '
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { mergeWriterIdle, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { batchGateFlights } from '../src/daemon/trial-slots.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { TrialRunnerError } from '../src/merge-writer/trial.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import type { Observation, Work } from '../src/model/work.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -127,13 +126,11 @@ test('integration:red-batch-gate-still-trials-hotfix — when the batch gate on 
   };
 
   let clock = start;
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [...work], now: iso(clock) }),
-    agents: () => [], herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}), closeSession: () => {},
     dispatch: async () => null, dispatchTick: async () => {},
-    mergeWriter: reads, persist: async () => {},
-  } as unknown as DaemonEffects;
+    mergeWriter: reads,
+  } as unknown as Parameters<typeof loopEffects>[0]);
 
   const state = emptyDaemonState(config);
   const runOneCycle = async (at: number) => {

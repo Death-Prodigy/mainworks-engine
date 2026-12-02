@@ -1,4 +1,4 @@
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
@@ -10,7 +10,6 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { Store } from '../src/store.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import type { Principal, Work } from '../src/model.js';
@@ -86,14 +85,12 @@ test('e2e:release-waits-for-the-test-queue 8 backlog items, 24 allowed workers, 
     const waitingQueue: { key: string; id: string; head: string }[] = [];
     const runningTrials: { key: string; id: string; head: string; remainingCycles: number }[] = [];
 
-    const effects: DaemonEffects = {
-      agents: () => [], herdr: () => ({ agents: [], available: true }),
+    const effects = loopEffects({
       credentials: async () => Object.fromEntries(workers.map(w => [w.name, { available: true, reason: null }])),
       snapshot: async () => {
         const snapshot = await call(credentials[1].token, 'work-snapshot', undefined, { [coordinationViewHeader]: 'coordination' });
         return { work: snapshot.work as Work[], now: snapshot.now };
       },
-      closeSession: () => {},
       release: async (item, reason) => {
         releaseOrder.push(item.key);
         return call(agentToken, `work/${item.id}/ready`, { expectedRevision: item.revision, reason });
@@ -110,8 +107,7 @@ test('e2e:release-waits-for-the-test-queue 8 backlog items, 24 allowed workers, 
         }
         return { pane: null };
       },
-      persist: async () => {},
-    };
+    });
 
     const syncMergeWriterState = () => {
       const nowIso = new Date().toISOString();

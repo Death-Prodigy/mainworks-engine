@@ -5,7 +5,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { emptyDaemonState, daemonStatePath, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import type { PlannerInput } from '../src/daemon/planner.js';
 import { runPlanner } from '../src/master/planner.js';
 import { workerProfiles } from './helpers/planner-fixture.js';
@@ -75,13 +75,11 @@ test('e2e:planner-low-water — running test install with two ready items and fr
       { title: 'Replenish queue item two', why: 'Avoids idle gaps.', simplest: 'Smallest change two.' },
     ]);
 
-    const effects = {
+    const effects = loopEffects({
       snapshot: async () => masterApi('work-snapshot'),
       agents: () => [{ name: config.masterAgentName, pane_id: 'pLead', agent_status: 'idle' }],
       herdr: () => ({ agents: [{ name: config.masterAgentName, pane_id: 'pLead', agent_status: 'idle' }], available: true }),
       credentials: async () => Object.fromEntries(workers.map(w => [w.name, { available: true, reason: null }])),
-      closeSession: () => {},
-      dispatch: async () => {},
       persist: async (next: DaemonState) => {
         await writeFile(daemonStatePath(config), JSON.stringify(next));
       },
@@ -110,7 +108,7 @@ test('e2e:planner-low-water — running test install with two ready items and fr
           },
           createWork: payload => masterApi('work', payload),
         }),
-    } as unknown as DaemonEffects;
+    } as Partial<Parameters<typeof loopEffects>[0]>);
 
     // First cycle with two ready items and free slots: launches planner once.
     await runCycle(config, state, effects, () => now);

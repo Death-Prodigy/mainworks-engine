@@ -16,7 +16,7 @@ import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 
 const retired = ['approver', 'escalation-handler', 'diagnostician', 'doctor', 'acceptance', 'planner'];
@@ -102,9 +102,9 @@ test('e2e:retired-roles-dropped — an ordinary worker blocker reaches the regis
   item = await engine.execute(worker, 'blocked', item.id, { epoch: item.epoch, reason }, randomUUID());
   const config = loopConfig({ ...base, githubAppId: undefined }), state = emptyDaemonState(config), prompts: string[] = [];
   state.master.session = 'registered-master';
-  const effects = { snapshot: async () => ({ work: [item], now: new Date().toISOString() }), agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'working' }],
-    credentials: async () => ({}), closeSession: () => {}, persist: async () => {}, dispatch: async () => { assert.fail('blocked work must not launch'); },
-    masterSession: { wake: async (pane: string, prompt: string) => { assert.equal(pane, 'pM'); prompts.push(prompt); }, launch: async () => { throw new Error('must wake registered master'); } } };
+  const effects = loopEffects({ snapshot: async () => ({ work: [item], now: new Date().toISOString() }), agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'working' }], herdr: undefined,
+    dispatch: async () => { assert.fail('blocked work must not launch'); },
+    masterSession: { wake: async (pane: string, prompt: string) => { assert.equal(pane, 'pM'); prompts.push(prompt); }, launch: async () => { throw new Error('must wake registered master'); } } });
   await runCycle(config, state, effects);
   assert.equal(prompts.length, 1);
   for (const text of [item.key, reason, `master unblock ${item.key} REASON`]) assert.ok(prompts[0].includes(text), text);

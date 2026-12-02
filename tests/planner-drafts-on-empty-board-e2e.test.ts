@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { emptyDaemonState, daemonStatePath, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { stallAlarmKey } from '../src/daemon/stall-alarm.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
@@ -77,13 +77,11 @@ test('e2e:planner-drafts-on-empty-board — running test install with an empty b
     await runCycle(
       config,
       state,
-      {
+      loopEffects({
         snapshot: async () => masterApi('work-snapshot'),
         agents: () => [{ name: config.masterAgentName, pane_id: 'pLead', agent_status: 'idle' }],
         herdr: () => ({ agents: [{ name: config.masterAgentName, pane_id: 'pLead', agent_status: 'idle' }], available: true }),
         credentials: async () => Object.fromEntries(workers.map(w => [w.name, { available: true, reason: null }])),
-        closeSession: () => {},
-        dispatch: async () => {},
         persist: async (next: DaemonState) => {
           await writeFile(daemonStatePath(config), JSON.stringify(next));
         },
@@ -109,7 +107,7 @@ test('e2e:planner-drafts-on-empty-board — running test install with an empty b
             headless: async () => plannerOutput,
             createWork: payload => masterApi('work', payload),
           }),
-      } as unknown as DaemonEffects,
+      } as Partial<Parameters<typeof loopEffects>[0]>),
       () => now,
     );
 

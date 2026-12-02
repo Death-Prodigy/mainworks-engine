@@ -1,11 +1,10 @@
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { workerPrompt } from '../src/master/dispatch.js';
 import { daemonStateSchema, emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { masterCauses } from '../src/daemon/master-stalled-delivery.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -44,13 +43,12 @@ test(`${proof} — the second equal failure wakes the master once and asks the n
   const sha1 = '1'.repeat(40), sha2 = '2'.repeat(40), sha3 = '3'.repeat(40);
   let work = [item(1, verdict(1, sha1))], now = clock;
   const dispatched: { epoch: number; diagnosis: string }[] = [], wakes: string[] = [];
-  const effects: DaemonEffects = {
-    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'working' }],
+  const effects = loopEffects({
+    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'working' }], herdr: undefined,
     credentials: async () => ({ [worker.name]: { available: true, reason: null } }), snapshot: async () => ({ work, now: new Date(now).toISOString() }),
-    closeSession: () => {}, persist: async () => {},
     dispatch: async (entry, _profile, _agents, _snapshot, options) => { dispatched.push({ epoch: entry.epoch, diagnosis: options?.diagnosis ?? '' }); return {}; },
     masterSession: { wake: async (_target, text) => { wakes.push(text); }, launch: async () => assert.fail('the master is visible') },
-  };
+  });
   let state: DaemonState = emptyDaemonState(config);
   const cycle = async () => { now += 60_000; await runCycle(config, state, effects, () => now); };
   const repeatWakes = () => wakes.filter(text => text.includes('GY-9: the same review refusal'));

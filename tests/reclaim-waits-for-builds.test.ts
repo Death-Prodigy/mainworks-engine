@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { diskHeadroomStep, reclaimJobLeftovers, reclaimMainworksLeftovers } from '../src/daemon/disk-headroom.js';
 import { emptyDaemonState, type DaemonAction } from '../src/daemon/state.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { acquireVerificationSlot } from '../src/master/verification-slots.js';
 import type { ChildRun } from '../src/child-runner.js';
 
@@ -28,11 +28,10 @@ test('integration:reclaim-waits-for-builds — a reclaim pass while a build hold
   const docker = fakeDocker();
   const state = emptyDaemonState(config);
   const performed: DaemonAction[] = [];
-  await diskHeadroomStep({ config, state, performed, now: () => Date.parse('2026-11-27T12:00:00Z'), effects: {
-    snapshot: async () => ({ work: [], now: new Date().toISOString() }), agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, persist: async () => {},
+  await diskHeadroomStep({ config, state, performed, now: () => Date.parse('2026-11-27T12:00:00Z'), effects: loopEffects({
     diskVolumes: async () => [{ path: '/docker', freeBytes: 50 * GB, totalBytes: 1000 * GB, docker: true }],
     reclaimDisk: () => reclaimMainworksLeftovers(docker.run, { temporary: [], checkouts: [], verification: [], warmInUse, slots }),
-  } });
+  }) });
   const sweep = await reclaimJobLeftovers(docker.run, { temporary: [], checkouts: [], verification: [], warmInUse, slots });
   assert.deepEqual(docker.pruned, [], 'no image or build cache is removed while a build holds a slot');
   assert.match(sweep.skipped ?? '', /deploy build abc123/);

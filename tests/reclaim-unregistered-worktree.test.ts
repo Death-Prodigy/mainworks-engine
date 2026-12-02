@@ -1,4 +1,4 @@
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -6,7 +6,7 @@ import { existsSync, rmSync } from 'node:fs';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
-import { daemonEffects, type DaemonEffects } from '../src/daemon/effects.js';
+import { daemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { Principal, Work } from '../src/model.js';
@@ -66,12 +66,10 @@ test('e2e:reclaim-unregistered-worktree — the loop removes an ended attempt\'s
   const config = loopConfig({ url, credentialFile: join(install, 'coordinator.token'), cliPath: '/bin/graphyard', repository: 'owner/reclaim-unregistered', hostId: HOST, masterAgentName: 'graphyard-master-reclaim', githubAppId: undefined });
   const snapshot = () => apiOk(url, token(coordinator), 'work-snapshot', { headers: { 'X-Graphyard-View': 'coordination' } }) as Promise<{ work: Work[]; now: string }>;
   const real = daemonEffects(install, config, { snapshot, mutate: async () => undefined });
-  const effects: DaemonEffects = {
-    ...real,
-    agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-    closeSession: () => {}, dispatch: async () => {}, dispatchTick: async () => {}, sweepCheckouts: async () => {},
+  const effects = { ...real, ...loopEffects({
+    snapshot: real.snapshot, persist: real.persist, dispatchTick: async () => {}, sweepCheckouts: async () => {},
     masterSession: undefined, mergeWriter: null, reclaimLease: undefined, endExpiredLease: undefined,
-  };
+  }) };
   const state = emptyDaemonState(config);
   await runCycle(config, state, effects);
   assert.equal(state.actions[`worktree:${ended.filed.id}:1`]?.state, 'done', JSON.stringify(state.actions));

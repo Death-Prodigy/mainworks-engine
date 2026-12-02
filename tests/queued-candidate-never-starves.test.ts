@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runCycle } from '../src/daemon/cycle.js';
 import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { TrialTimeoutError } from '../src/merge-writer/trial.js';
 import { loopReads, pipelineWorld, rollout, type World } from './helpers/pipeline-world.js';
@@ -20,10 +20,11 @@ const githubDouble = new Proxy({}, { get: (_, name) => { throw new Error(`the lo
 function loop(world: World, state: DaemonState, trial?: (run: MergeWriterReads['trial']) => MergeWriterReads['trial']) {
   const effects = () => {
     const reads = loopReads({ ...world, snapshot: world.work }, { gate: false });
-    return { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-      snapshot: async () => ({ work: await world.work(), now: new Date().toISOString() }), closeSession: () => {}, dispatch: async () => {},
-      decisions: async () => ({ decisions: [] }), persist: async () => {}, github: githubDouble, merge: githubDouble,
-      mergeWriter: trial ? { ...reads, trial: trial(reads.trial) } : reads, rework: async () => {} } as unknown as DaemonEffects;
+    return loopEffects({
+      snapshot: async () => ({ work: await world.work(), now: new Date().toISOString() }),
+      decisions: async () => ({ decisions: [] }), github: githubDouble, merge: githubDouble,
+      mergeWriter: trial ? { ...reads, trial: trial(reads.trial) } : reads, rework: async () => {},
+    } as unknown as Parameters<typeof loopEffects>[0]);
   };
   return async () => { await runCycle(world.config, state, effects(), Date.now, undefined, () => {}); await mergeWriterIdle(state); };
 }
