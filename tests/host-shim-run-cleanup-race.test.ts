@@ -45,7 +45,10 @@ def _racy_listdir(path="."):
     entries = _orig_listdir(path)
     target = _os.path.join(path, "trial-vanished")
     if "trial-vanished" in entries and _os.path.isdir(target):
-        _shutil.rmtree(target)
+        try:
+            _shutil.rmtree(target)
+        except FileNotFoundError:
+            pass
     return entries
 _os.listdir = _racy_listdir
 '
@@ -64,6 +67,41 @@ const shim = (command: string) => spawnSync(hosts.shim, ['--home', hosts.home('b
     SSH_ORIGINAL_COMMAND: command,
     GRAPHYARD_HOST_FLOOR_GB: '0',
   },
+});
+
+test('unit:e2e-host-shim-run-cleanup-race-pinned — the cleanup injector tolerates another remover but still reports other errors', async () => {
+  const runs = await temporaryDirectory('cleanup-injector-race');
+  const vanished = join(runs, 'trial-vanished');
+  const wrapper = join(hosts.root, 'hosts', 'box', 'bin', 'python3');
+  for (const failure of ['missing', 'permission']) {
+    await mkdir(vanished);
+    await writeFile(join(vanished, 'payload'), 'old run');
+    const result = spawnSync(wrapper, ['-I', '-c', `
+import sys
+original_isdir = _os.path.isdir
+def competing_remover(path):
+    present = original_isdir(path)
+    if present and sys.argv[2] == 'missing':
+        _shutil.rmtree(path)
+    return present
+_os.path.isdir = competing_remover
+if sys.argv[2] == 'permission':
+    def denied(path):
+        raise PermissionError('cleanup denied')
+    _shutil.rmtree = denied
+entries = _os.listdir(sys.argv[1])
+assert 'trial-vanished' in entries
+assert not _os.path.exists(_os.path.join(sys.argv[1], 'trial-vanished'))
+`, runs, failure], { encoding: 'utf8' });
+    if (failure === 'missing') {
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(existsSync(vanished), false);
+    } else {
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /PermissionError: cleanup denied/);
+      assert.equal(existsSync(join(vanished, 'payload')), true);
+    }
+  }
 });
 
 test(`${proof} — prepare-run skips a listed trial entry removed before its age is read, creates the new run and exits 0`, { timeout: 60_000 }, async () => {
