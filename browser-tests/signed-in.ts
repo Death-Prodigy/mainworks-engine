@@ -1,8 +1,7 @@
 import { expect, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { boardFromStatus } from '../src/model/board';
-import { Engine } from '../src/engine';
-import { server } from '../src/server';
-import { withDatabase } from '../tests/helpers/postgres';
+import type { Engine } from '../src/engine';
+import type { server } from '../src/server';
 import { boardApi } from './ui-board';
 
 export const FIXTURE_TOKEN = 'browser-fixture';
@@ -71,6 +70,11 @@ export async function openSignedIn(page: Page, options: ApiFixtureOptions = {}) 
 export async function openLivePlane(context: BrowserContext, label: string, options: {
   repository?: string; gitRunner?: Engine['gitRunner'] | 'default'; principals?: Parameters<typeof server>[1]; configure?: (engine: Engine) => void;
 } = {}) {
+  const [{ Engine }, { server }, { withDatabase }] = await Promise.all([
+    import('../src/engine'),
+    import('../src/server'),
+    import('../tests/helpers/postgres'),
+  ]);
   const store = await withDatabase(label);
   await store.init();
   const engine = new Engine(store, 120, options.repository ?? 'fixture/shop');
