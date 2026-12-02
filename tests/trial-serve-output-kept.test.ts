@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { printer } from './helpers/trial-serve-printer.js';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -17,10 +18,6 @@ import { defaultChildRun } from '../src/child-runner.js';
 
 const port = 20000 + ((process.pid + 7919) % 20_000);
 const homeCase = { id: 'home', title: 'The home page answers', target: 'any', required: false, steps: [{ kind: 'http', method: 'GET', path: '/', status: 200 }] };
-// 100 lines in pure sh (no Node startup latency under host load), then waits for SIGTERM (or exits 3) without ever listening.
-const printer = (exit: boolean) => exit
-  ? 'i=1; while [ "$i" -le 100 ]; do printf "serve line %d\\n" "$i"; i=$((i + 1)); done; exit 3\n'
-  : 'trap \'kill $pid 2>/dev/null; exit 0\' TERM INT\ni=1; while [ "$i" -le 100 ]; do printf "serve line %d\\n" "$i"; i=$((i + 1)); done\nsleep 60 >/dev/null 2>&1 &\npid=$!\nwait "$pid"\n';
 // The build leaves a read-only tree in the trial's scratch, as Go's module cache does.
 const readOnlyBuild = 'mkdir -p "$TMPDIR/cache/mod/sub" && echo x > "$TMPDIR/cache/mod/sub/file" && echo y > "$TMPDIR/cache/mod/file" && chmod 0444 "$TMPDIR/cache/mod/sub/file" "$TMPDIR/cache/mod/file" && chmod 0555 "$TMPDIR/cache/mod/sub" "$TMPDIR/cache/mod" "$TMPDIR/cache"';
 
