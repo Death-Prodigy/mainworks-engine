@@ -20,9 +20,11 @@ test('integration:browser-specs-stable-under-load — dashboard.spec.ts and work
   const connectionBody = dashboardSpec.split("test('connection loss labels stale data, recovers, and revoked sessions clear the dashboard'")[1]?.split('\n});')[0] ?? '';
   assert.match(connectionBody, /waitForPollSettled|initialPoll/, 'connection-loss test waits for the initial poll to settle before advancing the clock');
   // 3. dashboard.spec.ts waits for settled /api/scenarios responses on scenario retry and Publish instead of racing default 5 s expects.
-  const scenarioRetryBody = dashboardSpec.split("test('scenario loading, failure, retry and real empty library are distinct'")[1]?.split('\n});')[0] ?? '';
+  const dashboardScenarios = readFileSync(join(process.cwd(), 'browser-tests/dashboard-scenarios.ts'), 'utf8');
+  assert.match(dashboardSpec, /dashboardScenarioCases/, 'dashboard.spec.ts runs the shared scenario retry and Publish cases');
+  const scenarioRetryBody = dashboardScenarios.split("name: 'scenario loading, failure, retry and real empty library are distinct'")[1]?.split('\n  },')[0] ?? '';
   assert.match(scenarioRetryBody, /waitForResponse/, 'scenario retry test waits for the retry /api/scenarios response to settle');
-  const publishHelperBody = dashboardSpec.split('async function publishCase(')[1]?.split('\n}')[0] ?? '';
+  const publishHelperBody = dashboardScenarios.split('async function publishCase(')[1]?.split('\n}')[0] ?? '';
   assert.match(publishHelperBody, /waitForResponse/, 'publishCase waits for POST /api/scenarios and post-publish re-read GET /api/scenarios to settle');
   // 4. work-list.spec.ts waits on the page's settled data/poll state instead of racing a 5 s default timeout against sign-in and background 5 s polls.
   assert.match(workListSpec, /page\.clock\.install\(/, 'work-list.spec.ts installs page.clock to control background 5 s polls');
