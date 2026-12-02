@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { after, afterEach, before, describe, test as nodeTest } from 'node:test';
 import { loopStateContext } from '../src/loop-state.js';
 import { storedLoopState } from '../src/server/loop-state.js';
@@ -21,7 +22,7 @@ import { registryCommand } from '../src/cli/master-registry.js';
 import { launchReview as launchReviewBase, saveReviewerProfile } from '../src/reviewer.js';
 import { clearRuns } from '../src/runner/registry.js';
 import type { HeadlessExec } from '../src/headless-session.js';
-import { atomicPrivateWrite, loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { atomicPrivateWrite, loadMasterConfig } from '../src/master/config.js';
 import { dispatchWork } from '../src/master/dispatch.js';
 import { selectAccount, type EnvironmentProbe } from '../src/master/environments.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
@@ -130,8 +131,7 @@ let baseMaster: Promise<{ root: string; credentialDirectory: string; config: any
 async function master(workers: { name: string; principal: string; kind: string; agentArgs?: string[] }[] = []) {
   baseMaster ??= (async () => {
     const { root, credentialDirectory } = baseRepo;
-    const bound = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-    await setupMaster(root, { url, token: tokens.get('master')!, cliPath: launcher, credentialDirectory, hostId: HOST, herdrWorkspace: 'workspace-mainworks' }, bound as typeof fetch);
+    await installedMaster('agent-registry', { root, input: { url, token: tokens.get('master')!, cliPath: launcher, credentialDirectory, hostId: HOST, herdrWorkspace: 'workspace-mainworks' } });
     await mkdir(join(credentialDirectory, 'workers'), { recursive: true, mode: 0o700 });
     return { root, credentialDirectory, config: await loadMasterConfig(root) as any };
   })();

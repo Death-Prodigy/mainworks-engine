@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -8,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import type { Engine } from '../src/engine.js';
 import type { Store } from '../src/store.js';
 import { dispatchWork } from '../src/master/dispatch.js';
-import { setupMaster } from '../src/master/config.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import { recordLoopOwner } from '../src/check-in-author.js';
 import { mergeSubject, trialMerge } from '../src/merge-writer/trial.js';
@@ -101,7 +101,7 @@ test('integration:running-session-picks-up-the-new-owner — a session launched 
     const credentialDirectory = await temporaryDirectory('running-session-owner-credentials');
     const credential = join(credentialDirectory, 'worker.token'); await writeFile(credential, 'worker-token-'.padEnd(40, 'x'), { mode: 0o600 });
     git(['remote', 'add', 'origin', 'https://github.com/owner/project.git']);
-    await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory }, (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main' }))) as typeof fetch);
+    await installedMaster('owner-change-keeps-in-flight-work', { root, input: { cliPath: launcher, credentialDirectory }, fetcher: (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main' }))) as typeof fetch });
     const profile: WorkerProfile = { name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {} };
     const at = new Date().toISOString();
     const item = workFixture({ key: 'GY-91', title: 'Pick up the owner', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['integration:x'] }], createdAt: at, updatedAt: at, stageEnteredAt: at, systemDriven: undefined });

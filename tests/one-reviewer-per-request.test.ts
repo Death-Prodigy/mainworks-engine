@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { type HeadlessExec } from '../src/headless-session.js';
 import { loopStateClient, loopStateContext } from '../src/loop-state.js';
 import { storedLoopState } from '../src/server/loop-state.js';
@@ -9,7 +10,6 @@ import { until } from './helpers/until.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import { apiOk } from './helpers/api.js';
 import { Store } from '../src/store.js';
@@ -18,7 +18,7 @@ import { server } from '../src/server.js';
 import type { Observation, Principal, Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { openReviewConflict, reconcileReviewConflict } from '../src/model/review-conflict.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { sessionAgentName } from '../src/master/profiles.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import { readReviewLedger, reconcileReviews, reviewCommand, saveReviewerProfile, updateReviewLedger, type ReviewRecord } from '../src/reviewer.js';
@@ -27,7 +27,6 @@ import { runDispatchTick, type DispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
 import { neededRework, standingVerdict } from '../src/daemon/rework.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { hostMemoryVariable } from '../src/master/host-memory.js';
@@ -44,7 +43,6 @@ setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocki
 // GY-124: one review request yields one reviewer session and one verdict. Each test is named for
 // the proof it produces: unit:one-reviewer-per-request and integration:conflicting-verdicts-surfaced.
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const sha40 = (label: string) => label.replace(/[^a-f0-9]/g, '0').padEnd(40, 'f').slice(0, 40);
 const H = sha40('c1'), B = sha40('b1');
 const reviewer = 'graphyard-reviewer[bot]';
@@ -85,10 +83,7 @@ function mirrored<T>(body: (ledger: Ledger) => Promise<T>, loaded = false) {
 
 /** A master with two reviewer profiles — the two runtimes the incident launched. */
 async function reviewerMaster(ledger: Ledger, slot = '1') {
-  const { root, git } = await gitRepo({ label: `gy124-${slot}` }), credentials = await temporaryDirectory(`gy124-cred-${slot}`);
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  const coordinator = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'wE' }, coordinator as typeof fetch);
+  const { root, credentials } = await installedMaster(`gy124-${slot}`, { input: { herdrWorkspace: 'wE' } });
   const agentNames = [`review-claude-${slot}`, `review-second-${slot}`] as const;
   await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: agentNames[0], kind: 'claude' });
   await saveReviewerProfile(root, { name: 'second-reviewer', agentName: agentNames[1], kind: 'claude' });

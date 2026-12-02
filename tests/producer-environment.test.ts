@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -6,7 +7,7 @@ import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
-import { loadMasterConfig, saveProducerProfile, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig, saveProducerProfile } from '../src/master/config.js';
 import { loopConfig } from './helpers/loop-fixture.js';
 import { emptyDispatchCursor, dispatchFailureLimit, dispatchRetryMaxMs, dispatchRetryMinMs } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
@@ -19,7 +20,6 @@ import type { RunOptions, Runner } from '../src/runner/types.js';
 import type { FilesystemProbe } from '../src/install/worktree-root.js';
 import { expandTypedCommand, requestOf, startedAtOnce } from './helpers/launch-shell.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { hostname } from 'node:os';
 import { workFixture } from './helpers/work-fixture.js';
@@ -30,7 +30,6 @@ import { workFixture } from './helpers/work-fixture.js';
 // in its child's environment, and that a live-install launch without them is refused.
 
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-const coordinatorStatus = (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch;
 const H = 'e'.repeat(40), B = 'f'.repeat(40);
 const durable: FilesystemProbe = async path => ({ probed: path, volatile: null, freeBytes: 200e9 });
 const token = "hc-to'ken $HOME `x` #1";
@@ -109,9 +108,7 @@ async function installation(pi = false) {
   const base = await realpath(await temporaryDirectory('producer-env-launch'));
   const root = join(base, 'repository'), credentials = join(base, 'credentials'), managed = join(base, 'data', 'worktrees');
   await mkdir(credentials, { mode: 0o700 });
-  const { git } = await gitRepo({ root, message: 'initial', files: { 'README.md': 'producer environment\n' } });
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'workspace', run: { worktreeRoot: managed } }, coordinatorStatus, { probe: durable });
+  await installedMaster('producer-environment', { repository: { root, message: 'initial', files: { 'README.md': 'producer environment\n' } }, input: { credentialDirectory: credentials, herdrWorkspace: 'workspace', run: { worktreeRoot: managed } }, dependencies: { probe: durable } });
   const credential = join(credentials, 'producer.token'); await writeFile(credential, 'producer-token-'.padEnd(40, 'x'), { mode: 0o600 });
   await saveProducerProfile(root, { name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'codex', credentialFile: credential }, async () => ({ actor: { id: 'proof-runner', role: 'producer', proofs: ['unit:*', 'integration:*', 'manual:*'] } }));
   if (pi) {

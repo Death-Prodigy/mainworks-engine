@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -6,7 +7,7 @@ import { join, relative } from 'node:path';
 import { coordinatorConfinement, sessionGitAdminDirectory } from '../src/master/confinement.js';
 import { prepareConfinedGitPaths } from '../src/master/launch.js';
 import { dispatchWork } from '../src/master/dispatch.js';
-import { setupMaster, loadMasterConfig } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { cycleBaseTip } from '../src/master/worktrees.js';
 import { WorkerSandboxError } from '../src/worker-sandbox.js';
 import { registryFixture } from './helpers/registry-fixture.js';
@@ -65,8 +66,7 @@ test('integration:sandbox-worktree-admin-layout — production dispatch confines
   const cli = join(cliRoot, 'graphyard.mjs');
   writeFileSync(cli, `const action = process.argv[2]; console.log(JSON.stringify(action === 'claim' ? ${JSON.stringify({ ...item, epoch: 26, lease: { owner: 'worker' } })} : action === 'worktree' ? ${JSON.stringify({ path: own })} : {}));`);
   const credentials = await temporaryDirectory('credentials', base);
-  await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: cli, credentialDirectory: credentials },
-    (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'hello-huck/huck', baseBranch: 'mainworks-main' }))) as typeof fetch);
+  await installedMaster('sandbox-worktree-admin-layout', { root, input: { cliPath: cli, credentialDirectory: credentials }, fetcher: (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'hello-huck/huck', baseBranch: 'mainworks-main' }))) as typeof fetch });
   const config = await loadMasterConfig(root), credentialFile = join(credentials, 'worker.token');
   writeFileSync(credentialFile, 'worker-token-'.padEnd(40, 'x'), { mode: 0o600 });
   const profile = { name: 'worker', principal: 'worker', agentName: 'worker', mode: 'launch' as const, kind: 'claude' as const, credentialFile, agentArgs: [], approvals: 'auto' as const, environment: {} };

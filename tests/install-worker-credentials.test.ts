@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
@@ -7,7 +8,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type UpDependencies, type UpEvent, type UpRequest } from '../src/up.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { setupAgentEnvironments, type EnvironmentProbe } from '../src/master/environments.js';
 import { Vault, writeInstallRecord } from '../src/install/secrets.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -78,7 +79,7 @@ test('unit:environments-reads-only-own-install-credentials — with two installs
     // coordinator credential sits in the shared masters folder, exactly as up's host-supervisor writes it.
     const root = await repository('acme/snake');
     const snakeStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'acme/snake', baseBranch: 'main', githubAppId: 1234 }));
-    await setupMaster(root, { url: 'https://snake.example', token: tokenValue('snake-coordinator'), cliPath: launcher, credentialDirectory: home }, snakeStatus as typeof fetch);
+    await installedMaster('install-worker-credentials', { root, input: { url: 'https://snake.example', token: tokenValue('snake-coordinator'), cliPath: launcher, credentialDirectory: home }, fetcher: snakeStatus as typeof fetch });
     const snakeDir = join(home, 'acme-snake');
     await mkdir(snakeDir, { recursive: true, mode: 0o700 });
     await writeInstallRecord(snakeDir, installRecordBody('acme-snake', 'acme/snake', [

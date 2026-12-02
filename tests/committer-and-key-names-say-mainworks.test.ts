@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -7,7 +8,6 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dispatchWork } from '../src/master/dispatch.js';
-import { setupMaster } from '../src/master/config.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import { mergeSubject, trialMerge } from '../src/merge-writer/trial.js';
 import { revertMergeCommit } from '../src/merge-writer/serve-revert.js';
@@ -67,7 +67,7 @@ test('integration:committer-and-key-names-say-mainworks — a new merge, revert 
   // A worker launched now commits as mainworks-<identity>.
   const credentialDirectory = await temporaryDirectory('mainworks-names-credentials');
   const credential = join(credentialDirectory, 'worker.token'); await writeFile(credential, 'worker-token-'.padEnd(40, 'x'), { mode: 0o600 });
-  await setupMaster(root, { url: 'https://mainworks.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory }, (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main' }))) as typeof fetch);
+  await installedMaster('committer-and-key-names-say-mainworks', { root, input: { url: 'https://mainworks.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory }, fetcher: (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main' }))) as typeof fetch });
   const profile: WorkerProfile = { name: 'launch', principal: 'graphyard-codex-9', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {} };
   const worker = recordedRuns(), item = work('GY-78');
   await dispatchWork(root, item, profile, { allWork: [item], prepare: async () => ({ epoch: 1, path: root, base: 'c'.repeat(40) }), release: async () => {}, observedAt: new Date().toISOString(), headless: worker.exec, probe: registryFixture(hostname(), ['codex']).probe });

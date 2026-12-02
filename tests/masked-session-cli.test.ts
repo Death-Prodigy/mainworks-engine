@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -5,7 +6,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { credentialMaskFor, coordinatorConfinement, sessionMountNamespaceWorks } from '../src/master/confinement.js';
-import { LauncherUnavailableError, loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { LauncherUnavailableError, loadMasterConfig } from '../src/master/config.js';
 import type { Work } from '../src/model.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
@@ -139,8 +140,7 @@ async function cliMaster(label: string) {
   const cli = join(deployCheckout, 'bin', 'graphyard.mjs');
   mkdirSync(dirname(cli), { recursive: true });
   writeFileSync(cli, '#!/usr/bin/env node\n');
-  const coordinator = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: cli, credentialDirectory: credentials }, coordinator as typeof fetch);
+  await installedMaster('masked-session-cli', { root, input: { cliPath: cli, credentialDirectory: credentials } });
   await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude' });
   return { root, credentials, cli, deployCheckout, config: await loadMasterConfig(root) };
 }

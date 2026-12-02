@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -8,14 +9,13 @@ import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { agentStartCeilingMs, agentStartTimeoutMs, awaitRuntimeStart, launchCommand, launchCommandLimit, launchDelivery, paneLastLine, SessionStartError, startAgentSession, writeLaunchFiles } from '../src/master/launch.js';
-import { loadMasterConfig, saveProducerProfile, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig, saveProducerProfile } from '../src/master/config.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import { launchAuthorization } from '../src/repository-setup.js';
 import { launchProducer, producerPrompt, readProducerLedger } from '../src/producer.js';
 import { bounded, dispatchFailureReasonLimit, emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { expandTypedCommand, typedRuntime } from './helpers/launch-shell.js';
@@ -41,7 +41,6 @@ const sha40 = (label: string) => label.replace(/[^a-f0-9]/g, '0').padEnd(40, 'f'
 const H = sha40('a1'), B = sha40('b1');
 const at = '2026-09-22T05:27:00.000Z';
 const clock = Date.parse(at);
-const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
 /** The error a call throws, for assertions on its fields. */
 async function caught<T extends Error>(pending: Promise<unknown>, type: new (...args: any[]) => T): Promise<T> {
   try { await pending; } catch (error) { assert.ok(error instanceof type, `threw ${String(error)}`); return error as T; }
@@ -69,9 +68,7 @@ const requested = () => {
 
 /** A master installed in a throwaway repository with one Claude producer profile, its credential outside it. */
 async function installed() {
-  const { root, git } = await gitRepo({ label: 'launch-delivery' }), credentials = await temporaryDirectory('launch-delivery-credentials');
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'w1V' }, coordinatorStatus as typeof fetch);
+  const { root, credentials } = await installedMaster('launch-delivery', { input: { herdrWorkspace: 'w1V' } });
   const credential = join(credentials, 'producer.token'); await writeFile(credential, 'producer-token-'.padEnd(40, 'x'), { mode: 0o600 });
   await saveProducerProfile(root, { name: 'claude-producer', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', credentialFile: credential, concurrency: 1, agentArgs: ['--setting-sources', 'user'] }, producerVerify);
   return { root };

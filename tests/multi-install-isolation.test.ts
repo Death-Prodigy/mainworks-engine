@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -6,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { harnessDecision } from './helpers/harness-decision.js';
 import * as herdrModule from '../src/master/herdr.js';
 import { closeHerdrPane, listHerdrAgents, observeHerdrAgents, stopCreatedHerdrTab } from '../src/master/herdr.js';
-import { liveMasterConfig, loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { liveMasterConfig, loadMasterConfig } from '../src/master/config.js';
 import { loopConfig } from './helpers/loop-fixture.js';
 import { masterHarness } from '../src/master/harness.js';
 import * as supervisorModule from '../src/install/loop-unit.js';
@@ -194,10 +195,7 @@ function sharedHerdr() {
 }
 test('unit:herdr-scope-per-install — the install\'s workspace scopes every inventory and close, and another install\'s matching panes are never touched', async () => {
   // Loading the master configuration scopes this process to its install's workspace.
-  const { root, git } = await gitRepo({ label: 'herdr-scope' }), credentials = await temporaryDirectory('herdr-scope-credentials');
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'wA' }, status as typeof fetch);
+  const { root } = await installedMaster('herdr-scope', { input: { cliPath: launcher, herdrWorkspace: 'wA' } });
   scope.scopeHerdr(null);
   await loadMasterConfig(root);
 

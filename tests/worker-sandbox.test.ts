@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
@@ -9,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { runtimeAdapters } from '../src/master/runtimes.js';
 import { accountLaunch } from '../src/master/environments.js';
 import { dispatchWork } from '../src/master/dispatch.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import { environmentBlocker, environmentFailure, grantWorkerPaths, runtimeSandboxes, verifyWorkerSandbox, WorkerSandboxError, workerPaths, writablePaths, type SandboxExec } from '../src/worker-sandbox.js';
 import { sessionSlotsGrant } from '../src/master/harness.js';
@@ -104,7 +105,7 @@ async function dispatchFixture() {
   const credentialDirectory = await temporaryDirectory('sandbox-credentials');
   const credential = join(credentialDirectory, 'worker.token'); await writeFile(credential, workerToken, { mode: 0o600 });
   git(fixture.main, 'remote', 'set-url', 'origin', 'https://github.com/owner/project.git');
-  await setupMaster(fixture.main, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory }, (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch);
+  await installedMaster('worker-sandbox', { root: fixture.main, input: { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory } });
   const profile: WorkerProfile = { name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {} };
   const item = workFixture({ key: 'GY-7', criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }] });
   const { probe } = registryFixture((await loadMasterConfig(fixture.main)).hostId!, ['codex']);

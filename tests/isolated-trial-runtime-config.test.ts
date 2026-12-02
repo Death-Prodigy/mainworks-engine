@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gitRepo } from './helpers/git-repo.js';
@@ -5,7 +6,7 @@ import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { repositoryClaudeConfig, trustClaudeFolder } from '../src/harness.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { prepareSessionHarness } from '../src/master/harness.js';
 import { startAgentSession } from '../src/master/launch.js';
 import { expandTypedCommand, startedAtOnce } from './helpers/launch-shell.js';
@@ -28,8 +29,7 @@ test('integration:isolated-trial-runtime-config — nested durable scratch exclu
   const credentials = await temporaryDirectory('credentials', trial);
   (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   await withEnv({ HOME: home }, async () => {
-    await setupMaster(root, { url: 'https://graphyard.example', token: 'fixture-token-'.padEnd(40, 'x'), cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), credentialDirectory: credentials, herdrWorkspace: 'fixture' },
-      (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch);
+    await installedMaster('isolated-trial-runtime-config', { root, input: { url: 'https://graphyard.example', token: 'fixture-token-'.padEnd(40, 'x'), cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), credentialDirectory: credentials, herdrWorkspace: 'fixture' } });
     const environment = { HOME: home, CLAUDE_CONFIG_DIR: runtimeHome };
     assert.equal(await repositoryClaudeConfig(root, environment), ancestorSettings, 'the symlinked ancestor is the exact source of the original refusal');
     await assert.rejects(trustClaudeFolder(root, environment), error => error instanceof Error && error.message.includes(ancestorSettings));

@@ -1,13 +1,10 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { gitRepo } from './helpers/git-repo.js';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { awaitRuntimeStart, SessionStartError, startAgentSession } from '../src/master/launch.js';
-import { loadMasterConfig, saveProducerProfile, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig, saveProducerProfile } from '../src/master/config.js';
 import { consentAnswers, detectConsentPrompt } from '../src/consent-prompt.js';
 import { launchProducer, readProducerLedger, saveProducerLedger } from '../src/producer.js';
 import { expandTypedCommand } from './helpers/launch-shell.js';
@@ -26,12 +23,10 @@ const registry = (role: 'worker' | 'producer') => registryFixture(hostname(), ['
 // GY-3259, so no pane is ever held). One case per proof: unit:consent-prompt-detected,
 // integration:known-consent-answered-unknown-escalated, manual:consent-prompt-docs-review.
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const sha40 = (label: string) => label.replace(/[^a-f0-9]/g, '0').padEnd(40, 'f').slice(0, 40);
 const H = sha40('a1'), B = sha40('b1');
 const at = '2026-09-23T05:00:00.000Z';
 const clock = Date.parse(at);
-const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
 
 /** The dialogs the runtimes draw, as `pane read --source recent-unwrapped` returns them. */
 const hooksDialog = [
@@ -95,14 +90,6 @@ function work(overrides: Partial<Work> = {}): Work {
     criteria: [{ id: 'AC-1', text: 'Consent', proofs: ['unit:consent-prompt-detected'] }], revision: 3, createdAt: at, updatedAt: at, stageEnteredAt: at, ...overrides });
 }
 
-async function installed() {
-  const { root, git } = await gitRepo({ label: 'consent' }), credentials = await temporaryDirectory('consent-credentials');
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'w1V' }, coordinatorStatus as typeof fetch);
-  const token = async (name: string) => { const file = join(credentials, `${name}.token`); await writeFile(file, `${name}-token-`.padEnd(40, 'x'), { mode: 0o600 }); return file; };
-  return { root, token };
-}
-
 test('unit:consent-prompt-detected — a launched session stopped on a first-run trust dialog while Herdr reports it idle is reported awaiting consent with the prompt\'s own text, never as a started session', async () => {
   // The detector: every consent kind the item names is recognised, with the dialog's own text;
   // a session at work, a shell, or a session merely quoting the dialog without a menu is not.
@@ -156,7 +143,7 @@ test('integration:known-consent-answered-unknown-escalated — the launcher answ
   assert.deepEqual(detectConsentPrompt(telemetryDialog)!.keys, ['2']);
   for (const screen of [loginDialog, paymentDialog, folderDialog]) assert.equal(detectConsentPrompt(screen)!.keys, null, screen.split('\n')[0]);
 
-  const { root, token } = await installed();
+  const { root, token } = await installedMaster('consent', { input: { herdrWorkspace: 'w1V' } });
   // A producer launch on Codex stopped on the hooks dialog: answered `3`, the session takes its
   // request, and the answer is kept on the session's record.
   const credential = await token('producer');

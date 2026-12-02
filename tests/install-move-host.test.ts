@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
@@ -10,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
 import { server } from '../src/server.js';
-import { atomicPrivateWrite, setupMaster } from '../src/master/config.js';
+import { atomicPrivateWrite } from '../src/master/config.js';
 import { copyTemplateCluster } from '../src/e2e/warm-postgres.js';
 import { postgresBinaries, startCluster, type LocalPaths } from '../src/install/local-runtime.js';
 import { installDirectory } from '../src/install/secrets.js';
@@ -56,8 +57,7 @@ async function moveHost(startTarget: boolean) {
     const { head: commit, git } = await gitRepo({ root: repo, files: { 'README.md': 'owner/project\n', 'Dockerfile': 'FROM scratch AS trial\nCOPY README.md /README.md\n' }, message: 'root' });
     git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
     git('worktree', 'add', '--detach', '--quiet', root, commit);
-    const bound = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-    await setupMaster(root, { url: source.url, token: tokens.master, cliPath: launcher, credentialDirectory: configHome, hostId: 'source-host', herdrWorkspace: 'workspace-mainworks' }, bound as typeof fetch);
+      await installedMaster('install-move-host', { root, input: { url: source.url, token: tokens.master, cliPath: launcher, credentialDirectory: configHome, hostId: 'source-host', herdrWorkspace: 'workspace-mainworks' } });
     const release = join(root, '.graphyard', 'cli-releases', commit);
     git('worktree', 'add', '--detach', '--quiet', release, commit);
     const config = JSON.parse(await readFile(join(root, '.graphyard/master.json'), 'utf8'));

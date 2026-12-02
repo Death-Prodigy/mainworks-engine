@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -5,7 +6,6 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { setupMaster } from '../src/master/config.js';
 import { managedInstructions } from '../src/repository-setup.js';
 import { agentsRenderers } from '../src/cli/workspace-generated.js';
 import { regenerateManagedBlocks } from '../src/sync.js';
@@ -18,9 +18,7 @@ import { masterGuide } from '../src/master/guide.js';
 const repositoryRoot = fileURLToPath(new URL('..', import.meta.url));
 const launcher = join(repositoryRoot, 'bin/graphyard.mjs');
 const exec = promisify(execFile);
-const url = 'https://graphyard.example';
 const legacyBlock = '<!-- graphyard-master -->\n## Mainworks master agent\n\nRules an earlier master init wrote.\n<!-- /graphyard-master -->';
-const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
 // Imported per test, so a tree without the GY-1493 exports fails each case rather than the file.
 const master = async () => await import('../src/master/instructions.js') as unknown as { masterInstructions: string; withoutMasterInstructions: (existing: string) => string };
 
@@ -38,7 +36,7 @@ test('unit:master-block-migrated — master init writes the worker block only an
   for (const malformed of [`${legacyBlock}\n${legacyBlock}`, '<!-- graphyard-master -->\nopen only\n', '<!-- /graphyard-master -->\n<!-- graphyard-master -->\n']) assert.throws(() => withoutMasterInstructions(malformed), /lead markers.*AGENTS\.md/);
 
   const fresh = await repository(), migrated = await repository(), refused = await repository(), credentialDirectory = await temporaryDirectory('role-instructions-credentials');
-  const setup = (root: string) => setupMaster(root, { url, token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory }, coordinatorStatus as typeof fetch);
+  const setup = (root: string) => installedMaster('role-instructions', { root, input: { credentialDirectory } });
   await setup(fresh);
   const written = await readFile(join(fresh, 'AGENTS.md'), 'utf8');
   assert.equal(written, managedInstructions(''), 'a fresh AGENTS.md carries the worker block only');

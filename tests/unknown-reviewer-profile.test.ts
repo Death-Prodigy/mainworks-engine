@@ -1,14 +1,14 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { launchReview, saveReviewerProfile } from '../src/reviewer.js';
 import type { UpDependencies, UpEvent, UpRequest } from '../src/up.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 /**
@@ -27,15 +27,6 @@ const sha40 = (label: string) => label.replace(/[^a-f0-9]/g, '0').padEnd(40, 'f'
 const H = sha40('c1'), B = sha40('b1');
 const UP_SERVER = 'http://127.0.0.1:4310', UP_ADMIN = 'a'.repeat(40);
 
-/** A master checkout with its own credential directory and no reviewer profiles yet. */
-async function reviewerMaster(label: string) {
-  const { root, git } = await gitRepo({ label }), credentials = await temporaryDirectory(`${label}-cred`);
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  const coordinator = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory: credentials }, coordinator as typeof fetch);
-  return root;
-}
-
 /** A control-plane-observed item, so a launch needs no reviewer App to reach the profile lookup; its draft candidate stops a launch that gets past the profile lookup. */
 function work(clock: number): Work {
   const candidate = { sha: H, baseSha: B, pr: 1850, branch: 'graphyard/gy-1850-1', author: 'implementer' };
@@ -48,7 +39,7 @@ function work(clock: number): Work {
 }
 
 test('unit:unknown-profile-escalates — three review launches refused for an unknown reviewer profile are counted, later attempts back off to once per five minutes naming mainworks master environments --apply until the profiles change', async () => {
-  const root = await reviewerMaster('unknown-reviewer-profile');
+  const root = (await installedMaster('unknown-reviewer-profile')).root;
   // Late-bound so the file loads, and its cases fail, on a tree without the change (the proof's exercise).
   const { readReviewerProfileRefusal } = await import('../src/reviewer.js');
   let clock = 1_700_000_000_000;
@@ -88,7 +79,7 @@ test('unit:unknown-profile-escalates — three review launches refused for an un
 
 // Review thread on 28d1bbcb642f (reviewer.ts): a replacement profile the dispatcher now selects launches, so the obsolete record clears too.
 test('unit:unknown-profile-escalates — a launch through a replacement profile clears the refusal of the old name, so no obsolete record stands while reviews launch', async () => {
-  const root = await reviewerMaster('unknown-reviewer-profile-replaced');
+  const root = (await installedMaster('unknown-reviewer-profile-replaced')).root;
   const { readReviewerProfileRefusal } = await import('../src/reviewer.js');
   const clock = 1_700_000_000_000;
   const launch = (name: string) => launchReview(root, work(clock), name, [], new Date(clock).toISOString(), { now: () => new Date(clock) });
@@ -102,7 +93,7 @@ test('unit:unknown-profile-escalates — a launch through a replacement profile 
 
 /** The private file the refusals are counted in: beside the master credential, outside the checkout. */
 test('unit:unknown-profile-escalates — the refusal record lives beside the master credential at 0600, never in the checkout', async () => {
-  const root = await reviewerMaster('unknown-reviewer-profile-file');
+  const root = (await installedMaster('unknown-reviewer-profile-file')).root;
   const { stat } = await import('node:fs/promises');
   const { reviewerProfileRefusalPath } = await import('../src/reviewer.js');
   const config = await loadMasterConfig(root);

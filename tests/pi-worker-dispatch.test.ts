@@ -1,10 +1,11 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dispatchWork } from '../src/master/dispatch.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import { appendFileSync } from 'node:fs';
 import type { HeadlessExec } from '../src/headless-session.js';
@@ -121,8 +122,7 @@ test('unit:pi-launch-failure-falls-back — a Pi run that stops at once on its l
   const holder = await temporaryDirectory('pi-dispatch'), root = join(holder, 'repository'), credentials = join(holder, 'credentials');
   await mkdir(credentials, { mode: 0o700 });
   (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  const coordinatorStatus = (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch;
-  await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), credentialDirectory: credentials, herdrWorkspace: 'w1V' }, coordinatorStatus);
+  await installedMaster('pi-worker-dispatch', { root, input: { cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), credentialDirectory: credentials, herdrWorkspace: 'w1V' } });
   const master = await loadMasterConfig(root), hostId = master.hostId ?? 'unknown-host';
   // The worker's token lives beside, not inside, the coordinator's credential directory: the launcher sweeps the former.
   const workerDirectory = join(holder, 'worker-credentials'), credentialFile = join(workerDirectory, 'worker.token');

@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
@@ -7,13 +8,11 @@ import { concurrentOverlap } from '../src/coordination.js';
 import { assertDispatchable, dispatchWork } from '../src/master/dispatch.js';
 import { loopConfig } from './helpers/loop-fixture.js';
 import { type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
-import { setupMaster } from '../src/master/config.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { hostname } from 'node:os';
 import { workFixture } from './helpers/work-fixture.js';
@@ -63,10 +62,8 @@ test('unit:overlap-detection — dispatch never holds an overlapping item, exclu
   assert.throws(() => assertDispatchable(work('GY-4', { exclusiveResources: ['staging'] }), [reserved], iso(0)), /exclusive resources/);
 
   // `master dispatch` launches the overlapping item with no override and records the overlap.
-  const root = await temporaryDirectory('overlap'); const credentialDirectory = await temporaryDirectory('overlap-credentials');
-  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
+  const { root, credentialDirectory } = await installedMaster('overlap');
   const credential = join(credentialDirectory, 'worker.token'); await writeFile(credential, workerToken, { mode: 0o600 });
-  await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory }, (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch);
   const profile: WorkerProfile = { name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential, agentArgs: [], approvals: 'auto', environment: {} };
   const prepare = async () => ({ epoch: 2, path: join(root, 'assigned'), base: 'c'.repeat(40) });
   const result = await dispatchWork(root, item, profile, { allWork: [item, live], prepare, release: async () => {}, observedAt: iso(0), headless: async () => '', probe: registryFixture(hostname(), ['codex']).probe });

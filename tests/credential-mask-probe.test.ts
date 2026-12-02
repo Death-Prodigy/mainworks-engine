@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
@@ -6,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { assertCredentialsMasked, CredentialMaskError, credentialMaskFor, masterCredentialMask, readOnlyMountWrapper, type MaskProbe } from '../src/master/confinement.js';
 import { prepareConfinedGitPaths } from '../src/master/launch.js';
 import { dispatchWork } from '../src/master/dispatch.js';
-import { setupMaster, loadMasterConfig } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { readAccountStartFailures } from '../src/master/dispatch.js';
 import { cycleBaseTip } from '../src/master/worktrees.js';
 import { WorkerSandboxError } from '../src/worker-sandbox.js';
@@ -97,8 +98,7 @@ test('unit:tests/credential-mask-probe.test.ts — a worker dispatch whose sandb
     const credentials = join(base, 'credentials');
     mkdirSync(credentials);
     writeFileSync(join(base, 'graphyard.mjs'), 'console.log("{}");\n');
-    await setupMaster(f.root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: join(base, 'graphyard.mjs'), credentialDirectory: credentials },
-      (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main' }))) as typeof fetch);
+    await installedMaster('credential-mask-probe', { root: f.root, input: { cliPath: join(base, 'graphyard.mjs'), credentialDirectory: credentials }, fetcher: (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main' }))) as typeof fetch });
     const config = await loadMasterConfig(f.root), credentialFile = join(credentials, 'worker.token');
     writeFileSync(credentialFile, 'worker-token-'.padEnd(40, 'x'), { mode: 0o600 });
     const profile = { name: 'worker', principal: 'worker', agentName: 'worker', mode: 'launch' as const, kind: 'claude' as const, credentialFile, agentArgs: [], approvals: 'auto' as const, environment: {} };

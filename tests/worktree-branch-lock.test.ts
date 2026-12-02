@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -16,7 +17,7 @@ import { pipelineTimeline } from '../src/pipeline-speed.js';
 import { releaseHeldBranch } from '../src/master/branch-release.js';
 import { runChild } from '../src/child-runner.js';
 import { prepareWorkerLaunch } from '../src/master/dispatch.js';
-import { saveWorkerProfile, setupMaster } from '../src/master/config.js';
+import { saveWorkerProfile } from '../src/master/config.js';
 import { workerCommand } from '../src/master/dispatch.js';
 import { workspaceCommands } from '../src/cli/workspace.js';
 import type { CliContext } from '../src/cli/context.js';
@@ -34,7 +35,6 @@ setRepositoryPolicy({ ...repositoryPolicy(), e2e: { pendingOutcomes: 'non-blocki
 // about the item's own workspace neither advances the attempt epoch nor cools off the profile.
 
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-const coordinatorToken = 'coordinator-token-'.padEnd(40, 'x');
 const workerToken = 'worker-token-'.padEnd(40, 'x');
 const symbolicRef = (cwd: string) => spawnSync('git', ['-C', cwd, 'symbolic-ref', '-q', 'HEAD'], { stdio: ['ignore', 'ignore', 'pipe'] }).status;
 
@@ -234,15 +234,11 @@ test('unit:workspace-failure-spares-profile — the engine keeps the preserved-a
 });
 
 test('unit:workspace-failure-spares-profile — the launcher tolerates a claim the worktree command already released as a workspace failure, and wraps only a release that could not reach the server', async () => {
-  const root = await temporaryDirectory('branch-lock-launch');
-  const credentialDirectory = await temporaryDirectory('branch-lock-credentials');
+  const { root, credentialDirectory } = await installedMaster('branch-lock-launch');
   const credential = join(credentialDirectory, 'worker.token');
   const calls: string[][] = [];
   const base = 'c'.repeat(40);
-  const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   await writeFile(credential, workerToken, { mode: 0o600 });
-  await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory }, coordinatorStatus as typeof fetch);
   await saveWorkerProfile(root, { name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential }, async () => ({ actor: { id: 'worker-a', role: 'worker' } }));
   const run = (worktreeError?: string, releaseError?: string) => (command: string, args: string[]) => {
     calls.push(args);

@@ -1,9 +1,9 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { setupMaster } from '../src/master/config.js';
 import { setupChecklist } from '../src/model/setup-checklist.js';
 import { setupFromZeroChecks } from '../src/setup-from-zero.js';
 import { applyProposal, managedInstructions, scanProposal, setupRepository } from '../src/repository-setup.js';
@@ -65,7 +65,7 @@ test('unit:agents-block-control-plane — master init (with no GitHub App), work
   };
   const master = await repository('merger-agents-block'), credentials = await temporaryDirectory('merger-agents-block-credentials');
   const status = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: null, mergeWriter: { merger: 'github' } }));
-  await setupMaster(master, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'wE' }, status as typeof fetch);
+  await installedMaster('merger-control-plane-setup', { root: master, input: { cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'wE' }, fetcher: status as typeof fetch });
   assert.equal(await readFile(join(master, 'AGENTS.md'), 'utf8'), expected, 'master init writes the --head block with no App');
 
   const worker = await repository('merger-worker-init');

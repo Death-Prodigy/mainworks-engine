@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { launchReview, pendingHeadless } from './helpers/pending-review.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,10 +16,9 @@ import { unknownParent } from '../src/dispatch/post-merge.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
 import { owedPostMergeReviews, postMergeRequestId, postMergeRefusalProbeMs } from '../src/model/post-merge-review.js';
 import { readReviewLedger, saveReviewerProfile, reviewRetryPrompt } from '../src/reviewer.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { readReviewBinding } from '../src/review-post.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -57,16 +57,13 @@ const principals = [admin, coordinator];
 const credentials = principals.map(principal => ({ ...principal, token: `${principal.id}-token-${'x'.repeat(32)}` }));
 const tokenOf = (principal: Principal) => credentials.find(credential => credential.id === principal.id)!.token;
 let store: Store, url: string;
-let root: string, credentialDirectory: string, config: Awaited<ReturnType<typeof loadMasterConfig>>, fleet: ReturnType<typeof registryFixture>['probe'];
+let root: string, config: Awaited<ReturnType<typeof loadMasterConfig>>, fleet: ReturnType<typeof registryFixture>['probe'];
 const herdrCalls: string[][] = [];
 useTestStore('post-merge-review-launch', { repository, credentials, storeOptions: { migrated: true } }, async ctx => {
   ({ store, url } = ctx);
   // The loop's own checkout, with one reviewer profile.
-  const repo = await gitRepo({ label: 'post-merge-launch-master' }); root = repo.root;
-  credentialDirectory = await temporaryDirectory('post-merge-launch-credentials');
-  repo.git('remote', 'add', 'origin', `https://github.com/${repository}.git`);
   const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: coordinator.id, role: coordinator.role }, repository, baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(root, { url, token: tokenOf(coordinator), cliPath: launcher, credentialDirectory, herdrWorkspace: 'workspace-mainworks', run: { worktreeRoot: await temporaryDirectory('post-merge-launch-checkouts', '/var/tmp') } }, coordinatorStatus as typeof fetch);
+  ({ root } = await installedMaster('post-merge-launch-master', { input: { url, token: tokenOf(coordinator), herdrWorkspace: 'workspace-mainworks', run: { worktreeRoot: await temporaryDirectory('post-merge-launch-checkouts', '/var/tmp') } }, fetcher: coordinatorStatus as typeof fetch }));
   await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', concurrency: 4 });
   config = await loadMasterConfig(root);
   // GY-3030: the registry is the only authority for a reviewer's slot; each item reviewed here takes one.
