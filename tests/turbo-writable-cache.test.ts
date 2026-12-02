@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { runTrial, trialMerge, readOnlyPath, trialAttempts, trialTemporaryVariables, TrialReadOnlyError } from '../src/merge-writer/trial.js';
-import { mergeOne, type MergePorts } from '../src/merge-writer/executor.js';
+import { mergeOne } from '../src/merge-writer/executor.js';
 import { awaitsMerge, readOnlyTrialBlocker } from '../src/model/merge-queue.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { useTestStore } from './helpers/test-store.js';
@@ -18,6 +18,7 @@ import type { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
 import { apiOk } from './helpers/api.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 
 // GY-3229: in a linked worktree turbo writes its cache under the MAIN checkout's .turbo/cache,
 // which the trial and worker verification mount read-only (Huck's onboarding failed so). Turbo's
@@ -217,8 +218,7 @@ test('integration:turbo-writable-cache — a build step failing with \'Read-only
   engine.gitRunner = gitRunnerFor(root); engine.baseBranch = 'main';
   let work = await lifecycle(engine, operator, { type: 'chore', title: 'turbo app', criteria: [{ id: 'AC-1', text: 'Builds', proofs: ['unit:builds', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'fixture', path: root, branch: 'graphyard/gy-1-1' }, submit: { head } });
   let trials = 0;
-  const ports: MergePorts = {
-    baseBranch: 'main', now: Date.now,
+  const ports = mergePortsFixture({
     fetch: async () => base,
     merge: async headSha => {
       const merged = await trialMerge(async args => git(root, ...args), { head: headSha, baseTip: base });
@@ -227,11 +227,10 @@ test('integration:turbo-writable-cache — a build step failing with \'Read-only
     },
     trial: async () => { trials++; return trialOf(root, base, head, 1) as never; },
     push: async () => { throw new Error('a read-only build never pushes'); },
-    holds: async () => false,
     record: async (item, event) => {
       await apiOk(url, token, `work/${item.id}/merge-record`, { body: event });
     },
-  };
+  });
   const failed = await mergeOne(ports, work).then(() => null, (error: unknown) => error);
   assert.ok(failed instanceof TrialReadOnlyError, String(failed));
   assert.ok(failed.path.endsWith('/.turbo/cache'), failed.path);

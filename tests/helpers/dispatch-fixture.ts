@@ -10,12 +10,12 @@ import { daemonStatePath, emptyDaemonState, type DaemonState } from '../../src/d
 import type { DaemonEffects } from '../../src/daemon/effects.js';
 import type { MergeWriterReads } from '../../src/daemon/cycle-merge-writer.js';
 import type { DispatchEffects } from '../../src/dispatch/effects.js';
-import type { MergePorts } from '../../src/merge-writer/executor.js';
 import type { Principal, Work } from '../../src/model.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../../src/model-boundary/repository-policy.js';
 import type { Store } from '../../src/store.js';
 import { apiOk } from './api.js';
 import { gitRepo } from './git-repo.js';
+import { mergePortsFixture } from './merge-writer-cycle.js';
 import { temporaryDirectory } from './temp-dirs.js';
 import { useTestStore } from './test-store.js';
 import { workFixture } from './work-fixture.js';
@@ -115,11 +115,8 @@ export function cpuDispatchHarness(options: { label: string; proof: string; e2eP
     },
     effects(herdr: { agents: HerdrAgent[] }, reading: DaemonEffects['cpuPressure']) {
       const seen = { dispatched: [] as string[], trials: 0, closed: [] as string[], ticks: [] as (string | undefined)[] };
-      const ports: MergePorts = {
-        baseBranch: 'main', now: () => Date.now(), fetch: async () => tip, merge: async head => ({ mergeSha: sha1(`merge:${head}`), files: ['src/app.ts'] }),
-        trial: async () => { seen.trials += 1; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { [options.proof]: { executed: 1, failed: 0 }, [options.e2eProof]: { executed: 1, failed: 0 } } }; },
-        push: async () => 'pushed', holds: async () => false, record: async () => {},
-      };
+      const ports = mergePortsFixture({ fetch: async () => tip,
+        trial: async () => { seen.trials += 1; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { [options.proof]: { executed: 1, failed: 0 }, [options.e2eProof]: { executed: 1, failed: 0 } } }; } });
       return { seen, daemon: daemonEffectsFixture({ snapshot: coordinationSnapshot, agents: () => herdr.agents, herdr: () => ({ agents: herdr.agents, available: true }), credentials: async () => ({ w1: { available: true, reason: null } }), closeSession: pane => { seen.closed.push(pane); }, dispatch: async item => { seen.dispatched.push(item.key); return { pane: 'pane-gy1', epoch: 1 }; }, cpuPressure: reading, dispatchTick: async (_snapshot, held) => { seen.ticks.push(held); }, mergeWriter: (options.mergeWriterExtra ? { ...ports, ...options.mergeWriterExtra } : ports) as MergeWriterReads }) };
     },
     async status(config: MasterConfig, state: DaemonState) {

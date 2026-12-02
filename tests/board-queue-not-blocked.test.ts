@@ -4,6 +4,7 @@ import { buildBoard } from '../src/model/board.js';
 import { stalledCards } from '../src/model/actionless.js';
 import { trialRefusal } from '../src/model/gates.js';
 import type { Work } from '../src/model.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // 2026-11-04: the Work board showed 13 Blocked, most "Nothing is happening … stuck at Automated
@@ -65,9 +66,8 @@ test('integration:board-queue-not-blocked — GY-3120: three heads trialled at o
   const trialsStarted = new Promise<void>(resolve => { ready = resolve; });
   const pending = new Promise<void>(resolve => { finish = resolve; });
   let tip = base;
-  const running = mergeHeads({
-    baseBranch: 'main', now: () => now, holds: async () => false,
-    fetch: async () => tip,
+  const running = mergeHeads(mergePortsFixture({
+    now: () => now, fetch: async () => tip,
     merge: async (candidate) => ({ mergeSha: candidate, files: [] }),
     record: async (item, event) => {
       const { kind, ...payload } = event;
@@ -81,7 +81,7 @@ test('integration:board-queue-not-blocked — GY-3120: three heads trialled at o
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {} };
     },
     push: async sha => { tip = sha; return 'pushed'; },
-  }, work.slice(0, 3));
+  }), work.slice(0, 3));
   await Promise.race([trialsStarted, running.then(results => { assert.fail(JSON.stringify(results)); })]);
   try {
     const board = buildBoard(work, now);

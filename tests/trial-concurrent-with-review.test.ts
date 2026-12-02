@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { awaitsMerge } from '../src/model/merge-queue.js';
-import { mergeCandidateHold, mergeCandidateHoldCause, mergeOne, mergeOpeningHold, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
+import { mergeCandidateHold, mergeCandidateHoldCause, mergeOne, mergeOpeningHold, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import { keptTrialAheadOfReview, trialAheadOfReviewReason } from '../src/model/merge-queue.js';
 import type { Work } from '../src/model.js';
-import { iso, ledgerOf, sha } from './helpers/merge-writer-cycle.js';
+import { iso, ledgerOf, mergePortsFixture, sha } from './helpers/merge-writer-cycle.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3164 AC-1: the merge writer starts a head's trial once its build gate passed (worker
@@ -41,11 +41,10 @@ class World {
       observation: { source: 'control-plane', candidate, files: ['src/app.ts'], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, baseTip: tip, baseTipContained: true, at: iso(start) } as never,
       gates: gatesOf(this.gate), mergeLedger: this.ledger(), stage: 'build' });
   }
-  ports(): MergePorts {
+  ports() {
     const world = this;
-    return {
-      baseBranch: 'main', now: () => start,
-      fetch: async () => tip,
+    return mergePortsFixture({
+      now: () => start, fetch: async () => tip,
       merge: async (commit, baseTip) => ({ mergeSha: mergeOf(commit, baseTip), files: ['src/app.ts'] }),
       trial: async () => {
         world.trials++;
@@ -53,12 +52,11 @@ class World {
         return world.failing ? { ...run, tests: { passed: 0, failed: ['tests/item.test.ts'], files: 1 }, proofs: { 'unit:item-works': { executed: 1, failed: 1 } } } : run;
       },
       push: async mergeSha => { world.pushes.push(mergeSha); return 'pushed'; },
-      holds: async () => false,
       // The production wiring (effects-production.ts): the build gate alone opens, both gates land.
       holdOpening: async selected => mergeOpeningHold(world.item(), selected),
       hold: async selected => mergeCandidateHoldCause(world.item(), selected),
       record: async (_item, event) => { world.events.push(event); },
-    };
+    });
   }
 }
 

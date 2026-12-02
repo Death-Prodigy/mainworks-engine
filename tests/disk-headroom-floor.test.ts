@@ -8,9 +8,9 @@ import { runCycle } from '../src/daemon/cycle.js';
 import { mergeWriterIdle, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { masterCauses } from '../src/daemon/master-stalled-delivery.js';
 import { processPidNamespace, processStartTicks } from '../src/tmp-reclaim.js';
-import type { MergePorts } from '../src/merge-writer/executor.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3122: below the free-space floor the loop reclaims only its own leftovers, and while still below starts no trial or worker.
@@ -37,12 +37,8 @@ function fixture(free: number[], reclaimed: string[] = []) {
       observation: { source: 'control-plane', candidate, files: ['src/app.ts'], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, baseTip: tip, baseTipContained: true, at: iso(start) } }),
   ];
   const seen = { dispatched: [] as string[], trials: 0, reclaims: 0, readings: 0 };
-  const ports: MergePorts = {
-    baseBranch: 'main', now: () => start, fetch: async () => tip,
-    merge: async head => ({ mergeSha: sha(`merge:${head}`), files: ['src/app.ts'] }),
-    trial: async () => { seen.trials += 1; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } }; },
-    push: async () => 'pushed', holds: async () => false, record: async () => {},
-  };
+  const ports = mergePortsFixture({ now: () => start, fetch: async () => tip,
+    trial: async () => { seen.trials += 1; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } }; } });
   const effects = loopEffects({
     snapshot: async () => ({ work, now: iso(start) }),
     credentials: async () => ({ w1: { available: true, reason: null } }),

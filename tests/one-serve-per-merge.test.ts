@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { mergeOne, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
+import { mergeOne, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { runTrialE2eCases } from '../src/merge-writer/e2e-trial.js';
 import { defaultChildRun } from '../src/child-runner.js';
 import { loopConfig } from './helpers/loop-fixture.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -46,8 +47,8 @@ test('unit:one-serve-per-merge — one merge of a static-site head starts one se
     environment: { PATH: process.env.PATH!, GRAPHYARD_UAT_STATIC: 'dist', GRAPHYARD_UAT_BUILD: build }, trial: trial as never });
   const tip = mergeSha;
   let landed = false;
-  const ports: MergePorts = { ...reads, now: () => 1_893_456_000_000, fetch: async () => landed ? mergeSha : tip, merge: async () => ({ mergeSha, files: ['site/index.html', 'e2e/cases/home.json'], addedOrModified: ['e2e/cases/home.json'] }),
-    push: async () => { landed = true; return 'pushed'; }, holds: async () => false };
+  const ports = mergePortsFixture({ ...reads, now: () => 1_893_456_000_000, fetch: async () => landed ? mergeSha : tip, merge: async () => ({ mergeSha, files: ['site/index.html', 'e2e/cases/home.json'], addedOrModified: ['e2e/cases/home.json'] }),
+    push: async () => { landed = true; return 'pushed'; }, holds: async () => false });
   const work = workFixture({ id: 'w1', title: undefined, priority: 1, criteria: [{ id: 'AC-1', text: 'The home page answers', proofs: ['e2e:home'] }], systemDriven: undefined,
     stage: 'build', epoch: 1, submission: { epoch: 1, pr: 1 }, candidate: { sha: mergeSha, baseSha: tip, pr: 1, branch: 'graphyard/gy-1-1', author: 'worker' }, gates: [], mergeLedger: null });
 

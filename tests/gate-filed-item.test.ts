@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { gateFiledItem, pinningProof } from '../src/daemon/control-plane.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import { mergeOne, type MergePorts } from '../src/merge-writer/executor.js';
+import { mergeOne } from '../src/merge-writer/executor.js';
 import { loopConfig } from './helpers/loop-fixture.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { proofPassesOnBasePrefix } from '../src/model/rework-ground.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -63,8 +64,7 @@ const run: ChildRun = async (command, args, options) => {
 
 async function merge(repo: Awaited<ReturnType<typeof repository>>, criteria: Work['criteria']) {
   const reads = mergeWriterReads(config, repo.root, run, { base: await temporaryDirectory('gate-filed-trials', tmpdir()), record: async () => {}, environment: { PATH: process.env.PATH! } });
-  const ports: MergePorts = { baseBranch: 'main', now: () => Date.parse('2030-01-01T00:00:00Z'), fetch: async () => repo.base, merge: reads.merge, trial: reads.trial,
-    push: async () => 'pushed', holds: async () => false, record: async () => {} };
+  const ports = mergePortsFixture({ now: () => Date.parse('2030-01-01T00:00:00Z'), fetch: async () => repo.base, merge: reads.merge, trial: reads.trial });
   const work = { id: 'w-3160', key: 'GY-3160', type: 'bug', title: filing.title, candidate: { sha: repo.head, baseSha: repo.base, pr: 1, branch: 'graphyard/gy-3160-1', author: 'worker' },
     submission: { epoch: 1, pr: 1 }, criteria } as unknown as Work;
   return mergeOne(ports, work);

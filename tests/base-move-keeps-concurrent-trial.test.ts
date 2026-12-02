@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mergeCandidateHold, mergeOpeningHold, mergeOne, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
+import { mergeCandidateHold, mergeOpeningHold, mergeOne, type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3151 AC-1: another head merges while this head's trial runs, so the snapshot's candidate.baseSha
@@ -25,9 +26,8 @@ function world(conflictOnMoved = false) {
   const selected = item(base);
   let tip = base, current = selected;
   const trials: string[] = [], pushes: string[] = [], events: MergeRecordEvent[] = [];
-  const ports: MergePorts = {
-    baseBranch: 'main', now: () => Date.parse('2030-01-01T00:00:00Z'),
-    fetch: async () => tip,
+  const ports = mergePortsFixture({
+    now: () => Date.parse('2030-01-01T00:00:00Z'), fetch: async () => tip,
     merge: async (_head, onto) => onto === moved && conflictOnMoved ? { conflict: ['src/app.ts'] } : { mergeSha: sha(`merge-${onto}`), files: ['src/app.ts'] },
     trial: async mergeSha => {
       trials.push(mergeSha);
@@ -36,11 +36,10 @@ function world(conflictOnMoved = false) {
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
     },
     push: async (mergeSha, onto) => { if (onto !== tip) return 'rejected'; pushes.push(mergeSha); return 'pushed'; },
-    holds: async () => false,
     holdOpening: async work => mergeOpeningHold(current, work),
     hold: async work => mergeCandidateHold(current, work),
     record: async (_item, event) => { events.push(event); if (event.kind === 'trial' && event.outcome === 'verdict') current.mergeLedger = { trial: { head: event.head, mergeSha: event.mergeSha, proofs: event.proofs } } as Work['mergeLedger']; },
-  };
+  });
   return { ports, selected, trials, pushes, events };
 }
 
